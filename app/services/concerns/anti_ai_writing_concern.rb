@@ -453,6 +453,7 @@ module AntiAiWritingConcern
         something: "Here's what X won't tell you," "Here's what X keeps burying," "Here's the
         real story," "Here's what's really going on," "Here's the thing," "Let's be clear."
         Just say the thing directly. If the fact is worth revealing, it doesn't need a herald.
+      - Don't use "put it plainly" or "to put it plainly" — just say "said"
 
       ### No Hallucinated Facts
 

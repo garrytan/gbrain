@@ -2,8 +2,13 @@
 
 # Populates all WritingVoice fields from GarryVoiceConcern.
 # The initial seed (20260307100004) only set voice_dna (8 keys).
-# This migration fills: voice_guide, edge_case_guidance, voice_trait_schema,
+# This migration fills: edge_case_guidance, voice_trait_schema,
 # channel_voices, vocabulary_rules, banned_phrases, banned_vocabulary.
+# voice_guide set to "" — content merged into voice_dna (20260313200000), column dropped (20260313200001).
+#
+# NOTE: voice_trait_schema was originally populated from GarryVoiceConcern#sounds_like_garry_schema
+# (deleted in favor of DB-only schema). Set to {} here — migration 20260313100000 populates
+# the full 17-trait schema immediately after.
 class PopulateGarryVoiceFields < ActiveRecord::Migration[8.1]
   class VoiceHelper
     include GarryVoiceConcern
@@ -18,9 +23,9 @@ class PopulateGarryVoiceFields < ActiveRecord::Migration[8.1]
 
     helper = VoiceHelper.new
     voice.update!(
-      voice_guide: helper.garry_voice_guide,
+      voice_guide: "", # was helper.garry_voice_guide — method deleted; value merged into voice_dna then column dropped
       edge_case_guidance: helper.garry_voice_edge_case_guidance,
-      voice_trait_schema: helper.sounds_like_garry_schema,
+      voice_trait_schema: {},
       channel_voices: {
         "email" => helper.email_voice_section,
         "chat" => helper.chat_voice_section

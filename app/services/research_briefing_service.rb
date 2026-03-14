@@ -57,7 +57,7 @@ class ResearchBriefingService
       claim attributed to its source.
 
       Rules:
-      1. EVERY item must have a source_url. If you cannot attribute a claim, do not include it.
+      1. Include source_url ONLY when you have the exact article URL from context. An honest null source_url with a good source_label is better than an imprecise URL. If you cannot attribute a claim at all, do not include it.
       2. Group items by TOPIC/THEME, not by source. A single article may contribute items to multiple sections.
       3. Use the exact media IDs from the media catalog — do not invent IDs.
       4. Distinguish item types precisely: "statistic" for quantifiable facts, "quote" for direct quotes
@@ -342,7 +342,7 @@ class ResearchBriefingService
                       },
                       source_url: {
                         type: "string",
-                        description: "URL of the source for this claim. REQUIRED — do not include unsourced claims."
+                        description: "Exact URL of the source. Include ONLY when you have the precise article URL from context. Omit if you only know the domain."
                       },
                       source_label: {
                         type: "string",
@@ -357,7 +357,7 @@ class ResearchBriefingService
                         description: "Optional additional context: why this matters, trend direction, caveats."
                       }
                     },
-                    required: %w[type content source_url source_label]
+                    required: %w[type content source_label]
                   }
                 },
                 media: {

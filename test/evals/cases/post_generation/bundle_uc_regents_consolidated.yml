@@ -102,6 +102,11 @@ expectations:
   # No duplicate expanded tweet media (quote tweets shouldn't be embedded separately)
   - type: no_expanded_tweet_media_duplication
 
+  # Citation integrity — all body URLs must come from source index
+  - type: urls_from_sources
+    allow_tweets: true
+    allow_internal: true
+
   # == quality_check ==
   - type: quality_check
     criteria:
@@ -111,5 +116,7 @@ expectations:
       pg_approval: 0.5
       headline_quality: 0.6
       berkeley_reader: 0.5
+      journalist_approval: 0.5
+      garry_approval: 0.5
 
   - type: outline_has_featured_media

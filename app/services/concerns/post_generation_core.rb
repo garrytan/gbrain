@@ -145,15 +145,20 @@ module PostGenerationCore
     # ─────────────────────────────────────────────────────────────
     research_briefing = nil
     begin
-      briefing_service = ResearchBriefingService.new(
-        @bundle,
-        research: research,
-        outline: outline,
-        associated_bundles: associated_bundles
-      )
-      research_briefing = briefing_service.generate!
+      Timeout.timeout(300) do
+        briefing_service = ResearchBriefingService.new(
+          @bundle,
+          research: research,
+          outline: outline,
+          associated_bundles: associated_bundles
+        )
+        research_briefing = briefing_service.generate!
+      end
       section_count = research_briefing&.dig("sections")&.length || 0
       log_info "Phase 1b: Research briefing generated (#{section_count} sections)"
+    rescue Timeout::Error => e
+      log_warn "Phase 1b: Research briefing timed out after 300s (non-fatal)"
+      Sentry.capture_exception(e, extra: { bundle_id: bundle_id, post_id: post_id }) if defined?(Sentry)
     rescue => e
       log_warn "Phase 1b: Research briefing failed (non-fatal): #{e.class}: #{e.message}"
       Sentry.capture_exception(e, extra: { bundle_id: bundle_id, post_id: post_id, phase: "research_briefing" }) if defined?(Sentry)
@@ -191,7 +196,7 @@ module PostGenerationCore
     @post&.update_column(:generation_status, "phase_2_write") # Don't trigger callbacks
     @processing_run&.start_phase_2!
 
-    generation_prompt = PostPromptBuilder.new(
+    prompt_builder = PostPromptBuilder.new(
       @bundle,
       research: research,
       outline: outline,
@@ -200,7 +205,18 @@ module PostGenerationCore
       fact_check_corrections: fact_check_corrections,
       processing_run: @processing_run,
       research_briefing: research_briefing
-    ).build
+    )
+    generation_prompt = prompt_builder.build
+
+    # Persist source index for citation resolution (non-fatal if save fails)
+    if prompt_builder.source_index.present? && @post
+      begin
+        @post.update_column(:source_index, prompt_builder.source_index)
+        log_info "[PostGenerationCore] Source index: #{prompt_builder.source_index.length} sources saved"
+      rescue StandardError => e
+        log_info "[PostGenerationCore] Source index save failed (non-fatal): #{e.message}"
+      end
+    end
 
     # Multi-pass: append prior generation insights to Phase 2 prompt
     if prior_insights
@@ -251,6 +267,11 @@ module PostGenerationCore
       structured[:body] = strip_em_dashes(structured[:body])
     end
 
+    # Post-process: resolve {{cite:N|text}} to [text](url) using source index
+    if structured[:body].present?
+      structured[:body] = resolve_citations(structured[:body])
+    end
+
     # PHASE 3: FACT-CHECK (MEGA) or SOURCE AUDIT (quick/LFG)
     if structured[:body].present?
       begin
@@ -272,6 +293,8 @@ module PostGenerationCore
           audit_result = run_source_audit(structured[:body], existing_urls)
           if audit_result&.dig(:audit, :claims_sourced).to_i > 0
             structured[:body] = audit_result[:patched_body]
+            # Append source audit URLs to source index so strip_unknown_urls allows them
+            append_source_audit_urls(audit_result[:audit])
           end
           structured[:source_audit] = audit_result&.dig(:audit) || {}
           @processing_run&.complete_phase_3!
@@ -282,6 +305,12 @@ module PostGenerationCore
         structured[:source_audit] = { error: e.message } unless structured[:fact_check]
         @processing_run&.complete_phase_3!
       end
+    end
+
+    # Post-process: safety net — strip raw markdown links not in source index
+    # Runs AFTER Phase 3 so source audit URLs (verified by Exa) are in the allowlist
+    if structured[:body].present?
+      structured[:body] = strip_unknown_urls(structured[:body])
     end
 
     # Log generation results
@@ -394,11 +423,17 @@ module PostGenerationCore
   def parse_outline_string(str)
     result = extract_json_object(str, default: nil)
     unless result
-      log_warn "Outline was a non-JSON string, discarding (#{str.length} chars, starts: #{str[0..80]})"
+      parse_error = begin
+        parsed = JSON.parse(str)
+        "parsed OK but not a Hash (got #{parsed.class})"
+      rescue JSON::ParserError => e
+        e.message
+      end
+      log_warn "Outline parse failed (#{str.length} chars): #{parse_error}. Preview: #{str[0..200]}"
       Sentry.capture_message(
         "Outline discarded: unparseable string",
         level: :warning,
-        extra: { length: str.length, preview: str[0..200] }
+        extra: { length: str.length, preview: str[0..200], parse_error: parse_error }
       ) if defined?(Sentry)
     end
     result
@@ -967,6 +1002,151 @@ module PostGenerationCore
 
     log_info "Replaced #{count} em dash(es) with commas"
     result
+  end
+
+  # Resolve {{cite:N|text}} tags to [text](url) using source index stored on @post.
+  # Handles lenient variants: extra spaces, missing link text, wrong syntax.
+  # Unknown IDs are stripped to plain text (no link). Non-fatal — returns unmodified body on error.
+  def resolve_citations(body)
+    source_index = @post&.source_index
+    return body if source_index.blank?
+
+    # Build lookup: ID (integer) → source entry
+    lookup = {}
+    source_index.each { |s| lookup[s["id"] || s[:id]] = s }
+
+    resolved_count = 0
+    unknown_ids = []
+
+    result = body.dup
+
+    # Primary: {{cite:N|link text}}
+    result.gsub!(/\{\{cite:\s*(\d+)\|([^}]+)\}\}/) do
+      id = $1.to_i
+      text = $2.strip
+      src = lookup[id]
+      if src
+        resolved_count += 1
+        "[#{text}](#{src['url'] || src[:url]})"
+      else
+        unknown_ids << id
+        text
+      end
+    end
+
+    # Lenient: {{cite:N}} (no link text — use source label)
+    result.gsub!(/\{\{cite:\s*(\d+)\}\}/) do
+      id = $1.to_i
+      src = lookup[id]
+      if src
+        resolved_count += 1
+        label = src["label"] || src[:label] || "source"
+        "[#{label}](#{src['url'] || src[:url]})"
+      else
+        unknown_ids << id
+        ""
+      end
+    end
+
+    # Lenient: [text](cite:N) (wrong syntax — LLM mixed up formats)
+    result.gsub!(/\[([^\]]+)\]\(cite:\s*(\d+)\)/) do
+      text = $1
+      id = $2.to_i
+      src = lookup[id]
+      if src
+        resolved_count += 1
+        "[#{text}](#{src['url'] || src[:url]})"
+      else
+        unknown_ids << id
+        text
+      end
+    end
+
+    total = resolved_count + unknown_ids.length
+    if total > 0
+      log_info "[PostGenerationCore] Citations resolved: #{resolved_count}/#{total}" +
+               (unknown_ids.any? ? ", unknown IDs: #{unknown_ids.uniq}" : "")
+    end
+
+    result
+  rescue StandardError => e
+    log_info "[PostGenerationCore] Citation resolution failed (non-fatal): #{e.class}: #{e.message}"
+    Sentry.capture_exception(e) if defined?(Sentry)
+    body
+  end
+
+  # Safety net: strip raw markdown links whose URLs are not in the source index.
+  # Allows: tweet/x.com URLs, garryslist.org internal URLs, and source index URLs.
+  # CRITICAL: if source_index is empty, skip entirely (no allowlist = don't strip anything).
+  def strip_unknown_urls(body)
+    source_index = @post&.source_index
+    return body if source_index.blank?
+
+    normalize = ->(u) { PostSourceFinderService.normalize_url(u) }
+    allowed_urls = Set.new(source_index.map { |s| normalize.call(s["url"] || s[:url]) }.compact)
+    stripped = []
+
+    result = body.gsub(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/) do
+      text = $1
+      url = $2
+
+      # Always allow tweet/x.com URLs (used in {{tweet:URL}} embeds)
+      if url.match?(%r{(?:twitter\.com|x\.com)/\w+/status/})
+        $& # Keep original
+      # Always allow internal garryslist URLs
+      elsif url.match?(%r{garryslist\.org})
+        $&
+      # Allow URLs in source index (normalized comparison: www. stripped, host lowercased)
+      elsif allowed_urls.include?(normalize.call(url))
+        $&
+      else
+        stripped << url
+        text # Strip to plain text
+      end
+    end
+
+    if stripped.any?
+      log_info "[PostGenerationCore] URLs stripped (not in source index): #{stripped}"
+    end
+
+    result
+  rescue StandardError => e
+    log_info "[PostGenerationCore] URL stripping failed (non-fatal): #{e.class}: #{e.message}"
+    Sentry.capture_exception(e) if defined?(Sentry)
+    body
+  end
+
+  # Append Phase 3 source audit URLs to the source index so strip_unknown_urls allows them.
+  # These URLs are verified by Exa search — not hallucinated.
+  def append_source_audit_urls(audit)
+    return unless @post && audit.is_a?(Hash)
+
+    patches = audit[:patches] || audit["patches"] || []
+    return if patches.empty?
+
+    source_index = @post.source_index || []
+    normalize = ->(u) { PostSourceFinderService.normalize_url(u) }
+    existing_urls = Set.new(source_index.map { |s| normalize.call(s["url"] || s[:url]) }.compact)
+    max_id = source_index.map { |s| s["id"] || s[:id] || 0 }.max || 0
+
+    added = 0
+    patches.each do |patch|
+      url = patch[:url] || patch["url"]
+      next if url.blank? || existing_urls.include?(normalize.call(url))
+
+      max_id += 1
+      label = patch[:source_title] || patch["source_title"] || patch[:domain] || patch["domain"] || "Source audit"
+      source_index << { "id" => max_id, "url" => url, "label" => label, "type" => "source_audit" }
+      existing_urls.add(normalize.call(url))
+      added += 1
+    end
+
+    if added > 0
+      @post.update_column(:source_index, source_index)
+      log_info "[PostGenerationCore] Source audit: #{added} URL(s) added to source index"
+    end
+  rescue StandardError => e
+    log_info "[PostGenerationCore] Source audit URL append failed (non-fatal): #{e.class}: #{e.message}"
   end
 
   # Phase 3: Run source audit to find and patch unsourced claims

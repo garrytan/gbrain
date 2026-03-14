@@ -16,19 +16,34 @@
   </div>
 
   <%# ═══ Voice DNA ═══ %>
+  <%# Display order: core fields → identity dims → lists. Unknown keys appended at end. %>
+  <% display_order = %w[
+    core_energy tonal_signature rhythm
+    political_identity immigrant_family_thread vulnerability_thread
+    contempt_hierarchy builder_epistemology operator_voice
+    wealth_posture media_posture invitation_underneath_force
+    writing_guide
+    hates does signature_phrases anti_patterns
+    example_structures voice_checklist
+  ] %>
+  <% ordered_keys = (display_order & dna.keys) + (dna.keys - display_order - ["author_name"]) %>
+
+  <%# ═══ Voice DNA — text fields ═══ %>
   <div class="form-section-label">Voice DNA</div>
 
-  <% %w[core_energy tonal_signature rhythm].each do |field| %>
+  <% text_keys = ordered_keys.select { |k| !dna[k].is_a?(Array) } %>
+  <% text_keys.each do |field| %>
     <div class="form-group">
       <label class="form-label"><%= field.titleize %></label>
       <textarea name="writing_voice[voice_dna][<%= field %>]" rows="3" class="form-textarea"><%= dna[field] %></textarea>
     </div>
   <% end %>
 
-  <% list_fields = { "hates" => "What You Hate", "does" => "What You Do", "signature_phrases" => "Signature Phrases", "anti_patterns" => "Anti-Patterns" } %>
-  <% list_fields.each do |field, label| %>
+  <%# ═══ Voice DNA — list fields ═══ %>
+  <% list_keys = ordered_keys.select { |k| dna[k].is_a?(Array) } %>
+  <% list_keys.each do |field| %>
     <div class="form-group">
-      <label class="form-label"><%= label %></label>
+      <label class="form-label"><%= field.titleize %></label>
       <div class="form-hint" style="margin-top: 0; margin-bottom: 4px;">One item per line.</div>
       <textarea name="writing_voice[voice_dna_lists][<%= field %>]" rows="5" class="form-textarea"><%= Array.wrap(dna[field]).join("\n") %></textarea>
     </div>
@@ -49,19 +64,22 @@
     <textarea name="writing_voice[banned_vocabulary_text]" rows="4" class="form-textarea"><%= Array.wrap(voice.banned_vocabulary).join("\n") %></textarea>
   </div>
 
-  <%# ═══ Prose Guides ═══ %>
-  <div class="form-section-label">Prose Guides</div>
-
-  <div class="form-group">
-    <%= f.label :voice_guide, "Voice Guide", class: "form-label" %>
-    <div class="form-hint" style="margin-top: 0; margin-bottom: 4px;">The main prose prompt text used during generation.</div>
-    <%= f.text_area :voice_guide, rows: 12, class: "form-textarea" %>
-  </div>
+  <%# ═══ Edge Case Guidance ═══ %>
+  <div class="form-section-label">Guidance</div>
 
   <div class="form-group">
     <%= f.label :edge_case_guidance, "Edge Case Guidance", class: "form-label" %>
     <div class="form-hint" style="margin-top: 0; margin-bottom: 4px;">Guidance for when source content has no obvious hook.</div>
     <%= f.text_area :edge_case_guidance, rows: 6, class: "form-textarea" %>
+  </div>
+
+  <%# ═══ Closing Discipline ═══ %>
+  <div class="form-section-label">Closing Discipline</div>
+
+  <div class="form-group">
+    <label class="form-label">Closing Discipline</label>
+    <div class="form-hint" style="margin-top: 0; margin-bottom: 4px;">How to close articles. Overrides the default closing discipline when this voice is active.</div>
+    <textarea name="writing_voice[channel_voices][closing]" rows="8" class="form-textarea"><%= voice.channel_voices&.dig("closing") %></textarea>
   </div>
 
   <div style="display: flex; gap: 8px; margin-bottom: 20px;">

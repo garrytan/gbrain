@@ -26,7 +26,7 @@ class WelcomePromptBuilder
     sections = [
       identity_section,
       structure_section,
-      resolved_voice_dna,
+      voice_dna,
       resolved_email_voice,
       accuracy_section,
       format_section

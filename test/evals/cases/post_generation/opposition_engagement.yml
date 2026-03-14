@@ -1,0 +1,31 @@
+name: opposition_engagement
+description: |
+  Tests that policy pieces engage the strongest counterargument and defeat it
+  with evidence, rather than giving equal weight or ignoring it.
+
+  Uses bundle_union_power (teachers union strike) — a policy_argument with
+  clear opposition viewpoints that should be engaged and rebutted.
+
+fixture_name: bundle_union_power
+
+cleanup_post: false
+
+expectations:
+  - type: has_title
+    min_words: 3
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 330
+
+  - type: body_min_length
+    min_words: 100
+
+  # Quality check — focused on opposition engagement + persona judges
+  - type: quality_check
+    criteria:
+      pg_approval: 0.5
+      journalist_approval: 0.5
+      berkeley_reader: 0.5
+      garry_approval: 0.5

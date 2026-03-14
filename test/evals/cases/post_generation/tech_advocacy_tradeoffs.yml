@@ -1,0 +1,31 @@
+name: tech_advocacy_tradeoffs
+description: |
+  Tests that tech showcase pieces acknowledge legitimate concerns
+  while explaining why the upside wins. Advocacy, not techno-utopianism.
+
+  Uses bundle_simcity_ai — a tech_showcase with real technology that
+  should be presented with honest trade-offs alongside genuine wonder.
+
+fixture_name: bundle_simcity_ai
+
+cleanup_post: false
+
+expectations:
+  - type: has_title
+    min_words: 3
+    max_words: 12
+
+  - type: has_tldr
+    min_chars: 50
+    max_chars: 330
+
+  - type: body_min_length
+    min_words: 100
+
+  # Quality check — focused on tech advocacy + persona judges
+  - type: quality_check
+    criteria:
+      pg_approval: 0.5
+      journalist_approval: 0.5
+      berkeley_reader: 0.5
+      garry_approval: 0.5

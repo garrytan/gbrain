@@ -525,14 +525,14 @@ class PostResearchService
 
       #{dont_sound_like_ai_guide}
 
-      #{resolved_voice_guide}
+      #{voice_dna}
       #{prior_insights_prompt_section}
       #{synthesis_context_prompt_section}
     PROMPT
   end
 
   # NOTE: In Phase 1 (research), we don't know the article_type yet — the LLM is about
-  # to classify it. So dont_sound_like_ai_guide and garry_voice_guide are called without
+  # to classify it. So dont_sound_like_ai_guide and voice_dna are called without
   # article_type here. Type-specific guidance applies in Phase 2 only.
 
   def format_user_prompt_for_research

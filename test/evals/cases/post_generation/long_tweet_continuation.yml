@@ -42,6 +42,7 @@ expectations:
       no_embed_repetition: 0.7
       voice_fidelity: 0.6
       valid_structure: 0.8
+      garry_approval: 0.5
     skip_if_no_articles:
       - uses_article_facts
       - attribution_accuracy

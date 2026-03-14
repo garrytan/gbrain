@@ -40,7 +40,7 @@ expectations:
 
   - type: has_tldr
     min_chars: 50
-    max_chars: 300
+    max_chars: 330
 
   # == subtitle expectations ==
   - type: has_subtitle
@@ -230,6 +230,12 @@ expectations:
   # Phase 3 source audit should run (Exa unavailable in eval, but claims extracted)
   - type: source_audit_ran
 
+  # == urls_from_sources (citation integrity) ==
+  # All markdown link URLs in the body must come from the source index (no hallucinated URLs)
+  - type: urls_from_sources
+    allow_tweets: true
+    allow_internal: true
+
   # == outline_sources_cited expectations ==
   # Outline section sources should appear as links in the generated body.
   # Catches Phase 1 finding a source, outline saying "cite this", Phase 2 dropping it.
@@ -250,3 +256,5 @@ expectations:
       concept_richness: 0.5
       excerpt_speaker_attribution: 0.5
       berkeley_reader: 0.5
+      journalist_approval: 0.5
+      garry_approval: 0.5

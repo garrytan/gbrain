@@ -208,7 +208,8 @@ CREATE TABLE public.posts (
     writing_voice_id bigint,
     writing_context_id bigint,
     generation_tier character varying,
-    cached_cost_cents numeric(10,4) DEFAULT 0.0
+    cached_cost_cents numeric(10,4) DEFAULT 0.0,
+    source_index jsonb DEFAULT '[]'::jsonb
 );
 
 
@@ -4517,7 +4518,6 @@ CREATE TABLE public.writing_voices (
     banned_vocabulary jsonb DEFAULT '[]'::jsonb,
     vocabulary_rules jsonb DEFAULT '{}'::jsonb,
     voice_trait_schema jsonb DEFAULT '{}'::jsonb,
-    voice_guide text,
     edge_case_guidance text,
     extraction_bundle_id bigint,
     created_at timestamp(6) without time zone NOT NULL,
@@ -11095,13 +11095,17 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260313200001'),
+('20260313200000'),
 ('20260313185424'),
 ('20260313174907'),
+('20260313100000'),
 ('20260313075047'),
 ('20260313031727'),
 ('20260312194913'),
 ('20260312120001'),
 ('20260312120000'),
+('20260312100000'),
 ('20260312082345'),
 ('20260312022157'),
 ('20260311120001'),

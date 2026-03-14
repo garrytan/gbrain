@@ -254,9 +254,22 @@ default: &default
     enabled: true
     max_searches: 8
     min_body_words: 100
-    min_relevance_score: 0.5
+    min_relevance_score: 0.65
     blocked_domains:
       - medium.com
+    advocacy_organizations:
+      - domain: growsf.org
+        name: GrowSF
+        lean: "center-right political committee"
+      - domain: couragecalifornia.org
+        name: Courage California
+        lean: "progressive advocacy"
+      - domain: hjta.org
+        name: Howard Jarvis Taxpayers
+        lean: "anti-tax advocacy"
+      - domain: 48hills.org
+        name: 48hills
+        lean: "progressive outlet"
 
   # Fact-check: Opus-powered fact verification for MEGA tier and manual trigger.
   # 3-call pipeline: Opus extract → parallel blast → Haiku condense → Opus judge.
@@ -294,6 +307,22 @@ default: &default
   # with cited_text for hover previews. Feature flag for safe rollout.
   citations:
     enabled: false
+
+  # ===========================================================================
+  # PUBLICATION IDENTITY — editorial framing for generation + evaluation
+  # ===========================================================================
+  # Used by: PostPromptBuilder (generation), PostGenerationJudge (personas)
+  #
+  # Single source of truth for "what kind of publication is this?"
+  #
+  publication_identity:
+    tagline: "Advocacy journalism for the Bay Area and California"
+    editorial_stance: >
+      This publication is advocacy journalism — like a well-sourced Substack editorial,
+      not a news report. It has a clear point of view, earns its conclusions through
+      evidence, and engages counterarguments to defeat them rather than to appear balanced.
+      The goal is to persuade through intellectual honesty: know the opposition's best
+      argument, explain why it's wrong, and move the reader to action.
 
   post_generation:
     word_threshold_for_summary: 10000

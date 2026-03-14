@@ -59,6 +59,10 @@ expectations:
       - "/measured/i"
       - "/student safety crisis/i"
 
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+
 tags:
   - user_prompt
   - revision

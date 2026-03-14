@@ -73,16 +73,16 @@ class GarryVoiceConcernTest < ActiveSupport::TestCase
     assert_equal [], @service.detect_banned_phrases("")
   end
 
-  # --- voice_dna ---
+  # --- default_voice_dna ---
 
-  test "voice_dna returns non-empty string" do
-    dna = @service.voice_dna
+  test "default_voice_dna returns non-empty string" do
+    dna = @service.default_voice_dna
     assert_kind_of String, dna
     assert dna.length > 100
   end
 
-  test "voice_dna contains core voice elements" do
-    dna = @service.voice_dna
+  test "default_voice_dna contains core voice elements" do
+    dna = @service.default_voice_dna
     assert_includes dna, "Core Energy"
     assert_includes dna, "Tonal Signature"
     assert_includes dna, "Rhythm"
@@ -116,75 +116,40 @@ class GarryVoiceConcernTest < ActiveSupport::TestCase
     assert_includes section, "embeds"
   end
 
-  # --- existing methods still work ---
-
-  test "garry_voice_guide returns post generation voice guide" do
-    guide = @service.garry_voice_guide
-    assert_includes guide, "Core Philosophy"
-    assert_includes guide, "Signature Patterns"
-  end
-
   test "garry_vocabulary_rules returns vocabulary avoidance rules" do
     rules = @service.garry_vocabulary_rules
     assert_includes rules, "VOCABULARY"
     assert_includes rules, "Ethnic acronyms"
   end
 
-  test "sounds_like_garry_schema returns valid schema hash" do
-    schema = @service.sounds_like_garry_schema
-    assert_kind_of Hash, schema
-    assert_equal "array", schema[:type]
+  # --- default_voice_dna identity dimensions ---
+
+  test "default_voice_dna contains 9 identity dimensions" do
+    dna = @service.default_voice_dna
+    assert_includes dna, "Political Identity"
+    assert_includes dna, "Immigrant Family Thread"
+    assert_includes dna, "Vulnerability Thread"
+    assert_includes dna, "Contempt Hierarchy"
+    assert_includes dna, "Builder Epistemology"
+    assert_includes dna, "Operator Voice"
+    assert_includes dna, "Wealth Posture"
+    assert_includes dna, "Media Posture"
+    assert_includes dna, "Invitation Underneath the Force"
   end
 
-  # --- sounds_like_garry_schema includes new v3.2 traits ---
-
-  test "sounds_like_garry_schema includes new v3.2 voice traits" do
-    schema = @service.sounds_like_garry_schema
-    voice_trait_enum = schema[:items][:properties][:voice_trait][:enum]
-
-    %w[genuine_curiosity celebration observational_humor narrative_tension].each do |trait|
-      assert_includes voice_trait_enum, trait, "Expected voice_trait enum to include '#{trait}'"
-    end
+  test "default_voice_dna radical centrist positioning rejects Republican framing" do
+    dna = @service.default_voice_dna
+    assert_includes dna, "NOT a Republican"
+    assert_includes dna, "Heritage Foundation"
   end
 
-  # --- garry_voice_guide(article_type:) ---
+  # --- garry_closing_discipline ---
 
-  test "garry_voice_guide with nil article_type returns base guide" do
-    guide = @service.garry_voice_guide(article_type: nil)
-    assert_includes guide, "Core Philosophy"
-    assert_includes guide, "Signature Patterns"
-    # Should NOT include any type-specific section
-    refute_includes guide, "Community Defense"
-    refute_includes guide, "Tech Showcase"
-    refute_includes guide, "Profile Piece"
-    refute_includes guide, "Policy Argument"
-  end
-
-  # Type-specific blocks removed — they duplicated Article Engine in PostPromptBuilder.
-  # garry_voice_guide now returns base guide only, regardless of article_type.
-
-  test "garry_voice_guide with community_defense returns base guide without type-specific block" do
-    guide = @service.garry_voice_guide(article_type: "community_defense")
-    assert_includes guide, "Core Philosophy"
-    assert_includes guide, "Signature Patterns"
-    refute_includes guide, "Voice Mode: Community Defense"
-  end
-
-  test "garry_voice_guide with tech_showcase returns base guide without type-specific block" do
-    guide = @service.garry_voice_guide(article_type: "tech_showcase")
-    assert_includes guide, "Core Philosophy"
-    refute_includes guide, "Voice Mode: Tech Showcase"
-  end
-
-  test "garry_voice_guide with profile_piece returns base guide without type-specific block" do
-    guide = @service.garry_voice_guide(article_type: "profile_piece")
-    assert_includes guide, "Core Philosophy"
-    refute_includes guide, "Voice Mode: Profile Piece"
-  end
-
-  test "garry_voice_guide with policy_argument returns base guide without type-specific block" do
-    guide = @service.garry_voice_guide(article_type: "policy_argument")
-    assert_includes guide, "Core Philosophy"
-    refute_includes guide, "Voice Mode: Policy Argument"
+  test "garry_closing_discipline returns string containing CLOSING DISCIPLINE" do
+    result = @service.garry_closing_discipline
+    assert_kind_of String, result
+    assert_includes result, "CLOSING DISCIPLINE"
+    assert_includes result, "EVIDENCE-BACKED CONVICTION"
+    assert_includes result, "NEVER end with a campaign URL"
   end
 end

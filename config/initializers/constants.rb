@@ -122,6 +122,21 @@ module AppConstants
     CONFIG[:source_audit]
   end
 
+  # Shared lookup: returns matching advocacy org hash or nil for a given URL.
+  # Used by ResearchBriefingConcern (display flag) and SourceAuditService (reject filter).
+  def self.advocacy_org_for_url(url)
+    return nil if url.blank?
+    orgs = source_audit&.dig(:advocacy_organizations) || []
+    return nil if orgs.empty?
+
+    domain = URI.parse(url).host&.sub(/^www\./, "")&.downcase
+    return nil if domain.blank?
+
+    orgs.find { |org| org_domain = org[:domain].to_s.downcase; domain == org_domain || domain.end_with?(".#{org_domain}") }
+  rescue StandardError
+    nil
+  end
+
   # Fact-check (Phase 3 MEGA / manual trigger)
   def self.fact_check
     CONFIG[:fact_check]
@@ -148,6 +163,15 @@ module AppConstants
 
   def self.channel_model(channel)
     channels[channel.to_sym]
+  end
+
+  # Publication identity
+  def self.publication_identity
+    CONFIG[:publication_identity]
+  end
+
+  def self.editorial_stance
+    publication_identity&.dig(:editorial_stance).to_s.strip
   end
 
   # Post generation convenience accessors

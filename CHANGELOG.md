@@ -4,6 +4,67 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.23.1.0] - 2026-03-13
+
+### Fixed
+- **VoiceDnaRenderer renders ALL voice_dna keys** — Previously hardcoded 8 keys, silently dropping 9 identity dimensions from v1.23.0.0. Now renders known keys with custom formatting, then dynamically renders remaining keys (identity dims, writing_guide, example_structures, voice_checklist).
+- **PostPromptBuilder uses voice_dna** — Was using `resolved_voice_guide` (prose blob) instead of `resolved_voice_dna` (structured JSONB). All prompt builders now use single `voice_dna` method.
+
+### Changed
+- **Merged voice_guide into voice_dna** — Single voice path. `voice_guide` column dropped. Unique content (example sentence structures, voice checklist) migrated to voice_dna JSONB keys. `resolved_voice_guide` and `garry_voice_guide` deleted.
+- **Renamed `resolved_voice_dna` → `voice_dna`** — Simpler name, same resolution chain (DB WritingVoice → GarryVoiceConcern fallback). 7 callers updated.
+- **VoiceExtractionService saves writing_guide in voice_dna** — LLM-extracted voice_guide now stored as `voice_dna["writing_guide"]` instead of separate column.
+- **Odo Workbench form renders all voice_dna keys dynamically** — Uses DISPLAY_ORDER constant for predictable key ordering. Identity dimensions and new keys now visible and editable.
+
+### Added
+- `voice:parity_check` rake task — Verifies DB voice_dna has all expected keys and renderer produces output. For staging/prod post-deploy verification.
+
+## [1.23.0.0] - 2026-03-13
+
+### Added
+- **Garry voice identity — 9 dimensions** in `voice_dna` + DB migration: political identity (radical centrist), immigrant family thread, vulnerability thread, contempt hierarchy, builder epistemology, operator voice, wealth posture, media posture, invitation underneath the force.
+- **`garry_approval` persona judge** — 4th Opus-powered persona evaluator. 12 evaluation dimensions covering ideological authenticity, radical centrist positioning, builder epistemology, calibrated contempt, personal stakes, operator texture, and anti-fake filter ("could this have been written by someone who never built anything?"). Threshold 0.5.
+- **Publication identity constant** — `AppConstants.editorial_stance` in `config/constants.yml`. Single source of truth for "what kind of publication is this?" Used by generation prompt and journalist persona.
+- **`docs/voices/GARRY_TAN.md`** — Canonical voice identity reference. 13 sections covering all identity dimensions, format registers, authenticity failures, and "could only come from" positive check.
+- **3 new voice traits** in `voice_trait_schema`: `operator_dispatch`, `builder_pattern_recognition`, `invitation_to_build`.
+- **2 new eval cases**: `opposition_engagement` (policy + opposition rebuttal), `tech_advocacy_tradeoffs` (tech + honest trade-offs).
+- **BAD/BETTER/BEST examples** in policy argument engine — concrete examples of opposition engagement at each quality tier.
+
+### Changed
+- **Journalist persona reframed** — Now respects advocacy journalism: evaluates "opposition awareness" and "intellectual honesty" instead of "seek-response" and "fairness." Added editorial stance context and Matt Yglesias reference. Article type notes updated for advocacy framing.
+- **Policy engine: "SEEK-RESPONSE" → "OPPOSITION ENGAGEMENT"** — Reworded from journalism framing to advocacy framing. "Engage the objection to defeat it, don't give it equal weight."
+- **Writing quality bar item 8** — "Steel-man the opposition" → "Show you know their strongest argument — then explain why you disagree."
+- **`sounds_like_garry_schema` removed from `GarryVoiceConcern`** — Voice trait schema now DB-only (17-trait schema inlined in migration). `resolved_voice_trait_schema` fallback returns `{}` instead of calling deleted method.
+
+## [1.22.1.0] - 2026-03-12
+
+### Added
+- **Seek-response prompt instructions** — Policy argument engine now mandates opposing viewpoint inclusion. Writing quality bar item 8 requires steel-manning criticism targets.
+- **Single-source / video-only guardrails** — Prompt instructions require speaker attribution for unverified statistics from interviews and signal single-perspective content.
+- **YouTube `is_youtube` / `is_primary_source` JSON flags** — `format_linked_articles_json` now sets these flags on article entries, enabling prompt-side YouTube handling that was previously referenced but never populated.
+- **Source audit semantic verification** — `verify_snippet_supports_claim()` uses Haiku to check if Exa/Captain snippets actually support the claimed fact before patching. Fails open on error. Tries up to 3 Exa results per claim.
+- **Advocacy organization flagging** — Known advocacy orgs (GrowSF, Courage California, HJTA, 48hills) flagged in research briefing output and rejected from source audit patching. Shared `AppConstants.advocacy_org_for_url` lookup with safe domain matching.
+
+### Changed
+- **Exa min_relevance_score 0.5 → 0.65** — Prevents topically-related but factually-wrong search results from being patched in (e.g., Chronicle Waymo article accepted for teacher strike data).
+- **Removed punchy-concepts regex** — `body_contains_any` for `/competence/i`, `/superpower/i`, `/outcomes/i` removed from `voice_traits_consolidated.yml`. Redundant with `voice_fidelity: 0.75` and `sounds_like_garry_usage: 0.7` LLM judges.
+- **Eval thresholds raised** — `youtube_embed` journalist_approval: removed `skip_if_no_articles` (now passes reliably at 0.72). `source_audit_patching` journalist_approval: 0.2 → 0.4 (now scores 0.62).
+
+## [1.22.0.0] - 2026-03-12
+
+### Added
+- **Voice-aware closing discipline** — `resolved_closing_discipline()` in VoicePromptConcern reads `channel_voices["closing"]` from WritingVoice, falling back to `garry_closing_discipline()`. Admin UI textarea in Odo Voice Workbench. No migration — uses existing JSONB column.
+- **Journalist persona judge** — 3rd Opus-powered persona: Pulitzer-nominated local government reporter evaluating sourcing, evidence quality, seek-response fairness, and mechanism clarity. Article-type-specific notes for all types. Threshold 0.5.
+- **Outline parse diagnostics** — `parse_outline_string` now captures and logs the actual `JSON::ParserError` message + Sentry event for targeted debugging.
+- **Phase 1b timeout protection** — `Timeout.timeout(300)` wrapper on research briefing generation prevents worker hang on large contexts. Follows existing pattern from `cluster_briefing_tool.rb`.
+- **Evals Overhaul design doc** — Full vision document at `docs/designs/2026-03-12-EVALS-OVERHAUL.md` covering Phase 1-5: voice × context × persona eval matrix, persona feedback loops, voice health dashboard.
+
+### Changed
+- **Crescendo check: regex → LLM judge** — Replaced 40+ regex patterns in `voice_traits_consolidated` with `builds_to_crescendo: 0.7` LLM-as-judge criterion. Best practice: regex for structural/factual, LLM judge for subjective quality.
+- **TLDR max_chars 300 → 330** — Applied 15% buffer rule to 3 eval cases (excerpt_speaker, pirate_wires, union_power) to account for LLM non-determinism.
+- **WritingContext test fixtures de-stubbed** — 3 global fixtures (policy_argument, community_defense, tech_showcase) updated from 1-sentence stubs to real content matching production DB, eliminating eval-production divergence.
+- **Closing discipline annotation updated** — Stale comment in PostPromptBuilder now references `resolved_closing_discipline()` and `garry_closing_discipline()`.
+
 ## [1.21.2.1] - 2026-03-14
 
 ### Changed

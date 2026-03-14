@@ -22,8 +22,12 @@
 # │                                                       │
 # │  resolve_author() → User                              │
 # │    └► WritingVoice.primary_for(user)                  │
-# │       ├── found → use WritingVoice fields             │
-# │       └── nil   → fall back to GarryVoiceConcern      │
+# │       ├── found → VoiceDnaRenderer renders all keys  │
+# │       └── nil   → default_voice_dna (concern fallback)│
+# │                                                       │
+# │  Key method: voice_dna                                │
+# │    DB voice_dna JSONB → VoiceDnaRenderer → prose      │
+# │    Fallback: GarryVoiceConcern#default_voice_dna      │
 # │                                                       │
 # │  Feature flag: DISABLE_WRITING_VOICES=1               │
 # │    Forces GarryVoiceConcern fallback always            │
@@ -52,20 +56,17 @@ module VoicePromptConcern
     @voice_source = resolve_voice
   end
 
-  def resolved_voice_dna
-    return voice_dna unless voice_source
+  def voice_dna
+    return default_voice_dna unless voice_source
     rendered = VoiceDnaRenderer.render(voice_source.voice_dna)
-    rendered.presence || voice_dna
+    rendered.presence || default_voice_dna
   end
 
-  def resolved_voice_guide(article_type: nil)
-    return garry_voice_guide(article_type: article_type) unless voice_source
-    voice_source.voice_guide.presence || garry_voice_guide(article_type: article_type)
-  end
-
+  # Returns {} when no voice configured — intentional. Schema is DB-only (v1.23.0.0).
+  # Callers (post_research_service) use this as LLM tool schema; {} omits the voice analysis tool.
   def resolved_voice_trait_schema
-    return sounds_like_garry_schema unless voice_source
-    voice_source.voice_trait_schema.presence || sounds_like_garry_schema
+    return {} unless voice_source
+    voice_source.voice_trait_schema.presence || {}
   end
 
   def resolved_context_instructions(article_type: nil, vars: {})
@@ -103,6 +104,11 @@ module VoicePromptConcern
   def resolved_vocabulary_rules
     return garry_vocabulary_rules unless voice_source
     voice_source.vocabulary_rules.presence || garry_vocabulary_rules
+  end
+
+  def resolved_closing_discipline
+    return garry_closing_discipline unless voice_source
+    voice_source.channel_voices&.dig("closing").presence || garry_closing_discipline
   end
 
   def resolved_edge_case_guidance

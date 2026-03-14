@@ -86,6 +86,23 @@
       </div>
     <% end %>
 
+    <%# Remaining voice_dna keys (identity dimensions, writing_guide, example_structures, etc.) %>
+    <% known_keys = %w[author_name core_energy tonal_signature rhythm hates does signature_phrases anti_patterns] %>
+    <% (dna.keys - known_keys).each do |key| %>
+      <% value = dna[key] %>
+      <% next if value.blank? %>
+      <div style="margin-bottom: 24px;">
+        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 6px;"><%= key.titleize %></div>
+        <% if value.is_a?(Array) %>
+          <ul style="margin: 0; padding-left: 20px; color: var(--earth-dark); line-height: 1.8;">
+            <% value.each do |item| %><li><%= item %></li><% end %>
+          </ul>
+        <% else %>
+          <div style="color: var(--earth-dark); line-height: 1.6; white-space: pre-wrap;"><%= value %></div>
+        <% end %>
+      </div>
+    <% end %>
+
     <%# Banned phrases + vocabulary %>
     <% banned = Array.wrap(@voice.banned_phrases) %>
     <% if banned.any? %>
@@ -108,14 +125,6 @@
             <span style="background: #FFF3E0; color: #E65100; padding: 3px 8px; border-radius: 3px; font-size: 12px;"><%= word %></span>
           <% end %>
         </div>
-      </div>
-    <% end %>
-
-    <%# Voice Guide %>
-    <% if @voice.voice_guide.present? %>
-      <div style="margin-bottom: 24px;">
-        <div style="font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--hills); margin-bottom: 6px;">Voice Guide</div>
-        <div style="background: white; border: 1px solid var(--fog-dark); border-radius: 6px; padding: 16px; color: var(--earth-dark); line-height: 1.7; font-size: 13px; white-space: pre-wrap;"><%= @voice.voice_guide %></div>
       </div>
     <% end %>
 

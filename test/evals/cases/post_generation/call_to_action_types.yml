@@ -26,3 +26,7 @@ expectations:
   - type: call_to_action_type
     expected: apply
     not_expected: [sign, attend]
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5

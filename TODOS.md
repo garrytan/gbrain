@@ -129,6 +129,10 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 - [ ] **P2: Perplexity in other pipelines** — Use PerplexityService in PostResearchService and chat tools for grounded fact-checking beyond the evidence blast. Perplexity now proven in source finder (v1.15). **Effort:** M.
 - [ ] **P2: Perplexity result caching by claim hash** — Cache PerplexityService.verify_claim results by claim text hash to avoid re-querying identical claims across re-runs. Short TTL (24h). **Effort:** S.
 
+## Voice System
+
+- [ ] **P3/S: Dedup voice_guide vs voice_dna identity overlap** — `garry_voice_guide()` and the 9 identity dimensions in `voice_dna` overlap on concepts like "names names", "punchy", "vulnerability through personal stake". The voice_guide was written before the identity dimensions existed. Audit both, remove duplicated guidance from voice_guide, and keep identity-level content in voice_dna only. **Files:** `app/services/concerns/garry_voice_concern.rb` (both methods). **Effort:** S. **Depends on:** v1.23.0 shipped with identity dimensions.
+
 ## News Bias & Attribution
 
 - [ ] **P2: Two-tier attribution in prompt** — Tell LLM which sources have full content vs. just URLs.
@@ -138,6 +142,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 - [ ] **P3: Link Figures to Person, Entities to Organization** — Admin action for cross-feature insights.
 - [ ] **P3: Event Comparison Across Publications** — Side-by-side framing comparison. **Depends on:** event clustering, V1 data.
 - [ ] **P3: Historical Bias Trending** — Publication bias/quality scores over time. **Depends on:** V1 running 2+ months.
+- [ ] **P3: Migrate advocacy_organizations to DB-backed admin UI** — Currently hardcoded in `config/constants.yml` under `source_audit.advocacy_organizations`. Move to a DB table (e.g., `advocacy_organizations` with domain, name, lean columns) with an admin CRUD interface at `/admin/advocacy_organizations`. Lets admins add/edit/remove orgs without a deploy. Used by `AppConstants.advocacy_org_for_url` (shared lookup consumed by ResearchBriefingConcern and SourceAuditService). **Effort:** M. **Depends on:** v1.21.1 shipped with YAML-based advocacy flagging.
 
 ## Infrastructure & Technical Debt
 
@@ -159,6 +164,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 
 ## Testing & Developer Experience
 
+- [ ] **P0: Evals Overhaul Phase 2-4** — see `docs/designs/2026-03-12-EVALS-OVERHAUL.md`. Voice × Context × Persona eval matrix (parameterized YAML), more personas (activist, investor, policy analyst), persona feedback loops, admin voice health dashboard. Phase 1 (this PR) ships voice-aware closing, journalist persona, context de-stubbing. Phases 2-4 build the full matrix.
 - [ ] **P1: JS tests for UI loading state fixes** — Vitest/Stimulus tests for loading states in AdminBar.tsx, VideoThumbnailSelector.tsx, media_actions_controller.js, pin_button_controller.js.
 - [ ] **P1: Story representative image selection evals** — Eval suite for representative thumbnail selection. YAML cases + Sonnet-as-judge.
 - [ ] **P1: News Bias Eval Suite** — 8-12 YAML cases with known-bias articles and expected score ranges. **Depends on:** V1 live with data.

@@ -21,7 +21,7 @@ expectations:
 
   - type: has_tldr
     min_chars: 50
-    max_chars: 300
+    max_chars: 330
 
   # Must embed at least one tweet
   - type: body_contains
@@ -53,6 +53,11 @@ expectations:
   # Phase 3 source audit should run (Exa unavailable in eval, but claims extracted)
   - type: source_audit_ran
 
+  # Citation integrity — all body URLs must come from source index
+  - type: urls_from_sources
+    allow_tweets: true
+    allow_internal: true
+
   # Quality check — policy_argument archetype
   - type: quality_check
     criteria:
@@ -65,3 +70,5 @@ expectations:
       kitchen_table_translation: 0.5
       closing_appropriate_to_type: 0.6
       berkeley_reader: 0.5
+      journalist_approval: 0.5
+      garry_approval: 0.5

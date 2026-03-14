@@ -25,6 +25,8 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 
 Prompt changes that skip evals break production writing quality. This has happened before.
 
+**After running evals — read the "MANDATORY: Eval Analysis Workflow" section in [docs/EVALS.md](docs/EVALS.md).** Every eval run requires a fulsome analysis: input/output diff, per-case score comparison, rating, and next steps. Never just report pass/fail counts.
+
 ## Reference Docs — MANDATORY
 
 **STOP. Before writing code, read the relevant doc below using the Read tool.** These docs contain rules that prevent production bugs. You MUST NOT skip this step — the docs contain mandatory checklists, stubbing patterns, and safety rules that are NOT in this file. Reading the code alone is not enough.
@@ -37,7 +39,7 @@ Prompt changes that skip evals break production writing quality. This has happen
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | ANY `fly` command, S3/CloudFront code, email config, Dockerfile changes, or media URL work |
 | [docs/BATCH_PROCESSING.md](docs/BATCH_PROCESSING.md) | ANY rake task, batch job, or long-running background task — includes mandatory logging and thin-task rules |
 | [docs/TESTING.md](docs/TESTING.md) | ANY test writing, failure investigation, stubbing, or rake task logic extraction. **Contains critical stubbing rules that prevent production bugs.** |
-| [docs/EVALS.md](docs/EVALS.md) | ANY change to prompts, prompt builders, tools, tool definitions, eval fixtures, or eval judges. **Evals are mandatory before PR — contains run commands, caching rules, and baseline comparison workflow.** |
+| [docs/EVALS.md](docs/EVALS.md) | ANY change to prompts, prompt builders, tools, tool definitions, eval fixtures, or eval judges. **Evals are mandatory before PR — contains run commands, caching rules, baseline comparison workflow, AND the mandatory post-run analysis workflow (input/output diff, score comparison, rating, next steps).** |
 | [MAINTENANCE.md](MAINTENANCE.md) | Running ops commands, queue monitoring, cron jobs, Sentry/error tracking, Redis, IP blocking, device fingerprinting, email (digests/welcome/delivery/bounces), workspace setup, X sync, news scan, recovery, backups, health checks, troubleshooting, API costs, logs, RAG/embeddings, block list |
 | [docs/ENVIRONMENT_SETUP.md](docs/ENVIRONMENT_SETUP.md) | Setting up staging, configuring OAuth providers (Google/X/LinkedIn), external API keys, or DNS |
 | [docs/ELECTION_DATA.md](docs/ELECTION_DATA.md) | Working on election data, Vote Smart, CA SOS, SF Elections APIs, or election sync |
@@ -132,9 +134,30 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 - Tests over console experiments
 - Setup instructions must be `bin/rails db:migrate` — no manual steps
 
-**structure.sql must match prod.** A dev can accidentally commit a bad structure.sql if their local DB has vestigial columns from reverted PRs or undeployed migrations (e.g., dev adds a column, merges, then reverts the PR but the migration remains on main). If you notice `db/structure.sql` diverges from prod after a prod DB restore, flag it to Garry — the fix is a new migration to drop the orphaned columns, then commit the updated structure.sql. On your feature branch, `git checkout -- db/structure.sql` to silence noise from local DB restores.
+**structure.sql decision tree — NEVER blindly discard it:**
 
-**Rebase structure.sql rule:** `structure.sql` is a generated file — never hand-merge it. On conflict: `git checkout origin/main -- db/structure.sql`, then **always** run `bin/rails db:migrate` to regenerate it from the actual DB with all migrations (main's + branch's) applied. Commit the result. Skipping the migrate step causes CI to fail with "Migrations are pending."
+```
+structure.sql has uncommitted changes. What do I do?
+  │
+  ├─ Does this branch have migrations (db/migrate/*)?
+  │   │
+  │   YES → structure.sql changes are REAL. Commit them with the migration.
+  │   │     They reflect column adds/drops/alters from your branch's migrations.
+  │   │     Discarding them loses schema changes and breaks deploy.
+  │   │     (This bit us on PR #472 — voice_guide column drop was reverted by mistake.)
+  │   │
+  │   NO → Are the changes from a local DB restore (e.g., prod backup)?
+  │        │
+  │        YES → Discard: `git checkout -- db/structure.sql`
+  │        │     These are vestigial columns from prod that don't belong on this branch.
+  │        │
+  │        NO → Investigate. Run `git diff db/structure.sql` and understand every line.
+  │              If changes come from orphaned migrations on main (reverted PRs where
+  │              the migration stayed), flag to Garry — fix is a new migration to drop
+  │              the orphaned columns, then commit the updated structure.sql.
+```
+
+**Rebase structure.sql rule:** `structure.sql` is a generated file — never hand-merge it. On conflict: `git checkout origin/main -- db/structure.sql`, then **always** run `bin/rails db:migrate` to regenerate it from the actual DB with all migrations (main's + branch's) applied. Commit the result. Skipping the migrate step causes CI to fail with "Migrations are pending." (This caused a production-impacting miss on PR #404.)
 
 ### Workspaces & Database
 > **Full setup docs:** See [MAINTENANCE.md](MAINTENANCE.md#workspace-management)
@@ -333,4 +356,4 @@ npm run test 2>&1 | tee tmp/last_npm_test.log | tail -10
 - **"run smoke"** = `API_SMOKE=1 bin/test-lane test/smoke/`
 - **"run all"** = all of the above (use 2 lanes for rails + evals simultaneously)
 
-**After running evals:** Check the cost dashboard printed at the end of the run. The HTML version is written to `/tmp/eval_cost_dashboard.html`. Include the cost summary when reporting eval results.
+**After running evals:** Follow the MANDATORY Eval Analysis Workflow in [docs/EVALS.md](docs/EVALS.md). Every run requires: input/output diff analysis, per-case score table with deltas, rating (strong improvement / net positive / neutral / net negative / regression), next steps, and cost summary. Check the cost dashboard printed at the end of the run (`/tmp/eval_cost_dashboard.html`).

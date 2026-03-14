@@ -43,7 +43,7 @@ class VoiceExtractionServiceTest < ActiveSupport::TestCase
     VoiceExtractionService.new(@voice).extract!
     @voice.reload
 
-    assert_equal "Detailed guide for writing", @voice.voice_guide
+    assert_equal "Detailed guide for writing", @voice.voice_dna["writing_guide"]
     assert_equal "Avoid jargon", @voice.vocabulary_rules
     assert_equal "Handle weak sources by finding contrast", @voice.edge_case_guidance
     assert_equal ["never say this"], @voice.banned_phrases

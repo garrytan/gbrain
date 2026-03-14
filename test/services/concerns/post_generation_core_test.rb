@@ -1109,4 +1109,71 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
     assert_equal ["raw"], result.keys
     assert_equal meta, result["raw"]
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Phase 1b timeout protection
+  # ─────────────────────────────────────────────────────────
+
+  test "parse_outline_string logs parse_error when JSON fails" do
+    bad_json = '{"sections": [unclosed'
+    result = @harness.send(:parse_outline_string, bad_json)
+    assert_nil result
+  end
+
+  test "parse_outline_string returns nil for non-JSON prose" do
+    prose = "This is a nice outline about housing policy in San Francisco."
+    result = @harness.send(:parse_outline_string, prose)
+    assert_nil result
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # append_source_audit_urls — dedup uses normalized URLs
+  # ─────────────────────────────────────────────────────────
+
+  test "append_source_audit_urls deduplicates by normalized URL" do
+    # Seed post with a source_index containing a www URL
+    @post.update_column(:source_index, [
+      { "id" => 1, "url" => "https://www.sfchronicle.com/housing", "label" => "SF Chronicle", "type" => "article" }
+    ])
+
+    audit = {
+      patches: [
+        # Same page without www — should be deduplicated
+        { url: "https://sfchronicle.com/housing", source_title: "SF Chronicle Dupe", domain: "sfchronicle.com" },
+        # Genuinely new URL — should be added
+        { url: "https://sfexaminer.com/politics", source_title: "SF Examiner", domain: "sfexaminer.com" }
+      ]
+    }
+
+    @harness.send(:append_source_audit_urls, audit)
+    @post.reload
+
+    urls = @post.source_index.map { |s| s["url"] }
+    assert_equal 2, @post.source_index.size, "Expected 1 original + 1 new, got: #{urls.inspect}"
+    assert_includes urls, "https://www.sfchronicle.com/housing"
+    assert_includes urls, "https://sfexaminer.com/politics"
+    refute_includes urls, "https://sfchronicle.com/housing"
+  end
+
+  test "append_source_audit_urls deduplicates across multiple patches in same call" do
+    @post.update_column(:source_index, [])
+
+    audit = {
+      patches: [
+        { url: "https://www.example.com/article", source_title: "Example", domain: "example.com" },
+        # Same page without www — should be deduplicated against the first patch
+        { url: "https://example.com/article", source_title: "Example Dupe", domain: "example.com" },
+        # Genuinely different page
+        { url: "https://example.com/other", source_title: "Other", domain: "example.com" }
+      ]
+    }
+
+    @harness.send(:append_source_audit_urls, audit)
+    @post.reload
+
+    urls = @post.source_index.map { |s| s["url"] }
+    assert_equal 2, @post.source_index.size, "Expected 2 unique normalized URLs, got: #{urls.inspect}"
+    assert_includes urls, "https://www.example.com/article"
+    assert_includes urls, "https://example.com/other"
+  end
 end

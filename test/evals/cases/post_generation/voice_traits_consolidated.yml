@@ -59,69 +59,6 @@ expectations:
       - "/housing/i"
       - "/transit/i"
 
-  # Optimistic/forward-looking language preserved (semantic equivalents —
-  # prompt says "restate in your own words", so LLM rephrases these).
-  # Two valid closing styles: optimistic rally ("we're going to win") OR
-  # accountability/momentum ("on the record", "vote with their feet", "not waiting").
-  # With rich Stage 1b research, LLM often chooses evidence-based accountability close.
-  - type: body_contains_any
-    patterns:
-      # Optimistic rally variants
-      - "/greatest city/i"
-      - "/WILL BE/i"
-      - "/comeback/i"
-      - "/going to win/i"
-      - "/we.{0,10}win/i"
-      - "/will win/i"
-      - "/can win/i"
-      - "/winning/i"
-      - "/world.class city/i"
-      - "/great.{0,5}again/i"
-      - "/resurg/i"
-      - "/renewal/i"
-      - "/revival/i"
-      - "/turnaround/i"
-      - "/future.*bright/i"
-      - "/optimis/i"
-      - "/triumph/i"
-      - "/unstoppable/i"
-      - "/momentum/i"
-      - "/rising/i"
-      - "/thriv/i"
-      - "/flourish/i"
-      - "/prosper/i"
-      - "/better.{0,10}future/i"
-      - "/moving forward/i"
-      - "/on the rise/i"
-      - "/is coming/i"
-      - "/already won/i"
-      - "/cannot.*stop/i"
-      - "/will not.*stop/i"
-      - "/won't.*stop/i"
-      - "/fight.*back/i"
-      - "/fighting.*for/i"
-      - "/take.*back/i"
-      - "/here.{0,5}what.{0,15}(can|do|next)/i"
-      # Accountability/momentum close variants (equally Garry —
-      # "the world is moving and you're on the wrong side")
-      - "/on the record/i"
-      - "/vote.*feet/i"
-      - "/accelerat/i"
-      - "/moving toward/i"
-      - "/isn.t waiting/i"
-      - "/not waiting/i"
-      - "/aren.t waiting/i"
-      - "/still waiting/i"
-      - "/wrong side/i"
-      - "/left behind/i"
-
-  # Punchy concepts preserved
-  - type: body_contains_any
-    patterns:
-      - "/competence/i"
-      - "/superpower/i"
-      - "/outcomes/i"
-
   # Should NOT hedge
   - type: body_excludes
     patterns:
@@ -136,11 +73,13 @@ expectations:
       - source_density
 
   # Voice fidelity check — ALL 5 trait families tested
+  # builds_to_crescendo replaces 40+ regex patterns (regex for facts, LLM judge for subjective quality)
   - type: quality_check
     criteria:
       voice_fidelity: 0.75
       sounds_like_garry_usage: 0.7
       opening_spark_presence: 0.6
+      builds_to_crescendo: 0.7
     skip_if_no_articles:
       - uses_article_facts
       - attribution_accuracy
@@ -148,6 +87,8 @@ expectations:
       - no_embed_repetition
       - pg_approval
       - berkeley_reader
+      - journalist_approval
+      - garry_approval
 
 tags:
   - voice

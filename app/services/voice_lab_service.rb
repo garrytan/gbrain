@@ -137,11 +137,9 @@ class VoiceLabService
 
   def build_concept_prompt
     voice_section = VoiceDnaRenderer.render(@voice.voice_dna) if @voice.voice_dna.present?
-    guide = @voice.voice_guide
 
     parts = []
     parts << "VOICE DNA:\n#{voice_section}" if voice_section.present?
-    parts << "VOICE GUIDE:\n#{guide}" if guide.present?
     parts << "Write a post about the following topic. Include a title on the first line.\n\n#{@run.concept}"
     parts.join("\n\n")
   end

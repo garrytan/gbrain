@@ -29,3 +29,5 @@ expectations:
       sounds_like_garry_usage: 0.5
       opening_spark_presence: 0.5
       berkeley_reader: 0.5
+      journalist_approval: 0.5
+      garry_approval: 0.5

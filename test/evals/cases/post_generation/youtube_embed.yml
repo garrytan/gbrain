@@ -58,3 +58,5 @@ expectations:
       voice_fidelity: 0.7
       valid_structure: 0.9
       berkeley_reader: 0.5
+      journalist_approval: 0.5
+      garry_approval: 0.5

@@ -44,6 +44,11 @@ expectations:
       - closing
       - cta_recommendation
 
+  # Citation integrity — all body URLs must come from source index
+  - type: urls_from_sources
+    allow_tweets: true
+    allow_internal: true
+
   # Outline sources cited — 50% ratio
   - type: outline_sources_cited
     min_ratio: 0.50
@@ -65,3 +70,5 @@ expectations:
       sounds_like_garry_usage: 0.5
       opening_spark_presence: 0.5
       berkeley_reader: 0.5
+      journalist_approval: 0.5
+      garry_approval: 0.5

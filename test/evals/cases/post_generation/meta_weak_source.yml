@@ -23,3 +23,7 @@ expectations:
 
   # If meta is provided, validate structure (don't require it)
   - type: has_meta_feedback
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5

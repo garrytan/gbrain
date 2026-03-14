@@ -909,6 +909,8 @@ class PostGenerationEvalRunner
       evaluate_source_audit_ran(expectation, post)
     when "discover_related_content_called"
       evaluate_discover_related_content_called(expectation, post)
+    when "urls_from_sources"
+      evaluate_urls_from_sources(expectation, post)
     else
       { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
     end
@@ -1970,6 +1972,39 @@ class PostGenerationEvalRunner
 
     unless tool_log.any? { |entry| entry["tool"] == "discover_related_content" }
       return { type: :discover_related_content_called, error: "discover_related_content tool was not called during Phase 1 research (checked tool_log)" }
+    end
+
+    nil
+  end
+
+  # Verify all markdown link URLs in the post body come from the source index
+  # or are in the allowed set (tweets, internal). Catches URL hallucination.
+  def evaluate_urls_from_sources(expectation, post)
+    body = post.body
+    return nil if body.blank?
+
+    source_index = post.source_index || []
+    return nil if source_index.blank? && expectation["skip_if_no_sources"]
+
+    normalize = ->(u) { PostSourceFinderService.normalize_url(u) }
+    allowed_urls = Set.new(source_index.map { |s| normalize.call(s["url"] || s[:url]) }.compact)
+    allow_tweets = expectation.fetch("allow_tweets", true)
+    allow_internal = expectation.fetch("allow_internal", true)
+
+    # Extract all markdown link URLs from body
+    body_urls = body.scan(/\[[^\]]+\]\((https?:\/\/[^)]+)\)/).flatten
+
+    bad_urls = body_urls.reject do |url|
+      allowed_urls.include?(normalize.call(url)) ||
+        (allow_tweets && url.match?(%r{(?:twitter\.com|x\.com)/\w+/status/})) ||
+        (allow_internal && url.match?(%r{garryslist\.org}))
+    end
+
+    if bad_urls.any?
+      return {
+        type: :urls_from_sources,
+        error: "#{bad_urls.length} URL(s) not in source index: #{bad_urls.first(5).join(', ')}#{bad_urls.length > 5 ? '...' : ''}"
+      }
     end
 
     nil

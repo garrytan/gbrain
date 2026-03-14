@@ -277,7 +277,7 @@ class XThreadPromptBuilder
 
     # Voice — from WritingVoice or hardcoded Garry fallback
     if voice_source
-      parts << resolved_voice_dna
+      parts << voice_dna
       x_voice = resolved_x_thread_voice
       parts << "\n## X/Twitter Voice\n#{x_voice}" if x_voice.present?
       banned = resolved_banned_phrases

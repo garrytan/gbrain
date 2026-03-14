@@ -16,7 +16,7 @@ class VoiceDnaDriftTest < ActiveSupport::TestCase
     @voice = writing_voices(:garry_voice)
     @concern = Object.new.extend(GarryVoiceConcern)
     @rendered = VoiceDnaRenderer.render(@voice.voice_dna)
-    @garry_dna = @concern.voice_dna
+    @garry_dna = @concern.default_voice_dna
   end
 
   test "voice_dna has all required keys present and non-empty" do

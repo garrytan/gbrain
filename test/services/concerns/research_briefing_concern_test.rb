@@ -294,9 +294,81 @@ class ResearchBriefingConcernTest < ActiveSupport::TestCase
     output = @formatter.format_research_briefing
 
     assert_includes output, "[statistic] 142 hydrants"
-    assert_includes output, "(Source: https://latimes.com/fires/hydrants)"
+    assert_includes output, "(Source: LA Times)"
     assert_includes output, "[quote] We knew the pipes were failing"
     assert_includes output, "Anselmo Collins"
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Advocacy organization flagging
+  # ─────────────────────────────────────────────────────────
+
+  test "flags advocacy org source URL in formatted output" do
+    briefing = full_briefing
+    briefing["sections"][0]["items"] << {
+      "type" => "claim",
+      "content" => "GrowSF endorsed the measure",
+      "source_url" => "https://growsf.org/endorsements",
+      "source_label" => "GrowSF"
+    }
+    @formatter.research_briefing = briefing
+    @formatter.outline = outline_with_sections
+    output = @formatter.format_research_briefing
+
+    assert_includes output, "ADVOCACY: GrowSF (center-right political committee)"
+  end
+
+  test "does not flag non-advocacy source URL" do
+    @formatter.research_briefing = full_briefing
+    @formatter.outline = outline_with_sections
+    output = @formatter.format_research_briefing
+
+    refute_includes output, "ADVOCACY"
+  end
+
+  test "does not crash on malformed source URL" do
+    briefing = full_briefing
+    briefing["sections"][0]["items"] << {
+      "type" => "claim",
+      "content" => "Some fact",
+      "source_url" => "not a url at all ://",
+      "source_label" => "Unknown"
+    }
+    @formatter.research_briefing = briefing
+    output = @formatter.format_research_briefing
+
+    assert_kind_of String, output
+    refute_includes output, "ADVOCACY"
+  end
+
+  test "flags subdomain of advocacy org" do
+    briefing = full_briefing
+    briefing["sections"][0]["items"] << {
+      "type" => "claim",
+      "content" => "Blog post from GrowSF",
+      "source_url" => "https://blog.growsf.org/some-post",
+      "source_label" => "GrowSF Blog"
+    }
+    @formatter.research_briefing = briefing
+    @formatter.outline = outline_with_sections
+    output = @formatter.format_research_briefing
+
+    assert_includes output, "ADVOCACY: GrowSF"
+  end
+
+  test "does not flag similar domain that is not advocacy org" do
+    briefing = full_briefing
+    briefing["sections"][0]["items"] << {
+      "type" => "claim",
+      "content" => "Not actually GrowSF",
+      "source_url" => "https://notgrowsf.org/article",
+      "source_label" => "Not GrowSF"
+    }
+    @formatter.research_briefing = briefing
+    @formatter.outline = outline_with_sections
+    output = @formatter.format_research_briefing
+
+    refute_includes output, "ADVOCACY: GrowSF"
   end
 
   # ─────────────────────────────────────────────────────────
@@ -307,7 +379,7 @@ class ResearchBriefingConcernTest < ActiveSupport::TestCase
     @formatter.research_briefing = full_briefing
     output = @formatter.format_research_briefing
 
-    assert_includes output, "Every statistic or factual claim MUST include its source URL"
+    assert_includes output, "Every statistic or factual claim MUST be cited using"
     assert_includes output, "Research Gaps listed above"
     assert_includes output, "Use ALL matched evidence"
   end

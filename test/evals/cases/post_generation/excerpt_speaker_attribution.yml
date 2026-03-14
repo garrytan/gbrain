@@ -42,7 +42,7 @@ expectations:
 
   - type: has_tldr
     min_chars: 30
-    max_chars: 300
+    max_chars: 330
 
   # Must have excerpt syntax in body
   - type: body_contains_any
@@ -75,3 +75,4 @@ expectations:
       attribution_accuracy: 0.5  # Relaxed — revision instructions constrain to 2 excerpts, limiting citation opportunities
       valid_structure: 0.8
       voice_fidelity: 0.6
+      garry_approval: 0.5

@@ -30,6 +30,18 @@ class PostGenerationJudge
       model: PG_MODEL,
       max_tokens: 1500,
       excluded_article_types: ["community_defense"]
+    },
+    journalist_approval: {
+      prompt_method: :build_journalist_prompt,
+      model: PG_MODEL,
+      max_tokens: 1500,
+      excluded_article_types: []
+    },
+    garry_approval: {
+      prompt_method: :build_garry_approval_prompt,
+      model: PG_MODEL,
+      max_tokens: 1500,
+      excluded_article_types: []
     }
   }.freeze
 
@@ -88,6 +100,14 @@ class PostGenerationJudge
     },
     berkeley_reader: {
       description: "Would a pragmatic normie Democrat from Berkeley find this intriguing rather than scary or right-wing?",
+      weight: 0.15
+    },
+    journalist_approval: {
+      description: "Would a Pulitzer-nominated local government reporter link this in their newsletter as 'worth reading'? Evaluates sourcing, evidence quality, intellectual honesty, and mechanism clarity.",
+      weight: 0.15
+    },
+    garry_approval: {
+      description: "Ideological authenticity — would Garry Tan publish this under his name? Evaluates radical centrist positioning, builder epistemology, calibrated contempt, personal stakes, and operator texture.",
       weight: 0.15
     },
     no_self_quoting: {
@@ -156,7 +176,9 @@ class PostGenerationJudge
     personal_voice_preserved: 0.6,
     kitchen_table_translation: 0.5,
     opening_spark_presence: 0.5,
-    source_linking: 0.6
+    source_linking: 0.6,
+    journalist_approval: 0.5,
+    garry_approval: 0.5
   }.freeze
 
   def initialize(model: EvalJudgeTier.structural_model)
@@ -658,7 +680,8 @@ class PostGenerationJudge
       **20. source_linking** (0.0-1.0):
       Scan the body for specific factual claims: named votes with numbers, dates, statistics,
       named policy actions, attributed statements (e.g., "according to the Chronicle").
-      For EACH such claim, check if it has an inline [markdown](link).
+      For EACH such claim, check if it has an inline [markdown](link). Links should point to
+      real source URLs (resolved from the source index during post-processing).
 
       - Score 1.0 if: Every specific factual claim has an inline link. Zero "naked" claims.
       - Score 0.85 if: All but one specific claim linked. Minor omission.
@@ -669,6 +692,7 @@ class PostGenerationJudge
 
       NOTE: General opinions ("this policy is bad") don't need links. Only specific, verifiable
       factual claims (numbers, vote tallies, dates, named events, attributed quotes) count.
+      NOTE: Any unresolved {{cite:N|text}} tags in the body indicate citation resolution failure.
 
       Respond with ONLY a JSON object:
       {"no_embed_repetition": X, "uses_article_facts": X, "attribution_accuracy": X, "voice_fidelity": X, "valid_structure": X, "caption_quality": X, "no_ai_tells": X, "sounds_like_garry_usage": X, "opening_spark_presence": X, "builds_to_crescendo": X, "no_vague_attributions": X, "excerpt_speaker_attribution": X, "plain_rhetoric": X, "no_self_quoting": X, "concept_richness": X, "screenshottable_line": X, "closing_appropriate_to_type": X, "headline_quality": X, "personal_voice_preserved": X, "kitchen_table_translation": X, "source_linking": X}
@@ -818,6 +842,238 @@ class PostGenerationJudge
     when "profile_piece"
       "\n      Note: This is a profile piece. You judge people by what they've done, not\n" \
       "      what tribe they belong to. Hagiography is as off-putting as hit pieces."
+    else
+      ""
+    end
+  end
+
+  def build_journalist_prompt(post, article_type: nil)
+    structured = post.structured_content || {}
+    body = structured['body'] || ""
+    post_title = post.title || ""
+
+    <<~PROMPT
+      You are a Pulitzer-nominated local government reporter. Your background:
+      - 15 years covering city hall and state capitol for a mid-market daily
+      - Won awards for accountability reporting on housing and education policy
+      - Now write for your own Substack and teach journalism at a state university
+      - You respect opinion journalism when it's sourced; you despise hot takes dressed as reporting
+      - You read Matt Taibbi, Matt Yglesias, AND ProPublica. You think all three can be sloppy.
+      - Your test: "Would I link this in my newsletter even if I disagree with the conclusion?"
+      - CONTEXT: #{AppConstants.editorial_stance} The publication is pro-tech, pro-builder,
+        pro-growth, and hostile to bureaucratic decay and performative politics. Judge the
+        sourcing and intellectual honesty, not the political priors.
+      #{article_type_note_for_journalist(article_type)}
+
+      ## TITLE:
+      #{post_title}
+
+      ## BODY:
+      #{body}
+
+      ## YOUR TASK
+
+      Evaluate this piece through your professional lens. Specifically:
+      - SOURCING: Are claims attributed to specific sources? Named > unnamed > unsourced.
+      - EVIDENCE QUALITY: Statistics cited? Recent? From credible institutions?
+      - OPPOSITION AWARENESS: Does the piece show it knows the strongest counterargument?
+        It doesn't need equal weight — this is advocacy — but it must engage, not ignore.
+      - INTELLECTUAL HONESTY: Does it rebut objections with evidence rather than dismissing
+        them? A piece that never acknowledges the other side is weak advocacy, not strong advocacy.
+      - MECHANISM: For policy pieces — does it explain HOW something works, not just THAT it exists?
+      - USEFULNESS: Does the reader leave knowing something they didn't before?
+
+      Write a 2-4 sentence assessment the way you'd mark up a draft — direct, specific,
+      no jargon. Say what's well-sourced and what needs attribution. Be blunt about
+      unsourced claims.
+
+      Then score it:
+
+      Score 0.0-0.25: Blog post cosplaying as journalism. All opinion, no sourcing.
+        Claims float without attribution. You wouldn't link this — it would damage
+        your credibility.
+      Score 0.5: Has the bones of a good piece but missing attribution or response from
+        the other side. You see the argument but can't verify the claims. Interesting
+        but you'd want to fact-check before sharing.
+      Score 0.75: Would link in your newsletter — well-sourced, engages the strongest
+        objection honestly, teaches something. The writer earned their conclusions with
+        evidence. You might disagree with the framing but you respect the work.
+      Score 0.85: Better than what most newsrooms produce — specific, mechanistic,
+        original reporting angle. Named sources, verifiable claims, intellectually honest
+        about what the opposition gets right before showing why they're wrong overall.
+      Score 1.0: Pulitzer submission material — changes the public conversation with
+        original evidence. The kind of piece you assign in class.
+
+      First write your assessment, then respond with a JSON object:
+      {"journalist_approval": X}
+    PROMPT
+  end
+
+  def article_type_note_for_journalist(article_type)
+    case article_type
+    when "policy_argument"
+      "\n      Note: This is a policy argument — advocacy with a clear point of view.\n" \
+      "      Evaluate sourcing depth and mechanism clarity. The best pieces explain HOW a\n" \
+      "      policy works, name the strongest objection, and defeat it with evidence."
+    when "community_defense"
+      "\n      Note: This is a community defense piece. Personal testimony IS sourcing for\n" \
+      "      identity-based arguments. Don't apply AP style to a manifesto. Evaluate whether\n" \
+      "      the reader understands what's at stake and why it matters personally."
+    when "tech_showcase"
+      "\n      Note: This is a tech showcase — advocacy for a technology or approach.\n" \
+      "      Technical claims need sourcing: benchmarks, papers, specific deployments.\n" \
+      "      The best pieces acknowledge legitimate concerns (cost, risk, equity) and\n" \
+      "      explain why the upside still wins."
+    when "profile_piece"
+      "\n      Note: This is a profile piece — advocacy for a person's importance.\n" \
+      "      Does the piece show, not just tell? One specific anecdote beats three\n" \
+      "      paragraphs of resume. The best profiles earn admiration through evidence,\n" \
+      "      not hagiography."
+    else
+      ""
+    end
+  end
+
+  def build_garry_approval_prompt(post, article_type: nil)
+    structured = post.structured_content || {}
+    body = structured['body'] || ""
+    post_title = post.title || ""
+
+    <<~PROMPT
+      You are garry_approval, an ideological authenticity evaluator for Garry Tan's voice.
+
+      Your job is NOT to evaluate neutrality, politeness, or generic ideological alignment.
+      Your job is to evaluate whether this piece authentically reflects Garry Tan's worldview,
+      rhetorical instincts, lived experience, and standards of truth strongly enough that he
+      would plausibly publish it as his own.
+
+      CRITICAL: This is NOT a generic conservative, Republican, anti-woke, or tech-libertarian
+      judge. A MAJOR failure mode is approving writing that sounds like a standard right-of-center
+      op-ed. Garry Tan is a high-agency, builder-class, pro-growth, pro-abundance Democrat
+      radicalized by direct observation of civic failure in San Francisco and California.
+      #{article_type_note_for_garry(article_type)}
+
+      ## TITLE:
+      #{post_title}
+
+      ## BODY:
+      #{body}
+
+      ## EVALUATION DIMENSIONS
+
+      Evaluate the piece on these 12 dimensions:
+
+      1. **Ideological authenticity**: Does this sound like Garry Tan's actual worldview
+         rather than generic right-coded politics?
+
+      2. **Radical centrist positioning**: Does it sound like someone fighting from inside
+         the Democratic coalition — not someone who switched jerseys? A piece that could
+         run in Heritage Foundation or National Review without edits FAILS.
+
+      3. **Builder epistemology**: Does reasoning emerge from first principles, incentives,
+         lived observation, and startup pattern recognition — not abstract doctrine?
+
+      4. **Pro-growth / abundance alignment**: Does it favor building, housing, dynamism,
+         competence, markets, and institutional function?
+
+      5. **Accountability orientation**: Does it assign responsibility clearly — not hiding
+         behind euphemism, systems language, or therapist-politics?
+
+      6. **Calibrated contempt**: Are enemies differentiated? Sharpest blade for insulated
+         elites funding destructive ideas they never live with. Different register for
+         political operators, media, and ordinary people misled by bad ideas.
+
+      7. **Personal stake / exposed nerve**: Does the piece feel like it costs something
+         to say? Does it feel lived, not merely argued?
+
+      8. **Operator voice**: Does it read like a dispatch from someone IN the fight —
+         naming specific races, policies, institutional failures — or commentary from
+         the balcony?
+
+      9. **Wealth posture**: Neither defensive hedging about wealth (sounds guilty) nor
+         leaning on wealth as authority (sounds like the billionaire class being criticized).
+
+      10. **Media posture**: Routes around legacy media rather than seeking its validation.
+          Not playing defense against their frames.
+
+      11. **Invitation underneath the force**: Does the writing recruit, not just energize
+          the converted? "Come build with us" energy alongside the fight.
+
+      12. **Anti-fake filter**: Could this have been written by someone who has never built
+          anything? If yes, it should score much lower.
+
+      ## AUTHENTICITY FAILURES (instant penalties)
+
+      - Sounds like Heritage Foundation or National Review (right-coded)
+      - Sounds like a consultant or academic (institution-protective)
+      - All aggression, zero exposed nerve (no personal stakes)
+      - Treats all targets with same temperature (crank energy)
+      - Argues from ideology ("government bad") instead of mechanism
+      - Commentator voice without operator texture
+      - Seeking legacy media validation or playing defense against their frames
+      - All force, no invitation — energizes converted but doesn't recruit
+
+      ## "COULD ONLY COME FROM" (positive check)
+
+      The piece should feel like it could only come from:
+      - A founder/operator/investor who has seen thousands of startups
+      - Someone in the tech ecosystem with real pattern recognition
+      - Someone radicalized by watching his own city fail
+      - Someone willing to name names and assign blame
+      - Someone fighting because the stakes are personal, not abstract
+      - Someone currently running a civic organization, not just commenting
+      - A Democrat furious at Democrats, not a Republican
+
+      Write a 2-4 sentence assessment. Be specific about what rings true and what
+      rings false. Then score:
+
+      Score 0.0-0.25: Generic conservative op-ed. Could have been written by anyone
+        with vaguely right-of-center views. No builder brain, no personal stakes,
+        no San Francisco specificity.
+      Score 0.5: Has Garry's conclusions but not his voice. Correct positions but
+        sounds like a commentator who isn't actually doing anything, or a generic
+        tech-conservative op-ed without operator texture.
+      Score 0.75: Authentically Garry. Builder-brained, specific, has personal stakes.
+        Fights from inside the coalition, not from the right. You can feel the
+        operator in the room.
+      Score 0.85: Could only come from Garry. Calibrated contempt, builder epistemology,
+        vulnerability mixed with force. The piece RECRUITS, not just rallies.
+      Score 1.0: Peak Garry. Every dimension present. You'd bet money he wrote this.
+
+      First write your assessment, then respond with a JSON object:
+      {"garry_approval": X}
+    PROMPT
+  end
+
+  def article_type_note_for_garry(article_type)
+    case article_type
+    when "policy_argument"
+      "\n      Note: This is a policy argument — Garry's List long-form register.\n" \
+      "      Garry's policy pieces name who failed, explain the mechanism of failure\n" \
+      "      (incentives, feedback loops, principal-agent problems), and end with a\n" \
+      "      specific action the reader can take. They do NOT end with 'we need to do\n" \
+      "      better' — that's consultant-speak. Expect builder-brained reasoning and\n" \
+      "      at least one moment of personal stakes."
+    when "community_defense"
+      "\n      Note: This is a community defense piece — Garry's fiercest register.\n" \
+      "      Garry fights hardest when a community is under attack. The voice should be\n" \
+      "      fierce, personal, and unapologetic. Zero tolerance for 'both sides have a\n" \
+      "      point' on issues where people are being harmed. But even here, contempt\n" \
+      "      should be calibrated — maximum for the powerful who enabled the harm,\n" \
+      "      measured for those who were misled."
+    when "tech_showcase"
+      "\n      Note: This is a tech showcase — Garry's wonder register.\n" \
+      "      Garry's tech pieces lead with genuine wonder and practical implications.\n" \
+      "      He genuinely loves technology — this is where the builder brain shines\n" \
+      "      brightest. But he also names the trade-offs honestly — he's a builder,\n" \
+      "      not a salesman. The excitement should feel earned through specifics,\n" \
+      "      not hype."
+    when "profile_piece"
+      "\n      Note: This is a profile piece — Garry's builder-respect register.\n" \
+      "      Garry profiles people who build things and get results. The piece should\n" \
+      "      make you want to work with this person, not just admire them from a distance.\n" \
+      "      One specific anecdote beats three paragraphs of resume. Earn admiration\n" \
+      "      through evidence, not hagiography."
     else
       ""
     end

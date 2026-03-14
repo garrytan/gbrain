@@ -9,6 +9,8 @@ class PostPromptBuilder
   TWEET_TRUNCATION_THRESHOLD = 280 # Twitter embeds truncate around this length
   ARTICLE_ROLES = %w[linked_article rag_discovered].freeze
 
+  attr_reader :source_index
+
   def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil, fact_check_corrections: nil, research_briefing: nil)
     @bundle = bundle
     @research = research || {}
@@ -20,6 +22,9 @@ class PostPromptBuilder
     @research_briefing = research_briefing
     @source_stats = nil
     @excluded_raw_content_ids = Set.new  # Sources whose raw_content was removed for budget
+    @source_index = []  # Populated by format_linked_articles_json as side effect
+    @source_index_urls = Set.new  # Dedup by normalized URL across all source types
+    @normalized_url_to_id = {}  # Built by format_linked_articles_json for O(1) source_id_for_url lookups
   end
 
   # Get all bundles (primary + associated)
@@ -96,12 +101,11 @@ class PostPromptBuilder
   # Token budget enforcement only trims linked article raw_content,
   # never the Instructions block. Reordering is safe.
   #
-  # NOTE: The closing discipline wording is a deliberate compromise between two eval
-  # personas: berkeley_reader (wants evidence-first, no campaign pitches) and voice_traits
-  # (wants optimistic energy preserved from source material). "EVIDENCE, not advocacy"
-  # caused the LLM to drop ALL optimistic language. The current wording threads this
-  # needle by banning generic advocacy while explicitly allowing evidence-backed conviction.
-  # See eval results from 2026-03-03 for the tradeoff analysis.
+  # NOTE: Closing discipline is voice-configurable via resolved_closing_discipline().
+  # Default lives in garry_closing_discipline() (GarryVoiceConcern). Per-voice overrides
+  # stored in channel_voices["closing"] (WritingVoice JSONB). The wording threads
+  # the needle between evidence-first (berkeley_reader) and optimistic energy (voice_traits)
+  # by banning generic advocacy while allowing evidence-backed conviction.
   #
   def build_full_prompt
     <<~PROMPT
@@ -147,7 +151,7 @@ class PostPromptBuilder
       #{voice_mandate_section}
       #{resolved_context_instructions(article_type: @outline&.dig(:article_type))}
 
-      #{resolved_voice_guide(article_type: @outline&.dig(:article_type))}
+      #{voice_dna}
 
       ### Title & Subtitle
 
@@ -234,8 +238,8 @@ class PostPromptBuilder
       quotes in these summaries have already been curated - use them.
 
       **PDF SOURCES:** When citing specific numbers, percentages, or findings from a PDF source,
-      create a markdown link: [the finding](pdf_url). Stating "the report says X" without a
-      hyperlink is NOT sufficient — the reader needs to be able to click through to verify.
+      use `{{cite:N|the finding}}` with the PDF's source number. Stating "the report says X" without a
+      citation is NOT sufficient — the reader needs to be able to click through to verify.
 
       #{format_length_guidance}
 
@@ -345,24 +349,34 @@ class PostPromptBuilder
       - Do NOT also embed it in the body - the hero position is sufficient
       - Use "watch" CTA type pointing to the YouTube URL
 
-      **INLINE CITATIONS (MANDATORY):**
-      When you use facts from the linked articles, you MUST cite with inline links:
-      - Format: `[Source Name](url)` or `According to [the Chronicle](url), ...`
+      **SINGLE-SOURCE / VIDEO-ONLY GUARDRAILS:**
+      When the primary content comes from one interview or video transcript:
+      - Statistics cited by the interviewee MUST be verified against the Source Index. If no
+        independent source confirms them, attribute to the speaker ("Andreessen claims") not as fact.
+      - An interview is ONE perspective. Signal this to the reader. Do not present it as a balanced account.
+
+      **INLINE CITATIONS (MANDATORY — USE {{cite:N}} FORMAT):**
+      #{format_source_index}
+      When you use facts from sources, you MUST cite them using `{{cite:N|link text}}` where N is the
+      source number from the Source Index above.
+      - Format: `{{cite:N|Source Name}}` or `According to {{cite:3|the Chronicle}}, ...`
       - You MUST include at least 2 inline citations if article content was provided
-      - NEVER cite sources whose content is NOT in "Linked Article Content"
+      - NEVER cite sources whose content is NOT in "Linked Article Content" or the Source Index
+      - NEVER write raw markdown links `[text](url)` — ALL external citations MUST use `{{cite:N|text}}`
+      - The ONLY exception is `{{tweet:URL}}` embeds which still use full URLs
 
       **OUTLINE SOURCES (MANDATORY):**
-      Each outline section has "Sources to cite" URLs. Every one of those URLs MUST appear as a
-      markdown link `[text](url)` in that section's body. If a section says to cite a tweet URL,
-      link to it: `[reported by @username](https://x.com/...)`. Do NOT state facts from these
-      sources without linking to them. An unlinked factual claim is an unsourced claim.
+      Each outline section lists source IDs to cite. Every listed source MUST appear as a
+      `{{cite:N|text}}` reference in that section's body. If a section says to cite a tweet source,
+      reference it: `{{cite:5|reported by @username}}`. Do NOT state facts from these
+      sources without citing them. An uncited factual claim is an unsourced claim.
 
       **CITING RELATED CONTEXT (MANDATORY):**
       When you use statistics, quotes, or claims from the "Related Context" section in Research Context:
-      - You MUST include an inline link to the source URL provided
-      - Format: `According to [David Friedberg](https://x.com/friedberg/...), 80-90% of billionaires...`
-      - Or: `[The SF Standard reports](https://sfstandard.com/...) that UC Berkeley economist Moretti expects...`
-      - NEVER use a statistic or quote from Related Context without linking to its source
+      - You MUST cite the source using `{{cite:N|text}}` with the matching source number
+      - Format: `According to {{cite:7|David Friedberg}}, 80-90% of billionaires...`
+      - Or: `{{cite:2|The SF Standard reports}} that UC Berkeley economist Moretti expects...`
+      - NEVER use a statistic or quote from Related Context without citing its source
       - This applies to third-party sources, expert quotes, polls, and specific numbers
 
       **WRITING QUALITY BAR (YOUR POST WILL BE JUDGED ON THIS):**
@@ -382,6 +396,10 @@ class PostPromptBuilder
          GOOD: "Santa Ana created a single-page permit application. LA requires 47 pages." (mechanism)
       6. **No cheerleading.** If a paragraph could be deleted and the argument still stands, it's filler.
       7. **Density over coverage.** A tight 200-word post with 5 facts beats a 500-word post with 2 facts padded.
+      8. **Anticipate and rebut for policy and opinion pieces.** If the piece criticizes a person, organization, or policy:
+         - Name the person being criticized and include their stated reasoning (even briefly)
+         - Show you know their strongest argument — then explain why you disagree
+         - This is advocacy, not journalism: engage the objection to defeat it, don't give it equal weight
 
       **STRICT FACTUAL GROUNDING PROTOCOL (CRITICAL):**
       1. **Zero Invention:** You may NOT invent statistics, specific event details, or quotes. Every claim must be directly supported by the provided context.
@@ -391,9 +409,9 @@ class PostPromptBuilder
       3. **Citation Integrity:** When using a {{verbatim}} tag, ensure context supports exactly that wording. Do not round up or exaggerate for narrative effect.
 
       **EXAMPLES OF GOOD CITATIONS:**
-      - `[The Chronicle reports](https://sfchronicle.com/...) that Kim launched her campaign with Bernie Sanders' endorsement`
-      - `According to [the article](https://...), her three policy proposals include a state insurance option`
-      - `She's the California director for [the Working Families Party](https://...)`
+      - `{{cite:1|The Chronicle reports}} that Kim launched her campaign with Bernie Sanders' endorsement`
+      - `According to {{cite:2|the article}}, her three policy proposals include a state insurance option`
+      - `She's the California director for {{cite:3|the Working Families Party}}`
 
       **ARTICLE EXCERPT CUTOUTS (REQUIRED FOR LONGER ARTICLES):**
       For each section, look for a short (20-50 words) to medium (50-200 words) segment from the Linked Article Content
@@ -466,22 +484,7 @@ class PostPromptBuilder
       manifesto moment. The reader followed the facts, sees the pattern, and your
       conclusion feels like the only logical one. This is where the gut-punch lines go.
 
-      **CLOSING DISCIPLINE:** Your final paragraph should land on a COMPELLING FACT or
-      EVIDENCE-BACKED CONVICTION — not a generic rally cry or campaign pitch. The strongest
-      closings combine evidence WITH voice: "San Jose's sheltered rate climbed 160% — that's
-      the case for Matt Mahan in one sentence" is evidence + opinion fused. "Go vote for X"
-      is a campaign email. The reader should close the tab convinced by data, not pressured
-      by rhetoric.
-
-      BUT: Optimistic energy, bold declarations, and "we're going to win" language are NOT
-      campaign pitches — they're Garry's voice. If the source has that energy, it belongs in
-      Act 3. The closing discipline prohibits GENERIC advocacy (campaign URLs, "sign up now"),
-      not authentic voice backed by evidence.
-
-      NEVER end with a campaign URL or website as a call-to-action. If the source includes
-      one, cite it mid-article as a reference. Position people as "what Democrats should be
-      doing" — not "not like other Democrats." One sentence of honest caveat about limitations
-      or criticism INCREASES credibility.
+      #{resolved_closing_discipline}
 
       **For article-based posts: USE 2-3 HEADERS (## Header) to organize by theme**
       Add context and depth FROM THE ARTICLES (with citations).
@@ -700,6 +703,10 @@ class PostPromptBuilder
     article_id = 1
     seen_urls = Set.new
 
+    # Reset source index (method may be called multiple times by token budget enforcement)
+    @source_index = []
+    @source_index_urls = Set.new
+
     all_bundles.each do |bundle|
       # Get linked articles and rag_discovered articles from bundle items
       # Order: linked_article first, then rag_discovered (budget enforcer trims from end)
@@ -778,8 +785,38 @@ class PostPromptBuilder
           entry[:word_count] = raw_content.split.length
         end
 
+        entry[:is_youtube] = true if article.youtube?
+
         articles << entry
         article_id += 1
+
+        # Side effect: populate source_index for {{cite:N|text}} resolution
+        if article.source_url.present?
+          label = [domain, article.title].compact.join(": ").truncate(80)
+          @source_index << { id: entry[:id], url: article.source_url, label: label, type: "article" }
+          @source_index_urls.add(PostSourceFinderService.normalize_url(article.source_url))
+        end
+      end
+    end
+
+    # Append research briefing sources (deduplicated by URL)
+    append_research_briefing_sources
+
+    # Append outline section sources (deduplicated by URL)
+    append_outline_sources
+
+    # Build O(1) lookup hash for source_id_for_url (used by format_outline)
+    @normalized_url_to_id = @source_index.each_with_object({}) do |s, h|
+      n = PostSourceFinderService.normalize_url(s[:url])
+      h[n] = s[:id] if n
+    end
+
+    # Compute YouTube primary source flag (>40% of total word count)
+    total_words = articles.sum { |a| a[:word_count].to_i }
+    if total_words > 0
+      articles.each do |a|
+        next unless a[:is_youtube]
+        a[:is_primary_source] = true if (a[:word_count].to_f / total_words) > 0.4
       end
     end
 
@@ -791,6 +828,136 @@ class PostPromptBuilder
   # Legacy method - kept for backwards compatibility
   def format_linked_articles
     format_linked_articles_json
+  end
+
+  # Append research briefing source URLs to @source_index (deduplicated).
+  # Called as part of format_linked_articles_json to maintain a single source registry.
+  def append_research_briefing_sources
+    return unless @research_briefing.is_a?(Hash)
+
+    briefing = @research_briefing.deep_symbolize_keys
+    sections = briefing[:sections]
+    return unless sections.is_a?(Array)
+
+    next_id = (@source_index.last&.dig(:id) || 0) + 1
+
+    sections.each do |section|
+      next unless section[:items].is_a?(Array)
+      section[:items].each do |item|
+        url = item[:source_url].to_s.presence
+        next unless url
+        normalized = PostSourceFinderService.normalize_url(url)
+        next if normalized && @source_index_urls.include?(normalized)
+
+        label = item[:source_label].to_s.presence || begin
+          URI.parse(url).host&.sub(/^www\./, "")
+        rescue StandardError
+          url.truncate(60)
+        end
+
+        @source_index << { id: next_id, url: url, label: label, type: "research" }
+        @source_index_urls.add(normalized)
+        next_id += 1
+      end
+    end
+
+    # Also index key_figures source URLs (rendered in prompt but previously uncitable)
+    key_figures = briefing[:key_figures]
+    if key_figures.is_a?(Array)
+      key_figures.each do |fig|
+        next unless fig[:source_urls].is_a?(Array)
+        fig[:source_urls].each do |url|
+          url = url.to_s.presence
+          next unless url
+          normalized = PostSourceFinderService.normalize_url(url)
+          next if normalized && @source_index_urls.include?(normalized)
+
+          label = fig[:name].to_s.presence || begin
+            URI.parse(url).host&.sub(/^www\./, "")
+          rescue StandardError
+            url.truncate(60)
+          end
+
+          @source_index << { id: next_id, url: url, label: label, type: "research" }
+          @source_index_urls.add(normalized)
+          next_id += 1
+        end
+      end
+    end
+  rescue StandardError => e
+    Rails.logger.warn "[PostPromptBuilder] Failed to append research briefing sources: #{e.message}"
+  end
+
+  # Append outline section source URLs to @source_index (deduplicated).
+  # Called as part of format_linked_articles_json to maintain a single source registry.
+  def append_outline_sources
+    return unless @outline.is_a?(Hash)
+
+    sections = @outline[:sections]
+    return unless sections.is_a?(Array)
+
+    next_id = (@source_index.last&.dig(:id) || 0) + 1
+
+    sections.each do |section|
+      next unless section[:sources].is_a?(Array)
+      section[:sources].each do |url|
+        url = url.to_s.strip
+        next if url.blank?
+        normalized = PostSourceFinderService.normalize_url(url)
+        next if normalized && @source_index_urls.include?(normalized)
+
+        label = if url.match?(%r{x\.com/\w+/status/|twitter\.com/\w+/status/})
+                  handle = url[%r{(?:x|twitter)\.com/(\w+)/status}, 1]
+                  "@#{handle} tweet"
+        else
+                  begin
+                    URI.parse(url).host&.sub(/^www\./, "")
+                  rescue StandardError
+                    url.truncate(60)
+                  end
+        end
+
+        @source_index << { id: next_id, url: url, label: label, type: "outline" }
+        @source_index_urls.add(normalized)
+        next_id += 1
+      end
+    end
+  rescue StandardError => e
+    Rails.logger.warn "[PostPromptBuilder] Failed to append outline sources: #{e.message}"
+  end
+
+  # Format the source index as a prompt section for the LLM.
+  # The LLM uses {{cite:N|link text}} to reference sources; post-processing resolves to [text](url).
+  def format_source_index
+    return "" if @source_index.empty?
+
+    lines = [
+      "## Source Index",
+      "Use `{{cite:N|link text}}` to cite sources inline. N = source number from this list.",
+      "NEVER write raw markdown links `[text](url)`. ALL external citations MUST use `{{cite:N|text}}`.",
+      "The only exception is `{{tweet:URL}}` embeds which still use full URLs.",
+      ""
+    ]
+
+    @source_index.each do |src|
+      type_tag = case src[:type]
+                 when "article" then "Article"
+                 when "research" then "Research"
+                 when "outline" then "Outline"
+                 else "Source"
+      end
+      lines << "#{src[:id]}. [#{type_tag}] #{src[:label]} — #{src[:url]}"
+    end
+
+    lines << ""
+    lines.join("\n")
+  end
+
+  # Look up the source index ID for a given URL (used by format_outline to replace raw URLs).
+  # Uses normalized comparison (strips www., lowercases host) to handle URL variants.
+  def source_id_for_url(url)
+    normalized = PostSourceFinderService.normalize_url(url)
+    normalized && @normalized_url_to_id[normalized]
   end
 
   # Clean article content by removing common junk patterns.
@@ -1477,7 +1644,12 @@ class PostPromptBuilder
       parts << "**Key points to expand (100-150 words per section):**"
       section[:key_points]&.each { |point| parts << "- #{point}" }
       if section[:sources].present?
-        parts << "**Sources to cite (MUST appear as markdown links in this section):** #{section[:sources].join(', ')}"
+        # Map raw URLs to cite IDs where possible, fall back to raw URL
+        cite_refs = section[:sources].map do |url|
+          sid = source_id_for_url(url)
+          sid ? "{{cite:#{sid}|...}}" : url
+        end
+        parts << "**Sources to cite (MUST appear as {{cite:N|text}} in this section):** #{cite_refs.join(', ')}"
       end
       if section[:suggested_media_id].present?
         if section[:suggested_media_caption].present?
@@ -1706,6 +1878,31 @@ class PostPromptBuilder
 
         Do NOT end a policy article with a rhetorical question. Questions dodge the responsibility
         of taking a position. End with a statement.
+
+        **OPPOSITION ENGAGEMENT (MANDATORY FOR POLICY ARGUMENT):**
+        Every policy argument MUST show awareness of the strongest objection — then explain
+        why it's wrong. If the piece names someone as a problem, their stated reasoning MUST
+        appear — so you can dismantle it. #{AppConstants.editorial_stance}
+
+        **OPPOSITION ENGAGEMENT TIERS:**
+
+        BAD (ignores opposition, scores 0.4):
+        > The charter reform measures would fix San Francisco's broken government.
+        > Mayor Lurie and Board President Mandelman have the right plan.
+        (No opposing view mentioned. Reads like a press release.)
+
+        BETTER (acknowledges but doesn't rebut, scores 0.7):
+        > Critics argue the measures concentrate too much power in the mayor's office.
+        > But the current system clearly isn't working.
+        (Opposition named but dismissed without evidence. Weak advocacy.)
+
+        BEST (names strongest objection + dismantles with evidence, scores 1.0):
+        > The strongest objection is that Measure 1 concentrates power dangerously —
+        > the Police Commission exists precisely because SFPD abused its authority
+        > in the 1990s. But the commission hasn't fired a chief since 2002, and the
+        > 16-month average vacancy for department heads suggests the diffusion of
+        > authority is itself the danger now.
+        (Engages the real objection, acknowledges its validity, then defeats it with specific evidence.)
       TYPE
     end
   end

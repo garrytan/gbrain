@@ -223,7 +223,7 @@ module Admin
 
       def voice_params
         permitted = params.require(:writing_voice).permit(
-          :name, :status, :is_primary, :voice_guide, :edge_case_guidance,
+          :name, :status, :is_primary, :edge_case_guidance,
           :banned_phrases_text, :banned_vocabulary_text,
           :writer_name, :writer_aliases_text, :writer_x_username, :synthesis_instructions,
           voice_dna: {}, voice_dna_lists: {}, channel_voices: {},

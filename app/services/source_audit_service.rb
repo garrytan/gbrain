@@ -145,16 +145,18 @@ class SourceAuditService
         best = result[:results]
           &.reject { |r| blocked.any? { |d| r[:url]&.include?(d) } }
           &.reject { |r| @existing_urls.include?(r[:url]) }
+          &.reject { |r| AppConstants.advocacy_org_for_url(r[:url]) }
           &.select { |r| r[:score].to_f >= min_score }
-          &.first
+          &.find { |r| verify_snippet_supports_claim(claim[:factual_core], r[:content]) }
 
-        # Captain fallback when Exa finds no match
+        # Captain fallback when Exa finds no match (top-1 only — last-resort, not worth multi-result cost)
         if best.nil? && CaptainService.available?
           begin
             captain = CaptainService.search_all(query, limit_per_dataset: 1, caller_name: "source_audit", caller_context: @post_id ? "post_#{@post_id}" : nil)
             best = captain[:results]&.first&.then { |r|
               { title: r[:title], url: r[:url], content: r[:snippet], published_date: r[:date], score: 0.0 }
             }
+            best = nil unless best.nil? || verify_snippet_supports_claim(claim[:factual_core], best[:content])
           rescue CaptainService::Error
             # Silent — Exa already failed, Captain is best-effort
           end
@@ -174,6 +176,27 @@ class SourceAuditService
       results[key] = value
     end
     results
+  end
+
+  # Semantic verification: does the snippet actually support the claim?
+  # Self-contained rescue — fails open (returns true) on any error.
+  def verify_snippet_supports_claim(claim_text, snippet)
+    return true if snippet.blank?
+
+    response = @llm.chat(
+      messages: [{ role: :user, content: "Does this snippet support this specific claim? Answer YES or NO only.\n\nClaim: #{claim_text}\n\nSnippet: #{snippet.to_s.truncate(500)}" }],
+      max_tokens: 10
+    )
+
+    answer = response[:content].to_s.strip
+    return true if answer.empty?
+
+    verdict = answer.upcase.start_with?("YES")
+    log "[SourceAuditService].verify - claim='#{claim_text.truncate(40)}' verdict=#{verdict ? 'PASS' : 'REJECT'}"
+    verdict
+  rescue => e
+    log "[SourceAuditService].verify - error: #{e.class}: #{e.message}, failing open"
+    true
   end
 
   # Step 3: Use Haiku to propose text patches

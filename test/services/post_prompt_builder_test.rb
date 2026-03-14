@@ -711,6 +711,92 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     assert_includes yt_entry["content"], "build more housing"
   end
 
+  test "youtube source gets is_youtube flag in article JSON" do
+    youtube = ContentSource.create!(
+      source_url: "https://www.youtube.com/watch?v=yt_flag_#{SecureRandom.hex(4)}",
+      source_type: :youtube_video,
+      title: "YouTube Flag Test",
+      raw_content: "Transcript content about testing",
+      metadata: { "video_id" => "yt_flag_test" }
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: youtube,
+      role: :rag_discovered,
+      position: 5
+    )
+
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new)
+    parsed = JSON.parse(@builder.send(:format_linked_articles_json))
+
+    yt_entry = parsed.find { |a| a["title"] == "YouTube Flag Test" }
+    assert_not_nil yt_entry
+    assert_equal true, yt_entry["is_youtube"]
+  end
+
+  test "non-youtube source does not get is_youtube flag" do
+    article = ContentSource.create!(
+      source_url: "https://example.com/non-yt-#{SecureRandom.hex(4)}",
+      source_type: :article,
+      title: "Non YouTube Article",
+      raw_content: "Regular article content"
+    )
+    @bundle.content_bundle_items.create!(content_source: article, role: :linked_article, position: 1)
+
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new)
+    parsed = JSON.parse(@builder.send(:format_linked_articles_json))
+
+    non_yt = parsed.find { |a| a["title"] == "Non YouTube Article" }
+    assert_not_nil non_yt
+    assert_nil non_yt["is_youtube"]
+  end
+
+  test "youtube with >40% word count gets is_primary_source flag" do
+    # Create a YouTube source with most of the words
+    youtube = ContentSource.create!(
+      source_url: "https://www.youtube.com/watch?v=yt_primary_#{SecureRandom.hex(4)}",
+      source_type: :youtube_video,
+      title: "Primary YouTube Source",
+      raw_content: ("long transcript content " * 100).strip,
+      metadata: { "video_id" => "yt_primary_test" }
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: youtube,
+      role: :linked_article,
+      position: 1
+    )
+
+    @builder.instance_variable_set(:@excluded_raw_content_ids, Set.new)
+    parsed = JSON.parse(@builder.send(:format_linked_articles_json))
+
+    yt_entry = parsed.find { |a| a["title"] == "Primary YouTube Source" }
+    assert_not_nil yt_entry
+    assert_equal true, yt_entry["is_youtube"]
+    assert_equal true, yt_entry["is_primary_source"], "YouTube with >40% of total words should be primary source"
+  end
+
+  test "zero total words does not crash is_primary_source computation" do
+    # Create a YouTube source with content_excluded (no word_count)
+    youtube = ContentSource.create!(
+      source_url: "https://www.youtube.com/watch?v=yt_zero_#{SecureRandom.hex(4)}",
+      source_type: :youtube_video,
+      title: "Zero Words YouTube",
+      raw_content: "Some content",
+      metadata: { "video_id" => "yt_zero_test" }
+    )
+    @bundle.content_bundle_items.create!(
+      content_source: youtube,
+      role: :linked_article,
+      position: 1
+    )
+
+    # Exclude all raw content to force content_excluded path
+    all_ids = Set.new(ContentSource.pluck(:id))
+    @builder.instance_variable_set(:@excluded_raw_content_ids, all_ids)
+    # Should not raise
+    result = @builder.send(:format_linked_articles_json)
+    assert_kind_of String, result
+  end
+
   test "rag_discovered articles appear in format_available_links" do
     rag_article = ContentSource.create!(
       source_url: "https://sfchronicle.com/rag-link-test-#{SecureRandom.hex(4)}",

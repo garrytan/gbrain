@@ -67,7 +67,7 @@ module ResearchBriefingConcern
       parts << "---"
       parts << ""
       parts << "### How to Use This Briefing"
-      parts << "- **Every statistic or factual claim MUST include its source URL as a markdown link.**"
+      parts << "- **Every statistic or factual claim MUST be cited using `{{cite:N|text}}` from the Source Index. If no matching source exists, mention the source by name without a link.**"
       parts << "- **Every quote MUST name the speaker with their full role on first mention**#{figures_output.present? ? ' (see Key Figures above)' : ''}."
       parts << "- **Research Gaps listed above are claims where our research is incomplete.** DO NOT assert these as fact — use hedging language ('reports suggest', 'according to limited data') or acknowledge the gap explicitly." if gaps_output.present?
       parts << "- **Narrative threads marked [STRONG] can be asserted with confidence.** Threads marked [SPECULATIVE] must be hedged or presented as open questions." if threads_output.present?
@@ -160,10 +160,19 @@ module ResearchBriefingConcern
     section[:items].each do |item|
       next unless item[:content].present?
       type_tag = item[:type] ? "[#{item[:type]}]" : "[evidence]"
-      source = item[:source_url].present? ? " (Source: #{item[:source_url]})" : ""
+      source_display = item[:source_label].presence || item[:source_url].presence
+      source = source_display ? " (Source: #{source_display})" : ""
       speaker = item[:speaker].present? ? " — #{item[:speaker]}" : ""
-      parts << "- #{type_tag} #{item[:content]}#{speaker}#{source}"
+      advocacy_flag = detect_advocacy_flag(item[:source_url])
+      parts << "- #{type_tag} #{item[:content]}#{speaker}#{source}#{advocacy_flag}"
     end
+  end
+
+  # Returns advocacy warning string if URL belongs to a known advocacy org, or "".
+  def detect_advocacy_flag(url)
+    org = AppConstants.advocacy_org_for_url(url)
+    return "" unless org
+    " ⚠ ADVOCACY: #{org[:name]} (#{org[:lean]})"
   end
 
   # Format key figures as attribution-ready profiles.

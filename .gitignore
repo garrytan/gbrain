@@ -57,9 +57,10 @@ log/parallel_io/
 /config/credentials/*.key
 !/config/credentials/*.yml.enc
 
-# Claude Code local files (per-user settings, generated per-worktree)
+# Claude Code local files (per-user settings, memory, generated per-worktree)
 .claude/launch.json
 .claude/settings.local.json
+.claude/projects/
 
 # Conductor workspace-local state (prod restore timestamps, agent collaboration files)
 .context/
@@ -78,6 +79,6 @@ log/parallel_io/
 # Long mode session artifacts
 OVERNIGHT_LOG.md
 
-# gstack runtime state and QA reports
+# gstack (QA reports, screenshots, skill artifacts)
 .gstack/
 

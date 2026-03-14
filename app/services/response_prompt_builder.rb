@@ -41,7 +41,7 @@ class ResponsePromptBuilder
       guidelines_section,
       tool_instructions_section,
       rewrite_examples_section,
-      resolved_voice_dna,
+      voice_dna,
       resolved_email_voice
     ].compact.join("\n\n")
   end

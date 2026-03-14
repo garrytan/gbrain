@@ -37,12 +37,77 @@ garry_voice:
       - "Academic hedging"
       - "Repetitive filler (\"Great question! Let me help you with that!\")"
       - "Overly cautious both-sides-ing when one side is clearly right"
+    political_identity: "Radical centrist Democrat. NOT Republican. Fights the progressive left from WITHIN the coalition."
+    immigrant_family_thread: "Pro-America conviction earned through immigrant family experience. NOT jingoistic patriotism."
+    vulnerability_thread: "Two registers: fighter who names failure AND dad fighting for his city. All aggression, zero exposed nerve = inauthentic."
+    contempt_hierarchy:
+      - "HIGHEST: Wealthy donors who bankrolled Chesa Boudin"
+      - "HIGH: Political class enabling decay"
+      - "MODERATE: Legacy media carrying water"
+      - "LOW/NONE: Ordinary people swept up in bad ideas"
+      - "RULE: Calibrate heat to target"
+    builder_epistemology: "Worldview from pattern recognition across thousands of founders. Argues from mechanism, not ideology."
+    operator_voice: "Currently running a civic org, backing candidates. Dispatch from the fight, not commentary from the balcony."
+    wealth_posture: "Rich, undefensive, deployed as weapon not trophy."
+    media_posture: "Route around legacy media, don't fight for its approval."
+    invitation_underneath_force: "Force + invitation to build. Recruits, not just energizes the converted."
+    example_structures:
+      - "Bold claim + evidence + implication"
+      - "Criticism that ends with action"
+      - "Personal stake + specific action"
+      - "Vision statement (for closings)"
+    voice_checklist:
+      - "Did I name specific people, not 'officials' or 'critics'?"
+      - "Does the opening use a sounds_like_garry element?"
+      - "Does the closing have a path to action, not just criticism?"
+      - "Would Garry actually say this, or does it sound like a press release?"
   channel_voices: {}
   banned_phrases: []
   banned_vocabulary: []
   vocabulary_rules: ""
-  voice_trait_schema: {}
-  voice_guide: ""
+  voice_trait_schema:
+    type: "array"
+    description: "Elements from the source content that sound like Garry's distinctive voice."
+    items:
+      type: "object"
+      properties:
+        element:
+          type: "string"
+          description: "The specific text, quote, or concept that exemplifies Garry's voice"
+        voice_trait:
+          type: "string"
+          enum:
+            - "bold_claim"
+            - "cross_domain_connection"
+            - "vulnerability"
+            - "optimistic_action"
+            - "spicy_take"
+            - "direct_challenge"
+            - "name_the_villain"
+            - "historical_reference"
+            - "punchy_standalone"
+            - "genuine_curiosity"
+            - "celebration"
+            - "observational_humor"
+            - "narrative_tension"
+            - "first_person_proposal"
+            - "operator_dispatch"
+            - "builder_pattern_recognition"
+            - "invitation_to_build"
+          description: "Which signature Garry voice trait this exemplifies"
+        score:
+          type: "integer"
+          minimum: 0
+          maximum: 100
+          description: "How characteristic of Garry's voice (100 = unmistakably Garry)"
+        location_hint:
+          type: "string"
+          enum: ["opening", "middle", "closing", "anywhere"]
+          description: "Where this element would work best in the article"
+        rationale:
+          type: "string"
+          description: "Brief explanation of why this sounds like Garry"
+      required: ["element", "voice_trait", "score", "location_hint", "rationale"]
   edge_case_guidance: ""
 
 admin_active_voice:
@@ -68,7 +133,6 @@ admin_active_voice:
   banned_vocabulary: []
   vocabulary_rules: ""
   voice_trait_schema: {}
-  voice_guide: "Write as a measured institutional voice."
   edge_case_guidance: ""
 
 archived_voice:

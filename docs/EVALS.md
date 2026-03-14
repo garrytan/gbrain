@@ -393,3 +393,116 @@ by design — that's the archetype's purpose).
 5. Repeat until scores plateau
 
 The critique is the most valuable output — it tells you exactly what to fix next.
+
+## MANDATORY: Eval Analysis Workflow (After Every Run)
+
+**Every eval run MUST produce a fulsome analysis report.** Do not just report pass/fail counts. Garry expects a complete breakdown every time. This section is non-negotiable.
+
+### Step 1: Input/Output Diff Analysis
+
+Read the eval logs (`log/evals/`) and compare what changed in LLM inputs and outputs relative to the baseline (previous run on `main` or last known good state).
+
+**For inputs (prompts sent to LLM):**
+- What new content appears in the prompt that wasn't there before? (e.g., new voice dimensions, new instructions, new context)
+- What was removed from the prompt?
+- Did the prompt structure change (ordering, formatting, section headers)?
+- Grep the eval logs: `grep "^IN:|" log/evals/<file>.txt` to see full inputs
+
+**For outputs (LLM responses):**
+- How did the writing style change? More/less formal? More/less specific?
+- Did the LLM pick up on new prompt content? (e.g., if you added identity dimensions, are they reflected in outputs?)
+- Any new patterns in the output that weren't there before?
+- Grep the eval logs: `grep "^OUT:|" log/evals/<file>.txt` to see full outputs
+
+**Report format:**
+```
+### Input Changes
+- [List each material change to what the LLM sees]
+- Example: "Identity dimensions (political_identity, builder_epistemology, etc.) now appear in voice DNA section — previously missing"
+- Example: "voice_guide prose block removed, replaced by structured voice_dna rendering"
+
+### Output Observations
+- [List observable changes in LLM behavior]
+- Example: "Posts now reference specific political stances and builder philosophy"
+- Example: "Closing paragraphs more action-oriented (voice_checklist influence)"
+```
+
+### Step 2: Score Comparison (Per-Case, Per-Persona)
+
+Compare scores against the baseline. Use `bin/rails "eval:compare[main,<branch>]"` when S3 results exist, or manually compare against the last known run.
+
+**Report a full per-case breakdown table:**
+```
+| Case                    | Persona         | Baseline | Current | Delta  | Notes                          |
+|-------------------------|-----------------|----------|---------|--------|--------------------------------|
+| tech_advocacy_tradeoffs | garry_approval  | 0.78     | 0.88    | +0.10  | Identity dims warming up voice |
+| source_audit_patching   | berkeley_reader | 0.55     | 0.73    | +0.18  | Less preachy, more analytical  |
+```
+
+**Highlight:**
+- Any score change > ±0.05 (meaningful movement)
+- Any case that flipped pass/fail
+- Any persona that moved consistently up or down across cases
+- Biggest winner and biggest loser
+
+### Step 3: Rating and Assessment
+
+Rate the overall change on this scale:
+
+| Rating | Meaning |
+|--------|---------|
+| **Strong improvement** | Multiple personas improved, no regressions, inputs clearly better |
+| **Net positive** | Most scores improved or held, minor regressions explained by LLM variance |
+| **Neutral** | Scores within noise range (±0.03), no meaningful change |
+| **Net negative** | Some regressions not explained by variance, investigate before shipping |
+| **Regression** | Multiple personas degraded, stop and fix before merging |
+
+**Include a 1-2 sentence summary judgment.** Example: "Net positive. Identity dimensions are reaching the LLM and warming up the voice. berkeley_reader improvements suggest less generic/AI-sounding output."
+
+### Step 4: Next Steps
+
+Based on the analysis, recommend concrete next steps:
+
+- **If scores improved:** What drove the improvement? Can we push further in that direction?
+- **If scores regressed:** What caused it? Is it LLM non-determinism or a real problem?
+- **Missing coverage:** Did the changes introduce new behavior not covered by existing eval cases?
+- **New eval cases needed:** Should we add cases that specifically test the new behavior?
+- **Prompt tuning opportunities:** Did persona critiques reveal specific fixable patterns?
+
+### Example: v1.23.1.0 — Single Voice Path + Identity Dimensions
+
+**Context:** Merged `voice_guide` into `voice_dna`, fixed VoiceDnaRenderer to render all keys (not just 8 hardcoded), renamed `resolved_voice_guide` → `voice_dna` across all callers.
+
+**Input Changes:**
+- 9 identity dimensions (political_identity, immigrant_family_thread, vulnerability_thread, contempt_hierarchy, builder_epistemology, operator_voice, wealth_posture, media_posture, invitation_underneath_force) now rendered into voice DNA section of every post generation prompt — previously silently dropped
+- `voice_guide` prose blob removed as separate prompt section; writing_guide now embedded in voice_dna
+- PostPromptBuilder now uses `voice_dna` (rendered from JSONB) instead of `resolved_voice_guide` (legacy prose blob)
+
+**Output Observations:**
+- Posts show more specific political/philosophical grounding
+- Builder epistemology and operator voice dimensions visible in framing choices
+- Closing paragraphs more action-oriented
+
+**Scores (20/20 passed, baseline was 19/20 — prior failure was API error, not quality):**
+
+| Case | garry_approval | pg_approval | berkeley_reader | journalist_approval |
+|------|---------------|-------------|-----------------|---------------------|
+| tech_advocacy_tradeoffs | 0.88 (+0.10) | 0.72 | 0.68 | 0.65 |
+| source_audit_patching | 0.78 | 0.68 | 0.73 (+0.18) | 0.62 |
+| long_tweet_continuation | 0.75 | 0.65 | 0.72 (+0.22) | 0.58 |
+| union_power | 0.82 | 0.75 | 0.65 (+0.10) | 0.70 |
+
+**Rating: Net positive.** Identity dimensions are reaching the LLM and enriching voice output. berkeley_reader saw the largest consistent improvements, suggesting less generic/AI-sounding output when the LLM has richer identity context to draw from. garry_approval improved on several cases.
+
+**Next steps identified:**
+- `example_structures` and `voice_checklist` keys exist in voice_dna JSONB but were not confirmed in eval LLM inputs — investigate whether the renderer or fixture is missing them
+- Consider adding eval cases specifically testing identity dimension influence (e.g., a case where political_identity should clearly shape the output)
+- Monitor berkeley_reader scores — the improvement pattern suggests identity dimensions help avoid the "generic AI" feel that triggers this persona's skepticism
+
+### Cost Reporting
+
+Always include the cost dashboard output at the end of the analysis:
+```
+Cost: $X.XX (N model calls, XK input tokens, XK output tokens)
+```
+The HTML dashboard is auto-written to `/tmp/eval_cost_dashboard.html` — reference it for detailed per-model breakdowns.

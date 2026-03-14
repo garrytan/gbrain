@@ -18,3 +18,5 @@ expectations:
       attribution_accuracy: 0.7
       pg_approval: 0.5
       berkeley_reader: 0.5
+      journalist_approval: 0.4
+      garry_approval: 0.5

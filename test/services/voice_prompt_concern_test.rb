@@ -63,33 +63,19 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
     ENV.delete("WRITING_VOICE_ID")
   end
 
-  test "resolved_voice_dna uses WritingVoice when available" do
-    result = @builder.resolved_voice_dna
+  test "voice_dna uses WritingVoice when available" do
+    result = @builder.voice_dna
     assert_includes result, "How Garry Actually Sounds"
     assert_includes result, "Direct, high-momentum"
   end
 
-  test "resolved_voice_dna falls back to GarryVoiceConcern when no voice" do
+  test "voice_dna falls back to GarryVoiceConcern when no voice" do
     ENV["DISABLE_WRITING_VOICES"] = "1"
-    result = @builder.resolved_voice_dna
-    # GarryVoiceConcern#voice_dna returns the hardcoded string
+    result = @builder.voice_dna
+    # GarryVoiceConcern#default_voice_dna returns the hardcoded string
     assert_includes result, "How Garry Actually Sounds"
   ensure
     ENV.delete("DISABLE_WRITING_VOICES")
-  end
-
-  test "resolved_voice_guide uses WritingVoice when available" do
-    writing_voices(:garry_voice).update_column(:voice_guide, "You're Garry Tan, tech founder and SF political activist.")
-    builder = TestBuilder.new
-    result = builder.resolved_voice_guide
-    assert_includes result, "tech founder and SF political activist"
-  end
-
-  test "resolved_voice_guide falls back when voice has no voice_guide" do
-    writing_voices(:garry_voice).update_column(:voice_guide, nil)
-    result = @builder.resolved_voice_guide
-    # Should fall back to garry_voice_guide
-    assert_includes result, "Garry's Voice"
   end
 
   test "resolved_context_instructions returns WritingContext instructions when found" do
@@ -219,6 +205,31 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
     ENV.delete("DISABLE_WRITING_VOICES")
   end
 
+  # --- resolved_closing_discipline ---
+
+  test "resolved_closing_discipline uses channel_voices closing when present" do
+    writing_voices(:garry_voice).update_column(:channel_voices, { "closing" => "End with a meditation on abundance." })
+    builder = TestBuilder.new
+    result = builder.resolved_closing_discipline
+    assert_equal "End with a meditation on abundance.", result
+  end
+
+  test "resolved_closing_discipline falls back when closing key missing" do
+    writing_voices(:garry_voice).update_column(:channel_voices, { "email" => "email voice" })
+    builder = TestBuilder.new
+    result = builder.resolved_closing_discipline
+    assert_includes result, "CLOSING DISCIPLINE"
+  end
+
+  test "resolved_closing_discipline falls back when no voice source" do
+    ENV["DISABLE_WRITING_VOICES"] = "1"
+    result = @builder.resolved_closing_discipline
+    assert_includes result, "CLOSING DISCIPLINE"
+    assert_includes result, "EVIDENCE-BACKED CONVICTION"
+  ensure
+    ENV.delete("DISABLE_WRITING_VOICES")
+  end
+
   # --- resolved_edge_case_guidance ---
 
   test "resolved_edge_case_guidance uses WritingVoice when available" do
@@ -272,12 +283,12 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
     assert_raises(NotImplementedError) { builder.resolved_context_instructions(article_type: nil) }
   end
 
-  # --- resolved_voice_dna empty fallback ---
+  # --- voice_dna empty fallback ---
 
-  test "resolved_voice_dna falls back when voice_dna is empty hash" do
+  test "voice_dna falls back when voice_dna is empty hash" do
     writing_voices(:garry_voice).update_column(:voice_dna, {})
     builder = TestBuilder.new
-    result = builder.resolved_voice_dna
+    result = builder.voice_dna
     # VoiceDnaRenderer.render({}) returns "", so .presence triggers fallback
     assert_includes result, "How Garry Actually Sounds"
   end

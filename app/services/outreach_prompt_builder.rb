@@ -43,7 +43,7 @@ class OutreachPromptBuilder
     sections = [
       identity_section,
       step_instructions,
-      resolved_voice_dna,
+      voice_dna,
       resolved_email_voice,
       accuracy_section,
       format_section

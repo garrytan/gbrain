@@ -71,12 +71,12 @@ class VoiceExtractionService
         }
       },
       required: %w[author_name core_energy tonal_signature rhythm hates does
-                   signature_phrases anti_patterns voice_guide]
+                   signature_phrases anti_patterns]
     }
   }.freeze
 
   REQUIRED_KEYS = %w[author_name core_energy tonal_signature rhythm hates does
-                     signature_phrases anti_patterns voice_guide].freeze
+                     signature_phrases anti_patterns].freeze
 
   def initialize(voice, verbose: false)
     @voice = voice
@@ -135,7 +135,7 @@ class VoiceExtractionService
 
       Here is a reference example of a well-constructed voice profile (for a different writer):
 
-      #{reference.voice_dna}
+      #{reference.default_voice_dna}
 
       Now here are the analyses from the writing samples:
 
@@ -189,14 +189,14 @@ class VoiceExtractionService
         "hates" => coerce_array(result["hates"]),
         "does" => coerce_array(result["does"]),
         "signature_phrases" => coerce_array(result["signature_phrases"]),
-        "anti_patterns" => coerce_array(result["anti_patterns"])
-      },
+        "anti_patterns" => coerce_array(result["anti_patterns"]),
+        "writing_guide" => result["voice_guide"]
+      }.compact,
       channel_voices: {
         "email" => result["email_voice"],
         "chat" => result["chat_voice"],
         "x_thread" => result["x_thread_voice"]
       }.compact,
-      voice_guide: result["voice_guide"],
       vocabulary_rules: result["vocabulary_rules"] || "",
       edge_case_guidance: result["edge_case_guidance"] || "",
       banned_phrases: coerce_array(result["banned_phrases"]),

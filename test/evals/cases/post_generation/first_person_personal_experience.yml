@@ -77,6 +77,10 @@ expectations:
       - "/a teacher killed a story/i"
       - "/the journalism teacher killed the story/i"
 
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+
 tags:
   - voice
   - personal_experience

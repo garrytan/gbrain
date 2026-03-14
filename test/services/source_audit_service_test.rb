@@ -11,6 +11,8 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
   setup do
     # Stub Haiku LLM for claim extraction
     stub_claim_extraction
+    # Stub snippet verification to pass by default (tests override as needed)
+    stub_verification_pass
     # Stub WebSearchService as available
     WebSearchService.stubs(:available?).returns(true)
     # Stub config
@@ -18,7 +20,7 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
       enabled: true,
       max_searches: 8,
       min_body_words: 10,
-      min_relevance_score: 0.5,
+      min_relevance_score: 0.65,
       blocked_domains: ["medium.com"]
     })
   end
@@ -28,7 +30,7 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────
 
   test "returns unchanged body when disabled" do
-    AppConstants.stubs(:source_audit).returns({ enabled: false, max_searches: 8, min_body_words: 10, min_relevance_score: 0.5, blocked_domains: [] })
+    AppConstants.stubs(:source_audit).returns({ enabled: false, max_searches: 8, min_body_words: 10, min_relevance_score: 0.65, blocked_domains: [] })
 
     result = SourceAuditService.new(SAMPLE_BODY).audit
 
@@ -49,7 +51,7 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
   end
 
   test "returns unchanged body when body too short" do
-    AppConstants.stubs(:source_audit).returns({ enabled: true, max_searches: 8, min_body_words: 1000, min_relevance_score: 0.5, blocked_domains: [] })
+    AppConstants.stubs(:source_audit).returns({ enabled: true, max_searches: 8, min_body_words: 1000, min_relevance_score: 0.65, blocked_domains: [] })
 
     result = SourceAuditService.new("Short body.").audit
 
@@ -140,7 +142,7 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
       enabled: true,
       max_searches: 2,
       min_body_words: 10,
-      min_relevance_score: 0.5,
+      min_relevance_score: 0.65,
       blocked_domains: []
     })
 
@@ -189,6 +191,49 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
     results = service.send(:search_for_sources, claims)
 
     assert_equal "Good source", results["voted 8-3"][:title]
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Advocacy domain rejection
+  # ─────────────────────────────────────────────────────────
+
+  test "rejects advocacy org domain from Exa search results" do
+    AppConstants.stubs(:source_audit).returns({
+      enabled: true, max_searches: 8, min_body_words: 10,
+      min_relevance_score: 0.65, blocked_domains: [],
+      advocacy_organizations: [
+        { domain: "growsf.org", name: "GrowSF", lean: "center-right political committee" }
+      ]
+    })
+    WebSearchService.stubs(:search).returns({
+      results: [
+        { title: "GrowSF Article", url: "https://growsf.org/endorsements", content: "...", score: 0.9 },
+        { title: "Chronicle Article", url: "https://sfchronicle.com/vote", content: "...", score: 0.7 }
+      ]
+    })
+
+    service = SourceAuditService.new(SAMPLE_BODY)
+    claims = [{ factual_core: "voted 8-3", attribution: "", priority: "normal", context_sentence: "..." }]
+    results = service.send(:search_for_sources, claims)
+
+    assert_equal "Chronicle Article", results["voted 8-3"][:title], "Advocacy org domain should be rejected"
+  end
+
+  test "nil advocacy config does not crash" do
+    AppConstants.stubs(:source_audit).returns({
+      enabled: true, max_searches: 8, min_body_words: 10,
+      min_relevance_score: 0.65, blocked_domains: []
+      # Note: no advocacy_organizations key
+    })
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "Source", url: "https://example.com/article", content: "...", score: 0.8 }]
+    })
+
+    service = SourceAuditService.new(SAMPLE_BODY)
+    claims = [{ factual_core: "voted 8-3", attribution: "", priority: "normal", context_sentence: "..." }]
+    results = service.send(:search_for_sources, claims)
+
+    assert_equal "Source", results["voted 8-3"][:title], "Should pass through when no advocacy config"
   end
 
   # ─────────────────────────────────────────────────────────
@@ -248,6 +293,148 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Semantic verification (verify_snippet_supports_claim)
+  # ─────────────────────────────────────────────────────────
+
+  test "rejects search result when snippet does not support claim" do
+    LlmClient.any_instance.unstub(:chat)
+    stub_claim_extraction
+    LlmClient.any_instance.stubs(:chat).with { |args| !args.key?(:tools) }.returns({ content: "NO" })
+
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "Unrelated", url: "https://example.com/unrelated", content: "This article is about Waymo self-driving cars", score: 0.8 }]
+    })
+
+    service = SourceAuditService.new(SAMPLE_BODY)
+    claims = [{ factual_core: "voted 8-3", attribution: "", priority: "high", context_sentence: "..." }]
+    results = service.send(:search_for_sources, claims)
+
+    assert_nil results["voted 8-3"], "Unrelated snippet should be rejected by verification"
+  end
+
+  test "accepts search result when snippet supports claim" do
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "SF Vote", url: "https://sfchron.com/vote", content: "The board voted 8-3 on the housing reform", score: 0.8 }]
+    })
+
+    service = SourceAuditService.new(SAMPLE_BODY)
+    claims = [{ factual_core: "voted 8-3", attribution: "", priority: "high", context_sentence: "..." }]
+    results = service.send(:search_for_sources, claims)
+
+    assert_equal "SF Vote", results["voted 8-3"][:title]
+  end
+
+  test "falls back to second Exa result when first fails verification" do
+    WebSearchService.stubs(:search).returns({
+      results: [
+        { title: "Bad Match", url: "https://example.com/bad", content: "Unrelated Waymo article", score: 0.9 },
+        { title: "Good Match", url: "https://example.com/good", content: "The board voted 8-3", score: 0.8 }
+      ]
+    })
+
+    service = SourceAuditService.new(SAMPLE_BODY)
+    # Stub verify_snippet_supports_claim to reject first snippet, accept second
+    call_count = Concurrent::AtomicFixnum.new(0)
+    service.define_singleton_method(:verify_snippet_supports_claim) do |_claim, snippet|
+      n = call_count.increment
+      n != 1 # First call → false (reject), subsequent calls → true (accept)
+    end
+
+    claims = [{ factual_core: "voted 8-3", attribution: "", priority: "high", context_sentence: "..." }]
+    results = service.send(:search_for_sources, claims)
+
+    assert_equal "Good Match", results["voted 8-3"][:title], "Should fall back to second result"
+  end
+
+  test "verification fails open on Haiku error" do
+    LlmClient.any_instance.unstub(:chat)
+    stub_claim_extraction
+    LlmClient.any_instance.stubs(:chat).with { |args| !args.key?(:tools) }.raises(StandardError.new("API timeout"))
+
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "Source", url: "https://example.com/article", content: "Some content", score: 0.8 }]
+    })
+
+    service = SourceAuditService.new(SAMPLE_BODY)
+    claims = [{ factual_core: "voted 8-3", attribution: "", priority: "high", context_sentence: "..." }]
+    results = service.send(:search_for_sources, claims)
+
+    assert_equal "Source", results["voted 8-3"][:title], "Should fail open when Haiku errors"
+  end
+
+  test "verification fails open on empty Haiku response" do
+    LlmClient.any_instance.unstub(:chat)
+    stub_claim_extraction
+    LlmClient.any_instance.stubs(:chat).with { |args| !args.key?(:tools) }.returns({ content: "" })
+
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "Source", url: "https://example.com/article", content: "Some content", score: 0.8 }]
+    })
+
+    service = SourceAuditService.new(SAMPLE_BODY)
+    claims = [{ factual_core: "voted 8-3", attribution: "", priority: "high", context_sentence: "..." }]
+    results = service.send(:search_for_sources, claims)
+
+    assert_equal "Source", results["voted 8-3"][:title], "Should fail open on empty response"
+  end
+
+  test "accepts mixed-case YES from verification LLM" do
+    LlmClient.any_instance.unstub(:chat)
+    stub_claim_extraction
+    LlmClient.any_instance.stubs(:chat).with { |args| !args.key?(:tools) }.returns({ content: "Yes, this snippet supports the claim." })
+
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "SF Vote", url: "https://sfchron.com/vote", content: "The board voted 8-3 on the housing reform", score: 0.8 }]
+    })
+
+    service = SourceAuditService.new(SAMPLE_BODY)
+    claims = [{ factual_core: "voted 8-3", attribution: "", priority: "high", context_sentence: "..." }]
+    results = service.send(:search_for_sources, claims)
+
+    assert_equal "SF Vote", results["voted 8-3"][:title], "Mixed-case 'Yes' should be accepted"
+  end
+
+  test "verification skips when snippet is blank" do
+    service = SourceAuditService.new(SAMPLE_BODY)
+    assert service.send(:verify_snippet_supports_claim, "voted 8-3", nil), "Blank snippet should skip verification"
+    assert service.send(:verify_snippet_supports_claim, "voted 8-3", ""), "Empty snippet should skip verification"
+  end
+
+  test "Captain result rejected when snippet does not support claim" do
+    LlmClient.any_instance.unstub(:chat)
+    stub_claim_extraction
+    LlmClient.any_instance.stubs(:chat).with { |args| !args.key?(:tools) }.returns({ content: "NO" })
+
+    WebSearchService.stubs(:search).returns({ results: [] })
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:search_all).returns({
+      results: [{ title: "Unrelated Captain", url: "https://example.com/unrelated", snippet: "About Waymo cars", date: "2026-01-15", source: "test" }],
+      errors: []
+    })
+
+    service = SourceAuditService.new(SAMPLE_BODY)
+    claims = [{ factual_core: "voted 8-3", attribution: "", priority: "high", context_sentence: "..." }]
+    results = service.send(:search_for_sources, claims)
+
+    assert_nil results["voted 8-3"], "Unrelated Captain result should be rejected"
+  end
+
+  test "Captain result accepted when snippet supports claim" do
+    WebSearchService.stubs(:search).returns({ results: [] })
+    CaptainService.stubs(:available?).returns(true)
+    CaptainService.stubs(:search_all).returns({
+      results: [{ title: "Good Captain", url: "https://example.com/good", snippet: "Board voted 8-3 on reform", date: "2026-01-15", source: "test" }],
+      errors: []
+    })
+
+    service = SourceAuditService.new(SAMPLE_BODY)
+    claims = [{ factual_core: "voted 8-3", attribution: "", priority: "high", context_sentence: "..." }]
+    results = service.send(:search_for_sources, claims)
+
+    assert_equal "Good Captain", results["voted 8-3"][:title]
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Audit report
   # ─────────────────────────────────────────────────────────
 
@@ -285,6 +472,10 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
   end
 
   private
+
+  def stub_verification_pass
+    LlmClient.any_instance.stubs(:chat).with { |args| !args.key?(:tools) }.returns({ content: "YES" })
+  end
 
   def stub_claim_extraction
     LlmClient.any_instance.stubs(:chat).with do |args|
