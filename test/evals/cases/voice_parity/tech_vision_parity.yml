@@ -1,6 +1,6 @@
-name: tech_showcase_parity
+name: tech_vision_parity
 description: |
-  Voice parity test for tech_showcase article type.
+  Voice parity test for tech_vision article type.
   Validates WritingVoice path preserves wonder/implications engine quality
   vs hardcoded GarryVoiceConcern on a tech showcase bundle.
 

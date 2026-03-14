@@ -15,10 +15,7 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
       @post = post
     end
 
-    # Required by VoicePromptConcern — PostPromptBuilder implements this
-    def default_context_instructions
-      "fallback type-specific instructions"
-    end
+    # VoicePromptConcern#default_context_instructions now returns nil (DB is single source of truth)
 
     def resolve_post
       @post
@@ -84,34 +81,34 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
     assert_equal ctx.context_instructions, result
   end
 
-  test "resolved_context_instructions falls back to default_context_instructions when no context found" do
+  test "resolved_context_instructions returns nil when no context found" do
     result = @builder.resolved_context_instructions(article_type: "unknown_type")
-    assert_equal "fallback type-specific instructions", result
+    assert_nil result
   end
 
-  test "resolved_context_instructions falls back when article_type is nil" do
+  test "resolved_context_instructions returns nil when article_type is nil" do
     result = @builder.resolved_context_instructions(article_type: nil)
-    assert_equal "fallback type-specific instructions", result
+    assert_nil result
   end
 
-  test "resolved_context_instructions falls back when context_instructions is empty" do
+  test "resolved_context_instructions returns nil when context_instructions is empty" do
     writing_contexts(:community_defense).update_column(:context_instructions, "")
     result = @builder.resolved_context_instructions(article_type: "community_defense")
-    assert_equal "fallback type-specific instructions", result
+    assert_nil result
   end
 
   test "resolved_context_instructions prefers user-scoped context over global" do
     # admin_user's personal context should NOT be found for garry_tan
     # The personal_context fixture belongs to admin_user with slug "personal_context"
     result = @builder.resolved_context_instructions(article_type: "personal_context")
-    # garry_tan has no personal context for this slug, and no global exists → fallback
-    assert_equal "fallback type-specific instructions", result
+    # garry_tan has no personal context for this slug, and no global exists → nil
+    assert_nil result
   end
 
   test "resolved_context_instructions respects DISABLE_WRITING_CONTEXTS flag" do
     ENV["DISABLE_WRITING_CONTEXTS"] = "1"
     result = @builder.resolved_context_instructions(article_type: "community_defense")
-    assert_equal "fallback type-specific instructions", result
+    assert_nil result
   ensure
     ENV.delete("DISABLE_WRITING_CONTEXTS")
   end
@@ -120,7 +117,7 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
     original = WritingContext.method(:find_by)
     WritingContext.define_singleton_method(:find_by) { |*| raise ActiveRecord::StatementInvalid, "table missing" }
     result = @builder.resolved_context_instructions(article_type: "community_defense")
-    assert_equal "fallback type-specific instructions", result
+    assert_nil result
   ensure
     WritingContext.define_singleton_method(:find_by, original)
   end
@@ -274,13 +271,14 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
 
   # --- NotImplementedError contract ---
 
-  test "resolved_context_instructions raises NotImplementedError without default_context_instructions" do
+  test "resolved_context_instructions returns nil for bare class without DB context" do
     bare_class = Class.new do
       include GarryVoiceConcern
       include VoicePromptConcern
     end
     builder = bare_class.new
-    assert_raises(NotImplementedError) { builder.resolved_context_instructions(article_type: nil) }
+    # No longer raises — default_context_instructions returns nil (DB is single source of truth)
+    assert_nil builder.resolved_context_instructions(article_type: nil)
   end
 
   # --- voice_dna empty fallback ---
@@ -327,7 +325,7 @@ class VoicePromptConcernTest < ActiveSupport::TestCase
   end
 
   test "resolved_context_instructions prefers post override context" do
-    ctx = writing_contexts(:tech_showcase)
+    ctx = writing_contexts(:tech_vision)
     post = posts(:draft_post)
     post.update_columns(writing_context_id: ctx.id)
 

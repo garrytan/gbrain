@@ -32,17 +32,39 @@ function createModalController() {
   const targetUserRow = document.createElement("div")
   targetUserRow.style.display = "none"
 
+  // Context select with options matching production ERB output (data-slug for matching)
+  const contextSelect = document.createElement("select")
+  contextSelect.innerHTML = `
+    <option value="">-- Select context --</option>
+    <option value="1" data-slug="expose_accountability">Exposé / Accountability (Global)</option>
+    <option value="2" data-slug="data_demolition">Data Demolition (Global)</option>
+    <option value="3" data-slug="character_study">Character Study (Global)</option>
+    <option value="4" data-slug="tech_vision">Tech Vision (Global)</option>
+    <option value="5" data-slug="community_defense">Community Defense (Global)</option>
+    <option value="6" data-slug="satire_creative">Satire / Creative (Global)</option>
+    <option value="7" data-slug="profile_piece">Profile Piece (Global)</option>
+    <option value="8" data-slug="policy_argument">Policy Argument (Global)</option>
+  `
+
+  // Wrapper element that contains the concept textarea (used by suggestContext)
+  const wrapper = document.createElement("div")
+  wrapper.appendChild(sampleModal)
+  wrapper.appendChild(contextSelect)
+
   const instance = new ModalController()
+  Object.defineProperty(instance, "element", { value: wrapper, writable: true })
   instance.sampleModalTarget = sampleModal
   instance.evalModalTarget = evalModal
   instance.channelSelectTarget = channelSelect
   instance.targetUserRowTarget = targetUserRow
+  instance.contextSelectTarget = contextSelect
   instance.hasSampleModalTarget = true
   instance.hasEvalModalTarget = true
   instance.hasChannelSelectTarget = true
   instance.hasTargetUserRowTarget = true
+  instance.hasContextSelectTarget = true
 
-  return { instance, sampleModal, evalModal, channelSelect, targetUserRow }
+  return { instance, sampleModal, evalModal, channelSelect, targetUserRow, contextSelect }
 }
 
 describe("OdoLabModalController", () => {
@@ -169,6 +191,83 @@ describe("OdoLabModalController", () => {
       instance.cloneRun(event)
 
       expect(evalModal.showModal).toHaveBeenCalled()
+    })
+  })
+
+  describe("suggestContext", () => {
+    it("suggests expose_accountability for money/fraud keywords", () => {
+      const { instance, contextSelect } = createModalController()
+      instance.element.querySelector("[name='concept']").value = "Follow the money on this $500M fraud"
+      instance.suggestContext()
+      expect(contextSelect.value).toBe("1") // Expose Accountability
+    })
+
+    it("suggests data_demolition for data/percent keywords", () => {
+      const { instance, contextSelect } = createModalController()
+      instance.element.querySelector("[name='concept']").value = "The numbers jumped 45% this quarter"
+      instance.suggestContext()
+      expect(contextSelect.value).toBe("2") // Data Demolition
+    })
+
+    it("suggests tech_vision for technology keywords", () => {
+      const { instance, contextSelect } = createModalController()
+      instance.element.querySelector("[name='concept']").value = "Karpathy's new AI framework changes everything"
+      instance.suggestContext()
+      expect(contextSelect.value).toBe("4") // Tech Vision
+    })
+
+    it("suggests community_defense for identity/community keywords", () => {
+      const { instance, contextSelect } = createModalController()
+      instance.element.querySelector("[name='concept']").value = "An immigrant manifesto about identity and belonging"
+      instance.suggestContext()
+      expect(contextSelect.value).toBe("5") // Community Defense
+    })
+
+    it("suggests satire_creative for humor keywords", () => {
+      const { instance, contextSelect } = createModalController()
+      instance.element.querySelector("[name='concept']").value = "A modest proposal for absurd satire"
+      instance.suggestContext()
+      expect(contextSelect.value).toBe("6") // Satire Creative
+    })
+
+    it("suggests policy_argument for legislation keywords", () => {
+      const { instance, contextSelect } = createModalController()
+      instance.element.querySelector("[name='concept']").value = "This zoning reform bill needs support"
+      instance.suggestContext()
+      expect(contextSelect.value).toBe("8") // Policy Argument
+    })
+
+    it("does not override a manual selection", () => {
+      const { instance, contextSelect } = createModalController()
+      contextSelect.value = "7" // User already picked Profile Piece
+      instance.element.querySelector("[name='concept']").value = "Follow the $500M fraud trail"
+      instance.suggestContext()
+      expect(contextSelect.value).toBe("7") // Unchanged
+    })
+
+    it("does nothing for short concept text", () => {
+      const { instance, contextSelect } = createModalController()
+      instance.element.querySelector("[name='concept']").value = "Hi"
+      instance.suggestContext()
+      expect(contextSelect.value).toBe("") // Still empty
+    })
+
+    it("does nothing when no keywords match", () => {
+      const { instance, contextSelect } = createModalController()
+      instance.element.querySelector("[name='concept']").value = "Something completely unrelated to any category"
+      instance.suggestContext()
+      expect(contextSelect.value).toBe("") // Still empty
+    })
+
+    it("applies visual hint on suggestion", () => {
+      vi.useFakeTimers()
+      const { instance, contextSelect } = createModalController()
+      instance.element.querySelector("[name='concept']").value = "A corruption investigation audit"
+      instance.suggestContext()
+      expect(contextSelect.style.borderColor).toBe("var(--sky)")
+      vi.advanceTimersByTime(2000)
+      expect(contextSelect.style.borderColor).toBe("")
+      vi.useRealTimers()
     })
   })
 })

@@ -261,6 +261,7 @@ Rails.application.routes.draw do
         patch :update_bookmark
         post :regenerate
         post :reingest
+        patch :reclassify
         get :generation_status
         post :set_featured_media
         post :clear_featured_media

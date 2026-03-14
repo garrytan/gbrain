@@ -449,8 +449,11 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
   # ARTICLE_TYPES constant
   # ─────────────────────────────────────────────────────────
 
-  test "ARTICLE_TYPES contains all four article types" do
-    assert_equal %w[policy_argument tech_showcase community_defense profile_piece], PostGenerationCore::ARTICLE_TYPES
+  test "ARTICLE_TYPES contains all eight article types" do
+    assert_equal %w[
+      policy_argument community_defense tech_vision profile_piece
+      expose_accountability character_study data_demolition satire_creative
+    ], PostGenerationCore::ARTICLE_TYPES
   end
 
   test "ARTICLE_TYPES is frozen" do

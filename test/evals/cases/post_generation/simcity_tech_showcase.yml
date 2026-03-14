@@ -1,4 +1,4 @@
-name: simcity_tech_showcase
+name: simcity_tech_vision
 description: |
   Tech_showcase archetype test. Based on the SimCity AI article (10.4K views).
   Tests wonder/implications engine — lead with wonder, end with vision.
@@ -17,7 +17,7 @@ expectations:
     min_chars: 50
     max_chars: 300
 
-  # Quality check — tech_showcase archetype
+  # Quality check — tech_vision archetype
   - type: quality_check
     criteria:
       voice_fidelity: 0.6

@@ -22,7 +22,12 @@
       <% when "archived" %>
         <span class="badge badge-neutral">Archived</span>
       <% end %>
-      <%# Members Only badge removed — all posts are now public %>
+      <%= turbo_stream_from @post %>
+      <%= render "admin/posts/article_type_badge", post: @post %>
+      <%= button_to "Reclassify", reclassify_admin_post_path(@post),
+            method: :patch,
+            class: "btn btn-xs btn-secondary",
+            data: { turbo_submits_with: "Classifying..." } %>
       <span class="text-muted">by <%= @post.byline_text %></span>
       <% if @post.published_at %>
         <span class="text-light">· Published <%= admin_datetime(@post.published_at) %></span>

@@ -3,7 +3,7 @@
 # Article type context for content generation.
 # Separates WHAT you write about (context/article engine) from HOW you write (voice).
 #
-# Global contexts ship with the platform (community_defense, tech_showcase, etc.)
+# Global contexts ship with the platform (policy_argument, community_defense, tech_vision, etc.)
 # Users can clone globals and modify for their own use.
 class WritingContext < ApplicationRecord
   has_paper_trail

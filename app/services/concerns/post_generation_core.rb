@@ -6,18 +6,25 @@ module PostGenerationCore
 
   # Single source of truth for article type classification.
   # Referenced by PostResearchService (schema enum), PostPromptBuilder (type-specific instructions),
-  # and eval judges (type-aware scoring).
+  # ContextClassifierService (reclassification), and eval judges (type-aware scoring).
   #
-  #   ┌──────────────────┬──────────────────────┬─────────────────────┐
-  #   │  Article Type     │  Engine              │  Closing            │
-  #   ├──────────────────┼──────────────────────┼─────────────────────┤
-  #   │ policy_argument   │ Evidence + structure │ Specific CTA        │
-  #   │ tech_showcase     │ Wonder + implications│ Vision/wonder       │
-  #   │ community_defense │ Personal voice       │ Crescendo manifesto │
-  #   │ profile_piece     │ Subject's humanity   │ Human detail        │
-  #   └──────────────────┴──────────────────────┴─────────────────────┘
+  #   ┌───────────────────────┬──────────────────────────┬──────────────────────────┐
+  #   │  Article Type          │  Engine                  │  Closing                 │
+  #   ├───────────────────────┼──────────────────────────┼──────────────────────────┤
+  #   │ policy_argument        │ Evidence + structure     │ Specific CTA + mechanism │
+  #   │ community_defense      │ Personal voice           │ Crescendo manifesto      │
+  #   │ tech_vision            │ Wonder + implications    │ Vision/wonder            │
+  #   │ profile_piece          │ Subject's humanity       │ Human moment detail      │
+  #   │ expose_accountability  │ Follow the money         │ Accountability + action  │
+  #   │ character_study        │ One revealing detail     │ Pattern → prediction     │
+  #   │ data_demolition        │ THE number               │ Data-demanded conclusion │
+  #   │ satire_creative        │ Humor as weapon          │ Punchline = thesis       │
+  #   └───────────────────────┴──────────────────────────┴──────────────────────────┘
   #
-  ARTICLE_TYPES = %w[policy_argument tech_showcase community_defense profile_piece].freeze
+  ARTICLE_TYPES = %w[
+    policy_argument community_defense tech_vision profile_piece
+    expose_accountability character_study data_demolition satire_creative
+  ].freeze
   DEFAULT_ARTICLE_TYPE = "policy_argument"
 
   private

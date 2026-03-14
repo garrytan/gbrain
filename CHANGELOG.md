@@ -41,11 +41,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **"Last scanned X ago" timestamp** — Story Finder tab shows when the story was last scanned and whether results are story-targeted vs channel fallback.
 - **StoryNewsScanJob** — Daily cron (8am PT) scanning top 5 published/on_deck stories. Per-story errors rescued.
 - **StoryNewsScanSingleJob** — Async job for admin-triggered single story scans.
+- **8-type content taxonomy** — Expanded from 4 article types (policy_argument, community_defense, tech_showcase, profile_piece) to 8: added expose_accountability, character_study, data_demolition, satire_creative. Renamed tech_showcase → tech_vision.
+- **Rich context instructions** — Each of the 8 article types has 1500+ char context instructions with audience, structure, and closing inline. DB is single source of truth — `PostPromptBuilder#default_context_instructions` deleted.
+- **ContextClassifierService** — Lightweight Sonnet-based LLM classifier that takes a Post and returns `{ article_type, confidence, notes }`. Used by both single-post reclassify and batch reclassify.
+- **ClassifyPostJob** — Async job (queue: low) that classifies a post via ContextClassifierService, updates outline JSONB, and broadcasts Turbo Stream badge update.
+- **Reclassify button** — Admin post show page has async "Reclassify" button that enqueues ClassifyPostJob. Badge auto-updates via Turbo Stream broadcast.
+- **Article type badge** — Color-coded badge on admin post show page per article type. Shows "?" for low-confidence classifications. Gray for unclassified.
+- **Batch reclassify rake task** — `bin/rails 'contexts:reclassify[dry_run|apply]'` enqueues ClassifyPostJob per published post with nil article_type, via BulkJob for concurrency limiting.
+- **Voice Lab auto-suggest context** — Concept textarea in sample modal auto-suggests article type context based on keyword matching (e.g., "$500M fraud" → expose_accountability).
+- **Classification confidence/notes** — PostResearchService tool schema now includes `classification_confidence` (high/medium/low) and `classification_notes` fields.
+- **Nil context warning** — `VoicePromptConcern` logs warning when article_type present but no WritingContext found in DB.
 
 ### Changed
 - **Story Finder prefers story-targeted results** — `load_story_finder` now checks for story-targeted scan results first, falling back to channel-wide results only when no story scans exist.
 - **NewsScanCluster channel is now optional** — Story-targeted clusters have no channel association (cross-channel by nature).
 - **NewsScanArticle channel is now optional** — Story-targeted articles have no channel association.
+- **Renamed tech_showcase → tech_vision** — All references updated: WritingContext slug, eval cases, fixtures, judge, services, tests.
+- **context_profile JSONB populated** — All 8 WritingContexts now have audience, distribution, success_criteria, exemplar_titles, and anti_patterns in context_profile.
+
+### Removed
+- **PostPromptBuilder#default_context_instructions** — 100-line hardcoded case statement deleted. DB WritingContext records are the single source of truth.
+- **P0 Evals Overhaul Phase 2-4** — Voice × Context × Persona eval matrix cancelled. Replaced by this contexts overhaul. Design doc archived to `docs/archived/`.
 
 ## [1.23.1.0] - 2026-03-13
 

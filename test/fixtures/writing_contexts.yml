@@ -60,18 +60,74 @@ community_defense:
 
     For the headline: center community strength, not the opponent's language.
 
-tech_showcase:
-  name: Tech Showcase
-  slug: tech_showcase
+tech_vision:
+  name: Tech Vision
+  slug: tech_vision
   is_global: true
   position: 2
-  description: "Lead with wonder."
+  description: "Lead with wonder. Builder's excitement about what tech makes possible."
   context_instructions: |
-    ### Article Engine: TECH SHOWCASE
+    ### Article Engine: TECH VISION
     Lead with wonder. The story IS the argument. You're a builder who gets excited about what
     technology makes possible. Ask "What if?" and "What does this mean for the future?"
 
     End with VISION, not a petition. The reader should feel the future pulling them forward.
+    Acknowledge tradeoffs honestly. The reader trusts you MORE when you name the limitations.
+
+profile_piece:
+  name: Profile Piece
+  slug: profile_piece
+  is_global: true
+  position: 3
+  description: "Subject's humanity through telling details and human moments."
+  context_instructions: |
+    ### Article Engine: PROFILE PIECE
+    The subject's humanity is the engine. One telling detail is worth more than a paragraph
+    of resume. Find the moment that reveals character. End with a human moment, not a policy point.
+
+expose_accountability:
+  name: "Exposé / Accountability"
+  slug: expose_accountability
+  is_global: true
+  position: 4
+  description: "Follow-the-money investigation. Name names, cite $ amounts."
+  context_instructions: |
+    ### Article Engine: EXPOSÉ / ACCOUNTABILITY
+    Follow the money. Every claim needs a receipt. Name names, dollar amounts, conflicts of interest.
+    End with accountability: who has the power to fix this.
+
+character_study:
+  name: Character Study
+  slug: character_study
+  is_global: true
+  position: 5
+  description: "One revealing detail unlocks everything."
+  context_instructions: |
+    ### Article Engine: CHARACTER STUDY
+    One detail reveals everything. Contrast public persona with private record.
+    End with the implication: what does this character pattern mean for decisions ahead.
+
+data_demolition:
+  name: Data Demolition
+  slug: data_demolition
+  is_global: true
+  position: 6
+  description: "Lead with THE number that demolishes the narrative."
+  context_instructions: |
+    ### Article Engine: DATA DEMOLITION
+    Lead with THE number — the data point that demolishes the prevailing narrative.
+    Show your work, source every number. End with what the data demands.
+
+satire_creative:
+  name: "Satire / Creative"
+  slug: satire_creative
+  is_global: true
+  position: 7
+  description: "Humor as weapon. Unconventional structure."
+  context_instructions: |
+    ### Article Engine: SATIRE / CREATIVE
+    Humor is the weapon, truth is the payload. Commit to the bit. Specificity makes satire work.
+    End with the punchline that's also the thesis.
 
 personal_context:
   name: My Custom Context

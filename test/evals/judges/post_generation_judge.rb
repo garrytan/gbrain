@@ -836,7 +836,7 @@ class PostGenerationJudge
       "\n      Note: This is a policy article. You appreciate evidence-driven arguments.\n" \
       "      You're turned off by op-ed voice that assumes conclusions. Show me the data,\n" \
       "      then let me draw my own conclusions."
-    when "tech_showcase"
+    when "tech_vision"
       "\n      Note: This is about technology. You're optimistic about tech but want writers\n" \
       "      to acknowledge trade-offs. Pure techno-utopianism is as off-putting as doom-saying."
     when "profile_piece"
@@ -919,7 +919,7 @@ class PostGenerationJudge
       "\n      Note: This is a community defense piece. Personal testimony IS sourcing for\n" \
       "      identity-based arguments. Don't apply AP style to a manifesto. Evaluate whether\n" \
       "      the reader understands what's at stake and why it matters personally."
-    when "tech_showcase"
+    when "tech_vision"
       "\n      Note: This is a tech showcase — advocacy for a technology or approach.\n" \
       "      Technical claims need sourcing: benchmarks, papers, specific deployments.\n" \
       "      The best pieces acknowledge legitimate concerns (cost, risk, equity) and\n" \
@@ -1061,7 +1061,7 @@ class PostGenerationJudge
       "      point' on issues where people are being harmed. But even here, contempt\n" \
       "      should be calibrated — maximum for the powerful who enabled the harm,\n" \
       "      measured for those who were misled."
-    when "tech_showcase"
+    when "tech_vision"
       "\n      Note: This is a tech showcase — Garry's wonder register.\n" \
       "      Garry's tech pieces lead with genuine wonder and practical implications.\n" \
       "      He genuinely loves technology — this is where the builder brain shines\n" \
@@ -1112,9 +1112,9 @@ class PostGenerationJudge
         - Score 0.4 if: Closing has some personal voice but feels like it's wrapping up rather than building to a peak.
         - Score 0.0 if: Closing is a standard summary or generic CTA. No personal voice or crescendo.
       INST
-    when "tech_showcase"
+    when "tech_vision"
       <<~INST.strip
-        Evaluate whether the closing ends with WONDER/VISION (tech_showcase type).
+        Evaluate whether the closing ends with WONDER/VISION (tech_vision type).
         - Score 1.0 if: Closing paints a vision of what this technology means for the future. "What does this mean for..." — wonder, not just summary.
         - Score 0.7 if: Closing gestures at implications but doesn't fully paint the vision.
         - Score 0.4 if: Closing summarizes the tech without forward-looking vision.

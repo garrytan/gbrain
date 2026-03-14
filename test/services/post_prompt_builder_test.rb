@@ -1066,45 +1066,34 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
   # (decomposed from format_type_specific_voice_instructions)
   # ─────────────────────────────────────────────────────────
 
-  test "default_context_instructions for community_defense includes personal voice" do
-    outline = { article_type: "community_defense", sections: [] }
-    builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:default_context_instructions)
-    assert_includes result, "COMMUNITY DEFENSE"
-    assert_includes result, "Personal voice"
-    assert_includes result, "MANIFESTO"
-  end
-
-  test "default_context_instructions for tech_showcase includes wonder" do
-    outline = { article_type: "tech_showcase", sections: [] }
-    builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:default_context_instructions)
-    assert_includes result, "TECH SHOWCASE"
-    assert_includes result, "Lead with wonder"
-  end
-
-  test "default_context_instructions for profile_piece includes humanity" do
-    outline = { article_type: "profile_piece", sections: [] }
-    builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:default_context_instructions)
-    assert_includes result, "PROFILE PIECE"
-    assert_includes result, "humanity"
-  end
-
-  test "default_context_instructions for policy_argument includes evidence" do
+  test "default_context_instructions returns nil (DB is single source of truth)" do
     outline = { article_type: "policy_argument", sections: [] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
     result = builder.send(:default_context_instructions)
+    assert_nil result
+  end
+
+  test "resolved_context_instructions for policy_argument uses DB context" do
+    outline = { article_type: "policy_argument", sections: [] }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    result = builder.resolved_context_instructions(article_type: "policy_argument")
     assert_includes result, "POLICY ARGUMENT"
     assert_includes result, "Evidence carries"
   end
 
-  test "default_context_instructions with nil article_type returns default" do
-    outline = { sections: [] }
+  test "resolved_context_instructions for community_defense uses DB context" do
+    outline = { article_type: "community_defense", sections: [] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
-    result = builder.send(:default_context_instructions)
-    # Default should be policy_argument
-    assert_includes result, "POLICY ARGUMENT"
+    result = builder.resolved_context_instructions(article_type: "community_defense")
+    assert_includes result, "COMMUNITY DEFENSE"
+    assert_includes result, "Personal voice"
+  end
+
+  test "resolved_context_instructions returns nil for unknown article_type" do
+    outline = { article_type: "nonexistent_type", sections: [] }
+    builder = PostPromptBuilder.new(@bundle, outline: outline)
+    result = builder.resolved_context_instructions(article_type: "nonexistent_type")
+    assert_nil result
   end
 
   test "voice_mandate_section includes screenshottable_lines when present" do
@@ -1131,10 +1120,10 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────
 
   test "format_outline includes article_type when present" do
-    outline = { article_type: "tech_showcase", sections: [{ title: "S1" }] }
+    outline = { article_type: "tech_vision", sections: [{ title: "S1" }] }
     builder = PostPromptBuilder.new(@bundle, outline: outline)
     result = builder.send(:format_outline)
-    assert_includes result, "TECH SHOWCASE"
+    assert_includes result, "TECH VISION"
   end
 
   test "format_outline includes screenshottable_lines when present" do

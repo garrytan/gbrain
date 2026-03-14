@@ -4,7 +4,7 @@ class Admin::PostsController < Admin::BaseController
   layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
   after_action :bust_nav_cache, only: %i[approve reject unreject reingest_all_failed]
 
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :bookmark, :unbookmark, :update_bookmark, :regenerate, :reingest, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check, :review_link]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :bookmark, :unbookmark, :update_bookmark, :regenerate, :reingest, :reclassify, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check, :review_link]
 
   def index
     posts = Post.newest_first.includes(:author, :post_notes, post_authors: :user)
@@ -85,6 +85,20 @@ class Admin::PostsController < Admin::BaseController
     respond_to do |format|
       format.html
       format.json { render json: { post: post_json_full(@post) } }
+    end
+  end
+
+  def reclassify
+    ClassifyPostJob.perform_later(@post.id)
+
+    respond_to do |format|
+      format.turbo_stream do
+        render turbo_stream: turbo_stream.replace(
+          "article_type_badge_#{@post.id}",
+          html: '<div id="article_type_badge_' + @post.id.to_s + '" class="inline-flex items-center gap-1"><span class="badge badge-neutral animate-pulse">Classifying...</span></div>'
+        )
+      end
+      format.html { redirect_back fallback_location: admin_post_path(@post), notice: "Reclassification started" }
     end
   end
 

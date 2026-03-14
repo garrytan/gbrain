@@ -1,0 +1,26 @@
+<%# Article type badge with color coding per type. Wrapped in a turbo-replaceable div. %>
+<% article_type = post.outline&.dig("article_type") %>
+<% confidence = post.outline&.dig("classification_confidence") %>
+<div id="article_type_badge_<%= post.id %>" class="inline-flex items-center gap-1">
+  <% if article_type.present? %>
+    <%
+      badge_class = case article_type
+        when "policy_argument"        then "badge badge-info"
+        when "community_defense"      then "badge badge-warning"
+        when "tech_vision"            then "badge" + " bg-violet-100 text-violet-800"
+        when "profile_piece"          then "badge" + " bg-teal-100 text-teal-800"
+        when "expose_accountability"  then "badge badge-danger"
+        when "character_study"        then "badge" + " bg-amber-100 text-amber-800"
+        when "data_demolition"        then "badge badge-success"
+        when "satire_creative"        then "badge" + " bg-orange-100 text-orange-800"
+        else "badge badge-neutral"
+        end
+    %>
+    <span class="<%= badge_class %>"><%= article_type.titleize %></span>
+    <% if confidence == "low" %>
+      <span class="text-xs text-gray-400" title="Low confidence classification">?</span>
+    <% end %>
+  <% else %>
+    <span class="badge badge-neutral">Unclassified</span>
+  <% end %>
+</div>

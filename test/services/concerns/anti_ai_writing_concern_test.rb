@@ -68,8 +68,8 @@ class AntiAiWritingConcernTest < ActiveSupport::TestCase
     refute_includes guide, "Voice Energy Exemption"
   end
 
-  test "dont_sound_like_ai_guide with tech_showcase does not include Voice Energy Exemption" do
-    guide = @writer.dont_sound_like_ai_guide(article_type: "tech_showcase")
+  test "dont_sound_like_ai_guide with tech_vision does not include Voice Energy Exemption" do
+    guide = @writer.dont_sound_like_ai_guide(article_type: "tech_vision")
     refute_includes guide, "Voice Energy Exemption"
   end
 

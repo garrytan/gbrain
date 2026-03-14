@@ -386,9 +386,13 @@ class PostResearchService
       | Type | When to Use | Engine |
       |------|-------------|--------|
       | **policy_argument** | Evidence-driven, specific policy, data-heavy | Evidence + structure |
-      | **tech_showcase** | New technology, scientific discovery, builder excitement | Wonder + implications |
+      | **tech_vision** | New technology, scientific discovery, builder excitement | Wonder + implications |
       | **community_defense** | Identity, personal experience, "we belong here" | Personal voice + lived experience |
       | **profile_piece** | About a specific person's journey, character, humanity | Subject's humanity |
+      | **expose_accountability** | Follow-the-money, name names, dollar amounts, demand accountability | Follow the money |
+      | **character_study** | One revealing detail, persona vs. voting record contrast | Forensic character analysis |
+      | **data_demolition** | Lead with THE number, dismantle prevailing narrative with data | THE number |
+      | **satire_creative** | Humor as weapon, unconventional structure, commit to the bit | Humor + truth payload |
 
       **Default to policy_argument** if unclear. Most posts are policy_argument.
       **community_defense** is rare but critical — it's when Garry speaks from personal experience
@@ -509,7 +513,7 @@ class PostResearchService
       - **Optimistic action** - "It's not too late", "we're going to win"
       - **Naming villains** - Specific people called out by name
       - **Punchy standalone sentences** - "That's him." "We won."
-      - **Genuine curiosity** - "What if...", "I wonder...", asking real questions (especially tech_showcase)
+      - **Genuine curiosity** - "What if...", "I wonder...", asking real questions (especially tech_vision)
       - **Celebration** - Genuine admiration for someone's achievement (especially profile_piece)
       - **Observational humor** - Wry, specific humor about a situation (any type)
       - **Narrative tension** - Sustained effort arc: "He drove to Sacramento every month for a year" (especially profile_piece)
@@ -1303,7 +1307,7 @@ class PostResearchService
             description: "BEFORE planning sections, inventory EVERY concrete piece of evidence you have. " \
                          "A fact is a name, number, date, quote, or specific event. " \
                          "'Housing is important' is NOT a fact. 'SB 423 streamlined approvals for 30,000 units' IS. " \
-                         "For policy_argument and tech_showcase: sections MUST NOT exceed evidence items. " \
+                         "For policy_argument and tech_vision: sections MUST NOT exceed evidence items. " \
                          "For community_defense and profile_piece: narrative sections (personal stories, memories, " \
                          "character moments) are VALID even without bullet-pointed facts."
           },
@@ -1405,7 +1409,7 @@ class PostResearchService
                       type: "array",
                       items: { type: "string" },
                       description: "Specific facts/quotes/numbers this section will use (from evidence_inventory). " \
-                                   "For policy_argument/tech_showcase: if empty, merge or cut this section. " \
+                                   "For policy_argument/tech_vision: if empty, merge or cut this section. " \
                                    "For community_defense/profile_piece: narrative sections (personal stories, " \
                                    "character moments) may have empty evidence and that's OK."
                     }
@@ -1423,7 +1427,7 @@ class PostResearchService
                              "If the source has a first-person proposal from the author, it belongs here. " \
                              "If the source contains a specific mechanism (ballot measure, legal precedent, legislative pathway), NAME IT. " \
                              "If no mechanism exists in the source, note 'no mechanism in source' — do NOT invent one. " \
-                             "tech_showcase: vision/wonder ('What does this mean for the future?'). " \
+                             "tech_vision: vision/wonder ('What does this mean for the future?'). " \
                              "community_defense: crescendo manifesto (build to it, then let it rip). " \
                              "profile_piece: end with a human moment, not a policy point."
               },
@@ -1447,10 +1451,26 @@ class PostResearchService
                 type: "string",
                 enum: PostGenerationCore::ARTICLE_TYPES,
                 description: "The ENGINE for this article. " \
-                             "policy_argument = evidence-driven, specific CTA. " \
-                             "tech_showcase = wonder/implications, vision closing. " \
+                             "policy_argument = evidence-driven advocacy, specific CTA + mechanism. " \
                              "community_defense = personal voice, lived experience, crescendo manifesto. " \
-                             "profile_piece = subject's humanity, telling details, human moment closing."
+                             "tech_vision = wonder/implications, builder excitement, vision closing. " \
+                             "profile_piece = subject's humanity, telling details, human moment closing. " \
+                             "expose_accountability = follow-the-money, name names, cite $ amounts, demand answers. " \
+                             "character_study = one revealing detail, contrast public persona vs private record. " \
+                             "data_demolition = lead with THE number, dismantle prevailing narrative with data. " \
+                             "satire_creative = humor as weapon, commit to the bit, punchline = thesis."
+              },
+              classification_confidence: {
+                type: "string",
+                enum: %w[high medium low],
+                description: "How confident are you in the article_type classification? " \
+                             "high = clearly one type, medium = could be 2 types but one is stronger, " \
+                             "low = genuinely ambiguous between multiple types."
+              },
+              classification_notes: {
+                type: "string",
+                description: "Brief (1-2 sentence) explanation of why this article_type was chosen. " \
+                             "If confidence is medium/low, mention what other type was considered."
               },
               screenshottable_lines: {
                 type: "array",

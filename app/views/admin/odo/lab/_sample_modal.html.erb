@@ -30,10 +30,11 @@
 
       <div style="margin-bottom: 12px;">
         <label class="form-label">Context</label>
-        <select name="context_id" class="form-select" style="width: 100%;">
+        <select name="context_id" class="form-select" style="width: 100%;"
+                data-odo-lab-modal-target="contextSelect">
           <option value="">— No context —</option>
           <% @contexts.each do |ctx| %>
-            <option value="<%= ctx.id %>"><%= ctx.name %> (<%= ctx.global? ? 'Global' : 'Personal' %>)</option>
+            <option value="<%= ctx.id %>" data-slug="<%= ctx.slug %>"><%= ctx.name %> (<%= ctx.global? ? 'Global' : 'Personal' %>)</option>
           <% end %>
         </select>
       </div>
@@ -50,7 +51,8 @@
 
       <div style="margin-bottom: 12px;">
         <label class="form-label">Concept</label>
-        <textarea name="concept" rows="3" class="form-textarea" style="width: 100%; background: white;" placeholder="Describe what to write about..."></textarea>
+        <textarea name="concept" rows="3" class="form-textarea" style="width: 100%; background: white;" placeholder="Describe what to write about..."
+                  data-action="input->odo-lab-modal#suggestContext"></textarea>
       </div>
 
       <div style="margin-bottom: 16px;">

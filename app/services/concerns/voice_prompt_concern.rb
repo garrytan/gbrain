@@ -41,10 +41,10 @@
 # │  resolved_context_instructions(article_type:)         │
 # │    → WritingContext for user + slug (user-scoped)      │
 # │    → WritingContext global + slug (global fallback)    │
-# │    → default_context_instructions (final fallback)     │
+# │    → nil (DB is single source of truth, no fallback)   │
 # │                                                       │
 # │  Feature flag: DISABLE_WRITING_CONTEXTS=1             │
-# │    Forces default_context_instructions always           │
+# │    Returns nil (voice DNA only, no context section)    │
 # └──────────────────────────────────────────────────────┘
 module VoicePromptConcern
   extend ActiveSupport::Concern
@@ -163,6 +163,9 @@ module VoicePromptConcern
   end
 
   def resolve_raw_context_instructions(article_type: nil)
+    # Feature flag: skip DB lookup entirely. Falls back to default_context_instructions
+    # which returns nil for PostPromptBuilder (DB is single source of truth for posts)
+    # but returns real content for DigestPromptBuilder, XThreadPromptBuilder, etc.
     return default_context_instructions if ENV["DISABLE_WRITING_CONTEXTS"] == "1"
 
     # 1. Per-post override: explicit writing_context on the post (wins even when article_type is nil)
@@ -184,10 +187,14 @@ module VoicePromptConcern
       Rails.logger.info "[VoicePromptConcern] context=#{context.slug} (#{context.global? ? 'global' : 'user'})"
       context.context_instructions.presence || default_context_instructions
     else
+      if article_type.present?
+        Rails.logger.warn "[VoicePromptConcern] No WritingContext found for article_type=#{article_type}. " \
+                          "DB may be missing this context. Voice DNA will carry the load."
+      end
       default_context_instructions
     end
   rescue ActiveRecord::ConnectionTimeoutError, ActiveRecord::StatementInvalid => e
-    Rails.logger.warn "[VoicePromptConcern] WritingContext DB error, falling back: #{e.class}"
+    Rails.logger.warn "[VoicePromptConcern] WritingContext DB error: #{e.class}"
     default_context_instructions
   end
 
@@ -199,9 +206,11 @@ module VoicePromptConcern
     end
   end
 
-  # Including classes MUST implement this to use resolved_context_instructions.
+  # Legacy: previously required by including classes as a hardcoded fallback.
+  # Now returns nil — DB is the single source of truth for context instructions.
+  # Kept for backward compatibility with services that still define it (x_thread, digest).
   def default_context_instructions
-    raise NotImplementedError, "#{self.class} must implement default_context_instructions"
+    nil
   end
 
   # User-scoped → global fallback for WritingContext lookup.

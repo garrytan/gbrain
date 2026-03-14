@@ -159,7 +159,7 @@ class PersonaJudgeService
         "\nNote: This is a policy article. You appreciate evidence-driven arguments.\n" \
         "You're turned off by op-ed voice that assumes conclusions. Show me the data,\n" \
         "then let me draw my own conclusions."
-      when "tech_showcase"
+      when "tech_vision"
         "\nNote: This is about technology. You're optimistic about tech but want writers\n" \
         "to acknowledge trade-offs. Pure techno-utopianism is as off-putting as doom-saying."
       when "profile_piece"
