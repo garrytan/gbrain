@@ -167,17 +167,17 @@ function CandidateEnrichmentReviewer({
     if (!detail) return;
     setLoadingAction('approve');
 
-    // Save any edits first
-    if (editBio !== (detail.bio || '')) {
-      const updateUrl = candidaciesUrl.replace('.json', `/${detail.id}.json`);
-      await apiFetch(updateUrl, csrfToken, {
-        method: 'PATCH',
-        body: JSON.stringify({ bio: editBio }),
-      });
-    }
-
-    const url = candidaciesUrl.replace('.json', `/${detail.id}/approve.json`);
     try {
+      // Save any edits first
+      if (editBio !== (detail.bio || '')) {
+        const updateUrl = candidaciesUrl.replace('.json', `/${detail.id}.json`);
+        await apiFetch(updateUrl, csrfToken, {
+          method: 'PATCH',
+          body: JSON.stringify({ bio: editBio }),
+        });
+      }
+
+      const url = candidaciesUrl.replace('.json', `/${detail.id}/approve.json`);
       await apiFetch(url, csrfToken, { method: 'POST' });
 
       // Optimistic update
