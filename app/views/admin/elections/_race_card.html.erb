@@ -66,6 +66,35 @@
       </details>
     </div>
 
+    <div style="padding: 8px 12px; border-top: 1px solid var(--fog);">
+      <details style="font-size: 13px;">
+        <summary style="cursor: pointer; color: var(--bridge, #B04A32); font-weight: 500; padding: 4px 0;">Edit Race</summary>
+        <div class="election-show-form" style="padding: 12px 0 4px;">
+          <%= form_with url: admin_election_race_path(election, race), method: :patch, scope: :race do |f| %>
+            <div style="display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; align-items: end; margin-bottom: 8px;">
+              <div>
+                <%= f.label :office_name, "Office", class: "form-label" %>
+                <%= f.text_field :office_name, class: "form-input", value: race.office&.title, placeholder: "e.g. Board of Supervisors" %>
+              </div>
+              <div>
+                <%= f.label :district_number, "District #", class: "form-label" %>
+                <%= f.number_field :district_number, class: "form-input", min: 1, value: race.district_number %>
+              </div>
+              <div>
+                <%= f.label :race_type, "Race Type", class: "form-label" %>
+                <select name="race[race_type]" class="form-input">
+                  <% Race::RACE_TYPES.each do |type| %>
+                    <option value="<%= type %>" <%= "selected" if race.race_type == type %>><%= type.titleize %></option>
+                  <% end %>
+                </select>
+              </div>
+            </div>
+            <%= f.submit "Update Race", class: "btn btn-primary", style: "font-size: 13px;" %>
+          <% end %>
+        </div>
+      </details>
+    </div>
+
     <div style="padding: 4px 12px 8px; text-align: right;">
       <%= button_to admin_election_race_path(election, race), method: :delete, style: "background: none; border: none; cursor: pointer; color: #C62828; font-size: 11px; padding: 4px 8px;", data: { turbo_confirm: "Delete race \"#{race.to_s}\" and all its candidates?" } do %>
         Delete Race

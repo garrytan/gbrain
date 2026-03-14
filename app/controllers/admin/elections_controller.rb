@@ -12,7 +12,7 @@ class Admin::ElectionsController < Admin::BaseController
 
   def show
     @election = Election.find(params[:id])
-    @races = @election.races.verified.includes(candidacies: :person).order(:name)
+    @races = @election.races.verified.includes(:office, candidacies: :person).order(:name)
     @ballot_measures = @election.ballot_measures.verified.by_identifier
     @offices = Office.includes(:jurisdiction).order("jurisdictions.name, offices.title")
     @jurisdictions = Jurisdiction.order(:name)

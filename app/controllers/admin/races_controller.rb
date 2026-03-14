@@ -27,6 +27,30 @@ class Admin::RacesController < Admin::BaseController
     redirect_to admin_election_path(@election), alert: "Office not found."
   end
 
+  def update
+    @election = Election.find(params[:election_id])
+    @race = @election.races.find(params[:id])
+
+    if params[:race][:office_name].present?
+      office_name = params[:race][:office_name].strip
+      jurisdiction = @race.office&.jurisdiction || Jurisdiction.find_by(code: "ca_sf")
+      office = Office.find_or_create_by!(title: office_name, jurisdiction: jurisdiction)
+      @race.office = office
+      @race.jurisdiction = jurisdiction.name
+      district_num = params[:race][:district_number].presence&.to_i || @race.district_number
+      @race.name = district_num.present? ? "#{office_name} District #{district_num}" : office_name
+      @race.district_number = district_num
+    end
+
+    @race.race_type = params[:race][:race_type] if params[:race][:race_type].present?
+
+    if @race.save
+      redirect_to admin_election_path(@election), notice: "Updated race: #{@race}."
+    else
+      redirect_to admin_election_path(@election), alert: "Failed to update race: #{@race.errors.full_messages.join(', ')}"
+    end
+  end
+
   def approve
     @election = Election.find(params[:election_id])
     @race = @election.races.find(params[:id])

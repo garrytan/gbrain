@@ -560,7 +560,7 @@ Rails.application.routes.draw do
         get :enrichment_status
         post :approve_all_pending
       end
-      resources :races, only: [:create, :destroy] do
+      resources :races, only: [:create, :update, :destroy] do
         member do
           post :approve
           post :reject
