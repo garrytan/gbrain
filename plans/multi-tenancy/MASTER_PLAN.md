@@ -98,8 +98,10 @@ This is future work driven by RA's actual needs, not upfront architecture.
 
 | Phase | What | Status |
 |-------|------|--------|
-| [Phase 1](phase-1-outlets-and-layouts.md) | Outlet modules + shared layout | **Eng-reviewed, ready to build** |
-| [Phase 2](phase-2-newsroom-model.md) | Newsroom model + content scoping | Directional — eng review when ready to build |
+| [Phase 1](phase-1-outlets-and-layouts.md) | Outlet modules + shared layout | **Shipped** |
+| [Phase 2](phase-2-outlet-views.md) | RA views — dark magazine UI | Ready to build |
+| Phase 2b | View data interface — boundary between outlets and app models | Directional — implementation TBD (presenters, Liquid, or other) |
+| [Phase 2c](phase-2-newsroom-model.md) | Newsroom model + content scoping | Directional — when RA creates content |
 | [Phase 3](phase-3-feature-gates.md) | Feature gates + newsroom roles | Directional — build when RA has a team |
 | [Phase 4](phase-4-system-admin.md) | System admin refactor | Directional — build when needed |
 
@@ -123,3 +125,4 @@ Each phase is independently shippable. Phases 2-4 are directional plans that wil
 | 2026-03-13 | AppConstants.site_* → outlet methods | Per-tenant config (host, base_url, reply_domain, short_url_host) moves from global YAML bag to outlet modules. AppConstants keeps truly global config. (Phase 2) |
 | 2026-03-13 | Phases 3-4 are directional, not eng-reviewed | Don't build role systems or admin refactors before there are users to put in them. Ship Phase 1, prove it, grow. |
 | 2026-03-13 | Views-first implementation order | Prove presentation layer works before adding data scoping. Validates the outlet architecture with real pages. |
+| 2026-03-14 | Need a data interface between outlets and app models | ERB lets globals bleed into outlet views — no boundary enforcement. Need some kind of explicit interface so outlet views only access what they're given. Implementation TBD: presenters, Liquid, view models, or something else. Problem is clear, solution is not. |
