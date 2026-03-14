@@ -63,8 +63,10 @@ class ElectionEnrichmentJob < ApplicationJob
         service.enrich_person(candidacy.person, candidacy: candidacy, force: @force)
       end
 
-      if result[:status] == :enriched
-        reject_if_low_quality!(candidacy, :bio)
+      if result[:status] == :enriched && reject_if_low_quality!(candidacy, :bio)
+        results[:failed] += 1
+        log "    ✗ rejected low-quality bio"
+        next
       end
 
       case result[:status]
@@ -79,6 +81,7 @@ class ElectionEnrichmentJob < ApplicationJob
         log "    - skipped"
       end
     rescue Timeout::Error, StandardError => e
+      vs_thread&.kill
       results[:failed] += 1
       log "    ✗ #{e.class}: #{e.message}"
       Rails.logger.warn("[ElectionEnrichmentJob] Failed to enrich bio for #{candidacy.person.name}: #{e.message}")
@@ -107,8 +110,10 @@ class ElectionEnrichmentJob < ApplicationJob
         service.enrich_measure(measure)
       end
 
-      if result[:status] == :enriched
-        reject_if_low_quality!(measure, :plain_english_summary)
+      if result[:status] == :enriched && reject_if_low_quality!(measure, :plain_english_summary)
+        results[:failed] += 1
+        log "    ✗ rejected low-quality summary"
+        next
       end
 
       case result[:status]
@@ -196,11 +201,14 @@ class ElectionEnrichmentJob < ApplicationJob
 
   def reject_if_low_quality!(record, field)
     value = record.send(field)
-    return unless value.present?
+    return false unless value.present?
 
     if value.length < 50 || REFUSAL_PATTERNS.any? { |p| value.include?(p) }
       record.update!(field => nil)
       Rails.logger.warn("[ElectionEnrichmentJob] Rejected low-quality #{field} for #{record}: #{value.truncate(100)}")
+      true
+    else
+      false
     end
   end
 end
