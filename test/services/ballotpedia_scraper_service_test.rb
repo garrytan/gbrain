@@ -48,7 +48,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
   # ── Office miss ──
 
-  test "skips race with unknown office and continues" do
+  test "auto-creates unknown office and imports both races" do
     AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_bad_office)
 
     @service.process_import!(@import)
@@ -58,9 +58,9 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
     result = @import.results.first
     assert_equal "complete", result["status"]
-    # One race should succeed, one should fail
-    assert_equal 1, result["races"].size
-    assert result["errors"].any? { |e| e.include?("Office not found") }
+    # Both races succeed — unknown offices are auto-created
+    assert_equal 2, result["races"].size
+    assert Office.exists?(title: "Superior Court Judge")
   end
 
   # ── CDN 503 retry ──

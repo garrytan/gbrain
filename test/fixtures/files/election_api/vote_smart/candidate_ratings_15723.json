@@ -1,75 +1,64 @@
 {
-  "candidateRating": {
-    "candidate": {
-      "candidateId": "15723",
-      "firstName": "Gavin",
-      "lastName": "Newsom"
-    },
-    "rating": [
-      {
-        "ratingId": "12345",
-        "timespan": "2023",
-        "rating": "92",
-        "ratingName": "Lifetime Score",
+  "data": [
+    {
+      "ratingValue": "92",
+      "timeSpan": "2023",
+      "ratingName": "Lifetime Score",
+      "sig": {
         "sigId": "1234",
-        "categories": {
-          "category": [
-            {
-              "categoryId": "2",
-              "name": "Environment"
-            }
-          ]
-        },
-        "sigName": "Sierra Club"
+        "name": "Sierra Club"
       },
-      {
-        "ratingId": "12346",
-        "timespan": "2023",
-        "rating": "7",
-        "ratingName": "2023 Rating",
+      "categories": [
+        {
+          "categoryId": "2",
+          "name": "Environment"
+        }
+      ]
+    },
+    {
+      "ratingValue": "7",
+      "timeSpan": "2023",
+      "ratingName": "2023 Rating",
+      "sig": {
         "sigId": "1235",
-        "categories": {
-          "category": [
-            {
-              "categoryId": "13",
-              "name": "Gun Rights"
-            }
-          ]
-        },
-        "sigName": "National Rifle Association"
+        "name": "National Rifle Association"
       },
-      {
-        "ratingId": "12347",
-        "timespan": "2022",
-        "rating": "95",
-        "ratingName": "2022 Rating",
+      "categories": [
+        {
+          "categoryId": "13",
+          "name": "Gun Rights"
+        }
+      ]
+    },
+    {
+      "ratingValue": "95",
+      "timeSpan": "2022",
+      "ratingName": "2022 Rating",
+      "sig": {
         "sigId": "1236",
-        "categories": {
-          "category": [
-            {
-              "categoryId": "36",
-              "name": "Civil Liberties"
-            }
-          ]
-        },
-        "sigName": "American Civil Liberties Union"
+        "name": "American Civil Liberties Union"
       },
-      {
-        "ratingId": "12348",
-        "timespan": "2023",
-        "rating": "100",
-        "ratingName": "2023 Rating",
+      "categories": [
+        {
+          "categoryId": "36",
+          "name": "Civil Liberties"
+        }
+      ]
+    },
+    {
+      "ratingValue": "100",
+      "timeSpan": "2023",
+      "ratingName": "2023 Rating",
+      "sig": {
         "sigId": "1237",
-        "categories": {
-          "category": [
-            {
-              "categoryId": "68",
-              "name": "Reproductive Issues"
-            }
-          ]
-        },
-        "sigName": "Planned Parenthood"
-      }
-    ]
-  }
+        "name": "Planned Parenthood"
+      },
+      "categories": [
+        {
+          "categoryId": "68",
+          "name": "Reproductive Issues"
+        }
+      ]
+    }
+  ]
 }

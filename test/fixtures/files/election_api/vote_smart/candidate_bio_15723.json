@@ -1,5 +1,5 @@
 {
-  "bio": {
+  "data": {
     "candidate": {
       "candidateId": "15723",
       "firstName": "Gavin",
@@ -15,6 +15,8 @@
       "photo": "https://static.votesmart.org/canphoto/15723.jpg",
       "homeCity": "Sacramento",
       "homeState": "CA",
+      "electionParties": "Democratic",
+      "officeParties": "Democratic",
       "education": [
         {
           "degree": "B.S.",
@@ -35,7 +37,7 @@
           "fullText": "Governor, State of California, 2019-present"
         }
       ],
-      "political": [
+      "politicalExperience": [
         {
           "title": "Governor",
           "organization": "State of California",

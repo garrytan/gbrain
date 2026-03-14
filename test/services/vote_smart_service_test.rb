@@ -4,7 +4,11 @@ class VoteSmartServiceTest < ActiveSupport::TestCase
   include ApiFixtureHelpers
 
   setup do
-    @service = VoteSmartService.new(api_key: "test_key")
+    Rails.application.credentials.stubs(:dig).with(:vote_smart, :email).returns("test@example.com")
+    Rails.application.credentials.stubs(:dig).with(:vote_smart, :password).returns("test_pass")
+    Rails.application.credentials.stubs(:dig).with(:vote_smart, :api_key).returns("test_key")
+    @service = VoteSmartService.new
+    @service.stubs(:ensure_token!)
   end
 
   # ── fetch_candidate_bio ──
@@ -35,11 +39,12 @@ class VoteSmartServiceTest < ActiveSupport::TestCase
     assert_nil result
   end
 
-  test "returns nil when http_get raises network error" do
+  test "raises VoteSmartError when http_get raises network error" do
     @service.stubs(:http_get).raises(Net::ReadTimeout)
 
-    result = @service.fetch_candidate_bio(15723)
-    assert_nil result
+    assert_raises(VoteSmartService::VoteSmartError) do
+      @service.fetch_candidate_bio(15723)
+    end
   end
 
   test "returns nil when response has no bio key" do
@@ -105,8 +110,8 @@ class VoteSmartServiceTest < ActiveSupport::TestCase
   end
 
   test "configured? returns false without api key" do
-    service = VoteSmartService.new(api_key: nil)
-    # Clear credentials stub
+    Rails.application.credentials.stubs(:dig).with(:vote_smart, :email).returns(nil)
+    Rails.application.credentials.stubs(:dig).with(:vote_smart, :password).returns(nil)
     Rails.application.credentials.stubs(:dig).with(:vote_smart, :api_key).returns(nil)
     service = VoteSmartService.new
     refute service.configured?
