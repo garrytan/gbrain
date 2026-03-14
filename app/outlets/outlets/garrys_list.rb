@@ -1,0 +1,14 @@
+# frozen_string_literal: true
+
+module Outlets::GarrysList
+  include Outlets::Hosted
+
+  def host           = "garryslist.org"
+  def site_name      = "Garry's List"
+  def tagline        = "A 501(c)(4) civic engagement organization for the Bay Area and California."
+  def twitter_handle = "@garryslist"
+  def og_image       = "og-default.png"
+  def logo           = "logo.png"
+  def logo_dark      = "logo-dark.png"
+  def features       = %w[posts x_threads voice chat memberships elections digests comments stripe applications affinity_scoring email_outreach voter_guide article_ideas video_gen]
+end

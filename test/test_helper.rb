@@ -4,6 +4,7 @@ require "rails/test_help"
 require "mocha/minitest"
 require "ostruct"
 require_relative "test_helpers/session_test_helper"
+require_relative "test_helpers/outlet_test_helper"
 require_relative "support/failure_scenario_helper"
 require_relative "support/api_fixture_helpers"
 require_relative "evals/support/eval_logger"
@@ -44,6 +45,8 @@ module ActiveSupport
     # "content_media".classify returns "ContentMedium" (not "ContentMedia").
     # Without this mapping, Rails can't find the model class for content_media fixtures.
     set_fixture_class content_media: ContentMedia
+
+    include OutletTestHelper
 
     # Add more helper methods to be used by all tests here...
 

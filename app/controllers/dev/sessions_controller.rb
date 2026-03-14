@@ -1,5 +1,5 @@
 class Dev::SessionsController < ApplicationController
-  before_action { raise "Dev only" unless Rails.env.development? || ENV["DEV_TOOLBAR"].present? }
+  before_action { raise "Dev only" unless DevToolbarHelper.enabled? }
   allow_unauthenticated_access
   skip_before_action :require_invite_or_login
 

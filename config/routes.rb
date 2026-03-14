@@ -739,9 +739,10 @@ Rails.application.routes.draw do
   end
 
   # Dev toolbar quick-login (also enabled for E2E tests via DEV_TOOLBAR env var)
-  if Rails.env.development? || ENV["DEV_TOOLBAR"].present?
+  if DevToolbarHelper.enabled?
     post "dev/login", to: "dev/sessions#create", as: :dev_login
     delete "dev/logout", to: "dev/sessions#destroy", as: :dev_logout
+    post "dev/set_outlet", to: "dev/outlets#update", as: :dev_set_outlet
   end
 
   # API (beacon endpoints + article submission)

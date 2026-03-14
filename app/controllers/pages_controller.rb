@@ -4,7 +4,7 @@ class PagesController < ApplicationController
 
   def home
     @wide_layout = true
-    if current_user&.admin?
+    if current_user&.admin? || Current.outlet&.view_path
       load_homepage_content
     else
       cache_hit = true

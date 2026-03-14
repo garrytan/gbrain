@@ -4,6 +4,7 @@ class ApplicationController < ActionController::Base
   include InviteGate
 
   before_action :ensure_device_id  # MUST BE FIRST — before invite gate halts chain
+  before_action :set_current_outlet
   before_action :set_mailer_host
   before_action :require_invite_or_login
   before_action :capture_external_referrer
@@ -41,6 +42,15 @@ class ApplicationController < ActionController::Base
     cookies.signed.permanent[CookieNames.device_id] = {
       value: SecureRandom.uuid, httponly: true, same_site: :lax
     }
+  end
+
+  def set_current_outlet
+    if Rails.env.development? && session[:dev_outlet].present?
+      Current.outlet = Outlets::Hosted.for_host(session[:dev_outlet])
+    else
+      Current.outlet = Outlets::Hosted.for_host(request.host)
+    end
+    prepend_view_path(Current.outlet.view_path) if Current.outlet.view_path
   end
 
   def capture_external_referrer

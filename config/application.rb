@@ -23,6 +23,7 @@ module Garryslist
     #
     # config.time_zone = "Central Time (US & Canada)"
     # config.eager_load_paths << Rails.root.join("extras")
+    config.autoload_paths << Rails.root.join("app/outlets")
 
     # Use ImageMagick (mini_magick) instead of vips for image processing
     # vips has dependency issues with libhdf5 on macOS
