@@ -46,11 +46,43 @@
         --ra-orange: #fb651e;
         --ra-orange-hover: #ff7a3d;
 
+        /* Override GL Tailwind theme colors for dark context.
+           GL views that fall through (post show, channels, etc.)
+           use these classes — remap them so contrast works. */
+        --color-bridge: #fb651e;
+        --color-bridge-dark: #e05518;
+        --color-fog: #1e1b16;
+        --color-fog-dark: #2a2720;
+        --color-water: #b8b0a0;
+        --color-water-light: #8a8070;
+        --color-earth-dark: #f5f0e8;
+        --color-earth: #d4cfc5;
+        --color-earth-light: #b8b0a0;
+        --color-hills: #8a8070;
+        --font-sans: 'Inter', system-ui, sans-serif;
+        --font-display: 'Newsreader', Georgia, serif;
+
         background: var(--ra-bg);
         color: var(--ra-text);
         font-family: 'Inter', system-ui, sans-serif;
         -webkit-font-smoothing: antialiased;
       }
+
+      /* Fix GL classes that hardcode light backgrounds */
+      .ra .bg-white { background: var(--ra-surface) !important; }
+      .ra .bg-fog { background: var(--ra-bg) !important; }
+      .ra .bg-earth-dark { background: #2a2720 !important; }
+      .ra .border-fog-dark { border-color: var(--ra-border) !important; }
+      .ra .border-fog { border-color: var(--ra-border-subtle) !important; }
+      .ra .text-earth-dark { color: var(--ra-text) !important; }
+      .ra .text-earth { color: var(--ra-text-secondary) !important; }
+      .ra .text-hills { color: var(--ra-text-muted) !important; }
+      .ra .text-bridge { color: var(--ra-orange) !important; }
+      .ra .hover\:text-bridge-dark:hover { color: var(--ra-orange-hover) !important; }
+      .ra .hover\:text-earth-dark:hover { color: var(--ra-text) !important; }
+      .ra .hover\:text-earth:hover { color: var(--ra-text-secondary) !important; }
+      .ra input, .ra textarea, .ra select { background: var(--ra-surface); color: var(--ra-text); border-color: var(--ra-border); }
+      .ra .bg-fog\/50 { background: rgba(30, 27, 22, 0.5) !important; }
 
       .ra-serif {
         font-family: 'Newsreader', Georgia, serif;
