@@ -273,8 +273,36 @@
   </details>
 
   <div id="verified_races">
-    <% @races.each do |race| %>
-      <%= render "admin/elections/race_card", race: race, election: @election %>
+    <% @races.group_by(&:state_group).each do |state_name, state_races| %>
+      <details open class="mb-4">
+        <summary style="padding: 10px 12px; background: var(--fog); display: flex; align-items: center; cursor: pointer; border-radius: 4px;">
+          <span style="font-size: 9px; margin-right: 6px;">&#9654;</span>
+          <span style="font-size: 14px; font-weight: 600; color: var(--hills);"><%= state_name %></span>
+          <span style="font-size: 11px; color: var(--hills); margin-left: 8px;"><%= state_races.size %> races</span>
+        </summary>
+        <div style="padding-left: 8px;">
+          <% state_races.group_by(&:place_group).each do |place_name, races| %>
+            <% if place_name %>
+              <details open class="mb-2">
+                <summary style="padding: 8px 10px; background: var(--fog); display: flex; align-items: center; cursor: pointer; border-radius: 4px; opacity: 0.85;">
+                  <span style="font-size: 9px; margin-right: 6px;">&#9654;</span>
+                  <span style="font-size: 13px; font-weight: 600; color: var(--hills);"><%= place_name %></span>
+                  <span style="font-size: 11px; color: var(--hills); margin-left: 8px;"><%= races.size %> races</span>
+                </summary>
+                <div style="padding-left: 8px;">
+                  <% races.each do |race| %>
+                    <%= render "admin/elections/race_card", race: race, election: @election %>
+                  <% end %>
+                </div>
+              </details>
+            <% else %>
+              <% races.each do |race| %>
+                <%= render "admin/elections/race_card", race: race, election: @election %>
+              <% end %>
+            <% end %>
+          <% end %>
+        </div>
+      </details>
     <% end %>
   </div>
 

@@ -125,6 +125,28 @@ class Race < ApplicationRecord
       .reduce { |combined, q| combined.or(q) }
   end
 
+  STATE_NAMES = { "ca" => "California" }.freeze
+  PLACE_NAMES = { "san_francisco" => "San Francisco", "oakland" => "Oakland" }.freeze
+
+  # Group label derived from OCD ID — used for admin UI grouping
+  def state_group
+    if ocd_id.present? && ocd_id.match?(/state:/)
+      state_code = ocd_id.match(/state:(\w+)/)[1]
+      STATE_NAMES[state_code] || state_code.upcase
+    elsif ocd_id.blank?
+      jurisdiction.presence || "Other"
+    else
+      "United States"
+    end
+  end
+
+  # Sub-group label for city/place level, nil if no place in OCD ID
+  def place_group
+    if ocd_id.present? && (m = ocd_id.match(/place:(\w+)/))
+      PLACE_NAMES[m[1]] || m[1].titleize
+    end
+  end
+
   def to_s
     if district_number.present? && !name.to_s.match?(/district\s/i)
       "#{name} - District #{district_number}"
