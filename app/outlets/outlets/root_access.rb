@@ -12,5 +12,6 @@ module Outlets::RootAccess
   def logo_dark      = "logo-root-access-dark.png"
   def features       = %w[posts x_threads voice]
   def accent_color   = "#fb651e"
+  def sidebar_bg     = "#0a0a0a"
   def view_path      = Rails.root.join("app/outlets/outlets/root_access/views")
 end

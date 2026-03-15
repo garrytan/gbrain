@@ -15,8 +15,7 @@ class Newsroom::Theme
   def site_name    = @outlet.site_name
   def accent_color = @outlet.accent_color
 
-  # Admin sidebar tint — subtle background wash
-  def sidebar_bg      = @outlet.accent_color
-  def sidebar_bg_tint = "color-mix(in srgb, #{@outlet.accent_color} 8%, #2F2C27)"
+  # Admin sidebar
+  def sidebar_bg_tint = @outlet.sidebar_bg
   def nav_active_bg   = "color-mix(in srgb, #{@outlet.accent_color} 15%, transparent)"
 end
