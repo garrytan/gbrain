@@ -50,3 +50,43 @@ class NewsroomTest < ActiveSupport::TestCase
     assert_includes gl.posts, posts(:published_post)
   end
 end
+
+class PostNewsroomTest < ActiveSupport::TestCase
+  test "post defaults to Current.newsroom on create" do
+    ra = newsrooms(:root_access)
+    Current.newsroom = ra
+    post = Post.create!(title: "RA Post", author: users(:admin_user))
+    assert_equal ra, post.newsroom
+  end
+
+  test "post defaults to GL when Current.newsroom is nil" do
+    Current.newsroom = nil
+    post = Post.create!(title: "Fallback Post", author: users(:admin_user))
+    assert_equal newsrooms(:garrys_list), post.newsroom
+  end
+
+  test "post keeps explicitly set newsroom" do
+    ra = newsrooms(:root_access)
+    post = Post.create!(title: "Explicit", author: users(:admin_user), newsroom: ra)
+    assert_equal ra, post.newsroom
+  end
+
+  test "for_homepage scopes by Current.newsroom" do
+    gl = newsrooms(:garrys_list)
+    ra = newsrooms(:root_access)
+
+    # Create an RA post
+    ra_post = Post.create!(title: "RA Story", author: users(:admin_user), newsroom: ra, status: "published", published_at: Time.current)
+
+    Current.newsroom = gl
+    refute_includes Post.for_homepage, ra_post
+
+    Current.newsroom = ra
+    assert_includes Post.for_homepage, ra_post
+  end
+
+  test "for_homepage returns all when Current.newsroom is nil" do
+    Current.newsroom = nil
+    assert Post.for_homepage.count > 0
+  end
+end
