@@ -183,4 +183,45 @@ describe('ChatDraftBubble', () => {
       unmount();
     }
   });
+
+  // ── X delete button visibility (T10, T11) ──
+  describe('delete button visibility', () => {
+    it('shows X button when emailStatus is deletable (T10)', () => {
+      const onDelete = vi.fn();
+      for (const emailStatus of ['generated', 'generating', 'pending', 'failed', 'approved']) {
+        const state = emailStatus === 'generated' ? 'draft_ready' as const
+          : emailStatus === 'generating' ? 'generating' as const
+          : emailStatus === 'approved' ? 'awaiting_reply' as const
+          : 'draft_ready' as const;
+        const { unmount } = renderBubble({ state, onDelete, emailStatus });
+        expect(screen.getByTestId('delete-draft-btn')).toBeDefined();
+        unmount();
+      }
+    });
+
+    it('hides X button when emailStatus is sent, sending, or absent (T11)', () => {
+      const onDelete = vi.fn();
+      // sent status — no X button
+      const { unmount: u1 } = renderBubble({ state: 'awaiting_reply', onDelete, emailStatus: 'sent' });
+      expect(screen.queryByTestId('delete-draft-btn')).toBeNull();
+      u1();
+
+      // sending status — no X button
+      const { unmount: u2 } = renderBubble({ state: 'awaiting_reply', onDelete, emailStatus: 'sending' });
+      expect(screen.queryByTestId('delete-draft-btn')).toBeNull();
+      u2();
+
+      // no emailStatus — no X button
+      const { unmount: u3 } = renderBubble({ state: 'draft_ready', onDelete });
+      expect(screen.queryByTestId('delete-draft-btn')).toBeNull();
+      u3();
+    });
+
+    it('calls onDelete when X clicked', () => {
+      const onDelete = vi.fn();
+      renderBubble({ state: 'draft_ready', onDelete, emailStatus: 'generated' });
+      fireEvent.click(screen.getByTestId('delete-draft-btn'));
+      expect(onDelete).toHaveBeenCalledOnce();
+    });
+  });
 });

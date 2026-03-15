@@ -153,4 +153,21 @@ class OutreachEmailGeneratorTest < ActiveSupport::TestCase
     assert prompt_captured.present?
     assert_includes prompt_captured, "What issues matter to you?"
   end
+
+  test "skips cancelled email and does not recreate (T9)" do
+    cancelled = UserEmail.create!(
+      user: @user,
+      email_type: "outreach",
+      outreach_step: "step_1",
+      status: "cancelled"
+    )
+
+    # Should find the cancelled record and bail — no LLM call
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    email = OutreachEmailGenerator.new(@user, step: "step_1").generate!
+
+    assert_equal cancelled.id, email.id
+    assert_equal "cancelled", email.status
+  end
 end

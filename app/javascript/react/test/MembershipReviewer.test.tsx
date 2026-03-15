@@ -2151,4 +2151,198 @@ describe('MembershipReviewer', () => {
       expect(queueCalls.length).toBe(0);
     });
   });
+
+  // ─── Auto-generate guard tests ──────────────────────────────────
+
+  describe('v2 auto-generate guard', () => {
+    const v2Member: MembershipData = {
+      id: 50,
+      status: 'applied',
+      membership_version: 2,
+      skipped_at: null,
+      user: {
+        id: 50, name: 'V2 User', email: 'v2@example.com', location: 'SF, CA',
+        why_join: 'testing', civic_issues: null, most_broken: null,
+        influential_leader: null, grew_up: null, civic_anger_story: null,
+      },
+      applied_at: '2026-03-01T10:00:00Z',
+      approved_at: null,
+      approved_by: null,
+      lifetime: false,
+      memories: [],
+      screening: null,
+      social_connections: [],
+      welcome_email: null,
+    };
+
+    const sentDraft = {
+      id: 200, step: 'step_1', status: 'sent',
+      subject: 'Hey V2 User', body: 'Hi there',
+      generated_subject: 'Hey V2 User', generated_body: 'Hi there',
+      final_subject: 'Hey V2 User', final_body: 'Hi there',
+      sent_at: '2026-03-10T10:00:00Z', approved_at: '2026-03-10T09:55:00Z', metadata: null,
+    };
+
+    function v2ServerMock(memberData: MembershipData) {
+      return vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/review.json')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({
+              items: [{ id: memberData.id, label: memberData.user.name, sub_label: memberData.user.email, status: 'pending', score: null, outreach_step: 'step_1', exchange_count: null }],
+              counts: { to_review: 1, skipped: 0, sent: 0, all: 1, queued: 0, skipped_only: 0, bounced: 0, sending: 0, failed: 0, ungenerated: 0, outreach_queued: 0 },
+              page: 1, pages: 1, has_more: false,
+            }),
+          });
+        }
+        if (url.includes('/review_detail.json')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(memberData) });
+        }
+        if (url.includes('/generate_outreach')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'generating' }) });
+        }
+        if (url.includes('/user_notes.json')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+    }
+
+    beforeEach(() => {
+      Element.prototype.scrollIntoView = vi.fn();
+    });
+
+    it('does NOT auto-generate step_2 after step_1 is sent (T1)', async () => {
+      const member: MembershipData = {
+        ...v2Member,
+        outreach: {
+          step: 'step_1',
+          conversation_id: 1,
+          shared_personal_example: false,
+          extracted_profile_data: null,
+          score_history: null,
+          conversation_thread: [
+            { type: 'outbound', step: 'step_1', body: 'Hi there', at: '2026-03-10T10:00:00Z' },
+          ],
+          current_draft: null,
+          drafts: [sentDraft],
+        },
+      };
+      const mock = v2ServerMock(member);
+      vi.stubGlobal('fetch', mock);
+      mockMatchMedia(false);
+
+      render(<MembershipReviewer {...defaultProps} />);
+      await waitFor(() => expect(screen.getByText('V2 User')).toBeInTheDocument());
+      await new Promise(r => setTimeout(r, 300));
+
+      const generateCalls = mock.mock.calls.filter((c: any[]) => c[0]?.includes('/generate_outreach'));
+      expect(generateCalls.length).toBe(0);
+    });
+
+    it('does NOT auto-generate step_2 when step_1 has a reply (T2)', async () => {
+      const member: MembershipData = {
+        ...v2Member,
+        outreach: {
+          step: 'step_1',
+          conversation_id: 1,
+          shared_personal_example: false,
+          extracted_profile_data: null,
+          score_history: null,
+          conversation_thread: [
+            { type: 'outbound', step: 'step_1', body: 'Hi there', at: '2026-03-10T10:00:00Z' },
+            { type: 'inbound', body: 'Thanks for reaching out!', at: '2026-03-11T14:00:00Z' },
+          ],
+          current_draft: null,
+          drafts: [sentDraft],
+        },
+      };
+      const mock = v2ServerMock(member);
+      vi.stubGlobal('fetch', mock);
+      mockMatchMedia(false);
+
+      render(<MembershipReviewer {...defaultProps} />);
+      await waitFor(() => expect(screen.getByText('V2 User')).toBeInTheDocument());
+      await new Promise(r => setTimeout(r, 300));
+
+      const generateCalls = mock.mock.calls.filter((c: any[]) => c[0]?.includes('/generate_outreach'));
+      expect(generateCalls.length).toBe(0);
+    });
+
+    it('auto-generates step_1 for fresh applicant with no outreach (T3)', async () => {
+      const member: MembershipData = {
+        ...v2Member,
+        outreach: {
+          step: null as any,
+          conversation_id: null as any,
+          shared_personal_example: false,
+          extracted_profile_data: null,
+          score_history: null,
+          conversation_thread: [],
+          current_draft: null,
+          drafts: [],
+        },
+      };
+      const mock = v2ServerMock(member);
+      vi.stubGlobal('fetch', mock);
+      mockMatchMedia(false);
+
+      render(<MembershipReviewer {...defaultProps} />);
+      await waitFor(() => expect(screen.getByText('V2 User')).toBeInTheDocument());
+
+      await waitFor(() => {
+        const generateCalls = mock.mock.calls.filter((c: any[]) => c[0]?.includes('/generate_outreach'));
+        expect(generateCalls.length).toBeGreaterThanOrEqual(1);
+      });
+    });
+
+    it('sidebar renders exchange count next to badge (T13)', async () => {
+      const member: MembershipData = {
+        ...v2Member,
+        outreach: {
+          step: 'step_1',
+          conversation_id: 1,
+          shared_personal_example: false,
+          extracted_profile_data: null,
+          score_history: null,
+          conversation_thread: [],
+          current_draft: null,
+          drafts: [],
+        },
+      };
+      // Override list response to include exchange_count
+      const mock = vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/review.json')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({
+              items: [{ id: 50, label: 'V2 User', sub_label: 'v2@example.com', status: 'pending', score: null, outreach_step: 'step_1', exchange_count: 3 }],
+              counts: { to_review: 1, skipped: 0, sent: 0, all: 1, queued: 0, skipped_only: 0, bounced: 0, sending: 0, failed: 0, ungenerated: 0, outreach_queued: 0 },
+              page: 1, pages: 1, has_more: false,
+            }),
+          });
+        }
+        if (url.includes('/review_detail.json')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(member) });
+        }
+        if (url.includes('/generate_outreach')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'generating' }) });
+        }
+        if (url.includes('/user_notes.json')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+      vi.stubGlobal('fetch', mock);
+      mockMatchMedia(false);
+
+      render(<MembershipReviewer {...defaultProps} />);
+      await waitFor(() => expect(screen.getByText('V2 User')).toBeInTheDocument());
+
+      // The sidebar should show "S1 · 3 msgs" as the badge text
+      await waitFor(() => {
+        expect(screen.getByText(/S1.*3 msgs/)).toBeInTheDocument();
+      });
+    });
+  });
 });

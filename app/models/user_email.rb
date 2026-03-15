@@ -1,7 +1,7 @@
 class UserEmail < ApplicationRecord
   self.table_name = "user_emails"
 
-  STATUSES = %w[pending generating generated approved sending sent skipped failed bounced].freeze
+  STATUSES = %w[pending generating generated approved sending sent skipped failed bounced cancelled].freeze
   EMAIL_TYPES = %w[digest welcome response outreach reminder event_invitation event_initial_invite event_follow_up event_you_should_meet].freeze
   EVENT_EMAIL_TYPES = %w[event_initial_invite event_follow_up event_you_should_meet].freeze
   SIGNOFF_PLACEHOLDER = "{{signoff}}"
@@ -109,6 +109,10 @@ class UserEmail < ApplicationRecord
 
   def mark_failed!(error)
     update!(status: "failed", error_message: error.to_s.truncate(1000))
+  end
+
+  def mark_cancelled!
+    update!(status: "cancelled")
   end
 
   # Reset edits back to generated text

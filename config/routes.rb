@@ -348,6 +348,7 @@ Rails.application.routes.draw do
         post :generate_outreach
         post :send_outreach
         post :queue_outreach
+        delete :delete_outreach
         post :decide
         post :simulate_reply
       end

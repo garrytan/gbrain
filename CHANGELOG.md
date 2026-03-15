@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.25.1.0] - 2026-03-15
+
+### Fixed
+- **Stop auto-generating next outreach email after send** — Sending step_1 immediately triggered auto-generation of step_2 without waiting for applicant reply. Added guards: auto-generation only fires for step_1 on fresh applicants with no outreach history.
+
+### Added
+- **Delete outreach draft (X button)** — Admin can delete unsent outreach drafts from the conversation view. Soft-deletes via new `cancelled` status so in-flight generation jobs bail gracefully. Approved (queued) emails require JS confirm before deletion.
+- **Exchange count in admin views** — Sidebar and index page now show how many messages have been exchanged per v2 applicant. Batch-preloaded to avoid N+1 queries.
+
 ## [1.25.0.0] - 2026-03-15
 
 ### Added

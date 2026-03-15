@@ -71,6 +71,7 @@ interface ConversationViewProps {
   onGenerateOutreach: (corrections?: string) => void;
   onSendOutreach: () => void;
   onSimulateReply: (body: string) => void;
+  onDeleteOutreach?: () => void;
   onReject: () => void;
   onUnreject: () => void;
   onSwitchToDecision: () => void;
@@ -106,7 +107,7 @@ export function ConversationView({
   activeOutreachStep, activeTabState,
   editSubject, editBody, onEditSubject, onEditBody, autosaveStatus,
   onGenerateOutreach, onSendOutreach, onSimulateReply,
-  onReject, onUnreject, onSwitchToDecision, onRetryDecisionEmail,
+  onDeleteOutreach, onReject, onUnreject, onSwitchToDecision, onRetryDecisionEmail,
   loadingAction, processing, isMobile, isRejected, isApproved,
   activeOutreachDraft,
 }: ConversationViewProps) {
@@ -139,7 +140,9 @@ export function ConversationView({
             onGenerateWithCorrections={(corrections) => onGenerateOutreach(corrections || undefined)}
             onGenerate={() => onGenerateOutreach()}
             onSend={onSendOutreach}
+            onDelete={onDeleteOutreach}
             onSimulateReply={onSimulateReply}
+            emailStatus={activeOutreachDraft?.status}
             loadingAction={loadingAction}
             autosaveStatus={autosaveStatus}
           />

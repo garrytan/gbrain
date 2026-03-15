@@ -1815,4 +1815,76 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_not_nil draft
     assert_not_nil draft["approved_at"]
   end
+
+  # ─── delete_outreach (T4-T8) ───────────────────────────────────
+
+  test "delete_outreach cancels generating email (T4)" do
+    email = UserEmail.create!(user: @user, email_type: "outreach", outreach_step: "step_1", status: "generating")
+    delete delete_outreach_admin_membership_path(@membership), params: { outreach_email_id: email.id }, as: :json
+    assert_response :success
+    assert_equal "cancelled", email.reload.status
+  end
+
+  test "delete_outreach cancels generated email (T5)" do
+    email = UserEmail.create!(user: @user, email_type: "outreach", outreach_step: "step_1", status: "generated",
+      generated_subject: "Hey", generated_body: "Hi")
+    delete delete_outreach_admin_membership_path(@membership), params: { outreach_email_id: email.id }, as: :json
+    assert_response :success
+    assert_equal "cancelled", email.reload.status
+  end
+
+  test "delete_outreach cancels approved email (T6)" do
+    email = UserEmail.create!(user: @user, email_type: "outreach", outreach_step: "step_1", status: "approved",
+      generated_subject: "Hey", generated_body: "Hi", approved_at: Time.current)
+    delete delete_outreach_admin_membership_path(@membership), params: { outreach_email_id: email.id }, as: :json
+    assert_response :success
+    assert_equal "cancelled", email.reload.status
+  end
+
+  test "delete_outreach rejects sent email (T7)" do
+    email = UserEmail.create!(user: @user, email_type: "outreach", outreach_step: "step_1", status: "sent",
+      generated_subject: "Hey", generated_body: "Hi", sent_at: Time.current)
+    delete delete_outreach_admin_membership_path(@membership), params: { outreach_email_id: email.id }, as: :json
+    assert_response :unprocessable_entity
+    assert_equal "sent", email.reload.status
+  end
+
+  test "delete_outreach rejects sending email (T8)" do
+    email = UserEmail.create!(user: @user, email_type: "outreach", outreach_step: "step_1", status: "sending",
+      generated_subject: "Hey", generated_body: "Hi")
+    delete delete_outreach_admin_membership_path(@membership), params: { outreach_email_id: email.id }, as: :json
+    assert_response :unprocessable_entity
+    assert_equal "sending", email.reload.status
+  end
+
+  # ─── review JSON exchange_count (T12) ──────────────────────────
+
+  test "review JSON includes exchange_count for v2 members (T12)" do
+    @membership.update!(membership_version: Membership::VERSION_CONVERSATIONAL)
+    # Create outreach conversation
+    email = UserEmail.create!(user: @user, email_type: "outreach", outreach_step: "step_1", status: "sent",
+      generated_subject: "Hey", generated_body: "Hi", sent_at: Time.current)
+    @membership.update!(outreach_conversation_id: email.conversation_id)
+    # Create a reply
+    UserReply.create!(user: @user, user_email: email, conversation_id: email.conversation_id,
+      raw_body: "Thanks!", extracted_body: "Thanks!", from_email: @user.email_address,
+      message_id: "<test-#{SecureRandom.hex(4)}@example.com>", processing_status: "processed",
+      received_at: Time.current)
+
+    get review_admin_memberships_path, as: :json
+    assert_response :success
+    json = JSON.parse(response.body)
+    item = json["items"].find { |i| i["id"] == @membership.id }
+    assert_not_nil item
+    assert_equal 2, item["exchange_count"]  # 1 sent email + 1 reply
+  end
+
+  test "cancelled emails are filtered from review_detail drafts" do
+    email = UserEmail.create!(user: @user, email_type: "outreach", outreach_step: "step_1", status: "cancelled")
+    get review_detail_admin_membership_path(@membership), as: :json
+    assert_response :success
+    json = JSON.parse(response.body)
+    draft_ids = json.dig("outreach", "drafts")&.map { |d| d["id"] } || []
+    assert_not_includes draft_ids, email.id
+  end
 end

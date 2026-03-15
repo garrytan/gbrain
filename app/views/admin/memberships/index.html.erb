@@ -29,6 +29,7 @@
             <th>Summary</th>
             <th>Applied</th>
             <th>Type</th>
+            <th>Msgs</th>
             <th style="text-align: right;">Actions</th>
           </tr>
         </thead>
@@ -80,6 +81,14 @@
                   <span class="badge badge-gold">Lifetime</span>
                 <% else %>
                   <span class="badge badge-neutral">Standard</span>
+                <% end %>
+              </td>
+              <td>
+                <% ec = @exchange_counts[membership.id] %>
+                <% if ec && ec > 0 %>
+                  <span class="text-xs text-muted"><%= ec %></span>
+                <% elsif membership.v2? %>
+                  <span class="text-muted">&mdash;</span>
                 <% end %>
               </td>
               <td style="text-align: right;">
@@ -145,7 +154,8 @@
           <% if summary_text.present? %>
             <div class="text-xs text-muted mt-1"><%= summary_text.truncate(150) %></div>
           <% end %>
-          <div class="mt-1 text-xs text-muted"><%= admin_date(membership.applied_at) %></div>
+          <% ec = @exchange_counts[membership.id] %>
+          <div class="mt-1 text-xs text-muted"><%= admin_date(membership.applied_at) %><%= " · #{ec} msgs" if ec && ec > 0 %></div>
         </div>
       <% end %>
     </div>

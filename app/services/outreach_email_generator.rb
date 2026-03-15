@@ -82,7 +82,7 @@ class OutreachEmailGenerator
     # Find existing draft for this step, or create new
     existing = @user.user_emails
       .where(email_type: "outreach", outreach_step: @step)
-      .where(status: %w[generating pending failed generated])
+      .where(status: %w[generating pending failed generated cancelled])
       .last
 
     return existing if existing

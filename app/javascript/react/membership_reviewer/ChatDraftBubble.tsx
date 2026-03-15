@@ -29,7 +29,9 @@ interface ChatDraftBubbleProps {
   onGenerateWithCorrections: (corrections: string) => void;
   onGenerate: () => void;
   onSend: () => void;
+  onDelete?: () => void;
   onSimulateReply?: (body: string) => void;
+  emailStatus?: string | null;
   loadingAction: string | null;
   autosaveStatus: 'idle' | 'saving' | 'saved';
 }
@@ -140,8 +142,8 @@ function SimulateReplyInline({
 export function ChatDraftBubble({
   state, stepLabel: label, lastSentAt,
   editSubject, editBody, onEditSubject, onEditBody,
-  onGenerateWithCorrections, onGenerate, onSend, onSimulateReply,
-  loadingAction, autosaveStatus,
+  onGenerateWithCorrections, onGenerate, onSend, onDelete, onSimulateReply,
+  emailStatus, loadingAction, autosaveStatus,
 }: ChatDraftBubbleProps) {
   const [showInstructions, setShowInstructions] = useState(false);
   const [generatingElapsed, setGeneratingElapsed] = useState(0);
@@ -169,6 +171,7 @@ export function ChatDraftBubble({
   }, [editBody]);
 
   const isDev = typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location?.hostname);
+  const showDelete = onDelete && emailStatus && ['generating', 'generated', 'pending', 'failed', 'approved'].includes(emailStatus);
 
   // ── NO_OUTREACH ──
   if (effectiveState === 'no_outreach') {
@@ -212,6 +215,9 @@ export function ChatDraftBubble({
             {generatingElapsed > 0 && (
               <span className="text-xs text-gray-400">{generatingElapsed}s</span>
             )}
+            {showDelete && (
+              <button onClick={onDelete} className="ml-auto text-gray-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-0 text-base leading-none" title="Cancel generation" data-testid="delete-draft-btn">&times;</button>
+            )}
           </div>
         </div>
       </div>
@@ -229,6 +235,9 @@ export function ChatDraftBubble({
             </span>
             {autosaveStatus === 'saving' && <span className="text-[11px] text-gray-400">Saving...</span>}
             {autosaveStatus === 'saved' && <span className="text-[11px] text-emerald-500">Saved</span>}
+            {showDelete && (
+              <button onClick={onDelete} className="ml-auto text-gray-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-0 text-base leading-none" title="Delete draft" data-testid="delete-draft-btn">&times;</button>
+            )}
           </div>
           <div className="mb-2">
             <label htmlFor="draft-subject" className="text-xs text-gray-500 block mb-0.5">Subject</label>
@@ -291,8 +300,13 @@ export function ChatDraftBubble({
     return (
       <div data-testid="chat-draft-bubble">
         <div className="rounded-lg px-3 py-3 border-2 border-dashed border-gray-300 bg-gray-50/30">
-          <div className={`text-sm ${isStale ? 'text-amber-600' : 'text-gray-500'}`}>
-            Awaiting reply{lastSentAt && ` \u00B7 ${timeAgo(lastSentAt)}`}
+          <div className="flex items-center gap-2">
+            <span className={`text-sm ${isStale ? 'text-amber-600' : 'text-gray-500'}`}>
+              Awaiting reply{lastSentAt && ` \u00B7 ${timeAgo(lastSentAt)}`}
+            </span>
+            {showDelete && (
+              <button onClick={onDelete} className="ml-auto text-gray-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-0 text-base leading-none" title="Delete queued email" data-testid="delete-draft-btn">&times;</button>
+            )}
           </div>
           <div className="flex items-center gap-2 mt-2">
             <button

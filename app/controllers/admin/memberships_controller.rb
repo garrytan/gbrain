@@ -11,6 +11,17 @@ class Admin::MembershipsController < Admin::BaseController
     end
 
     @pagy, @memberships = pagy(memberships, limit: 20)
+
+    # Batch preload exchange counts for v2 members
+    conversation_ids = @memberships.select(&:v2?).filter_map(&:outreach_conversation_id)
+    outbound = conversation_ids.any? ?
+      UserEmail.where(conversation_id: conversation_ids, status: "sent").group(:conversation_id).count : {}
+    inbound = conversation_ids.any? ?
+      UserReply.where(conversation_id: conversation_ids).group(:conversation_id).count : {}
+    @exchange_counts = @memberships.each_with_object({}) do |m, h|
+      next unless m.v2? && m.outreach_conversation_id
+      h[m.id] = (outbound[m.outreach_conversation_id] || 0) + (inbound[m.outreach_conversation_id] || 0)
+    end
   end
 
   def show
@@ -59,16 +70,30 @@ class Admin::MembershipsController < Admin::BaseController
         # Paginate
         @pagy, memberships = pagy(scope, limit: 25)
 
+        # Batch preload exchange counts for v2 members (2 queries, no N+1)
+        conversation_ids = memberships.select(&:v2?).filter_map(&:outreach_conversation_id)
+        outbound_counts = conversation_ids.any? ?
+          UserEmail.where(conversation_id: conversation_ids, status: %w[approved sent])
+            .group(:conversation_id).count : {}
+        inbound_counts = conversation_ids.any? ?
+          UserReply.where(conversation_id: conversation_ids)
+            .group(:conversation_id).count : {}
+
         # Lightweight serialization for sidebar
         items = memberships.map { |m|
           email_status = welcome_statuses[m.user_id]
+          ec = if m.v2? && m.outreach_conversation_id
+            (outbound_counts[m.outreach_conversation_id] || 0) +
+              (inbound_counts[m.outreach_conversation_id] || 0)
+          end
           {
             id: m.id,
             label: m.user.display_name,
             sub_label: m.user.email_address,
             status: derive_review_status(m, email_status),
             score: m.user.applicant_screening&.affinity_score,
-            outreach_step: m.outreach_step
+            outreach_step: m.outreach_step,
+            exchange_count: ec
           }
         }
 
@@ -111,7 +136,7 @@ class Admin::MembershipsController < Admin::BaseController
     end
 
     # Outreach data
-    outreach_emails = membership.user.user_emails.outreach.order(created_at: :desc)
+    outreach_emails = membership.user.user_emails.outreach.where.not(status: "cancelled").order(created_at: :desc)
     outreach_email = outreach_emails.first
     conversation_thread = membership.conversation_thread if membership.outreach_conversation_id.present?
 
@@ -607,6 +632,28 @@ class Admin::MembershipsController < Admin::BaseController
     render json: { status: "approved", email_id: email.id }
   rescue ActiveRecord::RecordInvalid => e
     render json: { error: e.message }, status: :unprocessable_entity
+  end
+
+  # DELETE /admin/memberships/:id/delete_outreach
+  # Cancel/delete an unsent outreach email. Sets status to 'cancelled' (soft delete).
+  # Generating emails are cancelled so the in-flight job bails gracefully.
+  def delete_outreach
+    membership = Membership.find(params[:id])
+    email = membership.user.user_emails.outreach.find(params[:outreach_email_id])
+
+    # Atomic conditional update to avoid TOCTOU race: an approved email
+    # racing to sending between the check and update would be missed.
+    deletable = %w[generating generated pending failed approved]
+    affected = UserEmail.where(id: email.id, status: deletable).update_all(status: "cancelled")
+    if affected.zero?
+      render json: { error: "Cannot delete a #{email.reload.status} email" }, status: :unprocessable_entity
+      return
+    end
+
+    email.reload
+    AdminAuditEvent.log!(action: "delete_outreach_draft", target: membership,
+      metadata: { step: email.outreach_step, email_id: email.id })
+    render json: { status: "deleted" }
   end
 
   # POST /admin/memberships/:id/decide

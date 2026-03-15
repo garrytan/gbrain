@@ -195,6 +195,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   // Post-simulate-reply: optimistic insert + polling for async pipeline results
   const [simulateProcessing, setSimulateProcessing] = useState(false);
   const simulatePollRef = useRef<number | null>(null);
+  // Suppress auto-generation after explicit delete (reset on applicant change)
+  const suppressAutoGenerateRef = useRef(false);
   const simulatePollBaselineRef = useRef<{ profile: string; memories: string; score: string; screening: string; drafts: string } | null>(null);
 
   // v2 outreach tab state: 'conversation' or 'decision'
@@ -289,6 +291,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
 
   // Fetch detail when selection changes (checks pre-fetch cache first)
   useEffect(() => {
+    suppressAutoGenerateRef.current = false; // Reset on applicant change
     if (!selectedId) { setDetail(null); return; }
     // Use pre-fetched data if available
     const cached = prefetchCache.get(selectedId);
@@ -934,6 +937,38 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     }
   }, [current, activeOutreachDraft, loadingAction, editSubject, editBody, reviewUrl, detailUrl, csrfToken, refreshList]);
 
+  const handleDeleteOutreach = useCallback(async () => {
+    if (!current || !activeOutreachDraft || loadingAction) return;
+    const deletable = ['generating', 'generated', 'pending', 'failed', 'approved'];
+    if (!deletable.includes(activeOutreachDraft.status)) return;
+
+    if (activeOutreachDraft.status === 'approved') {
+      if (!window.confirm('Are you sure? This user was already approved.')) return;
+    }
+
+    setLoadingAction('delete_outreach');
+    try {
+      const url = reviewUrl.replace('/review.json', `/${current.id}/delete_outreach.json`);
+      const res = await apiFetch(url, csrfToken, {
+        method: 'DELETE',
+        body: JSON.stringify({ outreach_email_id: activeOutreachDraft.id }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        showToast(data.error || 'Error deleting draft');
+        return;
+      }
+      showToast('Draft deleted');
+      suppressAutoGenerateRef.current = true; // Prevent auto-regeneration
+      const detUrl = detailUrl.replace(':id', String(current.id));
+      apiFetch(detUrl, csrfToken).then(r => r.json()).then(setDetail).catch(() => {});
+    } catch {
+      showToast('Error deleting draft');
+    } finally {
+      setLoadingAction(null);
+    }
+  }, [current, activeOutreachDraft, loadingAction, reviewUrl, detailUrl, csrfToken]);
+
   const handleSimulateReply = useCallback(async (body: string) => {
     if (!current || loadingAction || simulateProcessing) return;
     setLoadingAction('simulate_reply');
@@ -1211,11 +1246,19 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   });
 
   // Auto-generate outreach on navigate (v2 only)
-  // Fires when detail loads for a v2 applicant with no draft for the active step.
+  // Only auto-generates step_1 for fresh applicants with no outreach history.
+  // Once conversation has started (any sent/approved email, or thread messages exist),
+  // all further generation requires explicit admin action (Generate/Follow Up button).
   useEffect(() => {
     if (!isV2 || !detail || !activeOutreachStep) return;
     if (loadingAction === 'generate_outreach') return;
-    const hasDraft = detail.outreach?.drafts?.some(
+    if (suppressAutoGenerateRef.current) return;
+
+    const drafts = detail.outreach?.drafts || [];
+    if (drafts.some(d => ['approved', 'sending', 'sent'].includes(d.status))) return;
+    if ((detail.outreach?.conversation_thread || []).length > 0) return;
+
+    const hasDraft = drafts.some(
       d => d.step === activeOutreachStep && ['generating', 'generated', 'approved', 'sending', 'sent'].includes(d.status)
     );
     if (!hasDraft) {
@@ -1274,10 +1317,12 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       <ItemList
         items={listItems.map(i => {
           const badge = outreachBadge(i.outreach_step);
+          const ec = i.exchange_count;
+          const badgeText = badge ? (ec && ec > 0 ? `${badge.text} \u00B7 ${ec} msgs` : badge.text) : (ec && ec > 0 ? `${ec} msgs` : undefined);
           const recommended = i.score != null && i.score >= 70;
           const scoreText = i.score != null ? (recommended ? `\u2605 ${i.score}` : String(i.score)) : undefined;
           const scoreClr = i.score != null ? (i.score >= 50 ? '#059669' : i.score >= 20 ? '#2563eb' : i.score >= 0 ? '#d97706' : '#dc2626') : undefined;
-          return { id: i.id, label: i.label, subLabel: i.sub_label, status: i.status, badge: badge?.text, badgeColor: badge?.color, trailingText: scoreText, trailingColor: scoreClr };
+          return { id: i.id, label: i.label, subLabel: i.sub_label, status: i.status, badge: badgeText, badgeColor: badge?.color, trailingText: scoreText, trailingColor: scoreClr };
         })}
         selectedId={selectedId}
         onSelect={handleSidebarSelect}
@@ -1465,6 +1510,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                       onGenerateOutreach={handleGenerateOutreach}
                       onSendOutreach={handleSendOutreach}
                       onSimulateReply={handleSimulateReply}
+                      onDeleteOutreach={handleDeleteOutreach}
                       onReject={handleReject}
                       onUnreject={handleUnreject}
                       onSwitchToDecision={() => handleOutreachTabChange('decision')}
