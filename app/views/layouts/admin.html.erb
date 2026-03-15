@@ -291,14 +291,10 @@
             </button>
           </div>
           <div class="p-4 pt-0 md:pt-4 shrink-0 sidebar-header" style="display: flex; align-items: center; gap: 8px;">
-            <%= link_to root_path, style: "display: flex; align-items: center; gap: 8px;" do %>
-              <% if newsroom %>
-                <span style="background: <%= newsroom.theme.accent_color %>; color: white; font-weight: 700; font-size: 18px; width: 36px; height: 36px; display: inline-flex; align-items: center; justify-content: center; border-radius: 6px; flex-shrink: 0;"><%= newsroom.theme.site_name[0] %></span>
-                <span style="color: white; font-size: 14px; font-weight: 600;"><%= newsroom.theme.site_name %></span>
-              <% else %>
-                <%= image_tag "logo-dark.png", class: "brand-logo" %>
-              <% end %>
+            <%= link_to root_path do %>
+              <%= image_tag newsroom ? newsroom.theme.logo_dark : "logo-dark.png", class: "brand-logo" %>
             <% end %>
+            <span class="brand-sub">Admin</span>
             <button data-action="click->admin-panels#toggleLeft" class="admin-panel-toggle" title="Toggle sidebar">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
                 <rect x="1" y="1" width="14" height="14" rx="2"/><line x1="5.5" y1="1" x2="5.5" y2="15"/>
