@@ -239,7 +239,7 @@
     </style>
   </head>
 
-  <body class="min-h-screen <%= 'admin-fullscreen' if content_for?(:fullscreen) %>" style="background: var(--fog);" data-controller="sidebar device-fingerprint admin-panels" data-device-id="<%= cookies.signed[CookieNames.device_id] %>">
+  <body class="min-h-screen <%= 'admin-fullscreen' if content_for?(:fullscreen) %>" style="background: <%= newsroom ? newsroom.theme.content_bg : 'var(--fog)' %>;" data-controller="sidebar device-fingerprint admin-panels" data-device-id="<%= cookies.signed[CookieNames.device_id] %>">
     <%= render "shared/dev_toolbar" if dev_toolbar? %>
     <% if content_for?(:fullscreen) %>
       <%# ═══ Fullscreen mode: slim top bar, no sidebar ═══ %>
