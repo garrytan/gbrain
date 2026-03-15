@@ -28,11 +28,13 @@ class Admin::PostsController < Admin::BaseController
 
   def archived
     posts = Post.archived.newest_first.includes(:author, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts.where(newsroom: Current.newsroom) if Current.newsroom
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def rejected
     posts = Post.rejected.newest_first.includes(:author, :content_bundle, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts.where(newsroom: Current.newsroom) if Current.newsroom
     if params[:author_id].present?
       @author_filter = User.find_by(id: params[:author_id].to_i)
       posts = posts.where(author_id: @author_filter.id) if @author_filter
@@ -42,6 +44,7 @@ class Admin::PostsController < Admin::BaseController
 
   def generating_failed
     posts = Post.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels, :post_notes, post_authors: :user)
+    posts = posts.where(newsroom: Current.newsroom) if Current.newsroom
     @pagy, @posts = pagy(posts, limit: 20)
 
     # Auto-clear stale jobs so they show as "failed" with a Reingest button
@@ -58,6 +61,7 @@ class Admin::PostsController < Admin::BaseController
 
   def published
     posts = Post.publicly_accessible.newest_first.includes(:author, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts.where(newsroom: Current.newsroom) if Current.newsroom
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
