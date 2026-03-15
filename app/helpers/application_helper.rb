@@ -1,5 +1,6 @@
 module ApplicationHelper
   def site = Current.outlet
+  def newsroom = Current.newsroom
 
   # Allowlist for sanitizing Redcarpet-rendered markdown.
   # Sanitize BEFORE embed replacement — embeds are trusted HTML, markdown body is not.

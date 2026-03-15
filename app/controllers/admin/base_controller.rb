@@ -7,15 +7,9 @@ class Admin::BaseController < ApplicationController
   private
 
   def set_admin_newsroom
-    if params[:newsroom_id].present?
-      session[:admin_newsroom_id] = params[:newsroom_id]
+    if session[:admin_newsroom_id].present?
+      Current.newsroom = Newsroom.find_by(id: session[:admin_newsroom_id]) || Current.newsroom
     end
-    Current.newsroom = if session[:admin_newsroom_id].present?
-      Newsroom.find_by(id: session[:admin_newsroom_id]) || Current.newsroom
-    else
-      Current.newsroom
-    end
-    @current_newsroom = Current.newsroom
     @newsrooms = Newsroom.order(:name)
   end
 

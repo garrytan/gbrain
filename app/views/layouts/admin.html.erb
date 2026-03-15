@@ -84,7 +84,7 @@
           </div>
           <div class="p-4 pt-0 md:pt-4 shrink-0 sidebar-header" style="display: flex; align-items: center; gap: 8px;">
             <%= link_to root_path do %>
-              <%= image_tag @current_newsroom ? @current_newsroom.theme.logo_dark : "logo-dark.png", class: "brand-logo" %>
+              <%= image_tag newsroom ? newsroom.theme.logo_dark : "logo-dark.png", class: "brand-logo" %>
             <% end %>
             <span class="brand-sub" style="flex: 1;">Admin</span>
             <button data-action="click->admin-panels#toggleLeft" class="admin-panel-toggle" title="Toggle sidebar">
@@ -102,7 +102,7 @@
                 <%= hidden_field_tag :authenticity_token, form_authenticity_token %>
                 <select name="newsroom_id" onchange="this.form.submit()" style="width: 100%; background: rgba(255,255,255,0.08); color: var(--fog-dark); border: 1px solid var(--earth-mid); border-radius: 4px; padding: 5px 8px; font-size: 12px; font-family: 'Source Sans 3', sans-serif; cursor: pointer;">
                   <% @newsrooms.each do |nr| %>
-                    <option value="<%= nr.id %>" <%= @current_newsroom&.id == nr.id ? 'selected' : '' %>><%= nr.name %></option>
+                    <option value="<%= nr.id %>" <%= newsroom&.id == nr.id ? 'selected' : '' %>><%= nr.name %></option>
                   <% end %>
                 </select>
               </form>
