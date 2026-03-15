@@ -11,6 +11,7 @@ const VERIFIED_NAME = 'Verified User';
 const REGULAR_NAME = 'Regular User';
 const APPLICANT_NAME = 'Applicant User';
 const GARRY_NAME = 'Garry Tan';
+const PASSWORDLESS_NAME = 'Passwordless User';
 
 const sidebarItem = (page: import('@playwright/test').Page, name: string) =>
   page.locator('span.font-medium.truncate', { hasText: name });
@@ -134,5 +135,35 @@ test.describe('Inbox queue', () => {
     await expect(
       page.getByRole('button', { name: /Send All Queued \(3\)/ }).first()
     ).toBeVisible({ timeout: 15000 });
+  });
+
+  test("'r' keyboard shortcut regenerates a reminder draft in sent conversation", async ({ page }) => {
+    await signInAsAdmin(page);
+    await page.goto('/admin/inbox');
+
+    // Switch to "Sent" tab to see the sent conversation with reminder
+    await page.getByRole('button', { name: 'Sent' }).click();
+    await expect(sidebarItem(page, PASSWORDLESS_NAME)).toBeVisible({ timeout: 10000 });
+
+    // Select the sent conversation with reminder draft
+    await sidebarItem(page, PASSWORDLESS_NAME).click({ timeout: 10000 });
+
+    // Wait for reminder action bar — Regenerate button should be visible
+    await expect(page.getByRole('button', { name: /Regenerate/ })).toBeVisible({ timeout: 10000 });
+
+    // Blur textarea so keyboard shortcut fires
+    await page.locator('#inbox-queue').click({ position: { x: 1, y: 1 } });
+
+    // Press 'r' to regenerate and intercept the API call
+    const regenResponse = page.waitForResponse(
+      resp => resp.url().includes('/regenerate.json') && resp.request().method() === 'POST'
+    );
+    await page.keyboard.press('r');
+
+    const response = await regenResponse;
+    expect(response.status()).toBe(200);
+
+    // Verify toast
+    await expect(page.getByText('Regenerating reminder')).toBeVisible({ timeout: 5000 });
   });
 });

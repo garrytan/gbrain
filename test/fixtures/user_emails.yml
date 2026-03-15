@@ -184,6 +184,36 @@ e2e_inbox_response_four:
   post_data: '{}'
   generated_at: <%= 1.hour.ago.to_fs(:db) %>
 
+# E2E: sent conversation with reminder draft (for reminder regeneration test)
+e2e_inbox_sent_response:
+  user: passwordless_user
+  email_type: response
+  status: sent
+  in_response_to_reply: e2e_inbox_sent_reply
+  generated_body: "Thanks for your thoughts on the park renovation! Great to hear from you.\n\n-Garry"
+  generated_subject: "Re: Park renovation"
+  final_to:
+    - passwordless@example.com
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:e2e_inbox_sent_response) %>
+  user_context: '{}'
+  post_data: '{}'
+  generated_at: <%= 3.days.ago.to_fs(:db) %>
+  sent_at: <%= 3.days.ago.to_fs(:db) %>
+
+e2e_inbox_reminder_draft:
+  user: passwordless_user
+  email_type: reminder
+  status: generated
+  reminder_for_email: e2e_inbox_sent_response
+  generated_body: "Just checking in — any more thoughts on the park renovation project?\n\n-Garry"
+  generated_subject: "Re: Park renovation"
+  final_to:
+    - passwordless@example.com
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:e2e_inbox_sent_response) %>
+  user_context: '{}'
+  post_data: '{}'
+  generated_at: <%= 1.hour.ago.to_fs(:db) %>
+
 # V2 outreach conversation fixtures
 v2_outreach_step_1:
   user: v2_applicant

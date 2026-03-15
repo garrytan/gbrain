@@ -43,6 +43,7 @@ class UserEmail < ApplicationRecord
   scope :responses, -> { where(email_type: "response") }
   scope :outreach, -> { where(email_type: "outreach") }
   scope :reminders, -> { where(email_type: "reminder") }
+  scope :responses_and_reminders, -> { where(email_type: %w[response reminder]) }
   scope :event_invitations, -> { where(email_type: "event_invitation") }
   scope :event_ai_emails, -> { where(email_type: EVENT_EMAIL_TYPES) }
 

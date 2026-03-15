@@ -105,6 +105,19 @@ e2e_inbox_reply_four:
   conversation_id: <%= ActiveRecord::FixtureSet.identify(:e2e_inbox_response_four) %>
   received_at: <%= 4.days.ago.to_fs(:db) %>
 
+# E2E: reply for sent conversation with reminder (for reminder regeneration test)
+e2e_inbox_sent_reply:
+  user: passwordless_user
+  raw_body: "Love what you're doing with the park coverage."
+  extracted_body: "Love what you're doing with the park coverage."
+  from_email: passwordless@example.com
+  subject: "Re: Park renovation"
+  message_id: "<e2e-inbox-sent-reply@mail.example.com>"
+  processing_status: processed
+  inbox_status: responded
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:e2e_inbox_sent_response) %>
+  received_at: <%= 4.days.ago.to_fs(:db) %>
+
 v2_outreach_reply_1:
   user_email: v2_outreach_step_1
   user: v2_applicant

@@ -547,21 +547,87 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     assert_equal true, data["sent"]
   end
 
-  test "regenerate rejects reminder type" do
+  test "regenerate destroys reminder and creates new one with GenerateReminderJob" do
+    # Source email must be "sent" to be a valid reminder target
+    @inbox_response.update!(status: "sent")
     reminder = UserEmail.create!(
       user: users(:verified_user),
       email_type: "reminder",
       status: "generated",
       generated_body: "Just following up on our conversation!",
-      reminder_for_email_id: @inbox_response.id
+      reminder_for_email_id: @inbox_response.id,
+      conversation_id: @inbox_response.conversation_id
     )
+    old_id = reminder.id
+
+    assert_enqueued_with(job: GenerateReminderJob) do
+      post regenerate_admin_inbox_response_path(reminder), as: :json
+    end
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "regenerating", data["status"]
+    assert_not UserEmail.exists?(old_id), "Old reminder should be destroyed"
+
+    new_reminder = UserEmail.find(data["reminder_id"])
+    assert_equal "reminder", new_reminder.email_type
+    assert_equal "generating", new_reminder.status
+    assert_equal @inbox_response.id, new_reminder.reminder_for_email_id
+    assert_equal @inbox_response.conversation_id, new_reminder.conversation_id
+  end
+
+  test "regenerate preserves reminder recipient overrides" do
+    @inbox_response.update!(status: "sent")
+    reminder = UserEmail.create!(
+      user: users(:verified_user),
+      email_type: "reminder",
+      status: "generated",
+      generated_body: "Following up!",
+      reminder_for_email_id: @inbox_response.id,
+      conversation_id: @inbox_response.conversation_id,
+      final_to: ["custom@example.com"],
+      final_cc: ["cc@example.com"]
+    )
+
+    post regenerate_admin_inbox_response_path(reminder), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    new_reminder = UserEmail.find(data["reminder_id"])
+    assert_equal ["custom@example.com"], new_reminder.final_to
+    assert_equal ["cc@example.com"], new_reminder.final_cc
+  end
+
+  test "regenerate handles concurrent RecordNotUnique gracefully" do
+    @inbox_response.update!(status: "sent")
+    reminder = UserEmail.create!(
+      user: users(:verified_user),
+      email_type: "reminder",
+      status: "generated",
+      generated_body: "Following up!",
+      reminder_for_email_id: @inbox_response.id,
+      conversation_id: @inbox_response.conversation_id
+    )
+
+    # Simulate race: wrap create! to raise RecordNotUnique after destroy
+    original_create = UserEmail.method(:create!)
+    raises_once = true
+    UserEmail.define_singleton_method(:create!) do |**kwargs|
+      if raises_once && kwargs[:email_type] == "reminder"
+        raises_once = false
+        raise ActiveRecord::RecordNotUnique.new("duplicate")
+      end
+      original_create.call(**kwargs)
+    end
 
     post regenerate_admin_inbox_response_path(reminder), as: :json
     assert_response :unprocessable_entity
 
     data = JSON.parse(response.body)
-    assert_includes data["error"], "Cannot regenerate reminders"
-    assert UserEmail.exists?(reminder.id), "Reminder should not be destroyed"
+    assert_equal "already_exists", data["status"]
+  ensure
+    # Restore original method
+    UserEmail.singleton_class.remove_method(:create!) if UserEmail.singleton_class.method_defined?(:create!, false)
   end
 
   # ─── auth guard ──────────────────────────────────────────────────

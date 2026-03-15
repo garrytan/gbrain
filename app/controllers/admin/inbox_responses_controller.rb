@@ -112,12 +112,32 @@ class Admin::InboxResponsesController < Admin::BaseController
   end
 
   # State guard: reject sending/sent (can regenerate generated/approved/failed)
-  # Reminders cannot be regenerated — create a new one instead.
+  # Reminders: destroy old + create new (reminder_for_email is the stable anchor).
+  # Responses: destroy old + re-generate via reply (reply is the stable anchor).
   def regenerate
     return render_immutable_guard! if @response.status.in?(%w[sending sent])
 
     if @response.email_type == "reminder"
-      render json: { error: "Cannot regenerate reminders — create a new one instead" }, status: :unprocessable_entity
+      source_email = @response.reminder_for_email
+      # Preserve admin's edited recipients
+      default_to = @response.final_to.presence || source_email.final_to.presence || [source_email.user&.email_address].compact
+      default_cc = @response.final_cc.presence || source_email.final_cc || []
+
+      @response.destroy!
+
+      reminder = UserEmail.create!(
+        email_type: "reminder",
+        status: "generating",
+        reminder_for_email_id: source_email.id,
+        conversation_id: source_email.conversation_id,
+        user: source_email.user,
+        edited_by: current_user,
+        final_to: default_to,
+        final_cc: default_cc
+      )
+
+      GenerateReminderJob.perform_later(reminder.id)
+      render json: { status: "regenerating", reminder_id: reminder.id }
       return
     end
 
@@ -127,12 +147,18 @@ class Admin::InboxResponsesController < Admin::BaseController
     reply.update!(inbox_status: "generating")
     GenerateResponseJob.perform_later(reply.id, instructions: instructions)
     render json: { status: "regenerating" }
+  rescue ActiveRecord::RecordNotUnique
+    existing = UserEmail.reminders
+      .where(reminder_for_email_id: @response&.reminder_for_email_id)
+      .where.not(status: %w[sent bounced])
+      .first
+    render json: { status: "already_exists", reminder_id: existing&.id }, status: :unprocessable_entity
   end
 
   private
 
   def set_response
-    @response = UserEmail.where(email_type: %w[response reminder]).find(params[:id])
+    @response = UserEmail.responses_and_reminders.find(params[:id])
   end
 
   def render_immutable_guard!

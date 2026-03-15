@@ -33,7 +33,7 @@ class GenerateReminderJob < ApplicationJob
     return unless reminder.status == "generating"
 
     source_email = reminder.reminder_for_email
-    thread = source_email.conversation_thread
+    thread = source_email.conversation_thread  # defined in UserEmail — returns sorted emails + replies
     user = reminder.user
 
     # Find last inbound reply in the conversation

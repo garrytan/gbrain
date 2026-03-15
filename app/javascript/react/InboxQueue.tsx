@@ -869,13 +869,14 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
   const canSendSingle = effectiveStatus === 'generated';
   const canSkip = effectiveStatus != null && !['sending', 'sent', 'skipped'].includes(effectiveStatus);
   const canUnskip = effectiveStatus === 'skipped';
-  const canRegen = activeDraft != null && !['sending', 'sent'].includes(currentStatus || '') && !isReminderMode;
+  const canRegen = (activeDraft != null && !['sending', 'sent'].includes(currentStatus || '') && !isReminderMode) ||
+    (isReminderMode && reminderDraft != null && !['sending', 'sent'].includes(reminderDraft.status || ''));
   const isGenerating = effectiveStatus === 'generating';
 
   // Track whether editor content has been modified from the original draft
   // Use reminder draft for defaults when in reminder mode
   const effectiveDraft = isReminderMode ? reminderDraft : activeDraft;
-  const draftDefaults = useMemo(() => buildEditFields(effectiveDraft), [activeDraft, reminderDraft]);
+  const draftDefaults = useMemo(() => buildEditFields(effectiveDraft), [effectiveDraft]);
   const hasEdits = editFields.body !== draftDefaults.body ||
     editFields.to !== draftDefaults.to ||
     editFields.cc !== draftDefaults.cc ||
@@ -1169,42 +1170,55 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
   }, [canUnapprove, handleUnapprove, handleApprove]);
 
   const handleRegenerate = useCallback(async (instructions?: string) => {
-    if (!detail || !canRegen || !responseId) return;
-    if (isInFlight(responseId)) return;
-    markInFlight(responseId);
-    const capturedId = responseId;
+    const targetId = isReminderMode ? reminderDraft?.response_id : responseId;
+    if (!detail || !canRegen || !targetId) return;
+    if (isInFlight(targetId)) return;
+    markInFlight(targetId);
+    const capturedId = targetId;
     setLoadingAction('regenerate');
 
     try {
       const body: Record<string, string> = {};
-      if (instructions) body.instructions = instructions;
+      if (instructions && !isReminderMode) body.instructions = instructions;
       await apiFetch(`/admin/inbox_responses/${capturedId}/regenerate.json`, csrfToken, {
         method: 'POST', body: JSON.stringify(body),
       });
-      // Optimistically update detail to show generating state
-      setDetail(prev => {
-        if (!prev || prev.conversation_id !== detail.conversation_id) return prev;
-        return {
-          ...prev,
-          status: 'generating',
-          messages: prev.messages.map(m =>
-            m.direction === 'draft' ? { ...m, status: 'generating', body: null, generated_body: null, final_body: null } : m
-          ),
-        };
-      });
-      setListItems(prev => prev.map(i =>
-        i.id === detail.conversation_id ? { ...i, status: 'generating' } : i
-      ));
-      setEditFields(emptyEditFields);
-      editMapRef.current.delete(detail.conversation_id);
-      showToast(instructions ? 'Rewriting...' : 'Regenerating...');
+
+      if (isReminderMode) {
+        // Reminder ID changes on regenerate — re-fetch detail to pick up new reminder
+        const url = `${detailUrl}${detailUrl.includes('?') ? '&' : '?'}id=${selectedId}`;
+        const res = await apiFetch(url, csrfToken);
+        const conv: Conversation = await res.json();
+        setDetail({ ...conv, status: conv.status || deriveStatus(conv) });
+        editMapRef.current.delete(detail.conversation_id);
+        setEditFields(emptyEditFields);
+        showToast('Regenerating reminder...');
+      } else {
+        // Optimistically update detail to show generating state
+        setDetail(prev => {
+          if (!prev || prev.conversation_id !== detail.conversation_id) return prev;
+          return {
+            ...prev,
+            status: 'generating',
+            messages: prev.messages.map(m =>
+              m.direction === 'draft' ? { ...m, status: 'generating', body: null, generated_body: null, final_body: null } : m
+            ),
+          };
+        });
+        setListItems(prev => prev.map(i =>
+          i.id === detail.conversation_id ? { ...i, status: 'generating' } : i
+        ));
+        setEditFields(emptyEditFields);
+        editMapRef.current.delete(detail.conversation_id);
+        showToast(instructions ? 'Rewriting...' : 'Regenerating...');
+      }
     } catch {
       showToast('Error regenerating');
     } finally {
       setLoadingAction(null);
       clearInFlight(capturedId);
     }
-  }, [detail, canRegen, responseId, csrfToken]);
+  }, [detail, canRegen, responseId, isReminderMode, reminderDraft, csrfToken, detailUrl, selectedId]);
 
   const handleSendQueued = useCallback(async () => {
     const count = approvedCount;
@@ -1556,14 +1570,15 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
           break;
         case 'r':
           e.preventDefault();
-          if (!isIdeaSelected && !isReminderMode) {
-            if (currentStatus === 'sent') {
-              handleGenerate();
-            } else if (activeDraft) {
-              handleRegenerate();
-            } else {
-              handleGenerate();
-            }
+          if (isIdeaSelected) break;
+          if (isReminderMode) {
+            handleRegenerate();
+          } else if (currentStatus === 'sent') {
+            handleGenerate();
+          } else if (activeDraft) {
+            handleRegenerate();
+          } else {
+            handleGenerate();
           }
           break;
         case 'm':
@@ -2070,6 +2085,18 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
                   const canReminderUnskip = rs === 'skipped';
                   return (
                     <div className={`flex gap-1.5 px-3 py-2 flex-wrap shrink-0 border-t border-[var(--fog-dark,#d1d5db)] bg-[#fafafa]${isMobile ? ' pb-8' : ''}`}>
+                      {/* [r] Regenerate reminder */}
+                      {canRegen && (
+                        <button
+                          onClick={() => handleRegenerate()}
+                          disabled={!!loadingAction}
+                          className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium`}
+                          style={{ cursor: loadingAction ? 'default' : 'pointer' }}
+                        >
+                          {loadingAction === 'regenerate' ? 'Regenerating...' : `${isMobile ? 'Regen' : '[r] Regenerate'}`}
+                        </button>
+                      )}
+
                       {/* [x] Skip / Unskip reminder */}
                       <button
                         onClick={() => handleReminderAction(canReminderUnskip ? 'unskip' : 'skip')}
@@ -2224,7 +2251,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
           {isIdeaSelected
             ? `j/k nav \u00B7 x ${ideaDetail?.status === 'skipped' ? 'unskip' : 'skip'} \u00B7 g generate post \u00B7 1/2 tier select`
             : isReminderMode
-              ? `j/k nav \u00B7 a approve reminder \u00B7 x skip reminder \u00B7 \u2318\u23CE approve from editor`
+              ? `j/k nav \u00B7 a approve reminder \u00B7 x skip reminder \u00B7 r regen \u00B7 \u2318\u23CE approve from editor`
               : `j/k nav \u00B7 a ${canUnapprove ? 'unapprove' : 'approve'} \u00B7 x ${currentStatus === 'skipped' ? 'unskip' : 'skip'} \u00B7 r ${currentStatus === 'sent' ? 'reply again' : activeDraft ? 'regen' : 'generate'}${canCreateReminder ? ' \u00B7 m reminder' : ''} \u00B7 \u2318\u23CE approve from editor`}
         </div>
       )}

@@ -192,6 +192,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 
 ## Post-Launch
 
+- [ ] **P2: Refactor InboxQueue.tsx** — 2,288-line file with 30+ `isReminderMode` checks and dual draft systems. Extract `useDraftState` hook (consolidates activeDraft/reminderDraft/effectiveDraft logic), `useConversationPolling` hook (separates poll side-effect), `ReminderDraftSection` component (reminder-specific editor + action bar), and `DraftActionsBar` component (shared button logic). The `draftDefaults` dep bug was a symptom of this complexity. **Context:** PR review flagged this as a growing concern. Do before the next major inbox feature to prevent similar bugs. **Files:** `app/javascript/react/InboxQueue.tsx`, new files in same directory for extracted hooks/components.
 - [ ] **P3: Download my data** — GDPR/CCPA export.
 - [ ] **P3: Full phase checkpointing** — Resume Phase 2 if Phase 1 succeeded.
 - [ ] **P3: Monitor for >200k token docs** — Multi-step summarizer if needed.

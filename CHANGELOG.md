@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.24.4.0] - 2026-03-14
+
+### Added
+- **Reminder regeneration** — Admins can now regenerate reminder drafts from the inbox (keyboard shortcut `r` or button). Destroys old reminder and creates a new one via `GenerateReminderJob`, preserving admin-edited recipients. Handles concurrent race conditions with `RecordNotUnique` rescue.
+- **Named scope `responses_and_reminders`** on `UserEmail` — replaces inline `where(email_type: ...)` in controller.
+
+### Fixed
+- **`draftDefaults` useMemo dependency** — Changed from `[activeDraft, reminderDraft]` to `[effectiveDraft]`, fixing stale memo when switching between response and reminder modes.
+
 ## [1.24.3.0] - 2026-03-14
 
 ### Added
