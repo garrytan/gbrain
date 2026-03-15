@@ -22,25 +22,25 @@ class PostGenerationJudge
     pg_approval: {
       prompt_method: :build_pg_prompt,
       model: PG_MODEL,
-      max_tokens: 1500,
+      max_tokens: 4096,
       excluded_article_types: []
     },
     berkeley_reader: {
       prompt_method: :build_berkeley_reader_prompt,
       model: PG_MODEL,
-      max_tokens: 1500,
+      max_tokens: 4096,
       excluded_article_types: ["community_defense"]
     },
     journalist_approval: {
       prompt_method: :build_journalist_prompt,
       model: PG_MODEL,
-      max_tokens: 1500,
+      max_tokens: 4096,
       excluded_article_types: []
     },
     garry_approval: {
       prompt_method: :build_garry_approval_prompt,
       model: PG_MODEL,
-      max_tokens: 1500,
+      max_tokens: 4096,
       excluded_article_types: []
     }
   }.freeze
@@ -211,14 +211,22 @@ class PostGenerationJudge
     scores = parse_scores(response)
 
     # Evaluate persona judges in parallel (Opus-powered, critique-before-score)
+    # Retry up to 2 times if the model fails to produce a JSON score block
     persona_critiques = {}
     persona_threads = PERSONA_JUDGES.filter_map do |criterion, config|
       next unless applicable_criteria.include?(criterion)
       Thread.new(criterion, config) do |crit, cfg|
         persona_model = EvalJudgeTier.persona_model
         prompt = send(cfg[:prompt_method], post, article_type: article_type)
-        response = call_judge(prompt, model: persona_model, max_tokens: cfg[:max_tokens])
-        [crit, parse_scores(response), extract_persona_critique(response)]
+        response = nil
+        scores_result = {}
+        3.times do |attempt|
+          response = call_judge(prompt, model: persona_model, max_tokens: cfg[:max_tokens])
+          scores_result = parse_scores(response)
+          break if scores_result[crit]
+          Rails.logger.warn("[PostGenerationJudge] #{crit} attempt #{attempt + 1}: no JSON score, retrying") if attempt < 2
+        end
+        [crit, scores_result, extract_persona_critique(response)]
       end
     end
 
@@ -707,7 +715,11 @@ class PostGenerationJudge
     )
 
     EvalCostTracker.record(model, response.usage.input_tokens, response.usage.output_tokens) if defined?(EvalCostTracker)
-    response.content.first.text
+    text = response.content.first.text
+    if response.stop_reason == "max_tokens"
+      Rails.logger.warn("[PostGenerationJudge] Response truncated (max_tokens=#{max_tokens}, output_tokens=#{response.usage.output_tokens})")
+    end
+    text
   rescue => e
     Rails.logger.error("PostGenerationJudge API error (#{model}): #{e.message}")
     "{}"
@@ -1139,11 +1151,14 @@ class PostGenerationJudge
   end
 
   def parse_scores(response)
-    # Extract JSON from response
-    json_match = response.match(/\{[^}]+\}/)
-    return {} unless json_match
+    # Find the LAST JSON object in the response — persona judges write verbose
+    # critiques that may contain braces before the final score block.
+    last_open = response.rindex("{")
+    last_close = response.rindex("}")
+    return {} unless last_open && last_close && last_close > last_open
 
-    parsed = JSON.parse(json_match[0], symbolize_names: true)
+    json_text = response[last_open..last_close]
+    parsed = JSON.parse(json_text, symbolize_names: true)
     parsed.transform_values(&:to_f)
   rescue JSON::ParserError
     {}

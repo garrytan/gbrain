@@ -11,7 +11,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Named scope `responses_and_reminders`** on `UserEmail` — replaces inline `where(email_type: ...)` in controller.
 
 ### Fixed
+- **Eval: persona judge truncation + retry** — Bumped `max_tokens` from 1500 to 4096 for all 4 persona judges (pg_approval, berkeley_reader, journalist_approval, garry_approval). At Sonnet tier, judges write verbose critiques that exceeded the 1500 token budget before outputting JSON scores, causing `parse_scores()` to return 0.0. Added retry mechanism (up to 3 attempts) for persona judges that fail to produce a JSON score block.
+- **Eval: source_index caching + parse_scores** — Added `source_index` to eval cache fields (was missing, causing all cached posts to have empty source index → every URL flagged as hallucinated). Fixed `parse_scores` to find last JSON object in response instead of first (verbose critiques contain braces that broke the regex). Evals went from 15-17/20 to 20/20.
+- **Admin sidebar: 3 missing pages** — Added Duplicates (Community group), Device Blocks and Stuck Jobs (System group) to the admin sidebar navigation.
+- **Migration cleanup** — Extracted 350 lines of editorial heredocs from the ExpandContextTaxonomy migration into `db/seeds/writing_contexts.yml`. Replaced Ruby `find_each` + `update_column` loop with single SQL `UPDATE` for the tech_showcase → tech_vision rename.
 - **`draftDefaults` useMemo dependency** — Changed from `[activeDraft, reminderDraft]` to `[effectiveDraft]`, fixing stale memo when switching between response and reminder modes.
+
+### Changed
+- **CHANGELOG split** — Separated Contexts Overhaul entries from Story Finder into their own `[1.24.0.1]` version section (previously both were under `[1.24.0.0]`).
 
 ## [1.24.3.0] - 2026-03-14
 
@@ -68,16 +75,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Reply-all default_to** — Response and reminder drafts now prefer `user.email_address` over `reply.from_email` when the user is known.
 - **First-reply question mandate** — Strengthened prompt instructions with structural check and `is_first_reply` tool field to ensure questions on first contact.
 
-## [1.24.0.0] - 2026-03-14
+## [1.24.0.1] - 2026-03-14
 
 ### Added
-- **Story-targeted news scanning** — Story Finder now searches Exa by story title (not just channel topics), clusters results by relevance to THAT story, and scores accordingly. Top 5 active stories scanned daily at 8am PT.
-- **"Scan Story" button** — Admin story page's Story Finder tab has a one-click "Scan Story" button for on-demand story-targeted scans. Replaces the old "Scan Channels" flow.
-- **"Create draft post" from cluster** — One-click button on cluster cards creates a draft post from the cluster's evidence URLs and editorial brief, auto-linked to the story.
-- **"Developing" / "Stale" badges** — Admin stories index shows "Developing" (green) for stories with 80+ scoring clusters in the last 3 days, and "Stale" (gray) for stories with no scan in 7+ days.
-- **"Last scanned X ago" timestamp** — Story Finder tab shows when the story was last scanned and whether results are story-targeted vs channel fallback.
-- **StoryNewsScanJob** — Daily cron (8am PT) scanning top 5 published/on_deck stories. Per-story errors rescued.
-- **StoryNewsScanSingleJob** — Async job for admin-triggered single story scans.
 - **8-type content taxonomy** — Expanded from 4 article types (policy_argument, community_defense, tech_showcase, profile_piece) to 8: added expose_accountability, character_study, data_demolition, satire_creative. Renamed tech_showcase → tech_vision.
 - **Rich context instructions** — Each of the 8 article types has 1500+ char context instructions with audience, structure, and closing inline. DB is single source of truth — `PostPromptBuilder#default_context_instructions` deleted.
 - **ContextClassifierService** — Lightweight Sonnet-based LLM classifier that takes a Post and returns `{ article_type, confidence, notes }`. Used by both single-post reclassify and batch reclassify.
@@ -90,15 +90,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Nil context warning** — `VoicePromptConcern` logs warning when article_type present but no WritingContext found in DB.
 
 ### Changed
-- **Story Finder prefers story-targeted results** — `load_story_finder` now checks for story-targeted scan results first, falling back to channel-wide results only when no story scans exist.
-- **NewsScanCluster channel is now optional** — Story-targeted clusters have no channel association (cross-channel by nature).
-- **NewsScanArticle channel is now optional** — Story-targeted articles have no channel association.
 - **Renamed tech_showcase → tech_vision** — All references updated: WritingContext slug, eval cases, fixtures, judge, services, tests.
 - **context_profile JSONB populated** — All 8 WritingContexts now have audience, distribution, success_criteria, exemplar_titles, and anti_patterns in context_profile.
 
 ### Removed
 - **PostPromptBuilder#default_context_instructions** — 100-line hardcoded case statement deleted. DB WritingContext records are the single source of truth.
 - **P0 Evals Overhaul Phase 2-4** — Voice × Context × Persona eval matrix cancelled. Replaced by this contexts overhaul. Design doc archived to `docs/archived/`.
+
+## [1.24.0.0] - 2026-03-14
+
+### Added
+- **Story-targeted news scanning** — Story Finder now searches Exa by story title (not just channel topics), clusters results by relevance to THAT story, and scores accordingly. Top 5 active stories scanned daily at 8am PT.
+- **"Scan Story" button** — Admin story page's Story Finder tab has a one-click "Scan Story" button for on-demand story-targeted scans. Replaces the old "Scan Channels" flow.
+- **"Create draft post" from cluster** — One-click button on cluster cards creates a draft post from the cluster's evidence URLs and editorial brief, auto-linked to the story.
+- **"Developing" / "Stale" badges** — Admin stories index shows "Developing" (green) for stories with 80+ scoring clusters in the last 3 days, and "Stale" (gray) for stories with no scan in 7+ days.
+- **"Last scanned X ago" timestamp** — Story Finder tab shows when the story was last scanned and whether results are story-targeted vs channel fallback.
+- **StoryNewsScanJob** — Daily cron (8am PT) scanning top 5 published/on_deck stories. Per-story errors rescued.
+- **StoryNewsScanSingleJob** — Async job for admin-triggered single story scans.
+
+### Changed
+- **Story Finder prefers story-targeted results** — `load_story_finder` now checks for story-targeted scan results first, falling back to channel-wide results only when no story scans exist.
+- **NewsScanCluster channel is now optional** — Story-targeted clusters have no channel association (cross-channel by nature).
+- **NewsScanArticle channel is now optional** — Story-targeted articles have no channel association.
 
 ## [1.23.1.0] - 2026-03-13
 

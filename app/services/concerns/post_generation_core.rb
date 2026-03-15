@@ -794,7 +794,7 @@ module PostGenerationCore
           title: { type: "string", description: "Incendiary, punchy headline, 5-10 words. Make it provocative and attention-grabbing. HARD LIMIT: 12 words max, aim for 5-10." },
           subtitle: { type: "string", description: "Provocative deck/subtitle, 100-150 characters. Should hook readers and add urgency." },
           tldr: { type: "string", description: "1-2 sentence summary that captures the key point, max 300 characters. Be direct and specific.", maxLength: 300 },
-          body: { type: "string", description: "Full markdown body with inline links, tweet embeds ({{tweet:URL}} or {{tweet:URL|compact}}), inline media embeds ({{media:ID}}), and formatting. NEVER embed the featured_media_id from the outline in the body - it already appears as the hero image. Use the tweet_embeds plan from the outline for embed modes." },
+          body: { type: "string", description: "Full markdown body. Citations MUST use {{cite:N|text}} format from the Source Index — NEVER write raw markdown links [text](url). Tweet embeds use {{tweet:URL}} or {{tweet:URL|compact}}. Inline media uses {{media:ID}}. NEVER embed the featured_media_id from the outline — it already appears as the hero image. Use the tweet_embeds plan from the outline for embed modes." },
           call_to_action: {
             type: "object",
             properties: {

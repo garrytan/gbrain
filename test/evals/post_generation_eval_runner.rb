@@ -141,6 +141,7 @@ class PostGenerationEvalRunner
   CACHED_POST_FIELDS = %i[
     title subtitle structured_content outline image_caption
     featured_content_media_id research_context generation_prompt
+    source_index
   ].freeze
 
   # IMPORTANT: Update this list when adding concerns to PostPromptBuilder or PostResearchService.
