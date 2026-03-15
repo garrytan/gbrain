@@ -96,7 +96,7 @@
       }
 
       /* ═══ Admin Panel — Base ═══ */
-      .admin-panel { background: var(--fog); font-family: 'Source Sans 3', -apple-system, sans-serif; font-size: 13px; line-height: 1.5; color: var(--earth-mid); }
+      .admin-panel { background: <%= newsroom ? newsroom.theme.content_bg : 'var(--fog)' %>; font-family: 'Source Sans 3', -apple-system, sans-serif; font-size: 13px; line-height: 1.5; color: var(--earth-mid); }
       .admin-panel h1, .admin-panel h2, .admin-panel h3 { font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark); }
 
       /* ═══ Cards ═══ */
