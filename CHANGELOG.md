@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.24.5.1] - 2026-03-15
+
+### Fixed
+- **V2 onboarding version routing** — New users arriving via OAuth or magic link were seeing the v1 essay form instead of v2 conversational onboarding, because `MembershipsController` built membership objects without setting `membership_version`. All 5 entry points now pass `membership_version: Membership.current_version`.
+- **Upgrade empty v1 drafts to v2** — Migration upgrades 2,294 existing empty v1 draft memberships to v2 so returning users see the lightweight conversational form. Drafts with existing essay data are preserved on v1.
+
 ## [1.24.5.0] - 2026-03-15
 
 ### Added

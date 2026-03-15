@@ -19,7 +19,7 @@ class MembershipsController < ApplicationController
 
     if @membership.nil? || @membership.draft?
       # Show application form (new or resume draft)
-      @membership ||= Membership.new
+      @membership ||= Membership.new(membership_version: Membership.current_version)
     end
 
     # Load conversation thread for conversational onboarding confirmation page
@@ -35,7 +35,7 @@ class MembershipsController < ApplicationController
       if params[:accept_tos] == "1"
         current_user.update!(accepted_tos_at: Time.current)
       else
-        @membership = current_user.membership || current_user.build_membership
+        @membership = current_user.membership || current_user.build_membership(membership_version: Membership.current_version)
         @membership.errors.add(:base, "You must accept the Terms of Service to continue.")
         render :show, status: :unprocessable_entity
         return
@@ -54,7 +54,7 @@ class MembershipsController < ApplicationController
     evaluation = MembershipApplicationEvaluator.new(merged).evaluate
 
     # Convert draft to applied, or create new
-    @membership = current_user.membership || current_user.build_membership
+    @membership = current_user.membership || current_user.build_membership(membership_version: Membership.current_version)
     @membership.assign_attributes(merged)
     @membership.status = "applied"
     @membership.applied_at = Time.current
@@ -85,7 +85,7 @@ class MembershipsController < ApplicationController
 
     # Create draft if none exists
     if @membership.nil?
-      @membership = current_user.build_membership(status: "draft")
+      @membership = current_user.build_membership(status: "draft", membership_version: Membership.current_version)
     end
 
     # Update user name if provided (step 0 collects name for users without one)
@@ -205,7 +205,7 @@ class MembershipsController < ApplicationController
     civic_text = params.dig(:membership, :civic_issues).to_s.strip
     errors << [:civic_issues, "must be at least 80 characters"] if civic_text.length < 80
     if errors.any?
-      @membership = current_user.membership || current_user.build_membership
+      @membership = current_user.membership || current_user.build_membership(membership_version: Membership.current_version)
       errors.each { |field, msg| @membership.errors.add(field, msg) }
       render :show, status: :unprocessable_entity
       return

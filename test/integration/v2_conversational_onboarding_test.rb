@@ -110,6 +110,134 @@ class V2ConversationalOnboardingTest < ActionDispatch::IntegrationTest
     JSON.parse(response.body)
   end
 
+  # ─── Version routing: all entry points set correct membership_version ────
+  #
+  # Bug fix: OAuth, magic link, and registration flows create users WITHOUT
+  # memberships. When they land at /membership, MembershipsController must
+  # build Membership objects with membership_version: Membership.current_version,
+  # NOT the DB default of 1. Without this, users see the v1 essay form
+  # even when the conversational_onboarding flag is enabled.
+  #
+  #   ENTRY POINT → USER → /membership → show builds Membership.new(version: current)
+  #                                     → update builds draft(version: current)
+  #                                     → create builds membership(version: current)
+
+  test "show renders v2 form for user with no membership when flag enabled" do
+    user = User.create!(email_address: "no-membership@example.com", name: "New User",
+                        password: SecureRandom.hex(16), accepted_tos_at: Time.current)
+    sign_in_as(user)
+
+    get membership_path
+    assert_response :success
+    assert_match "Join Garry", response.body
+    assert_no_match "Complete Your Application", response.body
+  end
+
+  test "show renders v1 form for user with no membership when flag disabled" do
+    @flag.update!(enabled: false)
+    user = User.create!(email_address: "no-membership-v1@example.com", name: "V1 User",
+                        password: SecureRandom.hex(16), accepted_tos_at: Time.current)
+    sign_in_as(user)
+
+    get membership_path
+    assert_response :success
+    assert_match "Complete Your Application", response.body
+    assert_no_match "Join Garry", response.body
+  end
+
+  test "update creates v2 draft for user with no membership when flag enabled" do
+    user = User.create!(email_address: "draft-v2@example.com", name: "Draft User",
+                        password: SecureRandom.hex(16), accepted_tos_at: Time.current)
+    sign_in_as(user)
+
+    patch membership_path, params: { membership: { location: "San Francisco, CA" }, current_step: "1" }
+    assert_response :success
+
+    membership = user.reload.membership
+    assert_not_nil membership
+    assert_equal Membership::VERSION_CONVERSATIONAL, membership.membership_version
+    assert membership.draft?
+  end
+
+  test "create builds v2 membership for user with no membership when flag enabled" do
+    user = User.create!(email_address: "create-v2@example.com", name: "Create User",
+                        password: SecureRandom.hex(16), accepted_tos_at: Time.current)
+    sign_in_as(user)
+
+    post membership_path, params: {
+      conversational_onboarding: "1",
+      membership: {
+        location: "San Francisco, CA",
+        civic_issues: "I care deeply about housing affordability and want to help working families in the Bay Area",
+        civic_issues_list: ["housing"]
+      }
+    }
+
+    membership = user.reload.membership
+    assert_not_nil membership
+    assert_equal Membership::VERSION_CONVERSATIONAL, membership.membership_version
+    assert membership.applied?
+  end
+
+  test "show preserves v1 form for existing v1 draft with essay data" do
+    long_text = "a" * 140
+    user = User.create!(email_address: "v1-essays@example.com", name: "Essay User",
+                        password: SecureRandom.hex(16), accepted_tos_at: Time.current)
+    user.create_membership!(status: "draft", membership_version: Membership::VERSION_WELCOME_EMAIL,
+                            grew_up: long_text, civic_anger_story: long_text)
+    sign_in_as(user)
+
+    get membership_path
+    assert_response :success
+    assert_match "Complete Your Application", response.body
+    assert_no_match "Join Garry", response.body
+  end
+
+  # ─── Migration: upgrade empty v1 drafts to v2 ──────────
+
+  test "migration upgrades empty v1 drafts to v2" do
+    user = User.create!(email_address: "migrate-empty@example.com", name: "Empty Draft",
+                        password: SecureRandom.hex(16), accepted_tos_at: Time.current)
+    user.create_membership!(status: "draft", membership_version: Membership::VERSION_WELCOME_EMAIL)
+
+    # Run the migration logic directly
+    Membership.where(status: "draft", membership_version: 1)
+      .where(grew_up: [nil, ""], civic_anger_story: [nil, ""],
+             most_broken: [nil, ""], influential_leader: [nil, ""])
+      .update_all(membership_version: 2)
+
+    assert_equal Membership::VERSION_CONVERSATIONAL, user.membership.reload.membership_version
+  end
+
+  test "migration preserves v1 drafts with essay data" do
+    long_text = "a" * 140
+    user = User.create!(email_address: "migrate-essays@example.com", name: "Essay Draft",
+                        password: SecureRandom.hex(16), accepted_tos_at: Time.current)
+    user.create_membership!(status: "draft", membership_version: Membership::VERSION_WELCOME_EMAIL,
+                            grew_up: long_text, civic_anger_story: long_text,
+                            most_broken: long_text, influential_leader: long_text)
+
+    Membership.where(status: "draft", membership_version: 1)
+      .where(grew_up: [nil, ""], civic_anger_story: [nil, ""],
+             most_broken: [nil, ""], influential_leader: [nil, ""])
+      .update_all(membership_version: 2)
+
+    assert_equal Membership::VERSION_WELCOME_EMAIL, user.membership.reload.membership_version
+  end
+
+  test "migration does not touch v2 drafts" do
+    user = User.create!(email_address: "migrate-v2@example.com", name: "V2 Draft",
+                        password: SecureRandom.hex(16), accepted_tos_at: Time.current)
+    user.create_membership!(status: "draft", membership_version: Membership::VERSION_CONVERSATIONAL)
+
+    Membership.where(status: "draft", membership_version: 1)
+      .where(grew_up: [nil, ""], civic_anger_story: [nil, ""],
+             most_broken: [nil, ""], influential_leader: [nil, ""])
+      .update_all(membership_version: 2)
+
+    assert_equal Membership::VERSION_CONVERSATIONAL, user.membership.reload.membership_version
+  end
+
   # ─── A: Auto-generate first outreach on v2 submit ────────
 
   test "v2 membership submission enqueues OutreachEmailGenerationJob" do
