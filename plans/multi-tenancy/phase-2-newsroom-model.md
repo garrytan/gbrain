@@ -1,17 +1,25 @@
-# Phase 2: Newsroom Model + Content Scoping
+# Phase 2c: Newsroom Model
 
-**Goal:** Content has an owner. Posts, voices, X accounts belong to a newsroom. Background jobs can resolve the correct outlet from a record's newsroom.
+**Goal:** Posts have an owner. Admins can assign posts to a newsroom. Homepage shows posts for the current outlet's newsroom.
 
-**Depends on:** Phase 1 (outlet modules exist, Current.outlet set per-request)
+**Depends on:** Phase 1 (outlet modules, Current.outlet)
 
 ## What Ships
 
-1. **`newsrooms` table** + Newsroom model
-2. **`newsroom_id` FK** on content tables (posts, writing_voices, writing_contexts, x_accounts, x_threads, article_ideas)
-3. **NewsroomScoped concern** for shared scoping behavior
+1. **`newsrooms` table** — seeded with GL + RA in migration
+2. **Newsroom model** — `has_many :posts`, `outlet_module` for Ruby binding
+3. **`newsroom_id` on posts** — nullable → backfill to GL → NOT NULL
 4. **`Current.newsroom`** set per-request from outlet
-5. **`Newsroom#outlet_module`** — DB → Ruby binding
-6. **AppConstants.site_* migration** — per-tenant config moves to outlet modules
+5. **Newsroom dropdown on post edit** — admin picks which newsroom a post belongs to
+6. **Homepage scoped by newsroom** — `Post.where(newsroom: Current.newsroom).published`
+
+## What Does NOT Ship
+
+- `newsroom_id` on other tables (writing_voices, x_accounts, etc.) — those stay per-user, add later when RA has its own pipeline
+- AppConstants.site_* migration — defer to when we actually need per-outlet URLs in services
+- NewsroomScoped concern — overkill for one table, just use `belongs_to :newsroom` directly
+- Feature gates — outlet.feature? already works, controller concern comes later
+- Admin newsroom switcher — admin sees all newsrooms for now
 
 ## newsrooms Table
 
@@ -24,7 +32,7 @@ newsrooms:
   created_at, updated_at
 ```
 
-Seed both newsrooms in the migration (not in seeds.rb — code depends on these records existing).
+Seed in migration (not seeds.rb — code depends on these records):
 
 ```ruby
 class CreateNewsrooms < ActiveRecord::Migration[8.0]
@@ -48,94 +56,45 @@ class CreateNewsrooms < ActiveRecord::Migration[8.0]
 end
 ```
 
+## newsroom_id on posts
+
+```ruby
+class AddNewsroomIdToPosts < ActiveRecord::Migration[8.0]
+  def up
+    add_reference :posts, :newsroom, null: true, foreign_key: true
+
+    gl = Newsroom.find_by!(slug: "garrys-list")
+    execute "UPDATE posts SET newsroom_id = #{gl.id} WHERE newsroom_id IS NULL"
+
+    change_column_null :posts, :newsroom_id, false
+  end
+
+  def down
+    remove_reference :posts, :newsroom
+  end
+end
+```
+
 ## Newsroom Model
 
 ```ruby
 class Newsroom < ApplicationRecord
   has_many :posts
-  has_many :writing_voices
-  has_many :writing_contexts
-  has_many :x_accounts
-  has_many :x_threads
-  has_many :article_ideas
 
   validates :name, presence: true
   validates :slug, presence: true, uniqueness: true
   validates :outlet, presence: true, uniqueness: true
 
   def outlet_module
-    "Outlets::#{outlet}".constantize
-  end
-end
-```
-
-## newsroom_id on Content Tables
-
-| Table | Why |
-|-------|-----|
-| `posts` | Which newsroom authored this |
-| `writing_voices` | Voice profiles are per-newsroom |
-| `writing_contexts` | Article engines per-newsroom |
-| `x_accounts` | X accounts feed a specific newsroom |
-| `x_threads` | Threads belong to a newsroom's pipeline |
-| `article_ideas` | Pipeline ideas per-newsroom |
-
-**Migration strategy:** Add nullable → backfill all existing records to GL newsroom → add NOT NULL constraint + index + FK.
-
-```ruby
-class AddNewsroomIdToContentTables < ActiveRecord::Migration[8.0]
-  def up
-    tables = %i[posts writing_voices writing_contexts x_accounts x_threads article_ideas]
-
-    tables.each do |table|
-      add_reference table, :newsroom, null: true, foreign_key: true
-    end
-
-    # Backfill: all existing records belong to GL
-    gl = Newsroom.find_by!(slug: "garrys-list")
-    tables.each do |table|
-      execute "UPDATE #{table} SET newsroom_id = #{gl.id} WHERE newsroom_id IS NULL"
-    end
-
-    # Now enforce NOT NULL
-    tables.each do |table|
-      change_column_null table, :newsroom_id, false
-      add_index table, :newsroom_id unless index_exists?(table, :newsroom_id)
-    end
+    Outlets::Hosted.for_host(outlet_module_host)
   end
 
-  def down
-    %i[posts writing_voices writing_contexts x_accounts x_threads article_ideas].each do |table|
-      remove_reference table, :newsroom
-    end
+  private
+
+  # Resolve outlet module without constantize — use the Hosted registry
+  def outlet_module_host
+    Outlets::Hosted.all.find { |o| o.name.demodulize == outlet }&.host
   end
-end
-```
-
-## NewsroomScoped Concern
-
-```ruby
-# app/models/concerns/newsroom_scoped.rb
-module NewsroomScoped
-  extend ActiveSupport::Concern
-
-  included do
-    belongs_to :newsroom
-    scope :for_newsroom, ->(nr) { where(newsroom: nr) }
-    scope :for_current_newsroom, -> {
-      Current.newsroom ? where(newsroom: Current.newsroom) : all
-    }
-  end
-end
-```
-
-No `default_scope`. Explicit scoping only. `for_current_newsroom` falls back to `all` when Current.newsroom is nil (console, tests, background jobs without context).
-
-Include in models:
-```ruby
-class Post < ApplicationRecord
-  include NewsroomScoped
-  # ...
 end
 ```
 
@@ -144,92 +103,69 @@ end
 ```ruby
 # app/models/current.rb
 class Current < ActiveSupport::CurrentAttributes
-  attribute :session
-  attribute :registration_ip
-  attribute :outlet
-  attribute :newsroom
-
+  attribute :session, :registration_ip, :outlet, :newsroom
   delegate :user, to: :session, allow_nil: true
 end
 ```
 
 ```ruby
-# app/controllers/application_controller.rb (update set_current_outlet)
+# app/controllers/application_controller.rb
 def set_current_outlet
-  Current.outlet = Outlets.for_host(request.host)
-  Current.newsroom = Newsroom.find_by!(outlet: Current.outlet.name.demodulize)
+  if Rails.env.development? && session[:dev_outlet].present?
+    Current.outlet = Outlets::Hosted.for_host(session[:dev_outlet])
+  else
+    Current.outlet = Outlets::Hosted.for_host(request.host)
+  end
+  prepend_view_path(Current.outlet.view_path) if Current.outlet.view_path
+  Current.newsroom = Newsroom.find_by(outlet: Current.outlet.name.demodulize)
 end
 ```
 
-## AppConstants Migration
+`find_by` not `find_by!` — graceful nil if newsroom doesn't exist yet (e.g., test env without migrations).
 
-Per-tenant config moves from `config/constants.yml` → outlet modules:
-
-| AppConstants method | Moves to | Notes |
-|----|----|----|
-| `site_host` | `Outlets::*.host` | 6 app call sites + tests |
-| `site_base_url` | `Outlets::*.base_url` | 3 app call sites + tests |
-| `reply_domain` | `Outlets::*.reply_domain` | 4 call sites |
-| `short_url_host` | `Outlets::*.short_url_host` | 4 call sites |
-
-Call sites in app code use `Current.outlet.*` when in request context, or `record.newsroom.outlet_module.*` in background jobs.
-
-Hardcoded `"garryslist.org"` strings in x_thread_tools also get migrated.
-
-AppConstants keeps truly global config: chunking, RAG, LLM limits, mosaic, captain, rate limiting, etc.
-
-## Newsroom#outlet_module (DB → Ruby binding)
+## Homepage Scoping
 
 ```ruby
-# Background job usage:
-post.newsroom.outlet_module.base_url  # → "https://garryslist.org"
-post.newsroom.outlet_module.host      # → "garryslist.org"
+# app/controllers/pages_controller.rb — in load_homepage_content
+# Change Post.published to Post.where(newsroom: Current.newsroom).published
+# (or Post.all if Current.newsroom is nil for backwards compat)
+```
+
+## Admin: Newsroom Dropdown on Post Edit
+
+Add a newsroom select to the post form. Default to GL. Same pattern as the writing_voice selector.
+
+```erb
+<%= form.select :newsroom_id, Newsroom.all.map { |n| [n.name, n.id] },
+    { selected: form.object.newsroom_id || Newsroom.find_by(slug: "garrys-list")&.id },
+    class: "..." %>
 ```
 
 ## Files to Create
 
 | File | What |
 |------|------|
-| `db/migrate/xxx_create_newsrooms.rb` | newsrooms table + seed |
-| `db/migrate/xxx_add_newsroom_id_to_content_tables.rb` | FKs + backfill + NOT NULL |
-| `app/models/newsroom.rb` | Newsroom model |
-| `app/models/concerns/newsroom_scoped.rb` | Shared concern |
+| `db/migrate/xxx_create_newsrooms.rb` | Table + seed |
+| `db/migrate/xxx_add_newsroom_id_to_posts.rb` | FK + backfill + NOT NULL |
+| `app/models/newsroom.rb` | Model |
+| `test/models/newsroom_test.rb` | Tests |
 
 ## Files to Modify
 
 | File | Change |
 |------|--------|
 | `app/models/current.rb` | Add `newsroom` attribute |
-| `app/models/post.rb` | `include NewsroomScoped` |
-| `app/models/writing_voice.rb` | `include NewsroomScoped` |
-| `app/models/writing_context.rb` | `include NewsroomScoped` |
-| `app/models/x_account.rb` | `include NewsroomScoped` |
-| `app/models/x_thread.rb` | `include NewsroomScoped` |
-| `app/models/article_idea.rb` | `include NewsroomScoped` |
+| `app/models/post.rb` | `belongs_to :newsroom` |
 | `app/controllers/application_controller.rb` | Set `Current.newsroom` in `set_current_outlet` |
-| `app/models/post.rb` | `article_url` uses outlet instead of AppConstants |
-| `app/models/short_link.rb` | `short_url` uses outlet |
-| `app/models/user_email.rb` | `reply_to_address` uses outlet |
-| `app/services/link_card_renderer.rb` | Uses outlet |
-| `app/services/response_prompt_builder.rb` | Uses outlet |
-| `app/services/inbound_email_handler.rb` | Uses outlet |
-| `app/services/x_thread_tools/create_thread_tool.rb` | Replace hardcoded "garryslist.org" |
-| `app/services/x_thread_tools/get_thread_examples_tool.rb` | Replace hardcoded URLs |
-| `app/constraints/short_url_constraint.rb` | Check against all outlet short hosts |
-| `app/controllers/short_links_controller.rb` | Redirect to correct outlet host |
-| `config/constants.yml` | Remove `site:` section |
-| `config/initializers/constants.rb` | Remove `site_*` methods |
+| `app/controllers/pages_controller.rb` | Scope homepage by newsroom |
+| Post edit view | Add newsroom dropdown |
+| `test/test_helper.rb` | Set default newsroom in setup |
 
 ## Tests
 
-- Newsroom model tests (validations, outlet_module binding)
-- NewsroomScoped concern tests (scoping, for_current_newsroom fallback when nil)
-- Migration test: all existing records backfilled to GL newsroom
-- Post#article_url returns correct URL per newsroom
-- ShortUrlConstraint matches any outlet's short host
-- Background job resolves outlet via newsroom FK
-
-## Open Questions
-
-- [ ] Should `x_posts` also get `newsroom_id`? Currently scoped via `x_account.newsroom_id` — indirect but works.
-- [ ] `WritingContext.is_global` — global to all newsrooms, or global within one newsroom?
+- Newsroom model: validations, outlet_module binding
+- Post belongs_to newsroom
+- Homepage shows only current newsroom's posts
+- Admin can change post newsroom
+- Default newsroom is GL for new posts
+- Existing posts backfilled to GL

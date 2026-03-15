@@ -6,6 +6,7 @@ class Post < ApplicationRecord
   # Skip callbacks during seed import
   cattr_accessor :skip_callbacks_for_import, default: false
 
+  belongs_to :newsroom
   belongs_to :author, class_name: "User"
   belongs_to :content_bundle, optional: true
   belongs_to :approved_by, class_name: "User", optional: true
@@ -118,7 +119,11 @@ class Post < ApplicationRecord
   scope :feed_eligible, -> { publicly_listed }
 
   # Homepage scopes
-  scope :for_homepage, -> { published }
+  scope :for_homepage, -> {
+    scope = published
+    scope = scope.where(newsroom: Current.newsroom) if Current.newsroom
+    scope
+  }
   scope :pinned, -> {
     where(id: PagePosition.where(page: "homepage", positionable_type: "Post").select(:positionable_id))
   }
@@ -127,6 +132,9 @@ class Post < ApplicationRecord
   scope :with_featured_image, -> {
     where.not(featured_content_media_id: nil)
   }
+
+  # Default to GL newsroom if none set
+  before_validation :set_default_newsroom, on: :create
 
   # Auto-classify manual posts (without content_bundle) into channels via LLM
   after_create_commit :auto_classify_if_manual, unless: :content_bundle
@@ -585,6 +593,10 @@ class Post < ApplicationRecord
   end
 
   private
+
+  def set_default_newsroom
+    self.newsroom ||= Current.newsroom || Newsroom.find_by(slug: "garrys-list")
+  end
 
   def sync_article_idea_status
     return unless article_idea

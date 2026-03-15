@@ -1,0 +1,22 @@
+# frozen_string_literal: true
+
+class CreateNewsrooms < ActiveRecord::Migration[8.0]
+  def up
+    create_table :newsrooms do |t|
+      t.string :name, null: false
+      t.string :slug, null: false
+      t.string :outlet, null: false
+      t.timestamps
+    end
+    add_index :newsrooms, :slug, unique: true
+    add_index :newsrooms, :outlet, unique: true
+
+    # Seed in migration — code depends on these records existing.
+    Newsroom.create!(name: "Garry's List", slug: "garrys-list", outlet: "GarrysList")
+    Newsroom.create!(name: "Root Access", slug: "root-access", outlet: "RootAccess")
+  end
+
+  def down
+    drop_table :newsrooms
+  end
+end

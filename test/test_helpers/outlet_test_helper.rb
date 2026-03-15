@@ -6,6 +6,7 @@ module OutletTestHelper
   def setup
     super
     Current.outlet = Outlets::GarrysList
+    Current.newsroom = Newsroom.find_by(slug: "garrys-list")
   end
 
   def with_outlet(outlet)
