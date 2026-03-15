@@ -378,6 +378,12 @@ class TweetEmbedRenderer
           next
         end
 
+        # If this t.co expands to a media URL (photo/video) already shown below, strip it
+        if entity["expanded_url"].to_s.match?(%r{\Ahttps?://(?:mobile\.)?(?:x|twitter)\.com/.+/status/\d+/(?:photo|video)/\d+})
+          working.gsub!(tco_url, "")
+          next
+        end
+
         expanded = entity["expanded_url"] || tco_url
         # X API's display_url is truncated to ~25-35 chars. Use expanded URL
         # with protocol stripped, truncated at 100 chars for better readability.

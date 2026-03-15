@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.24.4.1] - 2026-03-15
+
+### Fixed
+- **Tweet embed: strip redundant photo/video links** — Photo and video media URLs (e.g., `x.com/.../status/.../photo/1`) in tweet text are now stripped from the rendered embed, since the media is already displayed below the text. Only strips URLs matching the specific `/status/\d+/photo/\d+` or `/video/\d+` pattern on x.com/twitter.com — real x.com links are preserved.
+
 ## [1.24.4.0] - 2026-03-14
 
 ### Added

@@ -1008,6 +1008,44 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
     refute_includes result, "quotetco"
   end
 
+  test "linkify_tweet_text strips photo media URLs from text" do
+    text = "Wait til you hear about the $921M machine https://t.co/photolink"
+    entities_urls = [{ "url" => "https://t.co/photolink", "expanded_url" => "https://x.com/garrytan/status/2032170445404078514/photo/1", "display_url" => "pic.x.com/photolink" }]
+
+    result = TweetEmbedRenderer.send(:linkify_tweet_text, text, entities_urls: entities_urls)
+
+    assert_includes result, "Wait til you hear about the $921M machine"
+    refute_includes result, "photo"
+    refute_includes result, "t.co"
+  end
+
+  test "linkify_tweet_text strips video media URLs from text" do
+    text = "Check this clip https://t.co/videolink"
+    entities_urls = [{ "url" => "https://t.co/videolink", "expanded_url" => "https://x.com/garrytan/status/123456/video/1", "display_url" => "pic.x.com/videolink" }]
+
+    result = TweetEmbedRenderer.send(:linkify_tweet_text, text, entities_urls: entities_urls)
+
+    assert_includes result, "Check this clip"
+    refute_includes result, "video"
+    refute_includes result, "t.co"
+  end
+
+  test "linkify_tweet_text strips photo URL but preserves real x.com links" do
+    text = "Read this https://t.co/reallink and https://t.co/photolink"
+    entities_urls = [
+      { "url" => "https://t.co/reallink", "expanded_url" => "https://x.com/elonmusk/status/999", "display_url" => "x.com/elonmusk/statu…" },
+      { "url" => "https://t.co/photolink", "expanded_url" => "https://x.com/garrytan/status/123/photo/1", "display_url" => "pic.x.com/photolink" }
+    ]
+
+    result = TweetEmbedRenderer.send(:linkify_tweet_text, text, entities_urls: entities_urls)
+
+    # Real x.com link should be expanded and clickable
+    assert_includes result, 'href="https://x.com/elonmusk/status/999"'
+    # Photo URL should be stripped entirely
+    refute_includes result, "photolink"
+    refute_includes result, "photo/1"
+  end
+
   test "linkify_tweet_text linkifies @mentions" do
     text = "Great thread by @RoKhanna on California taxes"
     entities_mentions = [{ "username" => "RoKhanna" }]
