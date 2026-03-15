@@ -18,4 +18,5 @@ class Newsroom::Theme
   # Admin sidebar
   def sidebar_bg_tint = @outlet.sidebar_bg
   def nav_active_bg   = "color-mix(in srgb, #{@outlet.accent_color} 15%, transparent)"
+  def content_bg      = @outlet.content_bg
 end

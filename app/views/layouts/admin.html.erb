@@ -54,7 +54,7 @@
       .admin-sidebar .user-info { color: var(--water); font-size: 12px; }
       .admin-sidebar .back-link { color: var(--fog-dark); font-size: 12px; transition: color 0.15s; }
       .admin-sidebar .back-link:hover { color: white; }
-      .admin-main { background: var(--fog); }
+      .admin-main { background: <%= newsroom ? newsroom.theme.content_bg : 'var(--fog)' %>; }
 
       /* ═══ Fullscreen Top Bar ═══ */
       .admin-fullscreen-bar {
