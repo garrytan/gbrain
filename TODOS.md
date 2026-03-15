@@ -200,6 +200,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 - [ ] **P3: Serve modern image formats (WebP/AVIF)** — ~30-50% size reduction with format negotiation.
 - [ ] **P3: Affinity-aware image selection** — Pick flattering/unflattering photos based on source affinity scores.
 - [ ] **P3: Personalized feed** — User interest matching + feed ranking + AI-curated digest.
+- [ ] **P3: Self-service account merge via linked email** — When a user links an email that belongs to an existing account, offer to merge accounts automatically (with confirmation). Currently merging is admin-only. Would eliminate admin toil for duplicate account resolution. **Files:** `LinkedEmailsController` (add merge flow), `AccountMergeService` (adapt for self-service with safety checks). **Effort:** L. **Depends on:** Multi-email support (linked_emails table).
 
 ## Completed
 

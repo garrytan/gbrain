@@ -1,13 +1,11 @@
 class AccountsController < ApplicationController
   before_action :require_authentication
+  before_action :set_user_and_linked_emails
 
   def show
-    @user = current_user
   end
 
   def update
-    @user = current_user
-
     # Geocode address if provided/changed
     new_address = params[:user][:address]&.strip
     current_address = [@user.address_1, @user.city, @user.state].compact_blank.join(", ")
@@ -33,12 +31,10 @@ class AccountsController < ApplicationController
   end
 
   def set_password
-    @user = current_user
     redirect_to account_path unless @user.force_password_reset?
   end
 
   def update_password
-    @user = current_user
     from_set_password = @user.force_password_reset?
 
     # If user already has a password (and isn't forced to reset), require current password
@@ -74,6 +70,11 @@ class AccountsController < ApplicationController
   end
 
   private
+
+  def set_user_and_linked_emails
+    @user = current_user
+    @linked_emails = @user.linked_emails.order(verified_at: :desc, created_at: :desc)
+  end
 
   def account_params
     params.require(:user).permit(

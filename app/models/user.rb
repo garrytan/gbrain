@@ -9,6 +9,7 @@ class User < ApplicationRecord
   validates :avatar, content_type: %w[image/png image/jpeg image/gif image/webp]
 
   has_many :sessions, dependent: :destroy
+  has_many :linked_emails, dependent: :destroy
   has_many :login_events, dependent: :destroy
   has_many :device_sightings, dependent: :destroy
   has_many :device_fingerprints, through: :device_sightings
@@ -221,6 +222,30 @@ class User < ApplicationRecord
       uid: auth_hash[:uid],
       password: SecureRandom.hex(32)
     )
+  end
+
+  # Find a user by any email address (primary or verified linked email).
+  # Returns nil if no match found.
+  def self.find_by_any_email(email)
+    normalized = email.to_s.strip.downcase
+    return nil if normalized.blank?
+
+    find_by(email_address: normalized) ||
+      LinkedEmail.verified.find_by(email: normalized)&.user
+  end
+
+  # Find a user by OAuth provider+uid (primary or verified linked email).
+  # Returns nil if no match found.
+  def self.find_by_any_oauth(provider:, uid:)
+    return nil if provider.blank? || uid.blank?
+
+    find_by(provider: provider, uid: uid) ||
+      LinkedEmail.verified.find_by(provider: provider, uid: uid)&.user
+  end
+
+  # All email addresses for this user (primary + verified linked).
+  def all_emails
+    [email_address] + linked_emails.verified.pluck(:email)
   end
 
   def completing_signup!

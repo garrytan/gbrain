@@ -104,6 +104,7 @@ class AccountMergeService
   # Tables with complex conditional unique indexes — handled with custom logic
   COMPLEX_DEDUP = %w[
     email_events.user_id
+    linked_emails.user_id
     social_connections.user_id
     user_emails.user_id
     voice_lab_runs.user_id
@@ -193,6 +194,10 @@ class AccountMergeService
         transferred_counts[:"#{entry[:model].underscore}_#{entry[:fk]}"] = count
       end
       log_phase(5, "Reassigned indirect FK columns")
+
+      # Phase 5b: Link source email to target
+      transferred_counts.merge!(link_source_email_to_target)
+      log_phase("5b", "Linked source email and transferred linked_emails")
 
       # Phase 6: Soft-delete source
       source_user.update!(
@@ -431,6 +436,36 @@ class AccountMergeService
     counts
   end
 
+  # ─── Phase 5b: Link source email to target ─────────────────────────
+
+  def link_source_email_to_target
+    counts = {}
+
+    # Create linked_email for source's primary email on target (verified, since it was a real account).
+    # Uses direct SQL insert to bypass the email_not_on_any_user validation — during merge,
+    # the source user still exists in users.email_address (Phase 6 blocks them after this).
+    unless LinkedEmail.exists?(email: source_user.email_address) ||
+           source_user.email_address == target_user.email_address
+      LinkedEmail.insert!({
+        user_id: target_user.id,
+        email: source_user.email_address.strip.downcase,
+        verified_at: Time.current,
+        source: "admin_merge",
+        created_at: Time.current,
+        updated_at: Time.current
+      })
+      counts[:linked_email_created] = 1
+    end
+
+    # Transfer source's linked_emails to target, deleting any that conflict
+    target_emails = [target_user.email_address] + LinkedEmail.where(user_id: target_user.id).pluck(:email)
+    LinkedEmail.where(user_id: source_user.id, email: target_emails).delete_all
+    counts[:linked_email] = LinkedEmail.where(user_id: source_user.id).count
+    LinkedEmail.where(user_id: source_user.id).update_all(user_id: target_user.id)
+
+    counts
+  end
+
   # ─── Preview helpers ───────────────────────────────────────────────
 
   def count_records(user)
@@ -443,6 +478,7 @@ class AccountMergeService
     end
 
     # Complex dedup tables
+    counts[:linked_email] = LinkedEmail.where(user_id: user.id).count
     counts[:social_connection] = SocialConnection.where(user_id: user.id).count
     counts[:email_event] = EmailEvent.where(user_id: user.id).count
     counts[:user_email] = UserEmail.where(user_id: user.id).count

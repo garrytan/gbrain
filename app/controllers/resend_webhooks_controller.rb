@@ -64,7 +64,7 @@ class ResendWebhooksController < ApplicationController
     clicked_url = data.dig(:click, :link) if short_type == "clicked"
 
     recipients.each do |email|
-      user = User.find_by(email_address: email.strip.downcase)
+      user = User.find_by_any_email(email.strip.downcase)
 
       EmailEvent.create!(
         email_address: email,
@@ -159,13 +159,16 @@ class ResendWebhooksController < ApplicationController
     sender_mismatch = false
     user = nil
     if user_email.nil?
-      # No reply-to match: fall back to sender lookup
-      user = User.find_by(email_address: sender_email)
+      # No reply-to match: fall back to sender lookup (checks primary + linked emails)
+      user = User.find_by_any_email(sender_email)
       user_email = user&.user_emails&.where(status: %w[sent sending])&.order(created_at: :desc)&.first
     else
       # Reply-to matched → attribute to original recipient
       user = user_email.user
-      sender_mismatch = sender_email.present? && user&.email_address&.downcase != sender_email
+      # Sender mismatch: only flag if the sender isn't a known linked email
+      sender_mismatch = sender_email.present? &&
+        user&.email_address&.downcase != sender_email &&
+        !user&.linked_emails&.verified&.exists?(email: sender_email)
     end
 
     # Strip quoted reply text (lines starting with >) for extracted_body

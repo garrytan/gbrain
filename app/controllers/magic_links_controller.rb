@@ -10,7 +10,7 @@ class MagicLinksController < ApplicationController
   # POST /auth/magic_link — send a magic link email
   def create
     email = email_param
-    user = User.find_by(email_address: email) if email.present?
+    user = User.find_by_any_email(email) if email.present?
 
     unless user
       # Auto-create user for unknown emails
@@ -23,7 +23,7 @@ class MagicLinksController < ApplicationController
 
     if user && !user.blocked?
       token = user.generate_token_for(:magic_link)
-      MagicLinkMailer.login_link(user, token).deliver_later
+      MagicLinkMailer.login_link(user, token, to_email: email).deliver_later
     end
 
     # Always show success to avoid email enumeration
@@ -48,6 +48,7 @@ class MagicLinksController < ApplicationController
     if user
       user.update!(email_verified_at: Time.current) if user.email_verified_at.blank?
       start_new_session_for(user)
+      complete_pending_email_verification
       if user.force_password_reset?
         redirect_to set_password_account_path
       else
@@ -65,7 +66,7 @@ class MagicLinksController < ApplicationController
   # was made (used by client-side localStorage rate limiting).
   def check_email
     email = email_param
-    user = User.find_by(email_address: email) if email.present?
+    user = User.find_by_any_email(email) if email.present?
     created = false
 
     if user && user.password_digest.present? && !user.force_password_reset?
@@ -83,7 +84,7 @@ class MagicLinksController < ApplicationController
 
       if user && !user.blocked?
         token = user.generate_token_for(:magic_link)
-        MagicLinkMailer.login_link(user, token).deliver_later
+        MagicLinkMailer.login_link(user, token, to_email: email).deliver_later
       end
 
       render json: { method: "magic_link", created: created }

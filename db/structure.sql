@@ -2535,6 +2535,42 @@ ALTER SEQUENCE public.link_clicks_id_seq OWNED BY public.link_clicks.id;
 
 
 --
+-- Name: linked_emails; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.linked_emails (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    email character varying NOT NULL,
+    provider character varying,
+    uid character varying,
+    verified_at timestamp(6) without time zone,
+    source character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: linked_emails_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.linked_emails_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: linked_emails_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.linked_emails_id_seq OWNED BY public.linked_emails.id;
+
+
+--
 -- Name: login_events; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5131,6 +5167,13 @@ ALTER TABLE ONLY public.link_clicks ALTER COLUMN id SET DEFAULT nextval('public.
 
 
 --
+-- Name: linked_emails id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.linked_emails ALTER COLUMN id SET DEFAULT nextval('public.linked_emails_id_seq'::regclass);
+
+
+--
 -- Name: login_events id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5972,6 +6015,14 @@ ALTER TABLE ONLY public.jurisdictions
 
 ALTER TABLE ONLY public.link_clicks
     ADD CONSTRAINT link_clicks_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: linked_emails linked_emails_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.linked_emails
+    ADD CONSTRAINT linked_emails_pkey PRIMARY KEY (id);
 
 
 --
@@ -7957,6 +8008,27 @@ CREATE INDEX index_link_clicks_on_user_id ON public.link_clicks USING btree (use
 --
 
 CREATE INDEX index_link_clicks_on_user_id_and_created_at ON public.link_clicks USING btree (user_id, created_at);
+
+
+--
+-- Name: index_linked_emails_on_email; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_linked_emails_on_email ON public.linked_emails USING btree (email);
+
+
+--
+-- Name: index_linked_emails_on_provider_uid; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_linked_emails_on_provider_uid ON public.linked_emails USING btree (provider, uid) WHERE ((provider IS NOT NULL) AND (uid IS NOT NULL));
+
+
+--
+-- Name: index_linked_emails_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_linked_emails_on_user_id ON public.linked_emails USING btree (user_id);
 
 
 --
@@ -10481,6 +10553,14 @@ ALTER TABLE ONLY public.writing_contexts
 
 
 --
+-- Name: linked_emails fk_rails_911644fdcd; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.linked_emails
+    ADD CONSTRAINT fk_rails_911644fdcd FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: ballot_measures fk_rails_9305a41755; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11183,6 +11263,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260315005758'),
 ('20260314141635'),
 ('20260314075613'),
 ('20260314073713'),

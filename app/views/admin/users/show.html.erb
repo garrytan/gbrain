@@ -154,6 +154,42 @@
                   <span class="row-label">ID</span>
                   <span class="row-value text-light font-mono text-xs"><%= @user.id %></span>
                 </div>
+                <% linked = @user.linked_emails.order(verified_at: :desc, created_at: :desc) %>
+                <% if linked.any? %>
+                  <div class="row">
+                    <span class="row-label">Linked Emails</span>
+                    <span class="row-value">
+                      <div class="space-y-1">
+                        <% linked.each do |le| %>
+                          <div class="flex items-center gap-2 flex-wrap">
+                            <span class="text-sm"><%= le.email %></span>
+                            <% if le.verified? %>
+                              <span class="badge badge-success">verified</span>
+                            <% else %>
+                              <span class="badge badge-warning">pending</span>
+                            <% end %>
+                            <span class="text-xs text-muted"><%= le.source %></span>
+                            <% if le.provider %>
+                              <span class="text-xs text-muted">(<%= le.provider %>)</span>
+                            <% end %>
+                            <%= link_to "Remove", admin_user_linked_email_path(@user, le),
+                                data: { turbo_method: :delete, turbo_confirm: "Remove #{le.email}?" },
+                                class: "text-xs", style: "color: var(--bridge);" %>
+                          </div>
+                        <% end %>
+                      </div>
+                    </span>
+                  </div>
+                <% end %>
+                <div class="row" style="padding-top: 4px;">
+                  <span class="row-label"><%= linked.any? ? "Add Linked Email" : "Linked Emails" %></span>
+                  <span class="row-value">
+                    <%= form_with url: admin_user_linked_emails_path(@user), method: :post, class: "flex gap-2 items-center" do |f| %>
+                      <%= f.email_field :email, placeholder: "email@example.com", class: "px-2 py-1 text-xs border rounded", style: "border-color: var(--fog-dark); width: 200px;", required: true %>
+                      <%= f.submit "Add (auto-verified)", class: "admin-btn admin-btn--secondary", style: "font-size: 11px; padding: 2px 8px; cursor: pointer;" %>
+                    <% end %>
+                  </span>
+                </div>
                 <div class="row">
                   <span class="row-label">Registration IP</span>
                   <span class="row-value">

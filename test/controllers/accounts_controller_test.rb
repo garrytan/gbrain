@@ -32,7 +32,7 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as @user
     get account_path
     assert_response :success
-    assert_select "h2", /Account Settings/
+    assert_select "h2", /Profile/
   end
 
   test "show displays user email" do
@@ -180,7 +180,7 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
 
     get account_path
     assert_response :success
-    assert_select "h3", /Set Password/
+    assert_select "h2", /Set Password/
     assert_select "input#current_password", false, "Should not show current password field"
   end
 
@@ -188,7 +188,7 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as @user
     get account_path
     assert_response :success
-    assert_select "h3", /Change Password/
+    assert_select "h2", /Change Password/
     assert_select "input#current_password", true
   end
 

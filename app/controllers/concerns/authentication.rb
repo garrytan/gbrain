@@ -77,6 +77,26 @@ module Authentication
       session.delete(:return_to_after_authenticating) || root_url
     end
 
+    # Complete pending email verification after login.
+    # Called after start_new_session_for when a verify_email_token was stored in session.
+    def complete_pending_email_verification
+      token = session.delete(:pending_verify_email_token)
+      return unless token.present?
+
+      linked_email = LinkedEmail.find_by_token_for(:email_verification, token)
+      return unless linked_email && !linked_email.verified?
+
+      if linked_email.user_id == current_user.id
+        linked_email.verify!
+        Rails.logger.info("[LinkedEmail] Auto-verified ##{linked_email.id} for user ##{current_user.id} after login")
+        flash[:notice] = "#{linked_email.email} has been verified and linked to your account."
+      else
+        Rails.logger.warn("[LinkedEmail] Post-login verification failed: user mismatch (expected ##{linked_email.user_id}, got ##{current_user.id})")
+      end
+    rescue => e
+      Rails.logger.warn("[LinkedEmail] Post-login verification error: #{e.class}: #{e.message}")
+    end
+
     # Login flow:
     #   Session.create!          → ephemeral auth token (deleted on logout)
     #   user.update_columns      → IP tracking (last_sign_in_ip, sign_in_count)

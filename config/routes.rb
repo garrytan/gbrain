@@ -24,6 +24,7 @@ Rails.application.routes.draw do
   # OAuth
   get "auth/google", to: "oauth#google", as: :oauth_google
   get "auth/google/callback", to: "oauth#google_callback", as: :oauth_google_callback
+  get "auth/google/link", to: "oauth#google_link", as: :link_google_account
 
   # Social verification OAuth
   get "auth/x", to: "social_auth#x", as: :social_auth_x
@@ -38,11 +39,15 @@ Rails.application.routes.draw do
   get "auth/magic_link/sent", to: "magic_links#sent", as: :magic_link_sent
   get "auth/magic_link/:token", to: "magic_links#show", as: :magic_link_token
   post "auth/check_email", to: "magic_links#check_email", as: :check_email
+  get "auth/verify_email/:token", to: "linked_emails#verify", as: :verify_linked_email
 
   # Account settings
   resource :account, only: %i[show update] do
     patch :update_password, on: :member
     get :set_password, on: :member
+    resources :linked_emails, only: %i[create destroy] do
+      patch :make_primary, on: :member
+    end
   end
 
   # Elections (voter guide + personalized ballot + race detail)
@@ -220,6 +225,7 @@ Rails.application.routes.draw do
     end
     resources :users, only: %i[index show edit update] do
       resources :user_notes, only: %i[index create destroy]
+      resources :linked_emails, only: %i[create destroy], controller: "linked_emails"
       collection do
         get :search
         get :export

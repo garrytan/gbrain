@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.24.5.0] - 2026-03-15
+
+### Added
+- **Multi-email per user** — Users can now link multiple email addresses to a single account. New `linked_emails` table stores secondary emails with verification status, optional Google OAuth identity, and source tracking.
+- **Email verification flow** — Users add emails in Account Settings, receive a magic link verification email (24-hour token), and verify by clicking the link. Supports deferred verification (stores token in session if not logged in, completes after login).
+- **Google OAuth account linking** — Logged-in users can link additional Google accounts from Account Settings. The linked Google identity's email is auto-verified (Google already verified it). Login via any linked Google identity routes to the correct account.
+- **Login via linked emails** — Magic link login and Google OAuth login now check both primary and linked emails (`User.find_by_any_email`, `User.find_by_any_oauth`). Magic links are sent to the entered address, not just the primary.
+- **Inbound email routing for linked emails** — Sender fallback lookup in `ResendWebhooksController` now checks linked emails, so replies from any linked address route to the correct user. Sender mismatch detection skips known linked emails.
+- **Account merge auto-links source email** — When admin merges accounts, the source user's email is automatically added as a verified linked email on the target. Source's existing linked emails are transferred (with dedup). Migration backfills linked emails from all past merges.
+- **Make primary email** — Users can promote a verified linked email to primary (with security notification email to old primary). Admin can also add/remove linked emails from the user detail panel.
+- **Account settings redesign** — Refreshed layout for `/account` with linked emails management section.
+
 ## [1.24.4.1] - 2026-03-15
 
 ### Fixed

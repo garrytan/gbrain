@@ -1,0 +1,21 @@
+# Verified linked email on regular_user
+regular_user_linked:
+  user: regular_user
+  email: regular_alt@example.com
+  verified_at: <%= Time.current %>
+  source: manual
+
+# Verified Google OAuth linked email on verified_user
+verified_user_google:
+  user: verified_user
+  email: verified_google@example.com
+  provider: google
+  uid: "google_linked_uid_123"
+  verified_at: <%= Time.current %>
+  source: google_oauth
+
+# Pending (unverified) linked email on regular_user
+regular_user_pending:
+  user: regular_user
+  email: pending@example.com
+  source: manual
