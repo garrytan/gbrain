@@ -1,0 +1,63 @@
+name: revise_surgical
+description: |
+  Tests the revise tier with editorial feedback.
+  Generates Quick draft, then applies feedback via PostReviseService.
+  Verifies:
+  1. Feedback items are addressed in the revised output
+  2. Structure is preserved from the original Quick draft
+  3. Sources and citations are maintained
+  4. Revision instructions appear in the generation prompt
+
+  Run at EVAL_TIER=revise to test the surgical revision flow.
+  Baseline comparison: run at EVAL_TIER=quick to see current dump-and-regenerate.
+
+fixture_name: bundle_sfusd_student_safety
+
+# Editorial feedback (revision instructions)
+user_prompt: |
+  Make the tone more measured and less emphatic.
+  Avoid using exclamation points.
+  IMPORTANT FACTUAL CORRECTION: The incidents at Lowell occurred in early 2026.
+  Include the phrase 'student safety crisis' somewhere in the body.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # Body should exist and be substantive
+  - type: body_min_length
+    min_words: 150
+
+  # Must include the required phrase from revision instructions
+  - type: body_contains
+    patterns:
+      - "/student safety crisis/i"
+
+  # Must include content about SFUSD/Lowell from primary bundle
+  - type: body_contains_any
+    patterns:
+      - "/SFUSD/i"
+      - "/Lowell/i"
+      - "/student safety/i"
+
+  # Revision instructions and prior draft must appear in generation prompt
+  - type: generation_prompt_contains
+    patterns:
+      - "/PRIOR DRAFT/i"
+      - "/REVISE MODE/i"
+      - "/measured/i"
+      - "/student safety crisis/i"
+
+  # Quality check with standard + revise-specific criteria
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.7
+      structural_continuity: 0.7
+
+tags:
+  - user_prompt
+  - revision
+  - revise_tier

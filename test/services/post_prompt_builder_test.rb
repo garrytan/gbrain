@@ -1197,4 +1197,94 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     assert user_prompt_pos, "User prompt should appear in prompt"
     assert corrections_pos < user_prompt_pos, "Fact-check corrections should appear BEFORE revision instructions"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # format_revise_context
+  # ─────────────────────────────────────────────────────────
+
+  test "revise_context injects prior draft into prompt" do
+    builder = PostPromptBuilder.new(@bundle, revise_context: {
+      prior_title: "Original Title",
+      prior_subtitle: "Original subtitle",
+      prior_tldr: "Original TL;DR",
+      prior_body: "## Original Body\n\nOriginal content here."
+    })
+    prompt = builder.build
+
+    assert_includes prompt, "PRIOR DRAFT (REVISE MODE)"
+    assert_includes prompt, "Original Title"
+    assert_includes prompt, "Original subtitle"
+    assert_includes prompt, "Original TL;DR"
+    assert_includes prompt, "Original content here"
+  end
+
+  test "revise_context with feedback shows SURGICAL EDIT rules" do
+    builder = PostPromptBuilder.new(@bundle,
+      user_prompt: "Make it punchier",
+      revise_context: {
+        prior_title: "Title",
+        prior_subtitle: "Sub",
+        prior_tldr: "TLDR",
+        prior_body: "Body text"
+      })
+    prompt = builder.build
+
+    assert_includes prompt, "SURGICAL EDIT"
+    assert_includes prompt, "address ONLY that feedback"
+    assert_not_includes prompt, "QUALITY UPGRADE"
+  end
+
+  test "revise_context without feedback shows QUALITY UPGRADE rules" do
+    builder = PostPromptBuilder.new(@bundle, revise_context: {
+      prior_title: "Title",
+      prior_subtitle: "Sub",
+      prior_tldr: "TLDR",
+      prior_body: "Body text"
+    })
+    prompt = builder.build
+
+    assert_includes prompt, "QUALITY UPGRADE"
+    assert_includes prompt, "sharpen every sentence"
+    assert_not_includes prompt, "SURGICAL EDIT"
+  end
+
+  test "revise_context truncates body at 8000 words" do
+    long_body = ("word " * 9000).strip
+    builder = PostPromptBuilder.new(@bundle, revise_context: {
+      prior_title: "Title",
+      prior_subtitle: "Sub",
+      prior_tldr: "TLDR",
+      prior_body: long_body
+    })
+    prompt = builder.build
+
+    assert_includes prompt, "Truncated at 8000 words"
+  end
+
+  test "revise_context appears before revision instructions in prompt" do
+    builder = PostPromptBuilder.new(@bundle,
+      user_prompt: "Make it better",
+      revise_context: {
+        prior_title: "Title",
+        prior_subtitle: "Sub",
+        prior_tldr: "TLDR",
+        prior_body: "Body"
+      })
+    prompt = builder.build
+
+    revise_pos = prompt.index("PRIOR DRAFT")
+    revision_pos = prompt.index("REVISION INSTRUCTIONS")
+
+    assert revise_pos, "PRIOR DRAFT should appear in prompt"
+    assert revision_pos, "REVISION INSTRUCTIONS should appear in prompt"
+    assert revise_pos < revision_pos, "PRIOR DRAFT should appear BEFORE REVISION INSTRUCTIONS"
+  end
+
+  test "no revise_context produces no prior draft section" do
+    builder = PostPromptBuilder.new(@bundle)
+    prompt = builder.build
+
+    assert_not_includes prompt, "PRIOR DRAFT"
+    assert_not_includes prompt, "REVISE MODE"
+  end
 end

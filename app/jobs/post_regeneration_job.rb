@@ -48,13 +48,21 @@ class PostRegenerationJob < ApplicationJob
     "PostRegenerationJob(Post##{post_id})"
   end
 
-  def perform(post_id, thinking_mode: "standard", synthesis: false, chain_next: nil, skip_discovery: false)
+  def perform(post_id, thinking_mode: "standard", synthesis: false, chain_next: nil, skip_discovery: false, revise: false)
     @thinking_mode = thinking_mode.to_sym
     @synthesis = ActiveModel::Type::Boolean.new.cast(synthesis)
     @chain_next = chain_next&.to_sym
     @skip_discovery = ActiveModel::Type::Boolean.new.cast(skip_discovery)
-    timeout = @synthesis ? SYNTHESIS_TIMEOUT :
-              @thinking_mode == :max_thinking ? MAX_THINKING_TIMEOUT : STANDARD_TIMEOUT
+    @revise = ActiveModel::Type::Boolean.new.cast(revise)
+    timeout = if @revise
+      PostReviseService::REVISE_TIMEOUT
+    elsif @synthesis
+      SYNTHESIS_TIMEOUT
+    elsif @thinking_mode == :max_thinking
+      MAX_THINKING_TIMEOUT
+    else
+      STANDARD_TIMEOUT
+    end
     soft_deadline = Time.current + timeout - 30.seconds  # Cooperative check fires before hard timeout
 
     @post = Post.find(post_id)
@@ -68,29 +76,38 @@ class PostRegenerationJob < ApplicationJob
 
     start_processing_run!(target: @post, content_bundle: @bundle,
                           metadata: { thinking_mode: @thinking_mode.to_s, synthesis: @synthesis,
-                                      chain_next: @chain_next.to_s.presence }.compact)
+                                      chain_next: @chain_next.to_s.presence, revise: @revise }.compact)
 
-    log "Starting PostRegenerationJob for Post##{@post.id}: #{@post.title.truncate(50)} (thinking_mode: #{@thinking_mode}, synthesis: #{@synthesis}, chain_next: #{@chain_next || 'nil'})"
+    log "Starting PostRegenerationJob for Post##{@post.id}: #{@post.title.truncate(50)} (thinking_mode: #{@thinking_mode}, synthesis: #{@synthesis}, revise: #{@revise}, chain_next: #{@chain_next || 'nil'})"
 
     Timeout.timeout(timeout, JobTimeout) do
-      # MEGA ULTRA LFG: compare versions before regenerating
-      comparison = nil
-      if @synthesis
-        @post.update_column(:generation_status, "comparing_versions")
-        log "Running PostVersionComparator..."
-        comparison = PostVersionComparator.new(@post, processing_run: @processing_run).compare!
-        log "Version comparison complete"
-      end
+      if @revise
+        # REVISE: surgical improvement using existing Phase 1 artifacts
+        PostReviseService.new(
+          @post,
+          processing_run: @processing_run,
+          deadline: soft_deadline
+        ).revise!
+      else
+        # MEGA ULTRA LFG: compare versions before regenerating
+        comparison = nil
+        if @synthesis
+          @post.update_column(:generation_status, "comparing_versions")
+          log "Running PostVersionComparator..."
+          comparison = PostVersionComparator.new(@post, processing_run: @processing_run).compare!
+          log "Version comparison complete"
+        end
 
-      PostRegenerationService.new(
-        @post,
-        processing_run: @processing_run,
-        thinking_mode: @thinking_mode,
-        synthesis_context: comparison,
-        preserve_async_fields: @chain_next.present?,
-        skip_discovery: @skip_discovery,
-        deadline: soft_deadline
-      ).regenerate!
+        PostRegenerationService.new(
+          @post,
+          processing_run: @processing_run,
+          thinking_mode: @thinking_mode,
+          synthesis_context: comparison,
+          preserve_async_fields: @chain_next.present?,
+          skip_discovery: @skip_discovery,
+          deadline: soft_deadline
+        ).regenerate!
+      end
     end
 
     log "PostRegenerationJob complete for Post##{@post.id}"

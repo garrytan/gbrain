@@ -55,12 +55,14 @@ class PostReingestJob < ApplicationJob
     "PostReingestJob(Post##{post_id})"
   end
 
-  def perform(post_id, thinking_mode: "standard", synthesis: false, chain_next: nil, skip_discovery: false)
+  def perform(post_id, thinking_mode: "standard", synthesis: false, chain_next: nil, skip_discovery: false, revise: false)
     @thinking_mode = thinking_mode.to_sym
     @synthesis = ActiveModel::Type::Boolean.new.cast(synthesis)
     @chain_next = chain_next&.to_sym
     @skip_discovery = ActiveModel::Type::Boolean.new.cast(skip_discovery)
     @post = Post.find(post_id)
+
+    raise ArgumentError, "Revise tier is not supported for reingest jobs — use PostRegenerationJob" if revise
     @bundle = @post.content_bundle
     @original_status = @post.status  # Preserve original status to restore after reingest
     @verbose = true

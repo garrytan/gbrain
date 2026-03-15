@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.25.0.0] - 2026-03-15
+
+### Added
+- **Revise tier (Post Gen 1.5)** — New "Revise" option in the admin tier dropdown for surgical improvement of existing generated posts. Two modes: with editorial feedback (outline enhancement via Opus + targeted search, then surgical rewrite preserving structure) and without feedback (quality upgrade — Opus rewrites with higher polish). Preserves existing Phase 1 artifacts (outline, research, briefing); only rewrites Phase 2 output.
+  - `PostReviseService` — orchestrates Phase 1.5 → Phase 2 → Phase 3 with tool-shaped methods for future 2.0 agent composition
+  - `PostOutlineEnhancerService` — Phase 1.5 standalone service using `ToolCallingLoop` with `search_knowledge`, `search_web`, and `complete_outline` terminal tool (max 3 iterations)
+  - `PostPromptBuilder#revise_context` — injects prior draft body into Phase 2 prompt with surgical edit / quality upgrade rules
+  - Admin UI: "Revise (Surgical Edit)" in tier dropdown (emerald badge), enabled when post has existing generated content
+  - Dual STEP_CONFIGs for accurate progress bar: `regenerating_revise` (3 steps) and `regenerating_revise_upgrade` (2 steps)
+- **Post Gen 2.0 design doc** — Full design for the agentic writer chat at `docs/designs/POST_GEN_AGENT_2.0.md`. The revise tier's tool-shaped APIs become tools the 2.0 agent orchestrates.
+
+### Changed
+- **PostGenerationCore refactor** — Extracted `post_process_body!` (7 post-processing steps) and `run_phase_3!` (source audit / fact-check) into shared methods. Both `run_generation_pipeline` and `PostReviseService` call these, eliminating duplication.
+
 ## [1.24.5.2] - 2026-03-15
 
 ### Fixed

@@ -25,4 +25,4 @@ export interface StepInfo {
   label: string;
 }
 
-export type Tier = 'quick' | 'lfg' | 'mega' | 'lfg_mega';
+export type Tier = 'quick' | 'lfg' | 'mega' | 'lfg_mega' | 'revise';

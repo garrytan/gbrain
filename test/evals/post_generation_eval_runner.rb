@@ -185,9 +185,10 @@ class PostGenerationEvalRunner
   #   mega       :max_thinking    claude-opus-4-6          yes
   #
   TIER_CONFIG = {
-    "quick" => { thinking_mode: :standard, synthesis: false },
-    "lfg"   => { thinking_mode: :max_thinking, synthesis: false },
-    "mega"  => { thinking_mode: :max_thinking, synthesis: true }
+    "quick"  => { thinking_mode: :standard, synthesis: false },
+    "lfg"    => { thinking_mode: :max_thinking, synthesis: false },
+    "mega"   => { thinking_mode: :max_thinking, synthesis: true },
+    "revise" => { thinking_mode: :max_thinking, synthesis: false, revise: true }
   }.freeze
   DEFAULT_TIER = "quick"
 
@@ -203,6 +204,10 @@ class PostGenerationEvalRunner
 
   def self.eval_synthesis?
     TIER_CONFIG[eval_tier][:synthesis]
+  end
+
+  def self.eval_revise?
+    TIER_CONFIG[eval_tier][:revise] || false
   end
 
   def initialize(test_case, cache_enabled: false)
@@ -474,6 +479,8 @@ class PostGenerationEvalRunner
       post = generate_mega(bundle)
     when "lfg"
       post = generate_lfg(bundle)
+    when "revise"
+      post = generate_revise(bundle)
     else # quick
       if @test_case["user_prompt"].present?
         post = generate_with_user_prompt(bundle)  # backward compat (decision #27)
@@ -610,6 +617,56 @@ class PostGenerationEvalRunner
         quick_pv, artifacts_path("lfg_quick_post_version"), prompt_sha: sha
       )
     end
+
+    log_verbose_body(post)
+    post
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # REVISE TIER — reads Quick artifacts, runs PostReviseService
+  # ─────────────────────────────────────────────────────────────
+
+  def generate_revise(bundle)
+    case_name = @test_case["name"]
+
+    # Read Quick artifact — skip if missing
+    quick_path = find_artifact(case_name, "quick_post")
+    unless quick_path
+      skip "Revise requires Quick artifacts. Run: EVAL_TIER=quick bin/test-lane --eval test/evals/post_generation_eval_test.rb"
+    end
+
+    puts "    [RUNNER] Revise: Reading Quick artifact: #{File.basename(quick_path)}"
+
+    # Rebuild Post from Quick serialization (validates prompt_sha matches current code)
+    begin
+      post = EvalPostSerializer.deserialize_post(quick_path, bundle: bundle, expected_prompt_sha: prompt_sha)
+    rescue EvalPostSerializer::StaleArtifact => e
+      skip "#{e.message}. Run: EVAL_TIER=quick bin/test-lane --eval test/evals/post_generation_eval_test.rb"
+    end
+    post.save!(validate: false)
+
+    # Store prior draft for judge context (feedback_responsiveness, structural_continuity)
+    @prior_draft_body = post.structured_content&.dig("body")
+    @prior_draft_title = post.title
+
+    # Apply user_prompt if present (revision instructions)
+    instructions = normalize_user_prompt
+    post.update!(user_prompt: instructions) if instructions.present?
+
+    # Link associated bundles if specified
+    link_associated_bundles(post)
+
+    # Run PostReviseService (not PostRegenerationService)
+    post.reload
+    puts "    [RUNNER] Revise: Running PostReviseService..."
+    $stdout.flush
+    PostReviseService.new(post).revise!
+    post.reload
+    puts "    [RUNNER] Revise complete: \"#{post.title}\""
+
+    # Store prompts for verification
+    @research_prompt = post.research_context&.dig("research_prompt")
+    @generation_prompt = post.generation_prompt
 
     log_verbose_body(post)
     post

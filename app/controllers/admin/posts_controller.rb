@@ -1034,8 +1034,9 @@ class Admin::PostsController < Admin::BaseController
     @post.update!(updates)
 
     tier = params[:tier] || "quick"
-    thinking_mode = tier.in?(%w[lfg mega lfg_mega]) ? "max_thinking" : "standard"
+    thinking_mode = tier.in?(%w[lfg mega lfg_mega revise]) ? "max_thinking" : "standard"
     synthesis = tier == "mega"
+    revise = tier == "revise"
     chain_next = tier == "lfg_mega" ? :mega : nil
 
     # MEGA validation: need at least 1 past version (+ current post = 2 things to compare)
@@ -1048,10 +1049,20 @@ class Admin::PostsController < Admin::BaseController
       return
     end
 
+    # Revise validation: need existing generated content
+    if revise && !@post.generated_at.present?
+      respond_to do |format|
+        format.json { render json: { error: "Need existing generated content for revise" }, status: :unprocessable_entity }
+        format.html { redirect_to edit_admin_post_path(@post), alert: "Need existing generated content for Revise" }
+      end
+      return
+    end
+
     # Set async_job_type based on tier
     async_type = case tier
     when "mega"      then "#{async_type_prefix}_mega"
     when "lfg_mega"  then async_type_lfg_mega
+    when "revise"    then @post.user_prompt.present? ? "#{async_type_prefix}_revise" : "#{async_type_prefix}_revise_upgrade"
     else                  async_type_prefix
     end
     @post.update!(async_job_type: async_type)
@@ -1059,7 +1070,7 @@ class Admin::PostsController < Admin::BaseController
     skip_discovery = params[:skip_discovery].present? && ActiveModel::Type::Boolean.new.cast(params[:skip_discovery])
 
     begin
-      job_class.perform_later(@post.id, thinking_mode: thinking_mode, synthesis: synthesis, chain_next: chain_next, skip_discovery: skip_discovery)
+      job_class.perform_later(@post.id, thinking_mode: thinking_mode, synthesis: synthesis, chain_next: chain_next, skip_discovery: skip_discovery, revise: revise)
     rescue => e
       rollback = { generation_status: previous_status, async_job_type: nil, async_job_started_at: nil }
       rollback[:status] = previous_post_status if extra_status_fields.key?(:status)
@@ -1082,6 +1093,9 @@ class Admin::PostsController < Admin::BaseController
   # ├──────────────────────┼────────────────────────────────────────────────┼───────┤
   # │ regenerating          │ Research → Write → Audit                       │   3   │
   # │ regenerating_mega     │ Compare → Research → Write → Audit             │   4   │
+  # │ regenerating_revise   │ Enhance → Revise → Audit                       │   3   │
+  # │ regenerating_revise_  │ Upgrade → Audit                                │   2   │
+  # │   upgrade             │                                                │       │
   # │ reingesting           │ URLs → Discover → Fetch → Research → Write → A │   6   │
   # │ reingesting_mega      │ URLs → Disc → Fetch → Compare → Res → Wr → A  │   7   │
   # │ lfg_mega_regen_a      │ Research → Write → Audit (of 7)               │   7   │
@@ -1113,6 +1127,23 @@ class Admin::PostsController < Admin::BaseController
     "regenerating_mega" => {
       steps: [["comparing_versions", "Comparing versions"]] + REGEN_PHASES.map { |k, v| [k, v] },
       transitional: { "generating" => 1 },
+    },
+
+    # ── Revise flows (with feedback: 3 steps, without: 2 steps) ──────────
+    "regenerating_revise" => {
+      steps: [
+        ["phase_1_research", "Enhancing outline"],
+        ["phase_2_write", "Revising draft"],
+        ["phase_3_source_audit", "Auditing sources"],
+      ],
+      transitional: { "generating" => 0 },
+    },
+    "regenerating_revise_upgrade" => {
+      steps: [
+        ["phase_2_write", "Upgrading draft"],
+        ["phase_3_source_audit", "Auditing sources"],
+      ],
+      transitional: { "generating" => 0 },
     },
 
     # ── Reingest flows ───────────────────────────────────────────────────────
@@ -1297,6 +1328,7 @@ class Admin::PostsController < Admin::BaseController
         }
       end,
       fact_check_summary: fact_check_summary(post),
+      generated_at: post.generated_at&.iso8601,
       outline_only: post.outline_only?,
       bookmarked: post.bookmarked_by?(current_user),
       bookmark: post.bookmark_for(current_user)&.then { |n| bookmark_json(n) },

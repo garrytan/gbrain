@@ -11,7 +11,7 @@ class PostPromptBuilder
 
   attr_reader :source_index
 
-  def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil, fact_check_corrections: nil, research_briefing: nil)
+  def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil, fact_check_corrections: nil, research_briefing: nil, revise_context: nil)
     @bundle = bundle
     @research = research || {}
     @outline = outline
@@ -20,6 +20,7 @@ class PostPromptBuilder
     @processing_run = processing_run
     @fact_check_corrections = fact_check_corrections
     @research_briefing = research_briefing
+    @revise_context = revise_context  # Prior draft context for revise tier
     @source_stats = nil
     @excluded_raw_content_ids = Set.new  # Sources whose raw_content was removed for budget
     @source_index = []  # Populated by format_linked_articles_json as side effect
@@ -585,6 +586,7 @@ class PostPromptBuilder
         it into third-person or cut it for tightness.
 
       Use the create_post tool to return your post.
+      #{format_revise_context}
       #{format_fact_check_corrections}
       #{format_user_prompt}
     PROMPT
@@ -675,6 +677,68 @@ class PostPromptBuilder
       - **Content modifications**: Specific text to include, exclude, or change.
 
       When a factual correction contradicts the source material, the correction is CORRECT and the source is WRONG.
+    PROMPT
+  end
+
+  # Format prior draft context for revise tier.
+  # Injected BEFORE revision instructions so the LLM sees:
+  #   1. "Here's the draft you're editing"
+  #   2. "Here's what to change" (revision instructions, if any)
+  #   3. "Now produce the revised version"
+  #
+  # Exempt from TokenBudgetEnforcement — the prior body IS the primary input.
+  # Safety truncation at 8000 words (same as PostVersionComparator::MAX_WORDS_PER_VERSION).
+  def format_revise_context
+    return "" if @revise_context.blank?
+
+    has_feedback = @user_prompt.present?
+    rules = if has_feedback
+      <<~RULES
+        RULES (SURGICAL EDIT):
+        - The editor has provided specific feedback in REVISION INSTRUCTIONS below — address ONLY that feedback
+        - Preserve the overall structure, section order, argument flow, sources, and citations
+        - If feedback is ambiguous, prefer minimal changes
+        - Do NOT add or remove sections unless feedback explicitly asks for them
+        - For each change, try to match the voice and rhythm of the surrounding text
+      RULES
+    else
+      <<~RULES
+        RULES (QUALITY UPGRADE):
+        - Rewrite this draft at the highest quality level — sharpen every sentence
+        - Preserve the overall structure, section order, sources, and argument flow
+        - Improve: clarity, punchiness, voice authenticity, pull-quote candidates
+        - Tighten: remove filler, compress weaker paragraphs, strengthen transitions
+        - Do NOT change the core argument or add/remove sections
+      RULES
+    end
+
+    body = @revise_context[:prior_body].to_s
+    words = body.split
+    if words.length > 8_000
+      body = words.first(8_000).join(" ") + "\n\n[Truncated at 8000 words — #{words.length} total]"
+    end
+
+    <<~PROMPT
+
+      ═══════════════════════════════════════════════════════════════════════════
+      ## PRIOR DRAFT (REVISE MODE)
+      ═══════════════════════════════════════════════════════════════════════════
+
+      You are REVISING an existing draft, NOT writing from scratch.
+
+      ### Prior Title
+      #{@revise_context[:prior_title]}
+
+      ### Prior Subtitle
+      #{@revise_context[:prior_subtitle]}
+
+      ### Prior TL;DR
+      #{@revise_context[:prior_tldr]}
+
+      ### Prior Body
+      #{body}
+
+      #{rules}
     PROMPT
   end
 
@@ -1721,7 +1785,8 @@ class PostPromptBuilder
       parts << "Exception: first_person_proposal traits — PRESERVE the substance. These are the author's voice doing policy work."
       parts << ""
       @outline[:sounds_like_garry].each do |elem|
-        elem = elem.symbolize_keys if elem.respond_to?(:symbolize_keys)
+        next unless elem.is_a?(Hash)
+        elem = elem.symbolize_keys
         score = elem[:score] || 0
         emphasis = score >= 75 ? "**FEATURE THIS**" : ""
         location = elem[:location_hint] ? " (best in #{elem[:location_hint]})" : ""

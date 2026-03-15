@@ -593,6 +593,7 @@ function ListTierBadge({ post }: { post: Post }) {
     lfg: { label: 'LFG', cls: 'bg-violet-100 text-violet-700' },
     mega: { label: 'MEGA', cls: 'bg-amber-100 text-amber-700' },
     lfg_mega: { label: 'LFG\u2192MEGA', cls: 'bg-gradient-to-r from-violet-100 to-amber-100 text-violet-700' },
+    revise: { label: 'Revise', cls: 'bg-emerald-100 text-emerald-700' },
   };
 
   const { label, cls } = config[post.generation_tier] || { label: post.generation_tier, cls: 'bg-gray-100 text-gray-700' };
@@ -778,7 +779,7 @@ interface AdminPostTableProps {
   serverBookmarkedCount?: number;
 }
 
-type TierFilter = 'all' | 'quick' | 'lfg' | 'mega' | 'lfg_mega';
+type TierFilter = 'all' | 'quick' | 'lfg' | 'mega' | 'lfg_mega' | 'revise';
 
 function buildFilterUrl(tier: TierFilter, bookmarked: boolean): string {
   const url = new URL(window.location.href);
@@ -808,6 +809,7 @@ function TierFilterPills({ value, bookmarked, counts, bookmarkedCount }: {
     { key: 'lfg', label: `LFG (${counts.lfg || 0})`, cls: 'bg-violet-100 text-violet-700 border-violet-200' },
     { key: 'mega', label: `MEGA (${counts.mega || 0})`, cls: 'bg-amber-100 text-amber-700 border-amber-200' },
     { key: 'lfg_mega', label: `LFG\u2192MEGA (${counts.lfg_mega || 0})`, cls: 'bg-gradient-to-r from-violet-100 to-amber-100 text-violet-700 border-violet-200' },
+    { key: 'revise', label: `Revise (${counts.revise || 0})`, cls: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
   ];
 
   const navigate = (url: string) => {

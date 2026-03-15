@@ -75,6 +75,7 @@
     versions_count: post.post_versions.count,
     fact_check_url: fact_check_admin_post_path(post),
     outline_only: post.outline_only?,
+    generated_at: post.generated_at&.iso8601,
     generation_tier: post.generation_tier,
     bookmarked: post.bookmarked_by?(current_user),
     bookmark: post.bookmark_for(current_user)&.then { |n| { id: n.id, body: n.body, priority: n.priority, resolved_at: n.resolved_at&.iso8601, created_at: n.created_at.iso8601 } },

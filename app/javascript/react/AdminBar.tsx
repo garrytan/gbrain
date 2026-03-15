@@ -76,6 +76,7 @@ interface Post {
   versions_url?: string;
   versions_count?: number;
   outline_only?: boolean;
+  generated_at?: string | null;
   fact_check_url?: string;
   generation_tier?: Tier | null;
   fact_check_summary?: {
@@ -141,6 +142,7 @@ function TierBadge({ tier, plain }: { tier: Tier | null | undefined; plain?: boo
     lfg: { label: 'LFG', bg: 'bg-violet-600/80', text: 'text-violet-400' },
     mega: { label: 'MEGA', bg: 'bg-amber-600/80', text: 'text-amber-400' },
     lfg_mega: { label: 'LFG\u2192MEGA', bg: 'bg-gradient-to-r from-violet-600/80 to-amber-600/80', text: 'text-violet-400' },
+    revise: { label: 'Revise', bg: 'bg-emerald-600/80', text: 'text-emerald-400' },
   };
 
   const { label, bg, text } = config[tier] || { label: tier, bg: 'bg-gray-500', text: 'text-gray-400' };
@@ -1736,6 +1738,7 @@ Make the tone more measured`}
                     >
                       <option value="quick">Quick (Sonnet 4.6)</option>
                       <option value="lfg">LFG (Opus 4.6 Max Thinking)</option>
+                      <option value="revise" disabled={!post.generated_at}>Revise (Surgical Edit)</option>
                       <option value="mega" disabled={(post.versions_count ?? 0) < 1}>MEGA ULTRA LFG (Version Synthesis)</option>
                       <option value="lfg_mega" disabled={(post.versions_count ?? 0) >= 1}>LFG → MEGA (Two-Pass)</option>
                     </select>

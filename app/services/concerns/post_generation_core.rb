@@ -269,72 +269,11 @@ module PostGenerationCore
 
     check_deadline!  # Safe point: after Phase 2 write
 
-    # Post-process: apply tweet embed modes from outline
-    if outline&.dig(:tweet_embeds).present? && structured[:body].present?
-      structured[:body] = apply_tweet_embed_modes(structured[:body], outline[:tweet_embeds])
-    end
-
-    # Post-process: remove {{media:ID}} embeds that duplicate expanded tweet media
-    if structured[:body].present?
-      structured[:body] = strip_duplicate_media_embeds(structured[:body])
-    end
-
-    # Post-process: remove {{media:ID}} embeds for broken/errored media
-    if structured[:body].present?
-      structured[:body] = strip_broken_media_embeds(structured[:body])
-    end
-
-    # Post-process: strip self-quoting (author blockquoting themselves)
-    if structured[:body].present?
-      structured[:body] = strip_self_quotes(structured[:body])
-    end
-
-    # Post-process: replace em dashes — instant AI tell
-    if structured[:body].present?
-      structured[:body] = strip_em_dashes(structured[:body])
-    end
-
-    # Post-process: resolve {{cite:N|text}} to [text](url) using source index
-    if structured[:body].present?
-      structured[:body] = resolve_citations(structured[:body])
-    end
+    # Post-process body: clean up LLM output artifacts
+    post_process_body!(structured, outline)
 
     # PHASE 3: FACT-CHECK (MEGA) or SOURCE AUDIT (quick/LFG)
-    if structured[:body].present?
-      begin
-        existing_urls = UrlExtractor.extract(structured[:body], structured[:related_links])
-
-        if @synthesis_context.present? && AppConstants.fact_check&.dig(:enabled)
-          # MEGA: full fact-check, store proposals for review (NOT auto-applied)
-          @post&.update_column(:generation_status, "phase_3_fact_check")
-          @processing_run&.start_phase_3!
-          fc_result = FactCheckService.new(
-            body: structured[:body], mode: :editor, existing_urls: existing_urls, post: @post
-          ).check
-          structured[:fact_check] = fc_result.merge("status" => "pending_review")
-          @processing_run&.complete_phase_3!
-        elsif AppConstants.source_audit&.dig(:enabled)
-          # Quick/LFG: existing source audit (auto-apply links)
-          @post&.update_column(:generation_status, "phase_3_source_audit")
-          @processing_run&.start_phase_3!
-          audit_result = run_source_audit(structured[:body], existing_urls)
-          if audit_result&.dig(:audit, :claims_sourced).to_i > 0
-            structured[:body] = audit_result[:patched_body]
-            # Append source audit URLs to source index so strip_unknown_urls allows them
-            append_source_audit_urls(audit_result[:audit])
-          end
-          structured[:source_audit] = audit_result&.dig(:audit) || {}
-          @processing_run&.complete_phase_3!
-        end
-      rescue DeadlineExceeded
-        raise  # Don't swallow deadline checks
-      rescue => e
-        log_info "[PostGenerationCore] Phase 3 failed (non-fatal): #{e.class}: #{e.message}"
-        Sentry.capture_exception(e) if defined?(Sentry)
-        structured[:source_audit] = { error: e.message } unless structured[:fact_check]
-        @processing_run&.complete_phase_3!
-      end
-    end
+    run_phase_3!(structured, synthesis_context: synth_ctx)
 
     # Post-process: safety net — strip raw markdown links not in source index
     # Runs AFTER Phase 3 so source audit URLs (verified by Exa) are in the allowlist
@@ -356,6 +295,75 @@ module PostGenerationCore
       generation_prompt: generation_prompt,
       research_briefing: research_briefing
     }
+  end
+
+  # Post-process body: clean up LLM output artifacts.
+  # Shared by run_generation_pipeline and PostReviseService so post-processing
+  # steps stay DRY. Add new steps here — both paths pick them up automatically.
+  #
+  #   structured[:body]
+  #     ├─ apply_tweet_embed_modes    (expand/compact from outline plan)
+  #     ├─ strip_duplicate_media_embeds
+  #     ├─ strip_broken_media_embeds
+  #     ├─ strip_self_quotes
+  #     ├─ strip_em_dashes            (AI tell removal)
+  #     └─ resolve_citations          ({{cite:N|text}} → [text](url))
+  #
+  def post_process_body!(structured, outline)
+    return unless structured[:body].present?
+
+    if outline&.dig(:tweet_embeds).present?
+      structured[:body] = apply_tweet_embed_modes(structured[:body], outline[:tweet_embeds])
+    end
+    structured[:body] = strip_duplicate_media_embeds(structured[:body])
+    structured[:body] = strip_broken_media_embeds(structured[:body])
+    structured[:body] = strip_self_quotes(structured[:body])
+    structured[:body] = strip_em_dashes(structured[:body])
+    structured[:body] = resolve_citations(structured[:body])
+  end
+
+  # Run Phase 3: source audit (quick/LFG/revise) or fact-check (MEGA).
+  # Shared by run_generation_pipeline and PostReviseService.
+  #
+  #   ┌─ synthesis_context present? ──► MEGA fact-check (proposals for review)
+  #   └─ otherwise ──────────────────► Source audit (auto-apply links)
+  #
+  def run_phase_3!(structured, synthesis_context: nil)
+    return unless structured[:body].present?
+
+    begin
+      existing_urls = UrlExtractor.extract(structured[:body], structured[:related_links])
+
+      if synthesis_context.present? && AppConstants.fact_check&.dig(:enabled)
+        # MEGA: full fact-check, store proposals for review (NOT auto-applied)
+        @post&.update_column(:generation_status, "phase_3_fact_check")
+        @processing_run&.start_phase_3!
+        fc_result = FactCheckService.new(
+          body: structured[:body], mode: :editor, existing_urls: existing_urls, post: @post
+        ).check
+        structured[:fact_check] = fc_result.merge("status" => "pending_review")
+        @processing_run&.complete_phase_3!
+      elsif AppConstants.source_audit&.dig(:enabled)
+        # Quick/LFG/Revise: source audit (auto-apply links)
+        @post&.update_column(:generation_status, "phase_3_source_audit")
+        @processing_run&.start_phase_3!
+        audit_result = run_source_audit(structured[:body], existing_urls)
+        if audit_result&.dig(:audit, :claims_sourced).to_i > 0
+          structured[:body] = audit_result[:patched_body]
+          # Append source audit URLs to source index so strip_unknown_urls allows them
+          append_source_audit_urls(audit_result[:audit])
+        end
+        structured[:source_audit] = audit_result&.dig(:audit) || {}
+        @processing_run&.complete_phase_3!
+      end
+    rescue DeadlineExceeded
+      raise  # Don't swallow deadline checks
+    rescue => e
+      log_info "[PostGenerationCore] Phase 3 failed (non-fatal): #{e.class}: #{e.message}"
+      Sentry.capture_exception(e) if defined?(Sentry)
+      structured[:source_audit] = { error: e.message } unless structured[:fact_check]
+      @processing_run&.complete_phase_3!
+    end
   end
 
   # Materialize RAG-discovered sources as ContentBundleItems

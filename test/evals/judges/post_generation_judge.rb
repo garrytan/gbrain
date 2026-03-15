@@ -150,6 +150,20 @@ class PostGenerationJudge
                    "Claims without links are flagged as unsourced if they contain specific verifiable facts. " \
                    "This evaluates the FINAL output — it catches claims the writer added from training data.",
       weight: 0.10
+    },
+    # Revise-tier criteria (only evaluated when revise tier is active)
+    feedback_responsiveness: {
+      description: "Given the editorial feedback provided, did the revision address each specific edit request? " \
+                   "Score 1.0 if every bullet of feedback was addressed. Score 0.5 if most were addressed but some ignored. " \
+                   "Score 0.0 if the revision ignored the feedback. Requires prior_draft and user_prompt context.",
+      weight: 0.15
+    },
+    structural_continuity: {
+      description: "Compare the section structure of the prior draft and revised output. " \
+                   "Score 1.0 if section order, headers, and argument flow are preserved. " \
+                   "Score 0.5 if mostly preserved with minor additions/reordering. " \
+                   "Score 0.0 if the structure was significantly reorganized. Requires prior_draft context.",
+      weight: 0.15
     }
   }.freeze
 
@@ -178,7 +192,9 @@ class PostGenerationJudge
     opening_spark_presence: 0.5,
     source_linking: 0.6,
     journalist_approval: 0.5,
-    garry_approval: 0.5
+    garry_approval: 0.5,
+    feedback_responsiveness: 0.7,
+    structural_continuity: 0.7
   }.freeze
 
   def initialize(model: EvalJudgeTier.structural_model)
@@ -325,6 +341,13 @@ class PostGenerationJudge
     # Persona judge exclusions (data-driven from PERSONA_JUDGES config)
     PERSONA_JUDGES.each do |name, config|
       applicable.delete(name) if config[:excluded_article_types].include?(article_type)
+    end
+
+    # Revise-tier criteria: only applicable when eval is running in revise mode
+    # These criteria need prior_draft context to compare against.
+    unless ENV["EVAL_TIER"] == "revise"
+      applicable.delete(:feedback_responsiveness)
+      applicable.delete(:structural_continuity)
     end
 
     applicable
