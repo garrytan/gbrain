@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.24.5.2] - 2026-03-15
+
+### Fixed
+- **Prod DB tunnel now works across Conductor workspaces** — PID file and credentials moved from per-workspace `tmp/` to machine-global `~/.garryslist/prod_db/`, so `db:prod:start` in one workspace makes `PROD_DB=1` work in all others. Credentials file gets `0600` permissions.
+
+### Changed
+- **`db:prod:start` auto-restarts** — Running `start` when already running now stops-then-starts instead of printing "already running".
+- **`db:prod:*` tasks skip Rails boot** — Removed `:environment` dependency from all prod DB rake tasks for faster execution.
+
 ## [1.24.5.1] - 2026-03-15
 
 ### Fixed

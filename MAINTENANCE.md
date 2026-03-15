@@ -925,8 +925,8 @@ PROD_DB=1 bin/rails console        # Interactive console (be careful!)
 3. `PROD_DB=1` tells Rails to connect through the local proxy
 
 **Files:**
-- `tmp/pids/prod_db_proxy.pid` - Proxy PID file
-- `tmp/.prod_db_url` - Cached credentials (gitignored)
+- `~/.garryslist/prod_db/proxy.pid` - Proxy PID file (machine-global)
+- `~/.garryslist/prod_db/credentials_url` - Cached credentials (machine-global)
 
 ### Gold Standard Seeds (Export/Import)
 

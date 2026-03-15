@@ -1,18 +1,17 @@
 namespace :db do
   namespace :prod do
-    PID_FILE = Rails.root.join("tmp/pids/prod_db_proxy.pid")
-    CREDS_FILE = Rails.root.join("tmp/.prod_db_url")
+    GLOBAL_DIR = File.expand_path("~/.garryslist/prod_db")
+    PID_FILE = File.join(GLOBAL_DIR, "proxy.pid")
+    CREDS_FILE = File.join(GLOBAL_DIR, "credentials_url")
     PROXY_PORT = 16380
     CLUSTER_ID = "ey5qn0ydp7808zmw"
 
     desc "Start the production database proxy"
-    task start: :environment do
+    task :start do
       if proxy_running?
         pid = find_proxy_pid
-        pid_info = pid ? " (PID: #{pid})" : ""
-        puts "Proxy already running#{pid_info}"
-        puts "Connect with: PROD_DB=1 bin/rails console"
-        next
+        puts "Proxy already running (PID: #{pid}), restarting..."
+        stop_proxy!(pid)
       end
 
       # Ensure credentials are cached
@@ -23,8 +22,8 @@ namespace :db do
 
       puts "Starting fly mpg proxy on port #{PROXY_PORT}..."
 
-      # Ensure PID directory exists
-      FileUtils.mkdir_p(PID_FILE.dirname)
+      # Ensure global state directory exists
+      FileUtils.mkdir_p(GLOBAL_DIR)
 
       # Start proxy in background
       pid = spawn(
@@ -72,7 +71,7 @@ namespace :db do
     end
 
     desc "Stop the production database proxy"
-    task stop: :environment do
+    task :stop do
       pid = find_proxy_pid
 
       unless pid
@@ -81,23 +80,11 @@ namespace :db do
         next
       end
 
-      puts "Stopping proxy (PID: #{pid})..."
-
-      begin
-        Process.kill("TERM", pid)
-        sleep 0.5
-        # Force kill if still running
-        Process.kill("KILL", pid) if process_running?(pid)
-      rescue Errno::ESRCH
-        # Process already gone
-      end
-
-      File.delete(PID_FILE) if File.exist?(PID_FILE)
-      puts "Proxy stopped."
+      stop_proxy!(pid)
     end
 
     desc "Check production database proxy status"
-    task status: :environment do
+    task :status do
       if proxy_running?
         pid = find_proxy_pid
         pid_info = pid ? " (PID: #{pid}, port: #{PROXY_PORT})" : " (port: #{PROXY_PORT})"
@@ -112,13 +99,13 @@ namespace :db do
     end
 
     desc "Fetch and cache production database credentials"
-    task credentials: :environment do
+    task :credentials do
       fetch_credentials!
       puts "Credentials cached to #{CREDS_FILE}"
     end
 
     desc "Clear cached production database credentials"
-    task clear_credentials: :environment do
+    task :clear_credentials do
       if File.exist?(CREDS_FILE)
         File.delete(CREDS_FILE)
         puts "Credentials cleared."
@@ -128,6 +115,19 @@ namespace :db do
     end
 
     private
+
+    def stop_proxy!(pid)
+      puts "Stopping proxy (PID: #{pid})..."
+      begin
+        Process.kill("TERM", pid)
+        sleep 0.5
+        Process.kill("KILL", pid) if process_running?(pid)
+      rescue Errno::ESRCH
+        # Process already gone
+      end
+      File.delete(PID_FILE) if File.exist?(PID_FILE)
+      puts "Proxy stopped."
+    end
 
     def proxy_running?
       port_open?(PROXY_PORT)
@@ -179,7 +179,9 @@ namespace :db do
       uri = URI.parse(normalized_url)
       proxy_url = "postgres://#{uri.user}:#{uri.password}@127.0.0.1:#{PROXY_PORT}#{uri.path}"
 
+      FileUtils.mkdir_p(GLOBAL_DIR)
       File.write(CREDS_FILE, proxy_url)
+      File.chmod(0600, CREDS_FILE)
       puts "Credentials cached."
     end
   end

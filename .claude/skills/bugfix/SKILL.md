@@ -32,7 +32,7 @@ Use these to gather context during investigation. Not all are available for ever
 |--------|--------------|-------------------|
 | Sentry | Web UI (link from user or search by error) | Stack trace, frequency, affected users, first/last seen, breadcrumbs, tags |
 | Fly logs | `fly logs --app garryslist` (prod) or `--app garryslist-staging` | Rails request logs, job output, errors. Filter with `grep` patterns to find relevant entries |
-| Rails console (read-only) | `PROD_DB=1 bin/rails runner "..."` (requires proxy — check `tmp/pids/prod_db_proxy.pid`) | Query production data to verify state. **Read-only SELECT queries only.** |
+| Rails console (read-only) | `PROD_DB=1 bin/rails runner "..."` (requires proxy — check `~/.garryslist/prod_db/proxy.pid`) | Query production data to verify state. **Read-only SELECT queries only.** |
 | Local dev server | `bin/dev` + reproduce in browser | Test the bug locally before writing the test |
 | Git history | `git log --all -S "pattern"` or `git log --oneline <file>` | Find when the bug was introduced, which PR caused it |
 

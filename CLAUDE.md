@@ -164,7 +164,7 @@ structure.sql has uncommitted changes. What do I do?
 
 Quick ref: `bin/setup-workspace`, `CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]" 2>&1`, `bin/rails db:prod:start`
 
-**For Claude (prod DB):** Track proxy state across session. Check `tmp/pids/prod_db_proxy.pid` for state. If proxy not running, ask user to run `bin/rails db:prod:start`. Once confirmed running, use `PROD_DB=1 bin/rails runner "..."` freely without re-checking. Safety: read-only queries only.
+**For Claude (prod DB):** Track proxy state across session. Check `~/.garryslist/prod_db/proxy.pid` for state. If proxy not running, ask user to run `bin/rails db:prod:start`. Once confirmed running, use `PROD_DB=1 bin/rails runner "..."` freely without re-checking. Safety: read-only queries only.
 
 ### Planning
 - At END of plan, ask "Is this over-engineered?" - give chance to simplify

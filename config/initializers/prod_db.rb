@@ -6,8 +6,7 @@
 # The proxy must be started first with: bin/rails db:prod:start
 
 if ENV["PROD_DB"] == "1"
-  CREDS_FILE = Rails.root.join("tmp/.prod_db_url")
-  PID_FILE = Rails.root.join("tmp/pids/prod_db_proxy.pid")
+  CREDS_FILE = File.join(File.expand_path("~/.garryslist/prod_db"), "credentials_url")
   PROXY_PORT = 16380
 
   # Check if proxy is running
