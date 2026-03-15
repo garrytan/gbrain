@@ -96,6 +96,18 @@
               </svg>
             </button>
           </div>
+          <% if @newsrooms&.size.to_i > 1 %>
+            <div class="px-4 pb-2">
+              <form action="<%= admin_set_newsroom_path %>" method="post" style="display: flex;">
+                <%= hidden_field_tag :authenticity_token, form_authenticity_token %>
+                <select name="newsroom_id" onchange="this.form.submit()" style="width: 100%; background: rgba(255,255,255,0.08); color: var(--fog-dark); border: 1px solid var(--earth-mid); border-radius: 4px; padding: 5px 8px; font-size: 12px; font-family: 'Source Sans 3', sans-serif; cursor: pointer;">
+                  <% @newsrooms.each do |nr| %>
+                    <option value="<%= nr.id %>" <%= @current_newsroom&.id == nr.id ? 'selected' : '' %>><%= nr.name %></option>
+                  <% end %>
+                </select>
+              </form>
+            </div>
+          <% end %>
           <%
             # ═══ Nav group active-page detection ═══
             content_active = controller_name.in?(%w[stories content_bundles channels content_sources content_media news_bias news_bias_figures news_bias_entities publications])

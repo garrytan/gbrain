@@ -200,6 +200,7 @@ Rails.application.routes.draw do
   # Admin panel
   namespace :admin do
     root "dashboard#index"
+    post "set_newsroom", to: "base#set_newsroom", as: :set_newsroom
     resources :stuck_jobs, only: [:index] do
       post :clear, on: :member
     end

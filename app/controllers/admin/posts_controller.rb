@@ -9,6 +9,7 @@ class Admin::PostsController < Admin::BaseController
 
   def index
     posts = Post.newest_first.includes(:author, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts.where(newsroom: Current.newsroom) if Current.newsroom
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
@@ -1053,7 +1054,7 @@ class Admin::PostsController < Admin::BaseController
   # for filter state (@tier_filter, @bookmarked_filter, @author_filter,
   # @filter_counts, @bookmarked_count) used by the view.
   def pending_filtered_posts
-    posts = Post.pending_review.newest_first.includes(:author, :content_bundle, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.pending_review.newest_first.includes(:author, :content_bundle, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
 
     if params[:author_id].present?
       @author_filter = User.find_by(id: params[:author_id])
@@ -1410,7 +1411,7 @@ class Admin::PostsController < Admin::BaseController
 
   def post_params
     params.require(:post).permit(
-      :title, :subtitle, :content, :visibility, :status,
+      :title, :subtitle, :content, :visibility, :status, :newsroom_id,
       :image_caption, :featured_image_source_url, :display_date, :published_at,
       :lock_version,
       channel_ids: [],

@@ -1,9 +1,30 @@
 class Admin::BaseController < ApplicationController
   before_action :require_admin
+  before_action :set_admin_newsroom
   before_action :set_nav_counts
   layout "admin"
 
   private
+
+  def set_admin_newsroom
+    if params[:newsroom_id].present?
+      session[:admin_newsroom_id] = params[:newsroom_id]
+    end
+    Current.newsroom = if session[:admin_newsroom_id].present?
+      Newsroom.find_by(id: session[:admin_newsroom_id]) || Current.newsroom
+    else
+      Current.newsroom
+    end
+    @current_newsroom = Current.newsroom
+    @newsrooms = Newsroom.order(:name)
+  end
+
+  public
+
+  def set_newsroom
+    session[:admin_newsroom_id] = params[:newsroom_id]
+    redirect_back fallback_location: admin_root_path
+  end
 
   def bust_nav_cache
     Rails.cache.delete("admin/nav_counts")
