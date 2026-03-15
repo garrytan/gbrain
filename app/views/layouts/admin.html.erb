@@ -84,7 +84,7 @@
           </div>
           <div class="p-4 pt-0 md:pt-4 shrink-0 sidebar-header" style="display: flex; align-items: center; gap: 8px;">
             <%= link_to root_path do %>
-              <%= image_tag @current_newsroom&.outlet_module&.logo_dark || "logo-dark.png", class: "brand-logo" %>
+              <%= image_tag @current_newsroom ? @current_newsroom.theme.logo_dark : "logo-dark.png", class: "brand-logo" %>
             <% end %>
             <span class="brand-sub" style="flex: 1;">Admin</span>
             <button data-action="click->admin-panels#toggleLeft" class="admin-panel-toggle" title="Toggle sidebar">

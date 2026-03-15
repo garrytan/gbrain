@@ -17,4 +17,8 @@ class Newsroom < ApplicationRecord
   def outlet_module
     Outlets::Hosted.all.find { |o| o.name.demodulize == outlet } || Outlets::GarrysList
   end
+
+  def theme
+    Newsroom::Theme.new(outlet_module)
+  end
 end
