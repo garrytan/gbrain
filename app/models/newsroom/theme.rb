@@ -1,11 +1,7 @@
 # frozen_string_literal: true
 
 # Presentation interface for a newsroom's visual identity.
-# Wraps the outlet module. Views use newsroom.theme for branding.
-#
 # Produces CSS custom properties for admin theming via `to_admin_css`.
-# The admin layout injects these as :root overrides so all admin CSS
-# references --admin-* variables instead of hardcoded colors.
 class Newsroom::Theme
   def initialize(outlet_module)
     @outlet = outlet_module
@@ -18,13 +14,19 @@ class Newsroom::Theme
   def accent_color = @outlet.accent_color
 
   # Admin CSS custom properties
-  # The admin layout injects these as :root { --admin-*: ... }
   def admin_css_vars
     {
-      "admin-sidebar-bg"    => @outlet.sidebar_bg,
-      "admin-content-bg"    => @outlet.content_bg,
-      "admin-accent"        => @outlet.accent_color,
-      "admin-accent-subtle" => "color-mix(in srgb, #{@outlet.accent_color} 15%, transparent)",
+      "admin-sidebar-bg"     => @outlet.sidebar_bg,
+      "admin-content-bg"     => @outlet.content_bg,
+      "admin-card-bg"        => @outlet.card_bg,
+      "admin-border"         => @outlet.border_color,
+      "admin-border-subtle"  => @outlet.border_subtle,
+      "admin-neutral-bg"     => @outlet.neutral_bg,
+      "admin-accent"         => @outlet.accent_color,
+      "admin-accent-subtle"  => "color-mix(in srgb, #{@outlet.accent_color} 15%, transparent)",
+      "admin-text-primary"   => @outlet.text_primary,
+      "admin-text-secondary" => @outlet.text_secondary,
+      "admin-text-muted"     => @outlet.text_muted,
     }
   end
 

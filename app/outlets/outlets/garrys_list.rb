@@ -14,4 +14,11 @@ module Outlets::GarrysList
   def accent_color   = "#B04A32"
   def sidebar_bg     = "#2F2C27"
   def content_bg     = "#f5f3f0"
+  def card_bg        = "#ffffff"
+  def border_color   = "#C9C5C0"
+  def border_subtle  = "#E2DFDA"
+  def neutral_bg     = "#E2DFDA"
+  def text_primary   = "#2F2C27"
+  def text_secondary = "#4A4840"
+  def text_muted     = "#7A7570"
 end
