@@ -7,6 +7,10 @@ class Dev::OutletsController < ApplicationController
 
   def update
     session[:dev_outlet] = params[:outlet]
+    # Also switch admin newsroom to match — outlet and newsroom stay in sync
+    outlet = Outlets::Hosted.for_host(params[:outlet])
+    newsroom = Newsroom.find_by(outlet: outlet.name.demodulize)
+    session[:admin_newsroom_id] = newsroom&.id
     redirect_back fallback_location: root_path
   end
 end
