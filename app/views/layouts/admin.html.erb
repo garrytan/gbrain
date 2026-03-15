@@ -97,15 +97,13 @@
             </button>
           </div>
           <% if @newsrooms&.size.to_i > 1 %>
-            <div class="px-4 pb-2">
-              <form action="<%= admin_set_newsroom_path %>" method="post" style="display: flex;">
-                <%= hidden_field_tag :authenticity_token, form_authenticity_token %>
-                <select name="newsroom_id" onchange="this.form.submit()" style="width: 100%; background: rgba(255,255,255,0.08); color: var(--fog-dark); border: 1px solid var(--earth-mid); border-radius: 4px; padding: 5px 8px; font-size: 12px; font-family: 'Source Sans 3', sans-serif; cursor: pointer;">
-                  <% @newsrooms.each do |nr| %>
-                    <option value="<%= nr.id %>" <%= @current_newsroom&.id == nr.id ? 'selected' : '' %>><%= nr.name %></option>
-                  <% end %>
-                </select>
-              </form>
+            <div class="px-4 pb-3" style="display: flex; gap: 6px;">
+              <% @newsrooms.each do |nr| %>
+                <% active = @current_newsroom&.id == nr.id %>
+                <%= button_to admin_set_newsroom_path, params: { newsroom_id: nr.id }, style: "flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid #{active ? 'var(--bridge)' : 'var(--earth-mid)'}; background: #{active ? 'rgba(176,74,50,0.15)' : 'rgba(255,255,255,0.04)'}; cursor: pointer; transition: all 0.15s;" do %>
+                  <%= image_tag nr.outlet_module.logo, style: "height: 16px; width: auto; opacity: #{active ? '1' : '0.5'};" %>
+                <% end %>
+              <% end %>
             </div>
           <% end %>
           <%
