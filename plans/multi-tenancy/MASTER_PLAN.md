@@ -99,11 +99,11 @@ This is future work driven by RA's actual needs, not upfront architecture.
 | Phase | What | Status |
 |-------|------|--------|
 | [Phase 1](phase-1-outlets-and-layouts.md) | Outlet modules + shared layout | **Shipped** |
-| [Phase 2](phase-2-outlet-views.md) | RA views — dark magazine UI | Ready to build |
-| Phase 2b | View data interface — boundary between outlets and app models | Directional — implementation TBD (presenters, Liquid, or other) |
-| [Phase 2c](phase-2-newsroom-model.md) | Newsroom model + content scoping | Directional — when RA creates content |
-| [Phase 3](phase-3-feature-gates.md) | Feature gates + newsroom roles | Directional — build when RA has a team |
-| [Phase 4](phase-4-system-admin.md) | System admin refactor | Directional — build when needed |
+| [Phase 1.5](phase-2-outlet-views.md) | RA views — dark magazine UI + GL contrast overrides | **Shipped** |
+| [Phase 2](phase-2-newsroom-model.md) | Newsroom model + newsroom_id on posts + admin newsroom switcher | **Shipped** |
+| Phase 3 | View data interface — boundary between outlets and app models | Directional — implementation TBD |
+| [Phase 4](phase-3-feature-gates.md) | Feature gates + newsroom roles | Directional — build when RA has a team |
+| [Phase 5](phase-4-system-admin.md) | System admin refactor | Directional — build when needed |
 
 Each phase is independently shippable. Phases 2-4 are directional plans that will get eng-reviewed when implementation is close. Don't build Phases 3-4 before there are people to manage or features to gate.
 
