@@ -37,14 +37,15 @@
         --water: #9E9A94; --earth-dark: #2F2C27;
         --earth-mid: #4A4840; --hills: #7A7570;
       }
+      <%= newsroom.theme.to_admin_css.html_safe %>
 
       /* ═══ Sidebar ═══ */
-      .admin-sidebar { background: <%= newsroom ? newsroom.theme.sidebar_bg_tint : 'var(--earth-dark)' %>; font-family: 'Source Sans 3', -apple-system, sans-serif; }
+      .admin-sidebar { background: var(--admin-sidebar-bg); font-family: 'Source Sans 3', -apple-system, sans-serif; }
       .admin-sidebar .brand-logo { height: 44px; width: auto; }
       .admin-sidebar .brand-sub { color: var(--water); font-size: 12px; margin-left: 8px; }
       .admin-sidebar .nav-item { display: flex; align-items: center; padding: 6px 16px; color: var(--fog-dark); font-size: 13px; font-weight: 500; transition: all 0.15s; border-left: 3px solid transparent; }
       .admin-sidebar .nav-item:hover { background: rgba(255,255,255,0.05); color: white; }
-      .admin-sidebar .nav-item.active { background: <%= newsroom ? newsroom.theme.nav_active_bg : 'rgba(255,255,255,0.08)' %>; color: white; border-left-color: <%= newsroom ? newsroom.theme.accent_color : 'var(--bridge)' %>; }
+      .admin-sidebar .nav-item.active { background: var(--admin-accent-subtle); color: white; border-left-color: var(--admin-accent); }
       .admin-sidebar .nav-item svg { width: 18px; height: 18px; margin-right: 10px; opacity: 0.7; }
       .admin-sidebar .nav-item:hover svg, .admin-sidebar .nav-item.active svg { opacity: 1; }
       .admin-sidebar .nav-group-header { display: flex; align-items: center; padding: 8px 16px 4px; color: var(--water); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; cursor: pointer; user-select: none; transition: color 0.15s; border: none; background: none; width: 100%; }
@@ -54,7 +55,7 @@
       .admin-sidebar .user-info { color: var(--water); font-size: 12px; }
       .admin-sidebar .back-link { color: var(--fog-dark); font-size: 12px; transition: color 0.15s; }
       .admin-sidebar .back-link:hover { color: white; }
-      .admin-main { background: <%= newsroom ? newsroom.theme.content_bg : 'var(--fog)' %>; }
+      .admin-main { background: var(--admin-content-bg); }
 
       /* ═══ Fullscreen Top Bar ═══ */
       .admin-fullscreen-bar {
@@ -96,7 +97,7 @@
       }
 
       /* ═══ Admin Panel — Base ═══ */
-      .admin-panel { background: <%= newsroom ? newsroom.theme.content_bg : 'var(--fog)' %>; font-family: 'Source Sans 3', -apple-system, sans-serif; font-size: 13px; line-height: 1.5; color: var(--earth-mid); }
+      .admin-panel { background: var(--admin-content-bg); font-family: 'Source Sans 3', -apple-system, sans-serif; font-size: 13px; line-height: 1.5; color: var(--earth-mid); }
       .admin-panel h1, .admin-panel h2, .admin-panel h3 { font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark); }
 
       /* ═══ Cards ═══ */
@@ -239,7 +240,7 @@
     </style>
   </head>
 
-  <body class="min-h-screen <%= 'admin-fullscreen' if content_for?(:fullscreen) %>" style="background: <%= newsroom ? newsroom.theme.content_bg : 'var(--fog)' %>;" data-controller="sidebar device-fingerprint admin-panels" data-device-id="<%= cookies.signed[CookieNames.device_id] %>">
+  <body class="min-h-screen <%= 'admin-fullscreen' if content_for?(:fullscreen) %>" style="background: var(--admin-content-bg);" data-controller="sidebar device-fingerprint admin-panels" data-device-id="<%= cookies.signed[CookieNames.device_id] %>">
     <%= render "shared/dev_toolbar" if dev_toolbar? %>
     <% if content_for?(:fullscreen) %>
       <%# ═══ Fullscreen mode: slim top bar, no sidebar ═══ %>
@@ -292,7 +293,7 @@
           </div>
           <div class="p-4 pt-0 md:pt-4 shrink-0 sidebar-header" style="display: flex; align-items: center; gap: 8px;">
             <%= link_to root_path do %>
-              <%= image_tag newsroom ? newsroom.theme.logo_dark : "logo-dark.png", class: "brand-logo" %>
+              <%= image_tag newsroom.theme.logo_dark, class: "brand-logo" %>
             <% end %>
             <span class="brand-sub">Admin</span>
             <button data-action="click->admin-panels#toggleLeft" class="admin-panel-toggle" title="Toggle sidebar">
