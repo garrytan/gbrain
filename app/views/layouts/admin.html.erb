@@ -59,14 +59,32 @@
 
       /* ═══ Fullscreen Top Bar ═══ */
       .admin-fullscreen-bar {
-        background: var(--earth-dark);
+        background: var(--admin-sidebar-bg);
         font-family: 'Source Sans 3', -apple-system, sans-serif;
         height: 32px; display: flex; align-items: center;
         padding: 0 12px; justify-content: space-between;
       }
-      .admin-fullscreen-bar a { color: var(--fog-dark); font-size: 12px; text-decoration: none; transition: color 0.15s; }
+      .admin-fullscreen-bar a { color: var(--admin-text-muted); font-size: 12px; text-decoration: none; transition: color 0.15s; }
       .admin-fullscreen-bar a:hover { color: white; }
-      .admin-fullscreen-bar .page-title { color: var(--water); font-size: 12px; }
+      .admin-fullscreen-bar .page-title { color: var(--admin-text-muted); font-size: 12px; }
+
+      /* Override inline styles on form elements within admin */
+      .admin-panel input[type="text"],
+      .admin-panel input[type="url"],
+      .admin-panel input[type="email"],
+      .admin-panel input[type="number"],
+      .admin-panel input[type="datetime-local"],
+      .admin-panel textarea,
+      .admin-panel select {
+        background: var(--admin-card-bg) !important;
+        color: var(--admin-text-primary) !important;
+        border-color: var(--admin-border) !important;
+      }
+      .admin-panel input:focus,
+      .admin-panel textarea:focus,
+      .admin-panel select:focus {
+        border-color: var(--admin-accent) !important;
+      }
 
       /* ═══ Flash Messages — speech bubble from sidebar logo ═══ */
       .admin-bear-flash {
@@ -78,7 +96,7 @@
       .admin-bear-bubble {
         display: flex; align-items: center;
         position: relative;
-        background: white; border: 1px solid var(--fog-dark); color: var(--earth-dark);
+        background: var(--admin-card-bg); border: 1px solid var(--admin-border); color: var(--admin-text-primary);
         padding: 8px 12px; border-radius: 10px;
         font-family: 'Source Sans 3', -apple-system, sans-serif; font-size: 13px;
         box-shadow: 0 2px 8px rgba(0,0,0,0.12);
@@ -202,29 +220,29 @@
       .admin-panel .admin-list-row + .admin-list-row { border-top: 1px solid var(--admin-border-subtle); }
       .admin-panel .empty-state { text-align: center; padding: 48px 24px; color: var(--admin-text-muted); }
       .admin-panel .row { display: flex; align-items: center; padding: 6px 0; gap: 12px; }
-      .admin-panel .row-label { color: var(--hills); flex-shrink: 0; width: 70px; }
-      .admin-panel .row-value { color: var(--earth-dark); }
-      .admin-panel select { padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; }
+      .admin-panel .row-label { color: var(--admin-text-muted); flex-shrink: 0; width: 70px; }
+      .admin-panel .row-value { color: var(--admin-text-primary); }
+      .admin-panel select { padding: 6px 10px; font-size: 12px; border: 1px solid var(--admin-border); border-radius: 4px; background: var(--admin-card-bg); color: var(--admin-text-primary); }
 
       /* ═══ Admin Forms (shared by post editor + Odo) ═══ */
-      .admin-form .form-label { display: block; font-size: 12px; font-weight: 500; color: var(--hills); margin-bottom: 4px; }
-      .admin-form .form-section-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--bridge); margin: 28px 0 16px; }
+      .admin-form .form-label { display: block; font-size: 12px; font-weight: 500; color: var(--admin-text-muted); margin-bottom: 4px; }
+      .admin-form .form-section-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--admin-accent); margin: 28px 0 16px; }
       .admin-form .form-input,
       .admin-form .form-textarea,
       .admin-form .form-select {
         width: 100%; padding: 8px 12px; font-size: 13px;
-        border: 1px solid var(--fog-dark); border-radius: 4px;
-        background: white; color: var(--earth-dark);
+        border: 1px solid var(--admin-border); border-radius: 4px;
+        background: var(--admin-card-bg); color: var(--admin-text-primary);
         font-family: 'Source Sans 3', -apple-system, sans-serif;
       }
       .admin-form .form-textarea { line-height: 1.6; resize: vertical; }
       .admin-form .form-input:focus,
       .admin-form .form-textarea:focus,
       .admin-form .form-select:focus {
-        outline: none; border-color: var(--bridge);
+        outline: none; border-color: var(--admin-accent);
         box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
       }
-      .admin-form .form-hint { font-size: 11px; color: var(--water); margin-top: 4px; }
+      .admin-form .form-hint { font-size: 11px; color: var(--admin-text-muted); margin-top: 4px; }
       .admin-form .form-group { margin-bottom: 20px; }
       .admin-form .error-box { background: #FFEBEE; border: 1px solid #FFCDD2; border-radius: 4px; padding: 12px; margin-bottom: 16px; color: #C62828; font-size: 13px; }
       .admin-form .error-box ul { margin: 0; padding-left: 16px; }
