@@ -4,6 +4,7 @@ import twitterText from 'twitter-text';
 const { parseTweet } = twitterText;
 import { useToast, Toast } from './shared/useToast';
 import { ActionButton } from './shared/AdminButtons';
+import { formatLocalDatetime, localDatetimeToISO, formatScheduleLabel } from './shared/dateUtils';
 import { useDebounce } from './shared/useDebounce';
 import { useMediaQuery } from './shared/useMediaQuery';
 import { MobileOverlay } from './shared/MobileLayout';
@@ -1071,16 +1072,19 @@ function TweetCard({
 //   Settings (gear) is a small icon, left side.
 //   Stats + save status sit in the middle, secondary.
 
-function MobileActionBar({ thread, threadStats, isPosting, postDisabled, postNowLoading, saveStatus, postedCount, totalCount, onPostNow, onOpenSidebar }: {
+function MobileActionBar({ thread, threadStats, isPosting, postDisabled, postNowLoading, scheduleLoading, scheduledAt, saveStatus, postedCount, totalCount, onPostNow, onSchedule, onOpenSidebar }: {
   thread: XThread;
   threadStats: { tweetCount: number; totalChars: number; overLimitTweets: number[] };
   isPosting: boolean;
   postDisabled: boolean;
   postNowLoading: boolean;
+  scheduleLoading: boolean;
+  scheduledAt: string;
   saveStatus: 'saved' | 'saving' | 'unsaved' | 'error';
   postedCount: number;
   totalCount: number;
   onPostNow: () => void;
+  onSchedule: () => void;
   onOpenSidebar: () => void;
 }) {
   const saveColor = saveStatus === 'saved' ? '#00ba7c'
@@ -1138,23 +1142,32 @@ function MobileActionBar({ thread, threadStats, isPosting, postDisabled, postNow
         </div>
       )}
 
-      {/* ── Primary CTA: Post Now (auto mode only on mobile — manual mode uses sidebar Copy) ── */}
-      {(thread.status === 'draft' || thread.status === 'scheduled') && (
-        <button
-          onClick={onPostNow}
-          disabled={postDisabled || postNowLoading}
-          style={{
-            padding: '10px 28px', fontSize: '15px', fontWeight: 700,
-            fontFamily: X_FONT, background: X_BLUE, color: '#fff',
-            borderRadius: '9999px', border: 'none', flexShrink: 0,
-            cursor: (postDisabled || postNowLoading) ? 'not-allowed' : 'pointer',
-            opacity: (postDisabled || postNowLoading) ? 0.5 : 1,
-          }}
-          data-testid="mobile-post-now"
-        >
-          {postNowLoading ? 'Posting...' : 'Post'}
-        </button>
-      )}
+      {/* ── Primary CTA: dynamic Post Now / Schedule (auto mode only on mobile) ── */}
+      {(thread.status === 'draft' || thread.status === 'scheduled') && (() => {
+        const isScheduleAction = !!scheduledAt;
+        const loading = isScheduleAction ? scheduleLoading : postNowLoading;
+        const disabled = postDisabled || loading;
+        return (
+          <button
+            onClick={isScheduleAction ? onSchedule : onPostNow}
+            disabled={disabled}
+            style={{
+              padding: '10px 28px', fontSize: '15px', fontWeight: 700,
+              fontFamily: X_FONT,
+              background: isScheduleAction ? '#ffd400' : X_BLUE,
+              color: isScheduleAction ? '#0f1419' : '#fff',
+              borderRadius: '9999px', border: 'none', flexShrink: 0,
+              cursor: disabled ? 'not-allowed' : 'pointer',
+              opacity: disabled ? 0.5 : 1,
+            }}
+            data-testid="mobile-post-now"
+          >
+            {loading
+              ? (isScheduleAction ? 'Scheduling...' : 'Posting...')
+              : (isScheduleAction ? `Schedule ${formatScheduleLabel(scheduledAt)}` : 'Post')}
+          </button>
+        );
+      })()}
 
       {/* Posted state: View on X */}
       {thread.status === 'posted' && thread.thread_url && (
@@ -1489,7 +1502,7 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
       setPostingMode(data.thread.posting_mode || 'auto');
       setVoiceId(data.thread.writing_voice_id ?? null);
       if (data.thread.scheduled_at) {
-        setScheduledAt(data.thread.scheduled_at.slice(0, 16));
+        setScheduledAt(formatLocalDatetime(new Date(data.thread.scheduled_at)));
       }
       saveVersionRef.current = 0; // Reset save tracking for new thread
     } catch (err) {
@@ -1875,7 +1888,7 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
     setScheduleLoading(true);
     try {
       const data = await apiCall(threadActionUrl('schedule'), 'POST', {
-        scheduled_at: new Date(scheduledAt).toISOString(),
+        scheduled_at: localDatetimeToISO(scheduledAt),
       });
       dispatch({ type: 'SET_THREAD', thread: data.thread });
       if (data.x_connection) setXConnection(data.x_connection);
@@ -2204,23 +2217,27 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
       {/* Actions — draft/scheduled */}
       {(thread.status === 'draft' || thread.status === 'scheduled') && (
         <div style={{ padding: '16px', borderBottom: `1px solid ${X_BORDER}` }}>
-          {/* Post Now — primary action (auto + single mode) */}
+          {/* Primary action — single dynamic button (auto + single mode) */}
           {(postingMode === 'auto' || postingMode === 'single') && (
             <>
               <ActionButton
-                onClick={handlePostNow}
-                loading={postNowLoading}
-                loadingText="Posting..."
-                disabled={postDisabled}
+                onClick={scheduledAt ? handleSchedule : handlePostNow}
+                loading={scheduledAt ? scheduleLoading : postNowLoading}
+                loadingText={scheduledAt ? 'Scheduling...' : 'Posting...'}
+                disabled={postDisabled || isGenerating}
                 className=""
               >
                 <div style={{
                   width: '100%', padding: '10px', fontSize: '15px', fontWeight: 700, fontFamily: X_FONT,
-                  background: X_BLUE, color: '#fff', borderRadius: '9999px', textAlign: 'center',
-                  opacity: postDisabled ? 0.5 : 1,
-                  cursor: postDisabled ? 'not-allowed' : 'pointer',
+                  background: scheduledAt ? '#ffd400' : X_BLUE,
+                  color: scheduledAt ? '#0f1419' : '#fff',
+                  borderRadius: '9999px', textAlign: 'center',
+                  opacity: (postDisabled || isGenerating) ? 0.5 : 1,
+                  cursor: (postDisabled || isGenerating) ? 'not-allowed' : 'pointer',
                 }}>
-                  Post Now
+                  {scheduledAt
+                    ? `${thread.status === 'scheduled' ? 'Reschedule' : 'Schedule'} for ${formatScheduleLabel(scheduledAt)}`
+                    : 'Post Now'}
                 </div>
               </ActionButton>
 
@@ -2232,7 +2249,7 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
                 </div>
               )}
 
-              {/* Schedule section (auto mode only) */}
+              {/* Schedule time picker */}
               <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: `1px solid ${X_BORDER}` }}>
                 <div style={{ fontSize: '11px', fontWeight: 600, color: X_TEXT_SECONDARY, letterSpacing: '0.05em', textTransform: 'uppercase', marginBottom: '8px' }}>
                   Schedule
@@ -2248,19 +2265,8 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
                   }}
                   disabled={isGenerating}
                 />
-                <div style={{ marginTop: '8px' }}>
-                  {thread.status === 'draft' && (
-                    <ActionButton onClick={handleSchedule} loading={scheduleLoading} loadingText="Scheduling..." disabled={isGenerating || !scheduledAt} className="">
-                      <div style={{
-                        width: '100%', padding: '8px', fontSize: '13px', fontWeight: 700, fontFamily: X_FONT,
-                        background: '#ffd400', color: '#0f1419', borderRadius: '9999px', textAlign: 'center',
-                        opacity: (isGenerating || !scheduledAt) ? 0.5 : 1,
-                      }}>
-                        Schedule
-                      </div>
-                    </ActionButton>
-                  )}
-                  {thread.status === 'scheduled' && (
+                {thread.status === 'scheduled' && (
+                  <div style={{ marginTop: '8px' }}>
                     <ActionButton onClick={handleUnschedule} loading={scheduleLoading} loadingText="Unscheduling..." className="">
                       <div style={{
                         width: '100%', padding: '8px', fontSize: '13px', fontWeight: 700, fontFamily: X_FONT,
@@ -2269,8 +2275,8 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
                         Unschedule
                       </div>
                     </ActionButton>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -2733,10 +2739,13 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
           isPosting={isPosting}
           postDisabled={postDisabled}
           postNowLoading={postNowLoading}
+          scheduleLoading={scheduleLoading}
+          scheduledAt={scheduledAt}
           saveStatus={saveStatus}
           postedCount={postedCount}
           totalCount={totalCount}
           onPostNow={handlePostNow}
+          onSchedule={handleSchedule}
           onOpenSidebar={() => setSidebarOpen(true)}
         />
       )}

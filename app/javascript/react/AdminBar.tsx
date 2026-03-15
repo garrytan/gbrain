@@ -5,6 +5,10 @@ import { PROCESSING_STATUSES } from './types';
 import { ClusterCard, scoreBadgeColor, domainFromUrl, sourceCountsSummary } from './shared/SourceClusters';
 import type { Cluster, SearchResult, EvidenceItem } from './shared/SourceClusters';
 import { ActionButton, Spinner, PortalOverlay } from './shared/AdminButtons';
+import { formatLocalDatetime, localDatetimeToISO, formatScheduleLabel } from './shared/dateUtils';
+
+// Re-export for backwards compatibility (tests import from here)
+export { formatLocalDatetime } from './shared/dateUtils';
 
 interface Channel {
   id: number;
@@ -422,15 +426,7 @@ function SourceFinder({ post, csrfToken, onAddToRevision }: {
   );
 }
 
-/** Format a Date as "YYYY-MM-DDTHH:MM" in local time (for datetime-local inputs) */
-export function formatLocalDatetime(date: Date): string {
-  const y = date.getFullYear();
-  const mo = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  const h = String(date.getHours()).padStart(2, '0');
-  const mi = String(date.getMinutes()).padStart(2, '0');
-  return `${y}-${mo}-${d}T${h}:${mi}`;
-}
+// formatLocalDatetime moved to shared/dateUtils.ts
 
 // Weighted character count matching X/Twitter's t.co rules
 // Matches Ruby XThread.weighted_char_count (app/models/x_thread.rb)
@@ -513,7 +509,7 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccount
         const res = await fetch(`/admin/x_threads/${threadId}/schedule`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
-          body: JSON.stringify({ scheduled_at: new Date(scheduledAt).toISOString() }),
+          body: JSON.stringify({ scheduled_at: localDatetimeToISO(scheduledAt) }),
         });
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
@@ -621,25 +617,16 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccount
             <div className="text-xs text-red-400">{actionError}</div>
           )}
 
-          {/* Actions */}
+          {/* Single dynamic action button — routes based on scheduledAt */}
           <div className="flex items-center gap-3 pt-1">
             <ActionButton
-              onClick={() => saveTweetsAndAct('post_now')}
-              loading={actionLoading === 'post_now'}
-              loadingText="Posting..."
-              className="px-4 py-2 font-medium bg-bridge hover:bg-bridge-dark rounded transition-colors text-sm"
+              onClick={() => saveTweetsAndAct(scheduledAt ? 'schedule' : 'post_now')}
+              loading={!!actionLoading}
+              loadingText={scheduledAt ? 'Scheduling...' : 'Posting...'}
+              className={`px-4 py-2 font-medium rounded transition-colors text-sm ${scheduledAt ? 'bg-white/20 hover:bg-white/30' : 'bg-bridge hover:bg-bridge-dark'}`}
               disabled={isOverLimit || !!actionLoading}
             >
-              Post Now
-            </ActionButton>
-            <ActionButton
-              onClick={() => saveTweetsAndAct('schedule')}
-              loading={actionLoading === 'schedule'}
-              loadingText="Scheduling..."
-              className="px-4 py-2 font-medium bg-white/20 hover:bg-white/30 rounded transition-colors text-sm"
-              disabled={!scheduledAt || isOverLimit || !!actionLoading}
-            >
-              Schedule
+              {scheduledAt ? `Schedule for ${formatScheduleLabel(scheduledAt)}` : 'Post Now'}
             </ActionButton>
           </div>
         </div>

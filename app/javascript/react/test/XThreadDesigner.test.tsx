@@ -492,8 +492,8 @@ describe('XThreadDesigner', () => {
       fireEvent.change(dateInput, { target: { value: '2026-02-23T14:00' } });
     });
 
-    // Click schedule
-    const scheduleButton = screen.getAllByText('Schedule').find(el => el.closest('button'))!;
+    // Click the dynamic button (now shows "Schedule for <time>" after setting datetime)
+    const scheduleButton = screen.getByText((content) => content.startsWith('Schedule for '));
     await act(async () => {
       fireEvent.click(scheduleButton);
     });
@@ -917,7 +917,7 @@ describe('XThreadDesigner', () => {
       fireEvent.change(dateInput, { target: { value: '2026-02-23T14:00' } });
     });
 
-    const scheduleButton = screen.getAllByText('Schedule').find(el => el.closest('button'))!;
+    const scheduleButton = screen.getByText((content) => content.startsWith('Schedule for '));
     await act(async () => {
       fireEvent.click(scheduleButton);
     });
@@ -953,14 +953,19 @@ describe('XThreadDesigner', () => {
     expect(postNowButton).toBeDisabled();
   });
 
-  it('Schedule button disabled when no datetime selected', async () => {
+  it('shows Post Now when no datetime selected, Schedule when datetime set', async () => {
     await renderDesigner();
 
-    // Don't set any datetime — scheduledAt starts as ''
-    // The text is inside a <span> inside the <button>, so find the parent button
-    const scheduleSpan = screen.getAllByText('Schedule').find(el => el.closest('button'))!;
-    const scheduleButton = scheduleSpan.closest('button')!;
-    expect(scheduleButton).toBeDisabled();
+    // No datetime set — button should say "Post Now"
+    expect(screen.getByText('Post Now')).toBeInTheDocument();
+    expect(screen.queryByText((content) => content.startsWith('Schedule for '))).not.toBeInTheDocument();
+
+    // Set a datetime — button should switch to "Schedule for ..."
+    const dateInput = document.querySelector('input[type="datetime-local"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(dateInput, { target: { value: '2026-02-23T14:00' } });
+    });
+    expect(screen.getByText((content) => content.startsWith('Schedule for '))).toBeInTheDocument();
   });
 
   // ═══════════════════════════════════════════════════════════
@@ -1297,6 +1302,56 @@ describe('XThreadDesigner', () => {
     });
 
     expect(screen.getByText('Unschedule')).toBeInTheDocument();
+  });
+
+  it('scheduled thread shows Reschedule when datetime changed', async () => {
+    await renderDesigner({
+      status: 'scheduled',
+      scheduled_at: '2026-02-23T14:00:00Z',
+    });
+
+    // Change the datetime to a different value
+    const dateInput = document.querySelector('input[type="datetime-local"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(dateInput, { target: { value: '2026-02-24T10:00' } });
+    });
+
+    // Button should show "Reschedule for ..." since this is an already-scheduled thread
+    const rescheduleBtn = screen.getAllByRole('button').find(el => el.textContent?.startsWith('Reschedule for '));
+    expect(rescheduleBtn).toBeTruthy();
+  });
+
+  it('loads scheduled thread with correct local time in datetime input (not UTC)', async () => {
+    // The server returns scheduled_at as UTC ISO string (e.g. "2026-02-23T22:00:00Z").
+    // The datetime-local input should show the LOCAL equivalent, not the UTC value.
+    // Before the fix, .slice(0, 16) on the UTC string would show UTC time as if it were local.
+    const utcScheduledAt = '2026-02-23T22:00:00Z';
+    await renderDesigner({
+      status: 'scheduled',
+      scheduled_at: utcScheduledAt,
+    });
+
+    const dateInput = document.querySelector('input[type="datetime-local"]') as HTMLInputElement;
+    // The input value should be the local time equivalent of the UTC time.
+    // formatLocalDatetime(new Date("2026-02-23T22:00:00Z")) produces local time.
+    const expectedLocal = new Date(utcScheduledAt);
+    const y = expectedLocal.getFullYear();
+    const mo = String(expectedLocal.getMonth() + 1).padStart(2, '0');
+    const d = String(expectedLocal.getDate()).padStart(2, '0');
+    const h = String(expectedLocal.getHours()).padStart(2, '0');
+    const mi = String(expectedLocal.getMinutes()).padStart(2, '0');
+    const expectedValue = `${y}-${mo}-${d}T${h}:${mi}`;
+
+    expect(dateInput.value).toBe(expectedValue);
+
+    // Critical: must NOT be the naive UTC slice (which would be "2026-02-23T22:00")
+    // unless the test machine happens to be in UTC. Verify by checking against the
+    // UTC-sliced value — they should differ if the machine is in a non-UTC timezone.
+    const naiveUtcSlice = utcScheduledAt.slice(0, 16); // "2026-02-23T22:00"
+    const tzOffsetMinutes = new Date(utcScheduledAt).getTimezoneOffset();
+    if (tzOffsetMinutes !== 0) {
+      expect(dateInput.value).not.toBe(naiveUtcSlice);
+    }
   });
 
   // ═══════════════════════════════════════════════════════════

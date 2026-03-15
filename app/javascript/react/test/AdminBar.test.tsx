@@ -1894,9 +1894,8 @@ describe('AdminBar', () => {
       fireEvent.click(screen.getByText('Post to X'));
 
       await waitFor(() => {
-        // Modal should be open with the tweet text
+        // Modal should be open with single dynamic button (defaults to Post Now when no time set)
         expect(screen.getByText('Post Now')).toBeInTheDocument();
-        expect(screen.getByText('Schedule')).toBeInTheDocument();
       });
     });
 
@@ -2784,6 +2783,26 @@ describe('PostToXModal scheduling', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(fetch).mockReset();
+    // AdminBar is collapsed by default — must mock localStorage to expand it
+    const store: Record<string, string> = { 'adminbar-expanded': '1' };
+    const mockLS = {
+      getItem: vi.fn((key: string) => store[key] ?? null),
+      setItem: vi.fn((key: string, value: string) => { store[key] = value; }),
+      removeItem: vi.fn((key: string) => { delete store[key]; }),
+      clear: vi.fn(() => { Object.keys(store).forEach(k => delete store[k]); }),
+      get length() { return Object.keys(store).length; },
+      key: vi.fn((i: number) => Object.keys(store)[i] ?? null),
+    };
+    Object.defineProperty(window, 'localStorage', { value: mockLS, writable: true });
+    // Mock ResizeObserver for AdminBar component
+    global.ResizeObserver = vi.fn((cb: ResizeObserverCallback) => ({
+      observe: () => cb(
+        [{ contentRect: { width: 1200, height: 600, x: 0, y: 0, top: 0, left: 0, bottom: 600, right: 1200, toJSON: () => {} } } as ResizeObserverEntry],
+        {} as ResizeObserver
+      ),
+      unobserve: vi.fn(),
+      disconnect: vi.fn(),
+    })) as unknown as typeof ResizeObserver;
   });
 
   it('sends scheduled_at as ISO8601 UTC string (Z suffix) not naive local string', async () => {
@@ -2800,12 +2819,7 @@ describe('PostToXModal scheduling', () => {
       linked_bundles: [],
       edit_url: '/admin/posts/1/edit',
       view_url: '/posts/test-post',
-      x_threads: [{
-        id: 99,
-        url: '/admin/x_threads/99',
-        status: 'draft',
-        generation_status: 'generated',
-      }],
+      x_threads: [],
       has_org_thread: false,
       can_design_thread: true,
       quick_compose_url: '/admin/x_threads/quick_compose',
@@ -2828,17 +2842,20 @@ describe('PostToXModal scheduling', () => {
     fireEvent.click(screen.getByText('Post to X'));
 
     await waitFor(() => {
-      expect(screen.getByText('Schedule')).toBeInTheDocument();
+      expect(screen.getByText('Post Now')).toBeInTheDocument();
     });
 
-    // Click "In 1hr" quick button to set a scheduledAt value
+    // Click "In 1hr" quick button to set a scheduledAt value — button becomes "Schedule for ..."
     fireEvent.click(screen.getByText('In 1hr'));
 
     // Mock the PATCH (save tweet text) and POST (schedule) responses
     vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => ({}) } as Response);
     vi.mocked(fetch).mockResolvedValueOnce({ ok: true, json: async () => ({}) } as Response);
 
-    fireEvent.click(screen.getByText('Schedule'));
+    // Find the dynamic button (now shows "Schedule for <time>") — use role to avoid matching <label>
+    const scheduleBtn = screen.getAllByRole('button').find(el => el.textContent?.startsWith('Schedule for '));
+    expect(scheduleBtn).toBeTruthy();
+    fireEvent.click(scheduleBtn!);
 
     await waitFor(() => {
       // Find the schedule POST call (second fetch after the PATCH)
@@ -2880,5 +2897,60 @@ describe('PostToXModal scheduling', () => {
     expect(formatLocalDatetime(tom6)).toBe('2026-03-04T18:00');
 
     vi.restoreAllMocks();
+  });
+
+  it('shows Post Now when no schedule set, dynamic Schedule label when set', async () => {
+    const { AdminBar } = await import('../AdminBar');
+    const post = {
+      id: 1,
+      title: 'Test Post',
+      status: 'draft' as const,
+      generation_status: 'generated' as const,
+      can_regenerate: true,
+      user_prompt: '',
+      content_bundle: { id: 130, item_count: 7 },
+      generation_meta: { confidence: 'high' as const, confidence_reason: '', missing_info: [], confusion: [] },
+      linked_bundles: [],
+      edit_url: '/admin/posts/1/edit',
+      view_url: '/posts/test-post',
+      x_threads: [],
+      has_org_thread: false,
+      can_design_thread: true,
+      quick_compose_url: '/admin/x_threads/quick_compose',
+      article_url: 'https://garryslist.org/posts/test',
+    };
+
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        thread: { id: 99, tweets: [{ position: 0, text: 'Hello world' }], generation_status: 'generated' },
+        x_connection: {},
+      }),
+    } as Response);
+
+    render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+    // Open the PostToXModal
+    await waitFor(() => screen.getByText('Post to X'));
+    fireEvent.click(screen.getByText('Post to X'));
+
+    // Initially: no schedule set → button says "Post Now"
+    await waitFor(() => {
+      expect(screen.getByText('Post Now')).toBeInTheDocument();
+    });
+    // No "Schedule for" button should exist yet
+    const scheduleButtons = screen.getAllByRole('button').filter(el => el.textContent?.startsWith('Schedule for '));
+    expect(scheduleButtons).toHaveLength(0);
+
+    // Set a schedule via "In 1hr" quick button
+    fireEvent.click(screen.getByText('In 1hr'));
+
+    // Now the button should say "Schedule for ..."
+    const dynamicBtn = screen.getAllByRole('button').find(el => el.textContent?.startsWith('Schedule for '));
+    expect(dynamicBtn).toBeTruthy();
+
+    // "Post Now" as a standalone action button should be gone
+    const postNowButtons = screen.getAllByRole('button').filter(el => el.textContent === 'Post Now');
+    expect(postNowButtons).toHaveLength(0);
   });
 });

@@ -52,6 +52,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **AI-generated reminder emails** — Admin can press `[m]` on sent conversations to generate a follow-up nudge. `GenerateReminderJob` reuses `ResponsePromptBuilder` with time-gap instructions. Full approve/send/skip workflow in the inbox editor.
 - **Reminder email model** — New `reminder` email type with `reminder_for_email_id` FK and partial unique index (one active draft per sent email). Reminders use the same `UserMailer.response` mailer.
 - **P2 TODO: Phantom email detection** — LLM-as-judge to classify alternate sender emails vs genuinely different people.
+- **Shared date utilities** (`shared/dateUtils.ts`) — `formatLocalDatetime`, `localDatetimeToISO`, `formatScheduleLabel` extracted for reuse across components.
 
 ### Changed
 - **Prompt timestamps** — Conversation thread timestamps now include time-of-day (`Mar 14 2:30pm` instead of `Mar 14`). Reply timestamps use `received_at` instead of `created_at`.
