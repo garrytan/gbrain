@@ -61,6 +61,13 @@ class EventRsvpsController < ApplicationController
       @user.update!(date_of_birth: Date.parse(params[:date_of_birth]))
     end
 
+    # Save elected official self-identification
+    if params[:elected_official] == "1" && params[:elected_official_description].to_s.strip.present?
+      @user.update!(elected_official: true, elected_official_description: params[:elected_official_description].strip)
+    elsif params.key?(:elected_official)
+      @user.update!(elected_official: false, elected_official_description: nil)
+    end
+
     case params[:response]
     when "confirm"
       if @event.at_capacity? && @invitation.status != "confirmed"
