@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Bookmark visibility across admins** — All admin bookmarks (with author name and folder metadata) are now exposed in post table JSON, so every admin can see who bookmarked what and into which folder.
 - **"Post as" admin selector** — Dropdown on quick Post to X modal and X thread designer lets admins choose which connected X account to post from.
 - **AdminMailer bookmark_folder_assigned** — Email notification sent to folder subscribers when a post is bookmarked into their folder.
+- **Elected official / candidate identification in application flow** — Users can self-identify as elected officials or candidates during membership application (Step 0) and event RSVP. Includes description textarea with client/server validation, admin banner in application review, targeted Exa search in affinity scoring, and positive score signal for civic action.
 
 ### Changed
 - **Renamed Tier to Gen Mode** — UI label change across admin bar and post actions to reduce confusion with membership tiers.
