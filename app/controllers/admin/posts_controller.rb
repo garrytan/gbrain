@@ -940,7 +940,12 @@ class Admin::PostsController < Admin::BaseController
 
     @bookmarked_filter = params[:bookmarked] == "1"
     if @bookmarked_filter
-      posts = posts.where(id: PostNote.select(:post_id))
+      @bookmark_folder_filter = params[:bookmark_folder_id].present? ? params[:bookmark_folder_id].to_i : nil
+      if @bookmark_folder_filter
+        posts = posts.where(id: PostNote.where(bookmark_folder_id: @bookmark_folder_filter).select(:post_id))
+      else
+        posts = posts.where(id: PostNote.select(:post_id))
+      end
     end
 
     # Counts for filter pills (from base set before tier/bookmarked filter, after author filter)
@@ -949,6 +954,7 @@ class Admin::PostsController < Admin::BaseController
     @filter_counts = base.group(:generation_tier).count
     @filter_counts["all"] = base.count
     @bookmarked_count = PostNote.where(post_id: base.select(:id)).select(:post_id).distinct.count
+    @folder_counts = PostNote.where(post_id: base.select(:id)).where.not(bookmark_folder_id: nil).group(:bookmark_folder_id).count("DISTINCT post_id")
 
     posts
   end

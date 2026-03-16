@@ -29,6 +29,8 @@
       data-bookmarked-filter="<%= @bookmarked_filter ? '1' : '0' %>"
       data-tier-counts="<%= @filter_counts.to_json %>"
       data-bookmarked-count="<%= @bookmarked_count %>"
+      data-bookmark-folder-filter="<%= @bookmark_folder_filter %>"
+      data-folder-counts="<%= @folder_counts&.to_json %>"
       data-bookmark-folders="<%= BookmarkFolder.order(:id).map { |f| { id: f.id, name: f.name } }.to_json %>"
       data-posts="<%= @posts.map { |p|
         fc = p.structured_content&.dig("fact_check")

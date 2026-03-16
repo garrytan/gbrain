@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback } from 'react';
 import { mountReactComponent } from './shared/reactMount';
 import type { PostStatus, GenerationStatus, Tier } from './types';
 import { ActionButton, Spinner } from './shared/AdminButtons';
@@ -11,19 +11,8 @@ declare global {
 
 /** Sticky-note style bookmark note — renders for all bookmarks, even without body */
 function PostItNote({ body, priority, authorName, folderName }: { body?: string; priority?: number; authorName?: string; folderName?: string }) {
-  // Stable pseudo-random rotation based on content length
-  const rotation = useMemo(() => {
-    const seed = (body || authorName || '').length % 7;
-    return (seed - 3) * 0.4; // range: -1.2 to +1.2 degrees
-  }, [body, authorName]);
-
   return (
-    <div
-      className="relative mt-1.5 mb-0.5 inline-block max-w-[320px]"
-      style={{
-        transform: `rotate(${rotation}deg)`,
-      }}
-    >
+    <div className="relative mt-1.5 mb-0.5 inline-block max-w-[320px]">
       <div
         style={{
           background: 'linear-gradient(135deg, #fef9c3 0%, #fef08a 100%)',
@@ -38,32 +27,36 @@ function PostItNote({ body, priority, authorName, folderName }: { body?: string;
           wordBreak: 'break-word' as const,
         }}
       >
-        {priority && (
-          <span
-            style={{
-              display: 'inline-block',
-              width: '16px',
-              height: '16px',
-              lineHeight: '16px',
-              textAlign: 'center',
-              fontSize: '10px',
-              fontWeight: 700,
-              fontStyle: 'normal',
-              borderRadius: '50%',
-              background: priority <= 2 ? '#dc2626' : priority <= 3 ? '#ea580c' : '#ca8a04',
-              color: '#fff',
-              marginRight: '5px',
-              verticalAlign: 'middle',
-            }}
-          >
-            {priority}
-          </span>
-        )}
-        {body && (body.length > 120 ? `${body.slice(0, 120)}...` : body)}
         {folderName && (
-          <span style={{ display: 'inline-block', fontSize: '10px', fontWeight: 600, fontStyle: 'normal', background: '#fbbf24', color: '#78350f', padding: '1px 5px', borderRadius: '3px', marginLeft: body ? '4px' : '0' }}>
+          <span style={{ display: 'inline-block', fontSize: '10px', fontWeight: 600, fontStyle: 'normal', background: '#fbbf24', color: '#78350f', padding: '1px 5px', borderRadius: '3px', marginBottom: '3px' }}>
             {folderName}
           </span>
+        )}
+        {(priority || body) && (
+          <div>
+            {priority && (
+              <span
+                style={{
+                  display: 'inline-block',
+                  width: '16px',
+                  height: '16px',
+                  lineHeight: '16px',
+                  textAlign: 'center',
+                  fontSize: '10px',
+                  fontWeight: 700,
+                  fontStyle: 'normal',
+                  borderRadius: '50%',
+                  background: priority <= 2 ? '#dc2626' : priority <= 3 ? '#ea580c' : '#ca8a04',
+                  color: '#fff',
+                  marginRight: '5px',
+                  verticalAlign: 'middle',
+                }}
+              >
+                {priority}
+              </span>
+            )}
+            {body && (body.length > 120 ? `${body.slice(0, 120)}...` : body)}
+          </div>
         )}
         {authorName && (
           <span style={{ display: 'flex', alignItems: 'center', gap: '3px', fontSize: '10px', fontWeight: 600, opacity: 0.6, marginTop: '2px', fontStyle: 'normal' }}>
@@ -852,13 +845,15 @@ interface AdminPostTableProps {
   // Server-side filter state (pending context only)
   serverTierFilter?: TierFilter;
   serverBookmarkedFilter?: boolean;
+  serverBookmarkFolderFilter?: number | null;
   serverTierCounts?: Record<string, number>;
   serverBookmarkedCount?: number;
+  serverFolderCounts?: Record<string, number>;
 }
 
 type TierFilter = 'all' | 'quick' | 'lfg' | 'mega' | 'lfg_mega' | 'revise';
 
-function buildFilterUrl(tier: TierFilter, bookmarked: boolean): string {
+function buildFilterUrl(tier: TierFilter, bookmarked: boolean, bookmarkFolderId?: number | null): string {
   const url = new URL(window.location.href);
   if (tier && tier !== 'all') {
     url.searchParams.set('tier', tier);
@@ -870,15 +865,23 @@ function buildFilterUrl(tier: TierFilter, bookmarked: boolean): string {
   } else {
     url.searchParams.delete('bookmarked');
   }
+  if (bookmarkFolderId) {
+    url.searchParams.set('bookmark_folder_id', String(bookmarkFolderId));
+  } else {
+    url.searchParams.delete('bookmark_folder_id');
+  }
   url.searchParams.delete('page'); // reset pagination on filter change
   return url.toString();
 }
 
-function TierFilterPills({ value, bookmarked, counts, bookmarkedCount }: {
+function TierFilterPills({ value, bookmarked, bookmarkFolderId, counts, bookmarkedCount, bookmarkFolders, folderCounts }: {
   value: TierFilter;
   bookmarked: boolean;
+  bookmarkFolderId?: number | null;
   counts: Record<string, number>;
   bookmarkedCount: number;
+  bookmarkFolders?: BookmarkFolder[];
+  folderCounts?: Record<string, number>;
 }) {
   const pills: { key: TierFilter; label: string; cls: string }[] = [
     { key: 'all', label: `All (${counts.all || 0})`, cls: 'bg-fog text-earth-mid border-fog-dark' },
@@ -897,35 +900,57 @@ function TierFilterPills({ value, bookmarked, counts, bookmarkedCount }: {
     }
   };
 
+  const bookmarkPillCls = 'bg-amber-100 text-amber-700 border-amber-200';
+
   return (
     <div className="flex items-center gap-1.5 flex-wrap">
       {pills.map(({ key, label, cls }) => (
         <button
           key={key}
-          onClick={() => navigate(buildFilterUrl(key, bookmarked))}
+          onClick={() => navigate(buildFilterUrl(key, bookmarked, bookmarkFolderId))}
           className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors ${value === key ? cls + ' ring-1 ring-offset-1 ring-current' : 'bg-white text-hills border-fog hover:bg-fog'}`}
         >
           {label}
         </button>
       ))}
       <button
-          onClick={() => navigate(buildFilterUrl(value, !bookmarked))}
-          className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
-            bookmarked
-              ? 'bg-amber-100 text-amber-700 border-amber-200 ring-1 ring-offset-1 ring-amber-400'
-              : 'bg-white text-hills border-fog hover:bg-fog'
-          }`}
-        >
-          <svg className="h-3 w-3" fill="currentColor" viewBox="0 0 24 24">
-            <path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
-          </svg>
-          Bookmarked ({bookmarkedCount})
-        </button>
+        onClick={() => navigate(buildFilterUrl(value, bookmarked && !bookmarkFolderId ? false : true, null))}
+        className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
+          bookmarked && !bookmarkFolderId
+            ? bookmarkPillCls + ' ring-1 ring-offset-1 ring-amber-400'
+            : 'bg-white text-hills border-fog hover:bg-fog'
+        }`}
+      >
+        <svg className="h-3 w-3" fill="currentColor" viewBox="0 0 24 24">
+          <path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+        </svg>
+        All Bookmarked ({bookmarkedCount})
+      </button>
+      {bookmarkFolders?.map(f => {
+        const count = (folderCounts && folderCounts[String(f.id)]) || 0;
+        const isActive = bookmarked && bookmarkFolderId === f.id;
+        return (
+          <button
+            key={`folder-${f.id}`}
+            onClick={() => navigate(buildFilterUrl(value, isActive ? false : true, isActive ? null : f.id))}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
+              isActive
+                ? bookmarkPillCls + ' ring-1 ring-offset-1 ring-amber-400'
+                : 'bg-white text-hills border-fog hover:bg-fog'
+            }`}
+          >
+            <svg className="h-3 w-3" fill="currentColor" viewBox="0 0 24 24">
+              <path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+            </svg>
+            {f.name} ({count})
+          </button>
+        );
+      })}
     </div>
   );
 }
 
-function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders, serverTierFilter, serverBookmarkedFilter, serverTierCounts, serverBookmarkedCount }: AdminPostTableProps) {
+function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders, serverTierFilter, serverBookmarkedFilter, serverBookmarkFolderFilter, serverTierCounts, serverBookmarkedCount, serverFolderCounts }: AdminPostTableProps) {
   const [posts, setPosts] = useState(initialPosts);
 
   const handleRemove = useCallback((postId: number) => {
@@ -948,8 +973,11 @@ function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders, ser
           <TierFilterPills
             value={serverTierFilter || 'all'}
             bookmarked={serverBookmarkedFilter || false}
+            bookmarkFolderId={serverBookmarkFolderFilter}
             counts={serverTierCounts}
             bookmarkedCount={serverBookmarkedCount || 0}
+            bookmarkFolders={bookmarkFolders}
+            folderCounts={serverFolderCounts}
           />
         </div>
       )}
@@ -960,7 +988,7 @@ function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders, ser
           <thead>
             <tr className="bg-fog">
               <th className={`${thBase} text-left`}>Title</th>
-              <th className={`${thBase} text-left`}>Tier</th>
+              <th className={`${thBase} text-left`}>Gen Mode</th>
               <th className={`${thBase} text-left`}>Fact Check</th>
               <th className={`${thBase} text-left`}>Channels</th>
               <th className={`${thBase} text-left`}>Published</th>
@@ -1034,6 +1062,8 @@ function mountAdminPostTable(elementId: string) {
   const serverTierCounts = container.dataset.tierCounts ? JSON.parse(container.dataset.tierCounts) : undefined;
   const serverBookmarkedCount = container.dataset.bookmarkedCount ? parseInt(container.dataset.bookmarkedCount, 10) : undefined;
   const bookmarkFolders: BookmarkFolder[] | undefined = container.dataset.bookmarkFolders ? JSON.parse(container.dataset.bookmarkFolders) : undefined;
+  const serverBookmarkFolderFilter = container.dataset.bookmarkFolderFilter ? parseInt(container.dataset.bookmarkFolderFilter, 10) : undefined;
+  const serverFolderCounts = container.dataset.folderCounts ? JSON.parse(container.dataset.folderCounts) : undefined;
 
   mountReactComponent(container, <AdminPostTable
     initialPosts={posts}
@@ -1041,8 +1071,10 @@ function mountAdminPostTable(elementId: string) {
     csrfToken={csrfToken}
     serverTierFilter={serverTierFilter}
     serverBookmarkedFilter={serverBookmarkedFilter}
+    serverBookmarkFolderFilter={serverBookmarkFolderFilter}
     serverTierCounts={serverTierCounts}
     serverBookmarkedCount={serverBookmarkedCount}
+    serverFolderCounts={serverFolderCounts}
     bookmarkFolders={bookmarkFolders}
   />, 'AdminPostTable');
 }
