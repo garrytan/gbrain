@@ -373,7 +373,7 @@ describe('AdminPostActions', () => {
       await renderWithFilters([pendingPost], 'all', false, { all: 5, quick: 5, lfg: 0, mega: 0, lfg_mega: 0 }, 2);
 
       await waitFor(() => {
-        expect(screen.getByText('Bookmarked (2)')).toBeInTheDocument();
+        expect(screen.getByText('All Bookmarked (2)')).toBeInTheDocument();
       });
     });
 
@@ -381,7 +381,7 @@ describe('AdminPostActions', () => {
       await renderWithFilters([pendingPost], 'all', false, { all: 5, quick: 5, lfg: 0, mega: 0, lfg_mega: 0 }, 0);
 
       await waitFor(() => {
-        expect(screen.getByText('Bookmarked (0)')).toBeInTheDocument();
+        expect(screen.getByText('All Bookmarked (0)')).toBeInTheDocument();
       });
     });
 
@@ -389,7 +389,7 @@ describe('AdminPostActions', () => {
       await renderWithFilters([pendingPost], 'all', true, { all: 5, quick: 5, lfg: 0, mega: 0, lfg_mega: 0 }, 2);
 
       await waitFor(() => {
-        const bookmarkedBtn = screen.getByText('Bookmarked (2)');
+        const bookmarkedBtn = screen.getByText('All Bookmarked (2)');
         expect(bookmarkedBtn.className).toContain('ring-1');
       });
     });

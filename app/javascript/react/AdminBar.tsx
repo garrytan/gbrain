@@ -89,6 +89,7 @@ interface Post {
   bookmarked?: boolean;
   bookmark?: { id: number; body?: string; priority?: number; resolved_at?: string; created_at?: string; bookmark_folder_id?: number | null } | null;
   bookmark_folders?: { id: number; name: string }[];
+  admin_users?: { id: number; name: string }[];
   review_link_url?: string;
   draft_comments_count?: number;
   org_account_label?: string;
@@ -939,6 +940,83 @@ function useContainerWidth(ref: React.RefObject<HTMLDivElement | null>): number 
   return width;
 }
 
+function AdminBarNewFolderForm({ csrfToken, adminUsers, onCreated, onCancel }: {
+  csrfToken: string;
+  adminUsers: { id: number; name: string }[];
+  onCreated: (folder: { id: number; name: string }) => void;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [notifyEnabled, setNotifyEnabled] = useState(false);
+  const [selectedNotifiers, setSelectedNotifiers] = useState<number[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const toggleNotifier = (id: number) => {
+    setSelectedNotifiers(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+  };
+
+  const handleCreate = async () => {
+    if (!name.trim()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const response = await fetch('/admin/bookmark_folders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
+        body: JSON.stringify({ name: name.trim(), notifier_ids: notifyEnabled ? selectedNotifiers : [] }),
+      });
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.errors?.join(', ') || 'Failed to create folder');
+      }
+      const folder = await response.json();
+      onCreated({ id: folder.id, name: folder.name });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create folder');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="mt-1.5 p-1.5 bg-black/20 border border-white/10 rounded space-y-1.5">
+      <input
+        type="text"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        placeholder="Folder name"
+        className="w-full bg-black/30 border border-white/10 rounded px-1.5 py-0.5 text-[10px] text-white placeholder-white/30 focus:outline-none focus:border-amber-500/50"
+        autoFocus
+        onKeyDown={(e) => { if (e.key === 'Enter') handleCreate(); if (e.key === 'Escape') onCancel(); }}
+      />
+      <label className="flex items-center gap-1.5 text-[10px] text-white/70 cursor-pointer">
+        <input type="checkbox" checked={notifyEnabled} onChange={(e) => setNotifyEnabled(e.target.checked)} className="rounded border-white/20" />
+        Notify people
+      </label>
+      {notifyEnabled && (
+        <div className="space-y-0.5 max-h-24 overflow-y-auto">
+          {adminUsers.map(u => (
+            <label key={u.id} className="flex items-center gap-1.5 text-[10px] text-white/70 cursor-pointer px-0.5 py-0.5 rounded hover:bg-white/5">
+              <input type="checkbox" checked={selectedNotifiers.includes(u.id)} onChange={() => toggleNotifier(u.id)} className="rounded border-white/20" />
+              {u.name}
+            </label>
+          ))}
+        </div>
+      )}
+      {error && <div className="text-[10px] text-red-400">{error}</div>}
+      <div className="flex items-center gap-1.5">
+        <button onClick={handleCreate} disabled={saving || !name.trim()} className="px-1.5 py-0.5 text-[10px] font-medium bg-amber-600 text-white rounded hover:bg-amber-700 disabled:opacity-50 transition-colors">
+          {saving ? 'Creating...' : 'Create'}
+        </button>
+        <button onClick={onCancel} className="text-[10px] text-white/50 hover:text-white/80 transition-colors">
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [post, setPost] = useState(initialPost);
   const [loading, setLoading] = useState<string | null>(null);
@@ -1318,6 +1396,8 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [notePriority, setNotePriority] = useState<number | ''>(post.bookmark?.priority || '');
   const [noteFolderId, setNoteFolderId] = useState<number | ''>(post.bookmark?.bookmark_folder_id || '');
   const [noteSaving, setNoteSaving] = useState(false);
+  const [showNewFolderForm, setShowNewFolderForm] = useState(false);
+  const [localFolders, setLocalFolders] = useState(post.bookmark_folders || []);
 
   // Sync note state when bookmark data changes (e.g. after toggle)
   useEffect(() => {
@@ -1666,21 +1746,37 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
                     Save
                   </button>
                 </div>
-                {post.bookmark_folders && post.bookmark_folders.length > 0 && (
-                  <div className="flex items-center gap-1 mt-1.5">
+                <div className="mt-1.5">
+                  <div className="flex items-center gap-1">
                     <label className="text-[10px] opacity-60">Folder:</label>
                     <select
                       value={noteFolderId}
-                      onChange={(e) => setNoteFolderId(e.target.value ? Number(e.target.value) : '')}
+                      onChange={(e) => {
+                        if (e.target.value === '__new__') { setShowNewFolderForm(true); return; }
+                        setNoteFolderId(e.target.value ? Number(e.target.value) : '');
+                      }}
                       className="bg-black/30 border border-white/10 rounded px-1.5 py-0.5 text-[10px] text-white focus:outline-none focus:border-amber-500/50 flex-1"
                     >
                       <option value="">No folder</option>
-                      {post.bookmark_folders.map((f) => (
+                      {localFolders.map((f) => (
                         <option key={f.id} value={f.id}>{f.name}</option>
                       ))}
+                      <option value="__new__">+ New Folder</option>
                     </select>
                   </div>
-                )}
+                  {showNewFolderForm && (
+                    <AdminBarNewFolderForm
+                      csrfToken={csrfToken}
+                      adminUsers={post.admin_users || []}
+                      onCreated={(folder) => {
+                        setLocalFolders(prev => [...prev, folder]);
+                        setNoteFolderId(folder.id);
+                        setShowNewFolderForm(false);
+                      }}
+                      onCancel={() => setShowNewFolderForm(false)}
+                    />
+                  )}
+                </div>
               </div>
             )}
 

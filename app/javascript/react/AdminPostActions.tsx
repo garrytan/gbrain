@@ -117,6 +117,11 @@ interface BookmarkFolder {
   name: string;
 }
 
+interface AdminUser {
+  id: number;
+  name: string;
+}
+
 interface Bookmark {
   id: number;
   body?: string;
@@ -125,6 +130,83 @@ interface Bookmark {
   created_at?: string;
   author_name?: string;
   folder?: BookmarkFolder | null;
+}
+
+function NewFolderForm({ csrfToken, adminUsers, onCreated, onCancel }: {
+  csrfToken: string;
+  adminUsers: AdminUser[];
+  onCreated: (folder: BookmarkFolder) => void;
+  onCancel: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [notifyEnabled, setNotifyEnabled] = useState(false);
+  const [selectedNotifiers, setSelectedNotifiers] = useState<number[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const toggleNotifier = (id: number) => {
+    setSelectedNotifiers(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
+  };
+
+  const handleCreate = async () => {
+    if (!name.trim()) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const response = await fetch('/admin/bookmark_folders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
+        body: JSON.stringify({ name: name.trim(), notifier_ids: notifyEnabled ? selectedNotifiers : [] }),
+      });
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.errors?.join(', ') || 'Failed to create folder');
+      }
+      const folder = await response.json();
+      onCreated({ id: folder.id, name: folder.name });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create folder');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="p-2 space-y-2">
+      <input
+        type="text"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        placeholder="Folder name"
+        className="w-full px-2 py-1 text-xs border border-fog-dark rounded focus:outline-none focus:border-amber-400"
+        autoFocus
+        onKeyDown={(e) => { if (e.key === 'Enter') handleCreate(); if (e.key === 'Escape') onCancel(); }}
+      />
+      <label className="flex items-center gap-1.5 text-xs text-earth-dark cursor-pointer">
+        <input type="checkbox" checked={notifyEnabled} onChange={(e) => setNotifyEnabled(e.target.checked)} className="rounded border-fog-dark" />
+        Notify people
+      </label>
+      {notifyEnabled && (
+        <div className="space-y-0.5 max-h-32 overflow-y-auto">
+          {adminUsers.map(u => (
+            <label key={u.id} className="flex items-center gap-1.5 text-xs text-earth-dark cursor-pointer px-1 py-0.5 rounded hover:bg-fog">
+              <input type="checkbox" checked={selectedNotifiers.includes(u.id)} onChange={() => toggleNotifier(u.id)} className="rounded border-fog-dark" />
+              {u.name}
+            </label>
+          ))}
+        </div>
+      )}
+      {error && <div className="text-xs text-red-600">{error}</div>}
+      <div className="flex items-center gap-1.5">
+        <button onClick={handleCreate} disabled={saving || !name.trim()} className="px-2 py-1 text-xs font-medium bg-amber-500 text-white rounded hover:bg-amber-600 disabled:opacity-50 transition-colors">
+          {saving ? 'Creating...' : 'Create'}
+        </button>
+        <button onClick={onCancel} className="px-2 py-1 text-xs text-hills hover:text-earth-dark transition-colors">
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
 }
 
 
@@ -209,17 +291,20 @@ interface AdminPostRowProps {
   context: 'all' | 'published' | 'pending' | 'rejected' | 'archived';
   csrfToken: string;
   bookmarkFolders?: BookmarkFolder[];
+  adminUsers?: AdminUser[];
   onRemove?: () => void;
   onUpdate?: (post: Post) => void;
+  onFolderCreated?: (folder: BookmarkFolder) => void;
 }
 
-function AdminPostRow({ post, context, csrfToken, bookmarkFolders, onRemove, onUpdate }: AdminPostRowProps) {
+function AdminPostRow({ post, context, csrfToken, bookmarkFolders, adminUsers, onRemove, onUpdate, onFolderCreated }: AdminPostRowProps) {
   const [currentPost, setCurrentPost] = useState(post);
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [showFolderMenu, setShowFolderMenu] = useState(false);
+  const [showNewFolderForm, setShowNewFolderForm] = useState(false);
 
   const performBookmark = useCallback(async (folderId?: number) => {
     setLoading('bookmark');
@@ -478,18 +563,40 @@ function AdminPostRow({ post, context, csrfToken, bookmarkFolders, onRemove, onU
             </div>
             {showFolderMenu && bookmarkFolders && (
               <div
-                className="absolute right-0 top-full mt-1 bg-white border border-fog-dark rounded shadow-lg z-50 py-1 min-w-[180px]"
-                onMouseLeave={() => setShowFolderMenu(false)}
+                className="absolute right-0 top-full mt-1 bg-white border border-fog-dark rounded shadow-lg z-50 py-1 min-w-[220px]"
+                onMouseLeave={() => { if (!showNewFolderForm) setShowFolderMenu(false); }}
               >
-                {bookmarkFolders.map(f => (
-                  <button
-                    key={f.id}
-                    onClick={() => performBookmark(f.id)}
-                    className="block w-full text-left px-3 py-1.5 text-xs text-earth-dark hover:bg-fog transition-colors"
-                  >
-                    {f.name}
-                  </button>
-                ))}
+                {!showNewFolderForm ? (
+                  <>
+                    {bookmarkFolders.map(f => (
+                      <button
+                        key={f.id}
+                        onClick={() => performBookmark(f.id)}
+                        className="block w-full text-left px-3 py-1.5 text-xs text-earth-dark hover:bg-fog transition-colors"
+                      >
+                        {f.name}
+                      </button>
+                    ))}
+                    <div className="border-t border-fog my-1" />
+                    <button
+                      onClick={() => setShowNewFolderForm(true)}
+                      className="block w-full text-left px-3 py-1.5 text-xs text-amber-700 font-medium hover:bg-amber-50 transition-colors"
+                    >
+                      + New Folder
+                    </button>
+                  </>
+                ) : (
+                  <NewFolderForm
+                    csrfToken={csrfToken}
+                    adminUsers={adminUsers || []}
+                    onCreated={(folder) => {
+                      onFolderCreated?.(folder);
+                      setShowNewFolderForm(false);
+                      performBookmark(folder.id);
+                    }}
+                    onCancel={() => { setShowNewFolderForm(false); setShowFolderMenu(false); }}
+                  />
+                )}
               </div>
             )}
           </div>
@@ -842,6 +949,7 @@ interface AdminPostTableProps {
   context: 'all' | 'published' | 'pending' | 'rejected' | 'archived';
   csrfToken: string;
   bookmarkFolders?: BookmarkFolder[];
+  adminUsers?: AdminUser[];
   // Server-side filter state (pending context only)
   serverTierFilter?: TierFilter;
   serverBookmarkedFilter?: boolean;
@@ -950,8 +1058,9 @@ function TierFilterPills({ value, bookmarked, bookmarkFolderId, counts, bookmark
   );
 }
 
-function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders, serverTierFilter, serverBookmarkedFilter, serverBookmarkFolderFilter, serverTierCounts, serverBookmarkedCount, serverFolderCounts }: AdminPostTableProps) {
+function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders: initialBookmarkFolders, adminUsers, serverTierFilter, serverBookmarkedFilter, serverBookmarkFolderFilter, serverTierCounts, serverBookmarkedCount, serverFolderCounts }: AdminPostTableProps) {
   const [posts, setPosts] = useState(initialPosts);
+  const [bookmarkFolders, setBookmarkFolders] = useState(initialBookmarkFolders);
 
   const handleRemove = useCallback((postId: number) => {
     setPosts((current) => current.filter((p) => p.id !== postId));
@@ -961,6 +1070,10 @@ function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders, ser
     setPosts((current) =>
       current.map((p) => (p.id === updatedPost.id ? updatedPost : p))
     );
+  }, []);
+
+  const handleFolderCreated = useCallback((folder: BookmarkFolder) => {
+    setBookmarkFolders(prev => [...(prev || []), folder]);
   }, []);
 
   const thBase = "px-3 py-2 text-xs font-medium text-hills uppercase tracking-wide border-b border-fog-dark";
@@ -1008,8 +1121,10 @@ function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders, ser
                 context={context}
                 csrfToken={csrfToken}
                 bookmarkFolders={bookmarkFolders}
+                adminUsers={adminUsers}
                 onRemove={() => handleRemove(post.id)}
                 onUpdate={handleUpdate}
+                onFolderCreated={handleFolderCreated}
               />
             ))}
           </tbody>
@@ -1025,8 +1140,10 @@ function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders, ser
             context={context}
             csrfToken={csrfToken}
             bookmarkFolders={bookmarkFolders}
+            adminUsers={adminUsers}
             onRemove={() => handleRemove(post.id)}
             onUpdate={handleUpdate}
+            onFolderCreated={handleFolderCreated}
           />
         ))}
       </div>
@@ -1062,6 +1179,7 @@ function mountAdminPostTable(elementId: string) {
   const serverTierCounts = container.dataset.tierCounts ? JSON.parse(container.dataset.tierCounts) : undefined;
   const serverBookmarkedCount = container.dataset.bookmarkedCount ? parseInt(container.dataset.bookmarkedCount, 10) : undefined;
   const bookmarkFolders: BookmarkFolder[] | undefined = container.dataset.bookmarkFolders ? JSON.parse(container.dataset.bookmarkFolders) : undefined;
+  const adminUsers: AdminUser[] | undefined = container.dataset.adminUsers ? JSON.parse(container.dataset.adminUsers) : undefined;
   const serverBookmarkFolderFilter = container.dataset.bookmarkFolderFilter ? parseInt(container.dataset.bookmarkFolderFilter, 10) : undefined;
   const serverFolderCounts = container.dataset.folderCounts ? JSON.parse(container.dataset.folderCounts) : undefined;
 
@@ -1076,6 +1194,7 @@ function mountAdminPostTable(elementId: string) {
     serverBookmarkedCount={serverBookmarkedCount}
     serverFolderCounts={serverFolderCounts}
     bookmarkFolders={bookmarkFolders}
+    adminUsers={adminUsers}
   />, 'AdminPostTable');
 }
 
