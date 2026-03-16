@@ -1006,13 +1006,44 @@ ALTER SEQUENCE public.blocked_accounts_id_seq OWNED BY public.blocked_accounts.i
 
 
 --
+-- Name: bookmark_folder_notifiers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.bookmark_folder_notifiers (
+    id bigint NOT NULL,
+    bookmark_folder_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: bookmark_folder_notifiers_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.bookmark_folder_notifiers_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: bookmark_folder_notifiers_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.bookmark_folder_notifiers_id_seq OWNED BY public.bookmark_folder_notifiers.id;
+
+
+--
 -- Name: bookmark_folders; Type: TABLE; Schema: public; Owner: -
 --
 
 CREATE TABLE public.bookmark_folders (
     id bigint NOT NULL,
     name character varying NOT NULL,
-    notify_user_id bigint,
     created_by_id bigint NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL
@@ -4927,6 +4958,13 @@ ALTER TABLE ONLY public.blocked_accounts ALTER COLUMN id SET DEFAULT nextval('pu
 
 
 --
+-- Name: bookmark_folder_notifiers id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bookmark_folder_notifiers ALTER COLUMN id SET DEFAULT nextval('public.bookmark_folder_notifiers_id_seq'::regclass);
+
+
+--
 -- Name: bookmark_folders id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5742,6 +5780,14 @@ ALTER TABLE ONLY public.block_list_matches
 
 ALTER TABLE ONLY public.blocked_accounts
     ADD CONSTRAINT blocked_accounts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: bookmark_folder_notifiers bookmark_folder_notifiers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bookmark_folder_notifiers
+    ADD CONSTRAINT bookmark_folder_notifiers_pkey PRIMARY KEY (id);
 
 
 --
@@ -6575,6 +6621,13 @@ CREATE UNIQUE INDEX idx_email_events_unique_webhook_id ON public.email_events US
 
 
 --
+-- Name: idx_on_bookmark_folder_id_user_id_3bcea85c1a; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_on_bookmark_folder_id_user_id_3bcea85c1a ON public.bookmark_folder_notifiers USING btree (bookmark_folder_id, user_id);
+
+
+--
 -- Name: idx_on_event_id_email_type_created_at_81828744ae; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7093,6 +7146,20 @@ CREATE UNIQUE INDEX index_blocked_accounts_on_x_user_id ON public.blocked_accoun
 
 
 --
+-- Name: index_bookmark_folder_notifiers_on_bookmark_folder_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_bookmark_folder_notifiers_on_bookmark_folder_id ON public.bookmark_folder_notifiers USING btree (bookmark_folder_id);
+
+
+--
+-- Name: index_bookmark_folder_notifiers_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_bookmark_folder_notifiers_on_user_id ON public.bookmark_folder_notifiers USING btree (user_id);
+
+
+--
 -- Name: index_bookmark_folders_on_created_by_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7104,13 +7171,6 @@ CREATE INDEX index_bookmark_folders_on_created_by_id ON public.bookmark_folders 
 --
 
 CREATE UNIQUE INDEX index_bookmark_folders_on_name ON public.bookmark_folders USING btree (name);
-
-
---
--- Name: index_bookmark_folders_on_notify_user_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX index_bookmark_folders_on_notify_user_id ON public.bookmark_folders USING btree (notify_user_id);
 
 
 --
@@ -10236,6 +10296,14 @@ ALTER TABLE ONLY public.article_views
 
 
 --
+-- Name: bookmark_folder_notifiers fk_rails_4695a26732; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bookmark_folder_notifiers
+    ADD CONSTRAINT fk_rails_4695a26732 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: follow_ups fk_rails_47d5d3d390; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10449,6 +10517,14 @@ ALTER TABLE ONLY public.content_bundles
 
 ALTER TABLE ONLY public.x_posts
     ADD CONSTRAINT fk_rails_733e5e7036 FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+
+--
+-- Name: bookmark_folder_notifiers fk_rails_7354e159cf; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bookmark_folder_notifiers
+    ADD CONSTRAINT fk_rails_7354e159cf FOREIGN KEY (bookmark_folder_id) REFERENCES public.bookmark_folders(id);
 
 
 --
@@ -11257,14 +11333,6 @@ ALTER TABLE ONLY public.tweet_links
 
 ALTER TABLE ONLY public.highlight_sets
     ADD CONSTRAINT fk_rails_f26bab80f4 FOREIGN KEY (user_id) REFERENCES public.users(id);
-
-
---
--- Name: bookmark_folders fk_rails_f3c32b60e9; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.bookmark_folders
-    ADD CONSTRAINT fk_rails_f3c32b60e9 FOREIGN KEY (notify_user_id) REFERENCES public.users(id);
 
 
 --

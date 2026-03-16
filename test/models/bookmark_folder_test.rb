@@ -6,11 +6,6 @@ class BookmarkFolderTest < ActiveSupport::TestCase
     assert folder.valid?
   end
 
-  test "valid with notify_user" do
-    folder = BookmarkFolder.new(name: "Review", notify_user: users(:garry_tan), created_by: users(:admin_user))
-    assert folder.valid?
-  end
-
   test "invalid without name" do
     folder = BookmarkFolder.new(created_by: users(:admin_user))
     assert_not folder.valid?
@@ -24,10 +19,9 @@ class BookmarkFolderTest < ActiveSupport::TestCase
     assert folder.errors[:name].any?
   end
 
-  test "notify_user is optional" do
-    folder = bookmark_folders(:no_notify)
-    assert_nil folder.notify_user
-    assert folder.valid?
+  test "has_many notifiers through bookmark_folder_notifiers" do
+    folder = bookmark_folders(:editor_review)
+    assert_includes folder.notifiers, users(:garry_tan)
   end
 
   test "has_many post_notes" do
@@ -42,5 +36,12 @@ class BookmarkFolderTest < ActiveSupport::TestCase
     folder.destroy!
     note.reload
     assert_nil note.bookmark_folder_id
+  end
+
+  test "destroys notifiers on destroy" do
+    folder = bookmark_folders(:editor_review)
+    assert folder.bookmark_folder_notifiers.any?
+    folder.destroy!
+    assert_equal 0, BookmarkFolderNotifier.where(bookmark_folder_id: folder.id).count
   end
 end
