@@ -122,13 +122,13 @@
       </div>
 
       <div style="margin-bottom: 16px;">
+        <input type="hidden" name="elected_official" value="0" id="elected_official_hidden">
         <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer;">
           <input type="checkbox" id="elected_official" name="elected_official" value="1"
             <%= "checked" if @user&.elected_official? %>
             style="width: 16px; height: 16px; margin-top: 2px; accent-color: #b45309;">
           <span style="font-size: 14px; font-weight: 500;">I am an elected official or a candidate running for office</span>
         </label>
-        <input type="hidden" name="elected_official" value="0" id="elected_official_hidden">
         <div id="elected-official-details" style="margin-top: 8px; <%= 'display: none;' unless @user&.elected_official? %>">
           <textarea id="elected_official_description" name="elected_official_description" rows="2"
             placeholder="e.g. I'm the current mayor of Mountain View, CA"

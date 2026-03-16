@@ -1,5 +1,6 @@
 <%# Elected official / candidate self-identification %>
 <div class="mt-6">
+  <input type="hidden" name="elected_official" value="0">
   <label class="flex items-start gap-2 cursor-pointer">
     <input type="checkbox" name="elected_official" value="1" <%= "checked" if current_user.elected_official? %> data-membership-form-target="electedOfficialCheckbox" data-action="change->membership-form#toggleElectedOfficial" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
     <span class="text-sm text-earth">I am an elected official or a candidate running for office</span>
