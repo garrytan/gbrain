@@ -446,6 +446,13 @@ export function weightedCharCount(text: string): number {
   return count;
 }
 
+interface EligiblePoster {
+  id: number;
+  name: string;
+  username: string;
+  avatar_url: string | null;
+}
+
 interface PostToXModalProps {
   threadId: number;
   initialText: string;
@@ -453,14 +460,16 @@ interface PostToXModalProps {
   csrfToken: string;
   orgAccountLabel: string;
   hasOrgThread: boolean;
+  eligiblePosters: EligiblePoster[];
   onClose: () => void;
   onSuccess: (orgCrossPostError?: string) => void;
 }
 
-function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccountLabel, hasOrgThread, onClose, onSuccess }: PostToXModalProps) {
+function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccountLabel, hasOrgThread, eligiblePosters, onClose, onSuccess }: PostToXModalProps) {
   const [tweetText, setTweetText] = useState(initialText);
   const [scheduledAt, setScheduledAt] = useState('');
   const [alsoPostToOrg, setAlsoPostToOrg] = useState(false);
+  const [selectedPosterId, setSelectedPosterId] = useState<number | null>(eligiblePosters.length > 0 ? eligiblePosters[0].id : null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -503,7 +512,7 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccount
         const res = await fetch(`/admin/x_threads/${threadId}/post_now`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
-          body: JSON.stringify({ also_post_to_org: alsoPostToOrg }),
+          body: JSON.stringify({ also_post_to_org: alsoPostToOrg, post_as_user_id: selectedPosterId }),
         });
         if (!res.ok) throw new Error('Failed to post');
         const data = await res.json().catch(() => ({}));
@@ -513,7 +522,7 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccount
         const res = await fetch(`/admin/x_threads/${threadId}/schedule`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
-          body: JSON.stringify({ scheduled_at: localDatetimeToISO(scheduledAt) }),
+          body: JSON.stringify({ scheduled_at: localDatetimeToISO(scheduledAt), post_as_user_id: selectedPosterId }),
         });
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
@@ -527,7 +536,7 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccount
     } finally {
       setActionLoading(null);
     }
-  }, [threadId, fullTweet, scheduledAt, alsoPostToOrg, csrfToken, onSuccess]);
+  }, [threadId, fullTweet, scheduledAt, alsoPostToOrg, selectedPosterId, csrfToken, onSuccess]);
 
   return (
     <div
@@ -601,6 +610,23 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccount
               min={formatLocalDatetime(new Date())}
             />
           </div>
+
+          {/* Post as selector — shown when multiple admins have X connections */}
+          {eligiblePosters.length > 1 && (
+            <div>
+              <label className="text-xs opacity-60 block mb-1.5">Post as</label>
+              <select
+                value={selectedPosterId ?? ''}
+                onChange={(e) => setSelectedPosterId(e.target.value ? parseInt(e.target.value, 10) : null)}
+                className="text-sm px-3 py-2 rounded bg-white/10 border border-white/20 text-white w-full focus:outline-none focus:border-white/40 transition-colors"
+                disabled={!!actionLoading}
+              >
+                {eligiblePosters.map(p => (
+                  <option key={p.id} value={p.id}>@{p.username} ({p.name})</option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Org posting checkbox — only shown when no org thread exists yet */}
           {!hasOrgThread && (
@@ -1045,7 +1071,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     : 'mobile';
 
   // Post to X modal state
-  const [postToXModal, setPostToXModal] = useState<{ threadId: number; tweetText: string } | null>(null);
+  const [postToXModal, setPostToXModal] = useState<{ threadId: number; tweetText: string; eligiblePosters: EligiblePoster[] } | null>(null);
 
   // Auto-resize revision textarea
   useEffect(() => {
@@ -1288,7 +1314,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
         // Split off the article URL that was appended
         const urlPattern = /\n\nhttps?:\/\/\S+$/;
         const tweetText = fullText.replace(urlPattern, '');
-        setPostToXModal({ threadId: data.thread.id, tweetText });
+        setPostToXModal({ threadId: data.thread.id, tweetText, eligiblePosters: data.eligible_posters || [] });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to compose tweet');
@@ -2000,6 +2026,7 @@ Make the tone more measured`}
             csrfToken={csrfToken}
             orgAccountLabel={post.org_account_label || 'Org account'}
             hasOrgThread={post.has_org_thread || false}
+            eligiblePosters={postToXModal.eligiblePosters}
             onClose={() => setPostToXModal(null)}
             onSuccess={(orgCrossPostError) => {
               setPostToXModal(null);
