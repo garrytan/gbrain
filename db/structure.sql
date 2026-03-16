@@ -209,6 +209,9 @@ CREATE TABLE public.posts (
     writing_context_id bigint,
     generation_tier character varying,
     cached_cost_cents numeric(10,4) DEFAULT 0.0,
+    editor_approved_at timestamp(6) without time zone,
+    editor_approved_by_id bigint,
+    editor_review_comment text,
     source_index jsonb DEFAULT '[]'::jsonb
 );
 
@@ -1000,6 +1003,39 @@ CREATE SEQUENCE public.blocked_accounts_id_seq
 --
 
 ALTER SEQUENCE public.blocked_accounts_id_seq OWNED BY public.blocked_accounts.id;
+
+
+--
+-- Name: bookmark_folders; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.bookmark_folders (
+    id bigint NOT NULL,
+    name character varying NOT NULL,
+    notify_user_id bigint,
+    created_by_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: bookmark_folders_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.bookmark_folders_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: bookmark_folders_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.bookmark_folders_id_seq OWNED BY public.bookmark_folders.id;
 
 
 --
@@ -3134,7 +3170,8 @@ CREATE TABLE public.post_notes (
     resolved_at timestamp(6) without time zone,
     resolved_by_id bigint,
     created_at timestamp(6) without time zone NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL
+    updated_at timestamp(6) without time zone NOT NULL,
+    bookmark_folder_id bigint
 );
 
 
@@ -4271,6 +4308,7 @@ CREATE TABLE public.users (
     name_flagged boolean DEFAULT false NOT NULL,
     name_flag_reason character varying,
     name_flagged_at timestamp(6) without time zone,
+    editor boolean DEFAULT false NOT NULL,
     merged_into_id bigint,
     merged_at timestamp(6) without time zone
 );
@@ -4886,6 +4924,13 @@ ALTER TABLE ONLY public.block_list_matches ALTER COLUMN id SET DEFAULT nextval('
 --
 
 ALTER TABLE ONLY public.blocked_accounts ALTER COLUMN id SET DEFAULT nextval('public.blocked_accounts_id_seq'::regclass);
+
+
+--
+-- Name: bookmark_folders id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bookmark_folders ALTER COLUMN id SET DEFAULT nextval('public.bookmark_folders_id_seq'::regclass);
 
 
 --
@@ -5697,6 +5742,14 @@ ALTER TABLE ONLY public.block_list_matches
 
 ALTER TABLE ONLY public.blocked_accounts
     ADD CONSTRAINT blocked_accounts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: bookmark_folders bookmark_folders_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bookmark_folders
+    ADD CONSTRAINT bookmark_folders_pkey PRIMARY KEY (id);
 
 
 --
@@ -7037,6 +7090,27 @@ CREATE INDEX index_blocked_accounts_on_username ON public.blocked_accounts USING
 --
 
 CREATE UNIQUE INDEX index_blocked_accounts_on_x_user_id ON public.blocked_accounts USING btree (x_user_id);
+
+
+--
+-- Name: index_bookmark_folders_on_created_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_bookmark_folders_on_created_by_id ON public.bookmark_folders USING btree (created_by_id);
+
+
+--
+-- Name: index_bookmark_folders_on_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_bookmark_folders_on_name ON public.bookmark_folders USING btree (name);
+
+
+--
+-- Name: index_bookmark_folders_on_notify_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_bookmark_folders_on_notify_user_id ON public.bookmark_folders USING btree (notify_user_id);
 
 
 --
@@ -8395,6 +8469,13 @@ CREATE INDEX index_post_classifications_on_post_id ON public.post_classification
 --
 
 CREATE INDEX index_post_notes_on_author_id ON public.post_notes USING btree (author_id);
+
+
+--
+-- Name: index_post_notes_on_bookmark_folder_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_post_notes_on_bookmark_folder_id ON public.post_notes USING btree (bookmark_folder_id);
 
 
 --
@@ -9899,6 +9980,14 @@ ALTER TABLE ONLY public.post_bundle_associations
 
 
 --
+-- Name: bookmark_folders fk_rails_19caa7332f; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bookmark_folders
+    ADD CONSTRAINT fk_rails_19caa7332f FOREIGN KEY (created_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: story_channels fk_rails_1a65bed0c6; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10048,6 +10137,14 @@ ALTER TABLE ONLY public.content_chunks
 
 ALTER TABLE ONLY public.email_attachments
     ADD CONSTRAINT fk_rails_34b49039d1 FOREIGN KEY (user_reply_id) REFERENCES public.user_replies(id);
+
+
+--
+-- Name: posts fk_rails_3531a5633e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.posts
+    ADD CONSTRAINT fk_rails_3531a5633e FOREIGN KEY (editor_approved_by_id) REFERENCES public.users(id);
 
 
 --
@@ -10779,6 +10876,14 @@ ALTER TABLE ONLY public.user_notes
 
 
 --
+-- Name: post_notes fk_rails_bcebfa2a5d; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_notes
+    ADD CONSTRAINT fk_rails_bcebfa2a5d FOREIGN KEY (bookmark_folder_id) REFERENCES public.bookmark_folders(id);
+
+
+--
 -- Name: content_bundle_items fk_rails_bd7eaae60a; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11155,6 +11260,14 @@ ALTER TABLE ONLY public.highlight_sets
 
 
 --
+-- Name: bookmark_folders fk_rails_f3c32b60e9; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bookmark_folders
+    ADD CONSTRAINT fk_rails_f3c32b60e9 FOREIGN KEY (notify_user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: ip_blocks fk_rails_f5d3dfc5ed; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11266,11 +11379,14 @@ SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
 ('20260315221250'),
+('20260315203330'),
+('20260315203325'),
 ('20260315070638'),
 ('20260315005758'),
 ('20260314141635'),
 ('20260314075613'),
 ('20260314073713'),
+('20260314043321'),
 ('20260314032814'),
 ('20260313200001'),
 ('20260313200000'),
