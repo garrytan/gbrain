@@ -1,4 +1,6 @@
 class MembershipsController < ApplicationController
+  include ElectedOfficialSaveable
+
   before_action :load_google_maps_key, only: [:show, :create]
 
   def show
@@ -240,21 +242,6 @@ class MembershipsController < ApplicationController
     else
       @membership.status = @membership.status_was || "draft"
       render :show, status: :unprocessable_entity
-    end
-  end
-
-  # Save elected official self-identification to user.
-  # Server-side guard: if checkbox checked but description blank, silently set to false.
-  def save_elected_official(user, params)
-    if params[:elected_official] == "1"
-      desc = params[:elected_official_description].to_s.strip
-      if desc.present?
-        user.update!(elected_official: true, elected_official_description: desc)
-      else
-        user.update!(elected_official: false, elected_official_description: nil)
-      end
-    elsif params.key?(:elected_official)
-      user.update!(elected_official: false, elected_official_description: nil)
     end
   end
 

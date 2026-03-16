@@ -1,4 +1,6 @@
 class EventRsvpsController < ApplicationController
+  include ElectedOfficialSaveable
+
   allow_unauthenticated_access
   skip_before_action :require_invite_or_login
 
@@ -62,11 +64,7 @@ class EventRsvpsController < ApplicationController
     end
 
     # Save elected official self-identification
-    if params[:elected_official] == "1" && params[:elected_official_description].to_s.strip.present?
-      @user.update!(elected_official: true, elected_official_description: params[:elected_official_description].strip)
-    elsif params.key?(:elected_official)
-      @user.update!(elected_official: false, elected_official_description: nil)
-    end
+    save_elected_official(@user, params)
 
     case params[:response]
     when "confirm"

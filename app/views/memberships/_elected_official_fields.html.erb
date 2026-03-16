@@ -1,0 +1,10 @@
+<%# Elected official / candidate self-identification %>
+<div class="mt-6">
+  <label class="flex items-start gap-2 cursor-pointer">
+    <input type="checkbox" name="elected_official" value="1" <%= "checked" if current_user.elected_official? %> data-membership-form-target="electedOfficialCheckbox" data-action="change->membership-form#toggleElectedOfficial" class="w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge mt-0.5">
+    <span class="text-sm text-earth">I am an elected official or a candidate running for office</span>
+  </label>
+  <div data-membership-form-target="electedOfficialDetails" class="<%= current_user.elected_official? ? '' : 'hidden' %> mt-3">
+    <textarea name="elected_official_description" rows="2" <%= "required" if current_user.elected_official? %> placeholder="e.g. I'm the current mayor of Mountain View, CA" class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base resize-none"><%= current_user.elected_official_description %></textarea>
+  </div>
+</div>
