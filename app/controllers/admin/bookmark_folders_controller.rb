@@ -12,11 +12,15 @@ class Admin::BookmarkFoldersController < Admin::BaseController
     render json: { id: folder.id, name: folder.name, notifier_ids: folder.notifier_ids }
   rescue ActiveRecord::RecordInvalid => e
     render json: { errors: e.record.errors.full_messages }, status: :unprocessable_entity
+  rescue ActiveRecord::InvalidForeignKey
+    render json: { errors: ["Invalid notifier user ID"] }, status: :unprocessable_entity
   end
 
   def destroy
     folder = BookmarkFolder.find(params[:id])
     folder.destroy!
     render json: { success: true }
+  rescue ActiveRecord::RecordNotFound
+    render json: { error: "Folder not found" }, status: :not_found
   end
 end

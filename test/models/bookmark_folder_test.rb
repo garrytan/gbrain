@@ -44,4 +44,13 @@ class BookmarkFolderTest < ActiveSupport::TestCase
     folder.destroy!
     assert_equal 0, BookmarkFolderNotifier.where(bookmark_folder_id: folder.id).count
   end
+
+  test "duplicate notifier raises unique constraint error" do
+    folder = bookmark_folders(:editor_review)
+    user = users(:garry_tan)
+    # garry_tan is already a notifier via fixture
+    assert_raises(ActiveRecord::RecordNotUnique) do
+      BookmarkFolderNotifier.create!(bookmark_folder: folder, user: user)
+    end
+  end
 end

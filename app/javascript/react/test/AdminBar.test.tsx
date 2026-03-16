@@ -2954,3 +2954,204 @@ describe('PostToXModal scheduling', () => {
     expect(postNowButtons).toHaveLength(0);
   });
 });
+
+describe('Bookmark folder dropdown in AdminBar', () => {
+  const mockCsrfToken = 'test-csrf-token';
+
+  const createMockPost = (overrides = {}) => ({
+    id: 1,
+    title: 'Test Post',
+    status: 'draft' as const,
+    generation_status: 'generated' as const,
+    can_regenerate: true,
+    user_prompt: '',
+    content_bundle: { id: 130, item_count: 7 },
+    generation_meta: {
+      confidence: 'high' as const,
+      confidence_reason: 'All sources corroborate',
+      missing_info: [],
+      confusion: [],
+    },
+    linked_bundles: [],
+    edit_url: '/admin/posts/1/edit',
+    view_url: '/posts/test-post',
+    x_threads: [],
+    has_org_thread: false,
+    can_design_thread: false,
+    ...overrides,
+  });
+
+  const mockLocalStorage = (() => {
+    let store: Record<string, string> = {};
+    return {
+      getItem: vi.fn((key: string) => store[key] ?? null),
+      setItem: vi.fn((key: string, value: string) => { store[key] = value; }),
+      removeItem: vi.fn((key: string) => { delete store[key]; }),
+      clear: vi.fn(() => { store = {}; }),
+      get length() { return Object.keys(store).length; },
+      key: vi.fn((i: number) => Object.keys(store)[i] ?? null),
+      _setStore: (s: Record<string, string>) => { store = s; },
+    };
+  })();
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(fetch).mockReset();
+    mockLocalStorage._setStore({ 'adminbar-expanded': '1' });
+    mockLocalStorage.getItem.mockImplementation((key: string) => {
+      if (key === 'adminbar-expanded') return '1';
+      return null;
+    });
+    Object.defineProperty(window, 'localStorage', { value: mockLocalStorage, writable: true });
+    global.ResizeObserver = vi.fn((cb: ResizeObserverCallback) => ({
+      observe: vi.fn((el: Element) => {
+        cb(
+          [{ contentRect: { width: 1200, height: 600, x: 0, y: 0, top: 0, left: 0, bottom: 600, right: 1200, toJSON: () => {} } } as ResizeObserverEntry],
+          {} as ResizeObserver
+        );
+      }),
+      unobserve: vi.fn(),
+      disconnect: vi.fn(),
+    })) as any;
+  });
+
+  describe('folder creation', () => {
+    const bookmarkFolders = [
+      { id: 1, name: 'Ready for Editor Review' },
+      { id: 2, name: 'Revisit Later' },
+    ];
+
+    const adminUsers = [
+      { id: 10, name: 'Admin User' },
+      { id: 20, name: 'Garry Tan' },
+    ];
+
+    it('shows folder select with + New Folder option when bookmarked', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        bookmarked: true,
+        bookmark: { id: 1, body: '', priority: null, bookmark_folder_id: null },
+        bookmark_folders: bookmarkFolders,
+        admin_users: adminUsers,
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Click the bookmark icon to open the note panel
+      const bookmarkBtns = screen.getAllByRole('button').filter(el => el.getAttribute('title')?.includes('note'));
+      if (bookmarkBtns.length > 0) {
+        fireEvent.click(bookmarkBtns[0]);
+      }
+
+      await waitFor(() => {
+        // The folder select should have the + New Folder option
+        const options = screen.getAllByRole('option');
+        const newFolderOption = options.find(o => o.textContent === '+ New Folder');
+        expect(newFolderOption).toBeTruthy();
+      });
+    });
+
+    it('shows new folder form when + New Folder is selected', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        bookmarked: true,
+        bookmark: { id: 1, body: '', priority: null, bookmark_folder_id: null },
+        bookmark_folders: bookmarkFolders,
+        admin_users: adminUsers,
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Open bookmark note panel
+      const bookmarkBtns = screen.getAllByRole('button').filter(el => el.getAttribute('title')?.includes('note'));
+      if (bookmarkBtns.length > 0) {
+        fireEvent.click(bookmarkBtns[0]);
+      }
+
+      await waitFor(() => {
+        const selectEl = screen.getAllByRole('combobox').find(el => {
+          const options = el.querySelectorAll('option');
+          return Array.from(options).some(o => o.textContent === '+ New Folder');
+        });
+        expect(selectEl).toBeTruthy();
+        if (selectEl) {
+          fireEvent.change(selectEl, { target: { value: '__new__' } });
+        }
+      });
+
+      await waitFor(() => {
+        expect(screen.getByPlaceholderText('Folder name')).toBeInTheDocument();
+        expect(screen.getByText('Notify people')).toBeInTheDocument();
+      });
+    });
+
+    it('shows admin users when notify checkbox is checked in AdminBar form', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        bookmarked: true,
+        bookmark: { id: 1, body: '', priority: null, bookmark_folder_id: null },
+        bookmark_folders: bookmarkFolders,
+        admin_users: adminUsers,
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Open bookmark note panel
+      const bookmarkBtns = screen.getAllByRole('button').filter(el => el.getAttribute('title')?.includes('note'));
+      if (bookmarkBtns.length > 0) {
+        fireEvent.click(bookmarkBtns[0]);
+      }
+
+      await waitFor(() => {
+        const selectEl = screen.getAllByRole('combobox').find(el => {
+          const options = el.querySelectorAll('option');
+          return Array.from(options).some(o => o.textContent === '+ New Folder');
+        });
+        if (selectEl) fireEvent.change(selectEl, { target: { value: '__new__' } });
+      });
+
+      await waitFor(() => expect(screen.getByText('Notify people')).toBeInTheDocument());
+
+      const notifyCheckbox = screen.getByText('Notify people').closest('label')!.querySelector('input')!;
+      fireEvent.click(notifyCheckbox);
+
+      await waitFor(() => {
+        expect(screen.getByText('Admin User')).toBeInTheDocument();
+        expect(screen.getByText('Garry Tan')).toBeInTheDocument();
+      });
+    });
+
+    it('cancel closes the form in AdminBar', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({
+        bookmarked: true,
+        bookmark: { id: 1, body: '', priority: null, bookmark_folder_id: null },
+        bookmark_folders: bookmarkFolders,
+        admin_users: adminUsers,
+      });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} />);
+
+      // Open bookmark note panel
+      const bookmarkBtns = screen.getAllByRole('button').filter(el => el.getAttribute('title')?.includes('note'));
+      if (bookmarkBtns.length > 0) {
+        fireEvent.click(bookmarkBtns[0]);
+      }
+
+      await waitFor(() => {
+        const selectEl = screen.getAllByRole('combobox').find(el => {
+          const options = el.querySelectorAll('option');
+          return Array.from(options).some(o => o.textContent === '+ New Folder');
+        });
+        if (selectEl) fireEvent.change(selectEl, { target: { value: '__new__' } });
+      });
+
+      await waitFor(() => expect(screen.getByText('Cancel')).toBeInTheDocument());
+      fireEvent.click(screen.getByText('Cancel'));
+
+      await waitFor(() => {
+        expect(screen.queryByPlaceholderText('Folder name')).not.toBeInTheDocument();
+      });
+    });
+  });
+});

@@ -61,6 +61,29 @@ class Admin::BookmarkFoldersControllerTest < ActionDispatch::IntegrationTest
     assert_nil note.bookmark_folder_id
   end
 
+  test "create with multiple notifier_ids assigns all notifiers" do
+    garry = users(:garry_tan)
+    admin = users(:admin_user)
+    post admin_bookmark_folders_path, params: { name: "Multi Notify", notifier_ids: [garry.id, admin.id] }, as: :json
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    folder = BookmarkFolder.find(json["id"])
+    assert_equal 2, folder.notifiers.count
+    assert_includes folder.notifier_ids, garry.id
+    assert_includes folder.notifier_ids, admin.id
+  end
+
+  test "create with invalid notifier_id returns error" do
+    post admin_bookmark_folders_path, params: { name: "Bad Notifier", notifier_ids: [999999] }, as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "destroy non-existent folder returns 404" do
+    delete admin_bookmark_folder_path(id: 999999), as: :json
+    assert_response :not_found
+  end
+
   test "requires admin authentication" do
     sign_out
     post admin_bookmark_folders_path, params: { name: "Test" }, as: :json

@@ -3588,6 +3588,35 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_match 'data-bookmark-folders=', response.body
   end
 
+  test "pending view includes admin_users data attribute" do
+    get pending_admin_posts_path
+    assert_response :success
+    assert_match 'data-admin-users=', response.body
+  end
+
+  test "bookmark with multi-notifier folder sends email to each notifier" do
+    folder = bookmark_folders(:editor_review)
+    second_notifier = users(:admin_user)
+    folder.bookmark_folder_notifiers.create!(user: second_notifier)
+
+    assert_enqueued_emails 2 do
+      post bookmark_admin_post_path(@new_post), params: { bookmark_folder_id: folder.id }, as: :json
+    end
+    assert_response :success
+  end
+
+  test "update_bookmark changing folder triggers multi-notifier emails" do
+    folder = bookmark_folders(:editor_review)
+    second_notifier = users(:admin_user)
+    folder.bookmark_folder_notifiers.create!(user: second_notifier)
+    PostNote.create!(post: @new_post, author: @admin)
+
+    assert_enqueued_emails 2 do
+      patch update_bookmark_admin_post_path(@new_post), params: { bookmark_folder_id: folder.id }, as: :json
+    end
+    assert_response :success
+  end
+
   # ─── Draft Review Link ──────────────────────────────────
 
   test "review_link returns URL for draft post" do
