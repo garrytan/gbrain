@@ -374,9 +374,11 @@ class Admin::PostsController < Admin::BaseController
     note.assign_attributes(bookmark_params)
     note.save!
 
-    # Notify folder assignee on new folder assignment
-    if folder_changed && note.bookmark_folder&.notify_user
-      AdminMailer.bookmark_folder_assigned(note).deliver_later
+    # Notify all folder notifiers on new folder assignment
+    if folder_changed && note.bookmark_folder&.notifiers&.any?
+      note.bookmark_folder.notifiers.each do |notifier|
+        AdminMailer.bookmark_folder_assigned(note, notifier).deliver_later
+      end
     end
 
     respond_to do |format|
@@ -417,8 +419,10 @@ class Admin::PostsController < Admin::BaseController
     note.assign_attributes(bookmark_params)
     note.save!
 
-    if folder_changed && note.bookmark_folder&.notify_user
-      AdminMailer.bookmark_folder_assigned(note).deliver_later
+    if folder_changed && note.bookmark_folder&.notifiers&.any?
+      note.bookmark_folder.notifiers.each do |notifier|
+        AdminMailer.bookmark_folder_assigned(note, notifier).deliver_later
+      end
     end
 
     respond_to do |format|

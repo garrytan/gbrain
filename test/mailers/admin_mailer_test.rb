@@ -465,25 +465,27 @@ class AdminMailerTest < ActionMailer::TestCase
 
   # ─── Bookmark folder assigned ──────────────────────────
 
-  test "bookmark_folder_assigned sends to folder notify_user" do
+  test "bookmark_folder_assigned sends to specified recipient" do
     folder = bookmark_folders(:editor_review)
+    recipient = users(:garry_tan)
     note = PostNote.create!(
       post: posts(:draft_post),
-      author: users(:garry_tan),
+      author: users(:admin_user),
       bookmark_folder: folder
     )
 
-    email = AdminMailer.bookmark_folder_assigned(note)
+    email = AdminMailer.bookmark_folder_assigned(note, recipient)
 
-    assert_equal [folder.notify_user.email_address], email.to
+    assert_equal [recipient.email_address], email.to
   end
 
   test "bookmark_folder_assigned subject includes folder name and post title" do
     folder = bookmark_folders(:editor_review)
     post_record = posts(:draft_post)
-    note = PostNote.create!(post: post_record, author: users(:garry_tan), bookmark_folder: folder)
+    recipient = users(:garry_tan)
+    note = PostNote.create!(post: post_record, author: users(:admin_user), bookmark_folder: folder)
 
-    email = AdminMailer.bookmark_folder_assigned(note)
+    email = AdminMailer.bookmark_folder_assigned(note, recipient)
 
     assert_includes email.subject, "Ready for Editor Review"
     assert_includes email.subject, post_record.title.truncate(60)
@@ -491,17 +493,18 @@ class AdminMailerTest < ActionMailer::TestCase
 
   test "bookmark_folder_assigned body includes post title and bookmarker name" do
     folder = bookmark_folders(:editor_review)
+    recipient = users(:garry_tan)
     note = PostNote.create!(
       post: posts(:draft_post),
-      author: users(:garry_tan),
+      author: users(:admin_user),
       bookmark_folder: folder
     )
 
-    email = AdminMailer.bookmark_folder_assigned(note)
+    email = AdminMailer.bookmark_folder_assigned(note, recipient)
     html = email.html_part.body.to_s
 
     assert_includes html, posts(:draft_post).title
-    assert_includes html, users(:garry_tan).name
+    assert_includes html, users(:admin_user).name
     assert_includes html, "Review Post"
   end
 

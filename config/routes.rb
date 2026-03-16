@@ -254,6 +254,7 @@ Rails.application.routes.draw do
       end
     end
     resources :chats, only: %i[index show]
+    resources :bookmark_folders, only: [:create, :destroy]
     resources :posts do
       member do
         patch :approve
