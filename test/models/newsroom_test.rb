@@ -49,6 +49,52 @@ class NewsroomTest < ActiveSupport::TestCase
     gl = newsrooms(:garrys_list)
     assert_includes gl.posts, posts(:published_post)
   end
+
+  test "theme returns a Newsroom::Theme" do
+    gl = newsrooms(:garrys_list)
+    assert_instance_of Newsroom::Theme, gl.theme
+  end
+
+  test "theme delegates to outlet module" do
+    gl = newsrooms(:garrys_list)
+    assert_equal Outlets::GarrysList.logo_dark, gl.theme.logo_dark
+    assert_equal Outlets::GarrysList.site_name, gl.theme.site_name
+    assert_equal Outlets::GarrysList.accent_color, gl.theme.accent_color
+  end
+end
+
+class NewsroomThemeTest < ActiveSupport::TestCase
+  test "GL theme has correct values" do
+    theme = Newsroom::Theme.new(Outlets::GarrysList)
+    assert_equal "logo-dark.png", theme.logo_dark
+    assert_equal "Garry's List", theme.site_name
+    assert_equal "#B04A32", theme.accent_color
+  end
+
+  test "RA theme has correct values" do
+    theme = Newsroom::Theme.new(Outlets::RootAccess)
+    assert_equal "logo-root-access-dark.png", theme.logo_dark
+    assert_equal "Root Access", theme.site_name
+    assert_equal "#fb651e", theme.accent_color
+  end
+
+  test "to_admin_css outputs CSS custom properties" do
+    theme = Newsroom::Theme.new(Outlets::GarrysList)
+    css = theme.to_admin_css
+    assert_includes css, ":root {"
+    assert_includes css, "--admin-sidebar-bg:"
+    assert_includes css, "--admin-content-bg:"
+    assert_includes css, "--admin-accent:"
+    assert_includes css, "--admin-text-primary:"
+  end
+
+  test "GL and RA produce different admin CSS" do
+    gl_css = Newsroom::Theme.new(Outlets::GarrysList).to_admin_css
+    ra_css = Newsroom::Theme.new(Outlets::RootAccess).to_admin_css
+    refute_equal gl_css, ra_css
+    assert_includes gl_css, "#2F2C27"   # GL sidebar
+    assert_includes ra_css, "#0a0a0a"   # RA sidebar
+  end
 end
 
 class PostNewsroomTest < ActiveSupport::TestCase
