@@ -246,6 +246,8 @@ class Admin::XThreadsController < Admin::BaseController
     json = render_thread_json_hash(@x_thread.reload)
     json[:org_cross_post_error] = org_cross_post_error if org_cross_post_error
     render json: json, status: :ok
+  rescue ArgumentError => e
+    render json: { error: e.message }, status: :unprocessable_entity
   end
 
   def retry_post
@@ -262,6 +264,8 @@ class Admin::XThreadsController < Admin::BaseController
     @x_thread.retry!
     XThreadPostJob.perform_later(@x_thread.id)
     render_thread_json(@x_thread.reload)
+  rescue ArgumentError => e
+    render json: { error: e.message }, status: :unprocessable_entity
   end
 
   def reset_to_draft
@@ -460,7 +464,7 @@ class Admin::XThreadsController < Admin::BaseController
 
     user = User.find_by(id: user_id)
     unless user&.admin? && user.social_connections.active.personal.x.exists?
-      raise ActiveRecord::RecordNotFound, "User ##{user_id} is not an eligible poster"
+      raise ArgumentError, "User ##{user_id} is not an eligible poster"
     end
     user
   end
