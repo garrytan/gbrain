@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.25.4.0] - 2026-03-16
+
+### Fixed
+- **Draft-ready email timing** — Email now fires after fact-check completes instead of before, so admins no longer click through to a spinner. `FactCheckJob` accepts `notify: true` keyword; `AutoFactCheckable` sends fallback email on enqueue failure or missing body.
+
+### Added
+- **Rich draft-ready email** — Email includes word count, read time, generation tier, cost, channel tags, and color-coded fact-check summary (actionable/advisory/verified badges). Red items listed individually. Subject line shows "(N issues)" or "(clean)". Graceful degradation when no fact-check data available.
+
 ## [1.25.3.1] - 2026-03-16
 
 ### Fixed

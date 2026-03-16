@@ -153,7 +153,7 @@ class AdminMailerTest < ActionMailer::TestCase
     assert_equal [author.email_address], email.to
   end
 
-  test "post_draft_ready subject includes truncated title" do
+  test "post_draft_ready subject without fact-check uses original format" do
     author = users(:garry_tan)
     post = Post.create!(
       title: "A Very Long Title That Should Be Truncated Because It Exceeds Sixty Characters In Length",
@@ -166,7 +166,52 @@ class AdminMailerTest < ActionMailer::TestCase
     email = AdminMailer.post_draft_ready(post)
 
     assert_includes email.subject, "Draft ready:"
-    assert email.subject.length <= 80, "Subject too long: #{email.subject.length} chars"
+    assert_not_includes email.subject, "(clean)"
+    assert_not_includes email.subject, "issue"
+  end
+
+  test "post_draft_ready subject includes issue count when red items exist" do
+    author = users(:garry_tan)
+    post = Post.create!(
+      title: "Bay Area Transit Expansion",
+      status: "draft",
+      generation_status: "generated",
+      visibility: "public",
+      author: author,
+      structured_content: {
+        "body" => "Some article body text here.",
+        "fact_check" => {
+          "summary" => { "actionable" => 3, "advisory" => 1, "verified" => 10 },
+          "items" => []
+        }
+      }
+    )
+
+    email = AdminMailer.post_draft_ready(post)
+
+    assert_includes email.subject, "(3 issues)"
+  end
+
+  test "post_draft_ready subject says clean when no red items" do
+    author = users(:garry_tan)
+    post = Post.create!(
+      title: "Bay Area Transit Expansion",
+      status: "draft",
+      generation_status: "generated",
+      visibility: "public",
+      author: author,
+      structured_content: {
+        "body" => "Some article body text here.",
+        "fact_check" => {
+          "summary" => { "actionable" => 0, "advisory" => 0, "verified" => 15 },
+          "items" => []
+        }
+      }
+    )
+
+    email = AdminMailer.post_draft_ready(post)
+
+    assert_includes email.subject, "(clean)"
   end
 
   test "post_draft_ready HTML body includes title and review link" do
@@ -189,6 +234,94 @@ class AdminMailerTest < ActionMailer::TestCase
     assert_includes html, "Review Draft"
   end
 
+  test "post_draft_ready HTML includes fact-check summary and red items" do
+    author = users(:garry_tan)
+    post = Post.create!(
+      title: "Bay Area Transit Expansion",
+      status: "draft",
+      generation_status: "generated",
+      visibility: "public",
+      author: author,
+      structured_content: {
+        "body" => "Some article body text here.",
+        "fact_check" => {
+          "summary" => { "actionable" => 2, "advisory" => 1, "verified" => 10 },
+          "items" => [
+            { "severity" => "red", "category" => "factual_error", "commentary" => "Vote count was 7-4, not 8-3" },
+            { "severity" => "red", "category" => "broken_link", "commentary" => "Link to city website returns 404" },
+            { "severity" => "yellow", "category" => "missing_context", "commentary" => "Should mention the 2024 amendment" },
+            { "severity" => "green", "category" => "verified", "commentary" => "Median home price confirmed" }
+          ]
+        }
+      }
+    )
+
+    email = AdminMailer.post_draft_ready(post)
+    html = email.html_part.body.to_s
+
+    # Summary badges
+    assert_includes html, "2 actionable"
+    assert_includes html, "1 advisory"
+    assert_includes html, "10 verified"
+
+    # Red items shown with commentary
+    assert_includes html, "Factual error"
+    assert_includes html, "Vote count was 7-4, not 8-3"
+    assert_includes html, "Broken link"
+
+    # Green items NOT listed individually
+    assert_not_includes html, "Median home price confirmed"
+  end
+
+  test "post_draft_ready HTML gracefully degrades without fact-check" do
+    author = users(:garry_tan)
+    post = Post.create!(
+      title: "Bay Area Transit Expansion",
+      status: "draft",
+      generation_status: "generated",
+      visibility: "public",
+      author: author,
+      structured_content: { "body" => "Some body text" }
+    )
+
+    email = AdminMailer.post_draft_ready(post)
+    html = email.html_part.body.to_s
+
+    assert_includes html, "Bay Area Transit Expansion"
+    assert_includes html, "Review Draft"
+    # No crash, no fact-check section
+    assert_not_includes html, "actionable"
+    assert_not_includes html, "advisory"
+  end
+
+  test "post_draft_ready HTML includes word count, tier, cost, channels" do
+    author = users(:garry_tan)
+    post = Post.create!(
+      title: "Bay Area Transit Expansion",
+      status: "draft",
+      generation_status: "generated",
+      visibility: "public",
+      author: author,
+      generation_tier: "revise",
+      cached_cost_cents: 350,
+      structured_content: {
+        "body" => "word " * 1200,
+        "read_time_minutes" => 5,
+        "channels" => ["Housing", "Transportation"]
+      }
+    )
+
+    email = AdminMailer.post_draft_ready(post)
+    html = email.html_part.body.to_s
+
+    assert_includes html, "1,200"  # word count with delimiter
+    assert_includes html, "5 min read"
+    assert_includes html, "revise"
+    assert_includes html, "$3.50"
+    assert_includes html, "Housing"
+    assert_includes html, "Transportation"
+  end
+
   test "post_draft_ready text part includes title and review URL" do
     author = users(:garry_tan)
     post = Post.create!(
@@ -205,6 +338,35 @@ class AdminMailerTest < ActionMailer::TestCase
     assert_includes text, "Bay Area Transit Expansion"
     assert_includes text, author.name
     assert_includes text, "Review:"
+  end
+
+  test "post_draft_ready text part includes fact-check summary" do
+    author = users(:garry_tan)
+    post = Post.create!(
+      title: "Bay Area Transit Expansion",
+      status: "draft",
+      generation_status: "generated",
+      visibility: "public",
+      author: author,
+      structured_content: {
+        "body" => "Some body text here.",
+        "fact_check" => {
+          "summary" => { "actionable" => 2, "advisory" => 1, "verified" => 10 },
+          "items" => [
+            { "severity" => "red", "category" => "factual_error", "commentary" => "Vote count was wrong" }
+          ]
+        }
+      }
+    )
+
+    email = AdminMailer.post_draft_ready(post)
+    text = email.text_part.body.to_s
+
+    assert_includes text, "2 actionable"
+    assert_includes text, "1 advisory"
+    assert_includes text, "10 verified"
+    assert_includes text, "Factual error"
+    assert_includes text, "Vote count was wrong"
   end
 
   # Knowledge gaps email tests

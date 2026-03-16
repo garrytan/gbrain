@@ -15,6 +15,18 @@
     <td style="padding: 6px 0; color: #7A7570;">Author</td>
     <td style="padding: 6px 0; color: #2F2C27;"><%= @author.name %></td>
   </tr>
+  <% if @word_count %>
+    <tr>
+      <td style="padding: 6px 0; color: #7A7570;">Words</td>
+      <td style="padding: 6px 0; color: #2F2C27;"><%= number_with_delimiter(@word_count) %><% if @read_time %> &middot; <%= @read_time %> min read<% end %></td>
+    </tr>
+  <% end %>
+  <% if @generation_tier.present? %>
+    <tr>
+      <td style="padding: 6px 0; color: #7A7570;">Tier</td>
+      <td style="padding: 6px 0; color: #2F2C27;"><%= @generation_tier %><% if @cost && @cost > 0 %> &middot; $<%= format("%.2f", @cost / 100.0) %><% end %></td>
+    </tr>
+  <% end %>
 </table>
 
 <% if @post.tldr.present? %>
@@ -24,18 +36,47 @@
   </div>
 <% end %>
 
-<%
-  meta = begin
-    JSON.parse(@post.generation_response).dig("meta") if @post.generation_response.present?
-  rescue
-    nil
-  end
-  confidence = meta&.dig("confidence")
-%>
-<% if confidence.present? %>
+<% if @fact_check.present? %>
+  <%
+    summary = @fact_check["summary"] || {}
+    green_count = summary["verified"] || summary["green"] || 0
+    yellow_count = summary["advisory"] || summary["yellow"] || 0
+    red_count = summary["actionable"] || summary["red"] || 0
+    red_items = Array(@fact_check["items"]).select { |i| i["severity"] == "red" }
+  %>
   <div style="margin-bottom: 24px;">
-    <span style="color: #7A7570; font-size: 13px;">Confidence</span><br>
-    <span style="font-size: 18px; font-weight: 700; color: #2F2C27;"><%= confidence %></span>
+    <div style="margin-bottom: 12px;">
+      <% if red_count > 0 %>
+        <span style="display: inline-block; padding: 3px 10px; border-radius: 4px; font-size: 12px; font-weight: 700; background: #FEE2E2; color: #DC2626;"><%= red_count %> actionable</span>
+      <% end %>
+      <% if yellow_count > 0 %>
+        <span style="display: inline-block; padding: 3px 10px; border-radius: 4px; font-size: 12px; font-weight: 700; background: #FEF9C3; color: #CA8A04;"><%= yellow_count %> advisory</span>
+      <% end %>
+      <% if green_count > 0 %>
+        <span style="display: inline-block; padding: 3px 10px; border-radius: 4px; font-size: 12px; font-weight: 700; background: #DCFCE7; color: #166534;"><%= green_count %> verified</span>
+      <% end %>
+    </div>
+
+    <% if red_items.any? %>
+      <table style="width: 100%; border-collapse: collapse;">
+        <% red_items.each do |item| %>
+          <tr style="border-bottom: 1px solid #FEE2E2;">
+            <td style="padding: 8px 0; vertical-align: top; width: 100px;">
+              <span style="display: inline-block; padding: 2px 6px; border-radius: 3px; font-size: 11px; font-weight: 600; background: #FEE2E2; color: #DC2626;"><%= item["category"]&.humanize %></span>
+            </td>
+            <td style="padding: 8px 0; color: #2F2C27; font-size: 13px; line-height: 1.4;"><%= item["commentary"]&.truncate(120) %></td>
+          </tr>
+        <% end %>
+      </table>
+    <% end %>
+  </div>
+<% end %>
+
+<% if @channels.present? && Array(@channels).any? %>
+  <div style="margin-bottom: 24px;">
+    <% Array(@channels).each do |channel| %>
+      <span style="display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; background: #F5F3F0; color: #7A7570; margin-right: 4px; margin-bottom: 4px;"><%= channel %></span>
+    <% end %>
   </div>
 <% end %>
 

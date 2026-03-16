@@ -6,10 +6,29 @@ Title: <%= @post.title %>
 Subtitle: <%= @post.subtitle %>
 <% end %>
 Author: <%= @author.name %>
+<% if @word_count %>
+Words: <%= @word_count %><% if @read_time %> · <%= @read_time %> min read<% end %>
+<% end %>
+<% if @generation_tier.present? %>
+Tier: <%= @generation_tier %><% if @cost && @cost > 0 %> · $<%= format("%.2f", @cost / 100.0) %><% end %>
+<% end %>
 
 <% if @post.tldr.present? %>
 TL;DR:
 <%= @post.tldr.truncate(300) %>
+<% end %>
+
+<% if @fact_check.present? %>
+<% summary = @fact_check["summary"] || {} %>
+Fact-Check: <%= summary["actionable"] || summary["red"] || 0 %> actionable, <%= summary["advisory"] || summary["yellow"] || 0 %> advisory, <%= summary["verified"] || summary["green"] || 0 %> verified
+<% red_items = Array(@fact_check["items"]).select { |i| i["severity"] == "red" } %>
+<% red_items.each do |item| %>
+  - [<%= item["category"]&.humanize %>] <%= item["commentary"]&.truncate(120) %>
+<% end %>
+<% end %>
+
+<% if @channels.present? && Array(@channels).any? %>
+Channels: <%= Array(@channels).join(", ") %>
 <% end %>
 
 Review: <%= @review_url %>

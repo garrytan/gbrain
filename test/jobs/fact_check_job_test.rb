@@ -1,6 +1,8 @@
 require "test_helper"
 
 class FactCheckJobTest < ActiveJob::TestCase
+  include ActionMailer::TestHelper
+
   setup do
     @admin = users(:admin_user)
 
@@ -166,6 +168,42 @@ class FactCheckJobTest < ActiveJob::TestCase
     run = ProcessingRun.where(post: @post).last
     assert_equal "timeout", run.status
     assert_equal "timeout", run.final_step
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # NOTIFY FLAG — EMAIL AFTER FACT-CHECK
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "notify true sends draft-ready email on success" do
+    assert_emails 1 do
+      FactCheckJob.perform_now(@post.id, previous_status: "generated", notify: true)
+    end
+  end
+
+  test "notify false (default) does not send email" do
+    assert_no_emails do
+      FactCheckJob.perform_now(@post.id, previous_status: "generated")
+    end
+  end
+
+  test "notify true does not send email on timeout" do
+    FactCheckService.any_instance.unstub(:check)
+    FactCheckService.any_instance.stubs(:check).raises(Timeout::Error, "execution expired")
+
+    assert_no_emails do
+      FactCheckJob.perform_now(@post.id, previous_status: "generated", notify: true)
+    end
+  end
+
+  test "notify true does not send email on error" do
+    FactCheckService.any_instance.unstub(:check)
+    FactCheckService.any_instance.stubs(:check).raises(StandardError, "API error")
+
+    assert_no_emails do
+      assert_raises StandardError do
+        FactCheckJob.perform_now(@post.id, previous_status: "generated", notify: true)
+      end
+    end
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

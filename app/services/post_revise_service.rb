@@ -166,7 +166,6 @@ class PostReviseService
       end
       save_channel_classifications(@post, structured[:channels], replace: true)
       auto_regenerate_x_thread!(@post, reason: "Superseded by post revision")
-      AdminMailer.post_draft_ready(@post).deliver_later
 
     rescue PostResearchService::ResearchFailedError => e
       @post.update!(generation_status: :failed, async_job_type: nil, async_job_started_at: nil)

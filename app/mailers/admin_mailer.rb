@@ -18,7 +18,25 @@ class AdminMailer < ApplicationMailer
     @post = post
     @author = post.author
     @review_url = edit_admin_post_url(post)
-    mail(to: @author.email_address, subject: "Draft ready: #{post.title.truncate(60)}")
+    @fact_check = post.structured_content&.dig("fact_check")
+    @word_count = post.structured_content&.dig("body")&.split&.size
+    @read_time = post.structured_content&.dig("read_time_minutes")
+    @cost = post.cached_cost_cents
+    @generation_tier = post.generation_tier
+    @channels = post.structured_content&.dig("channels")
+
+    subject = if @fact_check.present?
+      red_count = @fact_check.dig("summary", "actionable") || @fact_check.dig("summary", "red") || 0
+      if red_count > 0
+        "Draft ready (#{red_count} #{"issue".pluralize(red_count)}): #{post.title.truncate(50)}"
+      else
+        "Draft ready (clean): #{post.title.truncate(50)}"
+      end
+    else
+      "Draft ready: #{post.title.truncate(60)}"
+    end
+
+    mail(to: @author.email_address, subject: subject)
   end
 
   def ip_block_report(report)

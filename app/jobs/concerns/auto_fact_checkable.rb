@@ -15,18 +15,22 @@ module AutoFactCheckable
   private
 
   def enqueue_auto_fact_check!
-    return unless @post.structured_content&.dig("body").present?
+    unless @post.structured_content&.dig("body").present?
+      AdminMailer.post_draft_ready(@post).deliver_later
+      return
+    end
 
     @post.update!(
       generation_status: "fact_checking",
       async_job_type: "fact_checking",
       async_job_started_at: Time.current
     )
-    FactCheckJob.perform_later(@post.id, previous_status: "generated")
+    FactCheckJob.perform_later(@post.id, previous_status: "generated", notify: true)
   rescue => e
     Rails.logger.error("[#{self.class.name}] Auto fact-check enqueue failed for Post##{@post&.id}: #{e.class}: #{e.message}")
     unless @post&.update(generation_status: "generated", async_job_type: nil, async_job_started_at: nil)
       Rails.logger.error("[#{self.class.name}] Auto fact-check rollback also failed for Post##{@post&.id} — post may be stuck in fact_checking")
     end
+    AdminMailer.post_draft_ready(@post).deliver_later
   end
 end

@@ -350,7 +350,7 @@ class PostRegenerationJobTest < ActiveJob::TestCase
   test "enqueues FactCheckJob after successful regeneration" do
     @post.update!(structured_content: { "body" => "San Francisco voted 8-3 on housing policy." })
 
-    assert_enqueued_with(job: FactCheckJob, args: [@post.id, { previous_status: "generated" }]) do
+    assert_enqueued_with(job: FactCheckJob, args: [@post.id, { previous_status: "generated", notify: true }]) do
       PostRegenerationJob.perform_now(@post.id)
     end
 

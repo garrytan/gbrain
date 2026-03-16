@@ -79,8 +79,7 @@ class PostRegenerationService
       # Phase 4: Auto-regenerate X thread (non-fatal, non-blocking)
       auto_regenerate_x_thread!(@post)
 
-      # Email author when generation completes (skip Part A of LFG→MEGA chain)
-      AdminMailer.post_draft_ready(@post).deliver_later unless @preserve_async_fields
+      # Email moved to FactCheckJob (fires after auto fact-check completes via AutoFactCheckable)
 
     rescue PostResearchService::ResearchFailedError => e
       # Research phase incomplete

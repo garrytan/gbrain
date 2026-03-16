@@ -23,8 +23,9 @@ class FactCheckJob < ApplicationJob
     "FactCheckJob(Post##{post_id})"
   end
 
-  def perform(post_id, previous_status: "generated")
+  def perform(post_id, previous_status: "generated", notify: false)
     @previous_status = previous_status
+    @notify = notify
     @post = Post.find(post_id)
     body = @post.structured_content&.dig("body")
 
@@ -70,6 +71,8 @@ class FactCheckJob < ApplicationJob
       @post.async_job_started_at = nil
       @post.save!
     end
+
+    AdminMailer.post_draft_ready(@post).deliver_later if @notify
 
     log "FactCheckJob complete for Post##{@post.id}"
     teardown_file_logging
