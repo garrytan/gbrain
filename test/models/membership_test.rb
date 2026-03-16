@@ -363,6 +363,52 @@ class MembershipTest < ActiveSupport::TestCase
     assert_equal 1, outbound.length, "Only sent emails should appear in thread"
   end
 
+  test "conversation_thread orders by step sequence, not created_at" do
+    membership = @user.create_membership!(status: "draft", membership_version: Membership::VERSION_CONVERSATIONAL)
+
+    # step_1 sent yesterday
+    step1 = UserEmail.create!(user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "sent", generated_body: "Email 1", sent_at: 2.days.ago)
+    conv_id = step1.conversation_id
+    membership.update!(outreach_conversation_id: conv_id)
+
+    # step_2 draft created BEFORE the reply (simulates pre-generation),
+    # but sent AFTER the reply
+    step2 = UserEmail.create!(user: @user, email_type: "outreach", outreach_step: "step_2",
+      status: "sent", conversation_id: conv_id, generated_body: "Email 2",
+      created_at: 1.day.ago - 1.hour, sent_at: 12.hours.ago)
+
+    # Reply arrives between step_1 sent and step_2 sent
+    reply = UserReply.create!(user: @user, conversation_id: conv_id,
+      raw_body: "Thanks!", created_at: 1.day.ago, from_email: "test@example.com")
+
+    thread = membership.conversation_thread
+    assert_equal 3, thread.length
+    assert_equal :outbound, thread[0][:type], "First should be step_1"
+    assert_equal "step_1", thread[0][:step]
+    assert_equal :inbound, thread[1][:type], "Second should be the reply"
+    assert_equal :outbound, thread[2][:type], "Third should be step_2"
+    assert_equal "step_2", thread[2][:step]
+  end
+
+  test "conversation_thread includes replies before first outbound" do
+    membership = @user.create_membership!(status: "draft", membership_version: Membership::VERSION_CONVERSATIONAL)
+
+    step1 = UserEmail.create!(user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "sent", generated_body: "Email 1", sent_at: 1.day.ago)
+    conv_id = step1.conversation_id
+    membership.update!(outreach_conversation_id: conv_id)
+
+    # Cold inbound reply that arrived before step_1 was sent
+    UserReply.create!(user: @user, conversation_id: conv_id,
+      raw_body: "I applied!", created_at: 2.days.ago, from_email: "test@example.com")
+
+    thread = membership.conversation_thread
+    assert_equal 2, thread.length
+    assert_equal :inbound, thread[0][:type], "Early reply should come first"
+    assert_equal :outbound, thread[1][:type], "Outbound should come after"
+  end
+
   test "auto_generate_first_outreach fires on v2 submit" do
     flag = FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }
     flag.update!(enabled: true)
