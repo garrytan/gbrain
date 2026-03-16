@@ -3596,7 +3596,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
   test "bookmark with multi-notifier folder sends email to each notifier" do
     folder = bookmark_folders(:editor_review)
-    second_notifier = users(:admin_user)
+    second_notifier = users(:verified_user)
     folder.bookmark_folder_notifiers.create!(user: second_notifier)
 
     assert_enqueued_emails 2 do
@@ -3607,7 +3607,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
   test "update_bookmark changing folder triggers multi-notifier emails" do
     folder = bookmark_folders(:editor_review)
-    second_notifier = users(:admin_user)
+    second_notifier = users(:verified_user)
     folder.bookmark_folder_notifiers.create!(user: second_notifier)
     PostNote.create!(post: @new_post, author: @admin)
 
