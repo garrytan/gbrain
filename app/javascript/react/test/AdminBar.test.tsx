@@ -3029,7 +3029,6 @@ describe('Bookmark folder dropdown in AdminBar', () => {
     it('shows folder select with + New Folder option when bookmarked', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({
-        bookmarked: true,
         my_bookmark: true,
         bookmark: { id: 1, body: '', priority: null, bookmark_folder_id: null },
         bookmark_folders: bookmarkFolders,
@@ -3055,7 +3054,6 @@ describe('Bookmark folder dropdown in AdminBar', () => {
     it('shows new folder form when + New Folder is selected', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({
-        bookmarked: true,
         my_bookmark: true,
         bookmark: { id: 1, body: '', priority: null, bookmark_folder_id: null },
         bookmark_folders: bookmarkFolders,
@@ -3090,7 +3088,6 @@ describe('Bookmark folder dropdown in AdminBar', () => {
     it('shows admin users when notify checkbox is checked in AdminBar form', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({
-        bookmarked: true,
         my_bookmark: true,
         bookmark: { id: 1, body: '', priority: null, bookmark_folder_id: null },
         bookmark_folders: bookmarkFolders,
@@ -3127,7 +3124,6 @@ describe('Bookmark folder dropdown in AdminBar', () => {
     it('cancel closes the form in AdminBar', async () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({
-        bookmarked: true,
         my_bookmark: true,
         bookmark: { id: 1, body: '', priority: null, bookmark_folder_id: null },
         bookmark_folders: bookmarkFolders,

@@ -1010,7 +1010,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     post post_now_admin_x_thread_path(@thread, format: :json),
       params: { post_as_user_id: regular.id }
 
-    assert_response :not_found
+    assert_response :unprocessable_entity
   end
 
   test "post_now with post_as_user_id rejects user without X connection" do
@@ -1021,7 +1021,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     post post_now_admin_x_thread_path(@thread, format: :json),
       params: { post_as_user_id: other_admin.id }
 
-    assert_response :not_found
+    assert_response :unprocessable_entity
   end
 
   test "schedule with post_as_user_id sets posted_by" do
