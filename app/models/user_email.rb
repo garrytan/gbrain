@@ -111,10 +111,6 @@ class UserEmail < ApplicationRecord
     update!(status: "failed", error_message: error.to_s.truncate(1000))
   end
 
-  def mark_cancelled!
-    update!(status: "cancelled")
-  end
-
   # Reset edits back to generated text
   def reset_to_generated!
     update!(final_subject: nil, final_body: nil, diff: nil)

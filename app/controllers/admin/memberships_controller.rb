@@ -15,7 +15,7 @@ class Admin::MembershipsController < Admin::BaseController
     # Batch preload exchange counts for v2 members
     conversation_ids = @memberships.select(&:v2?).filter_map(&:outreach_conversation_id)
     outbound = conversation_ids.any? ?
-      UserEmail.where(conversation_id: conversation_ids, status: "sent").group(:conversation_id).count : {}
+      UserEmail.where(conversation_id: conversation_ids, status: %w[approved sent]).group(:conversation_id).count : {}
     inbound = conversation_ids.any? ?
       UserReply.where(conversation_id: conversation_ids).group(:conversation_id).count : {}
     @exchange_counts = @memberships.each_with_object({}) do |m, h|

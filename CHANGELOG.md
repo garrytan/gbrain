@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.25.2.1] - 2026-03-15
+
+### Fixed
+- **Outreach regeneration blocked by cancelled emails** — Generator's reuse query included `cancelled` status, so deleting a draft then clicking "Generate" returned the cancelled email instead of creating a new one. Removed `cancelled` from reuse query; frontend `suppressAutoGenerateRef` already guards auto-generation.
+- **Exchange count mismatch between index and review** — Index page counted only `sent` emails while review page counted `approved` + `sent`. Aligned index to include both statuses.
+
+### Removed
+- **Dead `mark_cancelled!` method** on `UserEmail` — controller uses `update_all` directly for atomicity; method was never called.
+
 ## [1.25.2.0] - 2026-03-15
 
 ### Fixed

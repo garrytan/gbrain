@@ -154,7 +154,7 @@ class OutreachEmailGeneratorTest < ActiveSupport::TestCase
     assert_includes prompt_captured, "What issues matter to you?"
   end
 
-  test "skips cancelled email and does not recreate (T9)" do
+  test "creates new email when cancelled one exists (T9)" do
     cancelled = UserEmail.create!(
       user: @user,
       email_type: "outreach",
@@ -162,12 +162,19 @@ class OutreachEmailGeneratorTest < ActiveSupport::TestCase
       status: "cancelled"
     )
 
-    # Should find the cancelled record and bail — no LLM call
-    AnthropicAdapter.any_instance.expects(:chat).never
+    AnthropicAdapter.any_instance.stubs(:chat).returns({
+      content: "",
+      tool_use: [{
+        name: "write_outreach_email",
+        input: { subject: "Fresh draft", body: "New content\n\n-Garry" }
+      }],
+      usage: { input_tokens: 1000, output_tokens: 100 }
+    })
 
     email = OutreachEmailGenerator.new(@user, step: "step_1").generate!
 
-    assert_equal cancelled.id, email.id
-    assert_equal "cancelled", email.status
+    assert_not_equal cancelled.id, email.id
+    assert_equal "generated", email.status
+    assert_equal "Fresh draft", email.generated_subject
   end
 end
