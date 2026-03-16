@@ -74,6 +74,13 @@ interface XThread {
   writing_voice_id: number | null;
 }
 
+interface EligiblePoster {
+  id: number;
+  name: string;
+  username: string;
+  avatar_url: string | null;
+}
+
 interface XConnection {
   connected: boolean;
   has_valid_token: boolean;
@@ -1319,6 +1326,8 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
   const [modeChangeLoading, setModeChangeLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [voiceId, setVoiceId] = useState<number | null>(initialVoiceId);
+  const [eligiblePosters, setEligiblePosters] = useState<EligiblePoster[]>([]);
+  const [selectedPosterId, setSelectedPosterId] = useState<number | null>(null);
 
   // ─── Dynamic account labels (from connection data) ──────────
   const personalUsername = xConnection?.username ? `@${xConnection.username}` : 'Personal account';
@@ -1358,6 +1367,17 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
   const targetConnection = thread.target_account === 'org' ? orgConnection : xConnection;
   const postDisabled = isGenerating || thread.tweets.length === 0 ||
     !targetConnection?.connected || !targetConnection?.has_valid_token;
+
+  // Default selectedPosterId to current user's connection when eligible posters load
+  useEffect(() => {
+    if (eligiblePosters.length > 0 && selectedPosterId === null) {
+      // Prefer the current user's connection (matching xConnection.username)
+      const currentUserPoster = xConnection?.username
+        ? eligiblePosters.find(p => p.username === xConnection.username)
+        : null;
+      setSelectedPosterId(currentUserPoster?.id ?? eligiblePosters[0].id);
+    }
+  }, [eligiblePosters, selectedPosterId, xConnection]);
 
   // ─── Drag-to-reorder sensors ──────────────────────────────────
   const sensors = useSensors(
@@ -1478,6 +1498,7 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
       setThreadList(data.threads || []);
       if (data.x_connection) setXConnection(data.x_connection);
       if (data.org_connection) setOrgConnection(data.org_connection);
+      if (data.eligible_posters) setEligiblePosters(data.eligible_posters);
       return data.threads as ThreadListItem[];
     } catch (err) {
       console.error('Failed to load thread list:', err);
@@ -1498,6 +1519,8 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
       dispatch({ type: 'SET_THREAD', thread: data.thread });
       if (data.x_connection) setXConnection(data.x_connection);
       if (data.org_connection) setOrgConnection(data.org_connection);
+      if (data.eligible_posters) setEligiblePosters(data.eligible_posters);
+      if (data.thread.posted_by_id) setSelectedPosterId(data.thread.posted_by_id);
       setDirection(data.thread.direction || '');
       setPostingMode(data.thread.posting_mode || 'auto');
       setVoiceId(data.thread.writing_voice_id ?? null);
@@ -1887,9 +1910,13 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
     }
     setScheduleLoading(true);
     try {
-      const data = await apiCall(threadActionUrl('schedule'), 'POST', {
+      const scheduleBody: Record<string, unknown> = {
         scheduled_at: localDatetimeToISO(scheduledAt),
-      });
+      };
+      if (selectedPosterId && thread.target_account !== 'org') {
+        scheduleBody.post_as_user_id = selectedPosterId;
+      }
+      const data = await apiCall(threadActionUrl('schedule'), 'POST', scheduleBody);
       dispatch({ type: 'SET_THREAD', thread: data.thread });
       if (data.x_connection) setXConnection(data.x_connection);
       showToast('Scheduled');
@@ -1898,7 +1925,7 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
     } finally {
       setScheduleLoading(false);
     }
-  }, [apiCall, threadActionUrl, scheduledAt, showToast]);
+  }, [apiCall, threadActionUrl, scheduledAt, showToast, selectedPosterId, thread.target_account]);
 
   const handleUnschedule = useCallback(async () => {
     setScheduleLoading(true);
@@ -1916,13 +1943,25 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
   }, [apiCall, threadActionUrl, showToast]);
 
   const handlePostNow = useCallback(async () => {
-    const accountLabel = thread.target_account === 'org' ? orgUsername : personalUsername;
+    let accountLabel: string;
+    if (thread.target_account === 'org') {
+      accountLabel = orgUsername;
+    } else if (selectedPosterId && eligiblePosters.length > 1) {
+      const poster = eligiblePosters.find(p => p.id === selectedPosterId);
+      accountLabel = poster ? `@${poster.username}` : personalUsername;
+    } else {
+      accountLabel = personalUsername;
+    }
     if (!window.confirm(`Post this thread to X as ${accountLabel} now?`)) return;
     setPostNowLoading(true);
     try {
       // Use retry_post for failed threads (post_now! raises for failed status)
       const action = thread.status === 'failed' ? 'retry_post' : 'post_now';
-      const data = await apiCall(threadActionUrl(action), 'POST');
+      const body: Record<string, unknown> = {};
+      if (selectedPosterId && thread.target_account !== 'org') {
+        body.post_as_user_id = selectedPosterId;
+      }
+      const data = await apiCall(threadActionUrl(action), 'POST', body);
       dispatch({ type: 'SET_THREAD', thread: data.thread });
       if (data.x_connection) setXConnection(data.x_connection);
       if (data.org_connection) setOrgConnection(data.org_connection);
@@ -1933,7 +1972,7 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
     } finally {
       setPostNowLoading(false);
     }
-  }, [apiCall, threadActionUrl, thread.target_account, thread.status, showToast, fetchThreadList]);
+  }, [apiCall, threadActionUrl, thread.target_account, thread.status, showToast, fetchThreadList, selectedPosterId, eligiblePosters, personalUsername, orgUsername]);
 
   const handleResetToDraft = useCallback(async () => {
     if (!window.confirm('Reset this thread to draft? This clears all posting data so you can re-post.')) return;
@@ -2217,6 +2256,28 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
       {/* Actions — draft/scheduled */}
       {(thread.status === 'draft' || thread.status === 'scheduled') && (
         <div style={{ padding: '16px', borderBottom: `1px solid ${X_BORDER}` }}>
+          {/* Post as selector — shown for personal threads when multiple admins have X connections */}
+          {thread.target_account !== 'org' && eligiblePosters.length >= 1 && (
+            <div style={{ marginBottom: '12px' }}>
+              <div style={{ fontSize: '11px', fontWeight: 600, color: X_TEXT_SECONDARY, letterSpacing: '0.05em', textTransform: 'uppercase', marginBottom: '6px' }}>
+                Post as
+              </div>
+              <select
+                value={selectedPosterId ?? ''}
+                onChange={(e) => setSelectedPosterId(e.target.value ? parseInt(e.target.value, 10) : null)}
+                style={{
+                  width: '100%', fontSize: '13px', border: `1px solid ${X_BORDER}`, borderRadius: '8px',
+                  padding: '8px 10px', background: 'transparent', color: X_TEXT, fontFamily: X_FONT,
+                  outline: 'none', colorScheme: 'dark', boxSizing: 'border-box',
+                }}
+              >
+                {eligiblePosters.map(p => (
+                  <option key={p.id} value={p.id}>@{p.username} ({p.name})</option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {/* Primary action — single dynamic button (auto + single mode) */}
           {(postingMode === 'auto' || postingMode === 'single') && (
             <>

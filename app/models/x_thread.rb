@@ -354,7 +354,9 @@ class XThread < ApplicationRecord
       org_last_error: org_last_error,
       stale: stale?,
       updated_at: updated_at.iso8601,
-      writing_voice_id: writing_voice_id
+      writing_voice_id: writing_voice_id,
+      posted_by_id: posted_by_id,
+      posted_by_username: posted_by&.social_connections&.active&.personal&.x&.first&.username
     )
   end
 
