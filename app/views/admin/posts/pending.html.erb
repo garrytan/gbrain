@@ -29,6 +29,7 @@
       data-bookmarked-filter="<%= @bookmarked_filter ? '1' : '0' %>"
       data-tier-counts="<%= @filter_counts.to_json %>"
       data-bookmarked-count="<%= @bookmarked_count %>"
+      data-bookmark-folders="<%= BookmarkFolder.order(:id).map { |f| { id: f.id, name: f.name } }.to_json %>"
       data-posts="<%= @posts.map { |p|
         fc = p.structured_content&.dig("fact_check")
         fc_summary = fc ? { status: fc["status"], actionable: fc.dig("summary", "actionable") || 0, advisory: fc.dig("summary", "advisory") || 0, red: fc.dig("summary", "red") || 0, yellow: fc.dig("summary", "yellow") || 0 } : nil
@@ -44,8 +45,9 @@
           fact_check_summary: fc_summary,
           fact_check_url: fact_check_admin_post_path(p),
           cached_cost_cents: p.cached_cost_cents,
-          bookmarked: p.bookmarked_by?(current_user),
-          bookmark: p.bookmark_for(current_user)&.then { |n| { id: n.id, body: n.body, priority: n.priority, resolved_at: n.resolved_at&.iso8601, created_at: n.created_at.iso8601 } }
+          bookmarked: p.post_notes.any?,
+          bookmarks: p.post_notes.map { |n| { id: n.id, body: n.body, priority: n.priority, resolved_at: n.resolved_at&.iso8601, created_at: n.created_at.iso8601, author_name: n.author.first_name, folder: n.bookmark_folder ? { id: n.bookmark_folder.id, name: n.bookmark_folder.name } : nil } },
+          my_bookmark: p.bookmarked_by?(current_user)
         }
       }.to_json %>"
     ></div>

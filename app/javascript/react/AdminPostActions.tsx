@@ -9,13 +9,13 @@ declare global {
   }
 }
 
-/** Sticky-note style bookmark note */
-function PostItNote({ body, priority }: { body: string; priority?: number }) {
-  // Stable pseudo-random rotation based on body length
+/** Sticky-note style bookmark note — renders for all bookmarks, even without body */
+function PostItNote({ body, priority, authorName, folderName }: { body?: string; priority?: number; authorName?: string; folderName?: string }) {
+  // Stable pseudo-random rotation based on content length
   const rotation = useMemo(() => {
-    const seed = body.length % 7;
+    const seed = (body || authorName || '').length % 7;
     return (seed - 3) * 0.4; // range: -1.2 to +1.2 degrees
-  }, [body]);
+  }, [body, authorName]);
 
   return (
     <div
@@ -59,7 +59,20 @@ function PostItNote({ body, priority }: { body: string; priority?: number }) {
             {priority}
           </span>
         )}
-        {body.length > 120 ? `${body.slice(0, 120)}...` : body}
+        {body && (body.length > 120 ? `${body.slice(0, 120)}...` : body)}
+        {folderName && (
+          <span style={{ display: 'inline-block', fontSize: '10px', fontWeight: 600, fontStyle: 'normal', background: '#fbbf24', color: '#78350f', padding: '1px 5px', borderRadius: '3px', marginLeft: body ? '4px' : '0' }}>
+            {folderName}
+          </span>
+        )}
+        {authorName && (
+          <span style={{ display: 'flex', alignItems: 'center', gap: '3px', fontSize: '10px', fontWeight: 600, opacity: 0.6, marginTop: '2px', fontStyle: 'normal' }}>
+            <svg style={{ width: '10px', height: '10px', flexShrink: 0 }} fill="currentColor" viewBox="0 0 24 24">
+              <path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+            </svg>
+            {authorName}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -101,7 +114,24 @@ interface Post {
   } | null;
   cached_cost_cents?: number | null;
   bookmarked?: boolean;
-  bookmark?: { id: number; body?: string; priority?: number; resolved_at?: string; created_at?: string } | null;
+  bookmarks?: Bookmark[];
+  my_bookmark?: boolean;
+  bookmark?: Bookmark | null;
+}
+
+interface BookmarkFolder {
+  id: number;
+  name: string;
+}
+
+interface Bookmark {
+  id: number;
+  body?: string;
+  priority?: number;
+  resolved_at?: string;
+  created_at?: string;
+  author_name?: string;
+  folder?: BookmarkFolder | null;
 }
 
 
@@ -185,16 +215,40 @@ interface AdminPostRowProps {
   post: Post;
   context: 'all' | 'published' | 'pending' | 'rejected' | 'archived';
   csrfToken: string;
+  bookmarkFolders?: BookmarkFolder[];
   onRemove?: () => void;
   onUpdate?: (post: Post) => void;
 }
 
-function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPostRowProps) {
+function AdminPostRow({ post, context, csrfToken, bookmarkFolders, onRemove, onUpdate }: AdminPostRowProps) {
   const [currentPost, setCurrentPost] = useState(post);
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [showFolderMenu, setShowFolderMenu] = useState(false);
+
+  const performBookmark = useCallback(async (folderId?: number) => {
+    setLoading('bookmark');
+    setError(null);
+    setShowFolderMenu(false);
+    try {
+      const body: Record<string, unknown> = {};
+      if (folderId) body.bookmark_folder_id = folderId;
+      const response = await fetch(`/admin/posts/${currentPost.id}/bookmark`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new Error(`Action failed: ${response.statusText}`);
+      const data = await response.json();
+      if (data.post) { setCurrentPost(data.post); onUpdate?.(data.post); }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Action failed');
+    } finally {
+      setLoading(null);
+    }
+  }, [currentPost.id, csrfToken, onUpdate]);
 
   const handleApprove = useCallback(() => {
     const fc = currentPost.fact_check_summary;
@@ -281,11 +335,6 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
     <tr id={`post_row_${currentPost.id}`} style={rowStyle}>
       <td className="px-3 py-2.5 border-b border-fog align-top">
         <div className="font-medium text-earth-dark flex items-start gap-1.5">
-          {currentPost.bookmarked && (
-            <svg className="h-3.5 w-3.5 text-amber-500 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 24 24">
-              <path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
-            </svg>
-          )}
           <a href={currentPost.view_url} target="_blank" rel="noopener noreferrer" className="text-bridge hover:underline">
             {currentPost.title}
           </a>
@@ -295,9 +344,9 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
             </span>
           )}
         </div>
-        {currentPost.bookmark?.body && (
-          <PostItNote body={currentPost.bookmark.body} priority={currentPost.bookmark.priority} />
-        )}
+        {currentPost.bookmarks?.map(b => (
+          <PostItNote key={b.id} body={b.body} priority={b.priority} authorName={b.author_name} folderName={b.folder?.name} />
+        ))}
         {currentPost.tldr && (
           <div className="text-xs text-hills mt-1" style={{ maxWidth: '400px' }}>
             {currentPost.tldr.length > 100 ? `${currentPost.tldr.slice(0, 100)}...` : currentPost.tldr}
@@ -398,27 +447,59 @@ function AdminPostRow({ post, context, csrfToken, onRemove, onUpdate }: AdminPos
           <span className="text-xs text-red-600 mr-2">{error}</span>
         )}
         <div className="flex items-center justify-end gap-2">
-          <button
-            onClick={() => performAction(
-              currentPost.bookmarked ? 'unbookmark' : 'bookmark',
-              currentPost.bookmarked ? 'DELETE' : 'POST'
+          <div className="relative">
+            <div className="inline-flex">
+              <button
+                onClick={() => currentPost.my_bookmark ? performAction('unbookmark', 'DELETE') : performBookmark()}
+                className={`inline-flex items-center justify-center px-2 py-1.5 text-xs transition-colors ${
+                  currentPost.my_bookmark
+                    ? 'bg-amber-100 text-amber-700 border border-amber-200 hover:bg-amber-200'
+                    : 'bg-fog text-hills border border-fog-dark hover:bg-fog-dark'
+                } ${bookmarkFolders?.length ? 'rounded-l border-r-0' : 'rounded'}`}
+                title={currentPost.my_bookmark ? 'Remove bookmark' : 'Bookmark'}
+                disabled={loading === 'bookmark' || loading === 'unbookmark'}
+              >
+                {loading === 'bookmark' || loading === 'unbookmark' ? (
+                  <Spinner />
+                ) : (
+                  <svg className="h-3.5 w-3.5" fill={currentPost.my_bookmark ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
+                  </svg>
+                )}
+              </button>
+              {bookmarkFolders && bookmarkFolders.length > 0 && (
+                <button
+                  onClick={() => setShowFolderMenu(!showFolderMenu)}
+                  className={`inline-flex items-center justify-center px-1 py-1.5 text-xs rounded-r transition-colors ${
+                    currentPost.my_bookmark
+                      ? 'bg-amber-100 text-amber-700 border border-amber-200 border-l-amber-300 hover:bg-amber-200'
+                      : 'bg-fog text-hills border border-fog-dark border-l-fog hover:bg-fog-dark'
+                  }`}
+                  title="Bookmark to folder"
+                >
+                  <svg className="h-3 w-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+                  </svg>
+                </button>
+              )}
+            </div>
+            {showFolderMenu && bookmarkFolders && (
+              <div
+                className="absolute right-0 top-full mt-1 bg-white border border-fog-dark rounded shadow-lg z-50 py-1 min-w-[180px]"
+                onMouseLeave={() => setShowFolderMenu(false)}
+              >
+                {bookmarkFolders.map(f => (
+                  <button
+                    key={f.id}
+                    onClick={() => performBookmark(f.id)}
+                    className="block w-full text-left px-3 py-1.5 text-xs text-earth-dark hover:bg-fog transition-colors"
+                  >
+                    {f.name}
+                  </button>
+                ))}
+              </div>
             )}
-            className={`inline-flex items-center justify-center px-2 py-1.5 text-xs rounded transition-colors ${
-              currentPost.bookmarked
-                ? 'bg-amber-100 text-amber-700 border border-amber-200 hover:bg-amber-200'
-                : 'bg-fog text-hills border border-fog-dark hover:bg-fog-dark'
-            }`}
-            title={currentPost.bookmarked ? 'Remove bookmark' : 'Bookmark'}
-            disabled={loading === 'bookmark' || loading === 'unbookmark'}
-          >
-            {loading === 'bookmark' || loading === 'unbookmark' ? (
-              <Spinner />
-            ) : (
-              <svg className="h-3.5 w-3.5" fill={currentPost.bookmarked ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
-              </svg>
-            )}
-          </button>
+          </div>
           <a href={currentPost.view_url} target="_blank" rel="noopener noreferrer" className={btnSecondary}>
             View
           </a>
@@ -681,11 +762,6 @@ function AdminPostCard({ post, context, csrfToken, onRemove, onUpdate }: AdminPo
       {/* Row 1: Title + status */}
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-1.5" style={{ flex: 1, minWidth: 0 }}>
-          {currentPost.bookmarked && (
-            <svg className="h-3.5 w-3.5 text-amber-500 flex-shrink-0 mt-0.5" fill="currentColor" viewBox="0 0 24 24">
-              <path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
-            </svg>
-          )}
           <a href={currentPost.edit_url} className="text-bridge hover:underline font-medium text-sm leading-snug">
             {currentPost.title}
           </a>
@@ -697,9 +773,9 @@ function AdminPostCard({ post, context, csrfToken, onRemove, onUpdate }: AdminPo
         </div>
         <div className="flex-shrink-0"><StatusBadge post={currentPost} /></div>
       </div>
-      {currentPost.bookmark?.body && (
-        <PostItNote body={currentPost.bookmark.body} priority={currentPost.bookmark.priority} />
-      )}
+      {currentPost.bookmarks?.map(b => (
+        <PostItNote key={b.id} body={b.body} priority={b.priority} authorName={b.author_name} folderName={b.folder?.name} />
+      ))}
 
       {/* Error context for failed generation */}
       {currentPost.generation_status === 'failed' && currentPost.last_error && (
@@ -772,6 +848,7 @@ interface AdminPostTableProps {
   initialPosts: Post[];
   context: 'all' | 'published' | 'pending' | 'rejected' | 'archived';
   csrfToken: string;
+  bookmarkFolders?: BookmarkFolder[];
   // Server-side filter state (pending context only)
   serverTierFilter?: TierFilter;
   serverBookmarkedFilter?: boolean;
@@ -848,7 +925,7 @@ function TierFilterPills({ value, bookmarked, counts, bookmarkedCount }: {
   );
 }
 
-function AdminPostTable({ initialPosts, context, csrfToken, serverTierFilter, serverBookmarkedFilter, serverTierCounts, serverBookmarkedCount }: AdminPostTableProps) {
+function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders, serverTierFilter, serverBookmarkedFilter, serverTierCounts, serverBookmarkedCount }: AdminPostTableProps) {
   const [posts, setPosts] = useState(initialPosts);
 
   const handleRemove = useCallback((postId: number) => {
@@ -902,6 +979,7 @@ function AdminPostTable({ initialPosts, context, csrfToken, serverTierFilter, se
                 post={post}
                 context={context}
                 csrfToken={csrfToken}
+                bookmarkFolders={bookmarkFolders}
                 onRemove={() => handleRemove(post.id)}
                 onUpdate={handleUpdate}
               />
@@ -918,6 +996,7 @@ function AdminPostTable({ initialPosts, context, csrfToken, serverTierFilter, se
             post={post}
             context={context}
             csrfToken={csrfToken}
+            bookmarkFolders={bookmarkFolders}
             onRemove={() => handleRemove(post.id)}
             onUpdate={handleUpdate}
           />
@@ -954,6 +1033,7 @@ function mountAdminPostTable(elementId: string) {
   const serverBookmarkedFilter = container.dataset.bookmarkedFilter === '1';
   const serverTierCounts = container.dataset.tierCounts ? JSON.parse(container.dataset.tierCounts) : undefined;
   const serverBookmarkedCount = container.dataset.bookmarkedCount ? parseInt(container.dataset.bookmarkedCount, 10) : undefined;
+  const bookmarkFolders: BookmarkFolder[] | undefined = container.dataset.bookmarkFolders ? JSON.parse(container.dataset.bookmarkFolders) : undefined;
 
   mountReactComponent(container, <AdminPostTable
     initialPosts={posts}
@@ -963,6 +1043,7 @@ function mountAdminPostTable(elementId: string) {
     serverBookmarkedFilter={serverBookmarkedFilter}
     serverTierCounts={serverTierCounts}
     serverBookmarkedCount={serverBookmarkedCount}
+    bookmarkFolders={bookmarkFolders}
   />, 'AdminPostTable');
 }
 

@@ -87,7 +87,8 @@ interface Post {
     yellow: number;
   } | null;
   bookmarked?: boolean;
-  bookmark?: { id: number; body?: string; priority?: number; resolved_at?: string; created_at?: string } | null;
+  bookmark?: { id: number; body?: string; priority?: number; resolved_at?: string; created_at?: string; bookmark_folder_id?: number | null } | null;
+  bookmark_folders?: { id: number; name: string }[];
   review_link_url?: string;
   draft_comments_count?: number;
   org_account_label?: string;
@@ -1315,13 +1316,15 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [bookmarkNoteOpen, setBookmarkNoteOpen] = useState(false);
   const [noteBody, setNoteBody] = useState(post.bookmark?.body || '');
   const [notePriority, setNotePriority] = useState<number | ''>(post.bookmark?.priority || '');
+  const [noteFolderId, setNoteFolderId] = useState<number | ''>(post.bookmark?.bookmark_folder_id || '');
   const [noteSaving, setNoteSaving] = useState(false);
 
   // Sync note state when bookmark data changes (e.g. after toggle)
   useEffect(() => {
     setNoteBody(post.bookmark?.body || '');
     setNotePriority(post.bookmark?.priority || '');
-  }, [post.bookmark?.body, post.bookmark?.priority]);
+    setNoteFolderId(post.bookmark?.bookmark_folder_id || '');
+  }, [post.bookmark?.body, post.bookmark?.priority, post.bookmark?.bookmark_folder_id]);
 
   const saveBookmarkNote = useCallback(async () => {
     setNoteSaving(true);
@@ -1329,11 +1332,12 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
       await performAction('update_bookmark', 'PATCH', {
         body: noteBody || null,
         priority: notePriority || null,
+        bookmark_folder_id: noteFolderId || null,
       });
     } finally {
       setNoteSaving(false);
     }
-  }, [performAction, noteBody, notePriority]);
+  }, [performAction, noteBody, notePriority, noteFolderId]);
 
   // Collapse/expand flyout — persisted in localStorage
   const [expanded, setExpanded] = useState(() => {
@@ -1662,6 +1666,21 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
                     Save
                   </button>
                 </div>
+                {post.bookmark_folders && post.bookmark_folders.length > 0 && (
+                  <div className="flex items-center gap-1 mt-1.5">
+                    <label className="text-[10px] opacity-60">Folder:</label>
+                    <select
+                      value={noteFolderId}
+                      onChange={(e) => setNoteFolderId(e.target.value ? Number(e.target.value) : '')}
+                      className="bg-black/30 border border-white/10 rounded px-1.5 py-0.5 text-[10px] text-white focus:outline-none focus:border-amber-500/50 flex-1"
+                    >
+                      <option value="">No folder</option>
+                      {post.bookmark_folders.map((f) => (
+                        <option key={f.id} value={f.id}>{f.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             )}
 
