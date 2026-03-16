@@ -1106,4 +1106,140 @@ class ProcessJobTest < ActiveSupport::TestCase
     assert slow_article.crawl_crawl_error?, "Expected crawl_error but was #{slow_article.crawl_status}"
     assert_match(/Timeout|execution expired/, slow_article.last_error)
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # ENSURE SAFETY NET: reset_stuck_post!
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "ensure resets stuck post to failed when no content" do
+    xpost = XPost.create!(
+      tweet_id: "test_ensure_fail_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Ensure test tweet",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_ensure_fail",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_ensure_fail", "text" => "Ensure test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Create a stuck post with no content
+    stuck_post = Post.create!(
+      content_bundle: @mock_bundle,
+      author: User.garry_tan,
+      title: "Draft: Tweet by @garrytan",
+      status: :draft,
+      generation_status: :generating,
+      structured_content: {}
+    )
+
+    # Make generate! return the stuck post as-is (still in generating status)
+    # This simulates PostGenerationService creating the post but failing during pipeline
+    PostGenerationService.any_instance.unstub(:generate!)
+    PostGenerationService.any_instance.stubs(:generate!).returns(stuck_post)
+
+    # step_5_generate will see generation_status != generated/edited → marks xpost failed
+    # But the post stays in "generating" status until ensure resets it
+    # Force the post back to generating (step_5_generate might update it)
+    stuck_post.update_columns(generation_status: "generating")
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    stuck_post.reload
+    assert_equal "failed", stuck_post.generation_status, "ensure should reset stuck post with no content to failed"
+  end
+
+  test "ensure resets stuck post to generated when has content" do
+    xpost = XPost.create!(
+      tweet_id: "test_ensure_gen_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Ensure test tweet with content",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_ensure_gen",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_ensure_gen", "text" => "Ensure test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Create a stuck post WITH content (body present)
+    stuck_post = Post.create!(
+      content_bundle: @mock_bundle,
+      author: User.garry_tan,
+      title: "Draft: Tweet by @garrytan",
+      status: :draft,
+      generation_status: :phase_2_write,
+      structured_content: { "body" => "This is the generated article body." }
+    )
+
+    # Return the stuck post as-is (still in phase_2_write)
+    PostGenerationService.any_instance.unstub(:generate!)
+    PostGenerationService.any_instance.stubs(:generate!).returns(stuck_post)
+    stuck_post.update_columns(generation_status: "phase_2_write")
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    stuck_post.reload
+    assert_equal "generated", stuck_post.generation_status, "ensure should reset stuck post with content to generated"
+  end
+
+  test "ensure no-ops when post is not stuck" do
+    xpost = XPost.create!(
+      tweet_id: "test_ensure_noop_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "Ensure noop test",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_ensure_noop",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_ensure_noop", "text" => "Noop test" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    # Create an already-generated post (not stuck)
+    generated_post = Post.create!(
+      content_bundle: @mock_bundle,
+      author: User.garry_tan,
+      title: "Already Generated",
+      status: :draft,
+      generation_status: :generated,
+      structured_content: { "body" => "Complete content." }
+    )
+
+    # Job succeeds normally
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    generated_post.reload
+    assert_equal "generated", generated_post.generation_status, "ensure should not touch already-generated posts"
+  end
+
+  test "ensure no-ops when xpost has no bundle" do
+    xpost = XPost.create!(
+      tweet_id: "test_ensure_nobundle_#{SecureRandom.hex(4)}",
+      author_username: "garrytan",
+      text: "No bundle test",
+      tweeted_at: Date.new(2025, 6, 1).to_time,
+      conversation_id: "conv_ensure_nobundle",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_ensure_nobundle", "text" => "No bundle" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: nil
+    )
+
+    # Should not raise — ensure safely skips when no bundle
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    xpost.reload
+    # Job completes (ingestion creates the bundle via mock)
+    assert_not_equal "failed", xpost.processing_step
+  end
 end

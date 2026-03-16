@@ -44,6 +44,10 @@ class PostGenerationService
     end
     @post = post
 
+    # Link ProcessingRun → Post so post.processing_runs returns correct runs.
+    # Without this, StaleRunCleanupService#retry_failed_posts! can't deduplicate errors.
+    @processing_run&.update_column(:post_id, post.id) if @processing_run&.post_id.nil?
+
     begin
       # Run the 2-phase pipeline
       result = run_generation_pipeline

@@ -35,7 +35,7 @@ class StaleRunCleanupService
   STALE_STARTED_THRESHOLD = 45.minutes
   STALE_UPDATED_THRESHOLD = 15.minutes
   STUCK_GENERATING_THRESHOLD = 2.hours
-  FAILED_COOLDOWN = 30.minutes
+  FAILED_COOLDOWN = 10.minutes
 
   def detect_and_recover!
     stale_runs = ProcessingRun.running
@@ -187,7 +187,7 @@ class StaleRunCleanupService
   # Phase 3b: Posts with a processing generation_status BUT nil async_job_type are
   # definitively orphaned — the job that should be running them is gone. Recover
   # faster (15 min vs 2 hours) since no job will ever clear them.
-  ORPHAN_THRESHOLD = 15.minutes
+  ORPHAN_THRESHOLD = 5.minutes
 
   def recover_nil_async_posts!
     orphaned = Post.where(generation_status: Post::STUCK_GENERATION_STATUSES)

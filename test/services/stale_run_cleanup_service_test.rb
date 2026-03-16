@@ -827,7 +827,7 @@ class StaleRunCleanupServiceTest < ActiveSupport::TestCase
     assert_equal "failed", post.generation_status
   end
 
-  test "phase 3b skips post updated less than 15 min ago" do
+  test "phase 3b skips post updated less than 5 min ago" do
     post = Post.create!(
       title: "Recent Orphan",
       author: @admin,
@@ -837,7 +837,7 @@ class StaleRunCleanupServiceTest < ActiveSupport::TestCase
       async_job_type: nil,
       async_job_started_at: nil
     )
-    post.update_columns(updated_at: 5.minutes.ago)
+    post.update_columns(updated_at: 2.minutes.ago)
 
     results = @service.detect_and_recover!
 

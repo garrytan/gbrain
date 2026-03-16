@@ -1286,4 +1286,108 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
       assert_equal "failed", post.generation_status
     end
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # ProcessingRun.post_id linking
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "generate! links processing_run.post_id on new post creation" do
+    tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/run_link_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      title: "Run link test",
+      raw_content: "Test tweet for processing run linking",
+      published_at: DateTime.new(2026, 1, 15, 12, 0, 0),
+      metadata: { tweet_id: "run_link_test", author_username: "garrytan" }
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: tweet,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: tweet, role: :root, position: 0)
+
+    # Create a ProcessingRun with x_post_id but no post_id (simulates ProcessJob)
+    run = ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      job_type: "ProcessJob",
+      x_post_id: nil,
+      post_id: nil,
+      status: "running",
+      started_at: Time.current
+    )
+
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Run Link Test Post",
+      subtitle: nil,
+      tldr: "Testing processing run linking.",
+      body: "Body content for run link test.",
+      featured_image_index: nil,
+      call_to_action: nil,
+      related_links: [],
+      channels: ["San Francisco"]
+    })
+
+    service = PostGenerationService.new(bundle, llm: mock_llm, processing_run: run)
+    post = service.generate!
+
+    assert_not_nil post, "Should create a post"
+    run.reload
+    assert_equal post.id, run.post_id, "ProcessingRun.post_id should be linked to the created post"
+  end
+
+  test "generate! links processing_run.post_id on RecordNotUnique reuse" do
+    tweet = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/run_reuse_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      title: "Run reuse test",
+      raw_content: "Test tweet for RecordNotUnique reuse",
+      published_at: DateTime.new(2026, 1, 15, 12, 0, 0),
+      metadata: { tweet_id: "run_reuse_test", author_username: "garrytan" }
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: tweet,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    bundle.content_bundle_items.create!(content_source: tweet, role: :root, position: 0)
+
+    # Pre-create a post for this bundle (simulates race condition)
+    existing_post = Post.create!(
+      content_bundle: bundle,
+      author: User.garry_tan,
+      title: "Existing Post",
+      status: :draft,
+      generation_status: :generating
+    )
+
+    run = ProcessingRun.create!(
+      job_id: SecureRandom.uuid,
+      job_type: "ProcessJob",
+      x_post_id: nil,
+      post_id: nil,
+      status: "running",
+      started_at: Time.current
+    )
+
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Reused Post Title",
+      subtitle: nil,
+      tldr: "Testing reuse.",
+      body: "Body content for reuse test.",
+      featured_image_index: nil,
+      call_to_action: nil,
+      related_links: [],
+      channels: ["San Francisco"]
+    })
+
+    service = PostGenerationService.new(bundle, llm: mock_llm, processing_run: run)
+    post = service.generate!
+
+    assert_not_nil post
+    run.reload
+    assert_equal existing_post.id, run.post_id, "ProcessingRun.post_id should be linked to the reused post"
+  end
 end

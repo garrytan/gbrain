@@ -154,9 +154,39 @@ class ProcessJob < ApplicationJob
     end
 
     raise  # Re-raise for Solid Queue retry
+
+  ensure
+    reset_stuck_post!
   end
 
   private
+
+  # Safety net: if the job exits with the post still in a processing status,
+  # reset it so the post doesn't stay stuck forever. Handles cases where the
+  # normal rescue handlers didn't run (e.g., Timeout::Error swallowed by inner
+  # rescue, Thread.kill, etc.). Pattern from GeneratePostFromBundleJob.
+  # NOTE: Does NOT run on SIGKILL/OOM — StaleRunCleanupService handles those.
+  def reset_stuck_post!
+    return unless @xpost&.content_bundle_id
+
+    post = Post.find_by(content_bundle_id: @xpost.content_bundle_id)
+    return unless post
+    return unless Post::STUCK_GENERATION_STATUSES.include?(post.generation_status)
+    return if post.async_job_started_at.present? # admin job took over
+
+    has_content = post.structured_content.is_a?(Hash) &&
+                  post.structured_content["body"].present?
+    reset_to = has_content ? "generated" : "failed"
+
+    post.update_columns(
+      generation_status: reset_to,
+      async_job_type: nil,
+      async_job_started_at: nil
+    )
+    Rails.logger.warn "[ProcessJob] ensure: reset Post##{post.id} to #{reset_to}"
+  rescue => e
+    Rails.logger.error "[ProcessJob] ensure: #{e.class}: #{e.message}"
+  end
 
   # ═══════════════════════════════════════════════════════════════════════════
   # STEP 1: INGEST (recursive via ThreadIngestionService)

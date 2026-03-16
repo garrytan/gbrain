@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.25.3.0] - 2026-03-16
+
+### Fixed
+- **Worker VM OOM on tweet burst** — Scaled worker VM from 2 CPU / 4GB to 4 CPU / 16GB ($186/mo) and bumped `LOW_CONCURRENCY` from 5 to 20 threads. A burst of 11 tweets at 01:00 UTC caused 7 ProcessJobs to die silently mid-generation when the worker was OOM-killed. Per-job peak memory is ~350 MiB (derived from OOM threshold); 20 concurrent = 8 GiB peak on 16GB (50% utilization). All tweets now process in a single round (~9 min).
+- **ProcessingRun.post_id not linked during ProcessJob** — `post.processing_runs` returned empty for ProcessJob-created posts because the run only had `x_post_id`. Now linked immediately after post creation in PostGenerationService.
+- **Slow orphan detection and retry** — Reduced orphan threshold from 15 min to 5 min and retry cooldown from 30 min to 10 min. Total failure-to-retry time drops from 45 min to 15 min.
+
+### Added
+- **ProcessJob ensure safety net** — Added `ensure` block that resets stuck posts when the job exits unexpectedly (pattern from GeneratePostFromBundleJob). Catches non-OOM failure modes that the rescue block misses.
+
 ## [1.25.2.2] - 2026-03-15
 
 ### Changed
