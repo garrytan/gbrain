@@ -854,7 +854,9 @@ CREATE TABLE public.ballot_measures (
     status character varying,
     ballotpedia_url text,
     scope_key character varying,
-    scope_value character varying
+    scope_value character varying,
+    data_sources jsonb DEFAULT '{}'::jsonb,
+    ocd_id character varying
 );
 
 
@@ -1090,7 +1092,19 @@ CREATE TABLE public.candidacies (
     race_id bigint NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     withdrew boolean DEFAULT false,
-    withdrew_date date
+    withdrew_date date,
+    bio text,
+    photo_url character varying,
+    social_links jsonb DEFAULT '{}'::jsonb,
+    education jsonb DEFAULT '[]'::jsonb,
+    previous_offices jsonb DEFAULT '[]'::jsonb,
+    ballotpedia_url character varying,
+    vote_smart_id integer,
+    vote_smart_data jsonb DEFAULT '{}'::jsonb,
+    data_sources jsonb DEFAULT '{}'::jsonb,
+    bio_status character varying,
+    enrichment_run_id bigint,
+    CONSTRAINT candidacies_bio_status_check CHECK (((bio_status IS NULL) OR ((bio_status)::text = ANY ((ARRAY['pending'::character varying, 'generating'::character varying, 'generated'::character varying, 'failed'::character varying, 'approved'::character varying])::text[]))))
 );
 
 
@@ -1806,6 +1820,44 @@ ALTER SEQUENCE public.digest_runs_id_seq OWNED BY public.digest_runs.id;
 
 
 --
+-- Name: discovery_sources; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.discovery_sources (
+    id bigint NOT NULL,
+    url character varying NOT NULL,
+    source_type character varying NOT NULL,
+    state character varying DEFAULT 'CA'::character varying,
+    last_checked_at timestamp(6) without time zone,
+    status character varying DEFAULT 'active'::character varying,
+    metadata jsonb DEFAULT '{}'::jsonb,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY ((ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying])::text[]))),
+    CONSTRAINT chk_discovery_sources_status CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'inactive'::character varying, 'error'::character varying])::text[])))
+);
+
+
+--
+-- Name: discovery_sources_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.discovery_sources_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: discovery_sources_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.discovery_sources_id_seq OWNED BY public.discovery_sources.id;
+
+
+--
 -- Name: districts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1897,7 +1949,11 @@ CREATE TABLE public.elections (
     last_synced_at timestamp(6) without time zone,
     enrichment_status character varying DEFAULT 'idle'::character varying,
     enrichment_progress character varying,
-    enrichment_started_at timestamp(6) without time zone
+    enrichment_started_at timestamp(6) without time zone,
+    candidates_enrichment_total integer DEFAULT 0,
+    candidates_enriched integer DEFAULT 0,
+    CONSTRAINT elections_enriched_non_negative CHECK ((candidates_enriched >= 0)),
+    CONSTRAINT elections_enrichment_total_non_negative CHECK ((candidates_enrichment_total >= 0))
 );
 
 
@@ -1998,6 +2054,54 @@ CREATE SEQUENCE public.email_events_id_seq
 --
 
 ALTER SEQUENCE public.email_events_id_seq OWNED BY public.email_events.id;
+
+
+--
+-- Name: enrichment_runs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.enrichment_runs (
+    id bigint NOT NULL,
+    election_id bigint NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    total_count integer DEFAULT 0 NOT NULL,
+    generated_count integer DEFAULT 0 NOT NULL,
+    skipped_count integer DEFAULT 0 NOT NULL,
+    approved_count integer DEFAULT 0 NOT NULL,
+    sent_count integer DEFAULT 0 NOT NULL,
+    generation_started_at timestamp(6) without time zone,
+    generation_completed_at timestamp(6) without time zone,
+    sent_at timestamp(6) without time zone,
+    deleted_at timestamp(6) without time zone,
+    special_instructions text,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT enrichment_runs_approved_count_non_negative CHECK ((approved_count >= 0)),
+    CONSTRAINT enrichment_runs_generated_count_non_negative CHECK ((generated_count >= 0)),
+    CONSTRAINT enrichment_runs_sent_count_non_negative CHECK ((sent_count >= 0)),
+    CONSTRAINT enrichment_runs_skipped_count_non_negative CHECK ((skipped_count >= 0)),
+    CONSTRAINT enrichment_runs_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'generating'::character varying, 'ready_for_review'::character varying, 'failed'::character varying])::text[]))),
+    CONSTRAINT enrichment_runs_total_count_non_negative CHECK ((total_count >= 0))
+);
+
+
+--
+-- Name: enrichment_runs_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.enrichment_runs_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: enrichment_runs_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.enrichment_runs_id_seq OWNED BY public.enrichment_runs.id;
 
 
 --
@@ -2878,7 +2982,9 @@ CREATE TABLE public.offices (
     title character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     voting_method character varying,
-    slug character varying
+    slug character varying,
+    district_type character varying,
+    needs_classification boolean DEFAULT false NOT NULL
 );
 
 
@@ -3033,7 +3139,8 @@ CREATE TABLE public.people (
     website character varying,
     vote_smart_id integer,
     interest_group_ratings jsonb DEFAULT '{}'::jsonb,
-    ballotpedia_url character varying
+    ballotpedia_url character varying,
+    data_sources jsonb DEFAULT '{}'::jsonb
 );
 
 
@@ -3489,6 +3596,51 @@ ALTER SEQUENCE public.publications_id_seq OWNED BY public.publications.id;
 
 
 --
+-- Name: race_change_alerts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.race_change_alerts (
+    id bigint NOT NULL,
+    election_id bigint NOT NULL,
+    race_id bigint NOT NULL,
+    candidacy_id bigint,
+    person_id bigint,
+    change_type character varying NOT NULL,
+    person_name character varying NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    evidence_summary text,
+    source_urls jsonb DEFAULT '[]'::jsonb,
+    confidence character varying,
+    detected_at timestamp(6) without time zone,
+    resolved_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT chk_race_change_alerts_change_type CHECK (((change_type)::text = ANY ((ARRAY['withdrawal'::character varying, 'new_entry'::character varying])::text[]))),
+    CONSTRAINT chk_race_change_alerts_confidence CHECK (((confidence IS NULL) OR ((confidence)::text = ANY ((ARRAY['high'::character varying, 'medium'::character varying, 'low'::character varying])::text[])))),
+    CONSTRAINT chk_race_change_alerts_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'dismissed'::character varying])::text[])))
+);
+
+
+--
+-- Name: race_change_alerts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.race_change_alerts_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: race_change_alerts_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.race_change_alerts_id_seq OWNED BY public.race_change_alerts.id;
+
+
+--
 -- Name: races; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3510,7 +3662,9 @@ CREATE TABLE public.races (
     updated_at timestamp(6) without time zone NOT NULL,
     verified boolean DEFAULT false,
     race_type character varying DEFAULT 'general'::character varying,
-    ballotpedia_url character varying
+    ballotpedia_url character varying,
+    data_sources jsonb DEFAULT '{}'::jsonb,
+    ocd_id character varying
 );
 
 
@@ -4339,6 +4493,7 @@ CREATE TABLE public.users (
     name_flagged boolean DEFAULT false NOT NULL,
     name_flag_reason character varying,
     name_flagged_at timestamp(6) without time zone,
+    ocd_ids text[] DEFAULT '{}'::text[],
     merged_into_id bigint,
     merged_at timestamp(6) without time zone,
     elected_official boolean DEFAULT false NOT NULL,
@@ -5106,6 +5261,13 @@ ALTER TABLE ONLY public.digest_runs ALTER COLUMN id SET DEFAULT nextval('public.
 
 
 --
+-- Name: discovery_sources id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.discovery_sources ALTER COLUMN id SET DEFAULT nextval('public.discovery_sources_id_seq'::regclass);
+
+
+--
 -- Name: districts id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5138,6 +5300,13 @@ ALTER TABLE ONLY public.email_attachments ALTER COLUMN id SET DEFAULT nextval('p
 --
 
 ALTER TABLE ONLY public.email_events ALTER COLUMN id SET DEFAULT nextval('public.email_events_id_seq'::regclass);
+
+
+--
+-- Name: enrichment_runs id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.enrichment_runs ALTER COLUMN id SET DEFAULT nextval('public.enrichment_runs_id_seq'::regclass);
 
 
 --
@@ -5404,6 +5573,13 @@ ALTER TABLE ONLY public.publication_insights ALTER COLUMN id SET DEFAULT nextval
 --
 
 ALTER TABLE ONLY public.publications ALTER COLUMN id SET DEFAULT nextval('public.publications_id_seq'::regclass);
+
+
+--
+-- Name: race_change_alerts id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.race_change_alerts ALTER COLUMN id SET DEFAULT nextval('public.race_change_alerts_id_seq'::regclass);
 
 
 --
@@ -5952,6 +6128,14 @@ ALTER TABLE ONLY public.digest_runs
 
 
 --
+-- Name: discovery_sources discovery_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.discovery_sources
+    ADD CONSTRAINT discovery_sources_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: districts districts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5989,6 +6173,14 @@ ALTER TABLE ONLY public.email_attachments
 
 ALTER TABLE ONLY public.email_events
     ADD CONSTRAINT email_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: enrichment_runs enrichment_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.enrichment_runs
+    ADD CONSTRAINT enrichment_runs_pkey PRIMARY KEY (id);
 
 
 --
@@ -6293,6 +6485,14 @@ ALTER TABLE ONLY public.publication_insights
 
 ALTER TABLE ONLY public.publications
     ADD CONSTRAINT publications_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: race_change_alerts race_change_alerts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.race_change_alerts
+    ADD CONSTRAINT race_change_alerts_pkey PRIMARY KEY (id);
 
 
 --
@@ -6654,6 +6854,13 @@ CREATE UNIQUE INDEX idx_post_class_unique ON public.post_classifications USING b
 --
 
 CREATE UNIQUE INDEX idx_posts_unique_bundle ON public.posts USING btree (content_bundle_id) WHERE (content_bundle_id IS NOT NULL);
+
+
+--
+-- Name: idx_race_change_alerts_pending_dedup; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_race_change_alerts_pending_dedup ON public.race_change_alerts USING btree (race_id, change_type, person_name) WHERE ((status)::text = 'pending'::text);
 
 
 --
@@ -7042,6 +7249,20 @@ CREATE INDEX index_ballot_measures_on_jurisdiction_id ON public.ballot_measures 
 
 
 --
+-- Name: index_ballot_measures_on_ocd_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_ballot_measures_on_ocd_id ON public.ballot_measures USING btree (ocd_id);
+
+
+--
+-- Name: index_ballot_measures_pending_review; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_ballot_measures_pending_review ON public.ballot_measures USING btree (verified) WHERE (verified = false);
+
+
+--
 -- Name: index_ballotpedia_imports_on_status; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7172,6 +7393,13 @@ CREATE INDEX index_bookmark_folders_on_created_by_id ON public.bookmark_folders 
 --
 
 CREATE UNIQUE INDEX index_bookmark_folders_on_name ON public.bookmark_folders USING btree (name);
+
+
+--
+-- Name: index_candidacies_on_bio_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_candidacies_on_bio_status ON public.candidacies USING btree (bio_status);
 
 
 --
@@ -7700,6 +7928,20 @@ CREATE INDEX index_digest_runs_on_writing_voice_id ON public.digest_runs USING b
 
 
 --
+-- Name: index_discovery_sources_on_source_type_and_last_checked_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_discovery_sources_on_source_type_and_last_checked_at ON public.discovery_sources USING btree (source_type, last_checked_at);
+
+
+--
+-- Name: index_discovery_sources_on_url; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_discovery_sources_on_url ON public.discovery_sources USING btree (url);
+
+
+--
 -- Name: index_districts_on_boundary; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7809,6 +8051,13 @@ CREATE INDEX index_email_events_on_resend_email_id_and_event_type ON public.emai
 --
 
 CREATE INDEX index_email_events_on_user_id ON public.email_events USING btree (user_id);
+
+
+--
+-- Name: index_enrichment_runs_on_election_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_enrichment_runs_on_election_id ON public.enrichment_runs USING btree (election_id);
 
 
 --
@@ -8883,6 +9132,34 @@ CREATE UNIQUE INDEX index_publications_on_slug ON public.publications USING btre
 
 
 --
+-- Name: index_race_change_alerts_on_candidacy_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_race_change_alerts_on_candidacy_id ON public.race_change_alerts USING btree (candidacy_id);
+
+
+--
+-- Name: index_race_change_alerts_on_election_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_race_change_alerts_on_election_id ON public.race_change_alerts USING btree (election_id);
+
+
+--
+-- Name: index_race_change_alerts_on_person_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_race_change_alerts_on_person_id ON public.race_change_alerts USING btree (person_id);
+
+
+--
+-- Name: index_race_change_alerts_on_race_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_race_change_alerts_on_race_id ON public.race_change_alerts USING btree (race_id);
+
+
+--
 -- Name: index_races_on_district_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8904,6 +9181,13 @@ CREATE UNIQUE INDEX index_races_on_election_id_and_office_id_and_district_id ON 
 
 
 --
+-- Name: index_races_on_ocd_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_races_on_ocd_id ON public.races USING btree (ocd_id);
+
+
+--
 -- Name: index_races_on_office_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8915,6 +9199,13 @@ CREATE INDEX index_races_on_office_id ON public.races USING btree (office_id);
 --
 
 CREATE INDEX index_races_on_primary_race_id ON public.races USING btree (primary_race_id);
+
+
+--
+-- Name: index_races_pending_review; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_races_pending_review ON public.races USING btree (verified) WHERE (verified = false);
 
 
 --
@@ -9419,6 +9710,13 @@ CREATE INDEX index_users_on_last_sign_in_ip ON public.users USING btree (last_si
 --
 
 CREATE INDEX index_users_on_merged_into_id ON public.users USING btree (merged_into_id);
+
+
+--
+-- Name: index_users_on_ocd_ids; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_users_on_ocd_ids ON public.users USING gin (ocd_ids);
 
 
 --
@@ -10007,6 +10305,14 @@ ALTER TABLE ONLY public.districts
 
 
 --
+-- Name: enrichment_runs fk_rails_115e0b0356; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.enrichment_runs
+    ADD CONSTRAINT fk_rails_115e0b0356 FOREIGN KEY (election_id) REFERENCES public.elections(id);
+
+
+--
 -- Name: article_ideas fk_rails_12a4f70ccd; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10084,6 +10390,14 @@ ALTER TABLE ONLY public.admin_audit_events
 
 ALTER TABLE ONLY public.incumbents
     ADD CONSTRAINT fk_rails_2284251647 FOREIGN KEY (person_id) REFERENCES public.people(id);
+
+
+--
+-- Name: candidacies fk_rails_22bde68d1f; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.candidacies
+    ADD CONSTRAINT fk_rails_22bde68d1f FOREIGN KEY (enrichment_run_id) REFERENCES public.enrichment_runs(id);
 
 
 --
@@ -10172,6 +10486,14 @@ ALTER TABLE ONLY public.comments
 
 ALTER TABLE ONLY public.comments
     ADD CONSTRAINT fk_rails_31554e7034 FOREIGN KEY (parent_id) REFERENCES public.comments(id);
+
+
+--
+-- Name: race_change_alerts fk_rails_321442452c; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.race_change_alerts
+    ADD CONSTRAINT fk_rails_321442452c FOREIGN KEY (race_id) REFERENCES public.races(id);
 
 
 --
@@ -11135,6 +11457,14 @@ ALTER TABLE ONLY public.post_classifications
 
 
 --
+-- Name: race_change_alerts fk_rails_da67733d7f; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.race_change_alerts
+    ADD CONSTRAINT fk_rails_da67733d7f FOREIGN KEY (candidacy_id) REFERENCES public.candidacies(id);
+
+
+--
 -- Name: follow_ups fk_rails_da8fd334aa; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11415,11 +11745,27 @@ ALTER TABLE ONLY public.races
 
 
 --
+-- Name: race_change_alerts fk_rails_fb7a19b81e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.race_change_alerts
+    ADD CONSTRAINT fk_rails_fb7a19b81e FOREIGN KEY (person_id) REFERENCES public.people(id);
+
+
+--
 -- Name: content_media fk_rails_fc537c3222; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.content_media
     ADD CONSTRAINT fk_rails_fc537c3222 FOREIGN KEY (thumbnail_id) REFERENCES public.content_media(id);
+
+
+--
+-- Name: race_change_alerts fk_rails_fcdd1f647a; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.race_change_alerts
+    ADD CONSTRAINT fk_rails_fcdd1f647a FOREIGN KEY (election_id) REFERENCES public.elections(id);
 
 
 --
@@ -11457,6 +11803,8 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260315221250'),
 ('20260315203330'),
 ('20260315203325'),
+('20260315194500'),
+('20260315193030'),
 ('20260315070638'),
 ('20260315005758'),
 ('20260314141635'),
@@ -11464,6 +11812,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260314073713'),
 ('20260314042856'),
 ('20260314032814'),
+('20260313233618'),
 ('20260313200001'),
 ('20260313200000'),
 ('20260313185424'),
@@ -11474,9 +11823,13 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260312194913'),
 ('20260312120001'),
 ('20260312120000'),
+('20260312100001'),
 ('20260312100000'),
 ('20260312082345'),
+('20260312040546'),
 ('20260312022157'),
+('20260312000000'),
+('20260311200000'),
 ('20260311120001'),
 ('20260311120000'),
 ('20260311095328'),
@@ -11488,6 +11841,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260311000101'),
 ('20260311000056'),
 ('20260310160000'),
+('20260310100001'),
 ('20260310100000'),
 ('20260310055208'),
 ('20260310023200'),

@@ -1,3 +1,4 @@
+<%= turbo_stream_from "ballot_measure_#{ballot_measure.id}" %>
 <details class="edit-toggle" id="ballot_measure_<%= ballot_measure.id %>" style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
   <summary style="display: flex; align-items: baseline; justify-content: space-between;">
     <div>
@@ -49,7 +50,9 @@
           <textarea name="ballot_measure[plain_english_summary]" rows="3" class="form-input" style="resize: vertical;"><%= ballot_measure.plain_english_summary %></textarea>
         <% else %>
           <div style="margin-bottom: 6px;">
-            <% if local_assigns[:summary_result] && summary_result[:status] != :enriched %>
+            <% if local_assigns[:summary_result] && summary_result[:status] == :generating %>
+              <p class="text-xs" style="color: var(--hills); margin-bottom: 4px;"><%= summary_result[:message] %></p>
+            <% elsif local_assigns[:summary_result] && summary_result[:status] == :error %>
               <p class="text-xs" style="color: #C62828; margin-bottom: 4px;"><%= summary_result[:message] %></p>
             <% end %>
             <%= button_to "Generate Summary",
