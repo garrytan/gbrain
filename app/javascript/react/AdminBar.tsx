@@ -607,7 +607,7 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccount
           </div>
 
           {/* Post as selector — shown when multiple admins have X connections */}
-          {eligiblePosters.length > 1 && (
+          {eligiblePosters.length >= 1 && (
             <div>
               <label className="text-xs opacity-60 block mb-1.5">Post as</label>
               <select

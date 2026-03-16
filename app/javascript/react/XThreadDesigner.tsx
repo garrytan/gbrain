@@ -1940,7 +1940,7 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
     let accountLabel: string;
     if (thread.target_account === 'org') {
       accountLabel = orgUsername;
-    } else if (selectedPosterId && eligiblePosters.length > 1) {
+    } else if (selectedPosterId && eligiblePosters.length >= 1) {
       const poster = eligiblePosters.find(p => p.id === selectedPosterId);
       accountLabel = poster ? `@${poster.username}` : personalUsername;
     } else {

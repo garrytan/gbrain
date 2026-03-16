@@ -31,7 +31,7 @@ class PostNote < ApplicationRecord
     return unless saved_change_to_bookmark_folder_id?
     return unless bookmark_folder&.notifiers&.any?
 
-    bookmark_folder.notifiers.each do |notifier|
+    bookmark_folder.notifiers.where.not(id: author_id).each do |notifier|
       AdminMailer.bookmark_folder_assigned(self, notifier).deliver_later
     end
   end
