@@ -6,6 +6,8 @@ description: >
 
 applicant:
   name: "Marcus Rivera"
+  elected_official: true
+  elected_official_description: "City Council Member, District 4. Elected at 25, passed ADU streamlining ordinance cutting permit times from 14 months to 90 days."
   x_profile:
     username: "marcusforcouncil"
     name: "Marcus Rivera"
