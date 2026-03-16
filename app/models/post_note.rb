@@ -2,6 +2,7 @@ class PostNote < ApplicationRecord
   belongs_to :post
   belongs_to :author, class_name: "User"
   belongs_to :resolved_by, class_name: "User", optional: true
+  belongs_to :bookmark_folder, optional: true
 
   validates :priority, inclusion: { in: 1..5 }, allow_nil: true
   validates :body, length: { maximum: 5000 }

@@ -1,0 +1,8 @@
+editor_review:
+  name: "Ready for Editor Review"
+  notify_user: garry_tan
+  created_by: admin_user
+
+no_notify:
+  name: "Revisit Later"
+  created_by: admin_user
