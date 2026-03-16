@@ -47,6 +47,9 @@ class MembershipsController < ApplicationController
       return create_conversational
     end
 
+    # Save elected official status to user (user-level, not membership)
+    save_elected_official(current_user, params)
+
     merged = merge_civic_params(membership_params.to_h)
 
     # Haiku evaluation — store results for admin review but never block submission.
@@ -100,6 +103,9 @@ class MembershipsController < ApplicationController
     if params[:accept_tos] == "1" && current_user.accepted_tos_at.blank?
       current_user.update!(accepted_tos_at: Time.current)
     end
+
+    # Save elected official status to user on draft save
+    save_elected_official(current_user, params) if params.key?(:elected_official)
 
     merged = merge_civic_params(membership_params.to_h, conditional: true)
 
@@ -197,6 +203,9 @@ class MembershipsController < ApplicationController
       current_user.update!(name: params[:user][:name])
     end
 
+    # Save elected official status to user
+    save_elected_official(current_user, params)
+
     location = params.dig(:membership, :location)
     civic_selections = Array(params.dig(:membership, :civic_issues_list)).reject(&:blank?)
     errors = []
@@ -231,6 +240,21 @@ class MembershipsController < ApplicationController
     else
       @membership.status = @membership.status_was || "draft"
       render :show, status: :unprocessable_entity
+    end
+  end
+
+  # Save elected official self-identification to user.
+  # Server-side guard: if checkbox checked but description blank, silently set to false.
+  def save_elected_official(user, params)
+    if params[:elected_official] == "1"
+      desc = params[:elected_official_description].to_s.strip
+      if desc.present?
+        user.update!(elected_official: true, elected_official_description: desc)
+      else
+        user.update!(elected_official: false, elected_official_description: nil)
+      end
+    elsif params.key?(:elected_official)
+      user.update!(elected_official: false, elected_official_description: nil)
     end
   end
 

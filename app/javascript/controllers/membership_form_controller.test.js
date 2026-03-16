@@ -40,6 +40,20 @@ function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {}
       <div data-membership-form-target="step">
         ${showNameField ? `<div data-membership-form-target="nameContainer"><input name="user[name]" data-membership-form-target="fullName" value="${fieldValues.full_name || ''}" required><input type="hidden" name="name_flagged" value="" data-membership-form-target="nameFlagged"></div>` : ''}
         <input name="membership[location]" data-membership-form-target="locationInput" value="${fieldValues.location || ''}">
+        <div>
+          <label>
+            <input type="checkbox" name="elected_official" value="1"
+              ${fieldValues.elected_official ? "checked" : ""}
+              data-membership-form-target="electedOfficialCheckbox"
+              data-action="change->membership-form#toggleElectedOfficial">
+            I am an elected official or a candidate running for office
+          </label>
+          <div data-membership-form-target="electedOfficialDetails" class="${fieldValues.elected_official ? '' : 'hidden'}">
+            <textarea name="elected_official_description" rows="2"
+              ${fieldValues.elected_official ? "required" : ""}
+              placeholder="e.g. I'm the current mayor of Mountain View, CA">${fieldValues.elected_official_description || ''}</textarea>
+          </div>
+        </div>
         ${showTos ? `<div class="mt-4"><label><input type="checkbox" name="accept_tos" value="1" data-membership-form-target="tosCheckbox" data-action="change->membership-form#saveToStorage"> I accept the Terms of Service</label></div>` : ''}
       </div>
 
@@ -2139,6 +2153,73 @@ describe("MembershipFormController", () => {
       const hiddenField = document.querySelector("[name='name_flagged']")
       expect(hiddenField.value).toBe("1")
       expect(controller.nameGateConfirmed).toBe(true)
+    })
+  })
+
+  describe("toggleElectedOfficial", () => {
+    afterEach(() => {
+      resetStore()
+      document.body.innerHTML = ""
+      if (application) application.stop()
+    })
+
+    it("shows textarea when checkbox is checked", async () => {
+      const el = await startApp(buildFormHTML())
+      const checkbox = document.querySelector("[data-membership-form-target='electedOfficialCheckbox']")
+      const details = document.querySelector("[data-membership-form-target='electedOfficialDetails']")
+
+      expect(details.classList.contains("hidden")).toBe(true)
+
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event("change", { bubbles: true }))
+      await tick()
+
+      expect(details.classList.contains("hidden")).toBe(false)
+      const textarea = details.querySelector("textarea")
+      expect(textarea.required).toBe(true)
+    })
+
+    it("hides textarea and clears value when checkbox is unchecked", async () => {
+      const el = await startApp(buildFormHTML({ fieldValues: { elected_official: true, elected_official_description: "Mayor of SF" } }))
+      const checkbox = document.querySelector("[data-membership-form-target='electedOfficialCheckbox']")
+      const details = document.querySelector("[data-membership-form-target='electedOfficialDetails']")
+      const textarea = details.querySelector("textarea")
+
+      expect(details.classList.contains("hidden")).toBe(false)
+      expect(textarea.value).toBe("Mayor of SF")
+
+      checkbox.checked = false
+      checkbox.dispatchEvent(new Event("change", { bubbles: true }))
+      await tick()
+
+      expect(details.classList.contains("hidden")).toBe(true)
+      expect(textarea.required).toBe(false)
+      expect(textarea.value).toBe("")
+    })
+
+    it("re-shows textarea when checkbox is toggled back on", async () => {
+      const el = await startApp(buildFormHTML())
+      const checkbox = document.querySelector("[data-membership-form-target='electedOfficialCheckbox']")
+      const details = document.querySelector("[data-membership-form-target='electedOfficialDetails']")
+
+      // Check
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event("change", { bubbles: true }))
+      await tick()
+      expect(details.classList.contains("hidden")).toBe(false)
+
+      // Uncheck
+      checkbox.checked = false
+      checkbox.dispatchEvent(new Event("change", { bubbles: true }))
+      await tick()
+      expect(details.classList.contains("hidden")).toBe(true)
+
+      // Re-check
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event("change", { bubbles: true }))
+      await tick()
+      expect(details.classList.contains("hidden")).toBe(false)
+      expect(details.querySelector("textarea").required).toBe(true)
     })
   })
 })

@@ -108,6 +108,8 @@ export default class extends Controller {
     "civicAngerStory", "civicAngerStoryCount",
     "mostBroken", "mostBrokenCount",
     "influentialLeader", "influentialLeaderCount",
+    // Elected official targets
+    "electedOfficialCheckbox", "electedOfficialDetails",
     // Review targets
     "reviewFullName", "reviewLocation", "reviewCivicIssues",
     "reviewGrewUp", "reviewCivicAngerStory", "reviewMostBroken", "reviewInfluentialLeader"
@@ -147,6 +149,18 @@ export default class extends Controller {
     }
     this.nameGateConfirmed = false
     this.nameGateValidatedValue = null
+  }
+
+  toggleElectedOfficial() {
+    if (!this.hasElectedOfficialDetailsTarget) return
+    const checked = this.electedOfficialCheckboxTarget.checked
+    this.electedOfficialDetailsTarget.classList.toggle("hidden", !checked)
+    const textarea = this.electedOfficialDetailsTarget.querySelector("textarea")
+    if (textarea) {
+      textarea.required = checked
+      if (!checked) textarea.value = ""
+    }
+    this.saveToStorage()
   }
 
   // ── Server + localStorage state management ──
