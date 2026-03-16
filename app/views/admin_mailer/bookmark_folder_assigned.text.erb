@@ -1,0 +1,12 @@
+<%= @folder.name %>
+<%= "=" * @folder.name.length %>
+
+Title: <%= @post.title %>
+Flagged by: <%= @bookmarker.name %>
+
+<% if @post.tldr.present? %>
+TL;DR:
+<%= @post.tldr.truncate(300) %>
+<% end %>
+
+Review: <%= @review_url %>

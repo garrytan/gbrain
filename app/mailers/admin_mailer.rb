@@ -89,6 +89,18 @@ class AdminMailer < ApplicationMailer
     mail(to: admins.pluck(:email_address), subject: subject)
   end
 
+  def bookmark_folder_assigned(post_note)
+    @post = post_note.post
+    @folder = post_note.bookmark_folder
+    @bookmarker = post_note.author
+    @review_url = edit_admin_post_url(@post)
+
+    mail(
+      to: @folder.notify_user.email_address,
+      subject: "#{@folder.name}: #{@post.title.truncate(60)}"
+    )
+  end
+
   def weekly_knowledge_gaps(gaps, period_start:, period_end:)
     @gaps = gaps
     @period_start = period_start

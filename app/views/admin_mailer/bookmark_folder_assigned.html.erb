@@ -1,0 +1,23 @@
+<h2 style="margin: 0 0 24px; font-size: 20px; font-weight: 600; color: #2F2C27;"><%= @folder.name %></h2>
+
+<table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+  <tr>
+    <td style="padding: 6px 0; color: #7A7570; width: 100px;">Title</td>
+    <td style="padding: 6px 0; color: #2F2C27; font-weight: 500;"><%= @post.title %></td>
+  </tr>
+  <tr>
+    <td style="padding: 6px 0; color: #7A7570;">Flagged by</td>
+    <td style="padding: 6px 0; color: #2F2C27;"><%= @bookmarker.name %></td>
+  </tr>
+</table>
+
+<% if @post.tldr.present? %>
+  <div style="background-color: #F5F3F0; border-left: 4px solid #B04A32; border-radius: 0 8px 8px 0; padding: 16px; margin-bottom: 24px;">
+    <span style="color: #7A7570; font-size: 13px; font-weight: 600;">TL;DR</span>
+    <p style="margin: 8px 0 0; color: #2F2C27; font-size: 14px; line-height: 1.6;"><%= @post.tldr.truncate(300) %></p>
+  </div>
+<% end %>
+
+<div style="text-align: center; margin-top: 32px;">
+  <a href="<%= @review_url %>" style="display: inline-block; background-color: #B04A32; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 15px;">Review Post</a>
+</div>

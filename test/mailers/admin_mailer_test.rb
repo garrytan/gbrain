@@ -463,6 +463,48 @@ class AdminMailerTest < ActionMailer::TestCase
     assert_includes html, "No clusters found"
   end
 
+  # ─── Bookmark folder assigned ──────────────────────────
+
+  test "bookmark_folder_assigned sends to folder notify_user" do
+    folder = bookmark_folders(:editor_review)
+    note = PostNote.create!(
+      post: posts(:draft_post),
+      author: users(:garry_tan),
+      bookmark_folder: folder
+    )
+
+    email = AdminMailer.bookmark_folder_assigned(note)
+
+    assert_equal [folder.notify_user.email_address], email.to
+  end
+
+  test "bookmark_folder_assigned subject includes folder name and post title" do
+    folder = bookmark_folders(:editor_review)
+    post_record = posts(:draft_post)
+    note = PostNote.create!(post: post_record, author: users(:garry_tan), bookmark_folder: folder)
+
+    email = AdminMailer.bookmark_folder_assigned(note)
+
+    assert_includes email.subject, "Ready for Editor Review"
+    assert_includes email.subject, post_record.title.truncate(60)
+  end
+
+  test "bookmark_folder_assigned body includes post title and bookmarker name" do
+    folder = bookmark_folders(:editor_review)
+    note = PostNote.create!(
+      post: posts(:draft_post),
+      author: users(:garry_tan),
+      bookmark_folder: folder
+    )
+
+    email = AdminMailer.bookmark_folder_assigned(note)
+    html = email.html_part.body.to_s
+
+    assert_includes html, posts(:draft_post).title
+    assert_includes html, users(:garry_tan).name
+    assert_includes html, "Review Post"
+  end
+
   # ─── List-Unsubscribe header absence ──────────────────
 
   test "new_applicant_screened does NOT include List-Unsubscribe header" do

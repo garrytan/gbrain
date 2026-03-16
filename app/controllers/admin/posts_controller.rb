@@ -370,8 +370,15 @@ class Admin::PostsController < Admin::BaseController
   # Admin bookmarks (personal post annotations)
   def bookmark
     note = @post.post_notes.find_or_initialize_by(author: current_user)
+    folder_changed = bookmark_params[:bookmark_folder_id].present? && note.bookmark_folder_id.to_s != bookmark_params[:bookmark_folder_id].to_s
     note.assign_attributes(bookmark_params)
     note.save!
+
+    # Notify folder assignee on new folder assignment
+    if folder_changed && note.bookmark_folder&.notify_user
+      AdminMailer.bookmark_folder_assigned(note).deliver_later
+    end
+
     respond_to do |format|
       format.json { render json: { bookmarked: true, bookmark: bookmark_json(note), post: post_json(@post) } }
       format.html { redirect_back fallback_location: admin_posts_path, notice: "Bookmarked" }
@@ -406,8 +413,13 @@ class Admin::PostsController < Admin::BaseController
     elsif params[:resolved] == false || params[:resolved] == "false"
       note.unresolve!
     end
+    folder_changed = bookmark_params[:bookmark_folder_id].present? && note.bookmark_folder_id.to_s != bookmark_params[:bookmark_folder_id].to_s
     note.assign_attributes(bookmark_params)
     note.save!
+
+    if folder_changed && note.bookmark_folder&.notify_user
+      AdminMailer.bookmark_folder_assigned(note).deliver_later
+    end
 
     respond_to do |format|
       format.json { render json: { bookmarked: true, bookmark: bookmark_json(note), post: post_json(@post) } }
@@ -916,7 +928,7 @@ class Admin::PostsController < Admin::BaseController
   # for filter state (@tier_filter, @bookmarked_filter, @author_filter,
   # @filter_counts, @bookmarked_count) used by the view.
   def pending_filtered_posts
-    posts = Post.pending_review.newest_first.includes(:author, :content_bundle, :channels, :post_notes, post_authors: :user)
+    posts = Post.pending_review.newest_first.includes(:author, :content_bundle, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
 
     if params[:author_id].present?
       @author_filter = User.find_by(id: params[:author_id])
@@ -928,7 +940,7 @@ class Admin::PostsController < Admin::BaseController
 
     @bookmarked_filter = params[:bookmarked] == "1"
     if @bookmarked_filter
-      posts = posts.where(id: PostNote.where(author: current_user).select(:post_id))
+      posts = posts.where(id: PostNote.select(:post_id))
     end
 
     # Counts for filter pills (from base set before tier/bookmarked filter, after author filter)
@@ -936,7 +948,7 @@ class Admin::PostsController < Admin::BaseController
     base = base.where(author_id: @author_filter.id) if @author_filter
     @filter_counts = base.group(:generation_tier).count
     @filter_counts["all"] = base.count
-    @bookmarked_count = PostNote.where(author: current_user, post_id: base.select(:id)).count
+    @bookmarked_count = PostNote.where(post_id: base.select(:id)).select(:post_id).distinct.count
 
     posts
   end
@@ -1269,7 +1281,6 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def post_json(post)
-    note = post.bookmark_for(current_user)
     {
       id: post.id,
       title: post.title,
@@ -1283,8 +1294,9 @@ class Admin::PostsController < Admin::BaseController
       view_count: post.view_count,
       view_count_7d: post.view_count_7d,
       fact_check_summary: fact_check_summary(post),
-      bookmarked: note.present?,
-      bookmark: note ? bookmark_json(note) : nil,
+      bookmarked: post.post_notes.any?,
+      bookmarks: post.post_notes.map { |n| bookmark_json(n) },
+      my_bookmark: post.bookmarked_by?(current_user),
       edit_url: edit_admin_post_path(post),
       view_url: post_path(post)
     }
@@ -1330,8 +1342,9 @@ class Admin::PostsController < Admin::BaseController
       fact_check_summary: fact_check_summary(post),
       generated_at: post.generated_at&.iso8601,
       outline_only: post.outline_only?,
-      bookmarked: post.bookmarked_by?(current_user),
-      bookmark: post.bookmark_for(current_user)&.then { |n| bookmark_json(n) },
+      bookmarked: post.post_notes.any?,
+      bookmarks: post.post_notes.map { |n| bookmark_json(n) },
+      my_bookmark: post.bookmarked_by?(current_user),
       edit_url: edit_admin_post_path(post),
       view_url: post_path(post),
       writing_voice_id: (post.respond_to?(:writing_voice_id) ? post.writing_voice_id : nil),
@@ -1362,12 +1375,15 @@ class Admin::PostsController < Admin::BaseController
       body: note.body,
       priority: note.priority,
       resolved_at: note.resolved_at&.iso8601,
-      created_at: note.created_at.iso8601
+      created_at: note.created_at.iso8601,
+      author_name: note.author.first_name,
+      bookmark_folder_id: note.bookmark_folder_id,
+      folder: note.bookmark_folder ? { id: note.bookmark_folder.id, name: note.bookmark_folder.name } : nil
     }
   end
 
   def bookmark_params
-    params.permit(:body, :priority)
+    params.permit(:body, :priority, :bookmark_folder_id)
   end
 
   def fact_check_summary(post)
