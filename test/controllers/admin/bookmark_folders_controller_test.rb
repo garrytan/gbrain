@@ -74,9 +74,11 @@ class Admin::BookmarkFoldersControllerTest < ActionDispatch::IntegrationTest
     assert_includes folder.notifier_ids, admin.id
   end
 
-  test "create with invalid notifier_id returns error" do
+  test "create with invalid notifier_id silently filters them out" do
     post admin_bookmark_folders_path, params: { name: "Bad Notifier", notifier_ids: [999999] }, as: :json
-    assert_response :unprocessable_entity
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal [], json["notifier_ids"]
   end
 
   test "destroy non-existent folder returns 404" do
