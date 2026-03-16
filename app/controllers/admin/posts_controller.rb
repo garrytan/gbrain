@@ -1298,7 +1298,7 @@ class Admin::PostsController < Admin::BaseController
       view_count_7d: post.view_count_7d,
       fact_check_summary: fact_check_summary(post),
       bookmarked: post.post_notes.any?,
-      bookmarks: post.post_notes.map { |n| bookmark_json(n) },
+      bookmarks: post.post_notes.includes(:author, :bookmark_folder).map { |n| bookmark_json(n) },
       my_bookmark: post.bookmarked_by?(current_user),
       edit_url: edit_admin_post_path(post),
       view_url: post_path(post)
@@ -1346,7 +1346,7 @@ class Admin::PostsController < Admin::BaseController
       generated_at: post.generated_at&.iso8601,
       outline_only: post.outline_only?,
       bookmarked: post.post_notes.any?,
-      bookmarks: post.post_notes.map { |n| bookmark_json(n) },
+      bookmarks: post.post_notes.includes(:author, :bookmark_folder).map { |n| bookmark_json(n) },
       my_bookmark: post.bookmarked_by?(current_user),
       edit_url: edit_admin_post_path(post),
       view_url: post_path(post),

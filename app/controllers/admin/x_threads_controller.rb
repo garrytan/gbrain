@@ -257,6 +257,8 @@ class Admin::XThreadsController < Admin::BaseController
       return render json: { error: "Thread was not successfully generated — regenerate before retrying" }, status: :unprocessable_entity
     end
 
+    poster = resolve_poster(params[:post_as_user_id])
+    @x_thread.update!(posted_by: poster)
     @x_thread.retry!
     XThreadPostJob.perform_later(@x_thread.id)
     render_thread_json(@x_thread.reload)
@@ -468,9 +470,10 @@ class Admin::XThreadsController < Admin::BaseController
     User.admins
       .joins(:social_connections)
       .merge(SocialConnection.active.personal.x)
+      .includes(:social_connections)
       .distinct
       .map do |u|
-        conn = u.social_connections.active.personal.x.first
+        conn = u.social_connections.detect { |sc| sc.disconnected_at.nil? && sc.organization_id.nil? && sc.provider == "x" }
         {
           id: u.id,
           name: u.name,
