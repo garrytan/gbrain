@@ -24,4 +24,15 @@ class PostNote < ApplicationRecord
   def unresolve!
     update!(resolved_at: nil, resolved_by: nil)
   end
+
+  # Send folder-assignment emails if the bookmark_folder changed on last save.
+  # Uses ActiveRecord dirty tracking — call immediately after save!.
+  def notify_folder_change!
+    return unless saved_change_to_bookmark_folder_id?
+    return unless bookmark_folder&.notifiers&.any?
+
+    bookmark_folder.notifiers.each do |notifier|
+      AdminMailer.bookmark_folder_assigned(self, notifier).deliver_later
+    end
+  end
 end

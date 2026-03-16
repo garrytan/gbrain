@@ -1,7 +1,9 @@
 import React, { useState, useCallback } from 'react';
 import { mountReactComponent } from './shared/reactMount';
 import type { PostStatus, GenerationStatus, Tier } from './types';
+import type { BookmarkFolder, AdminUser } from './shared/types';
 import { ActionButton, Spinner } from './shared/AdminButtons';
+import { NewFolderForm } from './shared/NewFolderForm';
 
 declare global {
   interface Window {
@@ -112,16 +114,6 @@ interface Post {
   bookmark?: Bookmark | null;
 }
 
-interface BookmarkFolder {
-  id: number;
-  name: string;
-}
-
-interface AdminUser {
-  id: number;
-  name: string;
-}
-
 interface Bookmark {
   id: number;
   body?: string;
@@ -130,83 +122,6 @@ interface Bookmark {
   created_at?: string;
   author_name?: string;
   folder?: BookmarkFolder | null;
-}
-
-function NewFolderForm({ csrfToken, adminUsers, onCreated, onCancel }: {
-  csrfToken: string;
-  adminUsers: AdminUser[];
-  onCreated: (folder: BookmarkFolder) => void;
-  onCancel: () => void;
-}) {
-  const [name, setName] = useState('');
-  const [notifyEnabled, setNotifyEnabled] = useState(false);
-  const [selectedNotifiers, setSelectedNotifiers] = useState<number[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const toggleNotifier = (id: number) => {
-    setSelectedNotifiers(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
-  };
-
-  const handleCreate = async () => {
-    if (!name.trim()) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const response = await fetch('/admin/bookmark_folders', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
-        body: JSON.stringify({ name: name.trim(), notifier_ids: notifyEnabled ? selectedNotifiers : [] }),
-      });
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.errors?.join(', ') || 'Failed to create folder');
-      }
-      const folder = await response.json();
-      onCreated({ id: folder.id, name: folder.name });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create folder');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="p-2 space-y-2">
-      <input
-        type="text"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        placeholder="Folder name"
-        className="w-full px-2 py-1 text-xs border border-fog-dark rounded focus:outline-none focus:border-amber-400"
-        autoFocus
-        onKeyDown={(e) => { if (e.key === 'Enter') handleCreate(); if (e.key === 'Escape') onCancel(); }}
-      />
-      <label className="flex items-center gap-1.5 text-xs text-earth-dark cursor-pointer">
-        <input type="checkbox" checked={notifyEnabled} onChange={(e) => setNotifyEnabled(e.target.checked)} className="rounded border-fog-dark" />
-        Notify people
-      </label>
-      {notifyEnabled && (
-        <div className="space-y-0.5 max-h-32 overflow-y-auto">
-          {adminUsers.map(u => (
-            <label key={u.id} className="flex items-center gap-1.5 text-xs text-earth-dark cursor-pointer px-1 py-0.5 rounded hover:bg-fog">
-              <input type="checkbox" checked={selectedNotifiers.includes(u.id)} onChange={() => toggleNotifier(u.id)} className="rounded border-fog-dark" />
-              {u.name}
-            </label>
-          ))}
-        </div>
-      )}
-      {error && <div className="text-xs text-red-600">{error}</div>}
-      <div className="flex items-center gap-1.5">
-        <button onClick={handleCreate} disabled={saving || !name.trim()} className="px-2 py-1 text-xs font-medium bg-amber-500 text-white rounded hover:bg-amber-600 disabled:opacity-50 transition-colors">
-          {saving ? 'Creating...' : 'Create'}
-        </button>
-        <button onClick={onCancel} className="px-2 py-1 text-xs text-hills hover:text-earth-dark transition-colors">
-          Cancel
-        </button>
-      </div>
-    </div>
-  );
 }
 
 

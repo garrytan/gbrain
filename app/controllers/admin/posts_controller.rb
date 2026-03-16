@@ -5,6 +5,7 @@ class Admin::PostsController < Admin::BaseController
   after_action :bust_nav_cache, only: %i[approve reject unreject reingest_all_failed]
 
   before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :bookmark, :unbookmark, :update_bookmark, :regenerate, :reingest, :reclassify, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check, :review_link]
+  before_action :load_bookmark_metadata, only: [:index, :pending, :archived, :rejected, :published, :show, :edit]
 
   def index
     posts = Post.newest_first.includes(:author, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
@@ -370,16 +371,9 @@ class Admin::PostsController < Admin::BaseController
   # Admin bookmarks (personal post annotations)
   def bookmark
     note = @post.post_notes.find_or_initialize_by(author: current_user)
-    folder_changed = bookmark_params[:bookmark_folder_id].present? && note.bookmark_folder_id.to_s != bookmark_params[:bookmark_folder_id].to_s
     note.assign_attributes(bookmark_params)
     note.save!
-
-    # Notify all folder notifiers on new folder assignment
-    if folder_changed && note.bookmark_folder&.notifiers&.any?
-      note.bookmark_folder.notifiers.each do |notifier|
-        AdminMailer.bookmark_folder_assigned(note, notifier).deliver_later
-      end
-    end
+    note.notify_folder_change!
 
     respond_to do |format|
       format.json { render json: { bookmarked: true, bookmark: bookmark_json(note), post: post_json(@post) } }
@@ -415,15 +409,9 @@ class Admin::PostsController < Admin::BaseController
     elsif params[:resolved] == false || params[:resolved] == "false"
       note.unresolve!
     end
-    folder_changed = bookmark_params[:bookmark_folder_id].present? && note.bookmark_folder_id.to_s != bookmark_params[:bookmark_folder_id].to_s
     note.assign_attributes(bookmark_params)
     note.save!
-
-    if folder_changed && note.bookmark_folder&.notifiers&.any?
-      note.bookmark_folder.notifiers.each do |notifier|
-        AdminMailer.bookmark_folder_assigned(note, notifier).deliver_later
-      end
-    end
+    note.notify_folder_change!
 
     respond_to do |format|
       format.json { render json: { bookmarked: true, bookmark: bookmark_json(note), post: post_json(@post) } }
@@ -926,6 +914,11 @@ class Admin::PostsController < Admin::BaseController
   end
 
   private
+
+  def load_bookmark_metadata
+    @bookmark_folders = BookmarkFolder.order(:id).map { |f| { id: f.id, name: f.name } }
+    @admin_users = User.admins.order(:name).map { |u| { id: u.id, name: u.name } }
+  end
 
   # Server-side filtering for pending review: tier, bookmarked, author.
   # Returns an ActiveRecord relation (not yet paginated) and sets ivars

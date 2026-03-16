@@ -31,8 +31,8 @@
       data-bookmarked-count="<%= @bookmarked_count %>"
       data-bookmark-folder-filter="<%= @bookmark_folder_filter %>"
       data-folder-counts="<%= @folder_counts&.to_json %>"
-      data-bookmark-folders="<%= BookmarkFolder.order(:id).map { |f| { id: f.id, name: f.name } }.to_json %>"
-      data-admin-users="<%= User.admins.order(:name).map { |u| { id: u.id, name: u.name } }.to_json %>"
+      data-bookmark-folders="<%= @bookmark_folders.to_json %>"
+      data-admin-users="<%= @admin_users.to_json %>"
       data-posts="<%= @posts.map { |p|
         fc = p.structured_content&.dig("fact_check")
         fc_summary = fc ? { status: fc["status"], actionable: fc.dig("summary", "actionable") || 0, advisory: fc.dig("summary", "advisory") || 0, red: fc.dig("summary", "red") || 0, yellow: fc.dig("summary", "yellow") || 0 } : nil

@@ -1,5 +1,6 @@
 import React, { useState, useCallback, useEffect, useRef, useReducer, useMemo } from 'react';
 import { mountReactComponent } from './shared/reactMount';
+import type { EligiblePoster } from './shared/types';
 import twitterText from 'twitter-text';
 const { parseTweet } = twitterText;
 import { useToast, Toast } from './shared/useToast';
@@ -72,13 +73,6 @@ interface XThread {
   created_at: string;
   updated_at: string;
   writing_voice_id: number | null;
-}
-
-interface EligiblePoster {
-  id: number;
-  name: string;
-  username: string;
-  avatar_url: string | null;
 }
 
 interface XConnection {

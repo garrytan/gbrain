@@ -79,8 +79,8 @@
     generation_tier: post.generation_tier,
     bookmarked: post.bookmarked_by?(current_user),
     bookmark: post.bookmark_for(current_user)&.then { |n| { id: n.id, body: n.body, priority: n.priority, resolved_at: n.resolved_at&.iso8601, created_at: n.created_at.iso8601, bookmark_folder_id: n.bookmark_folder_id } },
-    bookmark_folders: BookmarkFolder.order(:id).map { |f| { id: f.id, name: f.name } },
-    admin_users: User.admins.order(:name).map { |u| { id: u.id, name: u.name } },
+    bookmark_folders: @bookmark_folders,
+    admin_users: @admin_users,
     fact_check_summary: begin
       fc = post.structured_content&.dig("fact_check")
       if fc
