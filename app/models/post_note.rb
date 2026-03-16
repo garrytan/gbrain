@@ -6,6 +6,7 @@ class PostNote < ApplicationRecord
 
   validates :priority, inclusion: { in: 1..5 }, allow_nil: true
   validates :body, length: { maximum: 5000 }
+  validate :bookmark_folder_exists, if: -> { bookmark_folder_id.present? }
 
   before_validation { self.body = body&.strip.presence }
 
@@ -23,6 +24,12 @@ class PostNote < ApplicationRecord
 
   def unresolve!
     update!(resolved_at: nil, resolved_by: nil)
+  end
+
+  private
+
+  def bookmark_folder_exists
+    errors.add(:bookmark_folder_id, "is invalid") unless BookmarkFolder.exists?(bookmark_folder_id)
   end
 
   # Send folder-assignment emails if the bookmark_folder changed on last save.
