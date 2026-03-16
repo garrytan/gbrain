@@ -66,7 +66,7 @@ class AutoDraftJobTest < ActiveSupport::TestCase
       status: "generated"
     )
 
-    assert_no_difference -> { @user.user_emails.count } do
+    assert_no_difference -> { @user.user_emails.where(email_type: "outreach").count } do
       AutoDraftJob.perform_now(@user.id)
     end
   end
@@ -82,7 +82,7 @@ class AutoDraftJobTest < ActiveSupport::TestCase
     filled_data = all_fields.each_with_object({}) { |f, h| h[f] = "Some value for #{f}" }
     @membership.update!(extracted_profile_data: filled_data)
 
-    assert_no_difference -> { @user.user_emails.count } do
+    assert_no_difference -> { @user.user_emails.where(email_type: "outreach").count } do
       AutoDraftJob.perform_now(@user.id)
     end
   end
@@ -91,6 +91,36 @@ class AutoDraftJobTest < ActiveSupport::TestCase
     @membership.update_columns(status: "approved", approved_at: Time.current)
 
     assert_no_difference -> { @user.user_emails.count } do
+      AutoDraftJob.perform_now(@user.id)
+    end
+  end
+
+  test "regenerates welcome email on every run" do
+    @user.user_emails.create!(
+      email_type: "outreach", outreach_step: "step_1",
+      status: "sent", sent_at: 1.day.ago
+    )
+
+    assert_enqueued_with(job: WelcomeEmailGenerationJob, args: [@user.id]) do
+      AutoDraftJob.perform_now(@user.id)
+    end
+
+    welcome = @user.welcome_emails.last
+    assert_equal "generating", welcome.status
+  end
+
+  test "regenerates welcome email even when outreach draft is skipped" do
+    @user.user_emails.create!(
+      email_type: "outreach", outreach_step: "step_1",
+      status: "sent", sent_at: 1.day.ago
+    )
+    # Pre-existing draft blocks outreach generation
+    @user.user_emails.create!(
+      email_type: "outreach", outreach_step: "step_2",
+      status: "generated"
+    )
+
+    assert_enqueued_with(job: WelcomeEmailGenerationJob, args: [@user.id]) do
       AutoDraftJob.perform_now(@user.id)
     end
   end

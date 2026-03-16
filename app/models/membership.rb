@@ -102,14 +102,43 @@ class Membership < ApplicationRecord
 
     emails = user.user_emails.where(conversation_id: outreach_conversation_id)
       .where(status: %w[approved sent])
-      .order(:created_at)
     replies = UserReply.where(conversation_id: outreach_conversation_id).order(:created_at)
 
-    (emails.map { |e| { type: :outbound, at: e.created_at, subject: e.subject,
-        body: e.final_body || e.generated_body || e.body, step: e.outreach_step } } +
-     replies.map { |r| { type: :inbound, at: r.created_at,
-        body: r.extracted_body || r.raw_body } })
-      .sort_by { |m| m[:at] }
+    # Sort outbound by step sequence (step_1=1, step_2=2, ...),
+    # then interleave replies between steps using sent_at boundaries.
+    # This respects conversation threading even when drafts are pre-generated.
+    sorted_outbound = emails.sort_by { |e| e.outreach_step.to_s[/\d+/].to_i }
+
+    thread = []
+
+    # Include any replies that arrived before the first outbound was sent
+    if sorted_outbound.any?
+      first_sent = sorted_outbound.first.sent_at || sorted_outbound.first.approved_at || sorted_outbound.first.created_at
+      replies.select { |r| r.created_at < first_sent }.each { |r|
+        thread << { type: :inbound, at: r.created_at, body: r.extracted_body || r.raw_body }
+      }
+    else
+      # No outbound emails — return all replies chronologically
+      return replies.map { |r| { type: :inbound, at: r.created_at, body: r.extracted_body || r.raw_body } }
+    end
+
+    sorted_outbound.each_with_index do |email, idx|
+      email_sent = email.sent_at || email.approved_at || email.created_at
+      next_email = sorted_outbound[idx + 1]
+      next_sent = next_email ? (next_email.sent_at || next_email.approved_at || next_email.created_at) : nil
+
+      thread << { type: :outbound, at: email_sent, subject: email.subject,
+          body: email.final_body || email.generated_body || email.body, step: email.outreach_step }
+
+      # Replies received after this email was sent, before the next was sent
+      replies.select { |r|
+        r.created_at >= email_sent && (next_sent.nil? || r.created_at < next_sent)
+      }.each { |r|
+        thread << { type: :inbound, at: r.created_at, body: r.extracted_body || r.raw_body }
+      }
+    end
+
+    thread
   end
 
   # Type-safe accessor — returns Hash with dereferenced values.

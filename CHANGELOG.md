@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.25.3.1] - 2026-03-16
+
+### Fixed
+- **Outreach thread ordering** — Conversation thread now sorts outbound emails by step sequence and interleaves replies using sent_at boundaries, fixing a bug where pre-generated drafts appeared before the reply they were responding to.
+- **Decision tab resets on regenerate** — Split the editor sync effect so the active tab only resets when switching applicants, not when welcome email status changes (generating → generated).
+
+### Added
+- **Auto-generate acceptance email on reply** — Every applicant reply now auto-regenerates the welcome/acceptance email draft so the Decision tab is always ready with a fresh draft incorporating the latest conversation context.
+
+### Changed
+- **Upgrade gstack to v0.4.1** — Contributor mode, session awareness, recommendation format, enum handler detection in /review.
+
 ## [1.25.3.0] - 2026-03-16
 
 ### Fixed

@@ -373,11 +373,26 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   }, [refetchCounts]);
 
   // Sync edit state when current applicant changes
+  // Reset tab + editor when switching to a different applicant
   useEffect(() => {
     if (isV2) {
-      // For v2: always show conversation tab, derive active step from outreach tabs
       setActiveOutreachTab('conversation');
-      if (outreachTabs.length > 0) {
+    }
+    setEditSubject('');
+    setEditBody('');
+  }, [current?.id, isV2]);
+
+  // Sync editor fields when drafts/welcome email status changes (without resetting tab)
+  useEffect(() => {
+    if (isV2) {
+      if (activeOutreachTab === 'decision') {
+        // Decision tab: populate from welcome email
+        if (current?.welcome_email) {
+          setEditSubject(current.welcome_email.final_subject || current.welcome_email.generated_subject || '');
+          setEditBody(current.welcome_email.final_body || current.welcome_email.generated_body || '');
+        }
+      } else if (outreachTabs.length > 0) {
+        // Conversation tab: populate from suggested draft
         const suggested = suggestActiveTab(outreachTabs);
         const suggestedTab = outreachTabs.find(t => t.key === suggested);
         const step = suggestedTab?.generatesStep || null;
@@ -385,25 +400,16 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         if (draft) {
           setEditSubject(draft.final_subject || draft.generated_subject || '');
           setEditBody(draft.final_body || draft.generated_body || '');
-        } else {
-          setEditSubject('');
-          setEditBody('');
         }
-      } else {
-        setEditSubject('');
-        setEditBody('');
       }
     } else {
       // v1: populate from welcome email
       if (current?.welcome_email) {
         setEditSubject(current.welcome_email.final_subject || current.welcome_email.generated_subject || '');
         setEditBody(current.welcome_email.final_body || current.welcome_email.generated_body || '');
-      } else {
-        setEditSubject('');
-        setEditBody('');
       }
     }
-  }, [current?.id, current?.welcome_email?.id, current?.welcome_email?.status, isV2, outreachTabs.length]);
+  }, [current?.welcome_email?.id, current?.welcome_email?.status, isV2, outreachTabs.length, activeOutreachTab]);
 
   // Tab change handler: cancel autosave + populate editor from new tab's draft
   const handleOutreachTabChange = useCallback((tab: TabKey) => {

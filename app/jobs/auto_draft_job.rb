@@ -13,6 +13,10 @@ class AutoDraftJob < ApplicationJob
     membership = user.membership
     return unless membership&.applied?
 
+    # Always regenerate welcome email on reply so Decision tab is ready.
+    # Runs before early returns — every reply refreshes the acceptance draft.
+    regenerate_welcome_email!(user)
+
     next_step = OutreachStepService.suggest_next_step(membership)
 
     # Check if draft already exists for next step
@@ -42,5 +46,16 @@ class AutoDraftJob < ApplicationJob
     end
   rescue ActiveRecord::RecordNotFound
     Rails.logger.warn "[AutoDraftJob] User #{user_id} not found"
+  end
+
+  private
+
+  def regenerate_welcome_email!(user)
+    ActiveRecord::Base.transaction do
+      user.welcome_emails.where.not(status: "sent").destroy_all
+      UserEmail.create!(user: user, email_type: "welcome", status: "generating")
+    end
+    WelcomeEmailGenerationJob.perform_later(user.id)
+    Rails.logger.info "[AutoDraftJob] Queued welcome email regeneration for user #{user.id}"
   end
 end
