@@ -90,7 +90,7 @@ class ElectionDeduplicationServiceTest < ActiveSupport::TestCase
     LlmClient.any_instance.stubs(:chat).returns(mock_response)
 
     service = ElectionDeduplicationService.new(verbose: false)
-    service.define_singleton_method(:deterministic_match?) { |_group, _type| false }
+    service.define_singleton_method(:deterministic_match?) { |_group| false }
 
     result = service.deduplicate!(election: @election)
 
@@ -122,7 +122,7 @@ class ElectionDeduplicationServiceTest < ActiveSupport::TestCase
     LlmClient.any_instance.stubs(:chat).returns(mock_response)
 
     service = ElectionDeduplicationService.new(verbose: false)
-    service.define_singleton_method(:deterministic_match?) { |_group, _type| false }
+    service.define_singleton_method(:deterministic_match?) { |_group| false }
 
     result = service.deduplicate!(election: @election)
 
