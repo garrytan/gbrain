@@ -49,17 +49,15 @@ class ElectionEnrichmentJob < ApplicationJob
       update_progress(nil, "Generating #{label}...")
       log "  #{label}..."
 
-      # Fetch Vote Smart and Ballotpedia in parallel
+      # Fetch Vote Smart then Ballotpedia sequentially (no threads in app code)
       vote_smart_id = candidacy.vote_smart_id || candidacy.person.vote_smart_id
-      vs_thread = nil
       if vote_smart_id.present?
         log "    fetching Vote Smart data..."
-        vs_thread = Thread.new { enrich_from_vote_smart(candidacy, vote_smart_id) }
+        enrich_from_vote_smart(candidacy, vote_smart_id)
       end
 
       log "    scraping Ballotpedia..."
       result = Timeout.timeout(60) do
-        vs_thread&.join # Wait for Vote Smart before bio generation
         service.enrich_person(candidacy.person, candidacy: candidacy, force: @force)
       end
 
@@ -81,7 +79,6 @@ class ElectionEnrichmentJob < ApplicationJob
         log "    - skipped"
       end
     rescue Timeout::Error, StandardError => e
-      vs_thread&.kill
       results[:failed] += 1
       log "    ✗ #{e.class}: #{e.message}"
       Rails.logger.warn("[ElectionEnrichmentJob] Failed to enrich bio for #{candidacy.person.name}: #{e.message}")
@@ -143,8 +140,8 @@ class ElectionEnrichmentJob < ApplicationJob
     if @candidacy_id
       return Candidacy.where(id: @candidacy_id).includes(:person).to_a
     end
-    scope = Candidacy.joins(:race).where(races: { verified: true }).includes(:person)
-    scope = scope.where("candidacies.bio IS NULL OR candidacies.bio = ''") unless @force
+    scope = @force ? Candidacy.joins(:race).where(races: { verified: true }) : Candidacy.needing_enrichment
+    scope = scope.includes(:person)
     scope = scope.where(races: { election_id: @election.id }) if @election
     scope.to_a
   end

@@ -73,6 +73,7 @@ class ElectionImportService
     # data_sources: hash merged into person.data_sources for provenance tracking.
     def import_candidacy(race:, name:, party: "Democrat", incumbent: false, withdrew: false, votes: nil, pct: nil, campaign_website: nil, positions: {}, ballotpedia_url: nil, vote_smart_id: nil, data_sources: {})
       person = begin
+        attempts ||= 0
         Person.find_or_create_by!(name: name) do |p|
           p.party = party
           p.ballotpedia_url = ballotpedia_url
@@ -80,6 +81,7 @@ class ElectionImportService
           p.data_sources = data_sources
         end
       rescue ActiveRecord::RecordNotUnique
+        raise if (attempts += 1) > 3
         retry
       end
 
@@ -250,22 +252,31 @@ class ElectionImportService
       needs_classification = (inferred_dt == "citywide" && title.match?(/district|ward|seat/i))
 
       begin
+        attempts ||= 0
         Office.find_or_create_by!(title: title, jurisdiction: jurisdiction) do |o|
           o.level = infer_office_level(jurisdiction.code)
           o.district_type = inferred_dt
           o.needs_classification = needs_classification
         end
       rescue ActiveRecord::RecordNotUnique
+        raise if (attempts += 1) > 3
         retry
       end
     end
 
     def find_fuzzy_office_match(title, jurisdiction)
       normalized = normalize_title(title)
+
+      # Fast path: exact normalized match in SQL
+      exact = jurisdiction.offices.find_by(
+        "LOWER(REGEXP_REPLACE(REGEXP_REPLACE(title, '\\m(san francisco|sf|city of|county of|state of|california|ca)\\M', '', 'gi'), '\\s+', ' ', 'g')) = ?",
+        normalized
+      )
+      return exact if exact
+
+      # Slow path: substring fuzzy match in Ruby (rare)
       jurisdiction.offices.find_each do |office|
         existing_normalized = normalize_title(office.title)
-        # Exact normalized match or substring containment
-        return office if normalized == existing_normalized
         return office if normalized.include?(existing_normalized) && existing_normalized.length > 10
         return office if existing_normalized.include?(normalized) && normalized.length > 10
       end

@@ -22,4 +22,19 @@ class RaceChangeAlert < ApplicationRecord
   def new_entry?
     change_type == "new_entry"
   end
+
+  # Apply the detected change: withdraw candidacy or import new entry.
+  # Called from admin approval flow.
+  def apply!
+    if withdrawal? && candidacy
+      candidacy.update!(withdrew: true, withdrew_date: Date.current)
+    elsif new_entry?
+      ElectionImportService.import_candidacy(
+        race: race,
+        name: person_name,
+        data_sources: { "exa_news" => { "source_urls" => source_urls, "detected_at" => detected_at&.iso8601 } }
+      )
+    end
+    update!(status: "approved", resolved_at: Time.current)
+  end
 end

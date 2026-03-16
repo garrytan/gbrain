@@ -77,32 +77,31 @@ class OcdIdBuilder
     dt = race.district_type.to_s.downcase
     num = race.district_number
 
-    # District-level races can be mapped directly without jurisdiction_code
+    # Race-specific overrides that differ from for_race
     case dt
-    when "supervisor"
-      return "#{PREFIX}/state:ca/county:san_francisco/council_district:#{num}" if num
-    when "assembly"
-      return "#{STATE_BASE}/sldl:#{num}" if num
-    when "senate"
-      return "#{STATE_BASE}/sldu:#{num}" if num
-    when "congressional"
-      return "#{STATE_BASE}/cd:#{num}" if num
-    when "bart"
-      return "#{PREFIX}/state:ca/special_district:bart/district:#{num}" if num
     when "school_board"
       return "#{PREFIX}/state:ca/place:san_francisco/school_district:sfusd" if race.jurisdiction&.downcase == "san francisco"
     when "dccc"
       return "#{PREFIX}/state:ca/place:san_francisco/party:democratic/committee:dccc"
     end
 
-    # Citywide/nil — map from jurisdiction string
+    # Delegate to for_race for all standard district types
+    code = jurisdiction_code_from_race(race)
+    return for_race(jurisdiction_code: code, district_type: dt, district_number: num) if code
+
+    nil
+  end
+
+  # Map Race.jurisdiction string to jurisdiction_code used by for_race.
+  def self.jurisdiction_code_from_race(race)
     case race.jurisdiction&.downcase
-    when "san francisco"
-      "#{PREFIX}/state:ca/place:san_francisco"
-    when "california"
-      "#{STATE_BASE}"
+    when "san francisco" then "ca_sf"
+    when "california" then "ca"
+    when "oakland" then "ca_oak"
+    else nil
     end
   end
+  private_class_method :jurisdiction_code_from_race
 
   # Build OCD ID for a ballot measure (jurisdiction-level only, no district).
   #

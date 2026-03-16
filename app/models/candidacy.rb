@@ -30,6 +30,10 @@ class Candidacy < ApplicationRecord
   scope :active, -> { where(withdrew: false) }
   scope :endorsed, -> { where(gl_endorsement: :endorsed) }
   scope :incumbents, -> { where(is_incumbent: true) }
+  scope :needing_enrichment, -> {
+    joins(:race).where(races: { verified: true })
+                .where("candidacies.bio IS NULL OR candidacies.bio = ''")
+  }
 
   def to_s
     "#{person.name} for #{race}"

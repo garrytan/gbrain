@@ -54,15 +54,18 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete, onListRefre
   const [status, setStatus] = useState(run);
   const intervalRef = useRef<number | null>(null);
   const lastGenCount = useRef(run.generated_count + run.skipped_count);
+  const pollFailCount = useRef(0);
 
   useEffect(() => {
     if (status.status !== 'generating') return;
+    pollFailCount.current = 0;
     intervalRef.current = window.setInterval(async () => {
       try {
         const res = await apiFetch(statusUrl, csrfToken);
         const data = await res.json();
         const updated = { ...status, ...data };
         setStatus(updated);
+        pollFailCount.current = 0;
 
         // Refresh candidate list when new items complete
         const newCount = (data.generated_count || 0) + (data.skipped_count || 0);
@@ -75,7 +78,12 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete, onListRefre
           if (intervalRef.current) clearInterval(intervalRef.current);
           onComplete(updated);
         }
-      } catch { /* retry on next interval */ }
+      } catch {
+        if (++pollFailCount.current > 5) {
+          if (intervalRef.current) clearInterval(intervalRef.current);
+          onComplete(status);
+        }
+      }
     }, 2000);
     return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
   }, [status.status]);
@@ -124,7 +132,9 @@ function CandidateEnrichmentReviewer({
       const res = await apiFetch(candidaciesUrl, csrfToken);
       const data = await res.json();
       setCandidates(data);
-    } catch { /* retry on next poll */ }
+    } catch {
+      // Non-critical: list refreshes on next user action or poll cycle
+    }
   }, [candidaciesUrl, csrfToken]);
 
   useEffect(() => { fetchList(); }, [fetchList]);
@@ -185,7 +195,7 @@ function CandidateEnrichmentReviewer({
       const url = candidaciesUrl.replace('.json', `/${detail.id}/approve.json`);
       await apiFetch(url, csrfToken, { method: 'POST' });
 
-      // Optimistic update
+      // Post-confirmation update (server call above already succeeded; no revert needed)
       setDetail({ ...detail, bio_status: 'approved', bio: editBio });
       setCandidates(prev => prev.map(c =>
         c.id === detail.id ? { ...c, bio_status: 'approved' } : c
