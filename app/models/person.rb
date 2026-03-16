@@ -1,4 +1,7 @@
 class Person < ApplicationRecord
+  include MultiSourceEnrichable
+  include Deduplicatable
+
   has_many :candidacies, dependent: :destroy
   has_many :races, through: :candidacies
   has_many :incumbencies, class_name: "Incumbent", dependent: :destroy
@@ -22,6 +25,38 @@ class Person < ApplicationRecord
 
   def endorsed_candidacies
     candidacies.where(gl_endorsement: :endorsed)
+  end
+
+  # ─── Deduplicatable ────────────────────────────────────────────
+
+  def dedup_key
+    normalized = DiscoveryNormalizer.normalize_candidate_name(name)
+    normalized[:normalized_name]&.downcase&.strip || name.downcase.strip
+  end
+
+  def format_for_dedup(index)
+    races_str = candidacies.map { |c| c.race.to_s }.join(", ")
+    "  [#{index}] \"#{name}\" (party: #{party || 'n/a'}, races: #{races_str}, sources: #{data_sources&.keys&.join(', ') || 'none'})"
+  end
+
+  def merge_from!(other, reason:)
+    ActiveRecord::Base.transaction do
+      other.candidacies.each do |candidacy|
+        if Candidacy.exists?(race_id: candidacy.race_id, person_id: id)
+          candidacy.destroy!
+        else
+          candidacy.update!(person_id: id)
+        end
+      end
+
+      other.incumbencies.update_all(person_id: id) if other.respond_to?(:incumbencies)
+
+      merge_data_sources_from!(other)
+      backfill_from!(other, :ballotpedia_url, :vote_smart_id)
+      save!
+
+      other.reload.destroy!
+    end
   end
 
   private

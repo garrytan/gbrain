@@ -1,4 +1,7 @@
 class Race < ApplicationRecord
+  include MultiSourceEnrichable
+  include Deduplicatable
+
   belongs_to :election
   belongs_to :office, optional: true
   belongs_to :district, optional: true
@@ -144,6 +147,37 @@ class Race < ApplicationRecord
   def place_group
     if ocd_id.present? && (m = ocd_id.match(/place:(\w+)/))
       PLACE_NAMES[m[1]] || m[1].titleize
+    end
+  end
+
+  # ─── Deduplicatable ────────────────────────────────────────────
+
+  def dedup_key
+    title = DiscoveryNormalizer.normalize_office_title(office&.title || name)
+    [title[:office_title]&.downcase&.strip, title[:district_number] || district_number]
+  end
+
+  def format_for_dedup(index)
+    verified_label = verified ? "verified" : "pending"
+    sources = data_sources&.keys&.join(", ") || "none"
+    "  [#{index}] \"#{self}\" (office: #{office&.title || 'n/a'}, district: #{district_number || 'n/a'}, #{verified_label}, sources: #{sources}, candidates: #{candidacies.size})"
+  end
+
+  def merge_from!(other, reason:)
+    ActiveRecord::Base.transaction do
+      other.candidacies.each do |candidacy|
+        if Candidacy.exists?(race_id: id, person_id: candidacy.person_id)
+          candidacy.destroy!
+        else
+          candidacy.update!(race_id: id)
+        end
+      end
+
+      merge_data_sources_from!(other)
+      backfill_from!(other, :ballotpedia_url, :ocd_id)
+      save!
+
+      other.reload.destroy!
     end
   end
 

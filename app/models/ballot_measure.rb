@@ -1,4 +1,7 @@
 class BallotMeasure < ApplicationRecord
+  include MultiSourceEnrichable
+  include Deduplicatable
+
   belongs_to :election
   belongs_to :jurisdiction, optional: true
 
@@ -82,6 +85,31 @@ class BallotMeasure < ApplicationRecord
       next if value.blank?
       scope.where(scope_key: key, scope_value: value.to_s.upcase)
     }.reduce { |combined, q| combined.or(q) }
+  end
+
+  # ─── Deduplicatable ────────────────────────────────────────────
+
+  def dedup_key
+    normalized = DiscoveryNormalizer.normalize_measure_id(identifier) || identifier
+    normalized.downcase.strip
+  end
+
+  def format_for_dedup(index)
+    verified_label = verified ? "verified" : "pending"
+    "  [#{index}] \"#{identifier}: #{title}\" (#{verified_label}, sources: #{data_sources&.keys&.join(', ') || 'none'})"
+  end
+
+  def merge_from!(other, reason:)
+    ActiveRecord::Base.transaction do
+      merge_data_sources_from!(other)
+      backfill_from!(other, :official_summary, :plain_english_summary, :ballotpedia_url)
+      %i[yes_votes no_votes yes_pct no_pct].each do |field|
+        send("#{field}=", other.send(field)) if other.send(field).present? && send(field).blank?
+      end
+      save!
+
+      other.reload.destroy!
+    end
   end
 
   def display_identifier

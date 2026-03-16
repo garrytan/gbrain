@@ -53,16 +53,10 @@ class ElectionImportService
         r.ocd_id = ocd_id
       end
 
-      # Update existing race fields if data changed
-      updates = {}
-      updates[:ocd_id] = ocd_id if ocd_id.present? && race.ocd_id.blank?
-      updates[:ballotpedia_url] = ballotpedia_url if ballotpedia_url.present? && race.ballotpedia_url.blank?
-      if data_sources.present?
-        updates[:data_sources] = race.data_sources.merge(data_sources)
-      end
-      if updates.any?
-        log_changes(race, updates)
-        race.update!(updates)
+      # Backfill blank fields + merge data_sources on re-import
+      if !race.previously_new_record?
+        source_name = data_sources.keys.first || "import"
+        race.enrich_from(source_name, ocd_id: ocd_id, ballotpedia_url: ballotpedia_url, source_meta: data_sources[source_name] || {})
       end
 
       Rails.logger.info("[ElectionImportService] Created/found race: #{race.name}")
@@ -85,16 +79,10 @@ class ElectionImportService
         retry
       end
 
-      # Update existing person fields
-      person_updates = {}
-      person_updates[:ballotpedia_url] = ballotpedia_url if ballotpedia_url.present? && person.ballotpedia_url.blank?
-      person_updates[:vote_smart_id] = vote_smart_id if vote_smart_id.present? && person.vote_smart_id.blank?
-      if data_sources.present?
-        person_updates[:data_sources] = person.data_sources.merge(data_sources)
-      end
-      if person_updates.any?
-        log_changes(person, person_updates)
-        person.update!(person_updates)
+      # Backfill blank fields + merge data_sources on re-import
+      if !person.previously_new_record?
+        source_name = data_sources.keys.first || "import"
+        person.enrich_from(source_name, ballotpedia_url: ballotpedia_url, vote_smart_id: vote_smart_id, source_meta: data_sources[source_name] || {})
       end
 
       candidacy = Candidacy.find_or_create_by!(race: race, person: person) do |c|
