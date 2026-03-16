@@ -179,6 +179,9 @@ class Admin::XThreadsController < Admin::BaseController
     time = Time.zone.parse(params[:scheduled_at])
     return render json: { error: "Invalid time" }, status: :unprocessable_entity unless time
 
+    poster = resolve_poster(params[:post_as_user_id])
+    @x_thread.update!(posted_by: poster)
+
     if @x_thread.scheduled?
       @x_thread.reschedule!(time)
     else
@@ -211,7 +214,8 @@ class Admin::XThreadsController < Admin::BaseController
       end
     end
 
-    @x_thread.update!(posted_by: current_user)
+    poster = resolve_poster(params[:post_as_user_id])
+    @x_thread.update!(posted_by: poster)
     @x_thread.post_now!
     XThreadPostJob.perform_later(@x_thread.id)
 
@@ -242,6 +246,8 @@ class Admin::XThreadsController < Admin::BaseController
     json = render_thread_json_hash(@x_thread.reload)
     json[:org_cross_post_error] = org_cross_post_error if org_cross_post_error
     render json: json, status: :ok
+  rescue ArgumentError => e
+    render json: { error: e.message }, status: :unprocessable_entity
   end
 
   def retry_post
@@ -253,9 +259,13 @@ class Admin::XThreadsController < Admin::BaseController
       return render json: { error: "Thread was not successfully generated — regenerate before retrying" }, status: :unprocessable_entity
     end
 
+    poster = resolve_poster(params[:post_as_user_id])
+    @x_thread.update!(posted_by: poster)
     @x_thread.retry!
     XThreadPostJob.perform_later(@x_thread.id)
     render_thread_json(@x_thread.reload)
+  rescue ArgumentError => e
+    render json: { error: e.message }, status: :unprocessable_entity
   end
 
   def reset_to_draft
@@ -379,7 +389,8 @@ class Admin::XThreadsController < Admin::BaseController
     render json: {
       threads: threads.map(&:as_json_for_list),
       x_connection: connection_status(conn),
-      org_connection: connection_status(org_conn, org: true)
+      org_connection: connection_status(org_conn, org: true),
+      eligible_posters: eligible_posters
     }
   end
 
@@ -418,7 +429,8 @@ class Admin::XThreadsController < Admin::BaseController
     {
       thread: x_thread.as_json_for_editor,
       x_connection: connection_status(conn),
-      org_connection: connection_status(org_conn, org: true)
+      org_connection: connection_status(org_conn, org: true),
+      eligible_posters: eligible_posters
     }
   end
 
@@ -443,6 +455,37 @@ class Admin::XThreadsController < Admin::BaseController
       char_limit: conn&.x_char_limit || 280,
       account_url: org ? garrys_list_org_url : "/account"
     }
+  end
+
+  # Resolve which user's X account to post from.
+  # Returns current_user when no post_as_user_id is provided.
+  def resolve_poster(user_id)
+    return current_user if user_id.blank?
+
+    user = User.find_by(id: user_id)
+    unless user&.admin? && user.social_connections.active.personal.x.exists?
+      raise ArgumentError, "User ##{user_id} is not an eligible poster"
+    end
+    user
+  end
+
+  # Admins with active personal X connections — for the "Post as" dropdown.
+  def eligible_posters
+    User.admins
+      .joins(:social_connections)
+      .merge(SocialConnection.active.personal.x)
+      .includes(:social_connections)
+      .distinct
+      .filter_map do |u|
+        conn = u.social_connections.active.personal.x.first
+        next unless conn
+        {
+          id: u.id,
+          name: u.name,
+          username: conn.username,
+          avatar_url: conn.profile_image_url
+        }
+      end
   end
 
   def garrys_list_org_url

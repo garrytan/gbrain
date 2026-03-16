@@ -17,3 +17,22 @@ export interface ScreeningFlag {
   severity: string;
   detail: string;
 }
+
+// Shared types for admin bookmark/posting features
+
+export interface BookmarkFolder {
+  id: number;
+  name: string;
+}
+
+export interface AdminUser {
+  id: number;
+  name: string;
+}
+
+export interface EligiblePoster {
+  id: number;
+  name: string;
+  username: string;
+  avatar_url: string | null;
+}

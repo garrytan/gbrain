@@ -140,6 +140,21 @@ class PostNoteTest < ActiveSupport::TestCase
     assert_nil post.bookmark_for(admin)
   end
 
+  test "valid with bookmark_folder" do
+    note = PostNote.new(
+      post: posts(:draft_post),
+      author: users(:admin_user),
+      bookmark_folder: bookmark_folders(:editor_review)
+    )
+    assert note.valid?
+  end
+
+  test "bookmark_folder is optional" do
+    note = PostNote.new(post: posts(:draft_post), author: users(:admin_user))
+    assert note.valid?
+    assert_nil note.bookmark_folder
+  end
+
   test "dependent destroy removes notes when post is deleted" do
     post = Post.create!(title: "Temp Post", author: users(:admin_user), status: "draft", visibility: "public")
     PostNote.create!(post: post, author: users(:admin_user), body: "Will be deleted")

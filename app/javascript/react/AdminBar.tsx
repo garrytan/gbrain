@@ -1,8 +1,10 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { mountReactComponent } from './shared/reactMount';
 import type { PostStatus, GenerationStatus, StepInfo, Tier } from './types';
+import type { EligiblePoster } from './shared/types';
 import { PROCESSING_STATUSES } from './types';
 import { ClusterCard, scoreBadgeColor, domainFromUrl, sourceCountsSummary } from './shared/SourceClusters';
+import { NewFolderForm } from './shared/NewFolderForm';
 import type { Cluster, SearchResult, EvidenceItem } from './shared/SourceClusters';
 import { ActionButton, Spinner, PortalOverlay } from './shared/AdminButtons';
 import { formatLocalDatetime, localDatetimeToISO, formatScheduleLabel } from './shared/dateUtils';
@@ -87,7 +89,10 @@ interface Post {
     yellow: number;
   } | null;
   bookmarked?: boolean;
-  bookmark?: { id: number; body?: string; priority?: number; resolved_at?: string; created_at?: string } | null;
+  my_bookmark?: boolean;
+  bookmark?: { id: number; body?: string; priority?: number; resolved_at?: string; created_at?: string; bookmark_folder_id?: number | null } | null;
+  bookmark_folders?: { id: number; name: string }[];
+  admin_users?: { id: number; name: string }[];
   review_link_url?: string;
   draft_comments_count?: number;
   org_account_label?: string;
@@ -451,14 +456,16 @@ interface PostToXModalProps {
   csrfToken: string;
   orgAccountLabel: string;
   hasOrgThread: boolean;
+  eligiblePosters: EligiblePoster[];
   onClose: () => void;
   onSuccess: (orgCrossPostError?: string) => void;
 }
 
-function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccountLabel, hasOrgThread, onClose, onSuccess }: PostToXModalProps) {
+function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccountLabel, hasOrgThread, eligiblePosters, onClose, onSuccess }: PostToXModalProps) {
   const [tweetText, setTweetText] = useState(initialText);
   const [scheduledAt, setScheduledAt] = useState('');
   const [alsoPostToOrg, setAlsoPostToOrg] = useState(false);
+  const [selectedPosterId, setSelectedPosterId] = useState<number | null>(eligiblePosters.length > 0 ? eligiblePosters[0].id : null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -501,7 +508,7 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccount
         const res = await fetch(`/admin/x_threads/${threadId}/post_now`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
-          body: JSON.stringify({ also_post_to_org: alsoPostToOrg }),
+          body: JSON.stringify({ also_post_to_org: alsoPostToOrg, post_as_user_id: selectedPosterId }),
         });
         if (!res.ok) throw new Error('Failed to post');
         const data = await res.json().catch(() => ({}));
@@ -511,7 +518,7 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccount
         const res = await fetch(`/admin/x_threads/${threadId}/schedule`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Accept': 'application/json' },
-          body: JSON.stringify({ scheduled_at: localDatetimeToISO(scheduledAt) }),
+          body: JSON.stringify({ scheduled_at: localDatetimeToISO(scheduledAt), post_as_user_id: selectedPosterId }),
         });
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
@@ -525,7 +532,7 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccount
     } finally {
       setActionLoading(null);
     }
-  }, [threadId, fullTweet, scheduledAt, alsoPostToOrg, csrfToken, onSuccess]);
+  }, [threadId, fullTweet, scheduledAt, alsoPostToOrg, selectedPosterId, csrfToken, onSuccess]);
 
   return (
     <div
@@ -599,6 +606,23 @@ function PostToXModal({ threadId, initialText, articleUrl, csrfToken, orgAccount
               min={formatLocalDatetime(new Date())}
             />
           </div>
+
+          {/* Post as selector — shown when multiple admins have X connections */}
+          {eligiblePosters.length >= 1 && (
+            <div>
+              <label className="text-xs opacity-60 block mb-1.5">Post as</label>
+              <select
+                value={selectedPosterId ?? ''}
+                onChange={(e) => setSelectedPosterId(e.target.value ? parseInt(e.target.value, 10) : null)}
+                className="text-sm px-3 py-2 rounded bg-white/10 border border-white/20 text-white w-full focus:outline-none focus:border-white/40 transition-colors"
+                disabled={!!actionLoading}
+              >
+                {eligiblePosters.map(p => (
+                  <option key={p.id} value={p.id}>@{p.username} ({p.name})</option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Org posting checkbox — only shown when no org thread exists yet */}
           {!hasOrgThread && (
@@ -966,7 +990,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
     : 'mobile';
 
   // Post to X modal state
-  const [postToXModal, setPostToXModal] = useState<{ threadId: number; tweetText: string } | null>(null);
+  const [postToXModal, setPostToXModal] = useState<{ threadId: number; tweetText: string; eligiblePosters: EligiblePoster[] } | null>(null);
 
   // Auto-resize revision textarea
   useEffect(() => {
@@ -1209,7 +1233,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
         // Split off the article URL that was appended
         const urlPattern = /\n\nhttps?:\/\/\S+$/;
         const tweetText = fullText.replace(urlPattern, '');
-        setPostToXModal({ threadId: data.thread.id, tweetText });
+        setPostToXModal({ threadId: data.thread.id, tweetText, eligiblePosters: data.eligible_posters || [] });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to compose tweet');
@@ -1315,13 +1339,17 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [bookmarkNoteOpen, setBookmarkNoteOpen] = useState(false);
   const [noteBody, setNoteBody] = useState(post.bookmark?.body || '');
   const [notePriority, setNotePriority] = useState<number | ''>(post.bookmark?.priority || '');
+  const [noteFolderId, setNoteFolderId] = useState<number | ''>(post.bookmark?.bookmark_folder_id || '');
   const [noteSaving, setNoteSaving] = useState(false);
+  const [showNewFolderForm, setShowNewFolderForm] = useState(false);
+  const [localFolders, setLocalFolders] = useState(post.bookmark_folders || []);
 
   // Sync note state when bookmark data changes (e.g. after toggle)
   useEffect(() => {
     setNoteBody(post.bookmark?.body || '');
     setNotePriority(post.bookmark?.priority || '');
-  }, [post.bookmark?.body, post.bookmark?.priority]);
+    setNoteFolderId(post.bookmark?.bookmark_folder_id || '');
+  }, [post.bookmark?.body, post.bookmark?.priority, post.bookmark?.bookmark_folder_id]);
 
   const saveBookmarkNote = useCallback(async () => {
     setNoteSaving(true);
@@ -1329,11 +1357,12 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
       await performAction('update_bookmark', 'PATCH', {
         body: noteBody || null,
         priority: notePriority || null,
+        bookmark_folder_id: noteFolderId || null,
       });
     } finally {
       setNoteSaving(false);
     }
-  }, [performAction, noteBody, notePriority]);
+  }, [performAction, noteBody, notePriority, noteFolderId]);
 
   // Collapse/expand flyout — persisted in localStorage
   const [expanded, setExpanded] = useState(() => {
@@ -1380,7 +1409,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           <button
             onClick={(e) => {
               e.stopPropagation();
-              if (post.bookmarked) {
+              if (post.my_bookmark) {
                 if (!expanded) { toggleExpanded(); }
                 setBookmarkNoteOpen(!bookmarkNoteOpen);
               } else {
@@ -1391,15 +1420,15 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
               }
             }}
             className={`inline-flex items-center justify-center w-5 h-5 rounded transition-colors flex-shrink-0 ${
-              post.bookmarked ? 'text-amber-400 hover:text-amber-300' : 'text-white/40 hover:text-white/60'
+              post.my_bookmark ? 'text-amber-400 hover:text-amber-300' : 'text-white/40 hover:text-white/60'
             }`}
-            title={post.bookmarked ? 'Edit bookmark note' : 'Bookmark this post'}
+            title={post.my_bookmark ? 'Edit bookmark note' : 'Bookmark this post'}
             disabled={loading === 'bookmark' || loading === 'unbookmark'}
           >
             {loading === 'bookmark' || loading === 'unbookmark' ? (
               <Spinner className="h-3 w-3" />
             ) : (
-              <svg className="h-3.5 w-3.5" fill={post.bookmarked ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+              <svg className="h-3.5 w-3.5" fill={post.my_bookmark ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
               </svg>
             )}
@@ -1640,7 +1669,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
             )}
 
             {/* Bookmark note panel */}
-            {post.bookmarked && bookmarkNoteOpen && (
+            {post.my_bookmark && bookmarkNoteOpen && (
               <div className="p-2 bg-amber-900/30 border border-amber-500/30 rounded text-xs">
                 <div className="flex items-center justify-between mb-1.5">
                   <span className="font-medium text-amber-300 text-[10px] uppercase tracking-wide">Bookmark Note</span>
@@ -1661,6 +1690,38 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
                     {noteSaving ? <Spinner className="h-2.5 w-2.5" /> : null}
                     Save
                   </button>
+                </div>
+                <div className="mt-1.5">
+                  <div className="flex items-center gap-1">
+                    <label className="text-[10px] opacity-60">Folder:</label>
+                    <select
+                      value={noteFolderId}
+                      onChange={(e) => {
+                        if (e.target.value === '__new__') { setShowNewFolderForm(true); return; }
+                        setNoteFolderId(e.target.value ? Number(e.target.value) : '');
+                      }}
+                      className="bg-black/30 border border-white/10 rounded px-1.5 py-0.5 text-[10px] text-white focus:outline-none focus:border-amber-500/50 flex-1"
+                    >
+                      <option value="">No folder</option>
+                      {localFolders.map((f) => (
+                        <option key={f.id} value={f.id}>{f.name}</option>
+                      ))}
+                      <option value="__new__">+ New Folder</option>
+                    </select>
+                  </div>
+                  {showNewFolderForm && (
+                    <NewFolderForm
+                      csrfToken={csrfToken}
+                      adminUsers={post.admin_users || []}
+                      variant="dark"
+                      onCreated={(folder) => {
+                        setLocalFolders(prev => [...prev, folder]);
+                        setNoteFolderId(folder.id);
+                        setShowNewFolderForm(false);
+                      }}
+                      onCancel={() => setShowNewFolderForm(false)}
+                    />
+                  )}
                 </div>
               </div>
             )}
@@ -1885,6 +1946,7 @@ Make the tone more measured`}
             csrfToken={csrfToken}
             orgAccountLabel={post.org_account_label || 'Org account'}
             hasOrgThread={post.has_org_thread || false}
+            eligiblePosters={postToXModal.eligiblePosters}
             onClose={() => setPostToXModal(null)}
             onSuccess={(orgCrossPostError) => {
               setPostToXModal(null);

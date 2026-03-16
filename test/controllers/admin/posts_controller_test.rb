@@ -73,6 +73,18 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_no_match @new_post.title, response.body
   end
 
+  test "pending bookmarked filter shows other users bookmarks" do
+    @old_post.update!(generation_status: "generated")
+    @new_post.update!(generation_status: "generated")
+    other_admin = users(:garry_tan)
+    PostNote.create!(post: @old_post, author: other_admin, body: "Garry bookmarked this")
+
+    get pending_admin_posts_path(bookmarked: "1")
+    assert_response :success
+    assert_match @old_post.title, response.body
+    assert_no_match @new_post.title, response.body
+  end
+
   test "pending combines tier and bookmarked filters" do
     @old_post.update!(generation_status: "generated", generation_tier: "mega")
     @new_post.update!(generation_status: "generated", generation_tier: "mega")
@@ -3444,6 +3456,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     json = JSON.parse(response.body)
     assert_equal "Needs sourcing", json["bookmark"]["body"]
     assert_equal 4, json["bookmark"]["priority"]
+    assert_not_nil json["bookmark"]["author_name"]
   end
 
   test "bookmark with invalid priority returns 422" do
@@ -3506,7 +3519,102 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
 
     json = JSON.parse(response.body)
     assert json.dig("post", "bookmarked")
-    assert_equal "Check this", json.dig("post", "bookmark", "body")
+    assert json.dig("post", "my_bookmark")
+    bookmarks = json.dig("post", "bookmarks")
+    assert_equal 1, bookmarks.length
+    assert_equal "Check this", bookmarks.first["body"]
+    assert_not_nil bookmarks.first["author_name"]
+  end
+
+  test "bookmark with folder assigns bookmark_folder" do
+    folder = bookmark_folders(:editor_review)
+    post bookmark_admin_post_path(@new_post), params: { bookmark_folder_id: folder.id }, as: :json
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert_equal folder.id, json["bookmark"]["folder"]["id"]
+    assert_equal "Ready for Editor Review", json["bookmark"]["folder"]["name"]
+  end
+
+  test "bookmark with notify folder sends email" do
+    folder = bookmark_folders(:editor_review)
+    assert_enqueued_emails 1 do
+      post bookmark_admin_post_path(@new_post), params: { bookmark_folder_id: folder.id }, as: :json
+    end
+    assert_response :success
+  end
+
+  test "bookmark with non-notify folder does not send email" do
+    folder = bookmark_folders(:no_notify)
+    assert_no_enqueued_emails do
+      post bookmark_admin_post_path(@new_post), params: { bookmark_folder_id: folder.id }, as: :json
+    end
+    assert_response :success
+  end
+
+  test "rebookmark to same folder does not send duplicate email" do
+    folder = bookmark_folders(:editor_review)
+    PostNote.create!(post: @new_post, author: @admin, bookmark_folder: folder)
+
+    assert_no_enqueued_emails do
+      post bookmark_admin_post_path(@new_post), params: { bookmark_folder_id: folder.id }, as: :json
+    end
+    assert_response :success
+  end
+
+  test "bookmark without folder does not send email" do
+    assert_no_enqueued_emails do
+      post bookmark_admin_post_path(@new_post), as: :json
+    end
+    assert_response :success
+  end
+
+  test "bookmark folder data in post_json includes folder" do
+    folder = bookmark_folders(:editor_review)
+    PostNote.create!(post: @new_post, author: @admin, bookmark_folder: folder, body: "Review please")
+
+    patch approve_admin_post_path(@new_post), as: :json
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    bookmarks = json.dig("post", "bookmarks")
+    assert_equal 1, bookmarks.length
+    assert_equal folder.id, bookmarks.first.dig("folder", "id")
+  end
+
+  test "pending view includes bookmark_folders data attribute" do
+    get pending_admin_posts_path
+    assert_response :success
+    assert_match 'data-bookmark-folders=', response.body
+  end
+
+  test "pending view includes admin_users data attribute" do
+    get pending_admin_posts_path
+    assert_response :success
+    assert_match 'data-admin-users=', response.body
+  end
+
+  test "bookmark with multi-notifier folder sends email to each notifier" do
+    folder = bookmark_folders(:editor_review)
+    second_notifier = users(:verified_user)
+    folder.bookmark_folder_notifiers.create!(user: second_notifier)
+
+    assert_enqueued_emails 2 do
+      post bookmark_admin_post_path(@new_post), params: { bookmark_folder_id: folder.id }, as: :json
+    end
+    assert_response :success
+  end
+
+  test "update_bookmark changing folder triggers multi-notifier emails" do
+    folder = bookmark_folders(:editor_review)
+    second_notifier = users(:verified_user)
+    folder.bookmark_folder_notifiers.create!(user: second_notifier)
+    PostNote.create!(post: @new_post, author: @admin)
+
+    assert_enqueued_emails 2 do
+      patch update_bookmark_admin_post_path(@new_post), params: { bookmark_folder_id: folder.id }, as: :json
+    end
+    assert_response :success
   end
 
   # ─── Draft Review Link ──────────────────────────────────

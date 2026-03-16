@@ -6,23 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.25.4.0] - 2026-03-16
 
-### Fixed
-- **Draft-ready email timing** — Email now fires after fact-check completes instead of before, so admins no longer click through to a spinner. `FactCheckJob` accepts `notify: true` keyword; `AutoFactCheckable` sends fallback email on enqueue failure or missing body.
-
 ### Added
-- **Rich draft-ready email** — Email includes word count, read time, generation tier, cost, channel tags, and color-coded fact-check summary (actionable/advisory/verified badges). Red items listed individually. Subject line shows "(N issues)" or "(clean)". Graceful degradation when no fact-check data available.
-
-## [1.25.3.1] - 2026-03-16
-
-### Fixed
-- **Outreach thread ordering** — Conversation thread now sorts outbound emails by step sequence and interleaves replies using sent_at boundaries, fixing a bug where pre-generated drafts appeared before the reply they were responding to.
-- **Decision tab resets on regenerate** — Split the editor sync effect so the active tab only resets when switching applicants, not when welcome email status changes (generating → generated).
-
-### Added
-- **Auto-generate acceptance email on reply** — Every applicant reply now auto-regenerates the welcome/acceptance email draft so the Decision tab is always ready with a fresh draft incorporating the latest conversation context.
+- **Bookmark folders** — Admins can organize bookmarked posts into named folders with filter pills on post index pages (pending, published, archived, rejected). Inline folder creation UI with name field and notifier picker.
+- **Multi-notifier email delivery** — Replace single `notify_user` with a join table (`bookmark_folder_notifiers`). Multiple admins can subscribe to folder notifications. Self-notifications excluded automatically.
+- **Bookmark visibility across admins** — All admin bookmarks (with author name and folder metadata) are now exposed in post table JSON, so every admin can see who bookmarked what and into which folder.
+- **"Post as" admin selector** — Dropdown on quick Post to X modal and X thread designer lets admins choose which connected X account to post from.
+- **AdminMailer bookmark_folder_assigned** — Email notification sent to folder subscribers when a post is bookmarked into their folder.
 
 ### Changed
-- **Upgrade gstack to v0.4.1** — Contributor mode, session awareness, recommendation format, enum handler detection in /review.
+- **Renamed Tier to Gen Mode** — UI label change across admin bar and post actions to reduce confusion with membership tiers.
+
+### Fixed
+- **AccountMergeService** — Register new bookmark folder and editor foreign keys so account merges don't orphan records.
+- **Greptile review fixes** — Guard notifier admin check, nil-safe `eligible_posters`, fix `retry_post` poster bug, resolve N+1 queries on bookmark associations.
+- **AdminBar bookmark icon desync** — Bookmark icon used the any-admin flag instead of current user's flag, causing false-positive filled icons when another admin had bookmarked the same post.
 
 ## [1.25.3.0] - 2026-03-16
 

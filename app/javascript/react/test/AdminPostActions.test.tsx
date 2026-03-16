@@ -373,7 +373,7 @@ describe('AdminPostActions', () => {
       await renderWithFilters([pendingPost], 'all', false, { all: 5, quick: 5, lfg: 0, mega: 0, lfg_mega: 0 }, 2);
 
       await waitFor(() => {
-        expect(screen.getByText('Bookmarked (2)')).toBeInTheDocument();
+        expect(screen.getByText('All Bookmarked (2)')).toBeInTheDocument();
       });
     });
 
@@ -381,7 +381,7 @@ describe('AdminPostActions', () => {
       await renderWithFilters([pendingPost], 'all', false, { all: 5, quick: 5, lfg: 0, mega: 0, lfg_mega: 0 }, 0);
 
       await waitFor(() => {
-        expect(screen.getByText('Bookmarked (0)')).toBeInTheDocument();
+        expect(screen.getByText('All Bookmarked (0)')).toBeInTheDocument();
       });
     });
 
@@ -389,7 +389,7 @@ describe('AdminPostActions', () => {
       await renderWithFilters([pendingPost], 'all', true, { all: 5, quick: 5, lfg: 0, mega: 0, lfg_mega: 0 }, 2);
 
       await waitFor(() => {
-        const bookmarkedBtn = screen.getByText('Bookmarked (2)');
+        const bookmarkedBtn = screen.getByText('All Bookmarked (2)');
         expect(bookmarkedBtn.className).toContain('ring-1');
       });
     });
@@ -447,6 +447,208 @@ describe('AdminPostActions', () => {
       });
       // confirm should NOT have been called
       expect(confirm).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Bookmark folder dropdown and new folder form', () => {
+    const draftPost = {
+      ...mockPost,
+      status: 'draft' as const,
+      my_bookmark: false,
+      bookmarks: [],
+    };
+
+    const bookmarkFolders = [
+      { id: 1, name: 'Ready for Editor Review' },
+      { id: 2, name: 'Revisit Later' },
+    ];
+
+    const adminUsers = [
+      { id: 10, name: 'Admin User' },
+      { id: 20, name: 'Garry Tan' },
+    ];
+
+    async function renderWithFolders(posts: any[]) {
+      const { AdminPostTable } = await import('../AdminPostActions');
+      return render(
+        <AdminPostTable
+          initialPosts={posts}
+          context="pending"
+          csrfToken={mockCsrfToken}
+          bookmarkFolders={bookmarkFolders}
+          adminUsers={adminUsers}
+          serverTierFilter="all"
+          serverBookmarkedFilter={false}
+          serverTierCounts={{ all: 1, quick: 1, lfg: 0, mega: 0, lfg_mega: 0 }}
+          serverBookmarkedCount={0}
+        />
+      );
+    }
+
+    it('renders folder dropdown chevron button when folders exist', async () => {
+      await renderWithFolders([draftPost]);
+
+      await waitFor(() => {
+        // The chevron/dropdown button should be present (title "Bookmark to folder")
+        const folderBtn = screen.getAllByTitle('Bookmark to folder');
+        expect(folderBtn.length).toBeGreaterThanOrEqual(1);
+      });
+    });
+
+    it('shows folder names and + New Folder in dropdown', async () => {
+      await renderWithFolders([draftPost]);
+
+      // Click the folder dropdown chevron (desktop row)
+      const folderBtns = screen.getAllByTitle('Bookmark to folder');
+      fireEvent.click(folderBtns[0]);
+
+      await waitFor(() => {
+        expect(screen.getByText('Ready for Editor Review')).toBeInTheDocument();
+        expect(screen.getByText('Revisit Later')).toBeInTheDocument();
+        expect(screen.getByText('+ New Folder')).toBeInTheDocument();
+      });
+    });
+
+    it('shows new folder form when clicking + New Folder', async () => {
+      await renderWithFolders([draftPost]);
+
+      const folderBtns = screen.getAllByTitle('Bookmark to folder');
+      fireEvent.click(folderBtns[0]);
+
+      await waitFor(() => {
+        expect(screen.getByText('+ New Folder')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByText('+ New Folder'));
+
+      await waitFor(() => {
+        expect(screen.getByPlaceholderText('Folder name')).toBeInTheDocument();
+        expect(screen.getByText('Notify people')).toBeInTheDocument();
+        expect(screen.getByText('Create')).toBeInTheDocument();
+        expect(screen.getByText('Cancel')).toBeInTheDocument();
+      });
+    });
+
+    it('shows admin user checkboxes when notify toggle is checked', async () => {
+      await renderWithFolders([draftPost]);
+
+      const folderBtns = screen.getAllByTitle('Bookmark to folder');
+      fireEvent.click(folderBtns[0]);
+
+      await waitFor(() => expect(screen.getByText('+ New Folder')).toBeInTheDocument());
+      fireEvent.click(screen.getByText('+ New Folder'));
+
+      await waitFor(() => expect(screen.getByText('Notify people')).toBeInTheDocument());
+
+      // Check the notify toggle
+      const notifyCheckbox = screen.getByText('Notify people').closest('label')!.querySelector('input')!;
+      fireEvent.click(notifyCheckbox);
+
+      await waitFor(() => {
+        expect(screen.getByText('Admin User')).toBeInTheDocument();
+        expect(screen.getByText('Garry Tan')).toBeInTheDocument();
+      });
+    });
+
+    it('cancel closes the new folder form', async () => {
+      await renderWithFolders([draftPost]);
+
+      const folderBtns = screen.getAllByTitle('Bookmark to folder');
+      fireEvent.click(folderBtns[0]);
+
+      await waitFor(() => expect(screen.getByText('+ New Folder')).toBeInTheDocument());
+      fireEvent.click(screen.getByText('+ New Folder'));
+
+      await waitFor(() => expect(screen.getByText('Cancel')).toBeInTheDocument());
+      fireEvent.click(screen.getByText('Cancel'));
+
+      await waitFor(() => {
+        expect(screen.queryByPlaceholderText('Folder name')).not.toBeInTheDocument();
+      });
+    });
+
+    it('create button is disabled when name is empty', async () => {
+      await renderWithFolders([draftPost]);
+
+      const folderBtns = screen.getAllByTitle('Bookmark to folder');
+      fireEvent.click(folderBtns[0]);
+
+      await waitFor(() => expect(screen.getByText('+ New Folder')).toBeInTheDocument());
+      fireEvent.click(screen.getByText('+ New Folder'));
+
+      await waitFor(() => {
+        const createBtn = screen.getByText('Create');
+        expect(createBtn).toBeDisabled();
+      });
+    });
+
+    it('submits new folder and calls fetch with correct params', async () => {
+      vi.mocked(fetch)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ id: 99, name: 'My New Folder', notifier_ids: [20] }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({ bookmarked: true, bookmark: { id: 1, folder: { id: 99, name: 'My New Folder' } }, post: { ...draftPost, bookmarked: true, my_bookmark: true } }),
+        } as Response);
+
+      await renderWithFolders([draftPost]);
+
+      const folderBtns = screen.getAllByTitle('Bookmark to folder');
+      fireEvent.click(folderBtns[0]);
+
+      await waitFor(() => expect(screen.getByText('+ New Folder')).toBeInTheDocument());
+      fireEvent.click(screen.getByText('+ New Folder'));
+
+      await waitFor(() => expect(screen.getByPlaceholderText('Folder name')).toBeInTheDocument());
+
+      // Type folder name
+      fireEvent.change(screen.getByPlaceholderText('Folder name'), { target: { value: 'My New Folder' } });
+
+      // Enable notify and select Garry
+      const notifyCheckbox = screen.getByText('Notify people').closest('label')!.querySelector('input')!;
+      fireEvent.click(notifyCheckbox);
+
+      await waitFor(() => expect(screen.getByText('Garry Tan')).toBeInTheDocument());
+      const garryCheckbox = screen.getByText('Garry Tan').closest('label')!.querySelector('input')!;
+      fireEvent.click(garryCheckbox);
+
+      // Click Create
+      fireEvent.click(screen.getByText('Create'));
+
+      await waitFor(() => {
+        expect(fetch).toHaveBeenCalledWith(
+          '/admin/bookmark_folders',
+          expect.objectContaining({
+            method: 'POST',
+            body: JSON.stringify({ name: 'My New Folder', notifier_ids: [20] }),
+          })
+        );
+      });
+    });
+
+    it('shows error message when create fails with duplicate name', async () => {
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: false,
+        json: async () => ({ errors: ['Name has already been taken'] }),
+      } as Response);
+
+      await renderWithFolders([draftPost]);
+
+      const folderBtns = screen.getAllByTitle('Bookmark to folder');
+      fireEvent.click(folderBtns[0]);
+
+      await waitFor(() => expect(screen.getByText('+ New Folder')).toBeInTheDocument());
+      fireEvent.click(screen.getByText('+ New Folder'));
+
+      await waitFor(() => expect(screen.getByPlaceholderText('Folder name')).toBeInTheDocument());
+      fireEvent.change(screen.getByPlaceholderText('Folder name'), { target: { value: 'Ready for Editor Review' } });
+      fireEvent.click(screen.getByText('Create'));
+
+      await waitFor(() => {
+        expect(screen.getByText('Name has already been taken')).toBeInTheDocument();
+      });
     });
   });
 });

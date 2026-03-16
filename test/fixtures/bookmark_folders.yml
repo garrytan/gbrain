@@ -1,0 +1,7 @@
+editor_review:
+  name: "Ready for Editor Review"
+  created_by: admin_user
+
+no_notify:
+  name: "Revisit Later"
+  created_by: admin_user

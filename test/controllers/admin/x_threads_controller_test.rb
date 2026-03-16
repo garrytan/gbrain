@@ -985,6 +985,78 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "single", @thread.posting_mode
   end
 
+  # ═══════════════════════════════════════════════════════════
+  # Post as (delegate posting)
+  # ═══════════════════════════════════════════════════════════
+
+  test "post_now with post_as_user_id sets posted_by to target user" do
+    garry = users(:garry_tan)
+    # garry_x fixture is active (no disconnected_at)
+
+    assert_enqueued_with(job: XThreadPostJob) do
+      post post_now_admin_x_thread_path(@thread, format: :json),
+        params: { post_as_user_id: garry.id }
+    end
+
+    assert_response :success
+    @thread.reload
+    assert_equal garry.id, @thread.posted_by_id
+    assert_equal "posting", @thread.status
+  end
+
+  test "post_now with post_as_user_id rejects non-admin user" do
+    regular = users(:regular_user)
+
+    post post_now_admin_x_thread_path(@thread, format: :json),
+      params: { post_as_user_id: regular.id }
+
+    assert_response :unprocessable_entity
+  end
+
+  test "post_now with post_as_user_id rejects user without X connection" do
+    # admin_user has no X social connection fixture
+    other_admin = users(:admin_user)
+    other_admin.social_connections.personal.x.destroy_all
+
+    post post_now_admin_x_thread_path(@thread, format: :json),
+      params: { post_as_user_id: other_admin.id }
+
+    assert_response :unprocessable_entity
+  end
+
+  test "schedule with post_as_user_id sets posted_by" do
+    garry = users(:garry_tan)
+
+    post schedule_admin_x_thread_path(@thread, format: :json),
+      params: { scheduled_at: 2.hours.from_now.iso8601, post_as_user_id: garry.id }
+
+    assert_response :success
+    @thread.reload
+    assert_equal garry.id, @thread.posted_by_id
+    assert_equal "scheduled", @thread.status
+  end
+
+  test "eligible_posters included in show JSON response" do
+    # garry_tan has an active X connection via garry_x fixture
+    get admin_x_thread_path(@thread, format: :json)
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert json["eligible_posters"].is_a?(Array)
+    usernames = json["eligible_posters"].map { |p| p["username"] }
+    assert_includes usernames, "garrytan"
+  end
+
+  test "eligible_posters included in by_post response" do
+    get by_post_admin_x_threads_path(post_id: @thread.post_id, format: :json)
+    assert_response :success
+
+    json = JSON.parse(response.body)
+    assert json["eligible_posters"].is_a?(Array)
+    usernames = json["eligible_posters"].map { |p| p["username"] }
+    assert_includes usernames, "garrytan"
+  end
+
   private
 
   def sign_in_as(user)
