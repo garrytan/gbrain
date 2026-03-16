@@ -6,6 +6,6 @@
     <span class="text-sm text-earth">I am an elected official or a candidate running for office</span>
   </label>
   <div data-membership-form-target="electedOfficialDetails" class="<%= current_user.elected_official? ? '' : 'hidden' %> mt-3">
-    <textarea name="elected_official_description" rows="2" <%= "required" if current_user.elected_official? %> placeholder="e.g. I'm the current mayor of Mountain View, CA" class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base resize-none"><%= current_user.elected_official_description %></textarea>
+    <textarea name="elected_official_description" rows="2" <%= "required" if current_user.elected_official? %> placeholder="e.g. I'm the current mayor of Mountain View, CA" data-action="input->membership-form#saveToStorage" class="w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base resize-none"><%= current_user.elected_official_description %></textarea>
   </div>
 </div>
