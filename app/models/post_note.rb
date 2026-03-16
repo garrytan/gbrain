@@ -26,12 +26,6 @@ class PostNote < ApplicationRecord
     update!(resolved_at: nil, resolved_by: nil)
   end
 
-  private
-
-  def bookmark_folder_exists
-    errors.add(:bookmark_folder_id, "is invalid") unless BookmarkFolder.exists?(bookmark_folder_id)
-  end
-
   # Send folder-assignment emails if the bookmark_folder changed on last save.
   # Uses ActiveRecord dirty tracking — call immediately after save!.
   def notify_folder_change!
@@ -41,5 +35,11 @@ class PostNote < ApplicationRecord
     bookmark_folder.notifiers.where.not(id: author_id).each do |notifier|
       AdminMailer.bookmark_folder_assigned(self, notifier).deliver_later
     end
+  end
+
+  private
+
+  def bookmark_folder_exists
+    errors.add(:bookmark_folder_id, "is invalid") unless BookmarkFolder.exists?(bookmark_folder_id)
   end
 end
