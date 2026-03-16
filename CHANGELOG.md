@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.25.2.2] - 2026-03-15
+
+### Changed
+- **Upgrade gstack to v0.4.0** — QA fix loop (`/qa` find-fix-verify cycle), report-only `/qa-only` skill, plan-to-QA artifact flow, eval efficiency metrics (turns/duration/cost), browser ref staleness detection for SPAs.
+
 ## [1.25.2.1] - 2026-03-15
 
 ### Fixed
