@@ -472,8 +472,9 @@ class Admin::XThreadsController < Admin::BaseController
       .merge(SocialConnection.active.personal.x)
       .includes(:social_connections)
       .distinct
-      .map do |u|
-        conn = u.social_connections.detect { |sc| sc.disconnected_at.nil? && sc.organization_id.nil? && sc.provider == "x" }
+      .filter_map do |u|
+        conn = u.social_connections.active.personal.x.first
+        next unless conn
         {
           id: u.id,
           name: u.name,

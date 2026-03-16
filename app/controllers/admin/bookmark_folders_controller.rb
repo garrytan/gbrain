@@ -4,7 +4,8 @@ class Admin::BookmarkFoldersController < Admin::BaseController
     folder.save!
 
     if params[:notifier_ids].present?
-      Array(params[:notifier_ids]).each do |user_id|
+      admin_ids = User.admins.where(id: Array(params[:notifier_ids])).pluck(:id)
+      admin_ids.each do |user_id|
         folder.bookmark_folder_notifiers.create!(user_id: user_id)
       end
     end
