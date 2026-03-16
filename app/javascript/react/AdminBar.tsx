@@ -89,6 +89,7 @@ interface Post {
     yellow: number;
   } | null;
   bookmarked?: boolean;
+  my_bookmark?: boolean;
   bookmark?: { id: number; body?: string; priority?: number; resolved_at?: string; created_at?: string; bookmark_folder_id?: number | null } | null;
   bookmark_folders?: { id: number; name: string }[];
   admin_users?: { id: number; name: string }[];
@@ -1408,7 +1409,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           <button
             onClick={(e) => {
               e.stopPropagation();
-              if (post.bookmarked) {
+              if (post.my_bookmark) {
                 if (!expanded) { toggleExpanded(); }
                 setBookmarkNoteOpen(!bookmarkNoteOpen);
               } else {
@@ -1419,15 +1420,15 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
               }
             }}
             className={`inline-flex items-center justify-center w-5 h-5 rounded transition-colors flex-shrink-0 ${
-              post.bookmarked ? 'text-amber-400 hover:text-amber-300' : 'text-white/40 hover:text-white/60'
+              post.my_bookmark ? 'text-amber-400 hover:text-amber-300' : 'text-white/40 hover:text-white/60'
             }`}
-            title={post.bookmarked ? 'Edit bookmark note' : 'Bookmark this post'}
+            title={post.my_bookmark ? 'Edit bookmark note' : 'Bookmark this post'}
             disabled={loading === 'bookmark' || loading === 'unbookmark'}
           >
             {loading === 'bookmark' || loading === 'unbookmark' ? (
               <Spinner className="h-3 w-3" />
             ) : (
-              <svg className="h-3.5 w-3.5" fill={post.bookmarked ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
+              <svg className="h-3.5 w-3.5" fill={post.my_bookmark ? 'currentColor' : 'none'} stroke="currentColor" viewBox="0 0 24 24" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z" />
               </svg>
             )}
@@ -1668,7 +1669,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
             )}
 
             {/* Bookmark note panel */}
-            {post.bookmarked && bookmarkNoteOpen && (
+            {post.my_bookmark && bookmarkNoteOpen && (
               <div className="p-2 bg-amber-900/30 border border-amber-500/30 rounded text-xs">
                 <div className="flex items-center justify-between mb-1.5">
                   <span className="font-medium text-amber-300 text-[10px] uppercase tracking-wide">Bookmark Note</span>
