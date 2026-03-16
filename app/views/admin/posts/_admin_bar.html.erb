@@ -77,7 +77,7 @@
     outline_only: post.outline_only?,
     generated_at: post.generated_at&.iso8601,
     generation_tier: post.generation_tier,
-    bookmarked: post.bookmarked_by?(current_user),
+    my_bookmark: post.bookmarked_by?(current_user),
     bookmark: post.bookmark_for(current_user)&.then { |n| { id: n.id, body: n.body, priority: n.priority, resolved_at: n.resolved_at&.iso8601, created_at: n.created_at.iso8601, bookmark_folder_id: n.bookmark_folder_id } },
     bookmark_folders: @bookmark_folders,
     admin_users: @admin_users,
