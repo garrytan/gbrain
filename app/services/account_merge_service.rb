@@ -58,6 +58,7 @@ class AccountMergeService
     { model: "PostAuthor",              fk: :user_id, unique_on: [:post_id] },
     { model: "UserChannelPreference",   fk: :user_id, unique_on: [:channel_id] },
     { model: "UserOrganizationMatch",   fk: :user_id, unique_on: [:organization_id] },
+    { model: "BookmarkFolderNotifier", fk: :user_id, unique_on: [:bookmark_folder_id] },
   ].freeze
 
   # Tables with indirect FKs (not user_id) that should be reassigned to target
@@ -69,6 +70,7 @@ class AccountMergeService
     { model: "VideoGen",     fk: :created_by_id },
     { model: "VideoGen",     fk: :reviewed_by_id },
     { model: "VoiceLabRun",  fk: :target_user_id },
+    { model: "BookmarkFolder", fk: :created_by_id },
     { model: "XThread",      fk: :created_by_id },
     { model: "XThread",      fk: :posted_by_id },
     { model: "User",         fk: :blocked_by_id },
@@ -82,6 +84,7 @@ class AccountMergeService
     { model: "DeviceBlock",     fk: :blocked_by_id },
     { model: "IpBlock",         fk: :blocked_by_id },
     { model: "Membership",      fk: :approved_by_id },
+    { model: "Post",            fk: :editor_approved_by_id },
     { model: "PostNote",        fk: :resolved_by_id },
     { model: "Session",         fk: :impersonating_user_id },
     { model: "SpamTest",        fk: :triggered_by_id },
