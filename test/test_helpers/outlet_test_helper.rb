@@ -38,6 +38,7 @@ class Outlets::TestCase < ActiveSupport::TestCase
   def outlet = self.class.outlet
 
   setup do
+    skip "Abstract base — subclass with self.outlet = ..." unless outlet
     Current.outlet = outlet
   end
 end
@@ -52,6 +53,7 @@ class Outlets::IntegrationTestCase < ActionDispatch::IntegrationTest
   def outlet = self.class.outlet
 
   setup do
+    skip "Abstract base — subclass with self.outlet = ..." unless outlet
     Current.outlet = outlet
   end
 end

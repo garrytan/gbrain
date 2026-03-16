@@ -5,32 +5,36 @@ require "test_helper"
 # Every outlet must render its branding correctly when accessed by hostname.
 # Subclass with `self.outlet = Outlets::Whatever` to run against a specific outlet.
 class Outlets::RoutingTest < Outlets::IntegrationTestCase
+  setup do
+    host! outlet.host if outlet
+  end
+
   test "hostname sets Current.outlet" do
-    get root_path, headers: { "HOST" => outlet.host }
+    get root_path
     assert_equal outlet, Current.outlet
   end
 
   test "homepage title contains site_name" do
-    get root_path, headers: { "HOST" => outlet.host }
+    get root_path
     assert_select "title", /#{Regexp.escape(outlet.site_name)}/
   end
 
   test "homepage og:site_name is correct" do
-    get root_path, headers: { "HOST" => outlet.host }
+    get root_path
     assert_select 'meta[property="og:site_name"]' do |el|
       assert_equal outlet.site_name, el.first["content"]
     end
   end
 
   test "homepage twitter:domain is correct" do
-    get root_path, headers: { "HOST" => outlet.host }
+    get root_path
     assert_select 'meta[property="twitter:domain"]' do |el|
       assert_equal outlet.host, el.first["content"]
     end
   end
 
   test "homepage twitter:site is correct" do
-    get root_path, headers: { "HOST" => outlet.host }
+    get root_path
     assert_select 'meta[name="twitter:site"]' do |el|
       assert_equal outlet.twitter_handle, el.first["content"]
     end
@@ -59,7 +63,8 @@ end
 # Non-outlet-specific routing
 class OutletFallbackRoutingTest < ActionDispatch::IntegrationTest
   test "unknown hostname falls back to GarrysList" do
-    get root_path, headers: { "HOST" => "unknown.example.com" }
+    host! "unknown.example.com"
+    get root_path
     assert_equal Outlets::GarrysList, Current.outlet
   end
 end

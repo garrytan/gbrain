@@ -1,40 +1,39 @@
 # frozen_string_literal: true
 
-# Shared behavior for outlet modules + registry.
+# Shared behavior for outlet modules.
 #
-# `include Outlets::Hosted` at the top of each outlet module:
-# 1. Calls mod.extend(mod) — promotes instance methods to module methods
-# 2. Registers the module in @all for host lookup
-#
-# Methods defined after the include line are resolved at call time
-# via the ancestor chain, not at include time.
+# `include Outlets::Hosted` at the top of each outlet module.
+# `extend(mod)` promotes instance methods to module methods.
 #
 # Pattern: https://beautifulruby.com/code/framework-detection
 #
 # ┌────────────────────────────────────────────────────────────┐
 # │  Outlets::Hosted.for_host("garryslist.org")                │
-# │    → scans @all (2 elements), matches on .host             │
+# │    → scans app/outlets/*.rb, loads each, matches on .host  │
 # │    → returns Outlets::GarrysList module                     │
 # │    → fallback: Outlets::GarrysList for unknown hosts        │
 # └────────────────────────────────────────────────────────────┘
 module Outlets::Hosted
-  @all = []
-
-  # ── Registry ──────────────────────────────────────────────
-
-  def self.all = @all
-
   def self.included(mod)
     mod.extend(mod)
-    @all << mod
+  end
+
+  # All registered outlets. Dir.glob scans app/outlets/ for .rb files,
+  # constantizes each, returns the list. Two files, nanoseconds.
+  def self.all
+    Dir[File.expand_path("*.rb", __dir__)].filter_map do |file|
+      basename = File.basename(file, ".rb")
+      next if basename == "hosted"
+      "Outlets::#{basename.camelize}".constantize
+    end
   end
 
   def self.for_host(hostname)
-    @all.find { |o| o.host == hostname } || Outlets::GarrysList
+    all.find { |o| o.host == hostname } || Outlets::GarrysList
   end
 
   def self.for_outlet(key)
-    @all.find { |o| o.outlet_key == key } || Outlets::GarrysList
+    all.find { |o| o.outlet_key == key } || Outlets::GarrysList
   end
 
   # ── Shared behavior ───────────────────────────────────────
