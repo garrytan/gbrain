@@ -7,7 +7,7 @@ class Admin::PostsController < Admin::BaseController
   before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :bookmark, :unbookmark, :update_bookmark, :regenerate, :reingest, :reclassify, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check, :review_link]
 
   def index
-    posts = Post.newest_first.includes(:author, :post_notes, post_authors: :user)
+    posts = Post.newest_first.includes(:author, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
@@ -18,12 +18,12 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def archived
-    posts = Post.archived.newest_first.includes(:author, :post_notes, post_authors: :user)
+    posts = Post.archived.newest_first.includes(:author, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def rejected
-    posts = Post.rejected.newest_first.includes(:author, :content_bundle, :post_notes, post_authors: :user)
+    posts = Post.rejected.newest_first.includes(:author, :content_bundle, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     if params[:author_id].present?
       @author_filter = User.find_by(id: params[:author_id].to_i)
       posts = posts.where(author_id: @author_filter.id) if @author_filter
@@ -48,7 +48,7 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def published
-    posts = Post.publicly_accessible.newest_first.includes(:author, :channels, :post_notes, post_authors: :user)
+    posts = Post.publicly_accessible.newest_first.includes(:author, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
