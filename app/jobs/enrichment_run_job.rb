@@ -1,11 +1,10 @@
 # Processes bio enrichment for candidates in an EnrichmentRun.
 #
 # For each pending candidacy:
-#   1. Fetch Vote Smart data (parallel thread)
-#   2. Scrape Ballotpedia
-#   3. Generate bio via Haiku
-#   4. Update candidacy bio_status (generated or failed)
-#   5. Increment run counters
+#   1. Fetch Vote Smart data
+#   2. Scrape Ballotpedia + generate bio via Haiku
+#   3. Update candidacy bio_status (generated or failed)
+#   4. Increment run counters
 #
 # Uses skipped_count for failures so BatchRunLifecycle#generation_complete? works.
 #
@@ -39,15 +38,10 @@ class EnrichmentRunJob < ApplicationJob
   def enrich_candidacy(candidacy, service)
     candidacy.update_columns(bio_status: "generating")
 
-    # Fetch Vote Smart data in parallel
     vote_smart_id = candidacy.vote_smart_id || candidacy.person.vote_smart_id
-    vs_thread = nil
-    if vote_smart_id.present?
-      vs_thread = Thread.new { enrich_from_vote_smart(candidacy, vote_smart_id) }
-    end
 
     result = Timeout.timeout(60) do
-      vs_thread&.join
+      enrich_from_vote_smart(candidacy, vote_smart_id) if vote_smart_id.present?
       service.enrich_person(candidacy.person, candidacy: candidacy, force: true)
     end
 
@@ -69,7 +63,6 @@ class EnrichmentRunJob < ApplicationJob
       EnrichmentRun.increment_counter(:generated_count, @run.id)
     end
   rescue Timeout::Error, StandardError => e
-    vs_thread&.kill
     candidacy.update_columns(bio_status: "failed")
     EnrichmentRun.increment_counter(:skipped_count, @run.id)
     Rails.logger.warn("[EnrichmentRunJob] Failed to enrich #{candidacy.person.name}: #{e.class}: #{e.message}")

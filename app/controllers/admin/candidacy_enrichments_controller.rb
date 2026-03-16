@@ -39,10 +39,7 @@ class Admin::CandidacyEnrichmentsController < Admin::BaseController
   end
 
   def approve
-    was_approved = @candidacy.bio_status == "approved"
-    @candidacy.update!(bio_status: "approved")
-    EnrichmentRun.increment_counter(:approved_count, @run.id) unless was_approved
-
+    @candidacy.approve_bio!(@run)
     render json: { id: @candidacy.id, bio_status: "approved" }
   end
 

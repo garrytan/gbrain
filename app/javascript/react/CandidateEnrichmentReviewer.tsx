@@ -115,6 +115,7 @@ function CandidateEnrichmentReviewer({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   // ─── Fetch candidate list ──────────────────────────────────
 
@@ -141,7 +142,7 @@ function CandidateEnrichmentReviewer({
         setEditBio(data.bio || '');
         setLoading(false);
       })
-      .catch(() => setLoading(false));
+      .catch(() => { setLoading(false); setError('Failed to load candidate details.'); });
   }, [selectedId, candidaciesUrl, csrfToken]);
 
   // ─── Actions ───────────────────────────────────────────────
@@ -149,6 +150,7 @@ function CandidateEnrichmentReviewer({
   const handleSave = async () => {
     if (!detail) return;
     setSaving(true);
+    setError(null);
     const url = candidaciesUrl.replace('.json', `/${detail.id}.json`);
     try {
       await apiFetch(url, csrfToken, {
@@ -159,13 +161,16 @@ function CandidateEnrichmentReviewer({
       setCandidates(prev => prev.map(c =>
         c.id === detail.id ? { ...c } : c
       ));
-    } catch { /* */ }
+    } catch {
+      setError('Failed to save bio. Please try again.');
+    }
     setSaving(false);
   };
 
   const handleApprove = async () => {
     if (!detail) return;
     setLoadingAction('approve');
+    setError(null);
 
     try {
       // Save any edits first
@@ -191,12 +196,15 @@ function CandidateEnrichmentReviewer({
       const currentIdx = candidates.findIndex(c => c.id === detail.id);
       const next = candidates.find((c, i) => i > currentIdx && c.bio_status === 'generated');
       if (next) setSelectedId(next.id);
-    } catch { /* */ }
+    } catch {
+      setError('Failed to approve. Please try again.');
+    }
     setLoadingAction(null);
   };
 
   const handleApproveAll = async () => {
     setLoadingAction('approveAll');
+    setError(null);
     try {
       const res = await apiFetch(approveAllUrl, csrfToken, { method: 'POST' });
       const data = await res.json();
@@ -208,7 +216,9 @@ function CandidateEnrichmentReviewer({
       if (detail && detail.bio_status === 'generated') {
         setDetail({ ...detail, bio_status: 'approved' });
       }
-    } catch { /* */ }
+    } catch {
+      setError('Failed to approve all. Please try again.');
+    }
     setLoadingAction(null);
   };
 
@@ -313,6 +323,30 @@ function CandidateEnrichmentReviewer({
               onComplete={(updated) => { setRun(updated); fetchList(); }}
               onListRefresh={fetchList}
             />
+          </div>
+        )}
+
+        {/* Error banner */}
+        {error && (
+          <div style={{
+            margin: '12px 20px 0',
+            padding: '8px 12px',
+            background: '#fef2f2',
+            border: '1px solid #fecaca',
+            borderRadius: 4,
+            color: '#dc2626',
+            fontSize: 13,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          }}>
+            <span>{error}</span>
+            <button
+              onClick={() => setError(null)}
+              style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#dc2626', fontSize: 16, padding: '0 4px' }}
+            >
+              ×
+            </button>
           </div>
         )}
 

@@ -14,6 +14,12 @@ class Candidacy < ApplicationRecord
     bio.present? && (bio_status.nil? || bio_status == "approved")
   end
 
+  def approve_bio!(enrichment_run)
+    return if bio_status == "approved"
+    update!(bio_status: "approved")
+    EnrichmentRun.increment_counter(:approved_count, enrichment_run.id)
+  end
+
   # GL endorsement levels
   enum :gl_endorsement, {
     endorsed: 0,
