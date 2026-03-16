@@ -1514,7 +1514,7 @@ export function XThreadDesigner({ postId, initialThreadId, csrfToken, availableV
       if (data.x_connection) setXConnection(data.x_connection);
       if (data.org_connection) setOrgConnection(data.org_connection);
       if (data.eligible_posters) setEligiblePosters(data.eligible_posters);
-      if (data.thread.posted_by_id) setSelectedPosterId(data.thread.posted_by_id);
+      setSelectedPosterId(data.thread.posted_by_id ?? null);
       setDirection(data.thread.direction || '');
       setPostingMode(data.thread.posting_mode || 'auto');
       setVoiceId(data.thread.writing_voice_id ?? null);
