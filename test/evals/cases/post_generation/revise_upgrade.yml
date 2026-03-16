@@ -1,0 +1,51 @@
+name: revise_upgrade
+description: |
+  Tests the revise tier in quality upgrade mode (no editorial feedback).
+  Generates Quick draft from UC Regents bundle, then upgrades via
+  PostReviseService without user_prompt.
+  Verifies:
+  1. Quality upgrade rules appear in prompt (not surgical edit rules)
+  2. Structure is preserved from the original Quick draft
+  3. Output quality meets higher threshold (upgrade should improve)
+
+  Run at EVAL_TIER=revise to test the quality upgrade flow.
+
+fixture_name: bundle_uc_regents_sat
+
+# No user_prompt — triggers quality upgrade path (Phase 2 only, no Phase 1.5)
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # Body should exist and be substantive
+  - type: body_min_length
+    min_words: 150
+
+  # Must retain education-related content from primary bundle
+  - type: body_contains_any
+    patterns:
+      - "/UC/i"
+      - "/SAT/i"
+      - "/regent/i"
+      - "/admission/i"
+
+  # Quality upgrade rules and prior draft must appear in generation prompt
+  - type: generation_prompt_contains
+    patterns:
+      - "/PRIOR DRAFT/i"
+      - "/REVISE MODE/i"
+      - "/QUALITY UPGRADE/i"
+
+  # Quality check — higher garry_approval since upgrade should strictly improve
+  - type: quality_check
+    criteria:
+      garry_approval: 0.6
+      structural_continuity: 0.7
+
+tags:
+  - revision
+  - revise_tier
+  - quality_upgrade

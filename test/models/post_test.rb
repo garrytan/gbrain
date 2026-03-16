@@ -579,6 +579,53 @@ class PostTest < ActiveSupport::TestCase
     end
   end
 
+  # ── compute_generation_tier ──────────────────────────────────
+
+  test "compute_generation_tier returns revise when metadata has revise true" do
+    post = posts(:published_post)
+    post.update!(generation_status: "generated")
+
+    run = ProcessingRun.start!(
+      job_id: SecureRandom.uuid,
+      job_type: "PostRegenerationJob",
+      post: post,
+      metadata: { "thinking_mode" => "max_thinking", "revise" => true }
+    )
+    run.complete!(final_step: "complete")
+
+    assert_equal "revise", post.compute_generation_tier
+  end
+
+  test "compute_generation_tier returns lfg when max_thinking without revise" do
+    post = posts(:published_post)
+    post.update!(generation_status: "generated")
+
+    run = ProcessingRun.start!(
+      job_id: SecureRandom.uuid,
+      job_type: "PostRegenerationJob",
+      post: post,
+      metadata: { "thinking_mode" => "max_thinking" }
+    )
+    run.complete!(final_step: "complete")
+
+    assert_equal "lfg", post.compute_generation_tier
+  end
+
+  test "compute_generation_tier prioritizes revise over max_thinking" do
+    post = posts(:published_post)
+    post.update!(generation_status: "generated")
+
+    run = ProcessingRun.start!(
+      job_id: SecureRandom.uuid,
+      job_type: "PostRegenerationJob",
+      post: post,
+      metadata: { "thinking_mode" => "max_thinking", "revise" => true, "synthesis" => false }
+    )
+    run.complete!(final_step: "complete")
+
+    assert_equal "revise", post.compute_generation_tier
+  end
+
   test "root_xpost returns the XPost for the bundle root" do
     garry_account = x_accounts(:garrytan)
     tweet_id = SecureRandom.hex(10)

@@ -281,7 +281,7 @@ class Post < ApplicationRecord
   # Compute generation tier from processing run metadata.
   # Used by the backfill migration and the ProcessingRunnable hook to update
   # the cached `generation_tier` column. Callers should read the column directly.
-  # Returns "quick", "lfg", "mega", or nil (manual/never generated).
+  # Returns "quick", "lfg", "mega", "revise", or nil (manual/never generated).
   def compute_generation_tier
     run = processing_runs.where(status: "complete")
             .where(job_type: %w[PostRegenerationJob PostReingestJob])
@@ -295,7 +295,9 @@ class Post < ApplicationRecord
     end
 
     meta = run.metadata || {}
-    if meta["synthesis"].present? && meta["synthesis"] != false
+    if meta["revise"]
+      "revise"
+    elsif meta["synthesis"].present? && meta["synthesis"] != false
       "mega"
     elsif meta["thinking_mode"] == "max_thinking"
       "lfg"

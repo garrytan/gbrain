@@ -132,7 +132,9 @@ class PostReviseService
       # Post-process body (shared with run_generation_pipeline)
       post_process_body!(structured, outline)
 
-      # Phase 3: Source audit (shared with run_generation_pipeline)
+      # Phase 3: Source audit (shared with run_generation_pipeline).
+      # synthesis_context is intentionally omitted — revise always does source audit,
+      # never MEGA fact-check (which requires version comparison synthesis).
       run_phase_3!(structured)
 
       # Safety net: strip unknown URLs (after Phase 3 so audit URLs are in allowlist)
@@ -163,7 +165,7 @@ class PostReviseService
         @post.update!(image_caption: outline[:featured_media_caption])
       end
       save_channel_classifications(@post, structured[:channels], replace: true)
-      auto_regenerate_x_thread!(@post)
+      auto_regenerate_x_thread!(@post, reason: "Superseded by post revision")
       AdminMailer.post_draft_ready(@post).deliver_later
 
     rescue PostResearchService::ResearchFailedError => e
@@ -192,34 +194,5 @@ class PostReviseService
     end
 
     @post
-  end
-
-  private
-
-  # auto_regenerate_x_thread! is defined on PostRegenerationService, not PostGenerationCore.
-  # Replicate the behavior here: supersede existing threads, create new one, enqueue design job.
-  def auto_regenerate_x_thread!(post)
-    return if post.outline_only?
-
-    post.x_threads.where.not(generation_status: "failed").update_all(
-      generation_status: "failed",
-      last_error: "Superseded by post revision"
-    )
-
-    creator = post.approved_by || post.author || User.admins.first
-    x_thread = XThread.create!(
-      post: post,
-      created_by: creator,
-      tweets: [],
-      posting_mode: "auto",
-      generation_status: "generating",
-      generation_started_at: Time.current,
-      source_content_hash: Digest::SHA256.hexdigest(post.structured_content.to_json)
-    )
-    XThreadAutoDesignJob.perform_later(x_thread.id)
-    log_info "Auto-regenerated XThread##{x_thread.id} for Post##{post.id}"
-  rescue StandardError => e
-    log_error "Auto X thread regen failed for Post##{post.id}: #{e.class}: #{e.message}"
-    Sentry.capture_exception(e, extra: { post_id: post.id }) if defined?(Sentry)
   end
 end

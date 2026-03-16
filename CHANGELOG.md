@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.25.2.0] - 2026-03-15
+
+### Fixed
+- **Revise tier not persisted in `generation_tier`** — `compute_generation_tier` didn't check for `meta["revise"]`, so revise runs were misclassified as "lfg". Tier filter allowlist also missing "revise". Both fixed; TierBadge now shows emerald "Revise" badge correctly.
+- **DRY: `auto_regenerate_x_thread!` duplicated** — Extracted shared method from PostReviseService and PostRegenerationService into PostGenerationCore concern with parameterized `reason:` keyword.
+
+### Added
+- **Revise eval cases** — `revise_structural.yml` (structural reorder feedback on housing bundle) and `revise_upgrade.yml` (quality upgrade mode without feedback on UC Regents bundle). Covers both revision codepaths.
+
 ## [1.25.1.0] - 2026-03-15
 
 ### Fixed

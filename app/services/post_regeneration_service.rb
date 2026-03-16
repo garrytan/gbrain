@@ -112,34 +112,4 @@ class PostRegenerationService
 
     @post
   end
-
-  private
-
-  # Auto-regenerate X thread after post content changes. Non-fatal.
-  # Supersedes existing non-failed threads before creating a new one.
-  def auto_regenerate_x_thread!(post)
-    return if post.outline_only?
-
-    # Supersede existing non-failed threads so unique index allows new one
-    post.x_threads.where.not(generation_status: "failed").update_all(
-      generation_status: "failed",
-      last_error: "Superseded by post regeneration"
-    )
-
-    creator = post.approved_by || post.author || User.admins.first
-    x_thread = XThread.create!(
-      post: post,
-      created_by: creator,
-      tweets: [],
-      posting_mode: "auto",
-      generation_status: "generating",
-      generation_started_at: Time.current,
-      source_content_hash: Digest::SHA256.hexdigest(post.structured_content.to_json)
-    )
-    XThreadAutoDesignJob.perform_later(x_thread.id)
-    Rails.logger.info("[PostRegeneration] Auto-regenerated XThread##{x_thread.id} for Post##{post.id}")
-  rescue StandardError => e
-    Rails.logger.error("[PostRegeneration] Auto X thread regen failed for Post##{post.id}: #{e.class}: #{e.message}")
-    Sentry.capture_exception(e, extra: { post_id: post.id }) if defined?(Sentry)
-  end
 end

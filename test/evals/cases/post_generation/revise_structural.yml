@@ -1,0 +1,58 @@
+name: revise_structural
+description: |
+  Tests the revise tier with structural feedback.
+  Generates Quick draft from housing bundle, then applies structural
+  reorder instructions via PostReviseService.
+  Verifies:
+  1. Structural feedback is reflected in revised output
+  2. Core content is preserved despite restructuring
+  3. Revision instructions appear in the generation prompt
+
+  Run at EVAL_TIER=revise to test the surgical revision flow.
+
+fixture_name: bundle_mahan_housing
+
+# Editorial feedback: structural reorder (not tone or factual)
+user_prompt: |
+  Lead with the housing supply data and statistics, not the political angle.
+  Move the call to action earlier in the piece — readers should see it before
+  the detailed policy analysis.
+  Add a clear section break before the policy recommendations.
+  Keep all existing facts and sources intact.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # Body should exist and be substantive
+  - type: body_min_length
+    min_words: 150
+
+  # Must retain housing-related content from primary bundle
+  - type: body_contains_any
+    patterns:
+      - "/housing/i"
+      - "/supply/i"
+      - "/Mahan/i"
+
+  # Revision instructions and prior draft must appear in generation prompt
+  - type: generation_prompt_contains
+    patterns:
+      - "/PRIOR DRAFT/i"
+      - "/REVISE MODE/i"
+      - "/housing supply/i"
+      - "/call to action/i"
+
+  # Quality check with revise-specific criteria
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.7
+      structural_continuity: 0.7
+
+tags:
+  - user_prompt
+  - revision
+  - revise_tier

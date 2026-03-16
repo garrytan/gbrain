@@ -923,7 +923,7 @@ class Admin::PostsController < Admin::BaseController
       posts = posts.where(author_id: @author_filter.id) if @author_filter
     end
 
-    @tier_filter = params[:tier] if params[:tier].in?(%w[quick lfg mega lfg_mega])
+    @tier_filter = params[:tier] if params[:tier].in?(%w[quick lfg mega lfg_mega revise])
     posts = posts.where(generation_tier: @tier_filter) if @tier_filter
 
     @bookmarked_filter = params[:bookmarked] == "1"

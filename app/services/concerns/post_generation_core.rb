@@ -1254,6 +1254,34 @@ module PostGenerationCore
     log_info "Added channel classifications: #{added.join(', ')}" if added.any?
   end
 
+  # Auto-regenerate X thread after post content changes. Non-fatal.
+  # Supersedes existing non-failed threads before creating a new one.
+  # Shared by PostRegenerationService and PostReviseService.
+  def auto_regenerate_x_thread!(post, reason: "Superseded by post regeneration")
+    return if post.outline_only?
+
+    post.x_threads.where.not(generation_status: "failed").update_all(
+      generation_status: "failed",
+      last_error: reason
+    )
+
+    creator = post.approved_by || post.author || User.admins.first
+    x_thread = XThread.create!(
+      post: post,
+      created_by: creator,
+      tweets: [],
+      posting_mode: "auto",
+      generation_status: "generating",
+      generation_started_at: Time.current,
+      source_content_hash: Digest::SHA256.hexdigest(post.structured_content.to_json)
+    )
+    XThreadAutoDesignJob.perform_later(x_thread.id)
+    log_info "Auto-regenerated XThread##{x_thread.id} for Post##{post.id}"
+  rescue StandardError => e
+    log_error "Auto X thread regen failed for Post##{post.id}: #{e.class}: #{e.message}"
+    Sentry.capture_exception(e, extra: { post_id: post.id }) if defined?(Sentry)
+  end
+
   # Sanitize LLM-returned meta field before storing in structured_content JSONB.
   # The LLM occasionally returns meta as a raw JSON string instead of a Hash object.
   def sanitize_meta(meta)

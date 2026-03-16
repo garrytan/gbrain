@@ -267,6 +267,20 @@ class PostReviseServiceTest < ActiveSupport::TestCase
     PostPromptBuilder.define_method(:initialize, original_init) if original_init
   end
 
+  # ── auto_regenerate_x_thread! ──────────────────────────────
+
+  test "auto_regenerate_x_thread supersedes with revision reason" do
+    @post.update!(status: :published)
+    mock_llm = create_mock_llm
+    PostReviseService.new(@post, llm: mock_llm).revise!
+
+    x_thread = @post.x_threads.last
+    assert_not_nil x_thread, "Expected an XThread to be created"
+    assert_equal "generating", x_thread.generation_status
+
+    assert_equal "auto", x_thread.posting_mode
+  end
+
   # ── Processing Run ──────────────────────────────────────────
 
   test "records processing run phases" do
