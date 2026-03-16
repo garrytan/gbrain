@@ -3030,6 +3030,7 @@ describe('Bookmark folder dropdown in AdminBar', () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({
         bookmarked: true,
+        my_bookmark: true,
         bookmark: { id: 1, body: '', priority: null, bookmark_folder_id: null },
         bookmark_folders: bookmarkFolders,
         admin_users: adminUsers,
@@ -3055,6 +3056,7 @@ describe('Bookmark folder dropdown in AdminBar', () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({
         bookmarked: true,
+        my_bookmark: true,
         bookmark: { id: 1, body: '', priority: null, bookmark_folder_id: null },
         bookmark_folders: bookmarkFolders,
         admin_users: adminUsers,
@@ -3089,6 +3091,7 @@ describe('Bookmark folder dropdown in AdminBar', () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({
         bookmarked: true,
+        my_bookmark: true,
         bookmark: { id: 1, body: '', priority: null, bookmark_folder_id: null },
         bookmark_folders: bookmarkFolders,
         admin_users: adminUsers,
@@ -3125,6 +3128,7 @@ describe('Bookmark folder dropdown in AdminBar', () => {
       const { AdminBar } = await import('../AdminBar');
       const post = createMockPost({
         bookmarked: true,
+        my_bookmark: true,
         bookmark: { id: 1, body: '', priority: null, bookmark_folder_id: null },
         bookmark_folders: bookmarkFolders,
         admin_users: adminUsers,
