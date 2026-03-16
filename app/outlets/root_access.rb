@@ -21,5 +21,5 @@ module Outlets::RootAccess
   def text_primary   = "#111111"
   def text_secondary = "#333333"
   def text_muted     = "#888888"
-  def view_path      = Rails.root.join("app/outlets/outlets/root_access/views")
+  def view_path      = Rails.root.join("app/outlets/root_access/views")
 end

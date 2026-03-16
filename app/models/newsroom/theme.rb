@@ -3,8 +3,8 @@
 # Presentation interface for a newsroom's visual identity.
 # Produces CSS custom properties for admin theming via `to_admin_css`.
 class Newsroom::Theme
-  def initialize(outlet_module)
-    @outlet = outlet_module
+  def initialize(outlet)
+    @outlet = outlet
   end
 
   # Branding

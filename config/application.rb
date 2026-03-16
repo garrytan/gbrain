@@ -23,7 +23,11 @@ module Garryslist
     #
     # config.time_zone = "Central Time (US & Canada)"
     # config.eager_load_paths << Rails.root.join("extras")
-    config.autoload_paths << Rails.root.join("app/outlets")
+    # Map app/outlets/ → Outlets:: namespace (so app/outlets/garrys_list.rb → Outlets::GarrysList)
+    initializer "outlets.autoload", before: :set_autoload_paths do
+      module ::Outlets; end
+      Rails.autoloaders.main.push_dir(Rails.root.join("app/outlets"), namespace: Outlets)
+    end
 
     # Use ImageMagick (mini_magick) instead of vips for image processing
     # vips has dependency issues with libhdf5 on macOS

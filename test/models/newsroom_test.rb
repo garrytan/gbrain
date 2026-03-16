@@ -7,42 +7,42 @@ class NewsroomTest < ActiveSupport::TestCase
     gl = newsrooms(:garrys_list)
     assert_equal "Garry's List", gl.name
     assert_equal "garrys-list", gl.slug
-    assert_equal "GarrysList", gl.outlet
+    assert_equal "GarrysList", gl.outlet_module
   end
 
   test "RA newsroom exists in fixtures" do
     ra = newsrooms(:root_access)
     assert_equal "Root Access", ra.name
     assert_equal "root-access", ra.slug
-    assert_equal "RootAccess", ra.outlet
+    assert_equal "RootAccess", ra.outlet_module
   end
 
-  test "outlet_module resolves to the correct outlet" do
+  test "outlet resolves to the correct outlet" do
     gl = newsrooms(:garrys_list)
-    assert_equal Outlets::GarrysList, gl.outlet_module
+    assert_equal Outlets::GarrysList, gl.outlet
   end
 
-  test "outlet_module resolves RA" do
+  test "outlet resolves RA" do
     ra = newsrooms(:root_access)
-    assert_equal Outlets::RootAccess, ra.outlet_module
+    assert_equal Outlets::RootAccess, ra.outlet
   end
 
   test "validates name presence" do
-    nr = Newsroom.new(slug: "test", outlet: "Test")
+    nr = Newsroom.new(slug: "test", outlet_module: "Test")
     refute nr.valid?
     assert_includes nr.errors[:name], "can't be blank"
   end
 
   test "validates slug uniqueness" do
-    nr = Newsroom.new(name: "Dupe", slug: "garrys-list", outlet: "Dupe")
+    nr = Newsroom.new(name: "Dupe", slug: "garrys-list", outlet_module: "Dupe")
     refute nr.valid?
     assert_includes nr.errors[:slug], "has already been taken"
   end
 
-  test "validates outlet uniqueness" do
-    nr = Newsroom.new(name: "Dupe", slug: "dupe", outlet: "GarrysList")
+  test "validates outlet_module uniqueness" do
+    nr = Newsroom.new(name: "Dupe", slug: "dupe", outlet_module: "GarrysList")
     refute nr.valid?
-    assert_includes nr.errors[:outlet], "has already been taken"
+    assert_includes nr.errors[:outlet_module], "has already been taken"
   end
 
   test "has_many posts" do

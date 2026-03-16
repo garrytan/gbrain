@@ -1,9 +1,9 @@
 garrys_list:
   name: "Garry's List"
   slug: "garrys-list"
-  outlet: "GarrysList"
+  outlet_module: "GarrysList"
 
 root_access:
   name: "Root Access"
   slug: "root-access"
-  outlet: "RootAccess"
+  outlet_module: "RootAccess"
