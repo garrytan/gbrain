@@ -15,7 +15,7 @@ class Newsroom < ApplicationRecord
   validates :outlet, presence: true, uniqueness: true
 
   def outlet_module
-    Outlets::Hosted.all.find { |o| o.name.demodulize == outlet } || Outlets::GarrysList
+    Outlets::Hosted.for_outlet(outlet)
   end
 
   def theme

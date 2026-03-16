@@ -36,6 +36,11 @@ module Outlets::Hosted
     @all.find { |o| o.host == hostname } || Outlets::GarrysList
   end
 
+  def self.for_outlet(key)
+    load_all! unless @loaded
+    @all.find { |o| o.outlet_key == key } || Outlets::GarrysList
+  end
+
   # Eagerly load all outlet modules so they self-register via include.
   # Zeitwerk is lazy — without this, modules aren't loaded until referenced.
   def self.load_all!
@@ -48,6 +53,7 @@ module Outlets::Hosted
   end
 
   # Shared behavior all hosted outlets get
+  def outlet_key  = name.demodulize  # "GarrysList", "RootAccess" — matches newsroom.outlet column
   def base_url    = "https://#{host}"
   def feature?(f) = features.include?(f.to_s)
   def view_path   = nil  # override in outlets that have their own views
