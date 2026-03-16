@@ -29,6 +29,7 @@ interface DigestRun {
   approved_count: number;
   sent_count: number;
   skipped_count: number;
+  failed_count: number;
   triggered_by: string;
   created_at: string;
   generation_started_at: string | null;
@@ -516,7 +517,7 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
   const [errorCount, setErrorCount] = useState(0);
   const [totalSwept, setTotalSwept] = useState(0);
   const completionLog = useRef<{ completed: number; time: number }[]>([]);
-  const prevCompletedRef = useRef(run.generated_count + run.skipped_count);
+  const prevCompletedRef = useRef(run.generated_count + run.skipped_count + (run.failed_count ?? 0));
 
   // Elapsed time ticker — uses server-provided generation_started_at so it survives page reloads
   const startedAt = useMemo(
@@ -540,7 +541,7 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         const updated = { ...status, ...data };
-        const newCompleted = (data.generated_count ?? 0) + (data.skipped_count ?? 0);
+        const newCompleted = (data.generated_count ?? 0) + (data.skipped_count ?? 0) + (data.failed_count ?? 0);
         if (newCompleted !== prevCompletedRef.current) {
           completionLog.current.push({ completed: newCompleted, time: Date.now() });
           if (completionLog.current.length > 10) completionLog.current.shift();
@@ -561,7 +562,7 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
     return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
   }, [status.status]);
 
-  const completed = status.generated_count + status.skipped_count;
+  const completed = status.generated_count + status.skipped_count + (status.failed_count ?? 0);
   const pct = status.total_count > 0 ? Math.min(Math.round((completed / status.total_count) * 100), 100) : 0;
 
   // ETA: prefer rolling rate over last ~10 polls (handles queue starvation gracefully).

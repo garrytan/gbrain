@@ -162,6 +162,7 @@ class DigestPromptBuilder
       parts << "Pick different personal details this time. Rotate through their essays, memories, and interests."
       ctx[:personalization_history].each do |entry|
         refs = entry[:references] || entry["references"] || {}
+        refs = {} unless refs.is_a?(Hash)
         date = entry[:date] || entry["date"]
         items = []
         (refs["essay_references"] || []).each { |e| items << "essay: #{e}" }

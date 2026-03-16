@@ -27,7 +27,7 @@ class UserEmailGenerationJob < ApplicationJob
     Rails.logger.error("[UserEmailGenerationJob] Failed for email ##{user_email_id}: #{e.class} - #{e.message}")
     user_email&.update!(status: "failed", error_message: "#{e.class}: #{e.message}".truncate(500))
     if user_email
-      DigestRun.increment_counter(:skipped_count, user_email.digest_run_id)
+      DigestRun.increment_counter(:failed_count, user_email.digest_run_id)
       run = user_email.digest_run
       run.reload
       begin

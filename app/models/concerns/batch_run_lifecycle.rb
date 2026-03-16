@@ -34,7 +34,8 @@ module BatchRunLifecycle
 
   def generation_progress
     return 0 if total_count.zero?
-    ((generated_count + skipped_count).to_f / total_count * 100).round(1)
+    failed = respond_to?(:failed_count) ? failed_count : 0
+    ((generated_count + skipped_count + failed).to_f / total_count * 100).round(1)
   end
 
   def approval_progress
@@ -43,7 +44,8 @@ module BatchRunLifecycle
   end
 
   def generation_complete?
-    generated_count + skipped_count >= total_count && total_count > 0
+    failed = respond_to?(:failed_count) ? failed_count : 0
+    generated_count + skipped_count + failed >= total_count && total_count > 0
   end
 
   def mark_generating!

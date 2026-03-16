@@ -45,7 +45,7 @@ class DigestRun < ApplicationRecord
     stale.find_each do |email|
       # Transaction ensures update_all + increment_counter are atomic.
       # Without this, a crash between the two leaves a "failed" email with
-      # no skipped_count increment, permanently stranding the run.
+      # no failed_count increment, permanently stranding the run.
       DigestRun.transaction do
         rows = UserEmail.where(id: email.id, status: "generating")
                         .update_all(
@@ -55,10 +55,8 @@ class DigestRun < ApplicationRecord
                         )
         next unless rows > 0
 
-        # Increment skipped_count (not generated_count) because generation_complete?
-        # uses generated_count + skipped_count >= total_count for progress tracking.
-        # skipped_count covers all non-generated completions (skipped, failed, timed-out).
-        DigestRun.where(id: id).update_all("skipped_count = skipped_count + 1")
+        # Increment failed_count so generation_complete? can detect all emails are done.
+        DigestRun.where(id: id).update_all("failed_count = failed_count + 1")
         swept += 1
         Rails.logger.warn("[DigestStaleSweep] Marked UserEmail ##{email.id} as failed for DigestRun ##{id}")
       end
@@ -74,5 +72,23 @@ class DigestRun < ApplicationRecord
     end
 
     swept
+  end
+
+  # Override BatchRunLifecycle#mark_failed! to use dedicated error_message column
+  # instead of clobbering special_instructions.
+  # When no explicit error is given, aggregates the most common child email error.
+  def mark_failed!(error = nil)
+    msg = error
+    if msg.blank?
+      top_error = user_emails.where.not(error_message: [nil, ""])
+                    .group(:error_message)
+                    .order(Arel.sql("COUNT(*) DESC"))
+                    .limit(1)
+                    .count
+                    .keys.first
+      msg = top_error if top_error.present?
+    end
+
+    update!(status: "failed", error_message: msg&.truncate(500))
   end
 end

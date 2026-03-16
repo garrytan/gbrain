@@ -147,7 +147,7 @@ class UserEmailGenerationJobTest < ActiveSupport::TestCase
     assert_equal 0, @run.skipped_count
   end
 
-  test "rescue block transitions run to ready_for_review when last email fails" do
+  test "rescue block increments failed_count and transitions run to ready_for_review when last email fails" do
     DigestWriterService.any_instance.stubs(:generate!).raises(StandardError, "LLM timeout")
 
     UserEmailGenerationJob.perform_now(@digest_email.id)
@@ -156,7 +156,8 @@ class UserEmailGenerationJobTest < ActiveSupport::TestCase
     assert_equal "failed", @digest_email.status
 
     @run.reload
-    assert_equal 1, @run.skipped_count
+    assert_equal 1, @run.failed_count
+    assert_equal 0, @run.skipped_count
     assert_equal "ready_for_review", @run.status
   end
 end

@@ -48,10 +48,10 @@
           parts << "#{run.skipped_count} skipped" if run.skipped_count > 0
           parts.join(", ")
         elsif run.status.in?(%w[sending sent failed])
-          errored = [run.total_count - run.sent_count - run.skipped_count - run.approved_count, 0].max
           parts = []
           parts << "#{run.sent_count} sent" if run.sent_count > 0
-          parts << "#{errored} errored" if errored > 0
+          parts << "#{run.failed_count} failed" if run.failed_count > 0
+          parts << "#{run.generated_count} generated" if run.status == "failed" && run.generated_count > 0
           parts << "#{run.skipped_count} skipped" if run.skipped_count > 0
           parts.join(", ")
         else
@@ -89,7 +89,14 @@
               </td>
               <td><%= status_badge.call(run.status) %></td>
               <td><%= run.total_count %></td>
-              <td><%= progress_text.call(run) %></td>
+              <td>
+                <%= progress_text.call(run) %>
+                <% if run.status == "failed" && run.error_message.present? %>
+                  <div style="font-size: 11px; color: var(--color-rose-700); margin-top: 2px; max-width: 280px;" title="<%= run.error_message %>">
+                    <%= truncate(run.error_message, length: 80) %>
+                  </div>
+                <% end %>
+              </td>
               <td class="admin-text-muted"><%= run.triggered_by %></td>
               <td style="white-space: nowrap; text-align: right;">
                 <div style="display: inline-flex; align-items: center; gap: 10px;">
@@ -97,6 +104,9 @@
                     <span class="admin-text-muted" style="font-size: 11px;">Archived <%= local_time(run.deleted_at, format: "%b %d") %></span>
                     <%= link_to "Restore", restore_admin_digest_path(run), data: { turbo_method: :post }, style: "font-size: 12px; color: var(--color-earth);" %>
                   <% else %>
+                    <% if run.status == "failed" && run.failed_count > 0 %>
+                      <%= button_to "Regenerate", regenerate_admin_digest_path(run), params: { scope: "failed" }, method: :post, data: { turbo_confirm: "Regenerate #{run.failed_count} failed emails?" }, style: "font-size: 11px; padding: 2px 8px; border: 1px solid var(--color-rose-300); border-radius: 4px; background: var(--color-rose-50, #fff1f2); color: var(--color-rose-700); cursor: pointer; white-space: nowrap;" %>
+                    <% end %>
                     <%= link_to archive_admin_digest_path(run), data: { turbo_method: :post, turbo_confirm: "Archive this digest?" }, title: "Archive", style: "display: inline-flex; color: var(--color-hills); text-decoration: none;" do %>
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                     <% end %>
@@ -144,6 +154,14 @@
               <% prog = progress_text.call(run) %>
               <% if prog.present? %>
                 <div class="admin-text-muted"><%= prog %></div>
+              <% end %>
+              <% if run.status == "failed" && run.error_message.present? %>
+                <div style="font-size: 11px; color: var(--color-rose-700); margin-top: 2px;">
+                  <%= truncate(run.error_message, length: 60) %>
+                </div>
+              <% end %>
+              <% if run.status == "failed" && run.failed_count > 0 %>
+                <%= button_to "Regenerate", regenerate_admin_digest_path(run), params: { scope: "failed" }, method: :post, data: { turbo_confirm: "Regenerate #{run.failed_count} failed emails?" }, style: "font-size: 11px; padding: 2px 8px; border: 1px solid var(--color-rose-300); border-radius: 4px; background: var(--color-rose-50, #fff1f2); color: var(--color-rose-700); cursor: pointer; margin-top: 4px;" %>
               <% end %>
             </div>
           </div>

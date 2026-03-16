@@ -15,12 +15,14 @@
 #       ┌─────┴─────┐              ┌────────┴────────┐
 #       │           │              │                │
 #   "generating"  "sending"    "generating"     "sending"
-#    >15 min      >10 min      >60 min          >30 min
-#       │           │              │                │
-#   mark_failed  check delivery  if complete:    mark_failed
-#   + incr count  events         ready_for_review
-#   + check run                  else: mark_failed
-#     completion
+#    >15 min      >10 min      >60-180 min       >30 min
+#       │           │           (scaled by        │
+#   mark_failed  check delivery  user count)    mark_failed
+#   + incr failed events         sweep emails
+#   + check run                  first, then:
+#     completion                 if complete:
+#                                ready_for_review
+#                                else: mark_failed
 #
 class StuckEmailDetector
   DIGEST_RUN_THRESHOLD = 30.minutes
@@ -48,7 +50,7 @@ class StuckEmailDetector
   private
 
   # UserEmails stuck in "generating" for too long — job died mid-execution.
-  # Mark failed, increment skipped_count, and check if parent run is now complete.
+  # Mark failed, increment failed_count, and check if parent run is now complete.
   def recover_stuck_generating_emails!
     stuck_emails = UserEmail.where(status: "generating")
                             .where("updated_at < ?", GENERATING_EMAIL_THRESHOLD.ago)
@@ -68,7 +70,7 @@ class StuckEmailDetector
         next unless rows > 0
 
         Rails.logger.warn("[StuckEmailDetector] UserEmail ##{email.id} stuck in generating since #{email.updated_at}, marking failed")
-        DigestRun.where(id: email.digest_run_id).update_all("skipped_count = skipped_count + 1")
+        DigestRun.where(id: email.digest_run_id).update_all("failed_count = failed_count + 1")
         affected_run_ids << email.digest_run_id
         count += 1
       end
@@ -87,26 +89,44 @@ class StuckEmailDetector
   end
 
   # DigestRuns stuck in "generating" for too long — fallback for missed transitions.
-  # If counters are complete, transition to ready_for_review. Otherwise mark failed.
+  # Timeout scales with user count: 60 min base + 1 min per 50 users, capped at 180 min.
+  # Sweeps stuck emails for the run first, then re-checks completion.
   def recover_stuck_generating_runs!
     stuck_runs = DigestRun.where(status: "generating")
-                          .where("updated_at < ?", GENERATING_RUN_THRESHOLD.ago)
     count = 0
 
     stuck_runs.find_each do |run|
-      Rails.logger.warn("[StuckEmailDetector] DigestRun ##{run.id} stuck in generating since #{run.updated_at}")
+      threshold = run_timeout_for(run)
+      next unless run.updated_at < threshold.ago
 
+      Rails.logger.warn("[StuckEmailDetector] DigestRun ##{run.id} stuck in generating since #{run.updated_at} (threshold: #{threshold.inspect})")
+
+      # Sweep stuck emails for THIS run first so counters are accurate
+      run.sweep_stale_generating_emails!
       run.reload
+
+      if run.status != "generating"
+        # sweep_stale_generating_emails! already transitioned it
+        count += 1
+        next
+      end
+
       if run.generation_complete?
         Rails.logger.info("[StuckEmailDetector] DigestRun ##{run.id} counters complete, transitioning to ready_for_review")
         run.mark_ready_for_review!
       else
-        run.mark_failed!("Stuck in generating for >#{GENERATING_RUN_THRESHOLD.inspect} (auto-recovered)")
+        run.mark_failed!("Stuck in generating for >#{threshold.inspect} — #{run.total_count} users (auto-recovered)")
       end
       count += 1
     end
 
     count
+  end
+
+  def run_timeout_for(run)
+    base = GENERATING_RUN_THRESHOLD  # 60 minutes
+    per_user = (run.total_count / 50.0).ceil.minutes
+    [base + per_user, 180.minutes].min
   end
 
   # DigestRuns stuck in "sending" for too long → mark failed

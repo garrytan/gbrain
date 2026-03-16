@@ -94,11 +94,11 @@ class StuckEmailDetectorTest < ActiveSupport::TestCase
 
   # ─── Generating email recovery ──────────────────────────────────
 
-  test "marks email stuck in generating as failed and increments skipped_count" do
+  test "marks email stuck in generating as failed and increments failed_count" do
     run = digest_runs(:generating_run)
     email = user_emails(:pending_email)
     email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
-    initial_skipped = run.skipped_count
+    initial_failed = run.failed_count
 
     results = @detector.detect_and_recover!
 
@@ -108,7 +108,7 @@ class StuckEmailDetectorTest < ActiveSupport::TestCase
     assert_includes email.error_message, "Stuck in generating"
 
     run.reload
-    assert_equal initial_skipped + 1, run.skipped_count
+    assert_equal initial_failed + 1, run.failed_count
   end
 
   test "ignores generating email still within threshold" do
@@ -155,6 +155,54 @@ class StuckEmailDetectorTest < ActiveSupport::TestCase
     assert_equal "generating", run.status
   end
 
+  test "proportional timeout scales with user count" do
+    run = digest_runs(:generating_run)
+    # 2000 users → 60 min base + ceil(2000/50)=40 min = 100 min threshold
+    run.update!(status: "generating", total_count: 2000, updated_at: 90.minutes.ago)
+
+    results = @detector.detect_and_recover!
+
+    run.reload
+    assert_equal "generating", run.status, "Run with 2000 users should not timeout at 90 min"
+
+    # Now push past the threshold
+    run.update!(updated_at: 101.minutes.ago)
+    @detector.detect_and_recover!
+    run.reload
+    assert_equal "failed", run.status
+  end
+
+  test "proportional timeout caps at 180 minutes" do
+    run = digest_runs(:generating_run)
+    # 10000 users → would be 60+200=260 min, capped at 180
+    run.update!(status: "generating", total_count: 10000, updated_at: 175.minutes.ago)
+
+    @detector.detect_and_recover!
+    run.reload
+    assert_equal "generating", run.status
+
+    run.update!(updated_at: 181.minutes.ago)
+    @detector.detect_and_recover!
+    run.reload
+    assert_equal "failed", run.status
+  end
+
+  test "sweep-before-fail recovers run that has all emails complete" do
+    run = digest_runs(:generating_run)
+    # 1 user, email stuck in generating for >15 min
+    run.update!(status: "generating", total_count: 1, generated_count: 0, skipped_count: 0, failed_count: 0, updated_at: 61.minutes.ago)
+
+    email = user_emails(:pending_email)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
+
+    @detector.detect_and_recover!
+    run.reload
+
+    # sweep_stale_generating_emails! should have swept the email and transitioned to ready_for_review
+    assert_equal "ready_for_review", run.status
+    assert_equal 1, run.failed_count
+  end
+
   # ─── Integration: email recovery triggers run transition ───────
 
   test "recovers stuck generating email and transitions parent run in one pass" do
@@ -172,7 +220,7 @@ class StuckEmailDetectorTest < ActiveSupport::TestCase
     assert_equal "failed", email.status
 
     run.reload
-    assert_equal 1, run.skipped_count
+    assert_equal 1, run.failed_count
     assert_equal "ready_for_review", run.status
   end
 

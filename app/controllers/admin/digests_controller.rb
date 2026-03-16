@@ -74,6 +74,7 @@ class Admin::DigestsController < Admin::BaseController
       total_count: @digest_run.total_count,
       generated_count: @digest_run.generated_count,
       skipped_count: @digest_run.skipped_count,
+      failed_count: @digest_run.failed_count,
       approved_count: @digest_run.approved_count,
       sent_count: @digest_run.sent_count,
       progress: @digest_run.generation_progress,
@@ -139,6 +140,8 @@ class Admin::DigestsController < Admin::BaseController
       @digest_run.digest_emails.where(status: %w[generated approved skipped failed])
     when "generated_plus_n"
       @digest_run.digest_emails.where(status: %w[generated approved skipped failed])
+    when "failed"
+      @digest_run.digest_emails.where(status: "failed")
     else # "pending" (legacy default)
       @digest_run.digest_emails.where(status: %w[pending generated])
     end
@@ -160,6 +163,8 @@ class Admin::DigestsController < Admin::BaseController
     @digest_run.update!(
       status: "generating",
       generated_count: @digest_run.digest_emails.where(status: %w[generated approved sent]).count,
+      failed_count: @digest_run.digest_emails.where(status: "failed").count,
+      error_message: nil,
       generation_started_at: Time.current
     )
 

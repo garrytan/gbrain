@@ -109,9 +109,11 @@ class DigestContextBuilder
       .order(sent_at: :desc)
       .limit(3)
       .map do |email|
+        refs = email.personal_references
+        refs = {} unless refs.is_a?(Hash)
         {
           date: email.sent_at&.strftime("%b %d"),
-          references: email.personal_references
+          references: refs
         }
       end
   end

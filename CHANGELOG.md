@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.25.2.1] - 2026-03-15
 
 ### Fixed
+- **Actionable digest error state** — Failed digest runs now show the actual error message on the admin index page (e.g., "Anthropic::APIError: rate_limit") instead of an opaque "1962 errored" count. Added `error_message` and `failed_count` columns to `digest_runs` for accurate error tracking. Run-level `mark_failed!` aggregates the most common child email error automatically.
+- **Proportional stuck-run timeout** — Weekly digests with 2000 users no longer get killed by the 60-minute timeout. Timeout now scales: 60 min base + 1 min per 50 users, capped at 180 min. Stuck runs sweep their stale emails before marking failed.
+- **Defensive personal_references parsing** — `DigestContextBuilder` and `DigestPromptBuilder` now handle malformed `personal_references` (String instead of Hash) instead of crashing with NoMethodError.
+- **Regenerate Failed button** — Admin digest index shows a "Regenerate" button for failed runs, allowing one-click retry of failed emails without navigating to the detail page.
 - **Outreach regeneration blocked by cancelled emails** — Generator's reuse query included `cancelled` status, so deleting a draft then clicking "Generate" returned the cancelled email instead of creating a new one. Removed `cancelled` from reuse query; frontend `suppressAutoGenerateRef` already guards auto-generation.
 - **Exchange count mismatch between index and review** — Index page counted only `sent` emails while review page counted `approved` + `sent`. Aligned index to include both statuses.
 

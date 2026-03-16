@@ -1713,7 +1713,9 @@ CREATE TABLE public.digest_runs (
     period_start timestamp(6) without time zone,
     period_end timestamp(6) without time zone,
     deleted_at timestamp(6) without time zone,
-    writing_voice_id bigint
+    writing_voice_id bigint,
+    error_message text,
+    failed_count integer DEFAULT 0 NOT NULL
 );
 
 
@@ -11263,6 +11265,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260315221250'),
 ('20260315070638'),
 ('20260315005758'),
 ('20260314141635'),

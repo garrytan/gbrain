@@ -30,10 +30,35 @@ class DigestRunTest < ActiveSupport::TestCase
     assert_not_nil run.sent_at
   end
 
-  test "mark_failed! sets status" do
+  test "mark_failed! stores error in error_message column" do
     run = digest_runs(:generating_run)
     run.mark_failed!("Something broke")
     assert_equal "failed", run.status
+    assert_equal "Something broke", run.error_message
+  end
+
+  test "mark_failed! does not modify special_instructions" do
+    run = digest_runs(:generating_run)
+    run.update!(special_instructions: "Focus on housing")
+    run.mark_failed!("Something broke")
+    assert_equal "Focus on housing", run.special_instructions
+    assert_equal "Something broke", run.error_message
+  end
+
+  test "mark_failed! aggregates most common child email error when no explicit error given" do
+    run = digest_runs(:generating_run)
+    email1 = user_emails(:pending_email)
+    email1.update!(digest_run_id: run.id, status: "failed", error_message: "Anthropic::APIError: rate_limit")
+    email2 = run.user_emails.create!(
+      user: users(:regular_user),
+      email_type: "digest",
+      status: "failed",
+      error_message: "Anthropic::APIError: rate_limit"
+    )
+
+    run.mark_failed!
+    assert_equal "failed", run.status
+    assert_includes run.error_message, "Anthropic::APIError: rate_limit"
   end
 
   # ─── Progress helpers ───────────────────────────────────────
@@ -42,6 +67,11 @@ class DigestRunTest < ActiveSupport::TestCase
     run = digest_runs(:generating_run)
     # 1 generated + 0 skipped out of 3 total
     assert_equal 33.3, run.generation_progress
+  end
+
+  test "generation_progress includes failed_count" do
+    run = DigestRun.new(total_count: 10, generated_count: 3, skipped_count: 2, failed_count: 5)
+    assert_equal 100.0, run.generation_progress
   end
 
   test "generation_progress returns 0 when total is zero" do
@@ -56,6 +86,11 @@ class DigestRunTest < ActiveSupport::TestCase
 
   test "generation_complete? is true when all processed" do
     run = DigestRun.new(total_count: 5, generated_count: 3, skipped_count: 2)
+    assert run.generation_complete?
+  end
+
+  test "generation_complete? includes failed_count" do
+    run = DigestRun.new(total_count: 5, generated_count: 2, skipped_count: 1, failed_count: 2)
     assert run.generation_complete?
   end
 
@@ -131,9 +166,9 @@ class DigestRunTest < ActiveSupport::TestCase
 
   # ─── Stale email sweep ──────────────────────────────────────
 
-  test "sweep_stale_generating_emails! marks stale emails as failed and increments skipped_count" do
+  test "sweep_stale_generating_emails! marks stale emails as failed and increments failed_count" do
     run = digest_runs(:generating_run)
-    run.update!(total_count: 3, generated_count: 1, skipped_count: 0)
+    run.update!(total_count: 3, generated_count: 1, skipped_count: 0, failed_count: 0)
 
     email = user_emails(:pending_email)
     email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
@@ -146,13 +181,14 @@ class DigestRunTest < ActiveSupport::TestCase
     assert_includes email.error_message, "Timed out"
 
     run.reload
-    assert_equal 1, run.skipped_count
+    assert_equal 1, run.failed_count
+    assert_equal 0, run.skipped_count
     assert_equal "generating", run.status  # one more pending email remains
   end
 
   test "sweep_stale_generating_emails! transitions run to ready_for_review when complete" do
     run = digest_runs(:generating_run)
-    run.update!(total_count: 1, generated_count: 0, skipped_count: 0)
+    run.update!(total_count: 1, generated_count: 0, skipped_count: 0, failed_count: 0)
 
     email = user_emails(:pending_email)
     email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
@@ -161,7 +197,7 @@ class DigestRunTest < ActiveSupport::TestCase
 
     run.reload
     assert_equal "ready_for_review", run.status
-    assert_equal 1, run.skipped_count
+    assert_equal 1, run.failed_count
   end
 
   test "sweep_stale_generating_emails! ignores emails within threshold" do
@@ -195,7 +231,7 @@ class DigestRunTest < ActiveSupport::TestCase
     assert_equal "generated", email.status
 
     run.reload
-    assert_equal 0, run.skipped_count
+    assert_equal 0, run.failed_count
   end
 
   test "sweep_stale_generating_emails! returns 0 when run is not generating" do
