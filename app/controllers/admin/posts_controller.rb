@@ -1401,6 +1401,10 @@ class Admin::PostsController < Admin::BaseController
     bundle
   end
 
+  def posts_scope
+    authorize(PostsAuthorization).scope
+  end
+
   def set_post
     # Prefer slug/permaslug lookup, fall back to numeric ID only if purely numeric
     # This prevents "30-000-kids..." from matching Post #30 via to_i conversion

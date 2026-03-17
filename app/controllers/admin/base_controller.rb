@@ -1,4 +1,6 @@
 class Admin::BaseController < ApplicationController
+  include Authorizable
+
   before_action :require_admin
   before_action :set_admin_newsroom
   before_action :set_nav_counts

@@ -350,6 +350,7 @@
               </svg>
               Dashboard
             <% end %>
+            <% if newsroom_feature?(:memberships) %>
             <%= link_to admin_inbox_index_path, class: "nav-item #{controller_name == 'inbox' || controller_name == 'inbox_responses' ? 'active' : ''}" do %>
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20 13V6a2 2 0 00-2-2H6a2 2 0 00-2 2v7m16 0v5a2 2 0 01-2 2H6a2 2 0 01-2-2v-5m16 0h-2.586a1 1 0 00-.707.293l-2.414 2.414a1 1 0 01-.707.293h-3.172a1 1 0 01-.707-.293l-2.414-2.414A1 1 0 006.586 13H4" />
@@ -359,6 +360,8 @@
                 <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: auto;"><%= @needs_review_replies_count %></span>
               <% end %>
             <% end %>
+            <% end %>
+            <% if newsroom_feature?(:memberships) %>
             <%= link_to admin_memberships_path, class: "nav-item #{controller_name == 'memberships' ? 'active' : ''}" do %>
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 114 0v1m-4 0a2 2 0 104 0m-5 8a2 2 0 100-4 2 2 0 000 4zm0 0c1.306 0 2.417.835 2.83 2M9 14a3.001 3.001 0 00-2.83 2M15 11h3m-3 4h2" />
@@ -367,6 +370,7 @@
               <% if @pending_memberships_count&.positive? %>
                 <span style="background: var(--bridge); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: auto;"><%= @pending_memberships_count %></span>
               <% end %>
+            <% end %>
             <% end %>
             <%# ═══ PENDING POSTS — per-author queue ═══ %>
             <% pending_posts_active = controller_name == 'posts' && action_name.in?(%w[pending generating_failed rejected]) %>
@@ -425,11 +429,13 @@
                 Archived
               <% end %>
             <% end %>
+            <% if newsroom_feature?(:digests) %>
             <%= link_to admin_digests_path, class: "nav-item #{controller_name == 'digests' || controller_name == 'user_emails' ? 'active' : ''}" do %>
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
               </svg>
               Batch Emails
+            <% end %>
             <% end %>
             <%= link_to admin_odo_root_path, class: "nav-item #{controller_path.start_with?('admin/odo') ? 'active' : ''}" do %>
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -553,6 +559,7 @@
             </div>
 
             <%# ═══ COMMUNITY group ═══ %>
+            <% if newsroom_feature?(:memberships) %>
             <div data-controller="nav-group" data-nav-group-key-value="community" data-nav-group-force-open-value="<%= community_active %>">
               <button type="button" class="nav-group-header" data-action="click->nav-group#toggle">
                 <svg data-nav-group-target="chevron" fill="currentColor" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg>
@@ -624,6 +631,7 @@
                 <% end %>
               </div>
             </div>
+            <% end %>
 
             <%# ═══ SYSTEM group ═══ %>
             <div data-controller="nav-group" data-nav-group-key-value="system" data-nav-group-force-open-value="<%= system_active %>">
