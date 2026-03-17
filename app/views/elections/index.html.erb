@@ -1,4 +1,7 @@
 <% content_for :title, "#{@election.name} — Garry's List Voter Guide" %>
+<% content_for :head do %>
+  <%= render "shared/google_places_script" %>
+<% end %>
 
 <div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
 
@@ -20,7 +23,7 @@
          primary_district_code: current_user.primary_district_code
        } : nil %>
 
-    <div class="mb-6" data-controller="address-lookup">
+    <div class="mb-6" data-controller="address-lookup places-autocomplete">
       <p class="text-sm text-hills mb-2">
         <% if has_districts %>
           Your ballot is based on this address. Change it to see different races.
@@ -35,7 +38,8 @@
             placeholder: "e.g. 123 Main St, San Francisco, CA",
             class: "flex-1 text-sm border border-fog-dark/40 rounded px-3 py-2 focus:outline-none focus:ring-1 focus:ring-bridge",
             required: true,
-            data: { address_lookup_target: "input", action: "input->address-lookup#inputChanged" } %>
+            autocomplete: "off",
+            data: { address_lookup_target: "input", places_autocomplete_target: "input", action: "input->address-lookup#inputChanged" } %>
           <%= f.submit "Look up",
             class: "text-sm bg-bridge text-white px-4 py-2 rounded hover:bg-bridge-dark cursor-pointer",
             data: { address_lookup_target: "submit", turbo_submits_with: "Looking up..." } %>
@@ -74,11 +78,13 @@
         <span class="text-hills">Election Day</span>
         <span class="font-medium text-earth-dark"><%= @election.date.strftime("%A, %B %-d, %Y") %></span>
       </div>
+      <%# 15 days before election per California state law %>
       <% reg_deadline = @election.date - 15.days %>
       <div class="flex justify-between py-2 border-b border-fog-dark/40">
         <span class="text-hills">Registration Deadline</span>
         <span class="font-medium text-earth-dark"><%= reg_deadline.strftime("%B %-d, %Y") %></span>
       </div>
+      <%# 29 days before election per California state law %>
       <% early_voting = @election.date - 29.days %>
       <div class="flex justify-between py-2">
         <span class="text-hills">Early Voting Begins</span>

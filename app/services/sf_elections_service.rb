@@ -1,5 +1,5 @@
 # SF Elections SODA API client (parse-only, no DB writes).
-# Returns structured hashes. ElectionSyncService handles imports.
+# Returns structured hashes. ElectionDiscoveryService handles imports.
 #
 # API: https://data.sfgov.org/resource/{dataset-id}.json
 # Auth: None

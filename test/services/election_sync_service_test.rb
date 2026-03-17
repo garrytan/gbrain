@@ -96,6 +96,8 @@ class ElectionSyncServiceTest < ActiveSupport::TestCase
 
   test "records errors without crashing" do
     CaSosService.any_instance.stubs(:fetch_status).raises(StandardError, "API down")
+    VoteSmartService.any_instance.stubs(:configured?).returns(false)
+    SfElectionsService.any_instance.stubs(:fetch_ballot_props).returns([])
     service = ElectionSyncService.new(mode: :pre_election, election: @election)
     stats = service.run
 

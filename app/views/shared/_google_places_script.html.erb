@@ -1,0 +1,4 @@
+<% api_key = Rails.application.credentials.dig(:google, :maps_api_key) %>
+<% if api_key.present? %>
+  <script async defer src="https://maps.googleapis.com/maps/api/js?key=<%= api_key %>&libraries=places&callback=initPlacesAutocomplete"></script>
+<% end %>

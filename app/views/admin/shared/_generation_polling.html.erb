@@ -1,22 +1,40 @@
-<%# Shared polling spinner for async generation operations.
+<%# Shared polling progress bar for async generation operations.
     Locals:
-      status_url      — path to poll (must return JSON with :status and optional :message)
-      active_statuses — array of "in-progress" status strings
-      progress_message — initial message to display
+      status_url        — path to poll (must return JSON with :status, :message, and optional :total/:completed)
+      active_statuses   — array of "in-progress" status strings
+      progress_message  — initial message to display
+      initial_total     — (optional) starting total count for progress bar
+      initial_completed — (optional) starting completed count for progress bar
 %>
-<div class="flex items-center gap-3 p-4 mb-4 rounded" style="background: var(--fog-light);">
-  <svg class="animate-spin h-5 w-5 flex-shrink-0" style="color: var(--bridge);" viewBox="0 0 24 24" fill="none">
-    <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" opacity="0.25"/>
-    <path d="M4 12a8 8 0 018-8" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
-  </svg>
-  <% poll_id = "generation-progress-#{SecureRandom.hex(4)}" %>
-  <span id="<%= poll_id %>" class="text-sm" style="color: var(--earth);"><%= progress_message %></span>
+<% initial_total = local_assigns.fetch(:initial_total, 0) %>
+<% initial_completed = local_assigns.fetch(:initial_completed, 0) %>
+<% initial_pct = initial_total > 0 ? ((initial_completed.to_f / initial_total) * 100).round : 0 %>
+<% poll_id = "generation-progress-#{SecureRandom.hex(4)}" %>
+<div id="<%= poll_id %>" class="p-4 mb-4 rounded" style="background: #fffbeb;">
+  <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
+    <svg class="animate-spin" style="color: #d97706; width: 16px; height: 16px; flex-shrink: 0;" viewBox="0 0 24 24" fill="none">
+      <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" opacity="0.25"/>
+      <path d="M4 12a8 8 0 018-8" stroke="currentColor" stroke-width="4" stroke-linecap="round"/>
+    </svg>
+    <span data-role="message" class="text-sm font-semibold" style="color: #92400e;"><%= progress_message %></span>
+  </div>
+  <div style="background: #e5e7eb; border-radius: 4px; height: 8px; margin-bottom: 6px;">
+    <div data-role="bar" style="background: #d97706; border-radius: 4px; height: 8px; width: <%= initial_pct %>%; transition: width 0.3s;"></div>
+  </div>
+  <div data-role="counts" style="font-size: 13px; color: #92400e;">
+    <% if initial_total > 0 %>
+      <%= initial_completed %> / <%= initial_total %> candidates enriched (<%= initial_pct %>%)
+    <% end %>
+  </div>
 </div>
 <script>
   (function() {
     var url = <%= status_url.to_json %>;
     var activeStatuses = <%= raw active_statuses.to_json %>;
-    var msgEl = document.getElementById("<%= poll_id %>");
+    var container = document.getElementById("<%= poll_id %>");
+    var msgEl = container.querySelector('[data-role="message"]');
+    var barEl = container.querySelector('[data-role="bar"]');
+    var countsEl = container.querySelector('[data-role="counts"]');
     var errors = 0;
     var interval = setInterval(function() {
       fetch(url, { headers: { "Accept": "application/json" } })
@@ -28,6 +46,11 @@
             window.location.reload();
           }
           if (data.message && msgEl) { msgEl.textContent = data.message; }
+          if (data.total && data.total > 0) {
+            var pct = Math.round((data.completed / data.total) * 100);
+            barEl.style.width = pct + "%";
+            countsEl.textContent = data.completed + " / " + data.total + " candidates enriched (" + pct + "%)";
+          }
         })
         .catch(function() {
           errors++;

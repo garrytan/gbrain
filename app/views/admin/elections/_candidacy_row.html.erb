@@ -1,74 +1,97 @@
-<tbody id="candidacy_<%= candidacy.id %>">
-<tr>
-  <td>
-    <span class="font-medium text-primary"><%= candidacy.person.name %></span>
-    <% if candidacy.person.party.present? %>
-      <span class="text-light text-xs ml-1">(<%= candidacy.person.party.titleize %>)</span>
-    <% end %>
-    <% if candidacy.is_incumbent %>
-      <span class="badge badge-info ml-1">Incumbent</span>
-    <% end %>
-    <% if candidacy.withdrew %>
-      <span class="badge badge-neutral ml-1">Withdrew</span>
-    <% end %>
-    <% unless candidacy.person.bio.present? %>
-      <% if local_assigns[:bio_result] && bio_result[:status] != :enriched %>
-        <p class="text-xs mt-1" style="color: #C62828;"><%= bio_result[:message] %></p>
+<details class="edit-toggle" id="candidacy_<%= candidacy.id %>" style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
+  <summary style="display: flex; align-items: baseline; justify-content: space-between;">
+    <div>
+      <span class="edit-arrow">&#9654;</span>
+      <span class="font-medium text-primary"><%= candidacy.person.name %></span>
+      <% if candidacy.person.party.present? %>
+        <span class="text-light text-xs ml-1">(<%= candidacy.person.party.titleize %>)</span>
       <% end %>
-      <%= button_to "Generate Bio",
-            generate_bio_admin_election_candidacy_path(candidacy.race.election, candidacy),
-            method: :post,
-            class: "btn btn-primary",
-            style: "font-size: 11px; padding: 2px 8px; margin-top: 4px;",
-            data: { turbo_submits_with: "Generating..." } %>
-    <% end %>
-  </td>
-  <td>
-    <% color = case candidacy.gl_endorsement
-       when "endorsed" then "#2E7D32"
-       when "not_endorsed" then "#C62828"
-       else "var(--hills)"
-       end %>
-    <%= form_with model: candidacy, url: admin_election_candidacy_path(candidacy.race.election, candidacy), method: :patch do |f| %>
-      <select name="candidacy[gl_endorsement]" onchange="this.form.requestSubmit()" style="padding: 4px 8px; font-size: 12px; font-weight: 500; color: <%= color %>; border: 1px solid var(--fog-dark); border-radius: 4px; background: white; cursor: pointer;">
-        <option value="no_position" <%= "selected" if candidacy.gl_endorsement_no_position? %>>No Position</option>
-        <option value="endorsed" <%= "selected" if candidacy.gl_endorsement_endorsed? %>>Endorsed</option>
-        <option value="not_endorsed" <%= "selected" if candidacy.gl_endorsement_not_endorsed? %>>Not Endorsed</option>
-      </select>
-    <% end %>
-  </td>
-  <td data-controller="inline-edit">
-    <div data-inline-edit-target="display" style="display: flex; align-items: baseline; gap: 8px;">
-      <% if candidacy.gl_reasoning.present? %>
-        <span class="text-muted text-xs" style="flex: 1;"><%= truncate(candidacy.gl_reasoning, length: 120) %></span>
-      <% else %>
-        <span class="text-light text-xs" style="flex: 1;">—</span>
+      <% if candidacy.is_incumbent %>
+        <span class="badge badge-info ml-1">Incumbent</span>
       <% end %>
-      <button type="button" data-action="inline-edit#toggle" style="font-size: 11px; color: var(--earth-mid); background: none; border: none; cursor: pointer; white-space: nowrap;">Edit</button>
+      <% if candidacy.withdrew %>
+        <span class="badge badge-neutral ml-1">Withdrew</span>
+      <% end %>
     </div>
-    <div data-inline-edit-target="form" hidden>
-      <%= form_with model: candidacy, url: admin_election_candidacy_path(candidacy.race.election, candidacy), method: :patch, style: "font-size: 12px;" do |f| %>
-        <label style="font-size: 11px; font-weight: 500; color: var(--hills); display: block; margin-bottom: 2px;">Reasoning</label>
-        <textarea name="candidacy[gl_reasoning]" rows="2" style="width: 100%; padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; resize: vertical;"><%= candidacy.gl_reasoning %></textarea>
-        <label style="font-size: 11px; font-weight: 500; color: var(--hills); display: block; margin-top: 8px; margin-bottom: 2px;">Bio</label>
-        <textarea name="candidacy[person_bio]" rows="3" style="width: 100%; padding: 6px 10px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; resize: vertical;"><%= candidacy.person.bio %></textarea>
-        <div style="margin-top: 4px; text-align: right;">
-          <%= f.submit "Save", class: "btn btn-primary", style: "font-size: 11px; padding: 4px 12px;" %>
+    <div onclick="event.stopPropagation();">
+      <% bp_url = candidacy.ballotpedia_url.presence || candidacy.person.ballotpedia_url %>
+      <% if bp_url.present? %>
+        <a href="<%= bp_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; text-decoration: none; color: inherit;">ballotpedia &#8599;</a>
+      <% end %>
+    </div>
+  </summary>
+
+  <div class="election-show-form" style="margin-top: 8px; padding: 12px; background: var(--fog); border-radius: 4px;">
+    <%= form_with model: candidacy, url: admin_election_candidacy_path(election, candidacy), method: :patch do |f| %>
+      <%# GL Endorsement %>
+      <div style="margin-bottom: 10px;">
+        <label class="form-label">GL Endorsement</label>
+        <% color = case candidacy.gl_endorsement
+           when "endorsed" then "#2E7D32"
+           when "not_endorsed" then "#C62828"
+           else "var(--hills)"
+           end %>
+        <select name="candidacy[gl_endorsement]" onchange="this.form.requestSubmit()" class="form-input" style="max-width: 200px; font-weight: 500; color: <%= color %>;">
+          <option value="no_position" <%= "selected" if candidacy.gl_endorsement_no_position? %>>No Position</option>
+          <option value="endorsed" <%= "selected" if candidacy.gl_endorsement_endorsed? %>>Endorsed</option>
+          <option value="not_endorsed" <%= "selected" if candidacy.gl_endorsement_not_endorsed? %>>Not Endorsed</option>
+        </select>
+      </div>
+
+      <%# GL Reasoning %>
+      <div style="margin-bottom: 10px;">
+        <label class="form-label">GL Reasoning</label>
+        <textarea name="candidacy[gl_reasoning]" rows="2" class="form-input" style="resize: vertical;"><%= candidacy.gl_reasoning %></textarea>
+      </div>
+
+      <%# Bio %>
+      <div style="margin-bottom: 10px;">
+        <label class="form-label">Bio</label>
+        <% bio = candidacy.bio.presence || candidacy.person.bio %>
+        <% if bio.present? %>
+          <textarea name="candidacy[bio]" rows="3" class="form-input" style="resize: vertical;"><%= bio %></textarea>
+        <% else %>
+          <div style="margin-bottom: 6px;">
+            <% if local_assigns[:bio_result] && bio_result[:status] != :enriched %>
+              <p class="text-xs" style="color: #C62828; margin-bottom: 4px;"><%= bio_result[:message] %></p>
+            <% end %>
+            <%= button_to "Generate Bio",
+                  generate_bio_admin_election_candidacy_path(election, candidacy),
+                  method: :post,
+                  class: "btn btn-primary",
+                  style: "font-size: 11px; padding: 2px 8px;",
+                  data: { turbo_submits_with: "Generating..." } %>
+          </div>
+          <textarea name="candidacy[bio]" rows="3" class="form-input" style="resize: vertical;" placeholder="Or write a bio manually..."></textarea>
+        <% end %>
+      </div>
+
+      <%# Vote Smart Data %>
+      <% ratings = candidacy.vote_smart_data.presence || candidacy.person.interest_group_ratings %>
+      <% vs_ratings = ratings.is_a?(Hash) ? ratings["ratings"] : nil %>
+      <% if vs_ratings.present? %>
+        <div style="margin-bottom: 10px;">
+          <label class="form-label">Interest Group Ratings (Vote Smart)</label>
+          <div style="font-size: 11px; color: var(--hills); margin-top: 2px; line-height: 1.6;">
+            <% vs_ratings.sort_by { |r| -(r["rating"] || 0) }.each do |r| %>
+              <div>
+                <strong><%= r["sig_name"] %></strong>: <%= r["rating"] %>/100
+                <% if r["timespan"].present? || r["category"].present? %>
+                  <span class="text-light">(<%= [r["timespan"], r["category"]].compact.join(", ") %>)</span>
+                <% end %>
+              </div>
+            <% end %>
+          </div>
         </div>
       <% end %>
-    </div>
-  </td>
-  <td style="width: 40px; text-align: center;">
-    <%= button_to admin_election_candidacy_path(candidacy.race.election, candidacy), method: :delete, style: "background: none; border: none; cursor: pointer; color: #999; font-size: 13px; padding: 4px;", data: { turbo_confirm: "Remove #{candidacy.person.name}?" }, title: "Remove candidate" do %>
-      &times;
+
+      <%# Actions %>
+      <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 8px;">
+        <%= button_to admin_election_candidacy_path(election, candidacy), method: :delete, style: "background: none; border: none; cursor: pointer; color: #C62828; font-size: 11px; padding: 0;", data: { turbo_confirm: "Remove #{candidacy.person.name}?" } do %>
+          Delete Candidate
+        <% end %>
+        <%= f.submit "Save", class: "btn btn-primary", style: "font-size: 11px; padding: 4px 12px;" %>
+      </div>
     <% end %>
-  </td>
-</tr>
-<% if candidacy.person.bio.present? %>
-  <tr>
-    <td colspan="4" style="padding-top: 0; border-top: none;">
-      <p class="text-xs text-hills" style="padding-left: 4px;"><%= candidacy.person.bio %></p>
-    </td>
-  </tr>
-<% end %>
-</tbody>
+  </div>
+</details>

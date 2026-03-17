@@ -139,7 +139,6 @@ export default class extends Controller {
       this.lastBucket[field] = null
     }
     this.restoreState()
-    this.initAutocomplete()
     autosize(this.element.querySelectorAll("textarea"))
   }
 
@@ -488,42 +487,6 @@ export default class extends Controller {
     }
 
     this.clearStorage()
-  }
-
-  // ── Google Places Autocomplete ──
-
-  initAutocomplete() {
-    if (!this.hasLocationInputTarget) return
-
-    if (window.google?.maps?.places) {
-      this.setupAutocomplete()
-    } else {
-      window.initPlacesAutocomplete = () => this.setupAutocomplete()
-    }
-  }
-
-  setupAutocomplete() {
-    if (!this.hasLocationInputTarget || this.autocomplete) return
-
-    const bayArea = new google.maps.LatLngBounds(
-      new google.maps.LatLng(36.8, -122.6),
-      new google.maps.LatLng(38.0, -121.5)
-    )
-
-    this.autocomplete = new google.maps.places.Autocomplete(this.locationInputTarget, {
-      bounds: bayArea,
-      types: ["geocode"],
-      componentRestrictions: { country: "us" },
-      fields: ["formatted_address"]
-    })
-
-    this.autocomplete.addListener("place_changed", () => {
-      const place = this.autocomplete.getPlace()
-      if (place.formatted_address) {
-        this.locationInputTarget.value = place.formatted_address
-        this.saveToStorage()
-      }
-    })
   }
 
   // ── Feedback display helpers ──

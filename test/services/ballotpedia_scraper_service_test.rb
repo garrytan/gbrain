@@ -48,7 +48,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
   # ── Office miss ──
 
-  test "skips race with unknown office and continues" do
+  test "auto-creates unknown office and imports both races" do
     AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_bad_office)
 
     @service.process_import!(@import)
@@ -58,9 +58,9 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
     result = @import.results.first
     assert_equal "complete", result["status"]
-    # One race should succeed, one should fail
-    assert_equal 1, result["races"].size
-    assert result["errors"].any? { |e| e.include?("Office not found") }
+    # Both races succeed — unknown offices are auto-created
+    assert_equal 2, result["races"].size
+    assert Office.exists?(title: "Superior Court Judge")
   end
 
   # ── CDN 503 retry ──
@@ -373,7 +373,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
   # ── Candidate enrichment ──
 
-  test "enrichment populates person bio and candidacy endorsements from candidate page" do
+  test "enrichment populates candidacy bio and structured data from candidate page" do
     # Use response with ballotpedia_url on candidates
     AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_candidate_urls)
     @service.stubs(:sleep)
@@ -391,23 +391,24 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       url: "https://ballotpedia.org/Stephen_Sherrill"
     })
 
-    # Stub the candidate extraction Haiku call (second chat call)
-    # First call returns race data, subsequent calls return candidate data
+    # Stub the Haiku calls in sequence:
+    # 1st: race extraction from election page, 2nd: candidate data extraction, 3rd: bio generation
     chat_stub = sequence("chat_calls")
     AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_candidate_urls).once.in_sequence(chat_stub)
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response).in_sequence(chat_stub)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response).once.in_sequence(chat_stub)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_bio_response).in_sequence(chat_stub)
 
     @service.process_import!(@import)
 
     person = Person.find_by(name: "Stephen Sherrill")
-    assert_equal "Stephen Sherrill is a San Francisco politician and community advocate.", person.bio
-    assert_equal "https://www.sherrillforsf.com", person.website
-    assert_equal({ "twitter" => "https://twitter.com/sherrill", "facebook" => nil, "instagram" => nil, "linkedin" => nil, "youtube" => nil }, person.social_links)
-    assert_equal ["SF Planning Commissioner"], person.previous_offices
-
     candidacy = Candidacy.find_by(person: person)
-    assert_equal [{ "org" => "Sierra Club", "date" => "2026-03-15" }], candidacy.endorsements
-    assert_equal 150000_00, candidacy.funding_raised_cents
+
+    # Enrichment data saved to candidacy
+    assert candidacy.bio.present?, "Bio should be present on candidacy"
+    assert candidacy.bio.length > 50, "Bio should be a full paragraph"
+    assert_equal "https://www.sherrillforsf.com", candidacy.campaign_website
+    assert_equal({ "twitter" => "https://twitter.com/sherrill", "facebook" => nil, "instagram" => nil, "linkedin" => nil, "youtube" => nil }, candidacy.social_links)
+    assert_equal ["SF Planning Commissioner"], candidacy.previous_offices
 
     # Check results JSON tracks enrichment
     @import.reload
@@ -415,36 +416,27 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     enriched_cand = race_result["candidates"].find { |c| c["name"] == "Stephen Sherrill" }
     assert_equal true, enriched_cand["enriched"]
     assert_includes enriched_cand["enrichment_fields"], "bio"
-    assert_includes enriched_cand["enrichment_fields"], "endorsements"
+    assert_includes enriched_cand["enrichment_fields"], "photo_url"
   end
 
-  test "skips enrichment for person with existing bio" do
-    # Pre-create person with bio
-    person = Person.find_or_create_by!(name: "Stephen Sherrill") do |p|
-      p.party = "Nonpartisan"
-    end
-    person.update!(bio: "Already has a bio", ballotpedia_url: "https://ballotpedia.org/Stephen_Sherrill")
+  test "enrich_candidates skips candidacy with existing bio" do
+    person = Person.find_or_create_by!(name: "Skip Bio Test") { |p| p.party = "Nonpartisan" }
+    race = Race.first
+    candidacy = Candidacy.create!(person: person, race: race, bio: "Already has a bio",
+                                   ballotpedia_url: "https://ballotpedia.org/Skip_Bio")
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_candidate_urls)
-    @service.stubs(:sleep)
-
-    # If enrichment is skipped, no second scrape should happen
+    # If enrichment is skipped, no scrape should happen
     scrape_count = 0
     FirecrawlService.unstub(:scrape)
     FirecrawlService.stubs(:scrape).with { scrape_count += 1; true }.returns({
-      content: sample_markdown,
-      title: "City elections in San Francisco, California (2026)",
-      url: "https://ballotpedia.org/City_elections_in_San_Francisco"
+      content: "bio page", title: "Test", url: "https://ballotpedia.org/Skip_Bio"
     })
 
-    @service.process_import!(@import)
+    @service.send(:enrich_candidates, [{ race_id: race.id, candidates: [{ name: person.name }] }])
 
-    # Only 1 scrape call (the race page), NOT the candidate page
-    assert_equal 1, scrape_count, "Should not scrape candidate page when bio already present"
-
-    # Bio should remain unchanged
-    person.reload
-    assert_equal "Already has a bio", person.bio
+    assert_equal 0, scrape_count, "Should not scrape candidate page when bio already present"
+    candidacy.reload
+    assert_equal "Already has a bio", candidacy.bio
   end
 
   test "scrape failure during enrichment does not fail the import" do
@@ -506,8 +498,10 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       url: "https://ballotpedia.org/Test_Candidate"
     })
 
-    # Stub Haiku extraction
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response)
+    # Stub Haiku calls in sequence: 1st = structured data extraction, 2nd = bio generation
+    chat_seq = sequence("enrich_chat")
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response).once.in_sequence(chat_seq)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_bio_response).in_sequence(chat_seq)
 
     result = @service.enrich_person(person, candidacy: candidacy)
 
@@ -517,7 +511,8 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     assert_equal "https://ballotpedia.org/Test_Candidate", result[:ballotpedia_url]
 
     person.reload
-    assert_equal "Stephen Sherrill is a San Francisco politician and community advocate.", person.bio
+    assert person.bio.present?, "Bio should be present"
+    assert person.bio.length > 50, "Bio should be a full paragraph"
     assert_equal "https://ballotpedia.org/Test_Candidate", person.ballotpedia_url
   end
 
@@ -576,15 +571,21 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       content: "Bio page", title: "Test", url: "https://ballotpedia.org/Candidacy_Test"
     })
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response)
+    chat_seq = sequence("enrich_chat")
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_candidate_enrichment_response).once.in_sequence(chat_seq)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_bio_response).in_sequence(chat_seq)
 
     result = @service.enrich_person(person, candidacy: candidacy)
 
     assert_equal :enriched, result[:status]
-    assert_includes result[:fields], "endorsements"
+    assert_includes result[:fields], "photo_url"
+    assert_includes result[:fields], "campaign_website"
+    assert_includes result[:fields], "bio"
 
     candidacy.reload
-    assert_equal [{ "org" => "Sierra Club", "date" => "2026-03-15" }], candidacy.endorsements
+    assert_equal "https://ballotpedia.org/images/sherrill.jpg", candidacy.photo_url
+    assert_equal "https://www.sherrillforsf.com", candidacy.campaign_website
+    assert candidacy.bio.present?, "Bio should be saved on candidacy"
   end
 
   test "enrich_person returns error on scrape failure" do
@@ -608,54 +609,44 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
   # ── apply_enrichment unit test ──
 
-  test "apply_enrichment updates person and candidacy fields" do
+  test "apply_enrichment saves fields to candidacy" do
     person = Person.find_or_create_by!(name: "Apply Enrichment Test")
     race = Race.first
     candidacy = Candidacy.create!(person: person, race: race)
 
     candidate_data = {
-      "bio" => "A test bio.",
       "photo_url" => "https://example.com/photo.jpg",
       "social_links" => { "twitter" => "https://twitter.com/test" },
       "campaign_website" => "https://test.com",
-      "previous_offices" => ["City Council"],
-      "endorsements" => [{ "org" => "Test Org", "date" => "2026-01-01" }],
-      "funding_raised_cents" => 500000,
-      "funding_spent_cents" => 250000,
-      "policy_positions" => { "housing" => "pro-building" }
+      "education" => ["UC Berkeley (B.A.)"],
+      "previous_offices" => ["City Council"]
     }
 
-    fields = @service.send(:apply_enrichment, person, candidacy, candidate_data)
+    fields = @service.send(:apply_enrichment, candidacy, person, candidate_data)
 
-    assert_includes fields, "bio"
     assert_includes fields, "photo_url"
     assert_includes fields, "social_links"
-    assert_includes fields, "website"
+    assert_includes fields, "campaign_website"
+    assert_includes fields, "education"
     assert_includes fields, "previous_offices"
-    assert_includes fields, "endorsements"
-    assert_includes fields, "funding_raised_cents"
-    assert_includes fields, "funding_spent_cents"
-    assert_includes fields, "policy_positions"
-
-    person.reload
-    assert_equal "A test bio.", person.bio
-    assert_equal "https://example.com/photo.jpg", person.photo_url
 
     candidacy.reload
-    assert_equal 500000, candidacy.funding_raised_cents
-    assert_equal({ "housing" => "pro-building" }, candidacy.policy_positions)
+    assert_equal "https://example.com/photo.jpg", candidacy.photo_url
+    assert_equal "https://test.com", candidacy.campaign_website
+    assert_equal ["UC Berkeley (B.A.)"], candidacy.education
+    assert_equal ["City Council"], candidacy.previous_offices
   end
 
-  test "apply_enrichment works without candidacy" do
+  test "apply_enrichment falls back to person without candidacy" do
     person = Person.find_or_create_by!(name: "No Candidacy Test")
 
-    candidate_data = { "bio" => "Solo bio.", "photo_url" => nil }
+    candidate_data = { "photo_url" => "https://example.com/photo.jpg", "campaign_website" => "https://test.com" }
 
-    fields = @service.send(:apply_enrichment, person, nil, candidate_data)
+    fields = @service.send(:apply_enrichment, nil, person, candidate_data)
 
-    assert_includes fields, "bio"
+    assert_includes fields, "photo_url"
     person.reload
-    assert_equal "Solo bio.", person.bio
+    assert_equal "https://example.com/photo.jpg", person.photo_url
   end
 
   # ── enrich_measure (single measure summary) ──
@@ -1090,19 +1081,28 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
         id: "toolu_cand_enrich",
         name: "extract_candidate_data",
         input: {
-          "bio" => "Stephen Sherrill is a San Francisco politician and community advocate.",
           "photo_url" => "https://ballotpedia.org/images/sherrill.jpg",
           "social_links" => { "twitter" => "https://twitter.com/sherrill", "facebook" => nil, "instagram" => nil, "linkedin" => nil, "youtube" => nil },
           "campaign_website" => "https://www.sherrillforsf.com",
-          "endorsements" => [{ "org" => "Sierra Club", "date" => "2026-03-15" }],
-          "funding_raised_cents" => 150000_00,
-          "funding_spent_cents" => nil,
-          "policy_positions" => { "housing" => "Pro-development" },
+          "education" => ["Yale University (B.A.)"],
           "previous_offices" => ["SF Planning Commissioner"]
         }
       }],
       stop_reason: "tool_use",
       metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 500, output_tokens: 200, latency_ms: 100 }
+    }
+  end
+
+  def haiku_bio_response(bio = "Stephen Sherrill is a San Francisco politician and community advocate who has served as an SF Planning Commissioner. He supports pro-development housing policies and has been endorsed by the Sierra Club. Sherrill is focused on increasing housing supply while preserving neighborhood character.")
+    {
+      content: "",
+      tool_use: [{
+        id: "toolu_rich_bio",
+        name: "write_bio",
+        input: { "bio" => bio }
+      }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 1000, output_tokens: 300, latency_ms: 150 }
     }
   end
 

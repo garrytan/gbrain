@@ -1,4 +1,7 @@
 class BallotMeasure < ApplicationRecord
+  include MultiSourceEnrichable
+  include Deduplicatable
+
   belongs_to :election
   belongs_to :jurisdiction, optional: true
 
@@ -18,34 +21,95 @@ class BallotMeasure < ApplicationRecord
 
   validates :identifier, presence: true
   validates :title, presence: true
+  validates :ocd_id, format: { with: /\Aocd-division\/country:us/ }, allow_nil: true
 
+  scope :verified, -> { where(verified: true) }
+  scope :pending_review, -> { where(verified: false) }
   scope :by_identifier, -> { order(:identifier) }
   scope :passed, -> { where(result: "passed") }
   scope :failed, -> { where(result: "failed") }
   scope :pending, -> { where(result: "pending") }
 
   # Returns measures relevant to a user's ballot.
-  # Matches user's district keys against measure's scope_key/scope_value.
-  # Measures with no scope (scope_key=nil) show to everyone.
-  def self.for_user_ballot(election, user_or_districts = nil)
-    measures = election.ballot_measures.by_identifier
+  # Matching uses ocd_id when available, falls back to legacy scope_key/scope_value.
+  # Measures with no scope (ocd_id=nil AND scope_key=nil) show to everyone.
+  def self.for_user_ballot(election, user_or_context = nil)
+    measures = election.ballot_measures.verified.by_identifier
+    ocd_ids = extract_ocd_ids(user_or_context)
 
-    districts = case user_or_districts
-    when Hash then user_or_districts.compact_blank
+    if ocd_ids.present?
+      unscoped = measures.where(ocd_id: nil, scope_key: nil)
+      ocd_match = measures.where(ocd_id: ocd_ids)
+
+      # Legacy fallback for measures that still use scope_key/scope_value
+      legacy_districts = extract_legacy_districts(user_or_context)
+      if legacy_districts.present?
+        legacy_match = legacy_scope_match(measures.where(ocd_id: [nil, ""]), legacy_districts)
+        legacy_match ? unscoped.or(ocd_match).or(legacy_match) : unscoped.or(ocd_match)
+      else
+        unscoped.or(ocd_match)
+      end
+    else
+      legacy_districts = extract_legacy_districts(user_or_context)
+      return measures unless legacy_districts.present?
+
+      unscoped = measures.where(scope_key: nil)
+      scoped = legacy_scope_match(measures, legacy_districts)
+      scoped ? unscoped.or(scoped) : measures
+    end
+  end
+
+  def self.extract_ocd_ids(input)
+    case input
+    when Array then input
+    when Hash then input[:ocd_ids] || []
+    when ->(u) { u.respond_to?(:ocd_ids) }
+      input.ocd_ids || []
+    else []
+    end
+  end
+
+  def self.extract_legacy_districts(input)
+    case input
+    when Hash
+      districts = input[:districts] || input
+      districts.is_a?(Hash) ? districts.compact_blank : nil
     when ->(u) { u.respond_to?(:districts) }
-      user_or_districts.districts&.compact_blank
+      input.districts&.compact_blank
     else nil
     end
+  end
 
-    return measures unless districts.present?
-
-    unscoped = measures.where(scope_key: nil)
-    scoped = districts.filter_map { |key, value|
+  def self.legacy_scope_match(scope, districts)
+    districts.filter_map { |key, value|
       next if value.blank?
-      measures.where(scope_key: key, scope_value: value.to_s.upcase)
-    }.reduce { |combined, scope| combined.or(scope) }
+      scope.where(scope_key: key, scope_value: value.to_s.upcase)
+    }.reduce { |combined, q| combined.or(q) }
+  end
 
-    scoped ? unscoped.or(scoped) : measures
+  # ─── Deduplicatable ────────────────────────────────────────────
+
+  def dedup_key
+    normalized = DiscoveryNormalizer.normalize_measure_id(identifier) || identifier
+    normalized.downcase.strip
+  end
+
+  def format_for_dedup(index)
+    verified_label = verified ? "verified" : "pending"
+    "  [#{index}] \"#{identifier}: #{title}\" (#{verified_label}, sources: #{data_sources&.keys&.join(', ') || 'none'})"
+  end
+
+  def merge_from!(other, reason:)
+    ActiveRecord::Base.transaction do
+      merge_data_sources_from!(other)
+      backfill_from!(other, :official_summary, :plain_english_summary, :ballotpedia_url)
+      %i[yes_votes no_votes yes_pct no_pct].each do |field|
+        send("#{field}=", other.send(field)) if other.send(field).present? && send(field).blank?
+      end
+      save!
+
+      other.reload.destroy!
+    end
   end
 
   def display_identifier

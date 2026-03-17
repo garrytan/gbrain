@@ -3,6 +3,7 @@ class MembershipsController < ApplicationController
 
   before_action :load_google_maps_key, only: [:show, :create]
 
+
   def show
     @membership = current_user.membership
 

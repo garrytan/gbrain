@@ -30,9 +30,9 @@ class ElectionsController < ApplicationController
     # Save to user if logged in
     current_user.update_from_geocode_result(result) if authenticated?
 
-    # Filter races by geocoded districts
-    @races = Race.for_user_ballot(@election, result[:districts])
-    @all_measures = BallotMeasure.for_user_ballot(@election, result[:districts])
+    # Filter races by geocoded districts (pass full result for OCD ID + legacy matching)
+    @races = Race.for_user_ballot(@election, result)
+    @all_measures = BallotMeasure.for_user_ballot(@election, result)
     @location = result
 
     render turbo_stream: turbo_stream.replace("ballot-content",

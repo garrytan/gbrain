@@ -112,4 +112,20 @@ class AdminMailer < ApplicationMailer
       subject: "Knowledge gaps: #{gaps.size} entities users discuss that we don't track (#{period_start.strftime('%b %d')} - #{period_end.strftime('%b %d')})"
     )
   end
+
+  def election_discovery_summary(result)
+    @result = result
+    @diff = result[:diff] || {}
+    @errors = result[:errors] || []
+    @stages = result[:stages] || {}
+
+    admins = User.where(admin: true).where.not(email_address: "admin@garryslist.org")
+    new_count = (@diff[:new_races]&.size || 0) + (@diff[:new_measures]&.size || 0)
+    error_count = @errors.size
+
+    subject = "Election Discovery: #{new_count} new items found"
+    subject += " (#{error_count} errors)" if error_count > 0
+
+    mail(to: admins.pluck(:email_address), subject: subject)
+  end
 end

@@ -8,6 +8,7 @@ prop_a_2024:
   gl_position: "yes"
   gl_reasoning: More affordable housing is critical. This bond funds construction of units for teachers, nurses, and working families.
   plain_english_summary: A $300 million bond to build more affordable housing in San Francisco.
+  verified: true
 
 prop_b_2024:
   election: november_2024
@@ -17,6 +18,7 @@ prop_b_2024:
   gl_position: "yes"
   gl_reasoning: SFPD is critically understaffed. This ensures the city maintains adequate police levels.
   plain_english_summary: Sets a minimum number of police officers the city must employ.
+  verified: true
 
 prop_c_2024:
   election: november_2024
@@ -26,6 +28,7 @@ prop_c_2024:
   gl_position: "no"
   gl_reasoning: San Francisco already has high business taxes. This will drive more companies out of the city.
   plain_english_summary: Raises taxes on large businesses operating in San Francisco.
+  verified: true
 
 prop_d_2024:
   election: november_2024
@@ -35,6 +38,7 @@ prop_d_2024:
   gl_position: no_position
   gl_reasoning:
   plain_english_summary: Changes how city commissions are organized and staffed.
+  verified: true
 
 prop_a_2026:
   election: november_2026
@@ -44,3 +48,4 @@ prop_a_2026:
   gl_position: "yes"
   gl_reasoning: Our schools need investment. Aging buildings hurt student outcomes.
   plain_english_summary: A $500 million bond to fix and improve school buildings.
+  verified: true

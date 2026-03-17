@@ -1,4 +1,7 @@
 class Race < ApplicationRecord
+  include MultiSourceEnrichable
+  include Deduplicatable
+
   belongs_to :election
   belongs_to :office, optional: true
   belongs_to :district, optional: true
@@ -11,6 +14,7 @@ class Race < ApplicationRecord
 
   validates :name, presence: true
   validates :jurisdiction, presence: true
+  validates :ocd_id, format: { with: /\Aocd-division\/country:us/ }, allow_nil: true
 
   STATUSES = %w[filing_open upcoming counting completed certified canceled].freeze
   validates :status, inclusion: { in: STATUSES }, allow_nil: true
@@ -18,6 +22,8 @@ class Race < ApplicationRecord
   RACE_TYPES = %w[general primary special runoff recall].freeze
   validates :race_type, inclusion: { in: RACE_TYPES }, allow_nil: true
 
+  scope :verified, -> { where(verified: true) }
+  scope :pending_review, -> { where(verified: false) }
   scope :for_district, ->(type, number) { where(district_type: type, district_number: number) }
   scope :by_status, ->(status) { where(status: status) }
   scope :upcoming, -> { where(status: %w[filing_open upcoming]) }
@@ -27,8 +33,7 @@ class Race < ApplicationRecord
     candidacies.find_by(gl_endorsement: :endorsed)
   end
 
-  # Cicero/SetAddressTool stores keys like "sf_supervisor", "ca_assembly"
-  # District model uses plain types: "supervisor", "assembly"
+  # Legacy mapping for backward compat (used when races lack ocd_id)
   DISTRICT_KEY_MAP = {
     "sf_supervisor" => "supervisor",
     "local" => "supervisor",
@@ -45,41 +50,134 @@ class Race < ApplicationRecord
   }.freeze
 
   # Returns races relevant to a user's ballot for a given election.
-  # Includes all citywide races + district-specific races matching user's districts.
-  # Accepts a User (reads .districts) or a Hash of districts directly.
-  # If user has no districts or is nil, returns all races.
-  def self.for_user_ballot(election, user_or_districts = nil)
-    races = election.races.includes(:office, :district, candidacies: :person)
+  # Matching uses ocd_id when available, falls back to legacy district_type/district_number.
+  #
+  # Accepts:
+  #   - A User (reads .ocd_ids and .districts)
+  #   - A Hash with :ocd_ids array and/or legacy district keys
+  #   - An Array of OCD ID strings
+  #   - nil (returns all races)
+  def self.for_user_ballot(election, user_or_context = nil)
+    races = election.races.verified.includes(:office, :district, candidacies: :person)
+    ocd_ids = extract_ocd_ids(user_or_context)
 
-    user_districts = case user_or_districts
-    when Hash then user_or_districts.compact_blank
-    when ->(u) { u.respond_to?(:districts) }
-      user_or_districts.districts&.compact_blank
-    else nil
-    end
+    if ocd_ids.present?
+      # Primary path: match races by OCD ID
+      ocd_match = races.where(ocd_id: ocd_ids)
 
-    if user_districts.present?
-      # Normalize Cicero-style keys to District model types
-      normalized = user_districts.filter_map { |key, code|
-        district_type = DISTRICT_KEY_MAP[key]
-        [district_type, code.to_s] if district_type
-      }
-
-      if normalized.any?
-        # Match citywide races (no district_type) + races matching user's districts.
-        # Uses district_type/district_number columns on Race directly, since
-        # District FK records may not exist for all races.
+      # Legacy fallback for races that don't have an ocd_id yet
+      # Includes citywide races (no district_type) + district-matched races
+      no_ocd = races.where(ocd_id: [nil, ""])
+      citywide_legacy = no_ocd.where(district_type: [nil, "", "citywide"])
+      legacy_districts = extract_legacy_districts(user_or_context)
+      if legacy_districts.present?
+        district_legacy = legacy_district_match(no_ocd, legacy_districts)
+        legacy = district_legacy ? citywide_legacy.or(district_legacy) : citywide_legacy
+      else
+        legacy = citywide_legacy
+      end
+      ocd_match.or(legacy)
+    else
+      # No OCD IDs — try pure legacy matching
+      legacy_districts = extract_legacy_districts(user_or_context)
+      if legacy_districts.present?
         citywide = races.where(district_type: [nil, "", "citywide"])
-        district_match = normalized
-          .map { |type, code| races.where(district_type: type, district_number: code.to_i) }
-          .reduce { |combined, scope| combined.or(scope) }
-
-        citywide.or(district_match)
+        district_match = legacy_district_match(races, legacy_districts)
+        district_match ? citywide.or(district_match) : races
       else
         races
       end
+    end
+  end
+
+  # Extract OCD IDs from various input types
+  def self.extract_ocd_ids(input)
+    case input
+    when Array then input
+    when Hash then input[:ocd_ids] || []
+    when ->(u) { u.respond_to?(:ocd_ids) }
+      input.ocd_ids || []
+    else []
+    end
+  end
+
+  # Extract legacy districts hash from various input types
+  def self.extract_legacy_districts(input)
+    case input
+    when Hash
+      # Could be a geocode result hash with :districts key, or a raw districts hash
+      districts = input[:districts] || input
+      districts.is_a?(Hash) ? districts.compact_blank : nil
+    when ->(u) { u.respond_to?(:districts) }
+      input.districts&.compact_blank
+    else nil
+    end
+  end
+
+  # Legacy matching using district_type/district_number columns
+  def self.legacy_district_match(scope, districts)
+    normalized = districts.filter_map { |key, code|
+      district_type = DISTRICT_KEY_MAP[key]
+      [district_type, code.to_s] if district_type
+    }
+
+    return nil unless normalized.any?
+
+    normalized
+      .map { |type, code| scope.where(district_type: type, district_number: code.to_i) }
+      .reduce { |combined, q| combined.or(q) }
+  end
+
+  STATE_NAMES = { "ca" => "California" }.freeze
+  PLACE_NAMES = { "san_francisco" => "San Francisco", "oakland" => "Oakland" }.freeze
+
+  # Group label derived from OCD ID — used for admin UI grouping
+  def state_group
+    if ocd_id.present? && ocd_id.match?(/state:/)
+      state_code = ocd_id.match(/state:(\w+)/)[1]
+      STATE_NAMES[state_code] || state_code.upcase
+    elsif ocd_id.blank?
+      jurisdiction.presence || "Other"
     else
-      races
+      "United States"
+    end
+  end
+
+  # Sub-group label for city/place level, nil if no place in OCD ID
+  def place_group
+    if ocd_id.present? && (m = ocd_id.match(/place:(\w+)/))
+      PLACE_NAMES[m[1]] || m[1].titleize
+    end
+  end
+
+  # ─── Deduplicatable ────────────────────────────────────────────
+
+  def dedup_key
+    title = DiscoveryNormalizer.normalize_office_title(office&.title || name)
+    [title[:office_title]&.downcase&.strip, title[:district_number] || district_number]
+  end
+
+  def format_for_dedup(index)
+    verified_label = verified ? "verified" : "pending"
+    sources = data_sources&.keys&.join(", ") || "none"
+    "  [#{index}] \"#{self}\" (office: #{office&.title || 'n/a'}, district: #{district_number || 'n/a'}, #{verified_label}, sources: #{sources}, candidates: #{candidacies.size})"
+  end
+
+  def merge_from!(other, reason:)
+    ActiveRecord::Base.transaction do
+      other.candidacies.each do |candidacy|
+        if Candidacy.exists?(race_id: id, person_id: candidacy.person_id)
+          candidacy.destroy!
+        else
+          candidacy.update!(race_id: id)
+        end
+      end
+
+      merge_data_sources_from!(other)
+      backfill_from!(other, :ballotpedia_url, :ocd_id)
+      save!
+
+      other.reload.destroy!
     end
   end
 

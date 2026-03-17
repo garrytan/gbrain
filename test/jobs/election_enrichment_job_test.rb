@@ -4,9 +4,9 @@ class ElectionEnrichmentJobTest < ActiveSupport::TestCase
   setup do
     @election = elections(:november_2024)
 
-    # Null out bios so candidates need enrichment
+    # Null out bios so candidates need enrichment (on candidacy, which is where enrichment checks now)
     @election.candidacies.includes(:person).each do |c|
-      c.person.update_column(:bio, nil)
+      c.update_column(:bio, nil)
     end
 
     # Null out summaries so measures need enrichment
@@ -44,7 +44,7 @@ class ElectionEnrichmentJobTest < ActiveSupport::TestCase
   # ── enrich_bios ──
 
   test "enrich_bios calls enrich_person for candidacies with blank bios" do
-    candidacy_count = @election.candidacies.includes(:person).select { |c| c.person.bio.blank? }.size
+    candidacy_count = @election.candidacies.includes(:person).select { |c| c.bio.blank? }.size
     assert candidacy_count > 0, "Test setup: should have candidacies with blank bios"
 
     BallotpediaScraperService.any_instance
@@ -56,11 +56,11 @@ class ElectionEnrichmentJobTest < ActiveSupport::TestCase
   end
 
   test "enrich_bios skips candidacies that already have bio" do
-    # Restore one bio
+    # Restore one bio on candidacy (enrichment now checks candidacy.bio)
     first_candidacy = @election.candidacies.includes(:person).first
-    first_candidacy.person.update_column(:bio, "Has a bio already")
+    first_candidacy.update_column(:bio, "Has a bio already")
 
-    expected_count = @election.candidacies.includes(:person).select { |c| c.person.bio.blank? }.size
+    expected_count = @election.candidacies.includes(:person).select { |c| c.bio.blank? }.size
 
     BallotpediaScraperService.any_instance
       .expects(:enrich_person)
@@ -91,7 +91,7 @@ class ElectionEnrichmentJobTest < ActiveSupport::TestCase
   end
 
   test "enrich_bios tracks enriched/failed/skipped counts" do
-    candidacies = @election.candidacies.includes(:person).select { |c| c.person.bio.blank? }
+    candidacies = @election.candidacies.includes(:person).select { |c| c.bio.blank? }
     assert candidacies.size >= 2, "Need at least 2 candidacies for this test"
 
     # First returns enriched, rest return no_ballotpedia (failed)
@@ -102,6 +102,20 @@ class ElectionEnrichmentJobTest < ActiveSupport::TestCase
     assert_nothing_raised do
       ElectionEnrichmentJob.perform_now(@election.id, "bios")
     end
+  end
+
+  # ── candidacy_id scoping ──
+
+  test "enrich_bios with candidacy_id only processes that one candidacy" do
+    target = @election.candidacies.includes(:person).first
+
+    BallotpediaScraperService.any_instance
+      .expects(:enrich_person)
+      .once
+      .with(target.person, candidacy: target, force: true)
+      .returns({ status: :enriched, fields: ["bio"] })
+
+    ElectionEnrichmentJob.perform_now(@election.id, "bios", force: true, candidacy_id: target.id)
   end
 
   # ── enrich_summaries ──

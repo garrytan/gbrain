@@ -1384,4 +1384,12 @@ puts 'Chunks without sources: ' + ContentChunk.where.not(
 
 > **Full API docs, sync modes, fixtures, and quirks:** See [docs/ELECTION_DATA.md](docs/ELECTION_DATA.md)
 
-Quick ref: `bin/rails election_data:sync`, `bin/rails election_fixtures:check`, `API_SMOKE=1 bin/test-lane test/smoke/election_apis_test.rb`
+Quick ref: `bin/rails election_data:discover`, `bin/rails election_fixtures:check`, `API_SMOKE=1 bin/test-lane test/smoke/election_apis_test.rb`
+
+- `bin/rails election_data:discover` — Discover election data from all 4 sources (Vote Smart, Ballotpedia, CA SOS, SF Elections). Optional: `YEAR=2028 STATES=CA`.
+- `bin/rails election_data:enrich` — Enrich verified candidates/measures with bios and summaries. Optional: `TYPE=bios|summaries|all`, `FORCE=1` to regenerate.
+- `bin/rails election_data:deduplicate` — Run post-discovery deduplication on election data. Optional: `ELECTION_ID=57`, `VERBOSE=1`.
+- `bin/rails election_data:monitor_changes` — Scan Exa news for candidate withdrawals/new entries in tracked races. Optional: `ELECTION_ID=57`.
+- `bin/rails election_data:status` — Show election data counts, API config, discovery status.
+- `bin/rails ocd_ids:backfill_all` — Backfill OCD IDs for users (from Cicero districts), races, and ballot measures.
+- `bin/rails users:backfill_cicero_districts` — Re-lookup Cicero districts for users with coordinates but partial/missing data. Optional: `LIMIT=N`.

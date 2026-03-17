@@ -275,6 +275,7 @@ class User < ApplicationRecord
       latitude: result[:lat],
       longitude: result[:lng],
       districts: result[:districts],
+      ocd_ids: result[:ocd_ids] || [],
       primary_district_type: result[:primary_district_type],
       primary_district_code: result[:primary_district_code],
       supervisor_district: sf_supervisor

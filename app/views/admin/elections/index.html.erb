@@ -27,7 +27,7 @@
   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
     <h1 class="text-xl font-semibold">Elections</h1>
     <%= link_to admin_ballotpedia_imports_path, class: "btn btn-primary", style: "font-size: 13px;" do %>
-      Import from Ballotpedia
+      Manually Import with Ballotpedia URLs
     <% end %>
   </div>
 
@@ -50,6 +50,45 @@
     </div>
   </details>
 
+  <%# ── Automated Jobs Status ── %>
+  <div style="background: var(--fog-light, #F5F3F0); border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 6px; padding: 14px 16px; margin-bottom: 16px; font-size: 13px;">
+    <div style="font-weight: 600; color: var(--earth-dark, #2F2C27); margin-bottom: 8px;">Automated Jobs (every <%= DiscoverySource::RECHECK_INTERVAL.in_days.to_i %> days)</div>
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+      <div>
+        <span style="font-weight: 500; color: var(--earth-dark, #2F2C27);">Election Discovery</span>
+        <span style="color: var(--hills, #7A7570); margin-left: 4px;">— Scans Ballotpedia, Vote Smart, CA Secretary of State, and SF Elections for new races and ballot measures. New items appear as "pending" for admin review.</span>
+        <div style="margin-top: 4px; color: var(--hills, #7A7570);">
+          <% if @cron_runs[:discovery] %>
+            Last run: <%= time_ago_in_words(@cron_runs[:discovery].started_at) %> ago
+            <% if @cron_runs[:discovery].status == "success" %>
+              <span style="color: #16a34a;">✓</span>
+            <% elsif @cron_runs[:discovery].status == "error" %>
+              <span style="color: #dc2626;">✗ error</span>
+            <% end %>
+          <% else %>
+            <span style="color: #d97706;">Never run</span>
+          <% end %>
+        </div>
+      </div>
+      <div>
+        <span style="font-weight: 500; color: var(--earth-dark, #2F2C27);">Candidate Change Monitor</span>
+        <span style="color: var(--hills, #7A7570); margin-left: 4px;">— Searches recent news for candidates entering or dropping out of tracked races. Flags changes for admin review before updating the ballot.</span>
+        <div style="margin-top: 4px; color: var(--hills, #7A7570);">
+          <% if @cron_runs[:change_monitor] %>
+            Last run: <%= time_ago_in_words(@cron_runs[:change_monitor].started_at) %> ago
+            <% if @cron_runs[:change_monitor].status == "success" %>
+              <span style="color: #16a34a;">✓</span>
+            <% elsif @cron_runs[:change_monitor].status == "error" %>
+              <span style="color: #dc2626;">✗ error</span>
+            <% end %>
+          <% else %>
+            <span style="color: #d97706;">Never run</span>
+          <% end %>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <% if @elections.empty? %>
     <div class="card p-8 text-center">
       <p class="text-light">No elections found.</p>
@@ -63,6 +102,7 @@
             <th>Races</th>
             <th>Measures</th>
             <th>Endorsed</th>
+            <th>Pending</th>
             <th></th>
           </tr>
         </thead>
@@ -78,6 +118,12 @@
                   <span class="badge badge-success"><%= count %> endorsed</span>
                 <% else %>
                   <span class="text-light">—</span>
+                <% end %>
+              </td>
+              <td>
+                <% pending = (@pending_race_counts[election.id] || 0) + (@pending_measure_counts[election.id] || 0) %>
+                <% if pending > 0 %>
+                  <span style="font-size: 11px; color: #d97706; font-weight: 500;"><%= pending %> pending</span>
                 <% end %>
               </td>
               <td style="text-align: right; color: var(--earth-mid);">›</td>

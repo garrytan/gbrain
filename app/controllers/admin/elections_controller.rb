@@ -6,25 +6,51 @@ class Admin::ElectionsController < Admin::BaseController
     @race_counts = Race.group(:election_id).count
     @measure_counts = BallotMeasure.group(:election_id).count
     @endorsement_counts = Candidacy.where(gl_endorsement: :endorsed).joins(:race).group("races.election_id").count
+    @pending_race_counts = Race.pending_review.group(:election_id).count
+    @pending_measure_counts = BallotMeasure.pending_review.group(:election_id).count
+
+    @cron_runs = {
+      discovery: CronLog.where(task_key: "election-discovery").order(started_at: :desc).first,
+      change_monitor: CronLog.where(task_key: "race-change-monitor").order(started_at: :desc).first
+    }
   end
 
   def show
     @election = Election.find(params[:id])
-    @races = @election.races.includes(candidacies: :person).order(:name)
-    @ballot_measures = @election.ballot_measures.by_identifier
+    @races = @election.races.verified.includes(:office, candidacies: :person).order(:name)
+    @ballot_measures = @election.ballot_measures.verified.by_identifier
     @offices = Office.includes(:jurisdiction).order("jurisdictions.name, offices.title")
     @jurisdictions = Jurisdiction.order(:name)
+    @pending_races = @election.races.pending_review.includes(candidacies: :person).order(:name)
+    @pending_measures = @election.ballot_measures.pending_review.by_identifier
+    @pending_change_alerts = @election.race_change_alerts.pending.includes(:race, :candidacy, :person)
   end
 
   def generate_all_bios
     @election = Election.find(params[:id])
-    missing_count = @election.candidacies.includes(:person).count { |c| c.person.bio.blank? }
+
+    # Auto-fail stale runs stuck in generating for >2 hours (process kill / OOM)
+    @election.enrichment_runs
+      .where(status: %w[pending generating])
+      .where("generation_started_at < ?", 2.hours.ago)
+      .update_all(status: "failed")
+
+    if @election.enrichment_runs.where(status: %w[pending generating]).exists? ||
+       @election.enrichment_status == "generating"
+      flash[:alert] = "An enrichment job is already in progress."
+      redirect_to admin_election_path(@election) and return
+    end
+
+    missing_count = @election.candidacies.joins(:race).where(races: { verified: true })
+      .includes(:person).select { |c| c.bio.blank? }.size
 
     if missing_count > 0
       @election.update_columns(
         enrichment_status: "generating",
         enrichment_started_at: Time.current,
-        enrichment_progress: "Generating bios for #{missing_count} candidates..."
+        enrichment_progress: "Generating bios for #{missing_count} candidates...",
+        candidates_enrichment_total: missing_count,
+        candidates_enriched: 0
       )
       ElectionEnrichmentJob.perform_later(@election.id, "bios")
       flash[:notice] = "Bio generation started for #{missing_count} candidates."
@@ -71,10 +97,22 @@ class Admin::ElectionsController < Admin::BaseController
         @election.update_columns(enrichment_progress: "#{type_hint} generation timed out — please retry.")
       })
 
+    @election.reload
     render json: {
       status: @election.enrichment_status,
-      message: @election.enrichment_progress
+      message: @election.enrichment_progress,
+      total: @election.candidates_enrichment_total,
+      completed: @election.candidates_enriched
     }
+  end
+
+  def approve_all_pending
+    @election = Election.find(params[:id])
+    race_count = @election.races.pending_review.update_all(verified: true)
+    measure_count = @election.ballot_measures.pending_review.update_all(verified: true)
+
+    flash[:notice] = "Approved #{race_count} races and #{measure_count} measures."
+    redirect_to admin_election_path(@election)
   end
 
   def create

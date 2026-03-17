@@ -1,5 +1,5 @@
 # CA Secretary of State API client (parse-only, no DB writes).
-# Returns structured hashes. ElectionSyncService handles imports.
+# Returns structured hashes. ElectionDiscoveryService handles imports.
 #
 # API: https://api.sos.ca.gov/returns/{contest-type}
 # Auth: None (fully public)

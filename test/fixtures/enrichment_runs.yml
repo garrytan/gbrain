@@ -1,0 +1,22 @@
+# EnrichmentRun fixtures
+
+generating_run:
+  election: november_2024
+  status: generating
+  total_count: 3
+  generated_count: 1
+  skipped_count: 0
+  approved_count: 0
+  sent_count: 0
+  generation_started_at: <%= 5.minutes.ago.to_fs(:db) %>
+
+ready_run:
+  election: november_2026
+  status: ready_for_review
+  total_count: 2
+  generated_count: 2
+  skipped_count: 0
+  approved_count: 0
+  sent_count: 0
+  generation_started_at: <%= 10.minutes.ago.to_fs(:db) %>
+  generation_completed_at: <%= 5.minutes.ago.to_fs(:db) %>
