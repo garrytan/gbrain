@@ -17,9 +17,9 @@ class NewsroomMembershipTest < ActiveSupport::TestCase
   end
 
   test "rejects invalid role" do
-    m = NewsroomMembership.new(user: users(:regular_user), newsroom: newsrooms(:garrys_list), role: "superadmin")
-    refute m.valid?
-    assert_includes m.errors[:role], "is not included in the list"
+    assert_raises(ArgumentError) do
+      NewsroomMembership.new(user: users(:regular_user), newsroom: newsrooms(:garrys_list), role: "superadmin")
+    end
   end
 
   test "enforces uniqueness of user per newsroom" do
@@ -63,8 +63,12 @@ class NewsroomMembershipTest < ActiveSupport::TestCase
     assert m.role_at_least?(:contributor)
   end
 
-  test "role_at_least? — invalid role string returns false" do
-    m = NewsroomMembership.new(role: "bogus")
+  test "role_at_least? — guards against corrupt DB value" do
+    m = NewsroomMembership.new
+    # Simulate corrupt/legacy DB value by writing directly to the attribute store
+    m.instance_variable_set(:@attributes, m.instance_variable_get(:@attributes).tap { |a|
+      a.write_from_database("role", "bogus")
+    })
     refute m.role_at_least?(:editor)
   end
 
@@ -77,7 +81,7 @@ class NewsroomMembershipTest < ActiveSupport::TestCase
 
   test "cannot destroy the last owner" do
     gl = newsrooms(:garrys_list)
-    owners = gl.newsroom_memberships.where(role: "owner")
+    owners = gl.newsroom_memberships.owner
 
     # Destroy all but one owner
     owners.offset(1).each(&:destroy!)
@@ -89,7 +93,7 @@ class NewsroomMembershipTest < ActiveSupport::TestCase
 
   test "can destroy an owner if another owner exists" do
     gl = newsrooms(:garrys_list)
-    owners = gl.newsroom_memberships.where(role: "owner")
+    owners = gl.newsroom_memberships.owner
     assert owners.count >= 2, "Fixture should have at least 2 GL owners"
 
     assert owners.first.destroy

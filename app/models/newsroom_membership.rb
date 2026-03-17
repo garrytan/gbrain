@@ -13,19 +13,21 @@
 # System admins (user.admin?) bypass role checks entirely.
 #
 class NewsroomMembership < ApplicationRecord
-  ROLES = %w[owner editor author contributor].freeze
+  HIERARCHY = %w[owner editor author contributor].freeze
 
   belongs_to :user
   belongs_to :newsroom
 
-  validates :role, presence: true, inclusion: { in: ROLES }
+  enum :role, HIERARCHY.index_by(&:itself)
+
+  validates :role, presence: true
   validates :user_id, uniqueness: { scope: :newsroom_id }
 
   before_destroy :ensure_at_least_one_owner_remains
 
   def role_at_least?(minimum_role)
-    idx = ROLES.index(role)
-    min_idx = ROLES.index(minimum_role.to_s)
+    idx = HIERARCHY.index(role)
+    min_idx = HIERARCHY.index(minimum_role.to_s)
     return false unless idx && min_idx
     idx <= min_idx
   end
@@ -33,7 +35,7 @@ class NewsroomMembership < ApplicationRecord
   private
 
   def ensure_at_least_one_owner_remains
-    if role == "owner" && newsroom.newsroom_memberships.where(role: "owner").count <= 1
+    if owner? && newsroom.newsroom_memberships.owner.count <= 1
       errors.add(:base, "Newsroom must have at least one owner")
       throw :abort
     end
