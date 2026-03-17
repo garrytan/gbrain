@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.26.0.1] - 2026-03-17
+
+### Fixed
+- **Writer Chat regeneration** — Section revisions failed silently because `max_tokens` equaled `thinking.budget_tokens` (8192), violating the Anthropic API's strict inequality requirement. All `revise_section` calls returned HTTP 400, producing identical post versions. Fixed by setting `max_tokens: 16_384`.
+
 ## [1.26.0.0] - 2026-03-16
 
 ### Added

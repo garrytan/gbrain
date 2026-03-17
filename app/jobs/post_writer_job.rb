@@ -176,7 +176,7 @@ class PostWriterJob < ApplicationJob
     response = llm.chat(
       messages: [{ role: :user, content: prompt }],
       thinking: { type: "enabled", budget_tokens: 8192 },
-      max_tokens: 8192
+      max_tokens: 16_384
     )
 
     revised_text = response[:content]&.strip
