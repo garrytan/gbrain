@@ -48,13 +48,15 @@ Prompt changes that skip evals break production writing quality. This has happen
 
 ## Design System
 
-**Colors (Muted Patriotic):** Slate (700/800) primary, Rose (700/800) accent, Gray scale text
+**Read [DESIGN.md](DESIGN.md) before making any visual or UI decisions.** All fonts, colors, spacing, border radius, motion, and component patterns are defined there. Do not deviate without explicit user approval.
 
-**Logo:** `app/assets/images/logo.png` - Bear with "Garry's List" text, 205x116px display
+**Quick reference (details in DESIGN.md):**
+- **Palette:** Golden Gate Bridge — bridge (#B04A32), earth (#2F2C27–#6B6355), fog (#E2DFDA), water (#9E9A94)
+- **Fonts:** Fraunces (display), Source Sans 3 (body). Google Fonts CDN.
+- **Tailwind v4:** CSS-first config in `app/assets/tailwind/application.css`. Arbitrary values require `bin/rails tailwindcss:build`
+- **Logo:** `app/assets/images/logo.png` — Bear with "Garry's List" text, 205x116px display
 
-**Tailwind v4:** CSS-first config in `app/assets/tailwind/application.css`. Arbitrary values require `bin/rails tailwindcss:build`
-
-**Design Preferences:**
+**Design Preferences (behavioral rules — not in DESIGN.md):**
 - Horizontal rules: subtle/low contrast (fog-dark with opacity)
 - Chat citations: plain gray superscripts, no link colors
 - Chat fonts: 14px homepage widget, 16px /chat page

@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.26.0.2] - 2026-03-17
+
+### Added
+- **DESIGN.md** — Formalized the existing design system into a comprehensive reference document. Covers the Golden Gate Bridge palette, Fraunces + Source Sans 3 typography, spacing scale, border radius hierarchy, motion patterns, component patterns (buttons, cards, forms, tables, tabs), and speech bubble flash messages. Includes a Future Refinements section with prioritized improvement ideas.
+
+### Changed
+- **CLAUDE.md Design System section** — Updated to point to DESIGN.md as the source of truth for all visual/UI decisions. Replaced outdated "Slate/Rose" color reference with accurate Golden Gate Bridge palette summary.
+
 ## [1.26.0.1] - 2026-03-17
 
 ### Fixed
