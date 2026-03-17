@@ -194,6 +194,10 @@ class MembershipsController < ApplicationController
 
   private
 
+  def load_google_maps_key
+    @google_maps_api_key = Rails.application.credentials.dig(:google, :maps_api_key)
+  end
+
   # Conversational onboarding: lightweight signup (social connect + optional address).
   # Screening runs on social profile data alone.
   def create_conversational
