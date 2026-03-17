@@ -1,4 +1,6 @@
 class MembershipsController < ApplicationController
+  include ElectedOfficialSaveable
+
   before_action :load_google_maps_key, only: [:show, :create]
 
   def show
@@ -46,6 +48,9 @@ class MembershipsController < ApplicationController
     if params[:conversational_onboarding] == "1" && FeatureFlag.enabled?(:conversational_onboarding)
       return create_conversational
     end
+
+    # Save elected official status to user (user-level, not membership)
+    save_elected_official(current_user, params)
 
     merged = merge_civic_params(membership_params.to_h)
 
@@ -100,6 +105,9 @@ class MembershipsController < ApplicationController
     if params[:accept_tos] == "1" && current_user.accepted_tos_at.blank?
       current_user.update!(accepted_tos_at: Time.current)
     end
+
+    # Save elected official status to user on draft save
+    save_elected_official(current_user, params) if params.key?(:elected_official)
 
     merged = merge_civic_params(membership_params.to_h, conditional: true)
 
@@ -196,6 +204,9 @@ class MembershipsController < ApplicationController
     if params.dig(:user, :name).present?
       current_user.update!(name: params[:user][:name])
     end
+
+    # Save elected official status to user
+    save_elected_official(current_user, params)
 
     location = params.dig(:membership, :location)
     civic_selections = Array(params.dig(:membership, :civic_issues_list)).reject(&:blank?)

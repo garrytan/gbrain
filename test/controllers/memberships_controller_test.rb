@@ -744,4 +744,110 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
     json = JSON.parse(response.body)
     assert json.key?("pass")
   end
+
+  # ─── Elected official tests ──────────────────────────────
+
+  test "create saves elected official to user when checked with description" do
+    sign_in_as(@user)
+    long_text = "a" * 140
+
+    post membership_path, params: {
+      elected_official: "1",
+      elected_official_description: "Mayor of Mountain View, CA",
+      membership: {
+        location: "Mountain View, CA", civic_issues: "Housing",
+        grew_up: long_text, civic_anger_story: long_text,
+        most_broken: long_text, influential_leader: long_text
+      }
+    }
+
+    assert_redirected_to membership_path
+    @user.reload
+    assert @user.elected_official?
+    assert_equal "Mayor of Mountain View, CA", @user.elected_official_description
+  end
+
+  test "create does not save elected official when unchecked" do
+    sign_in_as(@user)
+    long_text = "a" * 140
+
+    post membership_path, params: {
+      membership: {
+        location: "SF", civic_issues: "Housing",
+        grew_up: long_text, civic_anger_story: long_text,
+        most_broken: long_text, influential_leader: long_text
+      }
+    }
+
+    assert_redirected_to membership_path
+    assert_not @user.reload.elected_official?
+  end
+
+  test "create sets elected official false when checked but description blank (server guard)" do
+    sign_in_as(@user)
+    long_text = "a" * 140
+
+    post membership_path, params: {
+      elected_official: "1",
+      elected_official_description: "  ",
+      membership: {
+        location: "SF", civic_issues: "Housing",
+        grew_up: long_text, civic_anger_story: long_text,
+        most_broken: long_text, influential_leader: long_text
+      }
+    }
+
+    assert_redirected_to membership_path
+    assert_not @user.reload.elected_official?
+    assert_nil @user.elected_official_description
+  end
+
+  test "update draft saves elected official to user" do
+    sign_in_as(@user)
+    @user.create_membership!(status: "draft")
+
+    patch membership_path, params: {
+      elected_official: "1",
+      elected_official_description: "City Council Member, District 4",
+      membership: { location: "San Jose, CA" }
+    }, as: :json
+
+    assert_response :success
+    @user.reload
+    assert @user.elected_official?
+    assert_equal "City Council Member, District 4", @user.elected_official_description
+  end
+
+  test "conversational create saves elected official to user" do
+    sign_in_as(@user)
+
+    FeatureFlag.stubs(:enabled?).returns(false)
+    FeatureFlag.stubs(:enabled?).with(:conversational_onboarding).returns(true)
+
+    post membership_path, params: {
+      conversational_onboarding: "1",
+      elected_official: "1",
+      elected_official_description: "State Assembly candidate, District 19",
+      membership: {
+        location: "Oakland, CA",
+        civic_issues: "a" * 100,
+        civic_issues_list: ["Housing"]
+      }
+    }
+
+    assert_redirected_to membership_path
+    @user.reload
+    assert @user.elected_official?
+    assert_equal "State Assembly candidate, District 19", @user.elected_official_description
+  end
+
+  test "show pre-fills elected official fields when user has them" do
+    sign_in_as(@user)
+    @user.update!(elected_official: true, elected_official_description: "School Board Trustee")
+
+    get membership_path
+    assert_response :success
+    assert_match "School Board Trustee", response.body
+    assert_match "checked", response.body
+  end
 end

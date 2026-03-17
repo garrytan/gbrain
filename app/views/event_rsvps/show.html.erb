@@ -121,6 +121,21 @@
         </p>
       </div>
 
+      <div style="margin-bottom: 16px;">
+        <input type="hidden" name="elected_official" value="0" id="elected_official_hidden">
+        <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer;">
+          <input type="checkbox" id="elected_official" name="elected_official" value="1"
+            <%= "checked" if @user&.elected_official? %>
+            style="width: 16px; height: 16px; margin-top: 2px; accent-color: #b45309;">
+          <span style="font-size: 14px; font-weight: 500;">I am an elected official or a candidate running for office</span>
+        </label>
+        <div id="elected-official-details" style="margin-top: 8px; <%= 'display: none;' unless @user&.elected_official? %>">
+          <textarea id="elected_official_description" name="elected_official_description" rows="2"
+            placeholder="e.g. I'm the current mayor of Mountain View, CA"
+            style="padding: 10px 14px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 15px; color: #334155; width: 100%; font-family: 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif; resize: none;"><%= @user&.elected_official_description %></textarea>
+        </div>
+      </div>
+
       <div style="display: flex; gap: 12px; margin-bottom: 32px;">
         <button type="submit" name="response" value="confirm" id="rsvp-yes-btn" disabled
           style="background-color: #b45309; color: white; padding: 12px 28px; border-radius: 6px; border: none; cursor: pointer; font-weight: 500; font-size: 15px; opacity: 0.5;">
@@ -167,9 +182,45 @@
           }
         }
 
-        dobInput.addEventListener('change', checkAge);
-        dobInput.addEventListener('input', checkAge);
-        checkAge();
+        // Elected official toggle + validation
+        var electedCheckbox = document.getElementById('elected_official');
+        var electedDetails = document.getElementById('elected-official-details');
+        var electedDesc = document.getElementById('elected_official_description');
+        var electedHidden = document.getElementById('elected_official_hidden');
+
+        function checkElected() {
+          if (!electedCheckbox) return;
+          var checked = electedCheckbox.checked;
+          if (electedDetails) electedDetails.style.display = checked ? '' : 'none';
+          // Disable hidden fallback when checkbox is checked so only "1" is sent
+          if (electedHidden) electedHidden.disabled = checked;
+        }
+
+        function checkCanSubmit() {
+          checkAge();
+          // Additional gate: if elected official checked, description must be filled
+          if (electedCheckbox && electedCheckbox.checked && electedDesc) {
+            if (electedDesc.value.trim() === '') {
+              yesBtn.disabled = true;
+              yesBtn.style.opacity = '0.5';
+            }
+          }
+        }
+
+        if (electedCheckbox) {
+          electedCheckbox.addEventListener('change', function() {
+            checkElected();
+            checkCanSubmit();
+          });
+          if (electedDesc) {
+            electedDesc.addEventListener('input', checkCanSubmit);
+          }
+          checkElected();
+        }
+
+        dobInput.addEventListener('change', checkCanSubmit);
+        dobInput.addEventListener('input', checkCanSubmit);
+        checkCanSubmit();
       })();
     </script>
   <% end %>

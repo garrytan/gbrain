@@ -145,7 +145,12 @@ class ApplicantAffinityEvalRunner
     end
 
     # Build ephemeral objects for the scorer
-    user = User.new(id: 0, name: @test_case.dig("applicant", "name") || "Test Applicant")
+    user = User.new(
+      id: 0,
+      name: @test_case.dig("applicant", "name") || "Test Applicant",
+      elected_official: @test_case.dig("applicant", "elected_official") || false,
+      elected_official_description: @test_case.dig("applicant", "elected_official_description")
+    )
     membership = Membership.new(
       user: user,
       grew_up: @test_case.dig("applicant", "essays", "grew_up"),

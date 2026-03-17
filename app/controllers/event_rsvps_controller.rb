@@ -1,4 +1,6 @@
 class EventRsvpsController < ApplicationController
+  include ElectedOfficialSaveable
+
   allow_unauthenticated_access
   skip_before_action :require_invite_or_login
 
@@ -60,6 +62,9 @@ class EventRsvpsController < ApplicationController
     if @user.date_of_birth.blank? && params[:date_of_birth].present?
       @user.update!(date_of_birth: Date.parse(params[:date_of_birth]))
     end
+
+    # Save elected official self-identification
+    save_elected_official(@user, params)
 
     case params[:response]
     when "confirm"

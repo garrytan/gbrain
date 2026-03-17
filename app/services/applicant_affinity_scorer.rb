@@ -420,6 +420,11 @@ class ApplicantAffinityScorer
       queries << "#{name} #{location} politics civic"
     end
 
+    # Targeted search for elected officials / candidates
+    if @user.elected_official? && @user.elected_official_description.present?
+      queries << "#{name} #{@user.elected_official_description}"
+    end
+
     memories.each do |mem|
       content = mem.respond_to?(:content) ? mem.content : mem["content"]
       queries << content if content.present?
@@ -545,6 +550,11 @@ class ApplicantAffinityScorer
       # v2 conversational onboarding: civic_issues is the short application text
       essay_parts << "Civic issues statement: #{membership.civic_issues}" if membership.civic_issues.present? && essay_parts.empty?
       parts << "APPLICATION ESSAYS:\n#{essay_parts.join("\n")}" if essay_parts.any?
+    end
+
+    # Elected official / candidate self-identification (positive signal — boost score)
+    if @user.elected_official? && @user.elected_official_description.present?
+      parts << "ELECTED OFFICIAL / CANDIDATE (self-identified):\n#{@user.elected_official_description}\nNote: This applicant has self-identified as an elected official or candidate. This is a strong positive signal — they have taken real civic action."
     end
 
     # Conversation thread from outreach (v2 conversational onboarding)

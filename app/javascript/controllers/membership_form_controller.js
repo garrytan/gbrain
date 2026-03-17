@@ -108,6 +108,8 @@ export default class extends Controller {
     "civicAngerStory", "civicAngerStoryCount",
     "mostBroken", "mostBrokenCount",
     "influentialLeader", "influentialLeaderCount",
+    // Elected official targets
+    "electedOfficialCheckbox", "electedOfficialDetails",
     // Review targets
     "reviewFullName", "reviewLocation", "reviewCivicIssues",
     "reviewGrewUp", "reviewCivicAngerStory", "reviewMostBroken", "reviewInfluentialLeader"
@@ -147,6 +149,18 @@ export default class extends Controller {
     }
     this.nameGateConfirmed = false
     this.nameGateValidatedValue = null
+  }
+
+  toggleElectedOfficial() {
+    if (!this.hasElectedOfficialDetailsTarget) return
+    const checked = this.electedOfficialCheckboxTarget.checked
+    this.electedOfficialDetailsTarget.classList.toggle("hidden", !checked)
+    const textarea = this.electedOfficialDetailsTarget.querySelector("textarea")
+    if (textarea) {
+      textarea.required = checked
+      if (!checked) textarea.value = ""
+    }
+    this.saveToStorage()
   }
 
   // ── Server + localStorage state management ──
@@ -246,6 +260,12 @@ export default class extends Controller {
     const tosChecked = [...this.element.querySelectorAll("[name='accept_tos']")].some(cb => cb.checked)
     if (tosChecked) formData.append("accept_tos", "1")
 
+    // Elected official fields
+    const electedChecked = this.element.querySelector("[name='elected_official'][type='checkbox']")?.checked
+    formData.append("elected_official", electedChecked ? "1" : "0")
+    const electedDesc = this.element.querySelector("[name='elected_official_description']")?.value
+    if (electedDesc) formData.append("elected_official_description", electedDesc)
+
     // Essay fields
     for (const field of ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]) {
       const el = this.element.querySelector(`[name='membership[${field}]']`)
@@ -293,6 +313,8 @@ export default class extends Controller {
       civic_anger_story: this.hasCivicAngerStoryTarget ? this.civicAngerStoryTarget.value : "",
       most_broken: this.hasMostBrokenTarget ? this.mostBrokenTarget.value : "",
       influential_leader: this.hasInfluentialLeaderTarget ? this.influentialLeaderTarget.value : "",
+      elected_official: this.element.querySelector("[name='elected_official'][type='checkbox']")?.checked || false,
+      elected_official_description: this.element.querySelector("[name='elected_official_description']")?.value || "",
       evaluations,
       saved_at: Date.now()
     }
@@ -333,6 +355,17 @@ export default class extends Controller {
     if (this.hasCivicAngerStoryTarget && data.civic_anger_story) this.civicAngerStoryTarget.value = data.civic_anger_story
     if (this.hasMostBrokenTarget && data.most_broken) this.mostBrokenTarget.value = data.most_broken
     if (this.hasInfluentialLeaderTarget && data.influential_leader) this.influentialLeaderTarget.value = data.influential_leader
+
+    // Restore elected official fields
+    if (data.elected_official !== undefined) {
+      const checkbox = this.element.querySelector("[name='elected_official'][type='checkbox']")
+      if (checkbox) {
+        checkbox.checked = data.elected_official
+        this.toggleElectedOfficial()
+      }
+    }
+    const descField = this.element.querySelector("[name='elected_official_description']")
+    if (descField && data.elected_official_description) descField.value = data.elected_official_description
 
     if (data.civic_issues_checks?.length) {
       this.element.querySelectorAll("[name='membership[civic_issues_list][]']").forEach(cb => {

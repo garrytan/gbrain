@@ -209,9 +209,6 @@ CREATE TABLE public.posts (
     writing_context_id bigint,
     generation_tier character varying,
     cached_cost_cents numeric(10,4) DEFAULT 0.0,
-    editor_approved_at timestamp(6) without time zone,
-    editor_approved_by_id bigint,
-    editor_review_comment text,
     source_index jsonb DEFAULT '[]'::jsonb
 );
 
@@ -4339,9 +4336,10 @@ CREATE TABLE public.users (
     name_flagged boolean DEFAULT false NOT NULL,
     name_flag_reason character varying,
     name_flagged_at timestamp(6) without time zone,
-    editor boolean DEFAULT false NOT NULL,
     merged_into_id bigint,
-    merged_at timestamp(6) without time zone
+    merged_at timestamp(6) without time zone,
+    elected_official boolean DEFAULT false NOT NULL,
+    elected_official_description text
 );
 
 
@@ -9207,14 +9205,14 @@ CREATE INDEX index_user_emails_on_user_status_sent ON public.user_emails USING b
 -- Name: index_user_emails_unique_active_draft_per_reply; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY[('sent'::character varying)::text, ('bounced'::character varying)::text])));
 
 
 --
 -- Name: index_user_emails_unique_active_reminder_per_email; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY[('sent'::character varying)::text, ('bounced'::character varying)::text])));
 
 
 --
@@ -10197,14 +10195,6 @@ ALTER TABLE ONLY public.content_chunks
 
 ALTER TABLE ONLY public.email_attachments
     ADD CONSTRAINT fk_rails_34b49039d1 FOREIGN KEY (user_reply_id) REFERENCES public.user_replies(id);
-
-
---
--- Name: posts fk_rails_3531a5633e; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.posts
-    ADD CONSTRAINT fk_rails_3531a5633e FOREIGN KEY (editor_approved_by_id) REFERENCES public.users(id);
 
 
 --
@@ -11454,7 +11444,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260314141635'),
 ('20260314075613'),
 ('20260314073713'),
-('20260314043321'),
+('20260314042856'),
 ('20260314032814'),
 ('20260313200001'),
 ('20260313200000'),

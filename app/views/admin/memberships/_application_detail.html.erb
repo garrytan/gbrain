@@ -50,6 +50,19 @@
   </div>
 <% end %>
 
+<%# Elected official / candidate banner %>
+<% if user.elected_official? %>
+  <div class="card mb-4" style="padding: 16px; background: #eef2ff; border-color: #a5b4fc;">
+    <div class="flex items-start gap-3">
+      <span style="font-size: 1.5rem; line-height: 1;">🏛</span>
+      <div>
+        <h3 class="text-sm font-bold mb-1" style="color: #3730a3;">ELECTED OFFICIAL / CANDIDATE</h3>
+        <p class="text-sm"><%= user.elected_official_description.presence || "No details provided" %></p>
+      </div>
+    </div>
+  </div>
+<% end %>
+
 <%# Status banner %>
 <div class="card mb-4" style="padding: 12px 16px;">
   <div class="flex flex-wrap items-center gap-x-8 gap-y-2 text-sm">

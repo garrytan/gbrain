@@ -245,4 +245,63 @@ class EventRsvpsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_match "1990-06-15", response.body
   end
+
+  # ─── Elected official tests ──────────────────────────────
+
+  test "confirm saves elected official to user" do
+    post event_rsvp_path(token: @token), params: {
+      response: "confirm", date_of_birth: "1990-06-15",
+      elected_official: "1", elected_official_description: "Mayor of Mountain View"
+    }
+    assert_response :success
+    @user.reload
+    assert @user.elected_official?
+    assert_equal "Mayor of Mountain View", @user.elected_official_description
+  end
+
+  test "decline saves elected official to user" do
+    post event_rsvp_path(token: @token), params: {
+      response: "decline", date_of_birth: "1990-06-15",
+      elected_official: "1", elected_official_description: "City Council Member"
+    }
+    assert_response :success
+    @user.reload
+    assert @user.elected_official?
+    assert_equal "City Council Member", @user.elected_official_description
+  end
+
+  test "elected official with blank description sets false (server guard)" do
+    post event_rsvp_path(token: @token), params: {
+      response: "confirm", date_of_birth: "1990-06-15",
+      elected_official: "1", elected_official_description: "  "
+    }
+    assert_response :success
+    assert_not @user.reload.elected_official?
+  end
+
+  test "unchecked elected official clears existing value" do
+    @user.update!(elected_official: true, elected_official_description: "Former mayor")
+    post event_rsvp_path(token: @token), params: {
+      response: "confirm", date_of_birth: "1990-06-15",
+      elected_official: "0"
+    }
+    assert_response :success
+    @user.reload
+    assert_not @user.elected_official?
+    assert_nil @user.elected_official_description
+  end
+
+  test "landing page pre-fills elected official if user has it" do
+    @user.update!(elected_official: true, elected_official_description: "State Senator, District 13")
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_match "State Senator, District 13", response.body
+    assert_match "checked", response.body
+  end
+
+  test "landing page shows elected official checkbox" do
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_match "elected official", response.body.downcase
+  end
 end
