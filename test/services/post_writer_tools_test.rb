@@ -1,0 +1,350 @@
+require "test_helper"
+
+class PostWriterToolsTest < ActiveSupport::TestCase
+  setup do
+    @admin = users(:admin_user)
+    @post = posts(:published_post)
+    # Ensure post has structured_content for tools to read
+    @post.update_column(:structured_content, {
+      "title" => "Test Post",
+      "subtitle" => "A test subtitle",
+      "body" => "## Section One\n\nFirst section content.\n\n## Section Two\n\nSecond section content.\n\n## Section Three\n\nThird section content.",
+      "tldr" => "Test TLDR"
+    })
+    @post.update_column(:outline, {
+      "article_type" => "analysis",
+      "hook" => "Test hook",
+      "closing" => "Test closing",
+      "sections" => [
+        { "header" => "Section One", "theme" => "intro", "key_points" => ["Point A"] },
+        { "header" => "Section Two", "theme" => "main argument", "key_points" => ["Point B", "Point C"] },
+        { "header" => "Section Three", "theme" => "conclusion", "key_points" => ["Point D"] }
+      ]
+    })
+    @post.update_column(:research_briefing, "This is a research briefing.")
+    @post.update_column(:research_context, { "key_facts" => ["Fact 1", "Fact 2", "Fact 3"] })
+  end
+
+  # ─── ViewDraftTool ─────────────────────────────────────────
+
+  test "view_draft returns post content" do
+    tool = PostWriterTools::ViewDraftTool.new(user: @admin, post: @post)
+    result = tool.call({})
+    assert_includes result, @post.title
+    assert_includes result, "Section One"
+    assert_includes result, "Test TLDR"
+  end
+
+  # ─── ViewOutlineTool ───────────────────────────────────────
+
+  test "view_outline returns outline structure" do
+    tool = PostWriterTools::ViewOutlineTool.new(user: @admin, post: @post)
+    result = tool.call({})
+    assert_includes result, "Article type: analysis"
+    assert_includes result, "[0] Section One"
+    assert_includes result, "[1] Section Two"
+    assert_includes result, "Point B"
+  end
+
+  test "view_outline handles nil outline" do
+    @post.update_column(:outline, nil)
+    tool = PostWriterTools::ViewOutlineTool.new(user: @admin, post: @post)
+    result = tool.call({})
+    assert_includes result, "No outline available"
+  end
+
+  # ─── ViewResearchTool ──────────────────────────────────────
+
+  test "view_research returns briefing and key facts" do
+    tool = PostWriterTools::ViewResearchTool.new(user: @admin, post: @post)
+    result = tool.call({})
+    assert_includes result, "research briefing"
+    assert_includes result, "Fact 1"
+    assert_includes result, "Fact 2"
+  end
+
+  test "view_research includes sources with source_url not url" do
+    # Bug fix: src.url → src.source_url (Greptile caught this)
+    source = ContentSource.create!(title: "Test Source", source_url: "https://example.com/greptile-test-#{SecureRandom.hex(4)}", source_type: "article")
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: "single")
+    @post.update_column(:content_bundle_id, bundle.id)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: source, role: "root", position: 0)
+
+    tool = PostWriterTools::ViewResearchTool.new(user: @admin, post: @post)
+    result = tool.call({})
+    assert_includes result, "example.com"
+    assert_includes result, "Test Source"
+  end
+
+  test "view_research handles empty research" do
+    @post.update_column(:research_briefing, nil)
+    @post.update_column(:research_context, nil)
+    tool = PostWriterTools::ViewResearchTool.new(user: @admin, post: @post)
+    result = tool.call({})
+    assert_includes result, "No research data"
+  end
+
+  # ─── CompareVersionsTool ───────────────────────────────────
+
+  test "compare_versions handles no versions" do
+    tool = PostWriterTools::CompareVersionsTool.new(user: @admin, post: @post)
+    result = tool.call({})
+    assert_includes result, "No version history"
+  end
+
+  # ─── SearchKnowledgeTool ───────────────────────────────────
+
+  test "search_knowledge returns formatted results" do
+    source = stub(title: "Test Article", source_type: "article", source_url: "https://example.com")
+    chunk = stub(content_source: source, chunk_text: "Relevant content about the topic")
+    ContentChunk.stubs(:hybrid_search).returns([chunk])
+
+    tool = PostWriterTools::SearchKnowledgeTool.new(user: @admin, post: @post)
+    result = tool.call({ "query" => "test topic" })
+    assert_includes result, "Test Article"
+    assert_includes result, "example.com"
+  end
+
+  test "search_knowledge handles empty results" do
+    ContentChunk.stubs(:hybrid_search).returns([])
+
+    tool = PostWriterTools::SearchKnowledgeTool.new(user: @admin, post: @post)
+    result = tool.call({ "query" => "nonexistent" })
+    assert_includes result, "No results found"
+  end
+
+  test "search_knowledge requires query" do
+    tool = PostWriterTools::SearchKnowledgeTool.new(user: @admin, post: @post)
+    result = tool.call({})
+    assert_includes result, "provide a search query"
+  end
+
+  test "search_knowledge handles errors gracefully" do
+    ContentChunk.stubs(:hybrid_search).raises(Faraday::TimeoutError.new("timeout"))
+
+    tool = PostWriterTools::SearchKnowledgeTool.new(user: @admin, post: @post)
+    result = tool.call({ "query" => "test" })
+    assert_includes result, "Search error"
+  end
+
+  # ─── SearchWebTool ─────────────────────────────────────────
+
+  test "search_web returns formatted results" do
+    # WebSearchService.search returns { results: [...], query:, total: } — NOT a bare array
+    ::WebSearchService.stubs(:search).returns({
+      results: [
+        { title: "Web Result", url: "https://example.com/article", content: "Result content" }
+      ],
+      query: "test",
+      total: 1
+    })
+
+    tool = PostWriterTools::SearchWebTool.new(user: @admin, post: @post)
+    result = tool.call({ "query" => "test" })
+    assert_includes result, "Web Result"
+    assert_includes result, "example.com"
+    assert_includes result, "Result content"
+  end
+
+  test "search_web handles empty results" do
+    ::WebSearchService.stubs(:search).returns({ results: [], query: "nonexistent", total: 0 })
+
+    tool = PostWriterTools::SearchWebTool.new(user: @admin, post: @post)
+    result = tool.call({ "query" => "nonexistent" })
+    assert_includes result, "No web results"
+  end
+
+  test "search_web requires query" do
+    tool = PostWriterTools::SearchWebTool.new(user: @admin, post: @post)
+    result = tool.call({})
+    assert_includes result, "provide a search query"
+  end
+
+  test "search_web handles errors gracefully" do
+    ::WebSearchService.stubs(:search).raises(Faraday::TimeoutError.new("timeout"))
+
+    tool = PostWriterTools::SearchWebTool.new(user: @admin, post: @post)
+    result = tool.call({ "query" => "test" })
+    assert_includes result, "search error"
+  end
+
+  test "search_web extracts results from hash response (regression: was iterating Hash not Array)" do
+    # WebSearchService returns { results: [...], query:, total: } — a Hash.
+    # Bug: old code called .map on the Hash, yielding [key, value] pairs instead of results.
+    ::WebSearchService.stubs(:search).returns({
+      results: [
+        { title: "First", url: "https://a.com", content: "Content A" },
+        { title: "Second", url: "https://b.com", content: "Content B" }
+      ],
+      query: "test",
+      total: 2
+    })
+
+    tool = PostWriterTools::SearchWebTool.new(user: @admin, post: @post)
+    result = tool.call({ "query" => "test" })
+
+    # Must contain actual result titles — not Hash key names like "results" or "query"
+    assert_includes result, "First"
+    assert_includes result, "Second"
+    assert_includes result, "https://a.com"
+    assert_includes result, "Content B"
+    refute_includes result, "search error", "Should not error on valid response"
+  end
+
+  # ─── SearchGarryTakesTool ──────────────────────────────────
+
+  test "search_garry_takes requires query" do
+    tool = PostWriterTools::SearchGarryTakesTool.new(user: @admin, post: @post)
+    result = tool.call({})
+    assert_includes result, "provide a search query"
+  end
+
+  test "search_garry_takes handles errors gracefully" do
+    ContentChunk.stubs(:where).raises(StandardError.new("db error"))
+
+    tool = PostWriterTools::SearchGarryTakesTool.new(user: @admin, post: @post)
+    result = tool.call({ "query" => "test" })
+    assert_includes result, "Search error"
+  end
+
+  # ─── CreateEditPlanTool ────────────────────────────────────
+
+  test "create_edit_plan validates and saves plan" do
+    conversation = ChatConversation.create!(user: @admin, context_type: "Post", context_id: @post.id)
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post, conversation: conversation)
+
+    result = tool.call({
+      "strategy" => "surgical_edit",
+      "notes_summary" => "Sharpen the lede",
+      "edits" => [
+        {
+          "type" => "revise_section",
+          "section_index" => 0,
+          "section_header" => "Section One",
+          "editorial_notes" => "Lead with the three key points."
+        }
+      ]
+    })
+
+    assert_includes result, "Edit Plan Created"
+    assert_includes result, "Sharpen the lede"
+
+    # Plan persisted to conversation
+    conversation.reload
+    assert conversation.working_draft.present?
+    assert_equal "surgical_edit", conversation.working_draft["strategy"]
+    assert_equal 1, conversation.working_draft["edits"].length
+    assert_equal "pending", conversation.working_draft["edits"][0]["status"]
+  end
+
+  test "create_edit_plan rejects invalid strategy" do
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post)
+    result = tool.call({
+      "strategy" => "yolo",
+      "notes_summary" => "Test",
+      "edits" => [{ "type" => "source_audit" }]
+    })
+    assert_includes result, "validation failed"
+    assert_includes result, "Invalid strategy"
+  end
+
+  test "create_edit_plan rejects revise_section without section_index" do
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post)
+    result = tool.call({
+      "strategy" => "surgical_edit",
+      "notes_summary" => "Test",
+      "edits" => [{ "type" => "revise_section", "editorial_notes" => "fix it" }]
+    })
+    assert_includes result, "validation failed"
+    assert_includes result, "section_index"
+  end
+
+  test "create_edit_plan rejects revise_section without editorial_notes" do
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post)
+    result = tool.call({
+      "strategy" => "surgical_edit",
+      "notes_summary" => "Test",
+      "edits" => [{ "type" => "revise_section", "section_index" => 0 }]
+    })
+    assert_includes result, "validation failed"
+    assert_includes result, "editorial_notes"
+  end
+
+  test "create_edit_plan rejects out-of-bounds section_index" do
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post)
+    result = tool.call({
+      "strategy" => "surgical_edit",
+      "notes_summary" => "Test",
+      "edits" => [{ "type" => "revise_section", "section_index" => 99, "editorial_notes" => "fix" }]
+    })
+    assert_includes result, "validation failed"
+    assert_includes result, "out of range"
+  end
+
+  test "create_edit_plan rejects empty edits" do
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post)
+    result = tool.call({
+      "strategy" => "surgical_edit",
+      "notes_summary" => "Test",
+      "edits" => []
+    })
+    assert_includes result, "validation failed"
+  end
+
+  # ─── QA bug fix regressions ──────────────────────────────
+
+  test "all tools accept conversation: keyword without error" do
+    conversation = ChatConversation.create!(user: @admin, context_type: "Post", context_id: @post.id)
+    # Bug fix: BaseTool must accept conversation: kwarg — ChatResponderService passes it to all tools
+    tool_classes = [
+      PostWriterTools::ViewDraftTool,
+      PostWriterTools::ViewOutlineTool,
+      PostWriterTools::ViewResearchTool,
+      PostWriterTools::CompareVersionsTool,
+      PostWriterTools::SearchKnowledgeTool,
+      PostWriterTools::SearchWebTool,
+      PostWriterTools::SearchGarryTakesTool,
+      PostWriterTools::CreateEditPlanTool
+    ]
+    tool_classes.each do |tool_class|
+      # Should not raise ArgumentError: unknown keyword: :conversation
+      tool = tool_class.new(user: @admin, post: @post, conversation: conversation)
+      assert_kind_of PostWriterTools::BaseTool, tool, "#{tool_class.name} should accept conversation:"
+    end
+  end
+
+  test "create_edit_plan saves voice_id and context_id from post not content_bundle" do
+    # Bug fix: create_edit_plan referenced content_bundle.writing_voice_id (doesn't exist)
+    # Voice and context belong to Post
+    conversation = ChatConversation.create!(user: @admin, context_type: "Post", context_id: @post.id)
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post, conversation: conversation)
+
+    result = tool.call({
+      "strategy" => "surgical_edit",
+      "notes_summary" => "Test voice/context IDs",
+      "edits" => [{ "type" => "revise_section", "section_index" => 0, "editorial_notes" => "fix" }]
+    })
+
+    assert_includes result, "Edit Plan Created"
+    conversation.reload
+    plan = conversation.working_draft
+    assert plan.key?("voice_id"), "Plan should include voice_id key"
+    assert plan.key?("context_id"), "Plan should include context_id key"
+    # Values come from post.writing_voice_id / post.writing_context_id
+    # (not content_bundle which doesn't have these methods)
+    # Fixture post likely has nil for both — just verify no NoMethodError
+    assert_nil plan["voice_id"], "Fixture post has no writing_voice, so voice_id should be nil"
+  end
+
+  # ─── Tool definitions ─────────────────────────────────────
+
+  test "all tools have valid definitions" do
+    PostWriterTools.constants.select { |c| PostWriterTools.const_get(c).is_a?(Class) && c != :BaseTool }.each do |tool_name|
+      tool_class = PostWriterTools.const_get(tool_name)
+      defn = tool_class.to_tool_definition
+      assert defn[:name].present?, "#{tool_name} must have a name"
+      assert defn[:description].present?, "#{tool_name} must have a description"
+      assert defn[:input_schema].is_a?(Hash), "#{tool_name} must have an input_schema"
+    end
+  end
+end

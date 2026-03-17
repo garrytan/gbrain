@@ -3668,4 +3668,219 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert parsed.is_a?(Array)
     assert_equal xss_body, parsed.last["body"]
   end
+
+  # ── Writer Chat ──────────────────────────────────────────────────
+
+  test "writer_chat redirects when post has no content" do
+    post = Post.create!(title: "Empty Post", status: "draft", author: @admin)
+
+    get writer_chat_admin_post_path(post)
+    assert_redirected_to edit_admin_post_path(post)
+    assert_equal "Post has no content yet — generate first.", flash[:alert]
+  end
+
+  test "writer_chat renders split-view for post with content" do
+    post = Post.create!(
+      title: "Post With Content", status: "draft", author: @admin,
+      structured_content: { "body" => "Some article body text here." }
+    )
+
+    get writer_chat_admin_post_path(post)
+    assert_response :success
+    assert_match "WriterChat", response.body
+    assert_match "Post With Content", response.body
+  end
+
+  test "writer_chat creates conversation on first visit" do
+    post = Post.create!(
+      title: "First Visit Post", status: "draft", author: @admin,
+      structured_content: { "body" => "Body text." }
+    )
+
+    assert_difference "ChatConversation.count", 1 do
+      get writer_chat_admin_post_path(post)
+    end
+
+    convo = ChatConversation.last
+    assert_equal "Post", convo.context_type
+    assert_equal post.id, convo.context_id
+    assert_equal @admin.id, convo.user_id
+  end
+
+  test "writer_chat reuses existing conversation" do
+    post = Post.create!(
+      title: "Revisit Post", status: "draft", author: @admin,
+      structured_content: { "body" => "Body text." }
+    )
+    existing = ChatConversation.create!(user: @admin, context_type: "Post", context_id: post.id)
+
+    assert_no_difference "ChatConversation.count" do
+      get writer_chat_admin_post_path(post)
+    end
+
+    assert_response :success
+    assert_match existing.id.to_s, response.body
+  end
+
+  test "writer_chat includes sources in post context" do
+    source = ContentSource.create!(title: "Test Source", source_url: "https://example.com/article-#{SecureRandom.hex(4)}", source_type: "article")
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: "single")
+    post = Post.create!(
+      title: "Sourced Post", status: "draft", author: @admin,
+      structured_content: { "body" => "Body with sources." },
+      content_bundle: bundle
+    )
+    ContentBundleItem.create!(content_bundle: bundle, content_source: source, role: "root", position: 0)
+
+    get writer_chat_admin_post_path(post)
+    assert_response :success
+    assert_match "example.com", response.body
+  end
+
+  test "writer_chat renders body_html through markdown_with_embeds pipeline" do
+    post = Post.create!(
+      title: "Rendered Post", status: "draft", author: @admin,
+      structured_content: {
+        "body" => "## A Bold Claim\n\nThis is **bold** text with a [link](https://example.com).\n\n## Second Section\n\nMore content here."
+      }
+    )
+
+    get writer_chat_admin_post_path(post)
+    assert_response :success
+
+    # body_html key should be present in the data-post JSON
+    assert_match "body_html", response.body
+
+    # Extract the data-post JSON and parse it
+    doc = Nokogiri::HTML(response.body)
+    data_post = doc.at_css("#writer-chat-app")["data-post"]
+    post_json = JSON.parse(data_post)
+
+    # body_html should contain rendered HTML from markdown_with_embeds
+    assert post_json["body_html"].present?, "body_html should be present"
+    assert_includes post_json["body_html"], "<h2>A Bold Claim</h2>"
+    assert_includes post_json["body_html"], "<strong>bold</strong>"
+    assert_includes post_json["body_html"], "https://example.com"
+
+    # raw body should also be present (for the agent context)
+    assert post_json["body"].present?, "raw body should also be present"
+    assert_includes post_json["body"], "## A Bold Claim"
+  end
+
+  test "writer_chat topbar shows Editor Mode label" do
+    post = Post.create!(
+      title: "Label Test Post", status: "draft", author: @admin,
+      structured_content: { "body" => "Body text." }
+    )
+
+    get writer_chat_admin_post_path(post)
+    assert_response :success
+
+    # The topbar label should say "Editor Mode"
+    doc = Nokogiri::HTML(response.body)
+    label = doc.at_css(".wc-topbar .label")
+    assert_equal "Editor Mode", label&.text&.strip
+  end
+
+  test "execute_writer_plan rejects when no plan exists" do
+    post = Post.create!(
+      title: "No Plan Post", status: "draft", author: @admin,
+      structured_content: { "body" => "Body." }
+    )
+    ChatConversation.create!(user: @admin, context_type: "Post", context_id: post.id)
+
+    post_request execute_writer_plan_admin_post_path(post)
+    assert_response :unprocessable_entity
+    json = JSON.parse(response.body)
+    assert_match "No edit plan", json["error"]
+  end
+
+  test "execute_writer_plan rejects when post is already generating" do
+    post = Post.create!(
+      title: "Generating Post", status: "draft", author: @admin,
+      structured_content: { "body" => "Body." },
+      generation_status: "generating"
+    )
+    convo = ChatConversation.create!(
+      user: @admin, context_type: "Post", context_id: post.id,
+      working_draft: { "strategy" => "surgical_edit", "edits" => [] }
+    )
+
+    post_request execute_writer_plan_admin_post_path(post)
+    assert_response :conflict
+  end
+
+  test "execute_writer_plan sets generating status and redirects" do
+    post = Post.create!(
+      title: "Ready Post", status: "draft", author: @admin,
+      structured_content: { "body" => "Body." },
+      generated_at: 1.hour.ago
+    )
+    ChatConversation.create!(
+      user: @admin, context_type: "Post", context_id: post.id,
+      working_draft: { "strategy" => "surgical_edit", "notes_summary" => "Fix lede", "edits" => [{ "type" => "revise_section", "section_index" => 0 }] }
+    )
+
+    # Use test queue adapter to prevent inline execution
+    original_adapter = ActiveJob::Base.queue_adapter
+    ActiveJob::Base.queue_adapter = :test
+
+    post_request execute_writer_plan_admin_post_path(post)
+
+    assert_redirected_to(edit_admin_post_path(post), "Got #{response.status}: #{response.body}")
+    post.reload
+    assert_equal "generating", post.generation_status
+    assert_equal "writer_edit", post.async_job_type
+  ensure
+    ActiveJob::Base.queue_adapter = original_adapter
+  end
+
+  test "execute_writer_plan returns JSON when Accept: application/json" do
+    post_record = Post.create!(
+      title: "JSON Execute Post", status: "draft", author: @admin,
+      structured_content: { "body" => "Body." },
+      generated_at: 1.hour.ago
+    )
+    ChatConversation.create!(
+      user: @admin, context_type: "Post", context_id: post_record.id,
+      working_draft: { "strategy" => "surgical_edit", "notes_summary" => "Fix", "edits" => [{ "type" => "revise_section", "section_index" => 0 }] }
+    )
+
+    original_adapter = ActiveJob::Base.queue_adapter
+    ActiveJob::Base.queue_adapter = :test
+
+    post execute_writer_plan_admin_post_path(post_record),
+      headers: { "Accept" => "application/json", "Content-Type" => "application/json" }
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "executing", json["status"]
+    assert_equal 1, json["edits"]
+  ensure
+    ActiveJob::Base.queue_adapter = original_adapter
+  end
+
+  test "writer_chat clears stale async job on load" do
+    post_record = Post.create!(
+      title: "Stale Job Post", status: "draft", author: @admin,
+      structured_content: { "body" => "Body." },
+      generation_status: "generating",
+      async_job_type: "writer_edit",
+      async_job_started_at: 2.hours.ago  # stale — past timeout
+    )
+
+    get writer_chat_admin_post_path(post_record)
+    assert_response :success
+
+    post_record.reload
+    # Stale job should be cleared — status reverts to failed or prior status
+    assert_not_equal "generating", post_record.generation_status,
+      "Stale generating status should be cleared on writer_chat load"
+  end
+
+  private
+
+  def post_request(path, **params)
+    post path, params: params
+  end
 end

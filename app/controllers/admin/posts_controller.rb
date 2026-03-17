@@ -4,7 +4,7 @@ class Admin::PostsController < Admin::BaseController
   layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
   after_action :bust_nav_cache, only: %i[approve reject unreject reingest_all_failed]
 
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :bookmark, :unbookmark, :update_bookmark, :regenerate, :reingest, :reclassify, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check, :review_link]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :bookmark, :unbookmark, :update_bookmark, :regenerate, :reingest, :reclassify, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check, :review_link, :writer_chat, :execute_writer_plan]
   before_action :load_bookmark_metadata, only: [:index, :pending, :archived, :rejected, :published, :show, :edit]
 
   def index
@@ -466,6 +466,97 @@ class Admin::PostsController < Admin::BaseController
       notice: "Reingest started...",
       extra_status_fields: { status: :draft, display_date: Time.current }
     )
+  end
+
+  # Writer Chat: split-view editing interface
+  # GET renders the view, POST creates/finds conversation and redirects to GET
+  def writer_chat
+    unless @post.structured_content.present?
+      redirect_to edit_admin_post_path(@post), alert: "Post has no content yet — generate first."
+      return
+    end
+
+    # Clear stale jobs so page doesn't load with stuck "Executing..." state
+    clear_stale_async_job!(@post)
+
+    @conversation = ChatConversation.find_or_create_by!(
+      user: current_user,
+      context_type: "Post",
+      context_id: @post.id
+    )
+
+    @messages = @conversation.chat_messages.order(created_at: :asc).last(50)
+    @messages_json = @messages.map { |m| m.as_json(only: %i[id role content created_at metadata]) }
+
+    # Build post context for the right pane
+    # Render body through the same pipeline as the public post view / admin preview
+    raw_body = @post.structured_content&.dig("body") || ""
+    rendered_body = helpers.markdown_with_embeds(raw_body, post: @post)
+
+    @post_context = {
+      id: @post.id,
+      title: @post.title,
+      subtitle: @post.subtitle,
+      tldr: @post.tldr,
+      body: raw_body,
+      body_html: rendered_body,
+      generation_status: @post.generation_status,
+      generated_at: @post.generated_at&.iso8601,
+      generation_tier: @post.generation_tier,
+      outline: @post.outline,
+      research_briefing: @post.research_briefing,
+      research_context: {
+        key_facts: (@post.research_context&.dig("key_facts") || []).first(15)
+      },
+      sources: @post.content_bundle&.content_bundle_items&.includes(:content_source)&.map { |i|
+        { title: i.content_source.title, url: i.content_source.source_url }
+      } || [],
+      working_draft: @conversation.working_draft
+    }
+
+    render layout: false
+  end
+
+  # Execute the edit plan created by the Writer Chat agent
+  def execute_writer_plan
+    conversation = ChatConversation.find_by!(
+      user: current_user,
+      context_type: "Post",
+      context_id: @post.id
+    )
+
+    plan = conversation.working_draft
+    unless plan.present?
+      render json: { error: "No edit plan found. Chat with the writer agent first." }, status: :unprocessable_entity
+      return
+    end
+
+    # Don't double-execute
+    if @post.generation_processing?
+      render json: { error: "Post is already being processed." }, status: :conflict
+      return
+    end
+
+    # Snapshot before changes
+    PostVersion.snapshot!(@post, trigger: "writer_chat") if @post.generated_at.present?
+
+    # Queue the job
+    @post.update!(
+      generation_status: :generating,
+      async_job_type: "writer_edit",
+      async_job_started_at: Time.current
+    )
+
+    PostWriterJob.perform_later(
+      @post.id,
+      plan.to_json,
+      conversation_id: conversation.id
+    )
+
+    respond_to do |format|
+      format.json { render json: { status: "executing", edits: plan["edits"]&.length || 0 } }
+      format.html { redirect_to edit_admin_post_path(@post), notice: "Writer edits started — #{plan["edits"]&.length || 0} changes queued." }
+    end
   end
 
   def generation_status
@@ -959,7 +1050,8 @@ class Admin::PostsController < Admin::BaseController
   # Per-job-type timeouts for stale detection (used by GenerationStalenessDetector)
   STALE_JOB_TIMEOUTS = {
     "fact_checking" => 15.minutes,
-    "reingesting" => 45.minutes
+    "reingesting" => 45.minutes,
+    "writer_edit" => 20.minutes
   }.freeze
   STALE_JOB_DEFAULT_TIMEOUT = 45.minutes
 
@@ -1201,6 +1293,14 @@ class Admin::PostsController < Admin::BaseController
       offset: 6,
       transitional: { "generating" => 1 },
     },
+    # ── Writer Chat edit plan execution ───────────────────────────────────
+    # PostWriterJob emits dynamic statuses: writer_step_1_of_3, writer_step_2_of_3, etc.
+    # Handled via dynamic_writer_step below, not static step keys.
+    "writer_edit" => {
+      steps: [],
+      transitional: { "generating" => 0 },
+      dynamic_writer_step: true,
+    },
   }.freeze
 
   def step_info(status, async_job_type:)
@@ -1210,6 +1310,13 @@ class Admin::PostsController < Admin::BaseController
     steps = config[:steps]
     total = config[:total_override] || steps.size
     offset = config[:offset] || 0
+
+    # Handle dynamic writer_step_N_of_M statuses from PostWriterJob
+    if config[:dynamic_writer_step] && status&.match?(/\Awriter_step_(\d+)_of_(\d+)\z/)
+      match = status.match(/\Awriter_step_(\d+)_of_(\d+)\z/)
+      step_num, step_total = match[1].to_i, match[2].to_i
+      return { number: step_num, total: step_total, label: "Applying edit #{step_num} of #{step_total}" }
+    end
 
     # Find matching step by status key
     step_index = steps.index { |key, _| key == status }

@@ -19,7 +19,7 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 - `app/services/*_generation_service.rb`, `*_writer_service.rb`, `*_designer_service.rb` — LLM generation services
 - `app/services/*_evaluator.rb`, `*_scorer.rb`, `*_classifier_service.rb`, `*_analyzer.rb` — LLM scoring/classification
 - `app/services/concerns/*voice*.rb`, `*writing*.rb`, `*prompt*.rb`, `*token*.rb` — prompt concerns
-- `app/services/chat_tools/*.rb`, `app/services/x_thread_tools/*.rb` — tool definitions
+- `app/services/chat_tools/*.rb`, `app/services/x_thread_tools/*.rb`, `app/services/post_writer_tools/*.rb` — tool definitions
 - `config/system_prompts/*.txt` — system prompts
 - `test/evals/**/*` — eval tests, runners, judges, fixtures, cases
 
@@ -103,7 +103,7 @@ Avoid unnecessary boxes - use spacing and contrast first.
 **Bisectable commits (MANDATORY):** Always break changes into small, logical commits that work with `git bisect`. This helps LLMs learn what happened and makes debugging easier.
 - Each commit = one coherent change (not one file — one logical unit)
 - A service and its test go in the same commit. A controller, its views, and test go together.
-- Commit order: infrastructure (migrations, config) -> models/services -> controllers/views -> VERSION + CHANGELOG last
+- Commit order: infrastructure (migrations, config) -> models/services -> controllers/views
 - Each commit must be independently valid — no broken imports or missing dependencies
 - If the total diff is small (< 50 lines across < 4 files), a single commit is fine
 
@@ -112,8 +112,9 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 **Pre-commit checklist (MANDATORY):**
 1. Verify work (run tests or user confirmed)
 2. Update docs (CLAUDE.md, TODOS.md if relevant)
-3. Update VERSION + CHANGELOG together
-4. THEN ask "Ready to commit and push?" — WAIT for explicit "yes"
+3. THEN ask "Ready to commit and push?" — WAIT for explicit "yes"
+
+**VERSION + CHANGELOG:** Do NOT manually bump VERSION or update CHANGELOG during normal commits. These are handled by `/ship` (auto-bumps + generates CHANGELOG) and `/document-release` (polishes voice + cross-references docs). Only update VERSION/CHANGELOG manually if explicitly asked.
 
 **All tests must pass before PR (MANDATORY):** Do NOT create a PR unless ALL of these pass:
 - `bin/test-lane` (Rails unit/integration tests)
@@ -124,7 +125,7 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 
 **Full eval run = non-negotiable before PR.** Partial eval runs (e.g. single test case) are fine during development, but the final validation before committing MUST be a full eval suite run. The S3 filename includes pass/total counts (e.g. `19of19`) so partial runs are obvious.
 
-**Versioning (4-digit):** MICRO (trivial), PATCH (~100 LOC), MINOR (major features), MAJOR (milestones)
+**Versioning (4-digit):** MICRO (trivial), PATCH (~100 LOC), MINOR (major features), MAJOR (milestones). Handled by `/ship` and `/document-release` — don't bump manually.
 
 ### Database
 - NEVER ad-hoc `rails runner` to modify data - use migrations or rake tasks
@@ -199,7 +200,7 @@ Long Mode is for when Garry wants Claude to work autonomously on bigger features
 | Push | Ask every time | Push after tests pass |
 | Branch creation | Ask first | Create `garrytan/<slug>` autonomously (never rename/delete) |
 | Changeset >10 files | Propose boundaries, wait | Decide boundaries autonomously, log rationale |
-| Pre-commit step 4 | "Ready to commit?" — WAIT | Skip the wait; still do steps 1-3 (verify, docs, version) |
+| Pre-commit step 3 | "Ready to commit?" — WAIT | Skip the wait; still do steps 1-2 (verify, docs) |
 | "Is this over-engineered?" | Ask at plan end | Self-evaluate, log the assessment |
 | Scope expansion | Check with Garry | Auto-expand if needed, log it |
 
@@ -278,6 +279,9 @@ At Long Mode deactivation (merge, SHORT MODE, or STOP):
 
 ### Bug Fixes
 **Use `/bugfix` for all bug fixes.** Bugs are untested behavior — the skill enforces a red-green cycle: failing test first, then fix, then green. Never skip straight to the fix.
+
+### Verifying UI Changes
+**After any change to views, React components, CSS, or controller rendering — use `/browse` to verify visually.** Navigate to the affected page, take a screenshot, and confirm it looks right before committing. Don't just commit and declare "done" without looking. This catches rendering bugs (raw markdown instead of HTML, broken layouts, missing data) that tests alone won't surface.
 
 ### Debugging
 - **Listen to Garry's hypotheses first** - he knows this codebase

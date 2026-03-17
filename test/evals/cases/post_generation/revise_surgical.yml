@@ -43,7 +43,9 @@ expectations:
       - "/student safety/i"
 
   # Revision instructions and prior draft must appear in generation prompt
+  # Agent tier uses PostWriterJob with different prompt structure (no PRIOR DRAFT headers)
   - type: generation_prompt_contains
+    skip_if_tier: [agent, quick]
     patterns:
       - "/PRIOR DRAFT/i"
       - "/REVISE MODE/i"

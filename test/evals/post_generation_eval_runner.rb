@@ -188,7 +188,8 @@ class PostGenerationEvalRunner
     "quick"  => { thinking_mode: :standard, synthesis: false },
     "lfg"    => { thinking_mode: :max_thinking, synthesis: false },
     "mega"   => { thinking_mode: :max_thinking, synthesis: true },
-    "revise" => { thinking_mode: :max_thinking, synthesis: false, revise: true }
+    "revise" => { thinking_mode: :max_thinking, synthesis: false, revise: true },
+    "agent"  => { thinking_mode: :max_thinking, synthesis: false, agent: true }
   }.freeze
   DEFAULT_TIER = "quick"
 
@@ -208,6 +209,10 @@ class PostGenerationEvalRunner
 
   def self.eval_revise?
     TIER_CONFIG[eval_tier][:revise] || false
+  end
+
+  def self.eval_agent?
+    TIER_CONFIG[eval_tier][:agent] || false
   end
 
   def initialize(test_case, cache_enabled: false)
@@ -481,6 +486,8 @@ class PostGenerationEvalRunner
       post = generate_lfg(bundle)
     when "revise"
       post = generate_revise(bundle)
+    when "agent"
+      post = generate_agent(bundle)
     else # quick
       if @test_case["user_prompt"].present?
         post = generate_with_user_prompt(bundle)  # backward compat (decision #27)
@@ -670,6 +677,145 @@ class PostGenerationEvalRunner
 
     log_verbose_body(post)
     post
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # AGENT TIER — reads Quick artifacts, builds edit plan, runs PostWriterJob
+  # ─────────────────────────────────────────────────────────────
+  #
+  # Simulates the Writer Chat pipeline:
+  #   1. Load Quick draft (same as revise)
+  #   2. Use Sonnet to create an edit plan from the user_prompt (editorial feedback)
+  #   3. Run PostWriterJob synchronously with the plan
+  #   4. Evaluate the result
+  #
+  def generate_agent(bundle)
+    case_name = @test_case["name"]
+
+    # Read Quick artifact — skip if missing
+    quick_path = find_artifact(case_name, "quick_post")
+    unless quick_path
+      skip "Agent requires Quick artifacts. Run: EVAL_TIER=quick bin/test-lane --eval test/evals/post_generation_eval_test.rb"
+    end
+
+    puts "    [RUNNER] Agent: Reading Quick artifact: #{File.basename(quick_path)}"
+
+    # Rebuild Post from Quick serialization
+    begin
+      post = EvalPostSerializer.deserialize_post(quick_path, bundle: bundle, expected_prompt_sha: prompt_sha)
+    rescue EvalPostSerializer::StaleArtifact => e
+      skip "#{e.message}. Run: EVAL_TIER=quick bin/test-lane --eval test/evals/post_generation_eval_test.rb"
+    end
+    post.save!(validate: false)
+
+    # Store prior draft for judge context
+    @prior_draft_body = post.structured_content&.dig("body")
+    @prior_draft_title = post.title
+
+    # Build edit plan from user_prompt (editorial feedback)
+    instructions = normalize_user_prompt
+    unless instructions.present?
+      skip "Agent tier requires user_prompt (editorial feedback) in the test case"
+    end
+
+    # Use Sonnet to create the edit plan (simulates the chat agent)
+    puts "    [RUNNER] Agent: Creating edit plan from feedback via Sonnet..."
+    $stdout.flush
+    edit_plan = create_edit_plan_via_sonnet(post, instructions)
+    puts "    [RUNNER] Agent: Edit plan created: #{edit_plan[:notes_summary]} (#{edit_plan[:edits].length} edits)"
+
+    EvalLogger.step("Agent edit plan: #{edit_plan[:notes_summary]}") if EvalLogger.enabled?
+    if ENV["EVAL_VERBOSE"]
+      puts "    [RUNNER] Agent edit plan:"
+      edit_plan[:edits].each_with_index do |edit, i|
+        puts "      #{i + 1}. #{edit[:type]} — #{edit[:editorial_notes]&.truncate(80)}"
+      end
+    end
+
+    # Run PostWriterJob synchronously (not async)
+    puts "    [RUNNER] Agent: Executing edit plan via PostWriterJob..."
+    $stdout.flush
+    post.update!(generation_status: :generating, async_job_type: "writer_edit", async_job_started_at: Time.current)
+    PostWriterJob.perform_now(post.id, edit_plan.to_json)
+    post.reload
+    puts "    [RUNNER] Agent: Execution complete: \"#{post.title}\""
+
+    # Store prompts for verification
+    @generation_prompt = post.generation_prompt
+
+    log_verbose_body(post)
+    post
+  end
+
+  # Use Sonnet to translate editorial feedback into a structured edit plan.
+  # This simulates what the Writer Chat agent does in production.
+  def create_edit_plan_via_sonnet(post, feedback)
+    outline = post.outline&.deep_symbolize_keys
+    sections = (outline&.dig(:sections) || []).map.with_index { |s, i| "[#{i}] #{s[:header] || s[:theme]}" }.join("\n")
+    body_excerpt = (post.structured_content&.dig("body") || "").truncate(2000)
+
+    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
+    response = llm.chat(
+      messages: [{
+        role: :user,
+        content: <<~PROMPT
+          You are an editorial planner. Given this blog post and editorial feedback,
+          create a structured edit plan as JSON.
+
+          ## Post Title
+          #{post.title}
+
+          ## Sections
+          #{sections}
+
+          ## Body (excerpt)
+          #{body_excerpt}
+
+          ## Editorial Feedback
+          #{feedback}
+
+          ## Output Format (JSON only, no markdown)
+          {
+            "strategy": "surgical_edit",
+            "notes_summary": "one-line summary",
+            "edits": [
+              {
+                "type": "revise_section",
+                "section_index": 0,
+                "section_header": "Section Name",
+                "editorial_notes": "specific editorial direction"
+              }
+            ]
+          }
+
+          Valid edit types: revise_section, revise_full, enhance_outline, source_audit
+          Output ONLY the JSON, no explanation.
+        PROMPT
+      }],
+      max_tokens: 2048
+    )
+
+    # Parse JSON from response
+    json_text = response[:content]&.strip
+    # Strip markdown code fences if present
+    json_text = json_text.gsub(/\A```(?:json)?\s*/, "").gsub(/\s*```\z/, "") if json_text&.include?("```")
+    plan = JSON.parse(json_text, symbolize_names: true)
+
+    # Ensure all edits have status: pending
+    plan[:edits]&.each { |e| e[:status] = "pending" }
+    plan[:post_id] = post.id
+    plan[:created_at] = Time.current.iso8601
+    plan
+  rescue JSON::ParserError => e
+    # Fallback: create a simple revise_full plan from the feedback
+    Rails.logger.warn("[EvalRunner] Sonnet plan parse failed: #{e.message}, using fallback plan")
+    {
+      strategy: "surgical_edit",
+      notes_summary: feedback.truncate(100),
+      edits: [{ type: "revise_full", editorial_notes: feedback, status: "pending" }],
+      post_id: post.id,
+      created_at: Time.current.iso8601
+    }
   end
 
   # ─────────────────────────────────────────────────────────────
@@ -898,6 +1044,11 @@ class PostGenerationEvalRunner
   end
 
   def evaluate_expectation(expectation, post, source_context)
+    # Allow expectations to be skipped for specific tiers (e.g., agent tier
+    # uses PostWriterJob not PostReviseService, so prompt markers differ)
+    skip_tiers = expectation["skip_if_tier"] || []
+    return nil if skip_tiers.include?(self.class.eval_tier)
+
     case expectation["type"]
     when "has_title"
       evaluate_has_title(expectation, post)

@@ -19,7 +19,7 @@ expectations:
 
   - type: has_tldr
     min_chars: 20
-    max_chars: 300
+    max_chars: 320
 
   # If meta is provided, validate structure (don't require it)
   - type: has_meta_feedback

@@ -635,4 +635,27 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     # Should have the limited prompt content
     assert_includes prompt, "Perplexity"
   end
+
+  # ─── Writer Chat context ─────────────────────────────────
+
+  test "build_post_writer_context uses source_url not url on ContentSource" do
+    # Bug fix: ChatResponderService called src.url (NoMethodError) instead of src.source_url
+    admin = users(:admin_user)
+    post = posts(:published_post)
+    post.update_column(:structured_content, { "body" => "Test body" })
+    post.update_column(:research_briefing, "Test briefing")
+
+    source = ContentSource.create!(title: "Test Source", source_url: "https://example.com/test-article-#{SecureRandom.hex(4)}", source_type: "article")
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: "single")
+    post.update_column(:content_bundle_id, bundle.id)
+    ContentBundleItem.create!(content_bundle: bundle, content_source: source, role: "root", position: 0)
+
+    conversation = ChatConversation.create!(user: admin, context_type: "Post", context_id: post.id)
+    service = ChatResponderService.new(conversation: conversation, user_message: "test")
+
+    # Should not raise NoMethodError: undefined method 'url' for ContentSource
+    context = service.send(:build_post_writer_context, post)
+    assert_includes context, "example.com"
+    assert_includes context, "Test Source"
+  end
 end

@@ -177,7 +177,7 @@ module ToolCallingLoop
       error_class_name = nil
       result = if tool_class
         begin
-          tool_class.new(user: loop_user).call(tool_use[:input] || {})
+          build_tool_instance(tool_class).call(tool_use[:input] || {})
         rescue => e
           is_error = true
           error_class_name = e.class.name
@@ -211,6 +211,12 @@ module ToolCallingLoop
   end
 
   # Default implementations — override in including class as needed
+
+  # Template method: construct a tool instance. Override in including class
+  # to pass additional context (e.g., PostWriterTools need `post:`).
+  def build_tool_instance(tool_class)
+    tool_class.new(user: loop_user)
+  end
 
   def loop_max_iterations
     5

@@ -1246,7 +1246,10 @@ CREATE TABLE public.chat_conversations (
     title character varying,
     updated_at timestamp(6) without time zone NOT NULL,
     user_deleted_at timestamp(6) without time zone,
-    user_id bigint NOT NULL
+    user_id bigint NOT NULL,
+    context_type character varying,
+    context_id bigint,
+    working_draft jsonb
 );
 
 
@@ -7263,6 +7266,13 @@ CREATE INDEX index_channels_on_summary_generation_status ON public.channels USIN
 
 
 --
+-- Name: index_chat_conversations_on_context_type_and_context_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_chat_conversations_on_context_type_and_context_id ON public.chat_conversations USING btree (context_type, context_id);
+
+
+--
 -- Name: index_chat_conversations_on_updated_at; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9205,14 +9215,14 @@ CREATE INDEX index_user_emails_on_user_status_sent ON public.user_emails USING b
 -- Name: index_user_emails_unique_active_draft_per_reply; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY[('sent'::character varying)::text, ('bounced'::character varying)::text])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
 
 
 --
 -- Name: index_user_emails_unique_active_reminder_per_email; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY[('sent'::character varying)::text, ('bounced'::character varying)::text])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
 
 
 --
@@ -11436,6 +11446,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260316070105'),
 ('20260315221250'),
 ('20260315203330'),
 ('20260315203325'),

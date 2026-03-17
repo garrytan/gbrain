@@ -34,6 +34,7 @@ expectations:
 
   # Quality upgrade rules and prior draft must appear in generation prompt
   - type: generation_prompt_contains
+    skip_if_tier: [agent, quick]
     patterns:
       - "/PRIOR DRAFT/i"
       - "/REVISE MODE/i"

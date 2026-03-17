@@ -63,7 +63,9 @@ expectations:
       - "/Todd David/i"
 
   # Revision instructions should appear in generation prompt
+  # Agent tier uses PostWriterJob with different prompt structure
   - type: generation_prompt_contains
+    skip_if_tier: [agent]
     patterns:
       - "/MANDATORY EXCERPT REQUIREMENTS/i"
       - "/speaker attribution syntax/i"

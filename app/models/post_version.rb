@@ -49,7 +49,7 @@ class PostVersion < ApplicationRecord
     generation_status user_prompt writing_voice_id writing_context_id
   ].freeze
 
-  SNAPSHOT_TRIGGERS = %w[regeneration reingest restore manual fact_check].freeze
+  SNAPSHOT_TRIGGERS = %w[regeneration reingest restore manual fact_check writer_chat].freeze
 
   validates :version_number, presence: true, uniqueness: { scope: [:post_id, :sub_version] }
   validates :snapshot_trigger, inclusion: { in: SNAPSHOT_TRIGGERS }

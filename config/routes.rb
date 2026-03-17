@@ -271,6 +271,8 @@ Rails.application.routes.draw do
         patch :update_bookmark
         post :regenerate
         post :reingest
+        get :writer_chat
+        post :execute_writer_plan
         patch :reclassify
         get :generation_status
         post :set_featured_media

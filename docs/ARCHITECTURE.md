@@ -38,6 +38,8 @@
 | `ContentBundleBuilder` | Bundle creation/lookup for non-tweets |
 | `ContentBundleFormatter` | Structured markdown for AI |
 | `PostGenerationService` | Claude Opus generates blog posts from bundles |
+| `PostWriterTools::*` | 9 read-only tools for Writer Chat agent (view_draft, search_knowledge, create_edit_plan, etc.) |
+| `PostWriterJob` | Executes Writer Chat edit plans: iterates section revisions with Opus |
 | `PostWorthinessEvaluator` | Filters bundles for civic relevance |
 | `ChannelClassificationService` | Two-pass classifier (keywords then Haiku LLM) |
 | `FirecrawlService` | Web scraping via Firecrawl API |
@@ -65,7 +67,7 @@
 | `TiktokUrlDetector` | TikTok URL detection + video ID extraction |
 | `ThreadsUrlDetector` | Threads URL detection + post ID extraction |
 
-## Chat Tools
+## Chat Tools (User-Facing)
 
 - `SaveMemoryTool` - Saves user facts, links to channels via `channel_id` FK. Categories: issue, politician, group, personal, behavior, voting, civic, influence, product
 - `UpdateUserProfileTool` - Updates core political profile (positions, politicians)
@@ -73,6 +75,16 @@
 - `WebSearchTool` - Public web search via Exa API (rate limited per user)
 - `FactCheckTool` - Admin-only: fact-check article by URL via FactCheckService (:editor mode)
 - `AnalyzeArticleTool` - All users: analyze/critique article by URL via FactCheckService (:critic mode)
+
+## Writer Chat (Post Gen 2.0)
+
+Split-view editor where admins collaborate with a Sonnet agent to improve posts. Plan → Approve → Execute pipeline.
+
+- **ChatResponderService** (writer_chat mode) — Runs Sonnet with ~12-15K tokens of article context (full body, outline, research briefing, key facts, sources). Adaptive thinking. PostWriterTools available.
+- **PostWriterTools::*** — 9 read-only planning tools: `view_draft`, `view_outline`, `view_research`, `compare_versions`, `search_knowledge`, `search_web`, `search_garry_takes`, `create_edit_plan`
+- **PostWriterJob** — Executes the edit plan: iterates section revisions with Opus, each guided by editorial notes from the plan
+- **WriterChat.tsx** — React split-view: left pane is chat, right pane has Draft/Research/Outline/Edit Plan tabs with a Regenerate button
+- **ChatConversation** — Polymorphic `context` (Post) + `working_draft` JSONB stores the edit plan between chat and job execution
 
 ## Auth
 

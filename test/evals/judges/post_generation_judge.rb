@@ -343,9 +343,9 @@ class PostGenerationJudge
       applicable.delete(name) if config[:excluded_article_types].include?(article_type)
     end
 
-    # Revise-tier criteria: only applicable when eval is running in revise mode
+    # Revise/agent-tier criteria: only applicable when eval needs prior_draft comparison.
     # These criteria need prior_draft context to compare against.
-    unless ENV["EVAL_TIER"] == "revise"
+    unless %w[revise agent].include?(ENV["EVAL_TIER"])
       applicable.delete(:feedback_responsiveness)
       applicable.delete(:structural_continuity)
     end

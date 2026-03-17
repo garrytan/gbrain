@@ -60,6 +60,21 @@ class ChatResponderService
     ChatTools::ApplicationQueueTool,
   ].freeze
 
+  # Post Writer tools: read-only planning tools for the Writer Chat "plan agent."
+  # Only available when the conversation has a Post context and the user is admin.
+  POST_WRITER_TOOLS = [
+    PostWriterTools::ViewDraftTool,
+    PostWriterTools::ViewOutlineTool,
+    PostWriterTools::ViewResearchTool,
+    PostWriterTools::CompareVersionsTool,
+    PostWriterTools::SearchKnowledgeTool,
+    PostWriterTools::SearchWebTool,
+    PostWriterTools::SearchGarryTakesTool,
+    PostWriterTools::CreateEditPlanTool,
+  ].freeze
+
+  MAX_TOOL_ITERATIONS_WRITER = 10  # Enough for search + plan
+
   # Tools excluded for negative engagement tier users (limited experience).
   # These users keep: candidate/measure/endorsement/ballot/election lookups,
   # save_memory, update_profile, set_name/address/district.
@@ -222,7 +237,10 @@ class ChatResponderService
   end
 
   def build_llm_client
-    model = if @user.admin? && @model_override.present?
+    model = if writer_chat_mode?
+      # Writer Chat: force Sonnet for fast planning (<3s TTFT)
+      AnthropicAdapter::MODEL_SONNET
+    elsif @user.admin? && @model_override.present?
       case @model_override
       when "opus" then AnthropicAdapter::MODEL_OPUS
       when "sonnet" then AnthropicAdapter::MODEL_SONNET
@@ -276,6 +294,10 @@ class ChatResponderService
   end
 
   def build_system_prompt
+    if writer_chat_mode?
+      return build_writer_system_prompt
+    end
+
     prompt = load_system_prompt
     directive = engagement_style_directive(@user)
     prompt += "\n\n#{directive}" if directive
@@ -340,7 +362,9 @@ class ChatResponderService
   # ─── ToolCallingLoop interface ───
 
   def tool_classes
-    if @user.admin? && !@user.blocked?
+    if writer_chat_mode?
+      POST_WRITER_TOOLS
+    elsif @user.admin? && !@user.blocked?
       TOOLS + ADMIN_TOOLS
     elsif @user.engagement_tier == :negative
       TOOLS.reject { |t| LIMITED_EXCLUDED_TOOLS.include?(t) }
@@ -362,7 +386,22 @@ class ChatResponderService
   end
 
   def loop_max_iterations
-    @user.admin? ? MAX_TOOL_ITERATIONS_ADMIN : MAX_TOOL_ITERATIONS
+    if writer_chat_mode?
+      MAX_TOOL_ITERATIONS_WRITER
+    elsif @user.admin?
+      MAX_TOOL_ITERATIONS_ADMIN
+    else
+      MAX_TOOL_ITERATIONS
+    end
+  end
+
+  # Override ToolCallingLoop: PostWriterTools need `post:` context
+  def build_tool_instance(tool_class)
+    if tool_class < PostWriterTools::BaseTool
+      tool_class.new(user: loop_user, post: @conversation.context, conversation: @conversation)
+    else
+      super
+    end
   end
 
   def loop_max_tokens
@@ -384,5 +423,88 @@ class ChatResponderService
   def loop_output_config
     effort = @user.admin? ? "high" : "medium"
     { effort: effort }
+  end
+
+  # ─── Writer Chat ──────────────────────────────────────────────
+
+  def writer_chat_mode?
+    @user.admin? && @conversation.post_context?
+  end
+
+  def build_writer_system_prompt
+    post = @conversation.context
+    <<~PROMPT
+      You are an editorial assistant for Garry's List, a 501(c)(4) civic engagement platform.
+      You help refine blog posts based on editorial feedback.
+
+      ## Your Role
+      You are a sharp editor taking notes from a phone call. Read the post,
+      understand the feedback, and create a clear, specific edit plan. You do NOT
+      write the prose — you write the notes that guide the writer.
+
+      ## Workflow
+      1. The post is already in your context below. You can also use view_draft, view_outline,
+         and view_research for the latest state or additional detail.
+      2. If the admin's feedback implies missing facts, search (search_knowledge, search_web)
+      3. Discuss the post naturally — answer questions, suggest improvements, debate approach
+      4. When the admin is ready, call create_edit_plan with structured editorial notes
+
+      ## Rules
+      - Be SPECIFIC in editorial notes. "Make it punchier" is bad.
+        "Lead with the three bullet items, cut the scene-setting" is good.
+      - Reference specific sections by index and header
+      - Include any new research/facts found during search
+      - Do NOT write actual post content — just editorial direction
+      - You can have a real conversation — not every message needs a plan
+
+      #{build_post_writer_context(post)}
+    PROMPT
+  end
+
+  # Build article context for the writer system prompt (~12-15K tokens).
+  # Static per conversation — loaded once, placed in system prompt.
+  def build_post_writer_context(post)
+    sc = post.structured_content || {}
+    body = sc["body"] || ""
+    outline = post.outline&.deep_symbolize_keys
+
+    sections_text = if outline && outline[:sections]
+      outline[:sections].map.with_index do |s, i|
+        points = (s[:key_points] || []).map { |p| "  · #{p}" }.join("\n")
+        "  [#{i}] #{s[:header] || s[:theme]}\n#{points}"
+      end.join("\n\n")
+    end
+
+    briefing = post.research_briefing || ""
+    facts = (post.research_context&.dig("key_facts") || []).first(15)
+
+    sources = post.content_bundle&.content_bundle_items&.includes(:content_source)&.map do |item|
+      src = item.content_source
+      "  · #{src.title} (#{src.source_type}) — #{src.source_url}"
+    end&.join("\n")
+
+    <<~CONTEXT
+      ## Current Draft
+      Title: #{post.title}
+      Subtitle: #{post.subtitle}
+      TLDR: #{sc["tldr"]}
+      Word count: #{body.split.length}
+      Channels: #{post.channels.map(&:name).join(", ")}
+
+      #{body}
+
+      ## Outline
+      Article type: #{outline&.dig(:article_type)}
+      #{sections_text}
+
+      ## Research Briefing
+      #{briefing.to_s.truncate(3000)}
+
+      ## Key Facts
+      #{facts.map { |f| "  - #{f}" }.join("\n")}
+
+      ## Sources
+      #{sources}
+    CONTEXT
   end
 end

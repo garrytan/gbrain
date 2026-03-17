@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.26.0.0] - 2026-03-16
+
+### Added
+- **Writer Chat (Editor Mode)** — Talk to an AI editor about any generated post. Split-view interface: chat on the left, live post preview with Draft/Research/Outline/Edit Plan tabs on the right. Discuss what to change, the agent builds an edit plan, click Regenerate to execute. Plan → Approve → Execute → Review.
+- **9 writer tools** — The chat agent can view the draft, outline, and research; search the knowledge base, web, and Garry's prior takes; compare version history; and create structured edit plans.
+- **Background edit execution** — Edit plans run as a background job with Opus, revising sections individually with editorial notes. Progress visible in AdminBar. Partial failure handling — if one section fails, the rest still complete.
+- **Agent tier evals** — New `EVAL_TIER=agent` validates the full Writer Chat pipeline end-to-end: Sonnet creates plans from feedback, PostWriterJob executes with Opus. 6/6 agent + 25/25 quick pass.
+
+### Changed
+- **AdminBar** — "Writer Chat" button on generated posts opens Editor Mode directly.
+
 ## [1.25.4.0] - 2026-03-16
 
 ### Added

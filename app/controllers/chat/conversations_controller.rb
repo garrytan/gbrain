@@ -40,12 +40,15 @@ module Chat
       respond_to do |format|
         format.html
         format.json do
-          render json: {
+          json = {
             conversation: @conversation.as_json(only: [:id, :title, :updated_at, :message_count]),
             messages: @messages_json,
             needs_greeting: @needs_greeting,
             needs_retry: @needs_retry
           }
+          # Include edit plan for Writer Chat conversations
+          json[:edit_plan] = @conversation.working_draft if @conversation.working_draft.present?
+          render json: json
         end
       end
     end

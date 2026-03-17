@@ -233,6 +233,39 @@ module Chat
       end
     end
 
+    # ─── Writer Chat edit_plan in JSON response ─────────────
+
+    test "show JSON includes edit_plan when working_draft present" do
+      conv = @user.chat_conversations.create!(
+        title: "Writer Chat Test",
+        context_type: "Post",
+        context_id: posts(:published_post).id,
+        working_draft: {
+          "strategy" => "surgical_edit",
+          "notes_summary" => "Sharpen the lede",
+          "edits" => [{ "type" => "revise_section", "section_index" => 0, "editorial_notes" => "fix" }]
+        }
+      )
+
+      get chat_conversation_path(conv), headers: { "Accept" => "application/json" }
+      assert_response :success
+
+      json = JSON.parse(response.body)
+      assert json.key?("edit_plan"), "JSON response should include edit_plan"
+      assert_equal "surgical_edit", json["edit_plan"]["strategy"]
+      assert_equal 1, json["edit_plan"]["edits"].length
+    end
+
+    test "show JSON omits edit_plan when working_draft is nil" do
+      conv = @user.chat_conversations.create!(title: "Regular Chat")
+
+      get chat_conversation_path(conv), headers: { "Accept" => "application/json" }
+      assert_response :success
+
+      json = JSON.parse(response.body)
+      refute json.key?("edit_plan"), "JSON response should not include edit_plan when nil"
+    end
+
     private
 
     def sign_out

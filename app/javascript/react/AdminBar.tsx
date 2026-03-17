@@ -1908,6 +1908,11 @@ Make the tone more measured`}
                     Skip discovery
                   </label>
 
+                  {post.generated_at && (
+                    <a href={`/admin/posts/${post.id}/writer_chat`} className={`px-3 py-1.5 text-sm font-medium bg-white/10 hover:bg-white/20 text-white rounded transition-colors inline-block ${isGenerating ? 'opacity-40 pointer-events-none' : ''}`}>
+                      Writer Chat
+                    </a>
+                  )}
                   <ActionButton onClick={handleRegenerate} loading={loading === 'regenerate'} loadingText="Starting..." className="px-3 py-1.5 text-sm font-medium bg-bridge hover:bg-bridge-dark rounded transition-colors" disabled={isGenerating}>Regenerate</ActionButton>
                 </div>
 

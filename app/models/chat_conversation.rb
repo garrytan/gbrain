@@ -1,11 +1,19 @@
 class ChatConversation < ApplicationRecord
   belongs_to :user
+  belongs_to :context, polymorphic: true, optional: true
   has_many :chat_messages, dependent: :destroy
   has_many :follow_ups, dependent: :destroy
 
   scope :recent, -> { order(updated_at: :desc) }
   scope :visible, -> { where(user_deleted_at: nil) }
   scope :user_deleted, -> { where.not(user_deleted_at: nil) }
+
+  # Writer Chat: conversation scoped to a specific post
+  def post_context? = context_type == "Post"
+
+  def post_context
+    context if post_context?
+  end
 
   def soft_delete!
     update!(user_deleted_at: Time.current)

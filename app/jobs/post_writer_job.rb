@@ -1,0 +1,307 @@
+# Executes an edit plan created by the Writer Chat agent.
+#
+# The edit plan is a JSON structure with ordered steps:
+#   { strategy:, notes_summary:, edits: [{ type:, section_index:, editorial_notes:, ... }] }
+#
+# Each step uses Opus with full context (outline, research, voice, entire draft)
+# to execute the editorial notes. Steps continue on failure (partial results
+# reported rather than aborting).
+#
+#   ┌────────────────────────────────────────────────────────────────┐
+#   │ PLAN (from Writer Chat, Sonnet)                                │
+#   │   Edit 1: revise_section(0, "Lead with three bullets...")      │
+#   │   Edit 2: revise_section(2, "Shift to institutional...")       │
+#   │   Edit 3: source_audit                                        │
+#   └────────────────────────┬───────────────────────────────────────┘
+#                            │
+#                            ▼
+#   ┌────────────────────────────────────────────────────────────────┐
+#   │ EXECUTE (this job, Opus)                                       │
+#   │   Step 1: Opus revise section 0 ✓                              │
+#   │   Step 2: Opus revise section 2 ✓                              │
+#   │   Step 3: SourceAuditService ✓                                 │
+#   │   → Save to post, update status, notify via conversation       │
+#   └────────────────────────────────────────────────────────────────┘
+#
+class PostWriterJob < ApplicationJob
+  include AsyncStateSafetyNet
+  include ProcessingRunnable
+  include VerboseLogging
+
+  queue_as :high
+  limits_concurrency to: 1, key: ->(post_id, *, **) { "post_generation_#{post_id}" }, group: "PostContentJob"
+
+  WRITER_TIMEOUT = 20.minutes
+  VALID_EDIT_TYPES = %w[revise_section revise_full enhance_outline source_audit].freeze
+
+  class JobTimeout < StandardError; end
+
+  def proctitle_description
+    post_id = arguments.first
+    "PostWriterJob(Post##{post_id})"
+  end
+
+  def perform(post_id, edit_plan_json, conversation_id: nil)
+    @post = Post.find(post_id)
+    @bundle = @post.content_bundle
+    @plan = JSON.parse(edit_plan_json).deep_symbolize_keys
+    @conversation_id = conversation_id
+    @results = []
+
+    unless @bundle
+      log "Post ##{post_id} has no content bundle"
+      fail_job!("No content bundle")
+      return
+    end
+
+    # Validate plan (defense in depth — also validated in create_edit_plan_tool)
+    errors = validate_plan
+    if errors.any?
+      log "Plan validation failed: #{errors.join("; ")}"
+      fail_job!("Plan validation failed: #{errors.first}")
+      return
+    end
+
+    start_processing_run!(target: @post, content_bundle: @bundle,
+                          metadata: { strategy: @plan[:strategy], edit_count: @plan[:edits].length })
+
+    log "Starting PostWriterJob for Post##{@post.id}: #{@plan[:notes_summary]} (#{@plan[:edits].length} edits)"
+
+    soft_deadline = Time.current + WRITER_TIMEOUT - 30.seconds
+    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
+
+    Timeout.timeout(WRITER_TIMEOUT, JobTimeout) do
+      @plan[:edits].each_with_index do |edit, idx|
+        step_label = "writer_step_#{idx + 1}_of_#{@plan[:edits].length}"
+        @post.update_column(:generation_status, step_label)
+
+        log "Step #{idx + 1}/#{@plan[:edits].length}: #{edit[:type]} — #{edit[:editorial_notes]&.truncate(60)}"
+
+        begin
+          execute_edit(edit, llm, soft_deadline)
+          @results << { step: idx + 1, type: edit[:type], status: "done" }
+          log "Step #{idx + 1} complete"
+        rescue => e
+          @results << { step: idx + 1, type: edit[:type], status: "failed", error: e.message }
+          Rails.logger.warn("[PostWriterJob] Step #{idx + 1} failed: #{e.class}: #{e.message}")
+          Sentry.capture_exception(e, extra: { post_id: @post.id, step: idx + 1, edit: edit }) if defined?(Sentry)
+          # Continue on failure — report partial results
+        end
+      end
+    end
+
+    # Finalize
+    @post.reload
+    @post.update!(generation_status: :generated, generated_at: Time.current,
+                  async_job_type: nil, async_job_started_at: nil)
+    complete_processing_run!(final_step: "complete")
+
+    done_count = @results.count { |r| r[:status] == "done" }
+    failed_count = @results.count { |r| r[:status] == "failed" }
+    log "PostWriterJob complete: #{done_count}/#{@plan[:edits].length} succeeded, #{failed_count} failed"
+
+    notify_conversation!(done_count, failed_count)
+
+  rescue JobTimeout => e
+    log "PostWriterJob timed out after #{WRITER_TIMEOUT.in_minutes.to_i} minutes"
+    fail_job!(e)
+    raise
+  rescue => e
+    log "PostWriterJob failed: #{e.class}: #{e.message}"
+    fail_job!(e)
+    raise
+  end
+
+  private
+
+  def execute_edit(edit, llm, deadline)
+    case edit[:type].to_s
+    when "revise_section"
+      revise_section(edit, llm, deadline)
+    when "revise_full"
+      revise_full(edit, llm, deadline)
+    when "enhance_outline"
+      enhance_outline(edit)
+    when "source_audit"
+      run_source_audit
+    else
+      log "Unknown edit type: #{edit[:type]}, skipping"
+    end
+  end
+
+  def revise_section(edit, llm, deadline)
+    body = @post.structured_content&.dig("body") || ""
+    outline = @post.outline&.deep_symbolize_keys
+    sections = parse_sections(body)
+    idx = edit[:section_index].to_i
+
+    unless sections[idx]
+      raise "Section #{idx} not found (post has #{sections.length} sections)"
+    end
+
+    # Build revision prompt for this section
+    section_text = sections[idx][:content]
+    section_header = sections[idx][:header]
+    context_before = idx > 0 ? sections[idx - 1][:content].truncate(500) : ""
+    context_after = idx < sections.length - 1 ? sections[idx + 1][:content].truncate(500) : ""
+
+    prompt = <<~PROMPT
+      You are rewriting one section of a Garry's List blog post based on editorial direction.
+
+      ## Editorial Notes
+      #{edit[:editorial_notes]}
+
+      #{edit[:research_context].present? ? "## New Research to Incorporate\n#{edit[:research_context]}" : ""}
+
+      ## Section to Revise (Section #{idx}: #{section_header})
+      #{section_text}
+
+      ## Surrounding Context
+      #{context_before.present? ? "BEFORE this section:\n...#{context_before}\n" : ""}
+      #{context_after.present? ? "AFTER this section:\n#{context_after}...\n" : ""}
+
+      ## Full Outline
+      #{outline ? JSON.pretty_generate(outline) : "Not available"}
+
+      ## Rules
+      - Rewrite ONLY this section. Output the complete revised section text.
+      - Follow the editorial notes precisely.
+      - Preserve the section header (## #{section_header}).
+      - Match the voice and rhythm of surrounding sections.
+      - Preserve all existing source citations and links.
+      - Do NOT add section headers for other sections.
+      - Output ONLY the revised section text, nothing else.
+    PROMPT
+
+    response = llm.chat(
+      messages: [{ role: :user, content: prompt }],
+      thinking: { type: "enabled", budget_tokens: 8192 },
+      max_tokens: 8192
+    )
+
+    revised_text = response[:content]&.strip
+    raise "Empty response from LLM" if revised_text.blank?
+
+    # Replace section in body
+    new_body = replace_section(body, idx, sections, revised_text)
+    sc = @post.structured_content.dup
+    sc["body"] = new_body
+    @post.update_column(:structured_content, sc)
+    @post.reload
+  end
+
+  def revise_full(edit, llm, _deadline)
+    # Use the existing PostReviseService for full draft revision
+    @post.update_column(:user_prompt, edit[:editorial_notes])
+    @post.reload # update_column doesn't refresh in-memory — PostReviseService reads @post.user_prompt
+    PostReviseService.new(@post, llm: llm, processing_run: @processing_run).revise!
+    @post.reload
+  end
+
+  def enhance_outline(edit)
+    result = PostOutlineEnhancerService.new(@post).enhance!(
+      outline: @post.outline.deep_symbolize_keys,
+      feedback: edit[:editorial_notes],
+      research_context: @post.research_context || {}
+    )
+    @post.update_column(:outline, result[:enhanced_outline])
+    @post.reload
+  end
+
+  def run_source_audit
+    body = @post.structured_content&.dig("body")
+    return unless body.present?
+
+    result = SourceAuditService.new(
+      body,
+      existing_urls: @bundle.source_urls || [],
+      post_id: @post.id
+    ).audit
+
+    if result[:patched_body] != body
+      sc = @post.structured_content.dup
+      sc["body"] = result[:patched_body]
+      @post.update_column(:structured_content, sc)
+      @post.reload
+      log "Source audit: #{result[:audit][:claims_sourced]}/#{result[:audit][:claims_found]} claims sourced"
+    else
+      log "Source audit: no changes needed"
+    end
+  end
+
+  # Parse body into sections by ## headers
+  def parse_sections(body)
+    sections = []
+    current_header = nil
+    current_lines = []
+
+    body.lines.each do |line|
+      if line.match?(/^##\s+/)
+        if current_header || current_lines.any?
+          sections << { header: current_header, content: current_lines.join }
+        end
+        current_header = line.strip.sub(/^##\s+/, "")
+        current_lines = [line]
+      else
+        current_lines << line
+      end
+    end
+
+    # Last section
+    sections << { header: current_header, content: current_lines.join } if current_lines.any?
+    sections
+  end
+
+  # Replace a section by index in the body
+  def replace_section(body, idx, sections, new_text)
+    result_parts = []
+    sections.each_with_index do |section, i|
+      result_parts << (i == idx ? new_text : section[:content])
+    end
+    result_parts.join
+  end
+
+  def validate_plan
+    errors = []
+    errors << "Missing edits" unless @plan[:edits].is_a?(Array) && @plan[:edits].any?
+
+    (@plan[:edits] || []).each_with_index do |edit, i|
+      unless VALID_EDIT_TYPES.include?(edit[:type].to_s)
+        errors << "Edit #{i + 1}: invalid type '#{edit[:type]}'"
+      end
+      if edit[:type].to_s == "revise_section" && edit[:section_index].nil?
+        errors << "Edit #{i + 1}: revise_section requires section_index"
+      end
+    end
+
+    errors
+  end
+
+  def fail_job!(error)
+    error = RuntimeError.new(error) if error.is_a?(String)
+    Rails.logger.error("[PostWriterJob] Failed: #{error.message}")
+    @post.update!(generation_status: :failed,
+                  async_job_type: nil, async_job_started_at: nil)
+    fail_processing_run!(error: error) if @processing_run
+  end
+
+  def notify_conversation!(done_count, failed_count)
+    return unless @conversation_id
+
+    convo = ChatConversation.find_by(id: @conversation_id)
+    return unless convo
+
+    summary = if failed_count == 0
+      "Writer edits complete. All #{done_count} changes applied successfully. Review the updated post and let me know if you'd like further changes."
+    else
+      failed_steps = @results.select { |r| r[:status] == "failed" }.map { |r| "Step #{r[:step]} (#{r[:type]}): #{r[:error]}" }.join("\n")
+      "Writer edits partially complete. #{done_count}/#{done_count + failed_count} changes applied.\n\nFailed steps:\n#{failed_steps}\n\nReview the post and let me know how to proceed."
+    end
+
+    convo.add_assistant_message(summary, metadata: {
+      tool_calls: [{ name: "writer_job_complete", input: { results: @results, plan: @plan[:notes_summary] } }]
+    })
+  rescue => e
+    Rails.logger.warn("[PostWriterJob] Failed to notify conversation: #{e.message}")
+  end
+end
