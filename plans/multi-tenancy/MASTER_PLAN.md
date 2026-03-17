@@ -100,16 +100,15 @@ This is future work driven by RA's actual needs, not upfront architecture.
 |-------|------|--------|
 | [Phase 1](phase-1-outlets-and-layouts.md) | Outlet modules + shared layout | **Shipped** |
 | [Phase 1.5](phase-2-outlet-views.md) | RA views — dark magazine UI + GL contrast overrides | **Shipped** |
-| [Phase 2](phase-2-newsroom-model.md) | Newsroom model + newsroom_id on posts + admin newsroom switcher | **Shipped** |
-| Phase 3 | View data interface — boundary between outlets and app models | Directional — implementation TBD |
-| [Phase 4](phase-3-feature-gates.md) | Feature gates + newsroom roles | Directional — build when RA has a team |
-| [Phase 5](phase-4-system-admin.md) | System admin refactor | Directional — build when needed |
+| [Phase 2](phase-2-newsroom-model.md) | Newsroom model + newsroom_id on posts + admin newsroom switcher | Shipping (PR #552) |
+| Phase 3 | View data interface — boundary between outlets and app models | Directional — TBD |
+| [Phase 4](phase-4-features-and-roles.md) | Newsroom features (Superfeature) + roles + scoped admin | **Eng-reviewed** — ready to build |
 
-Each phase is independently shippable. Phases 2-4 are directional plans that will get eng-reviewed when implementation is close. Don't build Phases 3-4 before there are people to manage or features to gate.
+Phases 1–2 shipped. Phase 4 was eng-reviewed and CEO-reviewed (2026-03-17). Phase 3 (view data interface) is independent and can ship before or after Phase 4.
 
-### Two Admin Levels (Phase 3-4)
-- **System admin:** Manages all newsrooms, outlets, platform config. Cross-newsroom visibility. (What the current `/admin` becomes.)
-- **Newsroom admin:** Editors, authors, contributors scoped to one newsroom. Manages content, X threads, voices, pipeline for their newsroom only.
+### Archived plans
+- [phase-3-feature-gates.md](phase-3-feature-gates.md) — superseded by Phase 4
+- [phase-4-system-admin.md](phase-4-system-admin.md) — superseded by Phase 4
 
 ## Decision Log
 
