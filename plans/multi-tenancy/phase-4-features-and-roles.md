@@ -1,479 +1,200 @@
-# Phase 4: Newsroom Features & Roles
+# Phase 4: Authorization Layer
 
-**Status:** Plan
-**Depends on:** Phase 2 (Newsroom model + outlets) — shipping in PR #552
+**Status:** In progress
+**Depends on:** Phase 2 (Newsroom model + outlets) — shipped
 **Last updated:** 2026-03-17
 
 ## What We're Building
 
-A unified feature + authorization layer on `Newsroom`. Every admin capability is a "feature" — the newsroom controls whether it's available (on/off), and role logic within each feature controls what a user can do.
+A unified authorization layer where each admin capability is a plain Ruby class that answers three questions:
+1. **Feature gate:** Is this capability on for this newsroom? (`enabled?`)
+2. **Role check:** Can this user perform this action? (`create?`, `update?`, `destroy?`)
+3. **Scoping:** Which records come back? (`scope`)
+
+No gem. No DSL. ~14 lines per authorization class.
 
 **User outcome:** An RA editor logs into admin, sees only RA features (posts, threads, voices), can create/edit content in their newsroom, can't see GL data, can't see GL-only features (elections, memberships, chat). A system admin still sees everything.
 
 ## Core Concepts
 
-### Features live on the Newsroom
+### Authorization = the spine
+
+Authorization is not a bolt-on. It's the unifying concept for multi-tenancy:
 
 ```
-Current.newsroom.features.posts.enabled?     # is this feature on?
-Current.newsroom.features.posts.create?      # can this user create?
-Current.newsroom.features.elections.enabled?  # GL: true, RA: false
-Current.newsroom.features.elections.disabled? # GL: false, RA: true
+                 ┌─────────────────────────────┐
+                 │   PostsAuthorization         │
+                 │                              │
+                 │   enabled?  → feature gate   │
+                 │   create?   → role check     │
+                 │   scope     → record filter  │
+                 └─────────────────────────────┘
 ```
 
-The newsroom is the domain root. It has features (capability/permission API), posts (data), and members (people).
+Each authorization class inherits from `BaseAuthorization` and takes `(user, newsroom)`. System admins bypass role checks. Feature gates check the outlet's feature list.
 
-### Two layers in one API
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│  Current.newsroom.features.posts.create?                    │
-│                                                             │
-│  Layer 1: Is the feature ON for this newsroom?              │
-│           Superfeature plan class → enabled/disabled         │
-│           DB FeatureFlag can override (kill switch/rollout)  │
-│                                                             │
-│  Layer 2: Does this user have the right ROLE?               │
-│           NewsroomMembership → role hierarchy check          │
-│           System admins bypass                               │
-│                                                             │
-│  Both must pass → true                                      │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Feature = domain object
-
-Each feature is a class in `app/features/`. It encapsulates the on/off state (from the plan) and role-based action permissions (from the membership).
+### What's built (committed)
 
 ```
-app/features/
-  base_plan.rb              # defaults — content enabled, platform disabled
-  garrys_list_plan.rb       # GL overrides — enables platform features
-  root_access_plan.rb       # RA — inherits base, minimal overrides
-  posts_feature.rb          # role logic for posts
-  stories_feature.rb        # role logic for stories
-  x_threads_feature.rb      # role logic for threads
-  elections_feature.rb      # simple on/off (system admin only)
-  chat_feature.rb           # simple on/off (system admin only)
-  memberships_feature.rb    # simple on/off (system admin only)
-  ...
+app/authorizations/
+  base_authorization.rb       # role_at_least?, feature_enabled?, system_admin?
+  posts_authorization.rb      # first concrete authorization (~14 LOC)
+
+app/controllers/concerns/
+  authorizable.rb             # authorize(Klass, :action?) concern for controllers
+
+app/models/
+  newsroom_membership.rb      # enum role, HIERARCHY, role_at_least?
 ```
 
-### Outlet stays pure presentation
+### How it works in a controller
 
-`Current.outlet` = hostname, logo, colors, view path. Unchanged.
-`Current.newsroom` = data, features, roles, content. Where the new work lives.
-
-## Architecture
-
-```
-Request (hostname)
-     │
-     ▼
-Current.outlet = Outlets::GarrysList     ← presentation (unchanged)
-Current.newsroom = Newsroom#1            ← data + auth
-     │
-     ├─► Current.newsroom.features       ← plan + role checks
-     │     .posts.enabled?                    feature on?
-     │     .posts.create?                     user can create?
-     │     .elections.disabled?               feature off for RA
-     │
-     ├─► Current.newsroom.posts           ← data (just Rails)
-     │
-     └─► Current.newsroom.members         ← people with roles
-```
-
-### Admin controller flow
-
-```
-Admin::BaseController
-  before_action :require_admin_access    ← system admin OR has membership
-  before_action :set_admin_newsroom      ← from session, scoped to user's newsrooms
-     │
-     ▼
-Admin::PostsController
+```ruby
+# app/controllers/admin/posts_controller.rb
+class Admin::PostsController < Admin::BaseController
   def index
-    raise NotAuthorizedError unless Current.newsroom.features.posts.enabled?
-    @posts = Current.newsroom.posts.newest_first
+    auth = authorize(PostsAuthorization)     # builds from Current.user + Current.newsroom
+    @posts = auth.scope.order(created_at: :desc)
   end
 
   def create
-    raise NotAuthorizedError unless Current.newsroom.features.posts.create?
-    @post = Current.newsroom.posts.new(post_params)
+    authorize(PostsAuthorization, :create?)  # raises NotAuthorizedError if denied
+    @post = Post.new(post_params)
     ...
   end
+end
 ```
 
-### Sidebar nav
+### Authorization class anatomy
+
+```ruby
+class PostsAuthorization < BaseAuthorization
+  def enabled? = feature_enabled?(:posts)     # checks outlet.features array
+  def index?   = role_at_least?(:contributor)  # system admin bypasses
+  def show?    = role_at_least?(:contributor)
+  def create?  = role_at_least?(:author)
+  def update?  = role_at_least?(:editor)
+  def destroy? = role_at_least?(:owner)
+
+  def scope
+    Post.where(newsroom: newsroom)
+  end
+end
+```
+
+### Sidebar nav (current stopgap)
 
 ```erb
-<%# Admin sidebar — driven by features %>
-<% if Current.newsroom.features.posts.enabled? %>
-  <%= link_to "Posts", admin_posts_path %>
-<% end %>
-<% if Current.newsroom.features.stories.enabled? %>
-  <%= link_to "Stories", admin_stories_path %>
-<% end %>
-<% if Current.newsroom.features.elections.enabled? %>
-  <%= link_to "Elections", admin_elections_path %>
+<% if newsroom_feature?(:memberships) %>
+  <%= admin_nav_link "Inbox", ... %>
+  <%= admin_nav_link "Members", ... %>
 <% end %>
 ```
+
+`newsroom_feature?` is a helper that checks `Current.newsroom.outlet.features`. This works but should eventually be replaced by authorization objects for consistency.
 
 ## Data Model
 
-### newsroom_memberships table
-
-```ruby
-create_table :newsroom_memberships do |t|
-  t.references :user, null: false, foreign_key: true
-  t.references :newsroom, null: false, foreign_key: true
-  t.string :role, null: false
-  t.timestamps
-end
-add_index :newsroom_memberships, [:user_id, :newsroom_id], unique: true
-```
-
-Seed: all existing admins get `owner` role in all newsrooms.
-
-### NewsroomMembership model
+### NewsroomMembership (built)
 
 ```ruby
 class NewsroomMembership < ApplicationRecord
-  ROLES = %w[owner editor author contributor].freeze  # most → least privileged
+  HIERARCHY = %w[owner editor author contributor].freeze
 
   belongs_to :user
   belongs_to :newsroom
 
-  validates :role, presence: true, inclusion: { in: ROLES }
+  enum :role, HIERARCHY.index_by(&:itself)  # Rails enum on string column
+  validates :role, presence: true
   validates :user_id, uniqueness: { scope: :newsroom_id }
-  validate :at_least_one_owner_remains, on: :destroy
+  before_destroy :ensure_at_least_one_owner_remains
 
   def role_at_least?(minimum_role)
-    idx = ROLES.index(role)
-    min_idx = ROLES.index(minimum_role.to_s)
+    idx = HIERARCHY.index(role)
+    min_idx = HIERARCHY.index(minimum_role.to_s)
     return false unless idx && min_idx
     idx <= min_idx
   end
-
-  private
-
-  def at_least_one_owner_remains
-    if role == "owner" && newsroom.newsroom_memberships.where(role: "owner").count <= 1
-      errors.add(:base, "Newsroom must have at least one owner")
-    end
-  end
 end
 ```
 
-### Associations
+### Role hierarchy
 
-```ruby
-# user.rb
-has_many :newsroom_memberships, dependent: :destroy
-has_many :newsrooms, through: :newsroom_memberships
+| Role | Posts | Stories | Threads | Voices | Manage roles |
+|------|-------|---------|---------|--------|-------------|
+| owner | CRUD | CRUD | CRUD | CRUD | Yes |
+| editor | CRU | CRU | CRU | CRU | No |
+| author | CR | CR | CR | CR | No |
+| contributor | R | R | R | R | No |
 
-# newsroom.rb
-has_many :newsroom_memberships, dependent: :destroy
-has_many :members, through: :newsroom_memberships, source: :user
+System admin (`user.admin?`) bypasses all role checks.
 
-def features
-  @features ||= feature_plan.new(user: Current.user, newsroom: self)
-end
+### Resource ownership model
 
-private
+Most resources are **user-owned**, not newsroom-owned:
+- X accounts → belong to users
+- Writing voices → belong to users
+- Newsrooms **subscribe** to user resources via join tables
 
-def feature_plan
-  "#{outlet_module}Plan".constantize
-end
-```
-
-## Feature Classes
-
-### Plan classes (Superfeature)
-
-```ruby
-# app/features/base_plan.rb
-class BasePlan < Superfeature::Plan
-  attr_reader :user, :newsroom
-
-  def initialize(user:, newsroom:)
-    @user = user
-    @newsroom = newsroom
-  end
-
-  # Content features — enabled by default
-  def posts       = PostsFeature.new(user:, newsroom:)
-  def stories     = StoriesFeature.new(user:, newsroom:)
-  def x_threads   = XThreadsFeature.new(user:, newsroom:)
-  def digests     = DigestsFeature.new(user:, newsroom:)
-  def voices      = VoicesFeature.new(user:, newsroom:)
-
-  # Platform features — disabled by default (system admin only)
-  def elections   = ElectionsFeature.new(user:, newsroom:, plan_enabled: false)
-  def chat        = ChatFeature.new(user:, newsroom:, plan_enabled: false)
-  def memberships = MembershipsFeature.new(user:, newsroom:, plan_enabled: false)
-  def inbox       = InboxFeature.new(user:, newsroom:, plan_enabled: false)
-  def ip_blocks   = IpBlocksFeature.new(user:, newsroom:, plan_enabled: false)
-end
-
-# app/features/garrys_list_plan.rb
-class GarrysListPlan < BasePlan
-  def elections   = ElectionsFeature.new(user:, newsroom:, plan_enabled: true)
-  def chat        = ChatFeature.new(user:, newsroom:, plan_enabled: true)
-  def memberships = MembershipsFeature.new(user:, newsroom:, plan_enabled: true)
-  def inbox       = InboxFeature.new(user:, newsroom:, plan_enabled: true)
-  def ip_blocks   = IpBlocksFeature.new(user:, newsroom:, plan_enabled: true)
-end
-
-# app/features/root_access_plan.rb
-class RootAccessPlan < BasePlan
-  # Inherits base — content features enabled, platform features disabled
-end
-```
-
-### Content feature class (role-aware)
-
-```ruby
-# app/features/posts_feature.rb
-class PostsFeature
-  def initialize(user:, newsroom:, plan_enabled: true)
-    @user = user
-    @newsroom = newsroom
-    @plan_enabled = plan_enabled
-  end
-
-  def enabled?  = @plan_enabled && (system_admin? || role_at_least?(:contributor))
-  def disabled? = !enabled?
-  def create?   = @plan_enabled && (system_admin? || role_at_least?(:author))
-  def edit?     = @plan_enabled && (system_admin? || role_at_least?(:editor))
-  def destroy?  = @plan_enabled && (system_admin? || role_at_least?(:owner))
-
-  private
-
-  def system_admin? = @user&.admin?
-
-  def membership
-    return @membership if defined?(@membership)
-    @membership = @user&.newsroom_memberships&.find_by(newsroom: @newsroom)
-  end
-
-  def role_at_least?(minimum)
-    membership&.role_at_least?(minimum) || false
-  end
-end
-```
-
-### Platform feature class (system admin only)
-
-```ruby
-# app/features/elections_feature.rb
-class ElectionsFeature
-  def initialize(user:, newsroom:, plan_enabled: true)
-    @user = user
-    @plan_enabled = plan_enabled
-  end
-
-  def enabled?  = @plan_enabled && @user&.admin?
-  def disabled? = !enabled?
-
-  # Platform features don't have granular actions
-  # If you can see it, you can use it
-  def create?  = enabled?
-  def edit?    = enabled?
-  def destroy? = enabled?
-end
-```
-
-### DB overrides (feature flags as kill switches)
-
-```ruby
-# Code default:  BasePlan says elections = disabled for RA
-# DB override:   FeatureFlag(newsroom: ra, name: "elections", enabled: true)
-# Result:        elections enabled for RA (gradual rollout)
-
-# Code default:  GarrysListPlan says chat = enabled
-# DB override:   FeatureFlag(newsroom: gl, name: "chat", enabled: false)
-# Result:        chat disabled for GL (kill switch during incident)
-```
-
-This layer is future work — the plan classes are sufficient to start. DB overrides can be added when needed without changing the API.
-
-## Controller Integration
-
-### Admin::BaseController
-
-```ruby
-class Admin::BaseController < ApplicationController
-  before_action :require_admin_access
-  before_action :set_admin_newsroom
-  before_action :set_nav_counts
-  layout "admin"
-
-  private
-
-  def require_admin_access
-    unless current_user&.admin? || current_user&.newsroom_memberships&.exists?
-      redirect_to root_path, alert: "You are not authorized to access this page."
-    end
-  end
-
-  def set_admin_newsroom
-    if current_user.admin?
-      if session[:admin_newsroom_id].present?
-        Current.newsroom = Newsroom.find_by(id: session[:admin_newsroom_id]) || Current.newsroom
-      end
-      @newsrooms = Newsroom.order(:name)
-    else
-      user_newsrooms = current_user.newsrooms.order(:name)
-      if session[:admin_newsroom_id].present? && user_newsrooms.exists?(id: session[:admin_newsroom_id])
-        Current.newsroom = Newsroom.find(session[:admin_newsroom_id])
-      else
-        Current.newsroom ||= user_newsrooms.first
-      end
-      @newsrooms = user_newsrooms
-    end
-  end
-
-  def authorize_feature!(feature_method)
-    feature = Current.newsroom.features.send(feature_method)
-    raise PolicyAuthorization::NotAuthorizedError unless feature.enabled?
-    feature
-  end
-
-  def deny_access
-    Rails.logger.info("[Auth] Denied user #{current_user&.id} access — redirecting")
-    redirect_to root_path, alert: "You are not authorized to access this page."
-  end
-end
-```
-
-### Content controller example
-
-```ruby
-class Admin::PostsController < Admin::BaseController
-  before_action :ensure_posts_feature
-
-  def index
-    @posts = Current.newsroom.posts.newest_first
-    @pagy, @posts = pagy(@posts, limit: 20)
-  end
-
-  def create
-    raise PolicyAuthorization::NotAuthorizedError unless @feature.create?
-    @post = Current.newsroom.posts.new(post_params)
-    @post.author = current_user
-    ...
-  end
-
-  def destroy
-    raise PolicyAuthorization::NotAuthorizedError unless @feature.destroy?
-    @post = Current.newsroom.posts.find(params[:id])
-    ...
-  end
-
-  private
-
-  def ensure_posts_feature
-    @feature = authorize_feature!(:posts)
-  end
-
-  def set_post
-    # Scoped to newsroom — prevents cross-newsroom IDOR
-    @post = if current_user.admin?
-              Post.find(params[:id])
-            else
-              Current.newsroom.posts.find(params[:id])
-            end
-  end
-end
-```
-
-## Sidebar Nav
-
-```erb
-<%# app/views/layouts/admin.html.erb — nav section %>
-
-<%# Content features %>
-<% if Current.newsroom.features.posts.enabled? %>
-  <%= admin_nav_link "Posts", admin_posts_path, icon: "newspaper" %>
-<% end %>
-<% if Current.newsroom.features.stories.enabled? %>
-  <%= admin_nav_link "Stories", admin_stories_path, icon: "book-open" %>
-<% end %>
-<% if Current.newsroom.features.x_threads.enabled? %>
-  <%= admin_nav_link "X Threads", admin_x_threads_path, icon: "message-square" %>
-<% end %>
-<% if Current.newsroom.features.digests.enabled? %>
-  <%= admin_nav_link "Digests", admin_digests_path, icon: "mail" %>
-<% end %>
-
-<%# Platform features (system admin only when enabled) %>
-<% if Current.newsroom.features.memberships.enabled? %>
-  <%= admin_nav_link "Members", admin_memberships_path, icon: "users" %>
-<% end %>
-<% if Current.newsroom.features.elections.enabled? %>
-  <%= admin_nav_link "Elections", admin_elections_path, icon: "vote" %>
-<% end %>
-<% if Current.newsroom.features.chat.enabled? %>
-  <%= admin_nav_link "Chat", admin_chats_path, icon: "message-circle" %>
-<% end %>
-```
+Only `posts` has `newsroom_id` as a direct FK. Authorization for user-owned resources checks user membership, not a newsroom FK on the resource.
 
 ## Controller Classification
 
-| Controller | Feature | Scoping | Who sees it |
+| Controller | Authorization class | Scoping | Who sees it |
 |---|---|---|---|
-| PostsController | `posts` | `Current.newsroom.posts` | contributor+ |
-| StoriesController | `stories` | `Current.newsroom` scoped | author+ |
-| XThreadsController | `x_threads` | `Current.newsroom` scoped | author+ |
-| DigestsController | `digests` | `Current.newsroom` scoped | editor+ |
-| VoicesController | `voices` | `Current.newsroom` scoped | editor+ |
-| MembershipsController | `memberships` | platform-wide | system admin |
-| ElectionsController | `elections` | shared data | system admin |
-| ChatsController | `chat` | platform-wide | system admin |
-| InboxController | `inbox` | platform-wide | system admin |
-| IpBlocksController | `ip_blocks` | platform-wide | system admin |
+| PostsController | `PostsAuthorization` | `Post.where(newsroom:)` | contributor+ |
+| StoriesController | `StoriesAuthorization` | TBD | author+ |
+| XThreadsController | `XThreadsAuthorization` | TBD | author+ |
+| DigestsController | `DigestsAuthorization` | newsroom-scoped | editor+ |
+| VoicesController | `VoicesAuthorization` | user-owned, newsroom-subscribed | editor+ |
+| MembershipsController | `MembershipsAuthorization` | GL-only feature | system admin |
+| ElectionsController | `ElectionsAuthorization` | GL-only feature | system admin |
+| ChatsController | `ChatsAuthorization` | GL-only feature | system admin |
+| InboxController | `InboxAuthorization` | GL-only feature | system admin |
 | DashboardController | — | per-newsroom stats | all with access |
 | NewsroomMembershipsController | — | NEW | owner+ per newsroom |
 
-## Commit Plan
+## What's Done
 
-### Commit 1: Migration + NewsroomMembership model
-- Migration: `newsroom_memberships` table + seed admins as owners
-- `NewsroomMembership` model with role hierarchy, validations, last-owner guard
-- Associations on `User` and `Newsroom`
-- Fixtures + model tests
+### Commit: NewsroomMembership model with role hierarchy
+- Migration: `newsroom_memberships` table with seed (admins → owners)
+- Model with Rails enum, role hierarchy, last-owner guard
+- Associations on User and Newsroom
+- Fixtures + 10 model tests
 
-### Commit 2: Superfeature gem + plan classes
-- Add `superfeature` to Gemfile
-- `app/features/base_plan.rb`, `garrys_list_plan.rb`, `root_access_plan.rb`
-- `Newsroom#features` method
-- Plan tests
+### Commit: Authorization layer (BaseAuthorization + PostsAuthorization + Authorizable)
+- `app/authorizations/base_authorization.rb` — role checking, feature checking, system admin bypass
+- `app/authorizations/posts_authorization.rb` — first concrete authorization
+- `app/controllers/concerns/authorizable.rb` — `authorize(Klass, :action?)` for controllers
+- `Admin::BaseController` includes `Authorizable`
+- PostsController uses `authorize(PostsAuthorization).scope` for all 5 post listing methods
+- Sidebar gated via `newsroom_feature?` helper
+- 11 authorization tests (role hierarchy, system admin, no membership, nil user, scope)
 
-### Commit 3: Feature domain classes
-- `app/features/posts_feature.rb` and other content features
-- `app/features/elections_feature.rb` and other platform features
-- Feature class tests (each role level, system admin bypass, plan disabled)
+## What Remains
 
-### Commit 4: Admin::BaseController integration
-- `require_admin_access` replaces `require_admin`
-- `set_admin_newsroom` scopes for non-admins
-- `authorize_feature!` helper
-- Deny access logging
-- Integration tests: system admin unchanged, editor sees only their newsroom
+### Commit A: Admin::BaseController access gate
+- Replace `before_action :require_admin` with `require_admin_access`
+- System admin OR has any newsroom membership → access granted
+- `set_admin_newsroom` scopes newsroom list for non-admins
+- Non-admin users only see/switch to their newsrooms
 
-### Commit 5: Migrate content controllers
-- PostsController, StoriesController, XThreadsController, DigestsController
-- `ensure_*_feature` before_action on each
-- Scoped record lookups (`Current.newsroom.posts.find` for non-admins)
+### Commit B: Wire remaining content controllers
+- `StoriesAuthorization`, `XThreadsAuthorization`, `DigestsAuthorization`, `VoicesAuthorization`
+- Each controller gets `authorize(XxxAuthorization)` calls
 - Integration tests for each
 
-### Commit 6: Sidebar nav driven by features
-- Admin layout nav checks `Current.newsroom.features.*.enabled?`
-- Non-admin users see only relevant nav items
-- View tests
+### Commit C: GL-only platform authorizations
+- `MembershipsAuthorization`, `ElectionsAuthorization`, `ChatsAuthorization`, `InboxAuthorization`
+- These return `enabled? = false` for RA (feature not in outlet list)
+- Replace `newsroom_feature?` sidebar helpers with authorization checks
 
-### Commit 7: Membership management UI
+### Commit D: Sidebar nav driven by authorization
+- Admin layout nav checks authorization `enabled?` instead of `newsroom_feature?`
+- Non-admin users see only relevant nav items
+- Remove `newsroom_feature?` stopgap helper
+
+### Commit E: Membership management UI
 - `Admin::NewsroomMembershipsController` — add/remove/change roles
 - Simple admin page: list members, role dropdown, add by email
 - Only accessible to owners of that newsroom (or system admin)
@@ -485,13 +206,13 @@ end
 - Per-record authorization ("can user edit THIS specific post" — only newsroom-level)
 - Audit trail for role changes
 - API token scoping
-- Per-newsroom admin dashboard stats
+- User-owned resource subscription management (X accounts, voices → newsrooms)
 
 ## Verification
 
 1. All existing tests pass (system admins work identically)
-2. NewsroomMembership: validations, role hierarchy, last-owner guard
-3. Feature classes: each role level, system admin bypass, plan enabled/disabled
+2. NewsroomMembership: validations, role hierarchy, last-owner guard ✅
+3. Authorization classes: each role level, system admin bypass, feature gates ✅ (posts done)
 4. Integration: editor user accesses admin, sees only their newsroom features/content
 5. Integration: editor cannot access other newsroom's posts by ID
 6. Integration: system admin still sees everything, can switch newsrooms
