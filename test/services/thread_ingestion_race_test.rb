@@ -19,6 +19,7 @@ class ThreadIngestionRaceTest < ActiveSupport::TestCase
   setup do
     @garry = XAccount.create!(username: "race_test_#{SecureRandom.hex(4)}")
     @admin = User.create!(email_address: "race_test_#{SecureRandom.hex(4)}@example.com", password: "password123", admin: true)
+    @newsroom = Newsroom.first || Newsroom.create!(name: "Test", slug: "test", outlet_module: "GarrysList")
     @test_urls = []
   end
 
@@ -168,10 +169,10 @@ class ThreadIngestionRaceTest < ActiveSupport::TestCase
     @test_urls << source.source_url
     bundle = ContentBundle.create!(bundle_type: "thread", root_content_source: source, post_worthy: true)
 
-    post1 = Post.new(title: "Post 1", author: @admin, content_bundle: bundle)
+    post1 = Post.new(title: "Post 1", author: @admin, content_bundle: bundle, newsroom: @newsroom)
     post1.save(validate: false)
 
-    post2 = Post.new(title: "Post 2", author: @admin, content_bundle: bundle)
+    post2 = Post.new(title: "Post 2", author: @admin, content_bundle: bundle, newsroom: @newsroom)
     assert_raises(ActiveRecord::RecordNotUnique) { post2.save(validate: false) }
 
     assert_equal 1, Post.where(content_bundle: bundle).count
