@@ -1,3 +1,9 @@
+---
+status: in_progress
+branch: bradgessler/features-and-roles
+depends_on: bradgessler/outlets
+---
+
 # Phase 4: Authorization Layer
 
 **Status:** In progress

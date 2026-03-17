@@ -1,3 +1,9 @@
+---
+status: archived
+branch: n/a
+superseded_by: phase-4-features-and-roles.md
+---
+
 # Phase 4: System Admin Refactor
 
 **Goal:** The current `/admin` panel becomes a system-level admin that manages all newsrooms, outlets, and platform config. Distinct from the newsroom-level admin (Phase 3).

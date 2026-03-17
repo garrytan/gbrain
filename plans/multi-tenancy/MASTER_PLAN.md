@@ -100,15 +100,15 @@ This is future work driven by RA's actual needs, not upfront architecture.
 
 ## Phase Overview
 
-| Phase | What | Status |
-|-------|------|--------|
-| [Phase 1](phase-1-outlets-and-layouts.md) | Outlet modules + shared layout | **Shipped** |
-| [Phase 1.5](phase-2-outlet-views.md) | RA views — dark magazine UI + GL contrast overrides | **Shipped** |
-| [Phase 2](phase-2-newsroom-model.md) | Newsroom model + newsroom_id on posts + admin newsroom switcher | **Shipped** |
-| Phase 3 | View data interface — boundary between outlets and app models | Directional — TBD |
-| [Phase 4](phase-4-features-and-roles.md) | Authorization layer (roles + feature gates + scoping) | **In progress** — core built, wiring remaining controllers |
+| Phase | What | Branch | Status |
+|-------|------|--------|--------|
+| [Phase 1](phase-1-outlets-and-layouts.md) | Outlet modules + shared layout | `bradgessler/outlets` | **Shipped** |
+| [Phase 1.5](phase-2-outlet-views.md) | RA views — dark magazine UI + GL contrast overrides | `bradgessler/outlets` | **Shipped** |
+| [Phase 2](phase-2-newsroom-model.md) | Newsroom model + newsroom_id on posts + admin newsroom switcher | `bradgessler/outlets` | **Shipped** |
+| Phase 3 | View data interface — boundary between outlets and app models | TBD | Directional — TBD |
+| [Phase 4](phase-4-features-and-roles.md) | Authorization layer (roles + feature gates + scoping) | `bradgessler/features-and-roles` | **In progress** |
 
-Phases 1–2 shipped. Phase 4 core is built (NewsroomMembership, BaseAuthorization, PostsAuthorization, Authorizable concern, PostsController wired). Remaining: wire other admin controllers, BaseController access gate, membership management UI. Phase 3 (view data interface) is independent.
+`features-and-roles` stacks on top of `outlets` (outlets + 5 commits). The mega PR will include both — deploy gates are per-commit, not per-branch.
 
 ### Archived plans
 - [phase-3-feature-gates.md](phase-3-feature-gates.md) — superseded by Phase 4

@@ -1,3 +1,8 @@
+---
+status: shipped
+branch: bradgessler/outlets
+---
+
 # Phase 2c: Newsroom Model
 
 **Goal:** Posts have an owner. Admins can assign posts to a newsroom. Homepage shows posts for the current outlet's newsroom.

@@ -1,3 +1,9 @@
+---
+status: archived
+branch: n/a
+superseded_by: phase-4-features-and-roles.md
+---
+
 # Phase 3: Feature Gates + Newsroom Roles
 
 **Goal:** RA only exposes its features. Newsroom-level roles enable RA to have its own editors/authors without system admin access.

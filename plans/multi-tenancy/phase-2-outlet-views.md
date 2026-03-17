@@ -1,3 +1,8 @@
+---
+status: shipped
+branch: bradgessler/outlets
+---
+
 # Phase 2: Outlet Views — Root Access UI
 
 **Goal:** Build RA's distinct visual identity. Dark magazine aesthetic (Wired/TechCrunch reference), own layout, homepage, article pages, navbar. Same content, completely different presentation.

@@ -1,3 +1,8 @@
+---
+status: shipped
+branch: bradgessler/outlets
+---
+
 # Phase 1: Outlet Modules + Shared Layout
 
 **Goal:** Prove that the same content renders through two different presentations. Zero data-layer changes.
