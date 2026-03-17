@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.26.1.0] - 2026-03-17
+
+### Changed
+- **Welcome email rewrite** — Rewrote the welcome email from a 150-400 word, 6-section AI-sounding newsletter into a ~55-word terse conversation starter. Short fragment reference ("14 months for a permit. Insane."), one direct question, "just reply here." No articles, no signoff, no preferences link. Real user feedback: "I lost interest the moment I read the first two lines and realized its AI."
+
+### Removed
+- Article fetching and personalization from welcome emails (ContentRelevanceService, trending posts)
+- Delay acknowledgment ("sorry for the delay") from welcome emails
+- Signoff block (-Garry, Founder, garryslist.org) and PS preferences link from welcome email body
+- `article_relevance` eval criterion and `has_signoff` eval expectation
+
 ## [1.26.0.3] - 2026-03-17
 
 ### Changed

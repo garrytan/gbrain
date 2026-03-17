@@ -287,8 +287,6 @@ class WelcomeEmailEvalRunner
       evaluate_body_contains(expectation, result[:body])
     when "body_not_contains"
       evaluate_body_not_contains(expectation, result[:body])
-    when "has_signoff"
-      evaluate_has_signoff(result[:body])
     when "quality_check"
       evaluate_quality_check(expectation, result)
     else
@@ -329,27 +327,6 @@ class WelcomeEmailEvalRunner
 
     { type: "body_not_contains", error: "Body contains banned patterns",
       found: found }
-  end
-
-  def evaluate_has_signoff(body)
-    failures = []
-    text = body.to_s
-
-    unless text.include?("-Garry") || text.include?("- Garry")
-      failures << "Missing '-Garry' sign-off"
-    end
-
-    unless text.include?("Founder, garryslist.org") || text.include?("Founder, Garry's List")
-      failures << "Missing 'Founder, garryslist.org' line after sign-off"
-    end
-
-    unless text.include?("garryslist.org/account") || text.include?("change how often")
-      failures << "Missing email preferences link (garryslist.org/account)"
-    end
-
-    return nil if failures.empty?
-
-    { type: "has_signoff", error: failures.join("; ") }
   end
 
   def evaluate_quality_check(expectation, result)
