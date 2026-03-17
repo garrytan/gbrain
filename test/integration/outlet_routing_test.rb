@@ -9,9 +9,9 @@ class Outlets::RoutingTest < Outlets::IntegrationTestCase
     host! outlet.host if outlet
   end
 
-  test "hostname sets Current.outlet" do
+  test "hostname resolves correct outlet" do
     get root_path
-    assert_equal outlet, Current.outlet
+    assert_select 'meta[property="og:site_name"][content=?]', outlet.site_name
   end
 
   test "homepage title contains site_name" do
@@ -65,7 +65,7 @@ class OutletFallbackRoutingTest < ActionDispatch::IntegrationTest
   test "unknown hostname falls back to GarrysList" do
     host! "unknown.example.com"
     get root_path
-    assert_equal Outlets::GarrysList, Current.outlet
+    assert_select 'meta[property="og:site_name"][content=?]', Outlets::GarrysList.site_name
   end
 end
 
