@@ -8,6 +8,8 @@
 # │ has_many :posts                │          │ host, features, etc. │
 # └────────────────────────────────┘          └─────────────────────┘
 class Newsroom < ApplicationRecord
+  has_many :newsroom_memberships, dependent: :destroy
+  has_many :members, through: :newsroom_memberships, source: :user
   has_many :posts
 
   validates :name, presence: true

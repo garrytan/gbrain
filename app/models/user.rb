@@ -8,6 +8,8 @@ class User < ApplicationRecord
   has_neighbors :profile_embedding
   validates :avatar, content_type: %w[image/png image/jpeg image/gif image/webp]
 
+  has_many :newsroom_memberships, dependent: :destroy
+  has_many :newsrooms, through: :newsroom_memberships
   has_many :sessions, dependent: :destroy
   has_many :linked_emails, dependent: :destroy
   has_many :login_events, dependent: :destroy
