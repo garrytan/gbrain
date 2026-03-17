@@ -395,6 +395,76 @@ describe('AdminPostActions', () => {
     });
   });
 
+  describe('Pending context column hiding', () => {
+    it('hides analytics columns and shows "Generated on" in pending context', async () => {
+      const { channels: _, ...postWithoutChannels } = mockPost;
+      const draftPost = { ...postWithoutChannels, status: 'draft' as const };
+      await renderTable([draftPost], 'pending');
+
+      await waitFor(() => {
+        // Should NOT have these headers
+        expect(screen.queryByText('Channels')).not.toBeInTheDocument();
+        expect(screen.queryByText('7d Views')).not.toBeInTheDocument();
+        expect(screen.queryByText('Total Views')).not.toBeInTheDocument();
+        expect(screen.queryByText('7d Time')).not.toBeInTheDocument();
+        expect(screen.queryByText('Time on Page')).not.toBeInTheDocument();
+
+        // Should show "Generated on" instead of "Published"
+        expect(screen.queryByText('Published')).not.toBeInTheDocument();
+        expect(screen.getByText('Generated on')).toBeInTheDocument();
+
+        // Should still have these headers
+        expect(screen.getByText('Fact Check')).toBeInTheDocument();
+        expect(screen.getByText('Status')).toBeInTheDocument();
+      });
+    });
+
+    it('shows all columns in published context', async () => {
+      const hiddenPost = { ...mockPost, status: 'hidden' as const };
+      await renderTable([hiddenPost], 'published');
+
+      await waitFor(() => {
+        expect(screen.getByText('Channels')).toBeInTheDocument();
+        expect(screen.getByText('7d Views')).toBeInTheDocument();
+        expect(screen.getByText('Total Views')).toBeInTheDocument();
+        expect(screen.getByText('Published')).toBeInTheDocument();
+        expect(screen.queryByText('Generated on')).not.toBeInTheDocument();
+      });
+    });
+  });
+
+  describe('Bookmarked filter position', () => {
+    const pendingPost = {
+      ...mockPost,
+      status: 'draft' as const,
+      generation_tier: 'quick',
+    };
+
+    it('renders Bookmarked pill before tier pills', async () => {
+      const { AdminPostTable } = await import('../AdminPostActions');
+      render(
+        <AdminPostTable
+          initialPosts={[pendingPost]}
+          context="pending"
+          csrfToken={mockCsrfToken}
+          serverTierFilter={'all' as any}
+          serverBookmarkedFilter={false}
+          serverTierCounts={{ all: 5, quick: 5, lfg: 0, mega: 0, lfg_mega: 0 }}
+          serverBookmarkedCount={2}
+        />
+      );
+
+      await waitFor(() => {
+        const buttons = screen.getAllByRole('button');
+        const bookmarkedIdx = buttons.findIndex(b => b.textContent?.includes('Bookmarked'));
+        const allIdx = buttons.findIndex(b => b.textContent?.includes('All ('));
+        expect(bookmarkedIdx).toBeGreaterThanOrEqual(0);
+        expect(allIdx).toBeGreaterThanOrEqual(0);
+        expect(bookmarkedIdx).toBeLessThan(allIdx);
+      });
+    });
+  });
+
   describe('Fact check approve warning', () => {
     it('approve with pending fact-check shows confirm dialog', async () => {
       const draftPost = {

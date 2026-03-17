@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.26.0.3] - 2026-03-17
+
+### Changed
+- **Pending posts admin** — Hide irrelevant columns (Channels, 7d Views, Total Views, 7d Time, Time on Page) since pending posts have no analytics data. Rename "Published" header to "Generated on".
+- **Bookmarked filter** — Move bookmark filter pills (All Bookmarked + folder pills) to leftmost position in filter bar, before tier pills.
+- **Pending posts data** — Stop sending unused analytics and channel data in JSON serialization; remove `:channels` eager load from pending query.
+
 ## [1.26.0.2] - 2026-03-17
 
 ### Added

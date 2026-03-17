@@ -1016,7 +1016,7 @@ class Admin::PostsController < Admin::BaseController
   # for filter state (@tier_filter, @bookmarked_filter, @author_filter,
   # @filter_counts, @bookmarked_count) used by the view.
   def pending_filtered_posts
-    posts = Post.pending_review.newest_first.includes(:author, :content_bundle, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = Post.pending_review.newest_first.includes(:author, :content_bundle, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
 
     if params[:author_id].present?
       @author_filter = User.find_by(id: params[:author_id])
