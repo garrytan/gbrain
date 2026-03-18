@@ -3,7 +3,7 @@ set -e
 
 # Workspace setup script — works for both Conductor workspaces and Claude Code worktrees.
 # Creates isolated database, copies credentials, sets up test lanes.
-# For Claude Code worktrees: also restores prod backup and writes launch.json.
+# Always restores latest prod backup. For worktrees: also writes launch.json.
 #
 #   ┌─────────────────────────┐
 #   │ Copy credential keys    │  (walk up from pwd to find keys)
@@ -29,17 +29,18 @@ set -e
 #   │ Setup test lanes        │  (calls bin/setup-test-lanes)
 #   └────────┬────────────────┘
 #            ▼
+#   ┌─────────────────────────┐
+#   │ Restore prod DB         │  CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]"
+#   ├─────────────────────────┤
+#   │ Re-migrate              │  bin/rails db:migrate (bring to branch HEAD)
+#   └────────┬────────────────┘
+#            ▼
 #      ┌─────────────┐
 #      │ worktree?   │  auto-detect: pwd contains /.claude/worktrees/
 #      └──┬──────┬───┘
 #    YES  │      │ NO
 #         ▼      ▼
 #   ┌───────────┐  Done
-#   │ Restore   │  CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]"
-#   │ prod DB   │
-#   ├───────────┤
-#   │ Re-migrate│  bin/rails db:migrate (bring to branch HEAD)
-#   ├───────────┤
 #   │ Write     │  hash(worktree_name) % 1000 + 4000
 #   │launch.json│
 #   └───────────┘
@@ -47,15 +48,12 @@ set -e
 # Usage:
 #   bin/setup-workspace              # Auto-detect name from pwd
 #   bin/setup-workspace my-name      # Explicit name
-#   bin/setup-workspace --restore    # Force prod backup restore (even outside worktree)
 
 WORKSPACE_NAME=""
-FORCE_RESTORE=0
 
 # Parse arguments
 for arg in "$@"; do
   case "$arg" in
-    --restore) FORCE_RESTORE=1 ;;
     -*) echo "Unknown flag: $arg"; exit 1 ;;
     *) WORKSPACE_NAME="$arg" ;;
   esac
@@ -236,20 +234,20 @@ echo "▶ Step 6: Setting up test lanes"
 bin/setup-test-lanes
 echo ""
 
-# ─── Worktree-only steps ───────────────────────────────────────
-if [ "$IS_WORKTREE" = "1" ] || [ "$FORCE_RESTORE" = "1" ]; then
-  # Step 7: Restore prod backup
-  echo "▶ Step 7: Restoring latest production backup"
-  if [ -f config/credentials/production.key ]; then
-    CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]"
-    echo ""
-    echo "▶ Step 7b: Running migrations (bring restored DB to current branch)"
-    bin/rails db:migrate
-  else
-    echo "  SKIPPED: No production.key — using empty DB with migrations already applied"
-  fi
+# ─── Step 7: Restore prod backup ─────────────────────────────
+echo "▶ Step 7: Restoring latest production backup"
+if [ -f config/credentials/production.key ]; then
+  CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]"
   echo ""
+  echo "▶ Step 7b: Running migrations (bring restored DB to current branch)"
+  bin/rails db:migrate
+else
+  echo "  SKIPPED: No production.key — using empty DB with migrations already applied"
+fi
+echo ""
 
+# ─── Worktree-only steps ───────────────────────────────────────
+if [ "$IS_WORKTREE" = "1" ]; then
   # Step 8: Write launch.json with deterministic port
   echo "▶ Step 8: Configuring launch.json"
   hash=$(echo -n "$WORKSPACE_NAME" | md5 -q)
@@ -294,8 +292,4 @@ if [ "$IS_WORKTREE" = "1" ]; then
   echo "  Port:      $port"
 fi
 echo ""
-if [ "$IS_WORKTREE" = "0" ] && [ "$FORCE_RESTORE" = "0" ]; then
-  echo "  To load production data:"
-  echo "    bin/rails \"db:backup:restore[latest,prod]\""
-fi
 echo "═══════════════════════════════════════════════"

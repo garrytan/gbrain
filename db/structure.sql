@@ -4494,11 +4494,11 @@ CREATE TABLE public.users (
     name_flagged boolean DEFAULT false NOT NULL,
     name_flag_reason character varying,
     name_flagged_at timestamp(6) without time zone,
+    ocd_ids text[] DEFAULT '{}'::text[],
     merged_into_id bigint,
     merged_at timestamp(6) without time zone,
     elected_official boolean DEFAULT false NOT NULL,
-    elected_official_description text,
-    ocd_ids text[] DEFAULT '{}'::text[]
+    elected_official_description text
 );
 
 
