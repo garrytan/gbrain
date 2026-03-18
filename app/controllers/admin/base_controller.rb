@@ -1,24 +1,33 @@
 class Admin::BaseController < ApplicationController
   include Authorizable
 
-  before_action :require_admin
+  before_action :build_admin_session
+  before_action :require_admin_access
   before_action :set_admin_newsroom
   before_action :set_nav_counts
   layout "admin"
 
   private
 
-  def set_admin_newsroom
-    if session[:admin_newsroom_id].present?
-      Current.newsroom = Newsroom.find_by(id: session[:admin_newsroom_id]) || Current.newsroom
+  def build_admin_session
+    @admin_session = AdminSession.new(user: current_user, session: session)
+  end
+
+  def require_admin_access
+    unless @admin_session.access?
+      redirect_to root_path, alert: "You are not authorized to access this page."
     end
-    @newsrooms = Newsroom.order(:name)
+  end
+
+  def set_admin_newsroom
+    Current.newsroom = @admin_session.newsroom
+    @newsrooms = @admin_session.newsrooms
   end
 
   public
 
   def set_newsroom
-    session[:admin_newsroom_id] = params[:newsroom_id]
+    @admin_session.switch_newsroom(Newsroom.find_by(id: params[:newsroom_id]))
     redirect_back fallback_location: admin_root_path
   end
 

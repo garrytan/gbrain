@@ -1,5 +1,5 @@
 class Admin::UsersController < Admin::BaseController
-  skip_before_action :require_admin, only: [:stop_impersonating]
+  skip_before_action :require_admin_access, only: [:stop_impersonating]
 
   FILTER_LABELS = {
     nil => "All", "active" => "Active", "approved" => "Approved",

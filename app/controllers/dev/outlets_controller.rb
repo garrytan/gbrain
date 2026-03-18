@@ -10,7 +10,8 @@ class Dev::OutletsController < ApplicationController
     # Also switch admin newsroom to match — outlet and newsroom stay in sync
     outlet = Outlets::Hosted.for_host(params[:outlet])
     newsroom = Newsroom.find_by(outlet_module: outlet.outlet_key)
-    session[:admin_newsroom_id] = newsroom&.id
+    admin_session = AdminSession.new(user: current_user, session: session)
+    admin_session.switch_newsroom(newsroom) if newsroom
     redirect_back fallback_location: root_path
   end
 end
