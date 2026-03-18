@@ -23,6 +23,30 @@ class TestCronJob < ApplicationJob
   end
 end
 
+# Test job that forwards keyword args through CronRunnable.
+# Guards against regression of Ruby 3.0+ keyword argument separation bug
+# that caused NewsScanJob to fail for 5+ days with:
+#   ArgumentError: wrong number of arguments (given 1, expected 0)
+class TestCronJobWithKwargs < ApplicationJob
+  include CronRunnable
+
+  queue_as :low
+
+  CRON_KEY = "test-cron-kwargs"
+  CRON_MONITOR_INTERVAL = 60
+
+  attr_reader :received_mode
+
+  def perform(mode: "default")
+    perform_with_cron_tracking(mode: mode)
+  end
+
+  def perform_cron(mode: "default")
+    @received_mode = mode
+    Rails.logger.info "[TestCronJobWithKwargs] mode=#{mode}"
+  end
+end
+
 class CronRunnableTest < ActiveSupport::TestCase
   include ActiveJob::TestHelper
 
@@ -87,5 +111,36 @@ class CronRunnableTest < ActiveSupport::TestCase
 
     assert_equal 1, CronLog.count
     assert_equal "success", CronLog.last.status
+  end
+
+  test "forwards keyword arguments through perform_with_cron_tracking" do
+    job = TestCronJobWithKwargs.new
+    job.perform(mode: "custom")
+
+    assert_equal 1, CronLog.count
+    log = CronLog.last
+    assert_equal "test-cron-kwargs", log.task_key
+    assert_equal "success", log.status
+    assert_equal "custom", job.received_mode
+  end
+
+  test "keyword args use defaults when called with no args" do
+    job = TestCronJobWithKwargs.new
+    job.perform
+
+    assert_equal 1, CronLog.count
+    assert_equal "success", CronLog.last.status
+    assert_equal "default", job.received_mode
+  end
+
+  test "dynamic cron_task_key override creates CronLog with custom key" do
+    DigestGenerationService.any_instance.stubs(:generate!).returns(true)
+
+    DigestGenerationJob.perform_now("daily", "cron")
+    DigestGenerationJob.perform_now("weekly", "cron")
+
+    assert_equal 2, CronLog.count
+    keys = CronLog.pluck(:task_key).sort
+    assert_equal ["daily-digest-generation", "weekly-digest-generation"], keys
   end
 end

@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.26.2.0] - 2026-03-17
+
+### Fixed
+- **NewsScanJob ArgumentError** — Fixed 5+ day outage caused by Ruby 3.0+ keyword argument separation in CronRunnable. `*args` captured keyword args as a Hash, then splatted it back as a positional argument to `perform_cron` which only accepts keywords. Added `**kwargs` forwarding to `perform_with_cron_tracking`.
+- **Cron dashboard showing 14 "never ran" tasks** — Added CronRunnable to 9 recurring jobs (NewsCrawlJob, DigestGenerationJob, DigestSendJob, StaleRunCleanupJob, ScheduledPostPublishJob, ScheduledThreadPostJob, StuckEmailRecoveryJob, IpBlockReportJob, StoryReingestJob) so they create CronLog entries and appear correctly on the admin cron dashboard.
+
+### Changed
+- Simplified NewsScanJob by removing unused `send_digest` keyword argument (always defaulted to true)
+- Replaced NewsCrawlJob's inline Sentry check-in code with CronRunnable (which handles Sentry internally)
+- Added `cron_task_key` method override to CronRunnable for jobs with multiple recurring entries (DigestGenerationJob uses `daily-digest-generation` and `weekly-digest-generation` as separate keys)
+
 ## [1.26.1.0] - 2026-03-17
 
 ### Changed

@@ -13,10 +13,19 @@
 #   StoryReingestJob.perform_later(revision_instructions: "Focus on housing stories")
 #
 class StoryReingestJob < ApplicationJob
+  include CronRunnable
+
   queue_as :low
   limits_concurrency to: 1, key: ->(**) { "story_reingest" }
 
+  CRON_KEY = "story-clustering"
+  CRON_MONITOR_INTERVAL = 1500  # daily (25 hours)
+
   def perform(revision_instructions: nil)
+    perform_with_cron_tracking(revision_instructions: revision_instructions)
+  end
+
+  def perform_cron(revision_instructions: nil)
     result = StoryClusteringService.new.compute!(revision_instructions: revision_instructions)
 
     # Auto-regenerate stories that have posts missing commentary

@@ -158,6 +158,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 - [ ] **P2: ProcessingRuns for email generation** — Wire WelcomeEmailGenerationJob + DigestEmailGenerationJob to use ProcessingRuns for step-by-step progress tracking.
 - [ ] **P2: Candidate -> Person/Candidacy migration** — Two chat tools and Race model still use Candidate. Clean up to one representation.
 - [ ] **P2: Remove default_scope from ContentMedia and ContentBundleItem** — Replace with explicit named scopes. 50+ call sites to audit.
+- [x] **~~P3: Dynamic CRON_KEY support in CronRunnable~~** — DONE (v1.26.2.0): Added `cron_task_key` method override to CronRunnable. DigestGenerationJob uses it to write `daily-digest-generation` and `weekly-digest-generation` as separate CronLog keys.
 - [ ] **P3: S3 lifecycle policy for `chat-exports/` prefix** — CSV exports accumulate in S3 indefinitely. Add a 30-day auto-delete lifecycle rule to the bucket. Low urgency (CSVs are small, ~KB each) but good hygiene.
 - [ ] **P3: Shared HTTP retry concern** — Extract common retry-with-exponential-backoff pattern from PerplexityService, WebSearchService, GrokSearchService into a reusable concern. ~40 LOC. **Effort:** S.
 - [ ] **P3: GIN index on ContentSource.metadata** — Add when tweet_media_pending queries slow down.

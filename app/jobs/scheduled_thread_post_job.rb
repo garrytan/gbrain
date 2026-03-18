@@ -2,9 +2,18 @@
 # Runs every 5 minutes via recurring.yml.
 #
 class ScheduledThreadPostJob < ApplicationJob
+  include CronRunnable
+
   queue_as :low
 
+  CRON_KEY = "scheduled-thread-post"
+  CRON_MONITOR_INTERVAL = 10  # every 5 minutes
+
   def perform
+    perform_with_cron_tracking
+  end
+
+  def perform_cron
     threads = XThread.ready_to_post
     return if threads.empty?
 

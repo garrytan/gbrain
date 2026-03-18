@@ -1,9 +1,18 @@
 # Daily IP block report — runs at 8am PT via recurring.yml.
 # Thin orchestration: delegates to IpBlockReportService.
 class IpBlockReportJob < ApplicationJob
+  include CronRunnable
+
   queue_as :low
 
+  CRON_KEY = "ip-block-report"
+  CRON_MONITOR_INTERVAL = 1500  # daily (25 hours)
+
   def perform
+    perform_with_cron_tracking
+  end
+
+  def perform_cron
     service = IpBlockReportService.new
     report = service.generate
 

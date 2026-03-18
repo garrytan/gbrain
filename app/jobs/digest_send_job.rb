@@ -1,5 +1,10 @@
 class DigestSendJob < ApplicationJob
+  include CronRunnable
+
   queue_as :low
+
+  CRON_KEY = "weekly-digest-send"
+  CRON_MONITOR_INTERVAL = 10200  # weekly (1 week + buffer)
 
   # @param run_id [Integer, nil] specific run to send.
   #   With run_id: sends that run (admin-triggered via controller).
@@ -7,6 +12,10 @@ class DigestSendJob < ApplicationJob
   # @param frequency [String, nil] when set, scopes cron lookup to this frequency
   #   so daily and weekly cron jobs don't collide.
   def perform(run_id = nil, frequency = nil)
+    perform_with_cron_tracking(run_id, frequency)
+  end
+
+  def perform_cron(run_id = nil, frequency = nil)
     run = if run_id
       DigestRun.find(run_id)
     else

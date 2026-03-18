@@ -6,6 +6,7 @@ class NewsCrawlJobTest < ActiveSupport::TestCase
   setup do
     @pub = publications(:sf_standard)
     @pub.update!(scraper_type: "firecrawl")
+    CronLog.delete_all
   end
 
   test "uses low queue" do
@@ -40,26 +41,30 @@ class NewsCrawlJobTest < ActiveSupport::TestCase
     end
   end
 
-  test "sentry check-in only on scheduled mode" do
-    Sentry.expects(:capture_check_in).with("news-crawl", :in_progress, anything).returns("check-123")
-    Sentry.expects(:capture_check_in).with("news-crawl", :ok, has_entry(check_in_id: "check-123"))
-
+  test "creates CronLog on scheduled mode" do
     NewsCrawlJob.perform_now # nil publication_id = scheduled
+
+    assert_equal 1, CronLog.count
+    log = CronLog.last
+    assert_equal "news-crawl", log.task_key
+    assert_equal "success", log.status
   end
 
-  test "no sentry check-in on on-demand mode" do
-    # On-demand should not call capture_check_in at all for :in_progress
-    Sentry.expects(:capture_check_in).with("news-crawl", :in_progress, anything).never
-
+  test "no CronLog on on-demand mode" do
     NewsCrawlJob.perform_now(@pub.id)
+
+    assert_equal 0, CronLog.count
   end
 
-  test "sentry check-in error on exception" do
-    Sentry.stubs(:capture_check_in).returns("check-err")
+  test "CronLog records error on exception in scheduled mode" do
     Publication.stubs(:active).raises(StandardError, "DB down")
 
     assert_raises(StandardError) do
       NewsCrawlJob.perform_now
     end
+
+    assert_equal 1, CronLog.count
+    assert_equal "error", CronLog.last.status
+    assert_match(/DB down/, CronLog.last.error_message)
   end
 end

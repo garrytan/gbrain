@@ -22,12 +22,19 @@ module CronRunnable
   #     end
   #   end
 
-  def perform_with_cron_tracking(*args)
-    Rails.logger.info "[CronRunnable] Starting #{self.class::CRON_KEY}"
-    cron_log = CronLog.create!(task_key: self.class::CRON_KEY, started_at: Time.current, status: "running")
+  # Override in subclasses to use a dynamic cron key (e.g. based on args).
+  # Default: the class constant CRON_KEY.
+  def cron_task_key
+    self.class::CRON_KEY
+  end
+
+  def perform_with_cron_tracking(*args, **kwargs)
+    key = cron_task_key
+    Rails.logger.info "[CronRunnable] Starting #{key}"
+    cron_log = CronLog.create!(task_key: key, started_at: Time.current, status: "running")
     checkin_id = sentry_check_in(:in_progress)
 
-    perform_cron(*args)
+    perform_cron(*args, **kwargs)
 
     duration = ((Time.current - cron_log.started_at) * 1000).to_i
     cron_log.update!(status: "success", completed_at: Time.current, duration_ms: duration)
@@ -46,14 +53,15 @@ module CronRunnable
     interval = self.class::CRON_MONITOR_INTERVAL rescue nil
     return nil unless interval
 
+    key = cron_task_key
     if status == :in_progress
       Sentry.capture_check_in(
-        self.class::CRON_KEY,
+        key,
         :in_progress,
         monitor_config: Sentry::Cron::MonitorConfig.from_interval(interval, :minute)
       )
     else
-      Sentry.capture_check_in(self.class::CRON_KEY, status, check_in_id: checkin_id)
+      Sentry.capture_check_in(key, status, check_in_id: checkin_id)
     end
   rescue => e
     Rails.logger.warn "[CronRunnable] Sentry check-in failed: #{e.message}"

@@ -55,6 +55,11 @@ kill_timeout = 2760
     path = '/up'
     protocol = 'http'
 
+# Auto-restart worker on crash/OOM
+[[restart]]
+  policy = 'always'
+  processes = ['worker']
+
 # Separate VMs so web and worker can't OOM each other
 [[vm]]
   memory = '4gb'

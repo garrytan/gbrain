@@ -9,7 +9,7 @@
 #     priority: 2
 #     schedule: at 5am every day
 
-production:
+production: &production_jobs
   clear_solid_queue_finished_jobs:
     command: "SolidQueue::Job.clear_finished_in_batches(sleep_between_batches: 0.3); CronLog.where('created_at < ?', 30.days.ago).delete_all"
     queue: default
@@ -173,3 +173,8 @@ production:
     class: NewsScanJob
     queue: low
     schedule: "0 14 * * *"  # 6am PT = 14:00 UTC
+
+# Staging runs the same recurring jobs as production.
+# Schedules are identical — jobs are safe to run on staging data.
+staging:
+  <<: *production_jobs

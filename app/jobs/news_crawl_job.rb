@@ -1,14 +1,29 @@
 class NewsCrawlJob < ApplicationJob
+  include CronRunnable
+
   queue_as :low
 
-  # Crawl news publications
-  # Can be called with a specific publication_id or will crawl all active news publications
-  def perform(publication_id = nil)
-    # Sentry Cron check-in (only for scheduled runs without a specific publication)
-    checkin_id = if publication_id.nil?
-      Sentry.capture_check_in("news-crawl", :in_progress, monitor_config: Sentry::Cron::MonitorConfig.from_interval(6, :hour))
-    end
+  CRON_KEY = "news-crawl"
+  CRON_MONITOR_INTERVAL = 420  # every 6 hours (7h buffer)
 
+  # Crawl news publications.
+  # Called with no args from cron (tracks via CronRunnable).
+  # Called with publication_id for ad-hoc single-publication crawls (no tracking).
+  def perform(publication_id = nil)
+    if publication_id
+      crawl_publications(publication_id)
+    else
+      perform_with_cron_tracking
+    end
+  end
+
+  def perform_cron
+    crawl_publications(nil)
+  end
+
+  private
+
+  def crawl_publications(publication_id)
     Rails.logger.info "[NewsCrawlJob] Starting news crawl..."
 
     publications = if publication_id
@@ -21,7 +36,6 @@ class NewsCrawlJob < ApplicationJob
 
     if publications.empty?
       Rails.logger.info "[NewsCrawlJob] No news publications to crawl"
-      Sentry.capture_check_in("news-crawl", :ok, check_in_id: checkin_id) if checkin_id
       return
     end
 
@@ -33,9 +47,5 @@ class NewsCrawlJob < ApplicationJob
     end
 
     Rails.logger.info "[NewsCrawlJob] Queued all news publication sync jobs"
-    Sentry.capture_check_in("news-crawl", :ok, check_in_id: checkin_id) if checkin_id
-  rescue => e
-    Sentry.capture_check_in("news-crawl", :error, check_in_id: checkin_id) if checkin_id
-    raise
   end
 end
