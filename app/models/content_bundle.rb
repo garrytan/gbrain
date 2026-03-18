@@ -7,6 +7,10 @@ class ContentBundle < ApplicationRecord
   belongs_to :root_content_source, class_name: "ContentSource", optional: true
   validates :root_content_source, presence: true, unless: :voice_extraction?
   belongs_to :promoted_by, class_name: "ContentBundle", optional: true
+  belongs_to :merged_into, class_name: "ContentBundle", optional: true
+  belongs_to :merge_candidate_target, class_name: "ContentBundle",
+             foreign_key: :merge_candidate_bundle_id, optional: true
+  has_many :merged_bundles, class_name: "ContentBundle", foreign_key: :merged_into_id
   has_many :content_bundle_items, dependent: :destroy
   has_many :content_sources, through: :content_bundle_items
   has_one :post
@@ -44,7 +48,7 @@ class ContentBundle < ApplicationRecord
   scope :complete_bundles, -> { where(completeness_status: "complete") }
   scope :incomplete_bundles, -> { where(completeness_status: "incomplete") }
   scope :pending_completeness, -> { where(completeness_status: "pending") }
-  scope :ready_for_post_generation, -> { complete_bundles.worthy.where.missing(:post) }
+  scope :ready_for_post_generation, -> { complete_bundles.worthy.not_merged.where.missing(:post) }
 
   # Worthiness scopes
   scope :worthy, -> { where(post_worthy: true) }
@@ -57,6 +61,11 @@ class ContentBundle < ApplicationRecord
   scope :not_promoted, -> { where(promoted_at: nil) }
   scope :with_embedding, -> { where.not(embedding: nil) }
   scope :promotable_candidates, -> { not_worthy.not_promoted.with_embedding }
+
+  # Dedup scopes
+  scope :not_merged, -> { where(merged_into_id: nil) }
+  scope :merged, -> { where.not(merged_into_id: nil) }
+  scope :merge_candidates, -> { where.not(merge_candidate_bundle_id: nil) }
 
   # Find or create a bundle for a tweet
   def self.for_tweet(content_source)
@@ -120,6 +129,45 @@ class ContentBundle < ApplicationRecord
 
     emb = EmbeddingService.embed(text)
     update_column(:embedding, emb) if emb
+  end
+
+  # Copy unique items from another bundle into this one.
+  # Returns array of content_source_ids that were actually copied (for audit log / undo).
+  def copy_items_from!(source_bundle)
+    existing = content_bundle_items.pluck(:content_source_id).to_set
+    copied_ids = []
+
+    source_bundle.content_bundle_items.includes(:content_source).each do |item|
+      next if existing.include?(item.content_source_id)
+
+      pos = content_bundle_items.maximum(:position).to_i + 1
+      ContentBundleItem.create!(
+        content_bundle: self,
+        content_source: item.content_source,
+        position: pos,
+        role: item.role
+      )
+      copied_ids << item.content_source_id
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
+      next
+    end
+
+    copied_ids
+  end
+
+  def merged? = merged_into_id.present?
+  def merge_candidate? = merge_candidate_bundle_id.present?
+
+  # Follow transitive merge chains: A -> B -> C returns C
+  # Max depth prevents infinite loops from corrupt data.
+  def ultimate_merge_target(max_depth: 5)
+    target = merged_into
+    depth = 0
+    while target&.merged_into_id.present? && depth < max_depth
+      target = target.merged_into
+      depth += 1
+    end
+    target
   end
 
   # Check if bundle has meaningful context beyond a single tweet

@@ -1,0 +1,75 @@
+# Executes admin-initiated merge of duplicate bundles.
+#
+# Called when admin clicks "Merge" on the Merge Review page.
+# For each pending candidate in the group:
+#   1. Copy unique ContentBundleItems to anchor's bundle
+#   2. Reject the candidate's post (audit trail, not deleted)
+#   3. Mark candidate as merged
+# Then:
+#   4. Mark group as merged
+#   5. Rebuild anchor bundle metadata + clear context cache
+#   6. Queue PostReingestJob for anchor post regen
+#
+class BundleMergeService
+  def initialize(group, merged_by:)
+    @group = group
+    @anchor_post = group.anchor_post
+    @anchor_bundle = @anchor_post.content_bundle
+    @merged_by = merged_by
+  end
+
+  def merge!
+    raise "Group is not pending" unless @group.pending?
+    raise "Anchor post has no content bundle" unless @anchor_bundle
+
+    ActiveRecord::Base.transaction do
+      @group.bundle_merge_candidates.pending.includes(content_bundle: :content_bundle_items).each do |candidate|
+        merge_candidate!(candidate)
+      end
+
+      @group.update!(
+        status: :merged,
+        merged_at: Time.current,
+        merged_by: @merged_by
+      )
+    end
+
+    # After transaction: rebuild metadata and queue regen
+    @anchor_bundle.update!(formatted_context: nil, context_generated_at: nil)
+    ContentBundleBuilder.rebuild_metadata(@anchor_bundle)
+    PostReingestJob.perform_later(@anchor_post.id)
+  end
+
+  private
+
+  def merge_candidate!(candidate)
+    bundle = candidate.content_bundle
+
+    # Copy unique items (uses shared method on ContentBundle)
+    copied_ids = @anchor_bundle.copy_items_from!(bundle)
+
+    # Mark the source bundle as merged into anchor
+    bundle.update!(merged_into: @anchor_bundle, merged_at: Time.current)
+
+    # Archive the candidate's post (merged, not rejected by admin judgment)
+    if bundle.post&.draft?
+      bundle.post.update!(status: "archived")
+    end
+
+    candidate.update!(status: :merged)
+
+    # Audit log (non-fatal — merge already succeeded in transaction)
+    begin
+      DedupMergeLog.create!(
+        source_bundle: bundle,
+        target_bundle: @anchor_bundle,
+        action: "merged",
+        similarity_score: candidate.similarity_score,
+        reason: "Admin merge by #{@merged_by&.email_address}",
+        copied_source_ids: copied_ids
+      )
+    rescue => e
+      Rails.logger.warn("BundleMergeService: audit log write failed: #{e.message}")
+    end
+  end
+end

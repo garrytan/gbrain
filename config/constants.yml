@@ -236,6 +236,30 @@ default: &default
       min_relevance_score: 6
 
   # ===========================================================================
+  # BUNDLE DEDUP - Duplicate bundle detection and merging
+  # ===========================================================================
+  # Used by: BundleDedupService (ProcessJob step 3.5)
+  #
+  # source_overlap_threshold: Fraction of new bundle's sources that must
+  #                           exist in candidate to be considered a duplicate.
+  #                           0.5 = half or more sources shared.
+  #
+  # cosine_distance_threshold: Max cosine distance for embedding similarity.
+  #                            Tighter than RelatedBundleDiscovery (0.45)
+  #                            because dedup requires higher confidence.
+  #
+  # time_range_hours: Only dedup against bundles created within this window.
+  #                   36h catches rapid-fire repost bursts while allowing
+  #                   legitimate multi-day story coverage.
+  #
+  bundle_dedup:
+    source_overlap_threshold: 0.5
+    cosine_distance_threshold: 0.25
+    time_range_hours: 36
+    min_shared_sources: 2
+    common_source_threshold: 3
+
+  # ===========================================================================
   # SOURCE AUDIT - Phase 3 post-generation source verification
   # ===========================================================================
   # Used by: SourceAuditService

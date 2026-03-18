@@ -12,6 +12,8 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 
 **Rake tasks:** THIN ORCHESTRATION ONLY — all business logic MUST live in services with test coverage. See [docs/BATCH_PROCESSING.md](docs/BATCH_PROCESSING.md).
 
+**structure.sql — READ THE DIFF before discarding. Three production incidents (PRs #404, #472, #558).** If the branch has migrations (`ls db/migrate/`), read `git diff db/structure.sql`. New tables, columns, indexes, or schema_migrations entries = REAL changes from your migrations — commit them. Cosmetic-only diffs (array cast syntax, whitespace) on a branch with migrations usually means an earlier commit forgot to include the file — regenerate with `bin/rails db:migrate`. See the full decision tree in the Database section below.
+
 **NEVER take destructive actions without explicit confirmation.** Do NOT kill processes, mark jobs as failed, delete records, or mutate running system state without first describing the action and getting an explicit "yes" from Garry in text. This includes: `kill`, `pkill`, updating job statuses via `rails runner`, clearing queues, and any action that stops or alters running work. Always use AskUserQuestion or a text prompt to confirm — NEVER assume permission from prior context.
 
 **Prompt/LLM changes — read [docs/EVALS.md](docs/EVALS.md) FIRST if you are modifying ANY of these:**
@@ -137,28 +139,62 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 - Tests over console experiments
 - Setup instructions must be `bin/rails db:migrate` — no manual steps
 
-**structure.sql decision tree — NEVER blindly discard it:**
+**structure.sql decision tree — MANDATORY before ANY `git checkout` of this file:**
+
+⚠️ **THIS HAS BROKEN PRODUCTION THREE TIMES.** Do not skim this. Do not skip the first check.
 
 ```
 structure.sql has uncommitted changes. What do I do?
+
+  STEP 1 (ALWAYS DO THIS FIRST — no exceptions):
   │
-  ├─ Does this branch have migrations (db/migrate/*)?
+  │   Run: ls db/migrate/
+  │   Are there migration files on this branch?
+  │
+  ├─ YES → Read the diff. Classify the changes:
   │   │
-  │   YES → structure.sql changes are REAL. Commit them with the migration.
-  │   │     They reflect column adds/drops/alters from your branch's migrations.
-  │   │     Discarding them loses schema changes and breaks deploy.
-  │   │     (This bit us on PR #472 — voice_guide column drop was reverted by mistake.)
+  │   │   FUNCTIONAL CHANGES (MUST commit — these are your schema):
+  │   │   - CREATE TABLE / DROP TABLE
+  │   │   - ADD COLUMN / DROP COLUMN / ALTER COLUMN
+  │   │   - CREATE INDEX / DROP INDEX
+  │   │   - New entries in schema_migrations (INSERT INTO)
+  │   │   - Foreign key additions/removals
+  │   │   - Sequence additions (CREATE SEQUENCE)
   │   │
-  │   NO → Are the changes from a local DB restore (e.g., prod backup)?
-  │        │
-  │        YES → Discard: `git checkout -- db/structure.sql`
-  │        │     These are vestigial columns from prod that don't belong on this branch.
-  │        │
-  │        NO → Investigate. Run `git diff db/structure.sql` and understand every line.
-  │              If changes come from orphaned migrations on main (reverted PRs where
-  │              the migration stayed), flag to Garry — fix is a new migration to drop
-  │              the orphaned columns, then commit the updated structure.sql.
+  │   │   COSMETIC CHANGES (safe to ignore, but harmless to include):
+  │   │   - Array cast syntax: ARRAY['x'::varchar]::text[] vs ARRAY[('x'::varchar)::text]
+  │   │   - Whitespace / line reordering within existing definitions
+  │   │   - Comment changes (-- Name: ...)
+  │   │
+  │   │   If the diff has ANY functional changes → COMMIT THE WHOLE FILE.
+  │   │   Don't try to cherry-pick — structure.sql is generated, commit it all.
+  │   │   Cosmetic noise mixed in with real changes is NOT a reason to discard.
+  │   │
+  │   │   If the diff is ONLY cosmetic (no new columns/tables/indexes) →
+  │   │   This means an earlier commit forgot to include structure.sql.
+  │   │   Run `bin/rails db:migrate` to regenerate from scratch, then commit.
+  │   │   If the regenerated file has no diff, safe to discard.
+  │   │
+  │   │   Incident history:
+  │   │   - PR #404: structure.sql discarded after rebase, CI failed
+  │   │   - PR #472: voice_guide column drop was silently reverted
+  │   │   - PR #558: dedup schema discarded because cosmetic diffs were mixed in
+  │   │
+  ├─ NO migrations on this branch:
+  │   │
+  │   ├─ Changes from a local DB restore (e.g., prod backup)?
+  │   │   YES → Safe to discard: `git checkout -- db/structure.sql`
+  │   │
+  │   └─ Not from a restore?
+  │       → Investigate. Run `git diff db/structure.sql` and understand every line.
+  │         Flag to Garry if unclear.
 ```
+
+**How to read the diff — it's obvious if you look:**
+- `+CREATE TABLE public.bundle_merge_groups` → new table from your migration. **REAL.**
+- `+    merged_into_id bigint` → new column from your migration. **REAL.**
+- `-ARRAY['sent'::character varying]` / `+ARRAY[('sent'::character varying)::text]` → Postgres version syntax. **COSMETIC.**
+- If you see REAL changes, commit. If you only see cosmetic, investigate why (usually a prior commit forgot to include structure.sql — regenerate with `bin/rails db:migrate`).
 
 **Rebase structure.sql rule:** `structure.sql` is a generated file — never hand-merge it. On conflict: `git checkout origin/main -- db/structure.sql`, then **always** run `bin/rails db:migrate` to regenerate it from the actual DB with all migrations (main's + branch's) applied. Commit the result. Skipping the migrate step causes CI to fail with "Migrations are pending." (This caused a production-impacting miss on PR #404.)
 

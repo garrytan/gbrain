@@ -34,6 +34,7 @@ class XPost < ApplicationRecord
     complete: "complete",
     corpus_only: "corpus_only",  # Pre-2026: ingested for RAG, no post
     skipped: "skipped",          # Replies, non-Garry, etc.
+    merged: "merged",            # Dedup: bundle merged into existing bundle
     failed: "failed"
   }, prefix: :step
 

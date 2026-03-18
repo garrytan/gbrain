@@ -25,6 +25,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.26.2.0] - 2026-03-17
 
+### Added
+- **Bundle dedup** — Automatic duplicate detection in ProcessJob (step 3.5). When a new tweet links the same articles as a recent bundle, the system auto-merges them and regenerates a richer post instead of creating duplicates. Zero LLM cost — uses source overlap (DB query) and embedding cosine similarity (pgvector).
+- **Bookmark-aware merge gating** — Unbookmarked target posts auto-merge; bookmarked targets get flagged for admin review via a new "Merge Review" admin page.
+- **Merge Review admin page** — `/admin/bundle_merge_groups` shows groups of similar posts with Merge All / Dismiss / per-candidate dismiss / search-and-add-more controls.
+- **"Similar (N)" badges** on pending posts that are anchor posts in merge groups, linking to the merge review page.
+- **Retroactive dedup rake task** — `bundle:dedup_pending` scans existing pending posts for duplicates (dry-run by default).
+
 ### Changed
 - **Resend Robot extracted to gem** — Replaced inline RobotLetter module (~1300 LOC) with published `resend_robot` gem (0.1.0 on RubyGems). Same functionality, now reusable across projects. Install generator, test helpers, JSON API, search/filter UI.
 - Claude skills renamed from `/email-read`, `/email-send` to `/resend-robot-read`, `/resend-robot-send` (now ship with the gem's install generator)
@@ -36,6 +43,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - **NewsScanJob ArgumentError** — Fixed 5+ day outage caused by Ruby 3.0+ keyword argument separation in CronRunnable. `*args` captured keyword args as a Hash, then splatted it back as a positional argument to `perform_cron` which only accepts keywords. Added `**kwargs` forwarding to `perform_with_cron_tracking`.
 - **Cron dashboard showing 14 "never ran" tasks** — Added CronRunnable to 9 recurring jobs (NewsCrawlJob, DigestGenerationJob, DigestSendJob, StaleRunCleanupJob, ScheduledPostPublishJob, ScheduledThreadPostJob, StuckEmailRecoveryJob, IpBlockReportJob, StoryReingestJob) so they create CronLog entries and appear correctly on the admin cron dashboard.
+
+### Changed
+- `ProcessJob` steps 4, 4.1, 4.5, and 5 now guard on `:merged` processing step to skip post generation for merged bundles.
+- `ContentBundle.ready_for_post_generation` scope excludes merged bundles.
+- `AccountMergeService` handles `BundleMergeGroup` user references.
+- Simplified NewsScanJob by removing unused `send_digest` keyword argument (always defaulted to true)
+- Replaced NewsCrawlJob's inline Sentry check-in code with CronRunnable (which handles Sentry internally)
+- Added `cron_task_key` method override to CronRunnable for jobs with multiple recurring entries (DigestGenerationJob uses `daily-digest-generation` and `weekly-digest-generation` as separate keys)
 
 ### Removed
 - `lib/robot_letter.rb`, `lib/robot_letter/shim.rb` — extracted to gem

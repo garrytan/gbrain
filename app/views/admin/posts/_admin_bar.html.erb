@@ -26,6 +26,15 @@
       item_count: post.content_bundle.content_bundle_items.count,
       url: admin_content_bundle_path(post.content_bundle)
     } : nil,
+    merge_info: post.content_bundle ? {
+      merged_into_post: post.content_bundle.merged_into&.post&.then { |p|
+        { id: p.id, title: p.title, url: edit_admin_post_path(p) }
+      },
+      absorbed_posts: ContentBundle.where(merged_into_id: post.content_bundle_id)
+        .includes(:post).filter_map { |b|
+          b.post && { id: b.post.id, title: b.post.title, url: edit_admin_post_path(b.post), status: b.post.status }
+        }
+    } : nil,
     generation_meta: meta ? {
       confidence: meta["confidence"],
       confidence_reason: meta["confidence_reason"],

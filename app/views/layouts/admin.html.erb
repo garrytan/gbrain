@@ -357,6 +357,16 @@
               <%= link_to rejected_admin_posts_path, class: "nav-item #{action_name == 'rejected' ? 'active' : ''}", style: "padding-left: 44px;" do %>
                 Rejected
               <% end %>
+              <%= link_to admin_bundle_merge_groups_path, class: "nav-item #{controller_name == 'bundle_merge_groups' && action_name != 'dashboard' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+                Merge Review
+                <% merge_count = BundleMergeGroup.pending.count %>
+                <% if merge_count.positive? %>
+                  <span style="background: var(--violet-600, #7c3aed); color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; margin-left: auto;"><%= merge_count %></span>
+                <% end %>
+              <% end %>
+              <%= link_to dashboard_admin_bundle_merge_groups_path, class: "nav-item #{action_name == 'dashboard' ? 'active' : ''}", style: "padding-left: 44px;" do %>
+                Dedup Dashboard
+              <% end %>
             <% end %>
             <%# ═══ POSTS — published content ═══ %>
             <% posts_active = controller_name == 'posts' && action_name.in?(%w[index published archived show edit update]) %>

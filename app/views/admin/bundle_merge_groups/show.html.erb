@@ -1,0 +1,134 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <div>
+      <%= link_to "← Back to Merge Review", admin_bundle_merge_groups_path, class: "text-sm text-muted hover:text-earth" %>
+      <h1 class="text-xl font-semibold mt-2">Merge Group #<%= @group.id %></h1>
+    </div>
+    <div class="flex gap-2">
+      <%= button_to "Merge All", merge_admin_bundle_merge_group_path(@group),
+            method: :post,
+            class: "btn btn-primary",
+            data: { turbo_confirm: "Merge all pending candidates into the anchor post?" } %>
+      <%= button_to "Dismiss Group", dismiss_admin_bundle_merge_group_path(@group),
+            method: :post,
+            class: "btn btn-secondary",
+            data: { turbo_confirm: "Dismiss this merge group?" } %>
+    </div>
+  </div>
+
+  <%# Anchor post %>
+  <div class="card p-4 mb-6">
+    <div class="flex items-center gap-2 mb-2">
+      <span class="text-xs font-medium text-earth-light uppercase tracking-wide">Anchor Post</span>
+      <% if @group.anchor_post.post_notes.any? %>
+        <span class="text-xs text-muted">Bookmarked</span>
+      <% end %>
+    </div>
+    <div class="flex items-start gap-4">
+      <% if @group.anchor_post.featured_image_url.present? %>
+        <%= image_tag @group.anchor_post.featured_image_url, class: "w-20 h-20 rounded object-cover shrink-0", loading: "lazy" %>
+      <% end %>
+      <div class="flex-1 min-w-0">
+        <%= link_to @group.anchor_post.title, admin_post_path(@group.anchor_post), class: "text-base font-medium text-earth hover:text-bridge block" %>
+        <% if @group.anchor_post.tldr.present? %>
+          <p class="text-sm text-muted mt-1"><%= inline_markdown(@group.anchor_post.tldr) %></p>
+        <% end %>
+        <% if @group.anchor_post.content_bundle %>
+          <p class="text-xs text-muted mt-2">
+            Sources: <%= @group.anchor_post.content_bundle.content_bundle_items.count %>
+            · Created: <%= @group.anchor_post.created_at.strftime("%b %d, %H:%M") %>
+          </p>
+        <% end %>
+      </div>
+    </div>
+  </div>
+
+  <%# Merge History (from audit log) %>
+  <% if @group.anchor_post&.content_bundle %>
+    <% merge_logs = DedupMergeLog.where(target_bundle: @group.anchor_post.content_bundle).order(created_at: :desc).limit(10) %>
+    <% if merge_logs.any? %>
+      <div class="card p-4 mb-6">
+        <h2 class="text-xs font-medium text-muted uppercase tracking-wide mb-2">Merge History</h2>
+        <div class="space-y-2">
+          <% merge_logs.each do |log| %>
+            <div class="flex items-center justify-between text-sm py-1 border-b border-fog/10 last:border-0">
+              <div>
+                <span class="text-xs px-1.5 py-0.5 rounded-full <%= log.action == 'merged' ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800' %>">
+                  <%= log.action %>
+                </span>
+                <span class="text-muted ml-2">Bundle#<%= log.source_bundle_id %></span>
+                <% if log.reason.present? %>
+                  <span class="text-muted ml-1">— <%= log.reason.truncate(80) %></span>
+                <% end %>
+              </div>
+              <span class="text-xs text-muted"><%= log.created_at.strftime("%b %d, %H:%M") %></span>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+  <% end %>
+
+  <%# Candidates %>
+  <h2 class="text-xs font-medium text-muted uppercase tracking-wide mb-3">
+    Candidates (<%= @candidates.size %>)
+  </h2>
+
+  <% if @candidates.empty? %>
+    <div class="card p-4">
+      <p class="text-sm text-muted">All candidates have been dismissed or merged.</p>
+    </div>
+  <% else %>
+    <div class="space-y-3">
+      <% @candidates.each do |candidate| %>
+        <% post = candidate.content_bundle&.post %>
+        <div class="card p-4">
+          <div class="flex items-start justify-between">
+            <div class="flex items-start gap-3 flex-1 min-w-0">
+              <% if post&.featured_image_url.present? %>
+                <%= image_tag post.featured_image_url, class: "w-16 h-16 rounded object-cover shrink-0", loading: "lazy" %>
+              <% end %>
+              <div class="flex-1 min-w-0">
+                <% if post %>
+                  <%= link_to post.title, admin_post_path(post), class: "text-base text-earth hover:text-bridge" %>
+                  <% if post.tldr.present? %>
+                    <p class="text-sm text-muted mt-1"><%= inline_markdown(post.tldr) %></p>
+                  <% end %>
+                  <p class="text-xs text-muted mt-2">
+                    Sources: <%= candidate.content_bundle.content_bundle_items.count %>
+                    · Created: <%= post.created_at.strftime("%b %d, %H:%M") %>
+                    <% if candidate.similarity_score&.positive? %>
+                      <% score = candidate.similarity_score %>
+                      <% if score >= 0.8 %>
+                        · <span class="inline-block px-1.5 py-0.5 rounded text-xs font-medium bg-bridge-dark/10 text-bridge-dark">High (<%= (score * 100).round %>%)</span>
+                      <% elsif score >= 0.5 %>
+                        · <span class="inline-block px-1.5 py-0.5 rounded text-xs font-medium bg-earth/10 text-earth">Medium (<%= (score * 100).round %>%)</span>
+                      <% else %>
+                        · <span class="inline-block px-1.5 py-0.5 rounded text-xs font-medium bg-fog-dark/10 text-fog-dark">Low (<%= (score * 100).round %>%)</span>
+                      <% end %>
+                    <% end %>
+                  </p>
+                <% else %>
+                  <span class="text-sm text-muted">Bundle #<%= candidate.content_bundle_id %> (no post generated)</span>
+                <% end %>
+              </div>
+            </div>
+            <%= button_to "Dismiss", dismiss_candidate_admin_bundle_merge_group_path(@group, candidate_id: candidate.id),
+                  method: :delete,
+                  class: "btn btn-secondary ml-4 shrink-0",
+                  data: { turbo_confirm: "Remove this candidate?" } %>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  <% end %>
+
+  <%# Add candidates search %>
+  <div class="mt-6 border-t border-fog/20 pt-4">
+    <h3 class="text-xs font-medium text-muted uppercase tracking-wide mb-2">Add more candidates</h3>
+    <form action="<%= search_candidates_admin_bundle_merge_group_path(@group) %>" method="get" data-turbo="false" class="flex gap-2">
+      <input type="text" name="q" placeholder="Search pending posts..." class="flex-1 px-3 py-1.5 text-sm border border-fog/30 rounded bg-white" />
+      <button type="submit" class="btn btn-secondary">Search</button>
+    </form>
+  </div>
+</div>

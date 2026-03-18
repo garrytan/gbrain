@@ -1070,6 +1070,77 @@ ALTER SEQUENCE public.bookmark_folders_id_seq OWNED BY public.bookmark_folders.i
 
 
 --
+-- Name: bundle_merge_candidates; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.bundle_merge_candidates (
+    id bigint NOT NULL,
+    bundle_merge_group_id bigint NOT NULL,
+    content_bundle_id bigint NOT NULL,
+    similarity_score double precision,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: bundle_merge_candidates_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.bundle_merge_candidates_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: bundle_merge_candidates_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.bundle_merge_candidates_id_seq OWNED BY public.bundle_merge_candidates.id;
+
+
+--
+-- Name: bundle_merge_groups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.bundle_merge_groups (
+    id bigint NOT NULL,
+    anchor_post_id bigint NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    similarity_score double precision,
+    merged_at timestamp(6) without time zone,
+    merged_by_id bigint,
+    dismissed_at timestamp(6) without time zone,
+    dismissed_by_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: bundle_merge_groups_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.bundle_merge_groups_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: bundle_merge_groups_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.bundle_merge_groups_id_seq OWNED BY public.bundle_merge_groups.id;
+
+
+--
 -- Name: candidacies; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1105,7 +1176,7 @@ CREATE TABLE public.candidacies (
     data_sources jsonb DEFAULT '{}'::jsonb,
     bio_status character varying,
     enrichment_run_id bigint,
-    CONSTRAINT candidacies_bio_status_check CHECK (((bio_status IS NULL) OR ((bio_status)::text = ANY (ARRAY[('pending'::character varying)::text, ('generating'::character varying)::text, ('generated'::character varying)::text, ('failed'::character varying)::text, ('approved'::character varying)::text]))))
+    CONSTRAINT candidacies_bio_status_check CHECK (((bio_status IS NULL) OR ((bio_status)::text = ANY ((ARRAY['pending'::character varying, 'generating'::character varying, 'generated'::character varying, 'failed'::character varying, 'approved'::character varying])::text[]))))
 );
 
 
@@ -1455,7 +1526,12 @@ CREATE TABLE public.content_bundles (
     embedding public.vector(1536),
     topic_summary text,
     promoted_at timestamp(6) without time zone,
-    promoted_by_id bigint
+    promoted_by_id bigint,
+    merged_into_id bigint,
+    merged_at timestamp(6) without time zone,
+    merge_candidate_bundle_id bigint,
+    merge_candidate_at timestamp(6) without time zone,
+    merge_candidate_reason text
 );
 
 
@@ -1668,6 +1744,45 @@ ALTER SEQUENCE public.cron_logs_id_seq OWNED BY public.cron_logs.id;
 
 
 --
+-- Name: dedup_merge_logs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.dedup_merge_logs (
+    id bigint NOT NULL,
+    source_bundle_id bigint NOT NULL,
+    target_bundle_id bigint NOT NULL,
+    action character varying NOT NULL,
+    similarity_score double precision,
+    overlap_ratio double precision,
+    cosine_distance double precision,
+    reason text,
+    copied_source_ids json,
+    common_source_ids json,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: dedup_merge_logs_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.dedup_merge_logs_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: dedup_merge_logs_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.dedup_merge_logs_id_seq OWNED BY public.dedup_merge_logs.id;
+
+
+--
 -- Name: device_blocks; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1834,8 +1949,8 @@ CREATE TABLE public.discovery_sources (
     metadata jsonb DEFAULT '{}'::jsonb,
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY (ARRAY[('ballotpedia'::character varying)::text, ('vote_smart'::character varying)::text, ('sf_soda'::character varying)::text, ('ca_sos'::character varying)::text]))),
-    CONSTRAINT chk_discovery_sources_status CHECK (((status)::text = ANY (ARRAY[('active'::character varying)::text, ('inactive'::character varying)::text, ('error'::character varying)::text])))
+    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY ((ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying])::text[]))),
+    CONSTRAINT chk_discovery_sources_status CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'inactive'::character varying, 'error'::character varying])::text[])))
 );
 
 
@@ -2081,7 +2196,7 @@ CREATE TABLE public.enrichment_runs (
     CONSTRAINT enrichment_runs_generated_count_non_negative CHECK ((generated_count >= 0)),
     CONSTRAINT enrichment_runs_sent_count_non_negative CHECK ((sent_count >= 0)),
     CONSTRAINT enrichment_runs_skipped_count_non_negative CHECK ((skipped_count >= 0)),
-    CONSTRAINT enrichment_runs_status_check CHECK (((status)::text = ANY (ARRAY[('pending'::character varying)::text, ('generating'::character varying)::text, ('ready_for_review'::character varying)::text, ('failed'::character varying)::text]))),
+    CONSTRAINT enrichment_runs_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'generating'::character varying, 'ready_for_review'::character varying, 'failed'::character varying])::text[]))),
     CONSTRAINT enrichment_runs_total_count_non_negative CHECK ((total_count >= 0))
 );
 
@@ -3616,9 +3731,9 @@ CREATE TABLE public.race_change_alerts (
     resolved_at timestamp(6) without time zone,
     created_at timestamp(6) without time zone NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
-    CONSTRAINT chk_race_change_alerts_change_type CHECK (((change_type)::text = ANY (ARRAY[('withdrawal'::character varying)::text, ('new_entry'::character varying)::text]))),
-    CONSTRAINT chk_race_change_alerts_confidence CHECK (((confidence IS NULL) OR ((confidence)::text = ANY (ARRAY[('high'::character varying)::text, ('medium'::character varying)::text, ('low'::character varying)::text])))),
-    CONSTRAINT chk_race_change_alerts_status CHECK (((status)::text = ANY (ARRAY[('pending'::character varying)::text, ('approved'::character varying)::text, ('dismissed'::character varying)::text])))
+    CONSTRAINT chk_race_change_alerts_change_type CHECK (((change_type)::text = ANY ((ARRAY['withdrawal'::character varying, 'new_entry'::character varying])::text[]))),
+    CONSTRAINT chk_race_change_alerts_confidence CHECK (((confidence IS NULL) OR ((confidence)::text = ANY ((ARRAY['high'::character varying, 'medium'::character varying, 'low'::character varying])::text[])))),
+    CONSTRAINT chk_race_change_alerts_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'dismissed'::character varying])::text[])))
 );
 
 
@@ -4494,11 +4609,11 @@ CREATE TABLE public.users (
     name_flagged boolean DEFAULT false NOT NULL,
     name_flag_reason character varying,
     name_flagged_at timestamp(6) without time zone,
-    ocd_ids text[] DEFAULT '{}'::text[],
     merged_into_id bigint,
     merged_at timestamp(6) without time zone,
     elected_official boolean DEFAULT false NOT NULL,
-    elected_official_description text
+    elected_official_description text,
+    ocd_ids text[] DEFAULT '{}'::text[]
 );
 
 
@@ -5129,6 +5244,20 @@ ALTER TABLE ONLY public.bookmark_folders ALTER COLUMN id SET DEFAULT nextval('pu
 
 
 --
+-- Name: bundle_merge_candidates id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bundle_merge_candidates ALTER COLUMN id SET DEFAULT nextval('public.bundle_merge_candidates_id_seq'::regclass);
+
+
+--
+-- Name: bundle_merge_groups id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bundle_merge_groups ALTER COLUMN id SET DEFAULT nextval('public.bundle_merge_groups_id_seq'::regclass);
+
+
+--
 -- Name: candidacies id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -5231,6 +5360,13 @@ ALTER TABLE ONLY public.crawl_runs ALTER COLUMN id SET DEFAULT nextval('public.c
 --
 
 ALTER TABLE ONLY public.cron_logs ALTER COLUMN id SET DEFAULT nextval('public.cron_logs_id_seq'::regclass);
+
+
+--
+-- Name: dedup_merge_logs id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dedup_merge_logs ALTER COLUMN id SET DEFAULT nextval('public.dedup_merge_logs_id_seq'::regclass);
 
 
 --
@@ -5977,6 +6113,22 @@ ALTER TABLE ONLY public.bookmark_folders
 
 
 --
+-- Name: bundle_merge_candidates bundle_merge_candidates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bundle_merge_candidates
+    ADD CONSTRAINT bundle_merge_candidates_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: bundle_merge_groups bundle_merge_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bundle_merge_groups
+    ADD CONSTRAINT bundle_merge_groups_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: candidacies candidacies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6094,6 +6246,14 @@ ALTER TABLE ONLY public.crawl_runs
 
 ALTER TABLE ONLY public.cron_logs
     ADD CONSTRAINT cron_logs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: dedup_merge_logs dedup_merge_logs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dedup_merge_logs
+    ADD CONSTRAINT dedup_merge_logs_pkey PRIMARY KEY (id);
 
 
 --
@@ -6781,6 +6941,13 @@ CREATE UNIQUE INDEX idx_bundle_items_unique_source ON public.content_bundle_item
 
 
 --
+-- Name: idx_bundles_merge_candidates; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_bundles_merge_candidates ON public.content_bundles USING btree (merge_candidate_bundle_id) WHERE (merge_candidate_bundle_id IS NOT NULL);
+
+
+--
 -- Name: idx_content_bundles_embedding_hnsw; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -6820,6 +6987,13 @@ CREATE UNIQUE INDEX idx_email_events_bridge_idempotency ON public.email_events U
 --
 
 CREATE UNIQUE INDEX idx_email_events_unique_webhook_id ON public.email_events USING btree (webhook_id) WHERE (webhook_id IS NOT NULL);
+
+
+--
+-- Name: idx_merge_candidates_group_bundle; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_merge_candidates_group_bundle ON public.bundle_merge_candidates USING btree (bundle_merge_group_id, content_bundle_id);
 
 
 --
@@ -7397,6 +7571,48 @@ CREATE UNIQUE INDEX index_bookmark_folders_on_name ON public.bookmark_folders US
 
 
 --
+-- Name: index_bundle_merge_candidates_on_bundle_merge_group_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_bundle_merge_candidates_on_bundle_merge_group_id ON public.bundle_merge_candidates USING btree (bundle_merge_group_id);
+
+
+--
+-- Name: index_bundle_merge_candidates_on_content_bundle_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_bundle_merge_candidates_on_content_bundle_id ON public.bundle_merge_candidates USING btree (content_bundle_id);
+
+
+--
+-- Name: index_bundle_merge_groups_on_anchor_post_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_bundle_merge_groups_on_anchor_post_id ON public.bundle_merge_groups USING btree (anchor_post_id);
+
+
+--
+-- Name: index_bundle_merge_groups_on_dismissed_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_bundle_merge_groups_on_dismissed_by_id ON public.bundle_merge_groups USING btree (dismissed_by_id);
+
+
+--
+-- Name: index_bundle_merge_groups_on_merged_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_bundle_merge_groups_on_merged_by_id ON public.bundle_merge_groups USING btree (merged_by_id);
+
+
+--
+-- Name: index_bundle_merge_groups_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_bundle_merge_groups_on_status ON public.bundle_merge_groups USING btree (status);
+
+
+--
 -- Name: index_candidacies_on_bio_status; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7625,6 +7841,13 @@ CREATE INDEX index_content_bundles_on_completeness_status ON public.content_bund
 --
 
 CREATE INDEX index_content_bundles_on_feed_eligible_and_published_at ON public.content_bundles USING btree (feed_eligible, published_at);
+
+
+--
+-- Name: index_content_bundles_on_merged_into_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_content_bundles_on_merged_into_id ON public.content_bundles USING btree (merged_into_id);
 
 
 --
@@ -7877,6 +8100,27 @@ CREATE INDEX index_cron_logs_on_task_key ON public.cron_logs USING btree (task_k
 --
 
 CREATE INDEX index_cron_logs_on_task_key_and_started_at ON public.cron_logs USING btree (task_key, started_at);
+
+
+--
+-- Name: index_dedup_merge_logs_on_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_dedup_merge_logs_on_created_at ON public.dedup_merge_logs USING btree (created_at);
+
+
+--
+-- Name: index_dedup_merge_logs_on_source_bundle_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_dedup_merge_logs_on_source_bundle_id ON public.dedup_merge_logs USING btree (source_bundle_id);
+
+
+--
+-- Name: index_dedup_merge_logs_on_target_bundle_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_dedup_merge_logs_on_target_bundle_id ON public.dedup_merge_logs USING btree (target_bundle_id);
 
 
 --
@@ -10386,6 +10630,14 @@ ALTER TABLE ONLY public.admin_audit_events
 
 
 --
+-- Name: bundle_merge_groups fk_rails_1dfd9417e8; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bundle_merge_groups
+    ADD CONSTRAINT fk_rails_1dfd9417e8 FOREIGN KEY (merged_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: incumbents fk_rails_2284251647; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10407,6 +10659,14 @@ ALTER TABLE ONLY public.candidacies
 
 ALTER TABLE ONLY public.email_events
     ADD CONSTRAINT fk_rails_23e270027b FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
+-- Name: bundle_merge_candidates fk_rails_247df1368c; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bundle_merge_candidates
+    ADD CONSTRAINT fk_rails_247df1368c FOREIGN KEY (bundle_merge_group_id) REFERENCES public.bundle_merge_groups(id);
 
 
 --
@@ -10634,6 +10894,14 @@ ALTER TABLE ONLY public.bookmark_folder_notifiers
 
 
 --
+-- Name: bundle_merge_groups fk_rails_46ab080669; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bundle_merge_groups
+    ADD CONSTRAINT fk_rails_46ab080669 FOREIGN KEY (dismissed_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: follow_ups fk_rails_47d5d3d390; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10687,6 +10955,14 @@ ALTER TABLE ONLY public.comments
 
 ALTER TABLE ONLY public.event_meeting_groups
     ADD CONSTRAINT fk_rails_4cd6cdd9f5 FOREIGN KEY (event_id) REFERENCES public.events(id);
+
+
+--
+-- Name: bundle_merge_candidates fk_rails_4d2ea7dbcd; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bundle_merge_candidates
+    ADD CONSTRAINT fk_rails_4d2ea7dbcd FOREIGN KEY (content_bundle_id) REFERENCES public.content_bundles(id);
 
 
 --
@@ -10802,11 +11078,35 @@ ALTER TABLE ONLY public.story_posts
 
 
 --
+-- Name: dedup_merge_logs fk_rails_687946b88c; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dedup_merge_logs
+    ADD CONSTRAINT fk_rails_687946b88c FOREIGN KEY (target_bundle_id) REFERENCES public.content_bundles(id);
+
+
+--
 -- Name: news_scan_clusters fk_rails_6c184abb86; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.news_scan_clusters
     ADD CONSTRAINT fk_rails_6c184abb86 FOREIGN KEY (channel_id) REFERENCES public.channels(id);
+
+
+--
+-- Name: content_bundles fk_rails_6e254de1a8; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.content_bundles
+    ADD CONSTRAINT fk_rails_6e254de1a8 FOREIGN KEY (merge_candidate_bundle_id) REFERENCES public.content_bundles(id);
+
+
+--
+-- Name: dedup_merge_logs fk_rails_6f2416304f; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dedup_merge_logs
+    ADD CONSTRAINT fk_rails_6f2416304f FOREIGN KEY (source_bundle_id) REFERENCES public.content_bundles(id);
 
 
 --
@@ -11127,6 +11427,14 @@ ALTER TABLE ONLY public.login_events
 
 ALTER TABLE ONLY public.user_notes
     ADD CONSTRAINT fk_rails_9bcd528c60 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
+-- Name: content_bundles fk_rails_9cc7ec65f6; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.content_bundles
+    ADD CONSTRAINT fk_rails_9cc7ec65f6 FOREIGN KEY (merged_into_id) REFERENCES public.content_bundles(id);
 
 
 --
@@ -11522,6 +11830,14 @@ ALTER TABLE ONLY public.post_notes
 
 
 --
+-- Name: bundle_merge_groups fk_rails_e16e542c3e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.bundle_merge_groups
+    ADD CONSTRAINT fk_rails_e16e542c3e FOREIGN KEY (anchor_post_id) REFERENCES public.posts(id);
+
+
+--
 -- Name: post_authors fk_rails_e41308ddb1; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11800,7 +12116,10 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260318033159'),
 ('20260317053304'),
+('20260317000002'),
+('20260317000001'),
 ('20260316070105'),
 ('20260315221250'),
 ('20260315203330'),

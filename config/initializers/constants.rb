@@ -203,6 +203,11 @@ module AppConstants
     post_generation[:overall_timeout_minutes]
   end
 
+  # Bundle dedup
+  def self.bundle_dedup
+    CONFIG[:bundle_dedup]
+  end
+
   # Mosaic video editing API
   def self.mosaic
     CONFIG[:mosaic]

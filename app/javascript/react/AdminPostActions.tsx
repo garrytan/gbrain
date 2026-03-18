@@ -112,6 +112,8 @@ interface Post {
   bookmarks?: Bookmark[];
   my_bookmark?: boolean;
   bookmark?: Bookmark | null;
+  merge_group_id?: number | null;
+  similar_count?: number;
 }
 
 interface Bookmark {
@@ -792,6 +794,14 @@ function AdminPostCard({ post, context, csrfToken, onRemove, onUpdate }: AdminPo
           <a href={currentPost.edit_url} className="text-bridge hover:underline font-medium text-sm leading-snug">
             {currentPost.title}
           </a>
+          {currentPost.similar_count != null && currentPost.similar_count > 0 && currentPost.merge_group_id && (
+            <a
+              href={`/admin/bundle_merge_groups/${currentPost.merge_group_id}`}
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-xs bg-violet-100 text-violet-700 rounded hover:bg-violet-200 ml-1.5 whitespace-nowrap"
+            >
+              Similar ({currentPost.similar_count})
+            </a>
+          )}
           {currentPost.cached_cost_cents != null && currentPost.cached_cost_cents > 0 && (
             <span className="text-xs text-hills ml-1.5" style={{ fontWeight: 400 }}>
               ${(currentPost.cached_cost_cents / 100).toFixed(2)}
@@ -886,16 +896,23 @@ interface AdminPostTableProps {
   serverTierCounts?: Record<string, number>;
   serverBookmarkedCount?: number;
   serverFolderCounts?: Record<string, number>;
+  serverMergedFilter?: boolean;
+  serverMergedCount?: number;
 }
 
 type TierFilter = 'all' | 'quick' | 'lfg' | 'mega' | 'lfg_mega' | 'revise';
 
-function buildFilterUrl(tier: TierFilter, bookmarked: boolean, bookmarkFolderId?: number | null): string {
+function buildFilterUrl(tier: TierFilter, bookmarked: boolean, bookmarkFolderId?: number | null, merged?: boolean): string {
   const url = new URL(window.location.href);
   if (tier && tier !== 'all') {
     url.searchParams.set('tier', tier);
   } else {
     url.searchParams.delete('tier');
+  }
+  if (merged) {
+    url.searchParams.set('merged', '1');
+  } else {
+    url.searchParams.delete('merged');
   }
   if (bookmarked) {
     url.searchParams.set('bookmarked', '1');
@@ -911,12 +928,14 @@ function buildFilterUrl(tier: TierFilter, bookmarked: boolean, bookmarkFolderId?
   return url.toString();
 }
 
-function TierFilterPills({ value, bookmarked, bookmarkFolderId, counts, bookmarkedCount, bookmarkFolders, folderCounts }: {
+function TierFilterPills({ value, bookmarked, bookmarkFolderId, merged, counts, bookmarkedCount, mergedCount, bookmarkFolders, folderCounts }: {
   value: TierFilter;
   bookmarked: boolean;
   bookmarkFolderId?: number | null;
+  merged: boolean;
   counts: Record<string, number>;
   bookmarkedCount: number;
+  mergedCount: number;
   bookmarkFolders?: BookmarkFolder[];
   folderCounts?: Record<string, number>;
 }) {
@@ -942,7 +961,7 @@ function TierFilterPills({ value, bookmarked, bookmarkFolderId, counts, bookmark
   return (
     <div className="flex items-center gap-1.5 flex-wrap">
       <button
-        onClick={() => navigate(buildFilterUrl(value, bookmarked && !bookmarkFolderId ? false : true, null))}
+        onClick={() => navigate(buildFilterUrl(value, bookmarked && !bookmarkFolderId ? false : true, null, merged))}
         className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
           bookmarked && !bookmarkFolderId
             ? bookmarkPillCls + ' ring-1 ring-offset-1 ring-amber-400'
@@ -960,7 +979,7 @@ function TierFilterPills({ value, bookmarked, bookmarkFolderId, counts, bookmark
         return (
           <button
             key={`folder-${f.id}`}
-            onClick={() => navigate(buildFilterUrl(value, isActive ? false : true, isActive ? null : f.id))}
+            onClick={() => navigate(buildFilterUrl(value, isActive ? false : true, isActive ? null : f.id, merged))}
             className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
               isActive
                 ? bookmarkPillCls + ' ring-1 ring-offset-1 ring-amber-400'
@@ -974,10 +993,22 @@ function TierFilterPills({ value, bookmarked, bookmarkFolderId, counts, bookmark
           </button>
         );
       })}
+      {mergedCount > 0 && (
+        <button
+          onClick={() => navigate(buildFilterUrl(value, false, null, !merged))}
+          className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border transition-colors ${
+            merged
+              ? 'bg-fog text-earth border-fog-dark ring-1 ring-offset-1 ring-fog-dark'
+              : 'bg-white text-hills border-fog hover:bg-fog'
+          }`}
+        >
+          Auto-merged ({mergedCount})
+        </button>
+      )}
       {pills.map(({ key, label, cls }) => (
         <button
           key={key}
-          onClick={() => navigate(buildFilterUrl(key, bookmarked, bookmarkFolderId))}
+          onClick={() => navigate(buildFilterUrl(key, bookmarked, bookmarkFolderId, merged))}
           className={`px-2.5 py-1 text-xs font-medium rounded border transition-colors ${value === key ? cls + ' ring-1 ring-offset-1 ring-current' : 'bg-white text-hills border-fog hover:bg-fog'}`}
         >
           {label}
@@ -987,7 +1018,7 @@ function TierFilterPills({ value, bookmarked, bookmarkFolderId, counts, bookmark
   );
 }
 
-function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders: initialBookmarkFolders, adminUsers, serverTierFilter, serverBookmarkedFilter, serverBookmarkFolderFilter, serverTierCounts, serverBookmarkedCount, serverFolderCounts }: AdminPostTableProps) {
+function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders: initialBookmarkFolders, adminUsers, serverTierFilter, serverBookmarkedFilter, serverBookmarkFolderFilter, serverTierCounts, serverBookmarkedCount, serverFolderCounts, serverMergedFilter, serverMergedCount }: AdminPostTableProps) {
   const [posts, setPosts] = useState(initialPosts);
   const [bookmarkFolders, setBookmarkFolders] = useState(initialBookmarkFolders);
 
@@ -1016,8 +1047,10 @@ function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders: ini
             value={serverTierFilter || 'all'}
             bookmarked={serverBookmarkedFilter || false}
             bookmarkFolderId={serverBookmarkFolderFilter}
+            merged={serverMergedFilter || false}
             counts={serverTierCounts}
             bookmarkedCount={serverBookmarkedCount || 0}
+            mergedCount={serverMergedCount || 0}
             bookmarkFolders={bookmarkFolders}
             folderCounts={serverFolderCounts}
           />
@@ -1111,6 +1144,8 @@ function mountAdminPostTable(elementId: string) {
   const adminUsers: AdminUser[] | undefined = container.dataset.adminUsers ? JSON.parse(container.dataset.adminUsers) : undefined;
   const serverBookmarkFolderFilter = container.dataset.bookmarkFolderFilter ? parseInt(container.dataset.bookmarkFolderFilter, 10) : undefined;
   const serverFolderCounts = container.dataset.folderCounts ? JSON.parse(container.dataset.folderCounts) : undefined;
+  const serverMergedFilter = container.dataset.mergedFilter === '1';
+  const serverMergedCount = container.dataset.mergedCount ? parseInt(container.dataset.mergedCount, 10) : undefined;
 
   mountReactComponent(container, <AdminPostTable
     initialPosts={posts}
@@ -1122,6 +1157,8 @@ function mountAdminPostTable(elementId: string) {
     serverTierCounts={serverTierCounts}
     serverBookmarkedCount={serverBookmarkedCount}
     serverFolderCounts={serverFolderCounts}
+    serverMergedFilter={serverMergedFilter}
+    serverMergedCount={serverMergedCount}
     bookmarkFolders={bookmarkFolders}
     adminUsers={adminUsers}
   />, 'AdminPostTable');

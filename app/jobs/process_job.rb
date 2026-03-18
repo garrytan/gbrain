@@ -87,6 +87,9 @@ class ProcessJob < ApplicationJob
       @current_step = :check_complete
       with_timing("Step 3: Check completeness") { step_3_check_complete }
 
+      @current_step = :dedup
+      with_timing("Step 3.5: Dedup check") { step_3_5_dedup }
+
       @current_step = :evaluate
       with_timing("Step 4: Evaluate worthiness") { step_4_evaluate }
 
@@ -254,11 +257,36 @@ class ProcessJob < ApplicationJob
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 3.5: DEDUP CHECK
+  # If this bundle duplicates an existing one, merge or flag it.
+  # On :merged, sets xpost.processing_step to :merged — steps 4-5 guard on this.
+  # On :flagged, pipeline continues normally (new bundle gets its own post).
+  # ═══════════════════════════════════════════════════════════════════════════
+  def step_3_5_dedup
+    bundle = @xpost.content_bundle
+    return unless bundle
+    return if should_stop?
+
+    result = BundleDedupService.new(bundle, xpost: @xpost, job_id: @job_id).check!
+
+    case result.action
+    when :merged
+      @xpost.update!(processing_step: :merged)
+      ilog "Dedup: merged into ContentBundle##{result.target_bundle.id}. Skipping remaining steps."
+    when :flagged
+      ilog "Dedup: flagged as merge candidate for ContentBundle##{result.target_bundle.id}"
+    when :no_match, :skip
+      ilog "Dedup: #{result.reason}"
+    end
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
   # STEP 4: EVALUATE WORTHINESS (skipped for corpus mode)
   # ═══════════════════════════════════════════════════════════════════════════
   def step_4_evaluate
     bundle = @xpost.content_bundle
     return unless bundle
+    return if @xpost.step_merged?  # Dedup: bundle was merged
     return if should_stop?  # GracefulShutdown
 
     # CORPUS MODE: Skip evaluation for pre-2026 tweets
@@ -293,6 +321,7 @@ class ProcessJob < ApplicationJob
   def maybe_create_video_gen
     bundle = @xpost.content_bundle
     return unless bundle
+    return if @xpost.step_merged?  # Dedup: bundle was merged
     return unless FeatureFlag.enabled?(:auto_video_gen)
     return unless bundle.post_worthy?
     return unless @xpost.author_username == "garrytan"
@@ -341,6 +370,7 @@ class ProcessJob < ApplicationJob
   def step_4_5_promote_related
     bundle = @xpost.content_bundle
     return unless bundle
+    return if @xpost.step_merged?  # Dedup: bundle was merged
     return unless bundle.post_worthy?
     return if should_stop?
 
@@ -377,6 +407,7 @@ class ProcessJob < ApplicationJob
   def step_5_generate
     bundle = @xpost.content_bundle
     return unless bundle
+    return if @xpost.step_merged?       # Dedup: bundle was merged
     return if @xpost.step_corpus_only?  # Skip for corpus mode
     return if @xpost.step_skipped?      # Skip for non-Garry
     return if should_stop?              # GracefulShutdown

@@ -16,6 +16,13 @@ class Admin::PostsController < Admin::BaseController
     posts = pending_filtered_posts
     @writer_x_account = (@author_filter || User.garry_tan)&.x_accounts&.active&.first
     @pagy, @posts = pagy(posts, limit: 20)
+
+    # Preload merge group data for "Similar (N)" badges
+    post_ids = @posts.map(&:id)
+    @merge_groups_by_anchor = BundleMergeGroup.pending
+      .where(anchor_post_id: post_ids)
+      .includes(:bundle_merge_candidates)
+      .index_by(&:anchor_post_id)
   end
 
   def archived
@@ -1071,6 +1078,13 @@ class Admin::PostsController < Admin::BaseController
     @filter_counts["all"] = base.count
     @bookmarked_count = PostNote.where(post_id: base.select(:id)).select(:post_id).distinct.count
     @folder_counts = PostNote.where(post_id: base.select(:id)).where.not(bookmark_folder_id: nil).group(:bookmark_folder_id).count("DISTINCT post_id")
+    @merged_count = base.joins(:content_bundle).where.not(content_bundles: { merged_into_id: nil }).count
+
+    # "Merged" filter — show only posts whose bundle was auto-merged into another
+    @merged_filter = params[:merged] == "1"
+    if @merged_filter
+      posts = posts.joins(:content_bundle).where.not(content_bundles: { merged_into_id: nil })
+    end
 
     posts
   end

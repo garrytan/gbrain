@@ -83,6 +83,8 @@ class AccountMergeService
     { model: "Comment",         fk: :moderated_by_id },
     { model: "DeviceBlock",     fk: :blocked_by_id },
     { model: "IpBlock",         fk: :blocked_by_id },
+    { model: "BundleMergeGroup", fk: :merged_by_id },
+    { model: "BundleMergeGroup", fk: :dismissed_by_id },
     { model: "Membership",      fk: :approved_by_id },
     { model: "Post",            fk: :editor_approved_by_id },
     { model: "PostNote",        fk: :resolved_by_id },

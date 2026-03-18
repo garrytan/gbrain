@@ -53,6 +53,11 @@ class ProcessJobTest < ActiveSupport::TestCase
     # Stub bundle promotion (step 4.5) - default to no-op
     BundlePromotionEvaluator.stubs(:generate_embedding!).returns(nil)
     BundlePromotionEvaluator.any_instance.stubs(:evaluate!).returns([])
+
+    # Stub bundle dedup (step 3.5) - default to no-op
+    BundleDedupService.any_instance.stubs(:check!).returns(
+      BundleDedupService::Result.new(action: :no_match, target_bundle: nil, reason: "Stubbed")
+    )
   end
 
   test "job class loads without error" do

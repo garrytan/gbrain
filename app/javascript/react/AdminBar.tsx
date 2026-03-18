@@ -101,6 +101,10 @@ interface Post {
   available_voices?: Array<{ id: number; name: string; owner_name: string; owner_id: number; is_primary: boolean; workbench_url?: string }>;
   available_contexts?: Array<{ id: number; name: string; slug: string; is_global: boolean; owner_id: number; workbench_url?: string }>;
   author_id?: number;
+  merge_info?: {
+    merged_into_post?: { id: number; title: string; url: string } | null;
+    absorbed_posts?: Array<{ id: number; title: string; url: string; status: string }>;
+  } | null;
 }
 
 type SearchStatus = 'idle' | 'searching' | 'partial' | 'clustering' | 'complete' | 'failed';
@@ -1485,6 +1489,8 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
           {!expanded && post.content_bundle && (
             <span className="text-xs opacity-50 truncate">
               &middot; Bundle #{post.content_bundle.id} &middot; {post.content_bundle.item_count} items
+              {post.merge_info?.merged_into_post && ' · merged →'}
+              {post.merge_info?.absorbed_posts && post.merge_info.absorbed_posts.length > 0 && ` · absorbed ${post.merge_info.absorbed_posts.length}`}
             </span>
           )}
           {!expanded && error && (
@@ -1665,6 +1671,31 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
               <div className="text-xs opacity-70 mt-2">
                 <a href={post.content_bundle.url} className="text-blue-300 hover:text-blue-200 hover:underline">Bundle #{post.content_bundle.id}</a>
                 {' '}&middot; {post.content_bundle.item_count} items
+              </div>
+            )}
+
+            {/* Merge info — loser post */}
+            {post.merge_info?.merged_into_post && (
+              <div className="text-xs mt-2 px-2 py-1.5 bg-amber-900/20 border border-amber-500/20 rounded">
+                <span className="opacity-70">Merged into: </span>
+                <a href={post.merge_info.merged_into_post.url} className="text-amber-300 hover:text-amber-200 hover:underline">
+                  {post.merge_info.merged_into_post.title}
+                </a>
+              </div>
+            )}
+
+            {/* Merge info — winner post */}
+            {post.merge_info?.absorbed_posts && post.merge_info.absorbed_posts.length > 0 && (
+              <div className="text-xs mt-2 px-2 py-1.5 bg-blue-900/20 border border-blue-500/20 rounded">
+                <span className="opacity-70">Absorbed {post.merge_info.absorbed_posts.length} similar post{post.merge_info.absorbed_posts.length === 1 ? '' : 's'}:</span>
+                <div className="mt-1 space-y-0.5">
+                  {post.merge_info.absorbed_posts.map(p => (
+                    <div key={p.id}>
+                      <a href={p.url} className="text-blue-300 hover:text-blue-200 hover:underline">{p.title}</a>
+                      <span className="opacity-50 ml-1">({p.status})</span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 

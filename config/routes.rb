@@ -316,6 +316,19 @@ Rails.application.routes.draw do
         post :generate_from_urls
       end
     end
+    resources :bundle_merge_groups, only: [:index, :show] do
+      collection do
+        get :dashboard
+      end
+      member do
+        post :merge
+        post :dismiss
+        delete :dismiss_candidate
+        post :add_candidates
+        get :search_candidates
+        post :unmerge
+      end
+    end
     resources :memberships, only: %i[index show] do
       collection do
         get :review

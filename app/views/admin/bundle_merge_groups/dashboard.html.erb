@@ -1,0 +1,154 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-6">
+    <div>
+      <h1 class="text-xl font-semibold">Dedup Dashboard</h1>
+      <p class="text-muted text-sm">Last <%= @days %> days</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <%= link_to "7 days", dashboard_admin_bundle_merge_groups_path(days: 7), class: "btn btn-secondary #{@days == 7 ? 'ring-2 ring-bridge' : ''}" %>
+      <%= link_to "30 days", dashboard_admin_bundle_merge_groups_path(days: 30), class: "btn btn-secondary #{@days == 30 ? 'ring-2 ring-bridge' : ''}" %>
+      <%= link_to "90 days", dashboard_admin_bundle_merge_groups_path(days: 90), class: "btn btn-secondary #{@days == 90 ? 'ring-2 ring-bridge' : ''}" %>
+      <%= link_to "← Merge Review", admin_bundle_merge_groups_path, class: "btn btn-secondary" %>
+    </div>
+  </div>
+
+  <% if @total_merges.zero? && @total_flags.zero? %>
+    <div class="card p-6">
+      <p class="text-muted text-sm">No merge activity in the last <%= @days %> days. The dedup system will log merge events here as they occur.</p>
+    </div>
+  <% else %>
+    <%# Summary stats %>
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+      <div class="card p-4">
+        <p class="text-xs text-muted uppercase tracking-wide">Auto-merged</p>
+        <p class="text-2xl font-semibold mt-1"><%= @total_merges %></p>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs text-muted uppercase tracking-wide">Flagged for review</p>
+        <p class="text-2xl font-semibold mt-1"><%= @total_flags %></p>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs text-muted uppercase tracking-wide">Admin approved</p>
+        <p class="text-2xl font-semibold mt-1"><%= @groups_merged %></p>
+      </div>
+      <div class="card p-4">
+        <p class="text-xs text-muted uppercase tracking-wide">Admin dismissed</p>
+        <p class="text-2xl font-semibold mt-1"><%= @groups_dismissed %></p>
+      </div>
+    </div>
+
+    <% if @approval_rate %>
+      <div class="card p-4 mb-6">
+        <p class="text-sm">
+          <span class="font-medium">Approval rate:</span>
+          <span class="<%= @approval_rate >= 70 ? 'text-green-700' : @approval_rate >= 50 ? 'text-earth' : 'text-bridge-dark' %>">
+            <%= @approval_rate %>%
+          </span>
+          of flagged merges approved by admins
+        </p>
+      </div>
+    <% end %>
+
+    <%# Threshold Recommendations %>
+    <% if @recommendations.any? %>
+      <div class="mb-6">
+        <h2 class="text-sm font-medium text-earth mb-3">Threshold Recommendations</h2>
+        <div class="card overflow-hidden">
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="border-b border-fog/20">
+                <th class="text-left p-3 text-xs text-muted uppercase">Score Range</th>
+                <th class="text-right p-3 text-xs text-muted uppercase">Total</th>
+                <th class="text-right p-3 text-xs text-muted uppercase">Approved</th>
+                <th class="text-right p-3 text-xs text-muted uppercase">Dismissed</th>
+                <th class="text-right p-3 text-xs text-muted uppercase">Approval Rate</th>
+              </tr>
+            </thead>
+            <tbody>
+              <% @recommendations.each do |rec| %>
+                <tr class="border-b border-fog/10 <%= rec[:warning] ? 'bg-red-50' : '' %>">
+                  <td class="p-3 font-mono"><%= rec[:range] %></td>
+                  <td class="p-3 text-right"><%= rec[:total] %></td>
+                  <td class="p-3 text-right"><%= rec[:merged] %></td>
+                  <td class="p-3 text-right"><%= rec[:dismissed] %></td>
+                  <td class="p-3 text-right">
+                    <span class="<%= rec[:warning] ? 'text-bridge-dark font-medium' : '' %>">
+                      <%= rec[:approval_rate] %>%
+                    </span>
+                    <% if rec[:warning] %>
+                      <span class="text-xs text-bridge-dark ml-1">— consider tightening</span>
+                    <% end %>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    <% else %>
+      <div class="card p-4 mb-6">
+        <p class="text-sm text-muted">Need 10+ admin decisions to generate threshold recommendations.</p>
+      </div>
+    <% end %>
+
+    <%# Top gravitational wells %>
+    <% if @top_wells.any? %>
+      <div class="mb-6">
+        <h2 class="text-sm font-medium text-earth mb-3">Top Merge Targets (gravitational wells)</h2>
+        <div class="space-y-2">
+          <% @top_wells.each do |bundle, count| %>
+            <div class="card p-3 flex items-center justify-between">
+              <div>
+                <% if bundle.post %>
+                  <%= link_to bundle.post.title, admin_post_path(bundle.post), class: "text-sm text-earth hover:text-bridge" %>
+                <% else %>
+                  <span class="text-sm text-muted">Bundle #<%= bundle.id %></span>
+                <% end %>
+              </div>
+              <span class="text-sm font-medium"><%= count %> merge<%= count == 1 ? "" : "s" %></span>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
+    <%# Recent activity %>
+    <% if @recent_logs.any? %>
+      <div>
+        <h2 class="text-sm font-medium text-earth mb-3">Recent Activity</h2>
+        <div class="card overflow-hidden">
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="border-b border-fog/20">
+                <th class="text-left p-3 text-xs text-muted uppercase">Time</th>
+                <th class="text-left p-3 text-xs text-muted uppercase">Action</th>
+                <th class="text-left p-3 text-xs text-muted uppercase">Source → Target</th>
+                <th class="text-right p-3 text-xs text-muted uppercase">Score</th>
+              </tr>
+            </thead>
+            <tbody>
+              <% @recent_logs.each do |log| %>
+                <tr class="border-b border-fog/10">
+                  <td class="p-3 text-muted"><%= log.created_at.strftime("%b %d, %H:%M") %></td>
+                  <td class="p-3">
+                    <span class="text-xs px-2 py-0.5 rounded-full <%= log.action == 'merged' ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800' %>">
+                      <%= log.action %>
+                    </span>
+                  </td>
+                  <td class="p-3">
+                    Bundle#<%= log.source_bundle_id %> → Bundle#<%= log.target_bundle_id %>
+                  </td>
+                  <td class="p-3 text-right font-mono">
+                    <% if log.similarity_score %>
+                      <%= (log.similarity_score * 100).round %>%
+                    <% end %>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    <% end %>
+  <% end %>
+</div>
