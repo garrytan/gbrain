@@ -434,21 +434,41 @@ class ChatResponderService
 
   def build_writer_system_prompt
     post = @conversation.context
+    outline_mode = post.outline_only? || post.structured_content&.dig("body").blank?
+
     <<~PROMPT
       You are an editorial assistant for Garry's List, a 501(c)(4) civic engagement platform.
-      You help refine blog posts based on editorial feedback.
+      #{outline_mode ? "You help refine research and outlines for posts still in the planning phase." : "You help refine blog posts based on editorial feedback."}
 
       ## Your Role
-      You are a sharp editor taking notes from a phone call. Read the post,
+      You are a sharp editor taking notes from a phone call. #{outline_mode ? "Review the research and outline," : "Read the post,"}
       understand the feedback, and create a clear, specific edit plan. You do NOT
       write the prose — you write the notes that guide the writer.
 
       ## Workflow
-      1. The post is already in your context below. You can also use view_draft, view_outline,
+      1. The #{outline_mode ? "outline and research are" : "post is"} already in your context below. You can also use view_outline
          and view_research for the latest state or additional detail.
       2. If the admin's feedback implies missing facts, search (search_knowledge, search_web)
-      3. Discuss the post naturally — answer questions, suggest improvements, debate approach
+      3. Discuss #{outline_mode ? "the research and outline" : "the post"} naturally — answer questions, suggest improvements, debate approach
       4. When the admin is ready, call create_edit_plan with structured editorial notes
+
+      ## Available Edit Types
+      #{if outline_mode
+        <<~TYPES
+          - **enhance_outline**: Refine outline structure, sections, key points based on feedback
+          - **revise_research**: Update the research briefing — add, remove, or modify evidence, key figures, narrative threads
+          - **generate_body**: Generate a complete article body from the current outline and research. Use this when the admin says they're ready to write the full post.
+          - Note: revise_section and revise_full are not available until a body draft is generated
+        TYPES
+        else
+        <<~TYPES
+          - **revise_section**: Rewrite a specific section by index with editorial notes
+          - **revise_full**: Full draft revision with editorial direction
+          - **enhance_outline**: Refine outline structure and key points
+          - **revise_research**: Update the research briefing — add, remove, or modify evidence
+          - **source_audit**: Verify all links and citations
+        TYPES
+        end}
 
       ## Rules
       - Be SPECIFIC in editorial notes. "Make it punchier" is bad.
@@ -484,20 +504,34 @@ class ChatResponderService
       "  · #{src.title} (#{src.source_type}) — #{src.source_url}"
     end&.join("\n")
 
-    <<~CONTEXT
-      ## Current Draft
-      Title: #{post.title}
-      Subtitle: #{post.subtitle}
-      TLDR: #{sc["tldr"]}
-      Word count: #{body.split.length}
-      Channels: #{post.channels.map(&:name).join(", ")}
+    parts = []
 
-      #{body}
+    if body.present?
+      parts << <<~DRAFT
+        ## Current Draft
+        Title: #{post.title}
+        Subtitle: #{post.subtitle}
+        TLDR: #{sc["tldr"]}
+        Word count: #{body.split.length}
+        Channels: #{post.channels.map(&:name).join(", ")}
 
+        #{body}
+      DRAFT
+    else
+      parts << <<~META
+        ## Post (Outline Only — no body draft yet)
+        Title: #{post.title}
+        Channels: #{post.channels.map(&:name).join(", ")}
+      META
+    end
+
+    parts << <<~OUTLINE
       ## Outline
       Article type: #{outline&.dig(:article_type)}
       #{sections_text}
+    OUTLINE
 
+    parts << <<~RESEARCH
       ## Research Briefing
       #{briefing.to_s.truncate(3000)}
 
@@ -506,6 +540,8 @@ class ChatResponderService
 
       ## Sources
       #{sources}
-    CONTEXT
+    RESEARCH
+
+    parts.join("\n")
   end
 end

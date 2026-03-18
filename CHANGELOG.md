@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.26.3.0] - 2026-03-17
+
+### Added
+- **Writer Chat: structured Research tab** — Research briefing displayed as structured cards (evidence by theme, key figures, narrative threads, open questions) instead of raw markdown
+- **Writer Chat: generate_body edit type** — New PostBodyGenerationService generates a full article body from outline-only posts via chat. Runs Phase 2 (Write) + Phase 3 (Source Audit) without revise_context for clean generation prompts
+- **Writer Chat: live execution progress** — Edit Plan tab polls generation_status every 2s during job execution, showing card statuses (pending → executing → done) in real-time instead of redirecting away
+- **Writer Chat: revise_research edit type** — ResearchBriefingReviserService enables chat-driven research briefing edits with section-level add/update/remove/reorder operations
+- **ResearchBriefingNormalizable concern** — Extracted shared normalization logic (hash structure validation, section dedup, source dedup) from ResearchBriefingService
+
+### Fixed
+- **Edit Plan tab real-time update** — Plan now appears immediately after create_edit_plan tool call instead of requiring page reload
+- **Thinking blocks exposed as wall of text** — Reuses ChatApp's StreamingMessage component for collapsible thinking toggles; historical messages include rendered HTML with thinking collapse via render_to_string
+- **Outline-only mode UX** — Draft tab hidden when no body exists, default tab is Outline, button reads "Apply Changes" instead of "Regenerate"
+
 ## [1.26.2.1] - 2026-03-17
 
 ### Changed

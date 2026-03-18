@@ -83,6 +83,31 @@ class PostWriterJobTest < ActiveSupport::TestCase
     assert_empty errors
   end
 
+  test "validate_plan accepts generate_body edit type" do
+    job = PostWriterJob.new
+    job.instance_variable_set(:@plan, {
+      edits: [
+        { type: "generate_body", editorial_notes: "Generate a full article" }
+      ]
+    })
+    errors = job.send(:validate_plan)
+    assert_empty errors
+  end
+
+  test "generate_body calls PostBodyGenerationService" do
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.instance_variable_set(:@processing_run, nil)
+
+    mock_service = mock("PostBodyGenerationService")
+    mock_service.expects(:generate!).once
+    PostBodyGenerationService.expects(:new).with(@post, llm: anything, processing_run: nil).returns(mock_service)
+
+    edit = { type: "generate_body", editorial_notes: "Write the full post" }
+    llm = mock("llm")
+    job.send(:generate_body, edit, llm)
+  end
+
   # ─── Source audit step ─────────────────────────────────────
 
   test "source_audit step calls SourceAuditService" do
@@ -134,6 +159,117 @@ class PostWriterJobTest < ActiveSupport::TestCase
     msg = conversation.chat_messages.last
     assert_includes msg.content, "partially complete"
     assert_includes msg.content, "Timeout"
+  end
+
+  # ─── revise_research step ─────────────────────────────────
+
+  test "revise_research calls ResearchBriefingReviserService and saves result" do
+    @post.update_column(:research_briefing, {
+      "topic_summary" => "Old summary",
+      "sections" => [{ "title" => "Old", "summary" => "Old", "items" => [] }]
+    })
+
+    revised = {
+      "topic_summary" => "New summary",
+      "sections" => [{ "title" => "Updated", "summary" => "New", "items" => [] }],
+      "key_figures" => [], "open_questions" => [], "narrative_threads" => []
+    }
+
+    ResearchBriefingReviserService.any_instance.stubs(:revise!).returns({
+      revised_briefing: revised,
+      research_additions: [],
+      prompt: "test",
+      response: "done"
+    })
+
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.send(:revise_research, { editorial_notes: "Add recent data" })
+
+    @post.reload
+    assert_equal "New summary", @post.research_briefing["topic_summary"]
+    assert_equal "Updated", @post.research_briefing["sections"].first["title"]
+  end
+
+  test "revise_research raises when no research_briefing present" do
+    @post.update_column(:research_briefing, nil)
+
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+
+    assert_raises(RuntimeError, "No research briefing to revise") do
+      job.send(:revise_research, { editorial_notes: "Test" })
+    end
+  end
+
+  test "execute_edit dispatches revise_research correctly" do
+    @post.update_column(:research_briefing, { "sections" => [] })
+
+    ResearchBriefingReviserService.any_instance.stubs(:revise!).returns({
+      revised_briefing: { "sections" => [], "topic_summary" => "", "key_figures" => [], "open_questions" => [], "narrative_threads" => [] },
+      research_additions: [],
+      prompt: "",
+      response: ""
+    })
+
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+
+    assert_nothing_raised do
+      job.send(:execute_edit, { type: "revise_research", editorial_notes: "Update" }, stub, Time.current + 1.hour)
+    end
+  end
+
+  test "validate_plan accepts revise_research as valid edit type" do
+    job = PostWriterJob.new
+    job.instance_variable_set(:@plan, {
+      edits: [{ type: "revise_research", editorial_notes: "Update research" }]
+    })
+    errors = job.send(:validate_plan)
+    assert_empty errors
+  end
+
+  # ─── Mixed plan: all three artifact types ────────────────
+
+  test "execute_edit dispatches all three artifact types correctly" do
+    @post.update_column(:research_briefing, {
+      "topic_summary" => "Old summary",
+      "sections" => [{ "title" => "Old", "summary" => "Old", "items" => [] }]
+    })
+
+    revised_briefing = {
+      "topic_summary" => "Updated", "sections" => [], "key_figures" => [],
+      "open_questions" => [], "narrative_threads" => []
+    }
+    enhanced_outline = { article_type: "analysis", sections: [{ header: "New", key_points: [] }] }
+
+    ResearchBriefingReviserService.any_instance.stubs(:revise!).returns({
+      revised_briefing: revised_briefing, research_additions: [], prompt: "", response: ""
+    })
+    PostOutlineEnhancerService.any_instance.stubs(:enhance!).returns({
+      enhanced_outline: enhanced_outline, research_additions: [], prompt: "", response: ""
+    })
+
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.instance_variable_set(:@bundle, @bundle)
+
+    llm_stub = stub
+
+    # Execute all three types in sequence
+    assert_nothing_raised do
+      job.send(:execute_edit, { type: "revise_research", editorial_notes: "Update research" }, llm_stub, Time.current + 1.hour)
+    end
+
+    @post.reload
+    assert_equal "Updated", @post.research_briefing["topic_summary"]
+
+    assert_nothing_raised do
+      job.send(:execute_edit, { type: "enhance_outline", editorial_notes: "Add section" }, llm_stub, Time.current + 1.hour)
+    end
+
+    @post.reload
+    assert_equal "New", @post.outline.dig("sections", 0, "header")
   end
 
   # ─── Concurrency key accepts 2 positional args ───────────

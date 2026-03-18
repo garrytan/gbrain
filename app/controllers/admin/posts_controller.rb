@@ -503,7 +503,18 @@ class Admin::PostsController < Admin::BaseController
     )
 
     @messages = @conversation.chat_messages.order(created_at: :asc).last(50)
-    @messages_json = @messages.map { |m| m.as_json(only: %i[id role content created_at metadata]) }
+    @messages_json = @messages.map do |msg|
+      json = msg.as_json(only: %i[id role content created_at metadata])
+      if msg.assistant?
+        json["html"] = begin
+          render_to_string(partial: "chat/messages/message", locals: { message: msg }, formats: [:html])
+        rescue => e
+          Rails.logger.warn("[WriterChat] Failed to render message ##{msg.id}: #{e.message}")
+          nil
+        end
+      end
+      json
+    end
 
     # Build post context for the right pane
     # Render body through the same pipeline as the public post view / admin preview

@@ -291,6 +291,72 @@ class PostWriterToolsTest < ActiveSupport::TestCase
     assert_includes result, "validation failed"
   end
 
+  # ─── CreateEditPlanTool: revise_research ──────────────────
+
+  test "create_edit_plan accepts revise_research with editorial_notes" do
+    conversation = ChatConversation.create!(user: @admin, context_type: "Post", context_id: @post.id)
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post, conversation: conversation)
+
+    result = tool.call({
+      "strategy" => "surgical_edit",
+      "notes_summary" => "Update research briefing",
+      "edits" => [
+        { "type" => "revise_research", "editorial_notes" => "Add recent permit data from SF DBI" }
+      ]
+    })
+
+    assert_includes result, "Edit Plan Created"
+    assert_includes result, "Revise Research Briefing"
+    assert_includes result, "permit data"
+
+    conversation.reload
+    assert_equal 1, conversation.working_draft["edits"].length
+    assert_equal "revise_research", conversation.working_draft["edits"][0]["type"]
+  end
+
+  test "create_edit_plan rejects revise_research without editorial_notes" do
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post)
+    result = tool.call({
+      "strategy" => "surgical_edit",
+      "notes_summary" => "Test",
+      "edits" => [{ "type" => "revise_research" }]
+    })
+    assert_includes result, "validation failed"
+    assert_includes result, "editorial_notes"
+  end
+
+  # ─── CreateEditPlanTool: mixed plan (all three artifact types) ───
+
+  test "create_edit_plan accepts mixed plan with body + outline + research edits" do
+    conversation = ChatConversation.create!(user: @admin, context_type: "Post", context_id: @post.id)
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post, conversation: conversation)
+
+    result = tool.call({
+      "strategy" => "quality_upgrade",
+      "notes_summary" => "Full artifacts pass: revise body, enhance outline, update research",
+      "edits" => [
+        { "type" => "revise_research", "editorial_notes" => "Add recent permit data from SF DBI" },
+        { "type" => "enhance_outline", "editorial_notes" => "Add new section on construction trends" },
+        { "type" => "revise_section", "section_index" => 0, "section_header" => "Section One", "editorial_notes" => "Lead with statistics" },
+        { "type" => "source_audit" }
+      ]
+    })
+
+    assert_includes result, "Edit Plan Created"
+    assert_includes result, "Revise Research Briefing"
+    assert_includes result, "Enhance Outline"
+    assert_includes result, "Revise Section"
+    assert_includes result, "Source Audit"
+
+    conversation.reload
+    plan = conversation.working_draft
+    assert_equal 4, plan["edits"].length
+    assert_equal "revise_research", plan["edits"][0]["type"]
+    assert_equal "enhance_outline", plan["edits"][1]["type"]
+    assert_equal "revise_section", plan["edits"][2]["type"]
+    assert_equal "source_audit", plan["edits"][3]["type"]
+  end
+
   # ─── QA bug fix regressions ──────────────────────────────
 
   test "all tools accept conversation: keyword without error" do
@@ -357,6 +423,29 @@ class PostWriterToolsTest < ActiveSupport::TestCase
 
     assert_includes result, "validation failed"
     assert_includes result, "out of range"
+  end
+
+  # ─── CreateEditPlanTool: generate_body ────────────────────
+
+  test "create_edit_plan accepts generate_body edit type" do
+    conversation = ChatConversation.create!(user: @admin, context_type: "Post", context_id: @post.id)
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post, conversation: conversation)
+
+    result = tool.call({
+      "strategy" => "full_regen",
+      "notes_summary" => "Generate full body from outline",
+      "edits" => [
+        { "type" => "generate_body", "editorial_notes" => "Write a compelling article based on the outline" }
+      ]
+    })
+
+    assert_includes result, "Edit Plan Created"
+    assert_includes result, "Generate Body"
+
+    conversation.reload
+    plan = conversation.working_draft
+    assert_equal 1, plan["edits"].length
+    assert_equal "generate_body", plan["edits"][0]["type"]
   end
 
   # ─── Tool definitions ─────────────────────────────────────

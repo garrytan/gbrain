@@ -638,6 +638,62 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
 
   # ─── Writer Chat context ─────────────────────────────────
 
+  test "outline_mode true when outline_only is set" do
+    admin = users(:admin_user)
+    post = posts(:published_post)
+    post.update_columns(outline_only: true, structured_content: { "body" => "Some content" })
+
+    conversation = ChatConversation.create!(user: admin, context_type: "Post", context_id: post.id)
+    service = ChatResponderService.new(conversation: conversation, user_message: "test")
+
+    prompt = service.send(:build_writer_system_prompt)
+    assert_includes prompt, "planning phase"
+    assert_includes prompt, "enhance_outline"
+    assert_includes prompt, "revise_research"
+    assert_includes prompt, "not available until a body draft"
+  end
+
+  test "outline_mode true when body is blank" do
+    admin = users(:admin_user)
+    post = posts(:published_post)
+    post.update_columns(outline_only: false, structured_content: { "body" => "" })
+
+    conversation = ChatConversation.create!(user: admin, context_type: "Post", context_id: post.id)
+    service = ChatResponderService.new(conversation: conversation, user_message: "test")
+
+    prompt = service.send(:build_writer_system_prompt)
+    assert_includes prompt, "planning phase"
+  end
+
+  test "outline_mode false when body is present" do
+    admin = users(:admin_user)
+    post = posts(:published_post)
+    post.update_columns(outline_only: false, structured_content: { "body" => "Actual body content here." })
+
+    conversation = ChatConversation.create!(user: admin, context_type: "Post", context_id: post.id)
+    service = ChatResponderService.new(conversation: conversation, user_message: "test")
+
+    prompt = service.send(:build_writer_system_prompt)
+    assert_includes prompt, "editorial feedback"
+    assert_includes prompt, "revise_section"
+    assert_includes prompt, "revise_full"
+    assert_includes prompt, "revise_research"
+    assert_includes prompt, "source_audit"
+  end
+
+  test "outline_mode context skips Current Draft section when body blank" do
+    admin = users(:admin_user)
+    post = posts(:published_post)
+    post.update_columns(outline_only: true, structured_content: { "body" => nil })
+
+    conversation = ChatConversation.create!(user: admin, context_type: "Post", context_id: post.id)
+    service = ChatResponderService.new(conversation: conversation, user_message: "test")
+
+    prompt = service.send(:build_writer_system_prompt)
+    assert_includes prompt, "Outline Only"
+    refute_includes prompt, "Word count:"
+  end
+
   test "build_post_writer_context uses source_url not url on ContentSource" do
     # Bug fix: ChatResponderService called src.url (NoMethodError) instead of src.source_url
     admin = users(:admin_user)

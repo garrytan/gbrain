@@ -12,7 +12,7 @@
 #   - call(input)      → String (tool result)
 #
 module PostWriterTools
-  VALID_EDIT_TYPES = %w[revise_section revise_full enhance_outline source_audit].freeze
+  VALID_EDIT_TYPES = %w[revise_section revise_full enhance_outline source_audit revise_research generate_body].freeze
 
   class BaseTool
     def self.name = raise NotImplementedError

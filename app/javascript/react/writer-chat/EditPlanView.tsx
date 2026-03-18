@@ -39,6 +39,8 @@ function EditNoteCard({ edit, index }: { edit: EditNote; index: number }) {
     : edit.type === 'revise_full' ? 'Full Rewrite'
     : edit.type === 'enhance_outline' ? 'Outline'
     : edit.type === 'source_audit' ? 'Source Audit'
+    : edit.type === 'revise_research' ? 'Research'
+    : edit.type === 'generate_body' ? 'Generate Body'
     : edit.type;
 
   return (

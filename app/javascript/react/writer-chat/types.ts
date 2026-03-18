@@ -25,14 +25,48 @@ export interface Outline {
   sections: OutlineSection[];
 }
 
+export interface ResearchBriefingItem {
+  type: 'statistic' | 'quote' | 'story' | 'event' | 'policy';
+  content: string;
+  source_url?: string;
+  source_label: string;
+  speaker?: string;
+  context?: string;
+}
+
+export interface ResearchBriefingSection {
+  title: string;
+  summary: string;
+  items: ResearchBriefingItem[];
+  sources?: Array<{ url: string; title?: string; domain: string }>;
+}
+
+export interface ResearchBriefing {
+  topic_summary: string;
+  sections: ResearchBriefingSection[];
+  key_figures?: Array<{
+    name: string;
+    role: string;
+    key_facts: string[];
+    key_quotes?: string[];
+    source_urls: string[];
+  }>;
+  open_questions?: Array<{ question: string; context: string }>;
+  narrative_threads?: Array<{
+    angle: string;
+    supporting_evidence: string[];
+    potential_strength: 'strong' | 'moderate' | 'speculative';
+  }>;
+}
+
 export interface ResearchData {
-  briefing: string;
+  briefing: ResearchBriefing | null;
   key_facts: string[];
   sources: Array<{ title: string; url: string; source_type: string }>;
 }
 
 export interface EditNote {
-  type: 'revise_section' | 'revise_full' | 'enhance_outline' | 'source_audit';
+  type: 'revise_section' | 'revise_full' | 'enhance_outline' | 'source_audit' | 'revise_research' | 'generate_body';
   section_index?: number;
   section_header?: string;
   editorial_notes?: string;
@@ -67,6 +101,7 @@ export interface ToolCard {
 }
 
 export type StreamingBlock =
+  | { type: 'model_thinking'; content: string }
   | { type: 'thinking'; content: string }
   | { type: 'tool'; tool: ToolCard }
   | { type: 'answer'; content: string };

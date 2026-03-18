@@ -10,6 +10,9 @@ global.fetch = vi.fn(defaultFetchImpl);
 // Mock window.confirm
 global.confirm = vi.fn(() => true);
 
+// Mock scrollIntoView (not available in jsdom)
+Element.prototype.scrollIntoView = vi.fn();
+
 // Reset mocks before each test, then restore safe defaults
 beforeEach(() => {
   vi.clearAllMocks();

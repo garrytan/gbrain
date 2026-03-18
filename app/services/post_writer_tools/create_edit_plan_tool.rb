@@ -120,6 +120,10 @@ module PostWriterTools
           "#{i + 1}. **Enhance Outline**: #{edit[:editorial_notes]&.truncate(100)}"
         when "source_audit"
           "#{i + 1}. **Source Audit**: Verify all links and citations"
+        when "revise_research"
+          "#{i + 1}. **Revise Research Briefing**: #{edit[:editorial_notes]&.truncate(100)}"
+        when "generate_body"
+          "#{i + 1}. **Generate Body**: #{edit[:editorial_notes]&.truncate(100)}"
         end
       end.join("\n")
 
@@ -172,6 +176,10 @@ module PostWriterTools
 
         if edit["type"] == "enhance_outline" && edit["editorial_notes"].blank?
           errors << "Edit #{i + 1}: enhance_outline requires editorial_notes"
+        end
+
+        if edit["type"] == "revise_research" && edit["editorial_notes"].blank?
+          errors << "Edit #{i + 1}: revise_research requires editorial_notes"
         end
       end
 

@@ -26,11 +26,11 @@ export function streamingReducer(state: StreamingState, action: StreamingAction)
     case 'STREAM_START':
       return { isStreaming: true, blocks: [], doneHtml: null, error: null };
     case 'THINKING_START':
-      return { ...state, blocks: [...state.blocks, { type: 'thinking', content: '' }] };
+      return { ...state, blocks: [...state.blocks, { type: 'model_thinking', content: '' }] };
     case 'THINKING_CHUNK': {
       const blocks = [...state.blocks];
       const last = blocks[blocks.length - 1];
-      if (last?.type === 'thinking') {
+      if (last && (last.type === 'model_thinking' || last.type === 'thinking') && 'content' in last) {
         blocks[blocks.length - 1] = { ...last, content: last.content + action.content };
       }
       return { ...state, blocks };

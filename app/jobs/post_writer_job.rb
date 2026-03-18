@@ -130,6 +130,10 @@ class PostWriterJob < ApplicationJob
       enhance_outline(edit)
     when "source_audit"
       run_source_audit
+    when "revise_research"
+      revise_research(edit)
+    when "generate_body"
+      generate_body(edit, llm)
     else
       log "Unknown edit type: #{edit[:type]}, skipping"
     end
@@ -215,6 +219,26 @@ class PostWriterJob < ApplicationJob
       research_context: @post.research_context || {}
     )
     @post.update_column(:outline, result[:enhanced_outline])
+    @post.reload
+  end
+
+  def revise_research(edit)
+    briefing = @post.research_briefing
+    raise "No research briefing to revise" unless briefing.present?
+
+    result = ResearchBriefingReviserService.new(@post).revise!(
+      briefing: briefing.deep_symbolize_keys,
+      feedback: edit[:editorial_notes],
+      outline: @post.outline&.deep_symbolize_keys || {}
+    )
+    @post.update_column(:research_briefing, result[:revised_briefing])
+    @post.reload
+  end
+
+  def generate_body(_edit, llm)
+    @post.update_column(:user_prompt, _edit[:editorial_notes])
+    @post.reload
+    PostBodyGenerationService.new(@post, llm: llm, processing_run: @processing_run).generate!
     @post.reload
   end
 

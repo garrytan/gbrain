@@ -2,7 +2,7 @@ import React, { useState, useRef, useCallback, useEffect, useReducer } from 'rea
 import { mountReactComponent } from './shared/reactMount';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { parseSSEChunk } from './ChatApp';
+import { parseSSEChunk, StreamingMessage } from './ChatApp';
 import { WriterChatProps, PostContext, EditPlan, EditNote, Message } from './writer-chat/types';
 import { streamingReducer } from './writer-chat/streamingReducer';
 import { Spinner, TabButton, ToolCardView } from './writer-chat/shared';
@@ -11,6 +11,7 @@ import { ResearchView } from './writer-chat/ResearchView';
 import { OutlineView } from './writer-chat/OutlineView';
 import { EditNotesView } from './writer-chat/EditPlanView';
 import { ResizableDivider } from './writer-chat/ResizableDivider';
+
 
 // ─── Main WriterChat Component ─────────────────────────────────
 
@@ -30,7 +31,8 @@ function WriterChat({
   // ─── State ───
   const [messages, setMessages] = useState<Message[]>(initialMessages);
   const [editPlan, setEditPlan] = useState<EditPlan | null>(initialPlan);
-  const [activeTab, setActiveTab] = useState<'draft' | 'research' | 'outline' | 'notes'>('draft');
+  const hasBody = !!(post.body || post.body_html);
+  const [activeTab, setActiveTab] = useState<'draft' | 'research' | 'outline' | 'notes'>(hasBody ? 'draft' : 'outline');
   const [leftWidth, setLeftWidth] = useState(45); // percent
   const [inputValue, setInputValue] = useState('');
   const [jobRunning, setJobRunning] = useState(initialJobRunning);
@@ -65,6 +67,25 @@ function WriterChat({
     ta.style.height = 'auto';
     ta.style.height = Math.min(ta.scrollHeight, 200) + 'px';
   }, []);
+
+  // ─── Fetch latest messages + plan ───
+  const fetchLatestState = useCallback(async () => {
+    try {
+      const resp = await fetch(`/chat/conversations/${conversationId}.json`, {
+        headers: { 'Accept': 'application/json' },
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data.messages) setMessages(data.messages);
+        if (data.edit_plan) {
+          setEditPlan(data.edit_plan);
+          setActiveTab('notes'); // Auto-switch to notes when plan arrives
+        }
+      }
+    } catch (err) {
+      console.error('[WriterChat] fetchLatestState failed:', err);
+    }
+  }, [conversationId]);
 
   // ─── Send message (SSE stream) ───
   const sendMessage = useCallback(async () => {
@@ -147,10 +168,9 @@ function WriterChat({
             case 'tool_result': {
               const data = event.data as any;
               dispatch({ type: 'TOOL_RESULT', name: data.name, summary: data.summary, durationMs: data.duration_ms });
-              // Check if this was create_edit_plan — refresh the plan
+              // Check if this was create_edit_plan — refresh the plan immediately
               if (data.name === 'mcp__writer__create_edit_plan' || data.name === 'create_edit_plan') {
-                // Plan was saved to conversation.working_draft by the tool
-                // We'll fetch the updated plan after the stream completes
+                fetchLatestState();
               }
               break;
             }
@@ -170,32 +190,14 @@ function WriterChat({
     } catch (err) {
       dispatch({ type: 'ERROR', message: err instanceof Error ? err.message : 'Connection failed' });
     }
-  }, [inputValue, streaming.isStreaming, jobRunning, streamUrl, csrfToken]);
-
-  // ─── Fetch latest messages + plan ───
-  const fetchLatestState = useCallback(async () => {
-    try {
-      const resp = await fetch(`/chat/conversations/${conversationId}.json`, {
-        headers: { 'Accept': 'application/json' },
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.messages) setMessages(data.messages);
-        if (data.edit_plan) {
-          setEditPlan(data.edit_plan);
-          setActiveTab('notes'); // Auto-switch to notes when plan arrives
-        }
-      }
-    } catch {
-      // Silent fail — non-critical refresh
-    }
-  }, [conversationId]);
+  }, [inputValue, streaming.isStreaming, jobRunning, streamUrl, csrfToken, fetchLatestState]);
 
   // ─── Execute plan ───
   const handleExecute = useCallback(async () => {
     if (!editPlan || jobRunning) return;
 
     setJobRunning(true);
+    setActiveTab('notes'); // Show progress in Edit Plan tab
 
     try {
       const resp = await fetch(executeUrl, {
@@ -207,18 +209,61 @@ function WriterChat({
         },
       });
 
-      if (resp.ok) {
-        // Navigate to post edit page where AdminBar shows progress
-        window.location.href = backUrl;
-      } else {
+      if (!resp.ok) {
         const data = await resp.json().catch(() => ({ error: 'Unknown error' }));
         setJobRunning(false);
         alert(data.error || 'Failed to start regeneration');
       }
+      // Stay in Writer Chat — polling useEffect below will track progress
     } catch {
       setJobRunning(false);
     }
-  }, [editPlan, jobRunning, executeUrl, csrfToken, backUrl]);
+  }, [editPlan, jobRunning, executeUrl, csrfToken]);
+
+  // ─── Poll generation_status while job is running ───
+  useEffect(() => {
+    if (!jobRunning) return;
+
+    const poll = async () => {
+      try {
+        const resp = await fetch(`/admin/posts/${post.id}/generation_status`, {
+          headers: { 'Accept': 'application/json' },
+        });
+        if (!resp.ok) return;
+        const data = await resp.json();
+
+        // Update edit plan card statuses based on step info
+        if (data.step && editPlan) {
+          const updatedEdits = editPlan.edits.map((edit, i) => ({
+            ...edit,
+            status: (i < data.step.number - 1 ? 'done'
+                  : i === data.step.number - 1 ? 'executing'
+                  : edit.status === 'failed' ? 'failed' : 'pending') as EditNote['status'],
+          }));
+          setEditPlan({ ...editPlan, edits: updatedEdits });
+        }
+
+        // Job complete — stop polling
+        if (data.status === 'generated' || data.status === 'failed') {
+          setJobRunning(false);
+          if (data.status === 'generated') {
+            // Mark all edits as done
+            if (editPlan) {
+              setEditPlan({
+                ...editPlan,
+                edits: editPlan.edits.map(e => ({ ...e, status: 'done' as const })),
+              });
+            }
+          }
+        }
+      } catch (err) {
+        console.error('[WriterChat] Poll error:', err);
+      }
+    };
+
+    const interval = setInterval(poll, 2000);
+    return () => clearInterval(interval);
+  }, [jobRunning, post.id, editPlan]);
 
   // ─── Handle Enter to send ───
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
@@ -275,28 +320,14 @@ function WriterChat({
             </div>
           ))}
 
-          {/* Streaming message */}
+          {/* Streaming message — reuses ChatApp's StreamingMessage for collapsible thinking */}
           {streaming.isStreaming && streaming.blocks.length > 0 && (
             <div className="flex justify-start">
-              <div className="max-w-[85%] rounded-lg px-3 py-2 bg-fog/60 text-earth text-sm space-y-2">
-                {streaming.blocks.map((block, i) => {
-                  if (block.type === 'thinking') {
-                    return (
-                      <div key={i} className="text-xs text-hills/60 italic border-l-2 border-hills/20 pl-2">
-                        {block.content || <Spinner className="h-3 w-3 inline" />}
-                      </div>
-                    );
-                  }
-                  if (block.type === 'tool') {
-                    return <ToolCardView key={i} tool={block.tool} />;
-                  }
-                  if (block.type === 'answer') {
-                    return (
-                      <div key={i} className="chat-message" dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
-                    );
-                  }
-                  return null;
-                })}
+              <div className="max-w-[85%] rounded-lg px-3 py-2 bg-fog/60 text-earth text-sm">
+                <StreamingMessage
+                  blocks={streaming.blocks as any}
+                  mode={streaming.blocks.some(b => b.type === 'answer') ? 'answer' : 'thinking'}
+                />
               </div>
             </div>
           )}
@@ -374,9 +405,11 @@ function WriterChat({
 
         {/* Tabs */}
         <div className="shrink-0 flex border-b border-fog-dark/50 bg-fog/20 px-2">
-          <TabButton active={activeTab === 'draft'} onClick={() => setActiveTab('draft')}>
-            Draft
-          </TabButton>
+          {hasBody && (
+            <TabButton active={activeTab === 'draft'} onClick={() => setActiveTab('draft')}>
+              Draft
+            </TabButton>
+          )}
           <TabButton active={activeTab === 'research'} onClick={() => setActiveTab('research')}>
             Research
           </TabButton>
@@ -441,7 +474,7 @@ function WriterChat({
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
                       d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                   </svg>
-                  Regenerate{editPlan ? ` (${editPlan.edits.length} edits)` : ''}
+                  {hasBody ? 'Regenerate' : 'Apply Changes'}{editPlan ? ` (${editPlan.edits.length} edits)` : ''}
                 </>
               )}
             </button>
@@ -489,7 +522,7 @@ function mountWriterChat() {
         })),
       } : null,
       research: postData.research_briefing ? {
-        briefing: postData.research_briefing || '',
+        briefing: typeof postData.research_briefing === 'object' ? postData.research_briefing : null,
         key_facts: postData.research_context?.key_facts || [],
         sources: (postData.sources || []).map((s: Record<string, string>) => ({
           title: s.title || '',
@@ -502,6 +535,7 @@ function mountWriterChat() {
         id: m.id,
         role: m.role,
         content: m.content || '',
+        html: m.html as string | undefined,
         created_at: m.created_at || '',
         metadata: m.metadata || {},
       })),
