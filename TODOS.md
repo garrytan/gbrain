@@ -11,6 +11,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 - [ ] **P2: DigestsController unscoped embeddable posts** — `@embeddable_posts` in digest editor shows `Post.published` from all newsrooms. A Newsroom B admin sees Newsroom A posts in the embed picker. **Files:** `app/controllers/admin/digests_controller.rb` (lines 19-24). **Effort:** S.
 - [ ] **P3: BaseController nav counts not newsroom-scoped** — `set_nav_counts` cache counts `Post.pending_review.count` etc. globally. Nav badges leak cross-newsroom operational state. Cache key should include newsroom_id. **Files:** `app/controllers/admin/base_controller.rb` (lines 51-56). **Effort:** S.
 - [ ] **P3: TakedownsController unscoped post lookup** — Takedown workflow reaches posts via `ContentBundle` IDs without newsroom scoping. Low severity (indirect, read-only). **Files:** `app/controllers/admin/takedowns_controller.rb` (line 21). **Effort:** S.
+- [ ] **P3: Current.newsroom leak guard in test setup** — `Authorizable#policy` reads `Current.newsroom` to build policies. If Current isn't cleaned between requests (thread pool reuse), a policy could scope to the wrong newsroom. Rails middleware resets Current per-request, but a test assertion that `Current.newsroom` is nil at test start would catch regressions. **Files:** `test/test_helper.rb`. **Effort:** XS.
 
 ## Content Pipeline & Post Generation
 

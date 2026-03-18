@@ -88,8 +88,15 @@ Split-view editor where admins collaborate with a Sonnet agent to improve posts.
 
 ## Auth
 
-- Rails 8 built-in auth + Google OAuth via `oauth2` gem
+- **Authentication:** Rails 8 built-in auth + Google OAuth via `oauth2` gem
 - Controllers: `OauthController`, `RegistrationsController`, `Admin::*`
+- **Authorization:** Gatekeeper (`lib/gatekeeper/`) — permission checks return a boolean + scope
+  - Policies: `app/policies/` — one per domain (`PostsPolicy`, etc.), extend `NewsroomPolicy`
+  - Four levels: `read` (contributor), `write` (author), `manage` (editor), `admin` (owner)
+  - Controllers use `policy(Post).manage.authorize!` via `Authorizable` concern
+  - Jobs/chat tools instantiate policies directly: `PostsPolicy.new(user:, newsroom:)`
+  - Registry: models declare `policy PostsPolicy` to register the mapping
+  - See [docs/SECURITY.md](SECURITY.md) for full details
 
 ## Frontend
 

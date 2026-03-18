@@ -45,6 +45,7 @@ Prompt changes that skip evals break production writing quality. This has happen
 | [docs/OUTLETS.md](docs/OUTLETS.md) | ANY work on outlets, multi-site views, outlet-specific features, or outlet testing. **Contains outlet module interface, view resolution, dev switching, and test patterns.** |
 | [MAINTENANCE.md](MAINTENANCE.md) | Running ops commands, queue monitoring, cron jobs, Sentry/error tracking, Redis, IP blocking, device fingerprinting, email (digests/welcome/delivery/bounces), workspace setup, X sync, news scan, recovery, backups, health checks, troubleshooting, API costs, logs, RAG/embeddings, block list |
 | [docs/ENVIRONMENT_SETUP.md](docs/ENVIRONMENT_SETUP.md) | Setting up staging, configuring OAuth providers (Google/X/LinkedIn), external API keys, or DNS |
+| [docs/SECURITY.md](docs/SECURITY.md) | ANY work on auth, policies, permissions, role checks, newsroom scoping, or the Gatekeeper framework. **Controllers MUST have auth tests for every action — contains mandatory test patterns.** |
 | [docs/ELECTION_DATA.md](docs/ELECTION_DATA.md) | Working on election data, Vote Smart, CA SOS, SF Elections APIs, or election sync |
 
 <!-- Rules and details live in the topic docs. Only add content to CLAUDE.md if it applies to EVERY interaction. -->
