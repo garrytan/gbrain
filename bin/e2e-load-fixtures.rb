@@ -17,6 +17,8 @@ fixtures_to_load = %w[
   users
   sessions
   memberships
+  newsrooms
+  newsroom_memberships
   posts
   permaslugs
   feature_flags
