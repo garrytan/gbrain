@@ -55,7 +55,7 @@ class ResendBatchSender
     results = { sent: 0, failed: 0, skipped: email_list.size - sendable.size, errors: [] }
     return results if sendable.empty?
 
-    # In development, Resend::Batch.send is shimmed by RobotLetter.
+    # In development, Resend::Batch.send is shimmed by ResendRobot.
     # send_individually! is a fallback for non-Resend delivery methods (e.g. :test).
     unless use_resend_batch?
       return send_individually!(sendable, mailer_method, results, on_sent)

@@ -138,7 +138,7 @@ Webhook at `/webhooks/resend` receives email events. See [Email](#email) section
 
 **Production:** Resend API (`:resend` delivery method). Webhook at `/webhooks/resend` receives events (sent/delivered/opened/clicked/bounced/complained) and creates `EmailEvent` records. `BounceInterceptor` suppresses delivery to bounced addresses. All outgoing emails tagged with mailer class via `ApplicationMailer#tag_for_resend`.
 
-**Development (default):** Resend Robot shim intercepts all Resend API calls and stores emails as JSON in `tmp/robot_letter/`. Every sent email auto-opens in the browser (like letter\_opener). Browse at `/dev/email`, or use `/email-read` and `/email-send` skills. `OPEN_EMAILS=0 bin/dev` disables the auto-open.
+**Development (default):** Resend Robot shim (`resend_robot` gem) intercepts all Resend API calls and stores emails as JSON in `tmp/resend_robot/`. Every sent email auto-opens in the browser (like letter\_opener). Browse at `/dev/email`, or use `/resend-robot-read` and `/resend-robot-send` skills. `OPEN_EMAILS=0 bin/dev` disables the auto-open.
 
 **Development (Resend):** `RESEND_IN_DEV=1 bin/dev` bypasses Resend Robot and sends real emails via Resend API. `DevRedirectInterceptor` rewrites all recipients to `garry@garryslist.org` and prefixes subjects with `dev debug [PORT] -`. Use this to test Resend delivery + webhook integration end-to-end.
 

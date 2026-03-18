@@ -277,7 +277,7 @@ class PostWriterJob < ApplicationJob
     errors << "Missing edits" unless @plan[:edits].is_a?(Array) && @plan[:edits].any?
 
     (@plan[:edits] || []).each_with_index do |edit, i|
-      unless PostWriterTools::VALID_EDIT_TYPES.include?(edit[:type].to_s)
+      unless %w[revise_section revise_full enhance_outline source_audit revise_research generate_body].include?(edit[:type].to_s)
         errors << "Edit #{i + 1}: invalid type '#{edit[:type]}'"
       end
       if edit[:type].to_s == "revise_section" && edit[:section_index].nil?

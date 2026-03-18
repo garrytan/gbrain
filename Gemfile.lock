@@ -442,6 +442,9 @@ GEM
       rack (>= 1.4)
     resend (1.0.0)
       httparty (>= 0.21.0)
+    resend_robot (0.1.0)
+      railties (>= 7.0)
+      resend (>= 1.0)
     rexml (3.4.4)
     rgeo (3.1.0)
     rgeo-activerecord (8.1.0)
@@ -627,6 +630,7 @@ DEPENDENCIES
   redcarpet
   redis (~> 5.0)
   resend
+  resend_robot
   rubocop-rails-omakase
   ruby-lsp
   ruby-openai
@@ -811,6 +815,7 @@ CHECKSUMS
   reline (0.6.3) sha256=1198b04973565b36ec0f11542ab3f5cfeeec34823f4e54cebde90968092b1835
   request_store (1.7.0) sha256=e1b75d5346a315f452242a68c937ef8e48b215b9453a77a6c0acdca2934c88cb
   resend (1.0.0) sha256=b64defd50a1967e8a6ef346b94dab4f1dd76628b36be556866e45db648d60a07
+  resend_robot (0.1.0) sha256=b7bb648874343e9454b5e32499752cf6253d9d70153196f874077b86f463d42f
   rexml (3.4.4) sha256=19e0a2c3425dfbf2d4fc1189747bdb2f849b6c5e74180401b15734bc97b5d142
   rgeo (3.1.0) sha256=89c1804894b35acf65891e1f24e15bbf2fbd972d4183e63c444bb97c1ccaf5d5
   rgeo-activerecord (8.1.0) sha256=2a7aeab7eae2f2c41e8a8af7d008e8a23d8e6b2e5854e9ed701cf37b993f59a1

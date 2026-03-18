@@ -195,13 +195,7 @@ Rails.application.routes.draw do
     end
   end
 
-  # Dev-only email UI (no auth required — browse, preview, reply)
-  constraints ->(_) { Rails.env.local? } do
-    get  "dev/email",            to: "dev_email#index", as: :dev_email_index
-    get  "dev/email/:id",        to: "dev_email#show",  as: :dev_email_preview
-    post "dev/email/:id/reply",  to: "dev_email#reply", as: :dev_email_reply
-    delete "dev/email/clear",    to: "dev_email#clear", as: :dev_email_clear
-  end
+  # Dev email UI provided by resend_robot gem (auto-injected routes at /dev/email)
 
   # Admin panel
   namespace :admin do
