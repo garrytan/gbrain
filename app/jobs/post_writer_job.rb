@@ -32,7 +32,6 @@ class PostWriterJob < ApplicationJob
   limits_concurrency to: 1, key: ->(post_id, *, **) { "post_generation_#{post_id}" }, group: "PostContentJob"
 
   WRITER_TIMEOUT = 20.minutes
-  VALID_EDIT_TYPES = %w[revise_section revise_full enhance_outline source_audit].freeze
 
   class JobTimeout < StandardError; end
 
@@ -92,9 +91,16 @@ class PostWriterJob < ApplicationJob
 
     # Finalize
     @post.reload
-    @post.update!(generation_status: :generated, generated_at: Time.current,
-                  async_job_type: nil, async_job_started_at: nil)
+    begin
+      @post.update!(generation_status: :generated, generated_at: Time.current,
+                    async_job_type: nil, async_job_started_at: nil)
+    rescue ActiveRecord::StaleObjectError
+      @post.reload
+      @post.update!(generation_status: :generated, generated_at: Time.current,
+                    async_job_type: nil, async_job_started_at: nil)
+    end
     complete_processing_run!(final_step: "complete")
+    fire_content_callbacks!
 
     done_count = @results.count { |r| r[:status] == "done" }
     failed_count = @results.count { |r| r[:status] == "failed" }
@@ -132,11 +138,15 @@ class PostWriterJob < ApplicationJob
   def revise_section(edit, llm, deadline)
     body = @post.structured_content&.dig("body") || ""
     outline = @post.outline&.deep_symbolize_keys
-    sections = parse_sections(body)
+    sections = PostSectionParser.parse(body)
     idx = edit[:section_index].to_i
 
     unless sections[idx]
       raise "Section #{idx} not found (post has #{sections.length} sections)"
+    end
+
+    if edit[:section_header].present? && sections[idx][:header] != edit[:section_header]
+      raise "Section header mismatch at index #{idx}: expected '#{edit[:section_header]}' but found '#{sections[idx][:header]}'"
     end
 
     # Build revision prompt for this section
@@ -229,29 +239,6 @@ class PostWriterJob < ApplicationJob
     end
   end
 
-  # Parse body into sections by ## headers
-  def parse_sections(body)
-    sections = []
-    current_header = nil
-    current_lines = []
-
-    body.lines.each do |line|
-      if line.match?(/^##\s+/)
-        if current_header || current_lines.any?
-          sections << { header: current_header, content: current_lines.join }
-        end
-        current_header = line.strip.sub(/^##\s+/, "")
-        current_lines = [line]
-      else
-        current_lines << line
-      end
-    end
-
-    # Last section
-    sections << { header: current_header, content: current_lines.join } if current_lines.any?
-    sections
-  end
-
   # Replace a section by index in the body
   def replace_section(body, idx, sections, new_text)
     result_parts = []
@@ -266,7 +253,7 @@ class PostWriterJob < ApplicationJob
     errors << "Missing edits" unless @plan[:edits].is_a?(Array) && @plan[:edits].any?
 
     (@plan[:edits] || []).each_with_index do |edit, i|
-      unless VALID_EDIT_TYPES.include?(edit[:type].to_s)
+      unless PostWriterTools::VALID_EDIT_TYPES.include?(edit[:type].to_s)
         errors << "Edit #{i + 1}: invalid type '#{edit[:type]}'"
       end
       if edit[:type].to_s == "revise_section" && edit[:section_index].nil?
@@ -277,12 +264,22 @@ class PostWriterJob < ApplicationJob
     errors
   end
 
+  def fire_content_callbacks!
+    return unless @post.published?
+    @post.invalidate_content_caches!
+    SyncPostToRagJob.perform_later(@post.id)
+    log "Fired content callbacks (cache invalidation + RAG sync)"
+  rescue => e
+    Rails.logger.warn("[PostWriterJob] fire_content_callbacks! failed: #{e.message}")
+  end
+
   def fail_job!(error)
     error = RuntimeError.new(error) if error.is_a?(String)
     Rails.logger.error("[PostWriterJob] Failed: #{error.message}")
     @post.update!(generation_status: :failed,
                   async_job_type: nil, async_job_started_at: nil)
     fail_processing_run!(error: error) if @processing_run
+    fire_content_callbacks! if @results&.any? { |r| r[:status] == "done" }
   end
 
   def notify_conversation!(done_count, failed_count)
@@ -301,6 +298,7 @@ class PostWriterJob < ApplicationJob
     convo.add_assistant_message(summary, metadata: {
       tool_calls: [{ name: "writer_job_complete", input: { results: @results, plan: @plan[:notes_summary] } }]
     })
+    convo.update!(working_draft: nil)
   rescue => e
     Rails.logger.warn("[PostWriterJob] Failed to notify conversation: #{e.message}")
   end

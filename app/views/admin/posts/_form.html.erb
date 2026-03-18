@@ -1,5 +1,6 @@
 <div class="admin-form">
   <%= form_with model: [:admin, post], html: { id: "post-form" } do |form| %>
+    <%= form.hidden_field :lock_version %>
     <% if post.errors.any? %>
       <div class="error-box">
         <ul>

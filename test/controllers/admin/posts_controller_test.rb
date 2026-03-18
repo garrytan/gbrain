@@ -3878,6 +3878,48 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
       "Stale generating status should be cleared on writer_chat load"
   end
 
+  # ─── Content locking during writer job ────────────────────
+
+  test "update blocks structured_content changes when content_locked" do
+    post_record = posts(:published_post)
+    post_record.update_column(:generation_status, "writer_step_2_of_3")
+
+    patch admin_post_path(post_record), params: {
+      post: { structured_content: { body: "overwritten" } }
+    }
+
+    assert_redirected_to edit_admin_post_path(post_record)
+    assert_equal "Cannot edit content while the writer job is running. Please wait for it to finish.", flash[:alert]
+  end
+
+  test "update allows non-content changes when content_locked" do
+    post_record = posts(:published_post)
+    post_record.update_column(:generation_status, "writer_step_1_of_3")
+
+    patch admin_post_path(post_record), params: {
+      post: { image_caption: "Updated caption", lock_version: post_record.lock_version }
+    }
+
+    # Should succeed — non-content fields are allowed during writer job
+    assert_response :redirect
+    refute_equal "Cannot edit content while the writer job is running. Please wait for it to finish.", flash[:alert]
+  end
+
+  test "update handles StaleObjectError with redirect and flash" do
+    post_record = posts(:published_post)
+    post_record.update_column(:generation_status, "generated")
+
+    # Simulate stale form: load with lock_version 0, but increment it in DB
+    post_record.update_column(:lock_version, 5)
+
+    patch admin_post_path(post_record), params: {
+      post: { title: "Stale update", lock_version: 0 }
+    }
+
+    assert_redirected_to edit_admin_post_path(post_record)
+    assert_includes flash[:alert], "modified since you loaded it"
+  end
+
   private
 
   def post_request(path, **params)

@@ -17,8 +17,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.26.1.0] - 2026-03-17
 
+### Fixed
+- **Section parsing** — PostWriterJob now uses shared `PostSectionParser` that handles both `##` and `###` headers. Validates section index against actual body (not outline), with header-match guard to prevent wrong-section edits.
+- **Concurrent edit safety** — New `content_locked?` check blocks admin content saves while a writer job runs. Optimistic locking via `lock_version` catches stale form submissions after a job completes. `execute_writer_plan` also uses `content_locked?` for consistency.
+- **Cache/RAG sync after writer edits** — `fire_content_callbacks!` explicitly invalidates caches and queues RAG sync after `update_column` writes, as defense in depth.
+- **Working draft cleanup** — `conversation.working_draft` is cleared after writer job execution, preventing accidental re-execution of the same plan.
+- **ResearchView crash** — Guard against non-string `research_briefing` in WriterChat Research tab (pre-existing bug surfaced by QA).
+- **Welcome email rewrite** — Rewrote the welcome email from a 150-400 word, 6-section AI-sounding newsletter into a ~55-word terse conversation starter. Short fragment reference ("14 months for a permit. Insane."), one direct question, "just reply here." No articles, no signoff, no preferences link.
+
 ### Changed
-- **Welcome email rewrite** — Rewrote the welcome email from a 150-400 word, 6-section AI-sounding newsletter into a ~55-word terse conversation starter. Short fragment reference ("14 months for a permit. Insane."), one direct question, "just reply here." No articles, no signoff, no preferences link. Real user feedback: "I lost interest the moment I read the first two lines and realized its AI."
+- **WriterChat.tsx extraction** — Split 1135-line monolith into 8 sub-components under `writer-chat/` directory (types, streaming reducer, shared UI, tab views, resizable divider). Pure refactor — no behavior change.
+- **DRY VALID_EDIT_TYPES** — Moved to `PostWriterTools` module, shared by both `CreateEditPlanTool` and `PostWriterJob`.
 
 ### Removed
 - Article fetching and personalization from welcome emails (ContentRelevanceService, trending posts)

@@ -211,6 +211,16 @@ class Admin::PostsController < Admin::BaseController
       update_params[:draft_reviewer_ids] = update_params[:draft_reviewer_ids].map(&:to_i).uniq
     end
 
+    # Block content edits while a writer job is actively modifying the post
+    if @post.content_locked? && update_params[:structured_content].present?
+      Rails.logger.info("[PostsController] Blocked content edit on Post##{@post.id} during #{@post.generation_status}")
+      respond_to do |format|
+        format.json { render json: { error: "Cannot edit content while the writer job is running." }, status: :conflict }
+        format.html { redirect_to edit_admin_post_path(@post), alert: "Cannot edit content while the writer job is running. Please wait for it to finish." }
+      end
+      return
+    end
+
     # Merge structured_content to preserve related_links
     if update_params[:structured_content].present?
       merged_content = @post.structured_content.merge(update_params[:structured_content].to_h)
@@ -244,6 +254,13 @@ class Admin::PostsController < Admin::BaseController
       else
         render :edit, status: :unprocessable_entity
       end
+    end
+  rescue ActiveRecord::StaleObjectError
+    @post.reload
+    if request.xhr?
+      render json: { error: "This post was modified since you loaded it. Please refresh and try again." }, status: :conflict
+    else
+      redirect_to edit_admin_post_path(@post), alert: "This post was modified since you loaded it. Your changes were not saved. Please review the current version and try again."
     end
   end
 
@@ -531,8 +548,8 @@ class Admin::PostsController < Admin::BaseController
       return
     end
 
-    # Don't double-execute
-    if @post.generation_processing?
+    # Don't double-execute (content_locked? catches both PROCESSING_STATUSES and writer_step_N_of_M)
+    if @post.content_locked?
       render json: { error: "Post is already being processed." }, status: :conflict
       return
     end
@@ -1368,6 +1385,7 @@ class Admin::PostsController < Admin::BaseController
     params.require(:post).permit(
       :title, :subtitle, :content, :visibility, :status,
       :image_caption, :featured_image_source_url, :display_date, :published_at,
+      :lock_version,
       channel_ids: [],
       ordered_author_ids: [],
       draft_reviewer_ids: [],

@@ -12,6 +12,8 @@
 #   - call(input)      → String (tool result)
 #
 module PostWriterTools
+  VALID_EDIT_TYPES = %w[revise_section revise_full enhance_outline source_audit].freeze
+
   class BaseTool
     def self.name = raise NotImplementedError
     def self.description = raise NotImplementedError

@@ -1817,4 +1817,48 @@ class PostTest < ActiveSupport::TestCase
     assert_respond_to post, :draft_comments
     assert_kind_of ActiveRecord::Associations::CollectionProxy, post.draft_comments
   end
+
+  # ─── Writer editing / content locked ────────────────────────
+
+  test "writer_editing? returns true for writer_step_N_of_M status" do
+    post = Post.new
+    post.generation_status = "writer_step_2_of_3"
+    assert post.writer_editing?
+  end
+
+  test "writer_editing? returns false for generating status" do
+    post = Post.new
+    post.generation_status = "generating"
+    refute post.writer_editing?
+  end
+
+  test "writer_editing? returns false for nil status" do
+    post = Post.new
+    post.generation_status = nil
+    refute post.writer_editing?
+  end
+
+  test "content_locked? returns true when generating" do
+    post = Post.new
+    post.generation_status = "generating"
+    assert post.content_locked?
+  end
+
+  test "content_locked? returns true when writer_step active" do
+    post = Post.new
+    post.generation_status = "writer_step_1_of_5"
+    assert post.content_locked?
+  end
+
+  test "content_locked? returns false when generated" do
+    post = Post.new
+    post.generation_status = "generated"
+    refute post.content_locked?
+  end
+
+  test "content_locked? returns false when nil" do
+    post = Post.new
+    post.generation_status = nil
+    refute post.content_locked?
+  end
 end

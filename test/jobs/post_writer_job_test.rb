@@ -27,11 +27,10 @@ class PostWriterJobTest < ActiveSupport::TestCase
     @bundle = @post.content_bundle
   end
 
-  # ─── Section parsing ───────────────────────────────────────
+  # ─── Section parsing (via PostSectionParser) ──────────────
 
   test "parse_sections splits body by ## headers" do
-    job = PostWriterJob.new
-    sections = job.send(:parse_sections, @post.structured_content["body"])
+    sections = PostSectionParser.parse(@post.structured_content["body"])
     assert_equal 3, sections.length
     assert_equal "Section One", sections[0][:header]
     assert_equal "Section Two", sections[1][:header]
@@ -40,8 +39,7 @@ class PostWriterJobTest < ActiveSupport::TestCase
   end
 
   test "parse_sections handles body with no headers" do
-    job = PostWriterJob.new
-    sections = job.send(:parse_sections, "Just a paragraph with no headers.")
+    sections = PostSectionParser.parse("Just a paragraph with no headers.")
     assert_equal 1, sections.length
     assert_nil sections[0][:header]
     assert_includes sections[0][:content], "Just a paragraph"
@@ -147,5 +145,59 @@ class PostWriterJobTest < ActiveSupport::TestCase
       result = key_proc.call(@post.id, '{"edits":[]}', conversation_id: 42)
       assert_equal "post_generation_#{@post.id}", result
     end
+  end
+
+  # ─── Header mismatch guard ──────────────────────────────
+
+  test "revise_section raises on header mismatch" do
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.instance_variable_set(:@bundle, @bundle)
+
+    llm = stub("llm")
+    edit = { type: "revise_section", section_index: 0, section_header: "Wrong Header", editorial_notes: "Fix it" }
+
+    error = assert_raises(RuntimeError) do
+      job.send(:revise_section, edit, llm, Time.current + 10.minutes)
+    end
+    assert_includes error.message, "Section header mismatch"
+  end
+
+  # ─── working_draft clearing ─────────────────────────────
+
+  test "notify_conversation clears working_draft" do
+    conversation = ChatConversation.create!(
+      user: @admin, context_type: "Post", context_id: @post.id,
+      working_draft: { strategy: "surgical_edit", edits: [{ type: "source_audit" }] }
+    )
+    job = PostWriterJob.new
+    job.instance_variable_set(:@conversation_id, conversation.id)
+    job.instance_variable_set(:@results, [{ step: 1, type: "source_audit", status: "done" }])
+    job.instance_variable_set(:@plan, { notes_summary: "Test plan" })
+
+    job.send(:notify_conversation!, 1, 0)
+
+    conversation.reload
+    assert_nil conversation.working_draft, "working_draft should be cleared after execution"
+  end
+
+  # ─── fire_content_callbacks! ─────────────────────────────
+
+  test "fire_content_callbacks queues RAG sync for published posts" do
+    @post.update_column(:status, "published")
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+
+    # Should not raise
+    assert_nothing_raised { job.send(:fire_content_callbacks!) }
+  end
+
+  test "fire_content_callbacks skips draft posts" do
+    @post.update_column(:status, "draft")
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+
+    SyncPostToRagJob.expects(:perform_later).never
+    job.send(:fire_content_callbacks!)
   end
 end

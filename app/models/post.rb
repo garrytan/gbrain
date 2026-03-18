@@ -73,7 +73,7 @@ class Post < ApplicationRecord
   # Fields that don't affect rendered page content (excluded from negative-filter invalidation).
   # NOTE: view_count_7d IS in this list but has an explicit check for homepage (affects "Most Read" sort).
   ANALYTICS_ONLY_FIELDS = %w[
-    updated_at view_count view_count_7d
+    updated_at lock_version view_count view_count_7d
     median_time_on_page median_time_on_page_7d view_count_synced_at
   ].freeze
 
@@ -96,7 +96,7 @@ class Post < ApplicationRecord
   validates :title, presence: true
   validates :visibility, inclusion: { in: VISIBILITIES }
   validates :status, inclusion: { in: STATUSES }
-  validates :generation_status, inclusion: { in: GENERATION_STATUSES }
+  validates :generation_status, inclusion: { in: GENERATION_STATUSES }, unless: :writer_editing?
 
   scope :published, -> { where(status: "published") }
   scope :drafts, -> { where(status: "draft") }
@@ -316,6 +316,22 @@ class Post < ApplicationRecord
 
   def generation_processing?
     PROCESSING_STATUSES.include?(generation_status)
+  end
+
+  # Check if a writer job is actively editing sections
+  def writer_editing?
+    generation_status.to_s.match?(/\Awriter_step_\d+_of_\d+\z/)
+  end
+
+  # Check if post content is locked for editing (processing or writer job running)
+  def content_locked?
+    generation_processing? || writer_editing?
+  end
+
+  # Explicitly invalidate content-related caches (public API for PostWriterJob)
+  def invalidate_content_caches!
+    invalidate_homepage_cache
+    invalidate_post_show_cache
   end
 
   # Fact-check helpers

@@ -336,6 +336,29 @@ class PostWriterToolsTest < ActiveSupport::TestCase
     assert_nil plan["voice_id"], "Fixture post has no writing_voice, so voice_id should be nil"
   end
 
+  test "create_edit_plan validates section_index against body not outline" do
+    # Body has only 2 sections but outline has 3
+    @post.update_column(:structured_content, {
+      "title" => "Test Post",
+      "subtitle" => "A test subtitle",
+      "body" => "## Section One\n\nFirst section.\n\n## Section Two\n\nSecond section.",
+      "tldr" => "Test TLDR"
+    })
+    # Outline still has 3 sections from setup
+
+    conversation = ChatConversation.create!(user: @admin, context_type: "Post", context_id: @post.id)
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post, conversation: conversation)
+
+    result = tool.call({
+      "strategy" => "surgical_edit",
+      "notes_summary" => "Test body validation",
+      "edits" => [{ "type" => "revise_section", "section_index" => 2, "editorial_notes" => "fix" }]
+    })
+
+    assert_includes result, "validation failed"
+    assert_includes result, "out of range"
+  end
+
   # ─── Tool definitions ─────────────────────────────────────
 
   test "all tools have valid definitions" do

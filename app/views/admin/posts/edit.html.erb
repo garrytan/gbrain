@@ -20,7 +20,7 @@
       Form, media gallery, source tweet summary
       ════════════════════════════════════════════════════════════════════ %>
   <div class="tab-pane <%= 'active' if current_tab == 'content' %>">
-    <% if @post.generation_processing? %>
+    <% if @post.content_locked? %>
       <%= render "admin/posts/generating_overlay", post: @post %>
     <% else %>
     <%# Associated Bundles Section %>
@@ -267,7 +267,7 @@
         <% end %>
       </div>
     </div>
-    <% end %><%# generation_processing? %>
+    <% end %><%# content_locked? %>
   </div>
 
   <%# ════════════════════════════════════════════════════════════════════

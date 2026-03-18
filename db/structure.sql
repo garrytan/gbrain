@@ -209,7 +209,8 @@ CREATE TABLE public.posts (
     writing_context_id bigint,
     generation_tier character varying,
     cached_cost_cents numeric(10,4) DEFAULT 0.0,
-    source_index jsonb DEFAULT '[]'::jsonb
+    source_index jsonb DEFAULT '[]'::jsonb,
+    lock_version integer DEFAULT 0 NOT NULL
 );
 
 
@@ -4493,11 +4494,11 @@ CREATE TABLE public.users (
     name_flagged boolean DEFAULT false NOT NULL,
     name_flag_reason character varying,
     name_flagged_at timestamp(6) without time zone,
-    ocd_ids text[] DEFAULT '{}'::text[],
     merged_into_id bigint,
     merged_at timestamp(6) without time zone,
     elected_official boolean DEFAULT false NOT NULL,
-    elected_official_description text
+    elected_official_description text,
+    ocd_ids text[] DEFAULT '{}'::text[]
 );
 
 
@@ -11799,6 +11800,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260317053304'),
 ('20260316070105'),
 ('20260315221250'),
 ('20260315203330'),

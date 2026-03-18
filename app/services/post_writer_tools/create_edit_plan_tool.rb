@@ -19,7 +19,6 @@
 #
 module PostWriterTools
   class CreateEditPlanTool < BaseTool
-    VALID_EDIT_TYPES = %w[revise_section revise_full enhance_outline source_audit].freeze
     VALID_STRATEGIES = %w[surgical_edit quality_upgrade research_then_edit full_regen].freeze
 
     def self.name = "create_edit_plan"
@@ -52,7 +51,7 @@ module PostWriterTools
               properties: {
                 type: {
                   type: "string",
-                  enum: VALID_EDIT_TYPES,
+                  enum: PostWriterTools::VALID_EDIT_TYPES,
                   description: "Edit type"
                 },
                 section_index: {
@@ -149,18 +148,20 @@ module PostWriterTools
       errors << "notes_summary is required" if input["notes_summary"].blank?
       errors << "edits must be a non-empty array" unless input["edits"].is_a?(Array) && input["edits"].any?
 
-      outline_sections = post.outline&.dig("sections")&.length || 0
+      body = post.structured_content&.dig("body") || ""
+      body_sections = PostSectionParser.parse(body)
+      body_section_count = body_sections.length
 
       (input["edits"] || []).each_with_index do |edit, i|
-        unless VALID_EDIT_TYPES.include?(edit["type"])
+        unless PostWriterTools::VALID_EDIT_TYPES.include?(edit["type"])
           errors << "Edit #{i + 1}: invalid type '#{edit["type"]}'"
         end
 
         if edit["type"] == "revise_section"
           if edit["section_index"].nil?
             errors << "Edit #{i + 1}: revise_section requires section_index"
-          elsif edit["section_index"].negative? || (outline_sections > 0 && edit["section_index"] >= outline_sections)
-            errors << "Edit #{i + 1}: section_index #{edit["section_index"]} out of range (0-#{outline_sections - 1})"
+          elsif edit["section_index"].negative? || (body_section_count > 0 && edit["section_index"] >= body_section_count)
+            errors << "Edit #{i + 1}: section_index #{edit["section_index"]} out of range (0-#{body_section_count - 1})"
           end
           errors << "Edit #{i + 1}: revise_section requires editorial_notes" if edit["editorial_notes"].blank?
         end
