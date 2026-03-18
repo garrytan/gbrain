@@ -24,7 +24,8 @@ class Gatekeeper::Policy
   private
 
   def action(minimum_role)
-    authorized = role_at_least?(minimum_role)
+    return denied unless enabled?
+    authorized = permitted?(minimum_role)
     Gatekeeper::Action.new(
       authorized: authorized,
       scope: authorized ? scope : scope.none
@@ -48,7 +49,7 @@ class Gatekeeper::Policy
 
   def system_admin? = user&.admin? || false
 
-  def role_at_least?(minimum_role)
+  def permitted?(minimum_role)
     system_admin? || (membership&.role_at_least?(minimum_role) || false)
   end
 end
