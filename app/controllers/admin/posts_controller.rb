@@ -5,6 +5,9 @@ class Admin::PostsController < Admin::BaseController
   after_action :bust_nav_cache, only: %i[approve reject unreject reingest_all_failed]
 
   before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :bookmark, :unbookmark, :update_bookmark, :regenerate, :reingest, :reclassify, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check, :review_link, :writer_chat, :execute_writer_plan]
+  before_action :authorize_post_create, only: [:create, :generate_from_urls]
+  before_action :authorize_post_update, only: [:update, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :regenerate, :reingest, :reclassify, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :generate_image_concepts, :generate_image, :generate_fact_check, :apply_fact_check, :execute_writer_plan]
+  before_action :authorize_post_destroy, only: [:destroy]
   before_action :load_bookmark_metadata, only: [:index, :pending, :archived, :rejected, :published, :show, :edit]
 
   def index
@@ -1405,17 +1408,22 @@ class Admin::PostsController < Admin::BaseController
     authorize(PostsAuthorization).scope
   end
 
+  def authorize_post_create  = authorize(PostsAuthorization, :create?)
+  def authorize_post_update  = authorize(PostsAuthorization, :update?)
+  def authorize_post_destroy = authorize(PostsAuthorization, :destroy?)
+
   def set_post
-    # Prefer slug/permaslug lookup, fall back to numeric ID only if purely numeric
-    # This prevents "30-000-kids..." from matching Post #30 via to_i conversion
+    # Look up globally (slug/permaslug needs full table), then verify newsroom scope.
+    # This prevents cross-newsroom access: an admin in GL can't reach an RA post.
     @post = Post.find_by_slug_or_permaslug(params[:id])
     @post ||= Post.find_by(id: params[:id]) if params[:id].match?(/\A\d+\z/)
     raise ActiveRecord::RecordNotFound, "Post not found" unless @post
+    raise ActiveRecord::RecordNotFound, "Post not found" unless posts_scope.exists?(id: @post.id)
   end
 
   def post_params
     params.require(:post).permit(
-      :title, :subtitle, :content, :visibility, :status, :newsroom_id,
+      :title, :subtitle, :content, :visibility, :status,
       :image_caption, :featured_image_source_url, :display_date, :published_at,
       :lock_version,
       channel_ids: [],
