@@ -4,10 +4,9 @@ class WelcomePromptBuilder
   include GarryVoiceConcern
   include VoicePromptConcern
 
-  def initialize(user:, screening:, articles: [], corrections: nil)
+  def initialize(user:, screening:, corrections: nil)
     @user = user
     @screening = screening
-    @articles = articles # unused — kept for interface compatibility
     @corrections = corrections
     @membership = user.membership
   end

@@ -20,8 +20,6 @@ applicant:
     grew_up: "Grew up in LA, moved to the Bay for grad school. Watched my parents' neighborhood gentrify while new construction was blocked everywhere else."
     influential_leader: "Scott Wiener. His housing bills are the most impactful legislation in California in a decade."
 
-articles: []
-
 expectations:
   - type: word_count_range
     min: 25

@@ -19,8 +19,6 @@ applicant:
     most_broken: "How we fund schools. The funding formula is so complicated that principals spend more time on paperwork than on instruction. And the money never reaches classrooms."
     influential_leader: "Matt Haney. He actually visited schools in his district regularly and listened to teachers."
 
-articles: []
-
 expectations:
   - type: word_count_range
     min: 25

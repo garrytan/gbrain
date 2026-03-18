@@ -18,8 +18,6 @@ applicant:
     civic_issues: "Business permits and regulations. It took me 6 months to get a simple sign permit. Also parking is terrible for my customers."
     most_broken: "The city bureaucracy. Everything takes forever and nobody seems to care."
 
-articles: []
-
 expectations:
   - type: word_count_range
     min: 25

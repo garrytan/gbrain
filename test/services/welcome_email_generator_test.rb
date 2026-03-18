@@ -31,17 +31,10 @@ class WelcomeEmailGeneratorTest < ActiveSupport::TestCase
   end
 
   test "generates welcome email with subject and body" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
-      content: "",
-      tool_use: [{
-        name: "write_welcome_email",
-        input: {
-          subject: "Welcome to Garry's List, Verified",
-          body: "Hey Verified,\n\nYour take on housing resonated...\n\n-Garry"
-        }
-      }],
-      usage: { input_tokens: 2000, output_tokens: 300 }
-    })
+    stub_welcome_email_response(
+      subject: "Welcome to Garry's List, Verified",
+      body: "Hey Verified,\n\nYour take on housing resonated...\n\n-Garry"
+    )
 
     generator = WelcomeEmailGenerator.new(@user)
     email = generator.generate!
@@ -114,14 +107,7 @@ class WelcomeEmailGeneratorTest < ActiveSupport::TestCase
       status: "generating"
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
-      content: "",
-      tool_use: [{
-        name: "write_welcome_email",
-        input: { subject: "Welcome!", body: "Hi\n\n-Garry" }
-      }],
-      usage: { input_tokens: 1000, output_tokens: 200 }
-    })
+    stub_welcome_email_response(subject: "Welcome!", body: "Hi\n\n-Garry")
 
     generator = WelcomeEmailGenerator.new(@user)
     email = generator.generate!
@@ -130,5 +116,47 @@ class WelcomeEmailGeneratorTest < ActiveSupport::TestCase
     assert_equal placeholder.id, email.id
     assert_equal "generated", email.status
     assert_equal 1, @user.welcome_emails.count
+  end
+
+  test "includes corrections in prompt when provided" do
+    corrections_diff = "- old subject line\n+ new subject line"
+
+    captured_system = nil
+    AnthropicAdapter.any_instance.stubs(:chat).with do |args|
+      captured_system = args[:system]
+      true
+    end.returns({
+      tool_use: [{
+        name: "write_welcome_email",
+        input: { subject: "Corrected!", body: "Hey - corrected version" }
+      }],
+      usage: { input_tokens: 2000, output_tokens: 300 }
+    })
+
+    generator = WelcomeEmailGenerator.new(@user, corrections: corrections_diff)
+    email = generator.generate!
+
+    assert_equal "generated", email.status
+    assert_includes captured_system, "Admin Corrections from Previous Version"
+    assert_includes captured_system, corrections_diff
+  end
+
+  test "does not include corrections section when corrections is nil" do
+    captured_system = nil
+    AnthropicAdapter.any_instance.stubs(:chat).with do |args|
+      captured_system = args[:system]
+      true
+    end.returns({
+      tool_use: [{
+        name: "write_welcome_email",
+        input: { subject: "Welcome!", body: "Hey there" }
+      }],
+      usage: { input_tokens: 2000, output_tokens: 300 }
+    })
+
+    generator = WelcomeEmailGenerator.new(@user)
+    generator.generate!
+
+    refute_includes captured_system, "Admin Corrections"
   end
 end

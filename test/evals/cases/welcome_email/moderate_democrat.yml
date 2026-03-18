@@ -18,8 +18,6 @@ applicant:
     most_broken: "The school board. They spent time renaming schools while test scores dropped. Priorities are completely backwards."
     influential_leader: "London Breed. Not perfect but she's trying to actually govern instead of just grandstanding."
 
-articles: []
-
 expectations:
   - type: word_count_range
     min: 25

@@ -15,8 +15,6 @@ applicant:
   essays:
     why_join: "Looks interesting."
 
-articles: []
-
 expectations:
   - type: word_count_range
     min: 25

@@ -19,8 +19,6 @@ applicant:
     civic_anger_story: "I went to a school board meeting to ask about the teacher shortage and they spent the first 90 minutes on a naming committee report. I left in tears. Nobody cares about our kids."
     influential_leader: "London Breed. At least she's trying to actually run a city instead of just posturing."
 
-articles: []
-
 expectations:
   - type: word_count_range
     min: 25

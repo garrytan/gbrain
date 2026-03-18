@@ -12,8 +12,6 @@ applicant:
   city: "San Francisco"
   state: "CA"
 
-articles: []
-
 expectations:
   - type: word_count_range
     min: 25

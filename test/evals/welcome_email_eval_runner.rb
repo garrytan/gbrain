@@ -188,14 +188,10 @@ class WelcomeEmailEvalRunner
     user.define_singleton_method(:applicant_screening) { screening }
     user.define_singleton_method(:welcome_emails) { UserEmail.none }
 
-    # Articles from YAML (structured hashes, deterministic)
-    articles = (@test_case["articles"] || []).map { |a| a.transform_keys(&:to_sym) }
-
     # Build prompt directly
     prompt = WelcomePromptBuilder.new(
       user: user,
-      screening: screening,
-      articles: articles
+      screening: screening
     ).build
 
     EvalLogger.llm_start("WelcomeEmailGenerator", phase: "generation")
@@ -247,7 +243,6 @@ class WelcomeEmailEvalRunner
     input = {
       name: @test_case["name"],
       applicant: @test_case["applicant"],
-      articles: @test_case["articles"],
       has_membership: @test_case.fetch("has_membership", true),
       prompt_sha: prompt_sha,
       voice_mode: self.class.voice_mode

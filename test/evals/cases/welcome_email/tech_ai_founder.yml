@@ -17,8 +17,6 @@ applicant:
     most_broken: "The city's relationship with tech. They tax us, regulate us, blame us for everything, then wonder why companies leave. We create 40% of the city's tax revenue."
     influential_leader: "Scott Wiener. He understands that you can be progressive AND pro-growth. His tech regulation approach is actually thoughtful."
 
-articles: []
-
 expectations:
   - type: word_count_range
     min: 25

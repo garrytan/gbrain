@@ -18,8 +18,6 @@ applicant:
     most_broken: "The revolving door of the criminal justice system. People get arrested and released the same day. There are zero consequences."
     influential_leader: "Brooke Jenkins. She actually prosecutes cases instead of making excuses."
 
-articles: []
-
 expectations:
   - type: word_count_range
     min: 25

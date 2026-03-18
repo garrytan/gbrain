@@ -17,8 +17,6 @@ applicant:
     most_broken: "The Capitol Corridor train. It takes 2+ hours from Sacramento to Oakland because the tracks are shared with freight. They've been talking about dedicated passenger rail for 20 years."
     influential_leader: "Phil Ting. His housing legislation actually recognizes that the housing crisis is regional, not just an SF problem."
 
-articles: []
-
 expectations:
   - type: word_count_range
     min: 25

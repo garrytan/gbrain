@@ -19,8 +19,6 @@ applicant:
     civic_anger_story: "I watched someone get their phone stolen on BART and the operator just announced 'please watch your belongings.' No one did anything. I filed a report and never heard back."
     influential_leader: "London Breed for actually trying to govern, and Phil Ting for his housing legislation."
 
-articles: []
-
 expectations:
   - type: word_count_range
     min: 25
