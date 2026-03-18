@@ -101,6 +101,12 @@ Check whether the author used the skills that should have applied to this PR:
 - **Did they use `/bugfix` for bug fixes?** If the PR fixes a bug, is there a failing
   test that was added first (red-green cycle)?
 - **Did they use `/ship`?** Check VERSION, CHANGELOG, commit structure.
+- **Did they use `/sre-deploy-checklist`?** If the PR includes migrations, security
+  changes (auth, blocking, permissions), or deployment-sensitive code (Dockerfile,
+  fly.toml, env vars), check whether deploy risks were assessed. Look for a deploy
+  checklist in the PR body or comments. PRs that add new tables, touch auth
+  controllers, or change enforcement logic can break production in ways tests don't
+  catch — staging verification and rollback plans matter.
 
 Note which skills were likely used, which were skipped, and whether the skipped skills
 would have caught issues.
