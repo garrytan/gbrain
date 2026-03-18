@@ -11,9 +11,6 @@ class User < ApplicationRecord
   has_many :newsroom_memberships, dependent: :destroy
   has_many :newsrooms, through: :newsroom_memberships
 
-  def can(newsroom: Current.newsroom)
-    User::Ability.new(user: self, newsroom: newsroom)
-  end
   has_many :sessions, dependent: :destroy
   has_many :linked_emails, dependent: :destroy
   has_many :login_events, dependent: :destroy

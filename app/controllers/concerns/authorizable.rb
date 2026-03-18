@@ -1,16 +1,9 @@
 # frozen_string_literal: true
 
-# Provides authorization error handling for controllers.
+# Provides authorization via Gatekeeper policies.
 #
-# Controllers use Gatekeeper policies directly:
-#
-#   policy = PostsPolicy.new(user: current_user, newsroom: Current.newsroom)
-#   policy.manage.authorized? or raise Gatekeeper::NotAuthorizedError
-#   @posts = policy.read.scope
-#
-# Or via User#can sugar:
-#
-#   current_user.can.edit! @post
+#   policy(Post).manage.authorize!
+#   @posts = policy(Post).read.scope
 #
 module Authorizable
   extend ActiveSupport::Concern
@@ -20,6 +13,10 @@ module Authorizable
   end
 
   private
+
+  def policy(model_or_record)
+    Gatekeeper.policy_for(model_or_record).new(user: current_user, newsroom: Current.newsroom)
+  end
 
   def deny_access
     redirect_to root_path, alert: "You are not authorized to access this page."
