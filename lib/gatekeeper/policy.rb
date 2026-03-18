@@ -15,6 +15,12 @@ class Gatekeeper::Policy
   def manage = action(:editor)
   def admin  = action(:owner)
 
+  def scope
+    raise NotImplementedError, "#{self.class} must implement #scope"
+  end
+
+  def enabled? = true
+
   private
 
   def action(minimum_role)
@@ -29,8 +35,10 @@ class Gatekeeper::Policy
     Gatekeeper::Action.new(authorized: false, scope: scope.none)
   end
 
-  def scope
-    raise NotImplementedError, "#{self.class} must implement #scope"
+  def feature_enabled?(name)
+    features = newsroom&.outlet&.features
+    return true unless features
+    features.include?(name.to_s)
   end
 
   def membership

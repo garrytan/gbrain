@@ -9,4 +9,9 @@ class Gatekeeper::Action
   end
 
   def authorized? = @authorized
+
+  def authorize!
+    raise Gatekeeper::NotAuthorizedError unless authorized?
+    self
+  end
 end
