@@ -3,6 +3,8 @@ class Post < ApplicationRecord
   include Featurable
   include UrlExtraction
 
+  policy PostsPolicy
+
   # Skip callbacks during seed import
   cattr_accessor :skip_callbacks_for_import, default: false
 

@@ -1,27 +1,25 @@
 # frozen_string_literal: true
 
-# Provides `authorize` for controllers.
+# Provides authorization error handling for controllers.
 #
-#   auth = authorize(PostsAuthorization)        # just build it
-#   auth = authorize(PostsAuthorization, :create?) # build + check action
-#   @posts = auth.scope.order(created_at: :desc)
+# Controllers use Gatekeeper policies directly:
+#
+#   policy = PostsPolicy.new(user: current_user, newsroom: Current.newsroom)
+#   policy.manage.authorized? or raise Gatekeeper::NotAuthorizedError
+#   @posts = policy.read.scope
+#
+# Or via User#can sugar:
+#
+#   current_user.can.edit! @post
 #
 module Authorizable
   extend ActiveSupport::Concern
 
-  class NotAuthorizedError < StandardError; end
-
   included do
-    rescue_from NotAuthorizedError, with: :deny_access
+    rescue_from Gatekeeper::NotAuthorizedError, with: :deny_access
   end
 
   private
-
-  def authorize(klass, action = nil)
-    auth = klass.new(Current.user, Current.newsroom)
-    raise NotAuthorizedError if action && !auth.public_send(action)
-    auth
-  end
 
   def deny_access
     redirect_to root_path, alert: "You are not authorized to access this page."

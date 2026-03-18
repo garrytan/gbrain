@@ -19,7 +19,7 @@
 class BaseAuthorization
   attr_reader :user, :newsroom
 
-  def initialize(user, newsroom)
+  def initialize(user:, newsroom:)
     @user = user
     @newsroom = newsroom
   end

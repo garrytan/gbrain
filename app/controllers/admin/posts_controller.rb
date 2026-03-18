@@ -1404,13 +1404,17 @@ class Admin::PostsController < Admin::BaseController
     bundle
   end
 
-  def posts_scope
-    authorize(PostsAuthorization).scope
+  def posts_policy
+    @posts_policy ||= PostsPolicy.new(user: current_user, newsroom: Current.newsroom)
   end
 
-  def authorize_post_create  = authorize(PostsAuthorization, :create?)
-  def authorize_post_update  = authorize(PostsAuthorization, :update?)
-  def authorize_post_destroy = authorize(PostsAuthorization, :destroy?)
+  def posts_scope
+    posts_policy.read.scope
+  end
+
+  def authorize_post_create  = current_user.can.write!(Post)
+  def authorize_post_update  = current_user.can.manage!(Post)
+  def authorize_post_destroy = current_user.can.admin!(Post)
 
   def set_post
     # Look up globally (slug/permaslug needs full table), then verify newsroom scope.

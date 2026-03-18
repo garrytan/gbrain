@@ -1,0 +1,46 @@
+# frozen_string_literal: true
+
+class Gatekeeper::Policy
+  ROLES = %i[contributor author editor owner].freeze
+
+  attr_reader :user, :newsroom
+
+  def initialize(user:, newsroom:)
+    @user = user
+    @newsroom = newsroom
+  end
+
+  def read   = action(:contributor)
+  def write  = action(:author)
+  def manage = action(:editor)
+  def admin  = action(:owner)
+
+  private
+
+  def action(minimum_role)
+    authorized = role_at_least?(minimum_role)
+    Gatekeeper::Action.new(
+      authorized: authorized,
+      scope: authorized ? scope : scope.none
+    )
+  end
+
+  def denied
+    Gatekeeper::Action.new(authorized: false, scope: scope.none)
+  end
+
+  def scope
+    raise NotImplementedError, "#{self.class} must implement #scope"
+  end
+
+  def membership
+    return @membership if defined?(@membership)
+    @membership = user&.newsroom_memberships&.find_by(newsroom: newsroom)
+  end
+
+  def system_admin? = user&.admin? || false
+
+  def role_at_least?(minimum_role)
+    system_admin? || (membership&.role_at_least?(minimum_role) || false)
+  end
+end
