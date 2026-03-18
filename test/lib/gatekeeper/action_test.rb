@@ -12,10 +12,19 @@ class Gatekeeper::ActionTest < ActiveSupport::TestCase
   end
 
   test "unauthorized action" do
-    scope = Post.none
-    action = Gatekeeper::Action.new(authorized: false, scope: scope)
+    action = Gatekeeper::Action.new(authorized: false, scope: Post.none)
 
     refute action.authorized?
     assert_equal Post.none.to_sql, action.scope.to_sql
+  end
+
+  test "authorize! returns self when authorized" do
+    action = Gatekeeper::Action.new(authorized: true, scope: Post.all)
+    assert_equal action, action.authorize!
+  end
+
+  test "authorize! raises NotAuthorizedError when unauthorized" do
+    action = Gatekeeper::Action.new(authorized: false, scope: Post.none)
+    assert_raises(Gatekeeper::NotAuthorizedError) { action.authorize! }
   end
 end

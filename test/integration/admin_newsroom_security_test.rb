@@ -112,9 +112,8 @@ class AdminNewsroomSecurityTest < ActionDispatch::IntegrationTest
 
   # ── Bug 3: No action-level authorization gates ─────────────────────────
   #
-  # posts_scope only calls authorize(PostsAuthorization) without an action
-  # argument, so role-based gates (create?, update?, destroy?) are never
-  # checked. A contributor could create/update/destroy posts.
+  # Action-level authorization gates must be enforced via Gatekeeper policies.
+  # A contributor should not be able to create/update/destroy posts.
 
   test "contributor cannot create posts" do
     contributor = create_contributor_for(@gl)
