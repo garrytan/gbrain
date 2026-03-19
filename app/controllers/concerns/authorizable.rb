@@ -18,15 +18,15 @@ module Authorizable
 
   included do
     rescue_from NotAuthorizedError, with: :deny_access
-    class_attribute :_permit_declarations, default: []
-    before_action :_enforce_permits
+    class_attribute :permit_declarations, default: []
+    before_action :enforce_permits
   end
 
   class_methods do
     def permit(role: nil, roles: nil, only: nil, except: nil)
       permitted_roles = Array(roles || role).map(&:to_sym)
 
-      self._permit_declarations = _permit_declarations + [{
+      self.permit_declarations = permit_declarations + [{
         roles: permitted_roles,
         only: only&.then { |o| Array(o).map(&:to_sym) },
         except: except&.then { |e| Array(e).map(&:to_sym) }
@@ -40,8 +40,8 @@ module Authorizable
     @current_newsroom_membership ||= current_user&.newsroom_memberships&.find_by(newsroom: Current.newsroom)
   end
 
-  def _enforce_permits
-    declarations = self.class._permit_declarations
+  def enforce_permits
+    declarations = self.class.permit_declarations
     return if declarations.empty?
 
     # Super admins bypass role checks

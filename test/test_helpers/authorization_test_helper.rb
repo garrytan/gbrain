@@ -17,7 +17,7 @@ module AuthorizationTestHelper
   # Assert all actions on a controller are covered by permit declarations.
   def assert_all_actions_permitted(controller_class)
     ungated = controller_class.action_methods.select do |action|
-      controller_class._permit_declarations.none? do |d|
+      controller_class.permit_declarations.none? do |d|
         (d[:only].nil? && d[:except].nil?) ||
         d[:only]&.include?(action.to_sym)
       end
