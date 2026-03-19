@@ -336,6 +336,9 @@ function AdminChatPanel({ csrfToken, userInitial, userId }: AdminChatPanelProps)
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
             <rect x="1" y="1" width="14" height="14" rx="2"/><line x1="10.5" y1="1" x2="10.5" y2="15"/>
           </svg>
+          <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="2,1 6,4 2,7"/>
+          </svg>
           <span className="text-sm font-semibold">Admin Chat</span>
         </button>
         <button

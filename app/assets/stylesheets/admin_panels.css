@@ -248,8 +248,15 @@ body.admin-sidebar-collapsed .admin-sidebar .nav-group-separator { display: none
   background: none; border: none; cursor: pointer;
   color: var(--water); padding: 2px; flex-shrink: 0;
   display: none; opacity: 0.6; transition: opacity 0.15s;
+  align-items: center; gap: 2px;
 }
 .admin-panel-toggle:hover { opacity: 1; }
+.admin-panel-toggle .toggle-chevron {
+  transition: transform 0.2s ease;
+}
+body.admin-sidebar-collapsed .admin-panel-toggle .toggle-chevron {
+  transform: rotate(180deg);
+}
 @media (min-width: 768px) { .admin-panel-toggle { display: flex; } }
 
 /* ═══ Main content ═══ */
