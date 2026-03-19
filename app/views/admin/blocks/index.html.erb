@@ -13,16 +13,17 @@
     <%# Create form %>
     <div class="admin-card mb-4">
       <div class="admin-card-header">Add Name or Email Block</div>
-      <div class="admin-card-body">
+      <p class="text-sm admin-text-muted px-4 pt-3">Please use full names — this will block any user with the same string in their name. If you just write "Ron", all Ron's will be blocked.</p>
+      <div class="admin-card-body" data-controller="block-form">
         <%= form_with model: [:admin, IdentityBlock.new] do |f| %>
           <div class="flex flex-wrap gap-3 items-end">
             <div>
               <label class="block text-xs font-medium admin-text-muted mb-1">Type</label>
-              <%= f.select :block_type, [["Name", "name_block"], ["Email", "email_block"]], {}, class: "border border-gray-300 rounded px-3 py-2 text-sm" %>
+              <%= f.select :block_type, [["Name", "name_block"], ["Email", "email_block"]], {}, class: "border border-gray-300 rounded px-3 py-2 text-sm", data: { action: "change->block-form#updatePlaceholder" } %>
             </div>
             <div class="flex-1 min-w-[250px]">
               <label class="block text-xs font-medium admin-text-muted mb-1">Value</label>
-              <%= f.text_field :value, placeholder: "e.g. spam@evil.com or Bad Actor", class: "w-full border border-gray-300 rounded px-3 py-2 text-sm" %>
+              <%= f.text_field :value, placeholder: "e.g. John Smith", class: "w-full border border-gray-300 rounded px-3 py-2 text-sm", data: { block_form_target: "value" } %>
             </div>
             <div class="flex-1 min-w-[150px]">
               <label class="block text-xs font-medium admin-text-muted mb-1">Reason</label>
