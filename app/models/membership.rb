@@ -54,6 +54,14 @@ class Membership < ApplicationRecord
     update!(status: "rejected", rejected_at: Time.current)
   end
 
+  def submit_as_admin!
+    update!(
+      status: "applied",
+      activation_source: "admin_accepted",
+      applied_at: Time.current
+    )
+  end
+
   def unreject!
     update!(status: "applied", rejected_at: nil)
   end
@@ -168,7 +176,7 @@ class Membership < ApplicationRecord
   end
 
   after_commit :check_auto_event_invites, if: -> { saved_change_to_status? && (active? || approved?) }
-  after_commit :auto_generate_first_outreach, if: -> { saved_change_to_status? && applied? && v2? }
+  after_commit :auto_generate_first_outreach, if: -> { saved_change_to_status? && applied? && v2? && activation_source != "admin_accepted" }
 
   private
 

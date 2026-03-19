@@ -92,7 +92,12 @@
     <% if membership.expires_at %>
       <div><span class="text-muted">Expires:</span> <%= admin_date(membership.expires_at) %></div>
     <% end %>
-    <% if membership.applied? %>
+    <% if membership.draft? %>
+      <div class="flex gap-2 ml-auto">
+        <%= button_to "Move to Applied", submit_draft_admin_membership_path(membership), method: :post, class: "btn btn-warning",
+            data: { turbo_submits_with: "Submitting...", turbo_confirm: "Move this draft to the review queue? Essays may be incomplete." } %>
+      </div>
+    <% elsif membership.applied? %>
       <div class="flex gap-2 ml-auto">
         <%= link_to "Review to Approve", review_admin_memberships_path(anchor: "membership-#{membership.id}"), class: "btn btn-success" %>
         <%= button_to "Reject", reject_admin_membership_path(membership), method: :post, class: "btn btn-danger", data: { turbo_submits_with: "Rejecting...", turbo_confirm: "Reject this application?" } %>

@@ -21,7 +21,10 @@
     </div>
     <div class="flex gap-2 flex-wrap">
       <%= link_to "View User", admin_user_path(@membership.user), class: "btn" %>
-      <% if @membership.applied? %>
+      <% if @membership.draft? %>
+        <%= button_to "Move to Applied", submit_draft_admin_membership_path(@membership), method: :post, class: "btn btn-warning",
+            data: { turbo_submits_with: "Submitting...", turbo_confirm: "Move this draft to the review queue? Essays may be incomplete." } %>
+      <% elsif @membership.applied? %>
         <%= link_to "Review to Approve", review_admin_memberships_path(anchor: "membership-#{@membership.id}"), class: "btn btn-success" %>
         <%= button_to "Reject", reject_admin_membership_path(@membership), method: :post, class: "btn btn-danger", data: { turbo_submits_with: "Rejecting...", turbo_confirm: "Reject this application?" } %>
       <% elsif @membership.approved? %>

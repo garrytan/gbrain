@@ -343,6 +343,7 @@ Rails.application.routes.draw do
         post :send_queued_outreach
       end
       member do
+        post :submit_draft
         get :review_detail
         post :approve
         post :reject

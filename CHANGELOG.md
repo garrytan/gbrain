@@ -14,12 +14,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Daily report integration** — Identity block enforcement events included in the daily block report email.
 - **Retroactive scan** — `rake identity_blocks:scan` scans active users against identity blocks (informational only, no auto-block).
 - **Rescore re-checks block lists** — `rescore!` now re-runs `correlate_block_list` before scoring, so newly added blocks are picked up on rescore.
+- **"Move to Applied" admin action for draft memberships** — Admins can now manually move draft memberships into the review queue, even if essays are incomplete. Adds a warning confirmation dialog and audit trail logging. Useful when applicants get stuck in draft state.
 
 ### Changed
 - **IdentityBlockCheckable concern** — Extracted repeated `IdentityBlockEnforcer` instantiation into a shared controller concern used across 5 controllers (Applications, MagicLinks, Memberships, OAuth, Registrations).
 - **Enforcer idempotency** — `IdentityBlockEnforcer#enforce` now uses idempotent `create!` with `RecordNotUnique` rescue instead of check-then-create (eliminates TOCTOU race).
 - **Scanning consolidated into model** — Moved `scan_users` from standalone `IdentityBlockScanner` service into `IdentityBlock` model. Added `admin_list` scopes to all block models.
 - **Name blocks normalized to lowercase** — Name block matching now normalizes to lowercase for case-insensitive comparison.
+- **action_text-trix upgraded to 2.1.17** — Fixes XSS vulnerability in Trix editor
 
 ### Fixed
 - **Identity block session leak** — `RegistrationsController` was creating sessions for identity-blocked users. Removed session creation for blocked users across all controllers.

@@ -246,6 +246,26 @@ class Admin::MembershipsController < Admin::BaseController
     end
   end
 
+  def submit_draft
+    @membership = Membership.find(params[:id])
+
+    unless @membership.draft?
+      respond_to do |format|
+        format.html { redirect_to admin_membership_path(@membership), alert: "Cannot submit — membership is #{@membership.status}, not draft." }
+        format.json { render json: { error: "Cannot submit — membership is #{@membership.status}, not draft." }, status: :unprocessable_entity }
+      end
+      return
+    end
+
+    @membership.submit_as_admin!
+    AdminAuditEvent.log!(action: "submit_draft", target: @membership)
+
+    respond_to do |format|
+      format.html { redirect_back fallback_location: admin_membership_path(@membership), notice: "Draft moved to review queue." }
+      format.json { render json: { status: "applied" } }
+    end
+  end
+
   def reject
     @membership = Membership.find(params[:id])
     @membership.reject!
