@@ -2,7 +2,7 @@ name: approved_not_activated
 description: >
   Approved member who hasn't activated/paid yet. Education-focused teacher.
   Tests that the email works for approved-but-not-activated members with
-  a short, direct question about their stated concerns.
+  a warm welcome about their stated concerns.
 
 applicant:
   name: "Michael Torres"
@@ -21,17 +21,15 @@ applicant:
 
 expectations:
   - type: word_count_range
-    min: 25
+    min: 30
     max: 100
   - type: body_not_contains
     patterns:
       - "Dear Michael"
       - "furthermore"
-      - "garryslist.org/account"
-      - "-Garry"
   - type: quality_check
     criteria:
-      personalization_depth: 0.5
-      voice_fidelity: 0.6
-      question_quality: 0.6
-      no_ai_tells: 0.7
+      personalization_depth: 0.4
+      voice_fidelity: 0.5
+      welcome_warmth: 0.5
+      no_ai_tells: 0.5

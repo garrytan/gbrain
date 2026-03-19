@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.26.5.0] - 2026-03-19
+
+### Changed
+- **Terse welcome emails** — Welcome emails now 50-80 words (down from 100-150), one continuous block of text, "-g" signoff instead of "-Garry". Sounds like a real person typing on their phone.
+- **Terse outreach emails** — Outreach emails now 40-60 words with one question per exchange (down from 2-3). Paraphrased example answers as quick fragments instead of injecting full essays.
+- **Welcome email eval judge** — Replaced `question_quality` and `brevity` criteria with `welcome_warmth` to match new welcoming (not challenging) tone.
+
+### Added
+- **Pre-generate decision email at application time** — v2 applicants now get both the outreach email and the welcome/decision email generated when they apply, so the Decision tab has content immediately.
+- **Tab memory persists across navigation** — Switching to the Decision tab and navigating away now remembers your choice via sessionStorage instead of resetting to Inbox.
+
+### Fixed
+- **Eval logger boot error** — Fixed `Rails.root` eager load in `eval_logger.rb` by switching to lazy initialization.
+
 ## [1.26.4.0] - 2026-03-17
 
 ### Added

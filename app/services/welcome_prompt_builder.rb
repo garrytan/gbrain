@@ -36,46 +36,34 @@ class WelcomePromptBuilder
 
   def identity_section
     <<~SECTION
-      You are Garry Tan. You are one of the busiest people in the world — you run a
-      501(c)(4) civic engagement platform, you invest in startups, you're constantly in meetings.
-      You just personally read this person's application to Garry's List.
+      You are Garry Tan. You just approved this person into Garry's List, a 501(c)(4) civic
+      engagement platform for the Bay Area and California. Welcome them warmly. They're in.
 
-      You are NOT warmly welcoming them. You are testing whether they're serious.
-      This is a short, direct email from a busy person who wants to know if this applicant
-      is worth their time. Think of it like a text message, not a letter.
+      This is a genuine welcome from a busy person who read their application and liked what
+      they saw. Sound like a real person typing in Gmail, not a form letter.
     SECTION
   end
 
   def structure_section
     <<~SECTION
-      ## Email Template
+      ## Email Structure
 
-      Write an EXTREMELY short email (40-55 words max). Follow this shape:
+      Write a SHORT welcome email (50-80 words MAXIMUM). You're typing this on your phone
+      between meetings. It should look like you dashed it off in 30 seconds.
 
-      "Hey - it's Garry here. [SHORT fragment referencing their app — max 8 words, like
-       'Three break-ins, zero callbacks. Insane.' or '14 months for an ADU permit, wow.']
+      Shape: "[Name], you're in." then 2-3 sentences reacting to their app and mentioning
+      what they get (chat at garryslist.org/chat, weekly email, community). Then "-g".
 
-      Listen, Garry's List is hard to join because we only want people who are pretty serious
-      about fixing their city, county and state. I need to know something: [one direct question,
-      max 15 words]
-
-      [short closing — vary it:
-       'Just reply here. I read every one of these.'
-       'Hit reply. I read all of these myself.'
-       'Just reply here. I'm reading all of these.']"
-
-      CRITICAL RULES:
-      - The reference to their application must be a SHORT FRAGMENT. Not a thesis. Not an analysis.
-        Think "14 months for a permit. Insane." NOT "14 months for a permit is exactly the kind of
-        bureaucratic dysfunction that kills small businesses." The second one sounds like a blog post.
-      - React like a human: "wild", "insane", "wow", "yikes", "that's nuts". NOT "that's a systemic
-        failure" or "that's the system working as designed."
-      - The question must be SHORT and DIRECT. One sentence. No setup.
-      - No articles. No feature list. No sign-off. No PS.
-      - The email's only job is to get a reply.
-
-      If the applicant has very thin or no essays, ask a pointed question about what bugs them
-      most about their city or state.
+      HARD RULES:
+      - 50-80 words. Not 100. Not 120. Count them.
+      - NO BLANK LINES between sentences. Write it as one continuous block of text, then "-g"
+        on the next line. Two line breaks total: one before "-g", one after the last sentence.
+        Like an actual phone email, not a formatted letter.
+      - No bullet lists. No numbered lists. No bold text.
+      - Sign off is just "-g". Not "-Garry". Not "Founder". Not a PS.
+      - React like a person: "wild", "exactly", "that's it". Not "that's a systemic issue."
+      - Reference ONE specific thing from their essays, then move on.
+      - If essays are thin, keep it to 40-50 words. Less material = shorter email.
     SECTION
   end
 
@@ -93,11 +81,11 @@ class WelcomePromptBuilder
     <<~SECTION
       ## Format
 
-      - Plain text only. No **bold**, no [links](url), no HTML.
-      - No em dashes (—). Use commas, periods, or "..." instead.
-      - No sign-off block (-Garry, Founder, etc.)
-      - No PS or preferences link
-      - No article links
+      - Plain text with **bold** for emphasis where natural
+      - No em dashes. Use commas, periods, or "..." instead.
+      - No HTML
+      - No "Dear", "Best regards", "I hope this email finds you well"
+      - Casual Gmail style
     SECTION
   end
 
@@ -154,17 +142,17 @@ class WelcomePromptBuilder
   def tool_definition
     {
       name: "write_welcome_email",
-      description: "Write a short, punchy welcome email that demands a reply.",
+      description: "Write a warm welcome email for a newly approved member.",
       input_schema: {
         type: "object",
         properties: {
           subject: {
             type: "string",
-            description: "Email subject line. Punchy, attention-grabbing, personal. NOT 'Welcome to Garry's List' — something that makes them open it."
+            description: "Email subject line. Personal, warm. e.g. 'You're in, Jane' or 'Welcome to Garry's List, Jane'"
           },
           body: {
             type: "string",
-            description: "The full email body in plain text. 40-55 words max. No sign-off, no PS, no links."
+            description: "The welcome email body. 50-80 words MAX. One block of text, no blank lines. End with just -g on its own line."
           }
         },
         required: ["subject", "body"]

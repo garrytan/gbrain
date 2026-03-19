@@ -33,13 +33,13 @@ class OutreachPromptBuilderTest < ActiveSupport::TestCase
     end
   end
 
-  test "step_1 prompt includes social profile data and asks multiple questions" do
+  test "step_1 prompt is terse with profile reference and one question" do
     result = OutreachPromptBuilder.new(user: @user, step: "step_1").build
 
     assert result[:system].include?("First Outreach")
-    assert result[:system].include?("100-150 words")
-    # Should ask 2-3 questions
-    assert result[:system].include?("Ask 2-3 of these questions")
+    assert result[:system].include?("40-60 words")
+    # Should ask ONE question, not multiple
+    assert result[:system].include?("ONE question only")
     assert result[:user_message].include?("CEO at BuildHousing.io")
     assert result[:user_message].include?("janebuilds")
     assert result[:user_message].include?("YIMBY")
@@ -48,7 +48,7 @@ class OutreachPromptBuilderTest < ActiveSupport::TestCase
     assert_includes result[:tool][:input_schema][:required], "subject"
   end
 
-  test "step_2 prompt includes conversation thread and example answers" do
+  test "step_2 prompt is terse with conversation thread and paraphrased examples" do
     thread = [
       { type: :outbound, at: 1.day.ago, body: "Hey, what civic issues matter to you?", step: "step_1" },
       { type: :inbound, at: 12.hours.ago, body: "I care about housing and transit. Permitting is broken." }
@@ -57,16 +57,16 @@ class OutreachPromptBuilderTest < ActiveSupport::TestCase
     result = OutreachPromptBuilder.new(user: @user, step: "step_2", conversation_thread: thread).build
 
     assert result[:system].include?("Follow-up")
-    assert result[:system].include?("80-150 words")
-    # Should include Garry's example answers (shared_personal_example not set)
-    assert result[:system].include?("Garry's Example Answers")
+    assert result[:system].include?("40-60 words")
+    # Should include paraphrased Garry's examples (shared_personal_example not set)
+    assert result[:system].include?("Garry's Personal Examples")
     assert result[:system].include?("Fremont")
     # Should include conversation thread
     assert result[:user_message].include?("housing and transit")
     assert result[:user_message].include?("Permitting is broken")
   end
 
-  test "step_3 prompt works as follow-up exchange" do
+  test "step_3 prompt works as terse follow-up exchange" do
     thread = [
       { type: :outbound, at: 2.days.ago, body: "What issues do you care about?", step: "step_1" },
       { type: :inbound, at: 1.day.ago, body: "Housing." },
@@ -77,7 +77,7 @@ class OutreachPromptBuilderTest < ActiveSupport::TestCase
     result = OutreachPromptBuilder.new(user: @user, step: "step_3", conversation_thread: thread).build
 
     assert result[:system].include?("Follow-up (Exchange 3)")
-    assert result[:system].include?("80-150 words")
+    assert result[:system].include?("40-60 words")
     assert result[:user_message].include?("I work in tech")
   end
 
@@ -171,15 +171,15 @@ class OutreachPromptBuilderTest < ActiveSupport::TestCase
     assert_not result[:user_message].include?("Affinity Score")
   end
 
-  test "step_1 includes example answers when shared_personal_example is false" do
+  test "step_1 includes paraphrased example answers when shared_personal_example is false" do
     result = OutreachPromptBuilder.new(user: @user, step: "step_1").build
-    assert result[:system].include?("Garry's Example Answers")
+    assert result[:system].include?("Garry's Personal Examples")
   end
 
   test "step_2 omits example answers when shared_personal_example is true" do
     @user.membership.update!(shared_personal_example: true)
     result = OutreachPromptBuilder.new(user: @user, step: "step_2").build
-    assert_not result[:system].include?("Garry's Example Answers")
+    assert_not result[:system].include?("Garry's Personal Examples")
     assert result[:system].include?("already shared a personal example")
   end
 

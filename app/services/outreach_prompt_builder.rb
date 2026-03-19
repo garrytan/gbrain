@@ -4,12 +4,10 @@
 # Dynamic steps: step_1, step_2, ... step_N, accept, reject, reply
 #
 # Strategy:
-#   - Exchange 1 (step_1): 2-3 questions from priority fields, include personal example
-#   - Exchange 2+ (step_N): 2 questions from unfilled fields, acknowledge their reply
-#   - Each email asks multiple questions to fill profile efficiently
+#   - Exchange 1 (step_1): 1 question from priority fields, optional personal example fragment
+#   - Exchange 2+ (step_N): 1 question from unfilled fields, acknowledge their reply
+#   - Each email is TERSE — 40-60 words, like typing on your phone
 #   - "Radicalized me" example used at most once (tracked via shared_personal_example flag)
-#
-# Pattern: follows WelcomePromptBuilder exactly.
 class OutreachPromptBuilder
   include GarryVoiceConcern
   include VoicePromptConcern
@@ -97,8 +95,7 @@ class OutreachPromptBuilder
       priority = %w[grew_up most_broken civic_anger_story influential_leader why_join]
       remaining = priority.select { |f| remaining.include?(f) }
     end
-    max_questions = step_number == 1 ? 3 : 2
-    remaining.first(max_questions)
+    remaining.first(1)
   end
 
   def question_fields_description
@@ -126,23 +123,31 @@ class OutreachPromptBuilder
     <<~SECTION
       ## Your Task: First Outreach (Exchange 1)
 
-      This person just signed up with their social accounts. You're reaching out for the first time.
+      This person just signed up. You're reaching out for the first time.
 
-      **Tone**: Warm, casual, "hey I just saw you signed up"
-      **Length**: 100-150 words max. This is a quick Gmail, not a letter.
+      **Length**: 40-60 words max. You're typing this on your phone between meetings.
       **Subject**: Reference their LinkedIn headline or X bio specifically.
         e.g. "Hey Jane - saw you're building affordable housing in Oakland"
-        Make it personal and specific, not generic.
 
-      **Content**:
-      1. Quick hello, reference something specific from their social profiles or civic question response
-      2. Ask 2-3 of these questions naturally (weave them into conversation, don't list them):
+      **Template shape**:
+      "[Name], saw you just signed up. [SHORT fragment referencing their profile, max 8 words.
+       Like 'Building ADUs in Oakland, wild.' or 'Community dev in Oakland, love it.']
+      [One direct question, max 15 words] #{example_usage_instruction}
+      -g"
+
+      CRITICAL RULES:
+      - NO BLANK LINES. Write it as one continuous block, then "-g" on the next line.
+        Like a phone email, not a formatted letter.
+      - The profile reference must be a SHORT FRAGMENT. Not a thesis. Not an analysis.
+        Think "ADUs in Oakland, wild." NOT "I noticed you're working on affordable
+        housing solutions in the Oakland community." The second one sounds like AI.
+      - React like a human: "wild", "love it", "wow", "that's nuts". NOT "that's a systemic
+        failure" or "that's impressive work."
+      - ONE question only. Short and direct. No setup paragraph before the question.
+      - Ask about ONE of these:
       #{question_fields_description}
-      3. Sign off as -Garry
-
-      #{example_usage_instruction}
-
-      Ask questions conversationally — NOT as a numbered list. Weave them into the flow.
+      - Sign off is "-g". Not "-Garry". Not "Founder".
+      - The email's only job is to get a reply.
     SECTION
   end
 
@@ -150,32 +155,37 @@ class OutreachPromptBuilder
     <<~SECTION
       ## Your Task: Follow-up (Exchange #{step_number})
 
-      They replied to your previous email. Continue the conversation.
+      They replied. Continue the conversation.
 
-      **Tone**: Warm, reference their reply specifically. Acknowledge what they shared.
-      **Length**: 80-150 words max. Brief and real.
+      **Length**: 40-60 words max. You're typing on your phone.
       **Subject**: Reply-style subject (Re: previous subject) — do NOT set a new subject.
 
-      **Content**:
-      1. React genuinely to what they said — acknowledge specific details from their reply
-      2. Ask about these topics naturally (don't list them):
+      **Template shape**:
+      "[Short acknowledgment of their reply, max 10 words.
+       Like '18 months for an ADU. Insane.' or 'Two kids in SFUSD, I feel that.']
+
+      [One direct question, max 15 words]
+
+      -g"
+
+      CRITICAL RULES:
+      - The acknowledgment must be a SHORT FRAGMENT reacting to what they said.
+        React like a human: "insane", "I feel that", "wow", "that's nuts".
+      - ONE question only. Ask about ONE of these:
       #{question_fields_description}
-      3. Sign off as -Garry
+      - The email's only job is to keep the conversation going and get another reply.
 
       #{example_usage_instruction}
-
-      If they shared something personal, respond with empathy. Keep it conversational.
     SECTION
   end
 
   def example_usage_instruction
     if @membership&.shared_personal_example?
-      "You already shared a personal example in a previous email — don't repeat it."
+      "You already shared a personal example in a previous email. Don't repeat it."
     else
-      "Include ONE of Garry's example answers (provided below) to show what you mean.\n" \
-      "Format: \"Here, let me paste you what radicalized me: [example]\" — use this framing MAX ONCE\n" \
-      "across the entire conversation. Keep the example to 2-3 sentences MAX — excerpt or paraphrase,\n" \
-      "don't paste the full answer. The example should support the conversation, not dominate it."
+      "Optional: drop in ONE personal example as a quick fragment, max 15 words.\n" \
+      "Like: \"Asian elders attacked on our streets while the DA did nothing, that radicalized me.\"\n" \
+      "It's a quick aside, not a block of text. Only if it connects to what they shared."
     end
   end
 
@@ -197,7 +207,7 @@ class OutreachPromptBuilder
          - Community of engaged civic participants
       3. Specific comment about what makes them a good fit (from conversation or screening)
       4. Sign off:
-         -Garry
+         -g
          Founder, garryslist.org
 
          PS here's the link if you want to change how often I email you: garryslist.org/account
@@ -216,7 +226,7 @@ class OutreachPromptBuilder
       **Content**:
       1. "Hey [name], thanks for your interest in Garry's List."
       2. "It's not a fit right now."
-      3. Sign off as -Garry
+      3. Sign off as -g
 
       Do NOT explain why. Do NOT apologize at length. Do NOT offer alternatives.
     SECTION
@@ -235,7 +245,7 @@ class OutreachPromptBuilder
       1. **Answer their specific question first** — don't skip what they asked about
       2. Acknowledge any info they shared
       3. Keep the conversation going naturally
-      4. Sign off as -Garry
+      4. Sign off as -g
 
       IMPORTANT: If they asked a question, answer it directly and concretely.
       Don't deflect or only ask questions back. Give them real information first.
@@ -257,10 +267,10 @@ class OutreachPromptBuilder
     <<~SECTION
       ## Format
 
-      - Plain text with **bold** for emphasis
-      - No HTML, no images, no headers
+      - Plain text only. No bold, no links, no HTML, no images, no headers.
+      - No em dashes. Use commas, periods, or "..." instead.
       - No "Dear", "Best regards", "I hope this email finds you well"
-      - Casual Gmail style
+      - Casual Gmail style. Like typing on your phone.
     SECTION
   end
 
@@ -274,22 +284,23 @@ class OutreachPromptBuilder
     SECTION
   end
 
+  # Paraphrased fragments of Garry's personal examples for the prompt.
+  # The full versions live in Membership::EXAMPLE_ANSWERS (displayed on the application form).
+  # These are shortened to match the terse email style — like Garry has the idea in his head
+  # and is typing it quickly on his phone.
   def example_answers_section
-    examples = Membership::EXAMPLE_ANSWERS
-    return "" if examples.blank?
+    <<~SECTION
+      ## Garry's Personal Examples (pick ONE if it connects, drop it in as a quick aside)
 
-    lines = ["## Garry's Example Answers (include 1 relevant one in the email)"]
-    lines << "Pick the most relevant example based on what they've shared so far."
-    lines << "Format in the email: \"Here, let me paste you what radicalized me: [example]\" — weave it in naturally, don't make it feel like an application."
-    lines << ""
+      You've lived these stories. Reference them like you're typing on your phone:
+      - grew_up: kid of immigrants in Fremont, learned to code, helped parents buy their home
+      - civic_anger_story: Asian elders attacked on SF streets, DA did nothing, SF killed algebra, recalled them both
+      - most_broken: SF permitting is years and hundreds of thousands of dollars, families leaving
+      - influential_leader: Matt Mahan cut homelessness 23%, built shelter beds, stands up to special interests
 
-    examples.each do |field, answer|
-      label = field.humanize
-      lines << "**#{label}**: #{answer}"
-      lines << ""
-    end
-
-    lines.join("\n")
+      Pick the one that connects to what they shared. Drop it in as a quick aside, not a block of text.
+      Max 15 words for the example in the email.
+    SECTION
   end
 
   def build_user_message
@@ -393,7 +404,7 @@ class OutreachPromptBuilder
       # Step 1 needs a fresh subject line
       {
         name: "write_outreach_email",
-        description: "Write the first outreach email to a new applicant.",
+        description: "Write a terse first outreach email to a new applicant.",
         input_schema: {
           type: "object",
           properties: {
@@ -403,7 +414,7 @@ class OutreachPromptBuilder
             },
             body: {
               type: "string",
-              description: "The email body in plain text with **bold** for emphasis. Must end with -Garry sign-off."
+              description: "The email body. 40-60 words max. Plain text. Must end with -g sign-off."
             }
           },
           required: ["subject", "body"]
@@ -413,7 +424,7 @@ class OutreachPromptBuilder
       # All other steps reply in-thread (no new subject needed, but allow override)
       {
         name: "write_outreach_email",
-        description: "Write an outreach email for the conversational onboarding flow.",
+        description: "Write a terse outreach email for the conversational onboarding flow.",
         input_schema: {
           type: "object",
           properties: {
@@ -423,7 +434,7 @@ class OutreachPromptBuilder
             },
             body: {
               type: "string",
-              description: "The email body in plain text with **bold** for emphasis. Must end with -Garry sign-off."
+              description: "The email body. 40-60 words max for step emails. Plain text. Must end with -g sign-off."
             }
           },
           required: ["body"]

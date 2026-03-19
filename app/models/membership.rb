@@ -185,10 +185,14 @@ class Membership < ApplicationRecord
   end
 
   # v2 conversational onboarding: auto-generate step_1 outreach email
-  # when membership is submitted. Admin still reviews and sends manually.
+  # AND welcome/decision email when membership is submitted.
+  # Admin still reviews and sends manually.
   def auto_generate_first_outreach
     return if outreach_conversation_id.present? # already started
     OutreachEmailGenerationJob.perform_later(user_id, step: "step_1")
+    # Pre-generate the welcome/decision email so the Decision tab is ready immediately
+    UserEmail.create!(user_id: user_id, email_type: "welcome", status: "generating")
+    WelcomeEmailGenerationJob.perform_later(user_id)
   end
 
   # Valid forward transitions only — no going backward

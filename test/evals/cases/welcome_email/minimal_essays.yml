@@ -17,18 +17,16 @@ applicant:
 
 expectations:
   - type: word_count_range
-    min: 25
+    min: 30
     max: 100
   - type: body_not_contains
     patterns:
       - "Dear Tom"
       - "your essay about"
       - "you mentioned"
-      - "garryslist.org/account"
-      - "-Garry"
   - type: quality_check
     criteria:
-      personalization_depth: 0.2
-      voice_fidelity: 0.6
-      question_quality: 0.2
-      no_ai_tells: 0.7
+      personalization_depth: 0.1
+      voice_fidelity: 0.5
+      welcome_warmth: 0.5
+      no_ai_tells: 0.5

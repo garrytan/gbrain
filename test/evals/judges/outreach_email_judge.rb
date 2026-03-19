@@ -6,8 +6,6 @@ require_relative "../support/eval_cost_tracker"
 # OutreachEmailJudge uses LLM-as-judge to evaluate outreach email quality.
 # Evaluates step-appropriate tone, personalization, brevity, and voice.
 class OutreachEmailJudge
-  MODEL = AnthropicAdapter::MODEL_SONNET
-
   CRITERIA = {
     personalization: {
       description: "Email references specific applicant data (LinkedIn headline, X bio, social profile, prior replies). Not generic.",
@@ -22,7 +20,7 @@ class OutreachEmailJudge
       weight: 0.20
     },
     brevity: {
-      description: "Right length for the step. step_1: 100-150w, step_2+: 80-150w, accept: 150-300w, reject: <50w, reply: 50-150w.",
+      description: "Right length for the step. step_1: 40-60w, step_2+: 40-60w, accept: 150-300w, reject: <50w, reply: 50-150w.",
       weight: 0.15
     },
     no_ai_tells: {
@@ -92,8 +90,8 @@ class OutreachEmailJudge
 
       ## OUTREACH STEP: #{step}
       Step guidelines:
-      - step_1: Warm, casual, "hey I just saw you signed up". 100-150 words. Ask 2-3 questions from unfilled profile fields.
-      - step_2+: Follow-up exchange. 80-150 words. Acknowledge their reply, ask 2 more questions about unfilled fields.
+      - step_1: Terse, like typing on your phone. 40-60 words. Short fragment referencing profile + one direct question.
+      - step_2+: Terse follow-up. 40-60 words. Short acknowledgment of their reply + one question.
       - accept: Welcome, personalized. 150-300 words.
       - reject: Brief, respectful. <50 words.
       - reply: Response to applicant-initiated email. 50-150 words.

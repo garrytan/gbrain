@@ -6,37 +6,30 @@ require_relative "../support/eval_cost_tracker"
 # WelcomeEmailJudge uses LLM-as-judge to evaluate welcome email quality.
 # Evaluates personalization, voice authenticity, question quality, brevity, and AI tells.
 class WelcomeEmailJudge
-  MODEL = AnthropicAdapter::MODEL_SONNET
-
   CRITERIA = {
     personalization_depth: {
-      description: "Email references ONE specific thing from the applicant's essays — quality over quantity. A precise reference ('your 14-month ADU permit') scores high. A vague one ('your interest in housing') scores low.",
-      weight: 0.20
+      description: "Email references something specific from the applicant's essays. A precise reference ('your 14-month ADU permit') scores high. A vague one ('your interest in housing') scores low.",
+      weight: 0.25
     },
     voice_fidelity: {
-      description: "Sounds like a busy founder typing on their phone. Brevity and directness ARE the voice. Not corporate, not warm, not AI assistant. Short, punchy, slightly challenging.",
-      weight: 0.25
+      description: "Sounds like a real person typing in Gmail. Warm but direct, not corporate or AI assistant. Casual, personal, genuine. Has a sign-off (-g) and feels like a real email.",
+      weight: 0.30
     },
-    question_quality: {
-      description: "The question IS the email — it's the centerpiece. Direct, challenging, specific to this applicant's essays. Not warm/inviting ('what do you think?') but pointed ('have you been to any school board meetings since?').",
+    welcome_warmth: {
+      description: "This is a WELCOME email — the person is already approved. Should feel genuinely warm and welcoming ('you're in!'), mention what they get (chatbot, weekly email, community), and include sign-off with PS preferences link.",
       weight: 0.25
-    },
-    brevity: {
-      description: "Right length for a busy person's email (50-70 words ideal, 30-120 acceptable). This is a text message, not a newsletter.",
-      weight: 0.15
     },
     no_ai_tells: {
-      description: "Zero banned AI writing patterns: no em dashes, no 'here's the kicker', no 'delve', no 'Dear', no 'Best regards', no numbered transitions, no sign-off block.",
-      weight: 0.15
+      description: "Zero banned AI writing patterns: no em dashes, no 'here's the kicker', no 'delve', no 'Dear', no 'Best regards', no numbered transitions.",
+      weight: 0.20
     }
   }.freeze
 
   DEFAULT_THRESHOLDS = {
     personalization_depth: 0.5,
-    voice_fidelity: 0.7,
-    question_quality: 0.7,
-    brevity: 0.45,
-    no_ai_tells: 0.75
+    voice_fidelity: 0.5,
+    welcome_warmth: 0.5,
+    no_ai_tells: 0.6
   }.freeze
 
   def initialize(model: EvalJudgeTier.structural_model)
@@ -84,11 +77,12 @@ class WelcomeEmailJudge
 
     <<~PROMPT
       You are evaluating an AI-generated welcome email for a civic engagement community.
-      The email should sound like a VERY busy founder typed it on their phone in 30 seconds.
-      It should be short (50-70 words ideal), reference one specific thing from the applicant's
-      essays, ask a direct challenging question, and end with a line inviting them to reply.
+      The email should sound like Garry Tan personally welcoming a new member he just approved.
+      It should be 50-80 words, reference something specific from their application, briefly
+      mention what they get, and end with just -g. No PS line, no Founder line, no lists.
+      Think: busy person typing on their phone.
 
-      This is NOT a warm welcome email. It's a test: "are you serious enough for this community?"
+      This IS a warm welcome email. The person is already approved and in.
 
       ## TEST CASE
       #{test_case['description']&.strip}
@@ -109,39 +103,31 @@ class WelcomeEmailJudge
 
       **1. personalization_depth** (0.0-1.0):
       Does the email reference something SPECIFIC from the applicant's essays?
-      - 1.0: Precise reference to a specific detail ("your 14-month ADU permit", "the school board meeting where you left in tears")
-      - 0.5: References a topic but vaguely ("your interest in housing", "education issues")
+      - 1.0: Precise reference to a specific detail ("your 14-month ADU permit", "the school board meeting")
+      - 0.5: References a topic but vaguely ("your interest in housing")
       - 0.0: Generic, could be sent to anyone
-      - Note: only ONE reference expected in this short format. Quality over quantity.
 
       **2. voice_fidelity** (0.0-1.0):
-      Does this sound like a busy founder typing on their phone?
-      - 1.0: Short, punchy, slightly challenging. Could be a real person's email. No fluff.
-      - 0.5: Mostly natural but too polished, too warm, or too structured
-      - 0.0: Sounds like an AI assistant, corporate newsletter, or PR email
+      Does this sound like a real person typing in Gmail?
+      - 1.0: Warm, direct, casual. Could be a real person's email. Has personality.
+      - 0.5: Mostly natural but too polished or too structured
+      - 0.0: Sounds like an AI assistant, corporate newsletter, or form letter
 
-      **3. question_quality** (0.0-1.0):
-      Is the question direct, challenging, and specific?
-      - 1.0: Pointed question that demands a real answer ("Have you been to any school board meetings since?" "What happened with the permit — did they ever fix it?")
-      - 0.5: Somewhat relevant but soft or generic ("What issues matter most to you?")
-      - 0.0: Generic or no question at all
+      **3. welcome_warmth** (0.0-1.0):
+      Does this feel like a genuine welcome?
+      - 1.0: "You're in!" energy. Mentions what they get in passing (not a list). Has -g sign-off. Short and warm.
+      - 0.5: Welcomes them but too long, too listy, or has unnecessary PS/Founder lines
+      - 0.0: Doesn't feel like a welcome, too combative, or missing key elements
 
-      **4. brevity** (0.0-1.0):
-      Is the email the right length? (Target: 40-55 words)
-      - 1.0: 40-55 words, reads like a text message from a busy person
-      - 0.8: 55-70 words, still short and personal — score it well
-      - 0.5: 70-90 words, getting too long for this format
-      - 0.0: Over 100 words or under 20 words
-      IMPORTANT: 55-70 words is still a GOOD score (0.7-0.8). The email should feel extremely short.
-
-      **5. no_ai_tells** (0.0-1.0):
+      **4. no_ai_tells** (0.0-1.0):
       Are there AI writing patterns?
-      - 1.0: Zero AI tells. No em dashes, no "here's the kicker", no "delve", no "Dear", no sign-off block (-Garry / Founder, garryslist.org)
+      - 1.0: Zero AI tells. No em dashes, no "here's the kicker", no "delve", no "Dear", no "Best regards"
       - 0.5: 1-2 minor tells
       - 0.0: Multiple obvious AI patterns
+      Note: -g sign-off is EXPECTED, not an AI tell.
 
       Respond with ONLY a JSON object:
-      {"personalization_depth": X, "voice_fidelity": X, "question_quality": X, "brevity": X, "no_ai_tells": X}
+      {"personalization_depth": X, "voice_fidelity": X, "welcome_warmth": X, "no_ai_tells": X}
     PROMPT
   end
 

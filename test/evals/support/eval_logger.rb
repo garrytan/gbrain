@@ -19,7 +19,9 @@ require "securerandom"
 module EvalLogger
   DOUBLE_LINE = "═" * 70
   SINGLE_LINE = "─" * 70
-  EVAL_LOG_DIR = Rails.root.join("log/evals")
+  def self.eval_log_dir
+    @eval_log_dir ||= Rails.root.join("log/evals")
+  end
 
   class << self
     def enabled?
@@ -41,7 +43,7 @@ module EvalLogger
       @log_path = generate_log_path(@current_test_name)
       @log_start_time = Time.current
 
-      FileUtils.mkdir_p(EVAL_LOG_DIR)
+      FileUtils.mkdir_p(eval_log_dir)
       @log_file = File.open(@log_path, "w")
       @log_file.sync = true
 
@@ -295,7 +297,7 @@ module EvalLogger
     def generate_log_path(test_name)
       date = Time.current.strftime("%Y%m%d")
       random = SecureRandom.hex(2) # 4 chars
-      EVAL_LOG_DIR.join("#{date}-#{test_name}-#{random}.txt")
+      eval_log_dir.join("#{date}-#{test_name}-#{random}.txt")
     end
 
     # Write to both stdout and file (if open)

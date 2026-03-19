@@ -201,6 +201,13 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
 
   // v2 outreach tab state: 'conversation' or 'decision'
   const [activeOutreachTab, setActiveOutreachTab] = useState<TabKey>('conversation');
+  // Remember last active tab per membership ID across navigation/remounts via sessionStorage
+  const getTabMemory = useCallback((id: number): TabKey | null => {
+    try { return sessionStorage.getItem(`outreach-tab-${id}`) as TabKey | null; } catch { return null; }
+  }, []);
+  const setTabMemory = useCallback((id: number, tab: TabKey) => {
+    try { sessionStorage.setItem(`outreach-tab-${id}`, tab); } catch {}
+  }, []);
 
   // Debounced search (300ms) — triggers server re-fetch
   useEffect(() => {
@@ -373,10 +380,11 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   }, [refetchCounts]);
 
   // Sync edit state when current applicant changes
-  // Reset tab + editor when switching to a different applicant
+  // Restore remembered tab or default to 'conversation'
   useEffect(() => {
-    if (isV2) {
-      setActiveOutreachTab('conversation');
+    if (isV2 && current?.id) {
+      const remembered = getTabMemory(current.id);
+      setActiveOutreachTab(remembered || 'conversation');
     }
     setEditSubject('');
     setEditBody('');
@@ -419,6 +427,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     setAutosaveStatus('idle');
 
     setActiveOutreachTab(tab);
+    // Remember tab choice for this membership
+    if (current?.id) setTabMemory(current.id, tab);
 
     if (tab === 'decision') {
       if (current?.welcome_email) {
@@ -1009,6 +1019,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       }
 
       setActiveOutreachTab('conversation');
+      if (current?.id) setTabMemory(current.id, 'conversation');
       setSimulateProcessing(true);
       showToast('Reply sent — processing...');
 
@@ -1271,6 +1282,20 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       handleGenerateOutreach();
     }
   }, [detail, isV2, activeOutreachStep]);
+
+  // Auto-generate welcome email for v2 members when Decision tab is active.
+  // v2 outreach generates the conversation email automatically; the welcome/decision
+  // email should also be ready so admins don't have to click "Generate" manually.
+  // v1 members keep the manual generate flow (welcome email IS the primary action).
+  useEffect(() => {
+    if (!isV2 || !detail || !current) return;
+    if (activeOutreachTab !== 'decision') return;
+    if (current.welcome_email) return; // Already exists (any status)
+    if (loadingAction === 'regenerate') return; // Already in progress
+    if (suppressAutoGenerateRef.current) return;
+
+    handleRegenerateWelcome();
+  }, [detail, current?.id, current?.welcome_email, activeOutreachTab, isV2]);
 
   // Mobile layout state (hooks must be before early returns)
   const isMobile = useIsMobile();

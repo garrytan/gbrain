@@ -284,8 +284,8 @@ class OutreachEmailEvalRunner
 
   def evaluate_has_signoff(body)
     text = body.to_s
-    unless text.include?("-Garry") || text.include?("- Garry")
-      return { type: "has_signoff", error: "Missing '-Garry' sign-off" }
+    unless text.include?("-g") || text.include?("-Garry") || text.include?("- Garry")
+      return { type: "has_signoff", error: "Missing '-g' sign-off" }
     end
     nil
   end

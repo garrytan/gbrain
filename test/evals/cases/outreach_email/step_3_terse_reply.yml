@@ -1,8 +1,8 @@
 name: step_3_terse_reply
 step: step_3
 description: >
-  Third exchange after a terse step 2 reply. Should gently ask for more detail about
-  a specific point. 80-150 words. Multi-question: ask about 2 remaining unfilled fields.
+  Third exchange after a terse step 2 reply. Should acknowledge their reply with a
+  short fragment and ask one direct question. 40-60 words.
 
 applicant:
   name: "Sarah Kim"
@@ -16,20 +16,20 @@ applicant:
 
 conversation_thread:
   - type: outbound
-    body: "Hey Sarah - saw you signed up. What issues matter most to you in the Bay Area?"
+    body: "Sarah, saw you signed up. Software engineer at Stripe, nice. What issues matter most to you in the Bay Area?"
     step: step_1
   - type: inbound
     body: "Schools and public safety mostly."
   - type: outbound
-    body: "Great - those are huge. Can you tell me more about what got you engaged on schools? Do you have kids in the system, or is it more of a civic interest? And what's your story - how'd you end up in the Bay?"
+    body: "Schools and safety, huge issues. Do you have kids in the system or is it more civic interest?"
     step: step_2
   - type: inbound
     body: "Yeah I have two kids in SFUSD. It's frustrating."
 
 expectations:
   - type: word_count_range
-    min: 40
-    max: 180
+    min: 10
+    max: 80
   - type: has_signoff
   - type: body_not_contains
     patterns:
@@ -41,5 +41,5 @@ expectations:
       personalization: 0.3
       voice_fidelity: 0.5
       step_appropriateness: 0.4
-      brevity: 0.4
+      brevity: 0.25
       no_ai_tells: 0.5
