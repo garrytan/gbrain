@@ -29,7 +29,7 @@ class NewsroomMembershipTest < ActiveSupport::TestCase
   end
 
   test "same user can have memberships in different newsrooms" do
-    m = NewsroomMembership.new(user: users(:regular_user), newsroom: newsrooms(:garrys_list), role: "contributor")
+    m = NewsroomMembership.new(user: users(:regular_user), newsroom: newsrooms(:garrys_list), role: "author")
     assert m.valid?
     m.save!
 
@@ -37,66 +37,51 @@ class NewsroomMembershipTest < ActiveSupport::TestCase
     assert m2.valid?
   end
 
-  # ── Role hierarchy ──────────────────────────────────────
+  # ── Roles ─────────────────────────────────────────────────
 
-  test "role_at_least? — owner is at least everything" do
-    m = newsroom_memberships(:admin_gl_owner)
-    assert m.role_at_least?(:owner)
-    assert m.role_at_least?(:editor)
-    assert m.role_at_least?(:author)
-    assert m.role_at_least?(:contributor)
+  test "ROLES contains admin, editor, author" do
+    assert_equal %w[admin editor author], NewsroomMembership::ROLES
   end
 
-  test "role_at_least? — editor is at least editor but not owner" do
+  test "enum defines admin?, editor?, author?" do
+    m = NewsroomMembership.new(role: "admin")
+    assert m.admin?
+    refute m.editor?
+
     m = NewsroomMembership.new(role: "editor")
-    refute m.role_at_least?(:owner)
-    assert m.role_at_least?(:editor)
-    assert m.role_at_least?(:author)
-    assert m.role_at_least?(:contributor)
+    assert m.editor?
+    refute m.admin?
+
+    m = NewsroomMembership.new(role: "author")
+    assert m.author?
+    refute m.editor?
   end
 
-  test "role_at_least? — contributor is only contributor" do
-    m = NewsroomMembership.new(role: "contributor")
-    refute m.role_at_least?(:owner)
-    refute m.role_at_least?(:editor)
-    refute m.role_at_least?(:author)
-    assert m.role_at_least?(:contributor)
+  test "rejects old role names" do
+    assert_raises(ArgumentError) { NewsroomMembership.new(role: "owner") }
+    assert_raises(ArgumentError) { NewsroomMembership.new(role: "contributor") }
   end
 
-  test "role_at_least? — guards against corrupt DB value" do
-    m = NewsroomMembership.new
-    # Simulate corrupt/legacy DB value by writing directly to the attribute store
-    m.instance_variable_set(:@attributes, m.instance_variable_get(:@attributes).tap { |a|
-      a.write_from_database("role", "bogus")
-    })
-    refute m.role_at_least?(:editor)
-  end
+  # ── Last admin protection ───────────────────────────────
 
-  test "role_at_least? — invalid minimum role returns false" do
-    m = NewsroomMembership.new(role: "editor")
-    refute m.role_at_least?(:bogus)
-  end
-
-  # ── Last owner protection ───────────────────────────────
-
-  test "cannot destroy the last owner" do
+  test "cannot destroy the last admin" do
     gl = newsrooms(:garrys_list)
-    owners = gl.newsroom_memberships.owner
+    admins = gl.newsroom_memberships.admin
 
-    # Destroy all but one owner
-    owners.offset(1).each(&:destroy!)
+    # Destroy all but one admin
+    admins.offset(1).each(&:destroy!)
 
-    last_owner = owners.reload.first
-    refute last_owner.destroy, "Should not destroy the last owner"
-    assert_includes last_owner.errors[:base], "Newsroom must have at least one owner"
+    last_admin = admins.reload.first
+    refute last_admin.destroy, "Should not destroy the last admin"
+    assert_includes last_admin.errors[:base], "Newsroom must have at least one admin"
   end
 
-  test "can destroy an owner if another owner exists" do
+  test "can destroy an admin if another admin exists" do
     gl = newsrooms(:garrys_list)
-    owners = gl.newsroom_memberships.owner
-    assert owners.count >= 2, "Fixture should have at least 2 GL owners"
+    admins = gl.newsroom_memberships.admin
+    assert admins.count >= 2, "Fixture should have at least 2 GL admins"
 
-    assert owners.first.destroy
+    assert admins.first.destroy
   end
 
   # ── Associations ────────────────────────────────────────

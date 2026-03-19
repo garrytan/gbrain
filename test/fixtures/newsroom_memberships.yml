@@ -1,20 +1,20 @@
-# Admin users are owners of all newsrooms
+# Admin users are admins of all newsrooms
 admin_gl_owner:
   user: admin_user
   newsroom: garrys_list
-  role: owner
+  role: admin
 
 admin_ra_owner:
   user: admin_user
   newsroom: root_access
-  role: owner
+  role: admin
 
 garry_gl_owner:
   user: garry_tan
   newsroom: garrys_list
-  role: owner
+  role: admin
 
 garry_ra_owner:
   user: garry_tan
   newsroom: root_access
-  role: owner
+  role: admin
