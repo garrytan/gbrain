@@ -2,7 +2,7 @@ import React, { useState, useRef, useCallback, useEffect, useReducer } from 'rea
 import { mountReactComponent } from './shared/reactMount';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { parseSSEChunk, StreamingMessage } from './ChatApp';
+import { parseSSEChunk, StreamingMessage } from './shared/chatUtils';
 import { WriterChatProps, PostContext, EditPlan, EditNote, Message } from './writer-chat/types';
 import { streamingReducer } from './writer-chat/streamingReducer';
 import { Spinner, TabButton, ToolCardView } from './writer-chat/shared';

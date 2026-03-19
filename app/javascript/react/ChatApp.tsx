@@ -1,80 +1,33 @@
 import React, { useState, useEffect, useRef, useCallback, useReducer } from 'react';
 import { mountReactComponent } from './shared/reactMount';
-import { marked } from 'marked';
-import DOMPurify from 'dompurify';
 import { ModelSelector, getDefaultSelection } from './ModelSelector';
 import type { ModelSelection } from './ModelSelector';
 import { TokenDisplay, accumulateUsage } from './TokenDisplay';
 import type { TokenUsage } from './TokenDisplay';
 import { CopyBar } from './CopyBar';
 import { useHashSelection } from './shared/useHashSelection';
+import {
+  parseSSEChunk,
+  streamingReducer,
+  INITIAL_STREAMING_STATE,
+  restyleBlocksOnAnswerStart,
+  LoadingDots,
+  UserMessage,
+  AssistantMessage,
+  StreamingMessage,
+  MessageInput,
+} from './shared/chatUtils';
+import type {
+  Conversation,
+  Message,
+  ToolCard,
+  StreamingBlock,
+  SSEParseResult,
+  StreamingState,
+  StreamingAction,
+} from './shared/chatUtils';
 
-// ─── Types ──────────────────────────────────────────────────────
-
-interface Conversation {
-  id: number;
-  title: string | null;
-  updated_at: string;
-  message_count: number;
-}
-
-interface Message {
-  id: number;
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-  created_at: string;
-  metadata?: Record<string, unknown>;
-  cited_source_ids?: number[];
-  html?: string; // Server-rendered HTML (cards, tweets, citations)
-}
-
-interface ToolCard {
-  name: string;
-  displayName: string;
-  status: 'running' | 'done';
-  summary?: string;
-  durationMs?: number;
-  query?: string;
-}
-
-type StreamingBlock =
-  | { type: 'model_thinking'; content: string }
-  | { type: 'thinking'; content: string }
-  | { type: 'tool'; tool: ToolCard }
-  | { type: 'answer'; content: string };
-
-interface SSEParseResult {
-  events: Array<{ event: string; data: Record<string, unknown> }>;
-  buffer: string;
-  eventType: string | null;
-}
-
-// ─── Streaming Reducer Types ─────────────────────────────────
-
-interface StreamingState {
-  isStreaming: boolean;
-  blocks: StreamingBlock[];
-  mode: 'thinking' | 'answer';
-  doneHtml: string | null;
-  error: string | null;
-}
-
-type StreamingAction =
-  | { type: 'STREAM_START' }
-  | { type: 'CHUNK'; content: string }
-  | { type: 'THINKING_START' }
-  | { type: 'THINKING_CHUNK'; content: string }
-  | { type: 'THINKING_BLOCK_END' }
-  | { type: 'REASONING_END' }
-  | { type: 'ANSWER_START' }
-  | { type: 'TOOL_START'; name: string; displayName: string; query?: string }
-  | { type: 'TOOL_QUERY'; name: string; query: string }
-  | { type: 'TOOL_RESULT'; name: string; summary?: string; durationMs?: number }
-  | { type: 'DONE'; html?: string }
-  | { type: 'DONE_FETCHED' }
-  | { type: 'ERROR'; message: string }
-  | { type: 'STREAM_END' }
-  | { type: 'RESET' };
+// ─── ChatApp-specific types ─────────────────────────────────────
 
 interface ChatAppProps {
   conversations: Conversation[];
@@ -87,188 +40,6 @@ interface ChatAppProps {
   needsRetry: boolean;
   retryContent: string;
   readingTopics?: string[];
-}
-
-// ─── SSE Parser (ported from chat_controller.js) ────────────────
-
-export function parseSSEChunk(
-  text: string,
-  buffer = '',
-  eventType: string | null = null
-): SSEParseResult {
-  buffer += text;
-  const lines = buffer.split('\n');
-  buffer = lines.pop() || '';
-  const events: SSEParseResult['events'] = [];
-
-  for (const line of lines) {
-    if (line.startsWith('event: ')) {
-      eventType = line.slice(7);
-    } else if (line.startsWith('data: ') && eventType) {
-      try {
-        events.push({ event: eventType, data: JSON.parse(line.slice(6)) });
-      } catch {
-        // skip malformed JSON
-      }
-      eventType = null;
-    }
-  }
-
-  return { events, buffer, eventType };
-}
-
-// ─── Spinner ────────────────────────────────────────────────────
-
-function Spinner({ className = 'w-4 h-4' }: { className?: string }) {
-  return (
-    <svg className={`animate-spin ${className}`} fill="none" viewBox="0 0 24 24">
-      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-    </svg>
-  );
-}
-
-// ─── Tool Card ──────────────────────────────────────────────────
-
-function ToolCardView({ tool }: { tool: ToolCard }) {
-  return (
-    <div className="text-xs text-hills mt-1 flex items-center gap-1">
-      {tool.status === 'running' ? (
-        <Spinner className="w-3 h-3" />
-      ) : (
-        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
-        </svg>
-      )}
-      <span>{tool.displayName}</span>
-      {tool.query && (
-        <span className="text-hills/60">&ldquo;{tool.query}&rdquo;</span>
-      )}
-      {tool.durationMs != null && (
-        <span className="text-hills/60">{tool.durationMs}ms</span>
-      )}
-    </div>
-  );
-}
-
-// ─── Loading Dots ───────────────────────────────────────────────
-
-function LoadingDots() {
-  return (
-    <div className="flex gap-1.5 py-2">
-      <span className="w-2 h-2 bg-hills rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-      <span className="w-2 h-2 bg-hills rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-      <span className="w-2 h-2 bg-hills rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
-    </div>
-  );
-}
-
-// ─── User Message ───────────────────────────────────────────────
-
-function UserMessage({ content, initial }: { content: string; initial: string }) {
-  return (
-    <div className="flex justify-end">
-      <div className="max-w-[85%] bg-fog text-earth-dark rounded-2xl px-4 py-2">
-        <div className="chat-message">
-          {content.split('\n').map((line, i) => (
-            <div key={i}>{line || '\u00A0'}</div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ─── Assistant Message (server-rendered HTML) ───────────────────
-
-function AssistantMessage({ message, isAdmin }: { message: Message; isAdmin: boolean }) {
-  // Server-rendered HTML includes cards, tweets, citations, tool cards — use it directly
-  if (message.html) {
-    return <div dangerouslySetInnerHTML={{ __html: message.html }} />;
-  }
-
-  // Fallback: client-side markdown (should rarely happen)
-  return (
-    <div>
-      <div className="chat-message text-earth-dark"
-           dangerouslySetInnerHTML={{ __html: renderMarkdown(message.content) }} />
-    </div>
-  );
-}
-
-// ─── Streaming Message (blocks-based) ───────────────────────────
-//
-// Renders thinking/tool/answer blocks during SSE streaming.
-// When answer_start arrives, thinking blocks collapse into a
-// <details> toggle matching _message.html.erb lines 13-36.
-// Keep class names in sync with that ERB partial.
-
-function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; mode: 'thinking' | 'answer' }) {
-  const hasAnswer = blocks.some(b => b.type === 'answer');
-  const thinkingBlocks = blocks.filter(b => b.type !== 'answer');
-  const answerBlocks = blocks.filter(b => b.type === 'answer');
-  const hasModelThinking = blocks.some(b => b.type === 'model_thinking' && 'content' in b && b.content.length > 0);
-
-  const renderThinkingBlock = (block: StreamingBlock, i: number) => {
-    if (block.type === 'model_thinking' && 'content' in block && block.content) {
-      return (
-        <div key={i} className="text-hills/70 text-[13px] [&_p]:m-0 [&_p]:mb-1"
-             dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
-      );
-    }
-    if (block.type === 'thinking' && 'content' in block) {
-      return (
-        <div key={i} className="text-hills italic text-[13px] [&_p]:m-0 [&_p]:mb-1"
-             dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
-      );
-    }
-    if (block.type === 'tool') {
-      return <ToolCardView key={i} tool={block.tool} />;
-    }
-    return null;
-  };
-
-  return (
-    <div className="streaming-message">
-      {/* Thinking section: inline while thinking, collapsed toggle once answer starts */}
-      {thinkingBlocks.length > 0 && (
-        hasAnswer ? (
-          // Collapsed toggle — matches _message.html.erb reasoning toggle classes
-          <details className="mb-2 text-xs group">
-            <summary className="cursor-pointer text-hills hover:text-earth-dark select-none">
-              {hasModelThinking ? 'Show thinking' : 'Show reasoning'}
-            </summary>
-            <div className="mt-1.5 pl-3 border-l border-fog-dark space-y-1.5">
-              {thinkingBlocks.map(renderThinkingBlock)}
-            </div>
-          </details>
-        ) : (
-          // Inline while still thinking
-          <div className="mb-2">
-            <div className="flex items-center gap-1.5 text-hills text-xs mb-1">
-              <Spinner className="w-3 h-3" />
-              <span>Thinking...</span>
-            </div>
-            <div className="space-y-1.5">
-              {thinkingBlocks.map(renderThinkingBlock)}
-            </div>
-          </div>
-        )
-      )}
-
-      {/* Answer section: visible once answer_start arrives */}
-      {answerBlocks.length > 0 && (
-        <div className="chat-message text-earth-dark">
-          {answerBlocks.map((block, i) => (
-            'content' in block ? (
-              <div key={i} className="streaming-text"
-                   dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
-            ) : null
-          ))}
-        </div>
-      )}
-    </div>
-  );
 }
 
 // ─── Topic Suggestions ─────────────────────────────────────────
@@ -318,74 +89,6 @@ function TopicSuggestions({
           {topic.label}
         </button>
       ))}
-    </div>
-  );
-}
-
-// ─── Message Input ──────────────────────────────────────────────
-
-function MessageInput({
-  onSubmit,
-  disabled,
-}: {
-  onSubmit: (content: string) => void;
-  disabled: boolean;
-}) {
-  const [value, setValue] = useState('');
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-
-  // Auto-resize textarea
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, 200) + 'px';
-  }, [value]);
-
-  // Focus on mount and when re-enabled
-  useEffect(() => {
-    if (!disabled) textareaRef.current?.focus();
-  }, [disabled]);
-
-  const handleSubmit = useCallback(() => {
-    const trimmed = value.trim();
-    if (!trimmed || disabled) return;
-    onSubmit(trimmed);
-    setValue('');
-  }, [value, disabled, onSubmit]);
-
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleSubmit();
-    }
-  }, [handleSubmit]);
-
-  return (
-    <div className="border-t border-fog-dark p-3 sm:p-4 bg-white flex-shrink-0">
-      <div className="flex gap-2">
-        <textarea
-          ref={textareaRef}
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder="Ask anything..."
-          disabled={disabled}
-          rows={1}
-          className="flex-1 px-3 py-2 text-sm border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent resize-none"
-          style={{ minHeight: '40px', maxHeight: '200px' }}
-          autoFocus
-        />
-        <button
-          onClick={handleSubmit}
-          disabled={disabled || !value.trim()}
-          className={`bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors self-end ${
-            disabled || !value.trim() ? 'opacity-50 cursor-not-allowed' : ''
-          }`}
-        >
-          Send
-        </button>
-      </div>
     </div>
   );
 }
@@ -472,271 +175,10 @@ function Sidebar({
   );
 }
 
-// ─── Markdown helper ────────────────────────────────────────────
-
-function escapeHtml(str: string): string {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
-
-interface Embed { type: 'tweet' | 'card' | 'youtube' | 'pdf'; url: string; caption?: string }
-
-function renderMarkdown(text: string): string {
-  if (!text) return '';
-
-  // Extract embed placeholders before markdown processing (mirrors server-side approach)
-  const embeds: Embed[] = [];
-  let processed = text;
-
-  // {{tweet:URL}}
-  processed = processed.replace(
-    /\{\{tweet:(https?:\/\/(?:twitter\.com|x\.com)\/\w+\/status\/\d+[^}]*)\}\}/gi,
-    (_, url) => { embeds.push({ type: 'tweet', url }); return `STREAM_EMBED_${embeds.length - 1}`; }
-  );
-  // {{card:URL}} or {{card:URL|Title}}
-  processed = processed.replace(
-    /\{\{card:(https?:\/\/[^}|]+)(?:\|([^}]*))?\}\}/g,
-    (_, url, caption) => { embeds.push({ type: 'card', url: url.trim(), caption }); return `STREAM_EMBED_${embeds.length - 1}`; }
-  );
-  // {{youtube:URL_OR_ID|caption?}}
-  processed = processed.replace(
-    /\{\{youtube:([^}|]+)(?:\|([^}]*))?\}\}/g,
-    (_, url, caption) => { embeds.push({ type: 'youtube', url: url.trim(), caption }); return `STREAM_EMBED_${embeds.length - 1}`; }
-  );
-  // {{pdf:URL|caption?}}
-  processed = processed.replace(
-    /\{\{pdf:(https?:\/\/[^}|]+)(?:\|([^}]*))?\}\}/g,
-    (_, url, caption) => { embeds.push({ type: 'pdf', url: url.trim(), caption }); return `STREAM_EMBED_${embeds.length - 1}`; }
-  );
-
-  const html = marked.parse(processed, { async: false }) as string;
-  let sanitized = DOMPurify.sanitize(html);
-
-  // Replace placeholders with embed HTML
-  embeds.forEach((embed, idx) => {
-    const placeholder = `STREAM_EMBED_${idx}`;
-    let embedHtml = '';
-
-    switch (embed.type) {
-      case 'tweet': {
-        const escaped = escapeHtml(embed.url.replace('x.com', 'twitter.com'));
-        embedHtml = `<blockquote class="twitter-tweet" data-width="500" data-conversation="none" data-cards="hidden"><a href="${escaped}" target="_blank" rel="noopener">${escaped}</a></blockquote>`;
-        break;
-      }
-      case 'card': {
-        const escaped = escapeHtml(embed.url);
-        let domain = 'View link';
-        try { domain = new URL(embed.url).hostname.replace(/^www\./, ''); } catch { /* noop */ }
-        const label = embed.caption || domain;
-        embedHtml = `<a href="${escaped}" target="_blank" rel="noopener" class="flex items-start gap-2 max-w-sm my-2 px-3 py-2 rounded-lg border border-fog/60 hover:border-hills transition-colors no-underline"><svg class="w-4 h-4 text-hills flex-shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"/></svg><div class="flex-1 min-w-0"><div class="text-[13px] font-medium text-earth-dark leading-snug truncate">${escapeHtml(label)}</div><div class="text-[11px] text-hills mt-0.5">${escapeHtml(domain)}</div></div></a>`;
-        break;
-      }
-      case 'youtube': {
-        let videoId = embed.url;
-        const m = videoId.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([^&\s]+)/);
-        if (m) videoId = m[1];
-        embedHtml = `<div class="my-2 rounded-lg overflow-hidden" style="aspect-ratio:16/9"><iframe width="100%" height="100%" src="https://www.youtube.com/embed/${escapeHtml(videoId)}" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe></div>`;
-        break;
-      }
-      case 'pdf': {
-        const escaped = escapeHtml(embed.url);
-        const label = embed.caption || 'View PDF';
-        embedHtml = `<div class="my-2 p-3 rounded-lg border border-gray-200 bg-gray-50"><a href="${escaped}" target="_blank" rel="noopener" class="text-sm text-earth-dark hover:underline">${escapeHtml(label)} &rarr;</a></div>`;
-        break;
-      }
-    }
-
-    sanitized = sanitized.replace(new RegExp(`<p>\\s*${placeholder}\\s*</p>`, 'g'), embedHtml);
-    sanitized = sanitized.replace(new RegExp(placeholder, 'g'), embedHtml);
-  });
-
-  return sanitized;
-}
-
-// ─── Streaming Block Helpers ────────────────────────────────────
-
-/**
- * When answer_start arrives, convert the last thinking block into an answer block
- * — but only if no tool block follows it.
- *
- * Walks backward because we need the MOST RECENT thinking block. Stops at the
- * first tool block encountered (walking backward = "tool appears after this
- * thinking block"), since thinking before a tool is reasoning, not the answer.
- *
- * Example: [thinking, tool, thinking] → answer_start → [thinking, tool, answer]
- *          [thinking, tool]           → answer_start → [thinking, tool] (unchanged)
- */
-function restyleBlocksOnAnswerStart(blocks: StreamingBlock[]): StreamingBlock[] {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const block = blocks[i];
-    if (block.type === 'thinking' && 'content' in block) {
-      return blocks.map((b, idx) =>
-        idx === i && b.type === 'thinking' && 'content' in b
-          ? { type: 'answer' as const, content: b.content }
-          : b
-      );
-    }
-    if (block.type === 'tool') break;
-  }
-  return blocks;
-}
-
-// ─── Streaming State Reducer ─────────────────────────────────────
-//
-// State machine for SSE streaming lifecycle:
-//
-//                     STREAM_START
-//                          │
-//                          ▼
-//               ┌─────────────────────┐
-//               │   isStreaming: true  │
-//               │   mode: 'thinking'  │
-//               │   blocks: []        │
-//               └─────────┬───────────┘
-//                         │
-//            ┌────────────┼────────────┐
-//            ▼            ▼            ▼
-//         CHUNK       TOOL_START   ANSWER_START
-//      (append to     (push tool    (restyle last
-//       thinking       block)       thinking→answer,
-//       block)            │         mode='answer')
-//            │            │            │
-//            │        TOOL_RESULT      │
-//            │     (mark done)     CHUNK
-//            │            │      (append to
-//            │            │       answer block)
-//            └────────────┼────────────┘
-//                         │
-//                       DONE ──────► DONE_FETCHED
-//                         │          (clear doneHtml)
-//                         │
-//                    STREAM_END
-//                         │
-//                         ▼
-//               ┌─────────────────────┐
-//               │  isStreaming: false  │
-//               └─────────────────────┘
-//
-//      RESET (conversation switch): → INITIAL_STATE
-//      ERROR: sets error message (can happen at any point)
-//
-
-const INITIAL_STREAMING_STATE: StreamingState = {
-  isStreaming: false,
-  blocks: [],
-  mode: 'thinking',
-  doneHtml: null,
-  error: null,
-};
-
-function streamingReducer(state: StreamingState, action: StreamingAction): StreamingState {
-  switch (action.type) {
-    case 'STREAM_START':
-      return { ...INITIAL_STREAMING_STATE, isStreaming: true };
-
-    case 'CHUNK': {
-      const blocks = [...state.blocks];
-      const last = blocks[blocks.length - 1];
-      if (last && last.type === state.mode && 'content' in last) {
-        blocks[blocks.length - 1] = { ...last, content: last.content + action.content };
-      } else {
-        blocks.push({ type: state.mode, content: action.content });
-      }
-      return { ...state, blocks };
-    }
-
-    case 'THINKING_START': {
-      // Start a new model thinking block
-      const blocks = [...state.blocks, { type: 'model_thinking' as const, content: '' }];
-      return { ...state, blocks };
-    }
-
-    case 'THINKING_CHUNK': {
-      const blocks = [...state.blocks];
-      const last = blocks[blocks.length - 1];
-      if (last && last.type === 'model_thinking' && 'content' in last) {
-        blocks[blocks.length - 1] = { ...last, content: last.content + action.content };
-      } else {
-        blocks.push({ type: 'model_thinking' as const, content: action.content });
-      }
-      return { ...state, blocks };
-    }
-
-    case 'THINKING_BLOCK_END':
-      return state;
-
-    case 'REASONING_END':
-      return state;
-
-    case 'ANSWER_START':
-      return {
-        ...state,
-        mode: 'answer',
-        blocks: restyleBlocksOnAnswerStart(state.blocks),
-      };
-
-    case 'TOOL_START':
-      return {
-        ...state,
-        blocks: [...state.blocks, {
-          type: 'tool' as const,
-          tool: { name: action.name, displayName: action.displayName, status: 'running' as const, query: action.query },
-        }],
-      };
-
-    case 'TOOL_QUERY': {
-      const tqBlocks = [...state.blocks];
-      for (let i = tqBlocks.length - 1; i >= 0; i--) {
-        const b = tqBlocks[i];
-        if (b.type === 'tool' && b.tool.name === action.name && b.tool.status === 'running') {
-          tqBlocks[i] = { ...b, tool: { ...b.tool, query: action.query } };
-          break;
-        }
-      }
-      return { ...state, blocks: tqBlocks };
-    }
-
-    case 'TOOL_RESULT': {
-      const blocks = [...state.blocks];
-      for (let i = blocks.length - 1; i >= 0; i--) {
-        const b = blocks[i];
-        if (b.type === 'tool' && b.tool.name === action.name && b.tool.status === 'running') {
-          blocks[i] = {
-            ...b,
-            tool: {
-              ...b.tool,
-              status: 'done' as const,
-              summary: action.summary,
-              durationMs: action.durationMs,
-            },
-          };
-          break;
-        }
-      }
-      return { ...state, blocks };
-    }
-
-    case 'DONE':
-      return { ...state, doneHtml: action.html ?? null };
-
-    case 'DONE_FETCHED':
-      return { ...state, doneHtml: null };
-
-    case 'ERROR':
-      return { ...state, error: action.message };
-
-    case 'STREAM_END':
-      return { ...state, isStreaming: false };
-
-    case 'RESET':
-      return INITIAL_STREAMING_STATE;
-
-    default:
-      return state;
-  }
-}
-
 // ─── Main ChatApp ───────────────────────────────────────────────
+// NOTE: Types, SSE parser, streaming reducer, markdown renderer,
+// and message display components are in ./shared/chatUtils.tsx
+
 //
 // Data flow:
 //   mount → initial state from data attributes
@@ -771,6 +213,7 @@ function ChatApp({
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const streamingTokenUsageRef = useRef<TokenUsage | null>(null);
   const greetingFetchedRef = useRef(false);
   const retryTriggeredRef = useRef(false);
   const wasStreamingRef = useRef(false);
@@ -842,6 +285,7 @@ function ChatApp({
       };
       setMessages((prev) => [...prev, tempUserMsg]);
     }
+    streamingTokenUsageRef.current = null;
     dispatch({ type: 'STREAM_START' });
 
     try {
@@ -943,6 +387,9 @@ function ChatApp({
                   // Server persistence lag can cause the response to vanish otherwise.
                   const lastMsg = convData.messages[convData.messages.length - 1];
                   if (lastMsg && lastMsg.role === 'assistant') {
+                    if (streamingTokenUsageRef.current) {
+                      setTokenUsages((prev) => ({ ...prev, [lastMsg.id]: streamingTokenUsageRef.current! }));
+                    }
                     dispatch({ type: 'DONE_FETCHED' });
                   }
                 }
@@ -967,8 +414,7 @@ function ChatApp({
                   outputTokens: tokenData.output_tokens || 0,
                   model: tokenData.model as string | undefined,
                 };
-                // Store by message ID (will be set when done event arrives)
-                setTokenUsages((prev) => ({ ...prev, [Date.now()]: usage }));
+                streamingTokenUsageRef.current = accumulateUsage(streamingTokenUsageRef.current, usage);
                 setTotalTokenUsage((prev) => accumulateUsage(prev, usage));
               }
               break;
@@ -996,7 +442,7 @@ function ChatApp({
     } finally {
       dispatch({ type: 'STREAM_END' });
     }
-  }, [currentId, csrfToken]);
+  }, [currentId, csrfToken, modelSelection]);
 
   // Auto-retry orphaned user message (page reload interrupted streaming)
   useEffect(() => {

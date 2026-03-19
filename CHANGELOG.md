@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Retroactive scan** — `rake identity_blocks:scan` scans active users against identity blocks (informational only, no auto-block).
 - **Rescore re-checks block lists** — `rescore!` now re-runs `correlate_block_list` before scoring, so newly added blocks are picked up on rescore.
 - **"Move to Applied" admin action for draft memberships** — Admins can now manually move draft memberships into the review queue, even if essays are incomplete. Adds a warning confirmation dialog and audit trail logging. Useful when applicants get stuck in draft state.
+- **Admin Chat Sidebar** — Resizable chat panel in the admin layout with Stimulus-powered `admin-panels` controller. Panels resize via drag handles, persist widths to localStorage, and collapse/expand with keyboard shortcut (Cmd+K). React `AdminChatPanel` component mounts in the right panel with full chat functionality (streaming, tool calls, citations).
+- **Shared chat utilities** — Extracted common chat logic (message rendering, streaming, tool call display, citations) from `ChatApp` into `chatUtils.tsx` for reuse across `ChatApp`, `WriterChat`, and `AdminChatPanel`.
+- **PostWriterTools module** — Extracted post writer tool classes into a proper `PostWriterTools` namespace with Zeitwerk-compatible file structure.
 
 ### Changed
 - **IdentityBlockCheckable concern** — Extracted repeated `IdentityBlockEnforcer` instantiation into a shared controller concern used across 5 controllers (Applications, MagicLinks, Memberships, OAuth, Registrations).
@@ -26,6 +29,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - **Identity block session leak** — `RegistrationsController` was creating sessions for identity-blocked users. Removed session creation for blocked users across all controllers.
 - **MembershipsController session termination** — Identity-blocked users during name update now have their session terminated before redirect.
+- **Dev toolbar offset** — Admin panels snap flush to viewport top when the dev toolbar scrolls away, using IntersectionObserver instead of manual height calculation.
+- **Chat input redesign** — Full-width textarea with arrow send button replaces the previous compact input.
+- **Mobile admin chat** — Chat panel hidden on mobile viewports to prevent layout issues; panel focus steal on page load prevented.
+- **Security: trix XSS** — Bumped `action_text-trix` 2.1.16 → 2.1.17 (GHSA-qmpg-8xg6-ph5q).
 
 ## [1.26.3.0] - 2026-03-17
 

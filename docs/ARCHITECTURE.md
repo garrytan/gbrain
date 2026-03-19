@@ -101,8 +101,11 @@ Split-view editor where admins collaborate with a Sonnet agent to improve posts.
 | Path | Content |
 |------|---------|
 | `app/javascript/react/` | React components (*.tsx) |
+| `app/javascript/react/shared/chatUtils.tsx` | Shared chat utilities (SSE parser, streaming reducer, message components) used by ChatApp and AdminChatPanel |
+| `app/javascript/react/AdminChatPanel.tsx` | Admin sidebar chat panel (mounted in admin layout, turbo-permanent) |
 | `app/javascript/react/test/` | Vitest tests (*.test.tsx) |
 | `app/assets/builds/` | Compiled JS bundles (gitignored) |
+| `app/javascript/controllers/admin_panels_controller.js` | Stimulus controller for resizable admin panels (left sidebar + right chat), drag-to-resize, Cmd+K shortcut |
 | `vitest.config.ts` | Vitest configuration |
 
 **Dev workflow:** `bin/dev` runs `npm run watch` alongside Rails server.

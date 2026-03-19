@@ -82,13 +82,17 @@ export function mountReactComponent(
 //        │
 //        ▼
 //   turbo:before-cache fires (initial cache OR navigation)
-//        ├── remove data-react-mounted from each tracked element
-//        └── clear the Map (release references for GC)
+//        ├── for each tracked element:
+//        │   ├── [data-turbo-permanent] → SKIP (keep root + attr intact)
+//        │   └── [normal] → remove data-react-mounted, delete from Map
 //        │   NOTE: do NOT call root.unmount() — roots stay alive
 //        │
 //        ├─→ [initial load] Components continue rendering normally
 //        │
-//        └─→ [navigation] Turbo replaces DOM → old roots GC'd
+//        ├─→ [permanent elements] Root stays alive across navigations
+//        │   └── mount function checks mountedRoots.has(container) → skips
+//        │
+//        └─→ [navigation] Turbo replaces DOM → old non-permanent roots GC'd
 //                │
 //                ▼
 //            User navigates back → Turbo restores cached DOM
@@ -98,9 +102,17 @@ if (!window.__reactMountCleanupRegistered) {
   window.__reactMountCleanupRegistered = true;
   document.addEventListener('turbo:before-cache', () => {
     mountedRoots.forEach((_root, el) => {
+      // Skip turbo-permanent elements — they persist across navigations
+      // and their React roots should stay alive.
+      if (el.hasAttribute('data-turbo-permanent')) return;
       el.removeAttribute('data-react-mounted');
     });
-    mountedRoots.clear();
+    // Only remove non-permanent entries from the Map
+    mountedRoots.forEach((_root, el) => {
+      if (!el.hasAttribute('data-turbo-permanent')) {
+        mountedRoots.delete(el);
+      }
+    });
   });
 }
 

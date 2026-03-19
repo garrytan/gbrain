@@ -11,10 +11,7 @@
 #   - self.input_schema → Hash (JSON schema)
 #   - call(input)      → String (tool result)
 #
-module PostWriterTools
-  VALID_EDIT_TYPES = %w[revise_section revise_full enhance_outline source_audit revise_research generate_body].freeze
-
-  class BaseTool
+class PostWriterTools::BaseTool
     def self.name = raise NotImplementedError
     def self.description = raise NotImplementedError
     def self.input_schema = raise NotImplementedError
@@ -33,8 +30,7 @@ module PostWriterTools
       raise NotImplementedError
     end
 
-    private
+  private
 
-    attr_reader :user, :post, :conversation
-  end
+  attr_reader :user, :post, :conversation
 end

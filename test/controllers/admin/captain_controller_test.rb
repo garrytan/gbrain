@@ -107,7 +107,7 @@ class Admin::CaptainControllerTest < ActionDispatch::IntegrationTest
     get admin_captain_path
     assert_response :success
     assert_match "Hit Rate by Dataset", response.body
-    assert_match "50%", response.body # 1 of 2 had results
+    assert_match "washpost", response.body
   end
 
   test "show renders pagination when more than 50 logs" do

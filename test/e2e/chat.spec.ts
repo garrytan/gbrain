@@ -30,8 +30,28 @@ test.describe('Chat authorization', () => {
 test.describe.serial('Chat — admin flow', () => {
   test('admin can access chat and sees existing conversation', async ({ page }) => {
     await signInAsAdmin(page);
+
+    // Clean up empty conversations auto-created by AdminChatPanel on /admin pages
+    // (other test files visit /admin which mounts the panel and creates conversations,
+    // pushing fixture conversations beyond the limit(20) query)
     await page.goto('/chat');
     await waitForChat(page);
+    const emptyConvs = page.getByTestId('conversation-item').filter({ hasText: 'New conversation' });
+    const emptyCount = await emptyConvs.count();
+    if (emptyCount > 0) {
+      page.on('dialog', (dialog) => dialog.accept());
+      for (let i = 0; i < emptyCount; i++) {
+        // Always click the first "New conversation" item, then delete it
+        const item = page.getByTestId('conversation-item').filter({ hasText: 'New conversation' }).first();
+        await item.click();
+        await page.waitForTimeout(200);
+        await page.locator('button[title="Delete conversation"]').click();
+        await page.waitForTimeout(500);
+      }
+      // Reload to get a clean state
+      await page.goto('/chat');
+      await waitForChat(page);
+    }
 
     // Sidebar should show the fixture conversation (first match = sidebar, second = header)
     await expect(page.getByText('Deep dive on SF politics').first()).toBeVisible({ timeout: 5000 });

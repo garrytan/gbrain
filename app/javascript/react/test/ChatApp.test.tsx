@@ -440,13 +440,13 @@ describe('ChatApp', () => {
     it('renders send button', async () => {
       const { ChatApp } = await import('../ChatApp');
       render(<ChatApp {...defaultProps} />);
-      expect(screen.getByText('Send')).toBeInTheDocument();
+      expect(screen.getByTitle('Send')).toBeInTheDocument();
     });
 
     it('disables send button when input is empty', async () => {
       const { ChatApp } = await import('../ChatApp');
       render(<ChatApp {...defaultProps} />);
-      const button = screen.getByText('Send');
+      const button = screen.getByTitle('Send');
       expect(button).toBeDisabled();
     });
   });
@@ -478,7 +478,7 @@ describe('ChatApp', () => {
         fireEvent.change(input, { target: { value: 'Test message' } });
       });
       await act(async () => {
-        fireEvent.click(screen.getByText('Send'));
+        fireEvent.click(screen.getByTitle('Send'));
       });
 
       // User message should appear immediately
@@ -507,7 +507,7 @@ describe('ChatApp', () => {
         fireEvent.change(input, { target: { value: 'Test' } });
       });
       await act(async () => {
-        fireEvent.click(screen.getByText('Send'));
+        fireEvent.click(screen.getByTitle('Send'));
       });
 
       // Input should be disabled during streaming
@@ -591,7 +591,7 @@ describe('ChatApp', () => {
         fireEvent.change(input, { target: { value: 'Test' } });
       });
       await act(async () => {
-        fireEvent.click(screen.getByText('Send'));
+        fireEvent.click(screen.getByTitle('Send'));
       });
 
       await waitFor(() => {
@@ -624,7 +624,7 @@ describe('ChatApp', () => {
         fireEvent.change(input, { target: { value: 'Test' } });
       });
       await act(async () => {
-        fireEvent.click(screen.getByText('Send'));
+        fireEvent.click(screen.getByTitle('Send'));
       });
 
       await waitFor(() => {
@@ -680,7 +680,7 @@ describe('ChatApp', () => {
         fireEvent.change(input, { target: { value: 'Search for stuff' } });
       });
       await act(async () => {
-        fireEvent.click(screen.getByText('Send'));
+        fireEvent.click(screen.getByTitle('Send'));
       });
 
       // Wait for stream to complete — messages refreshed from server with html
@@ -735,7 +735,7 @@ describe('ChatApp', () => {
         fireEvent.change(input, { target: { value: 'Q1' } });
       });
       await act(async () => {
-        fireEvent.click(screen.getByText('Send'));
+        fireEvent.click(screen.getByTitle('Send'));
       });
 
       // Wait for stream to complete
@@ -784,7 +784,7 @@ describe('ChatApp', () => {
         fireEvent.change(input, { target: { value: 'Q2' } });
       });
       await act(async () => {
-        fireEvent.click(screen.getByText('Send'));
+        fireEvent.click(screen.getByTitle('Send'));
       });
 
       // Wait for second stream to complete
@@ -1039,7 +1039,7 @@ describe('ChatApp', () => {
         fireEvent.change(input, { target: { value: 'Test' } });
       });
       await act(async () => {
-        fireEvent.click(screen.getByText('Send'));
+        fireEvent.click(screen.getByTitle('Send'));
       });
 
       // Wait for stream to complete
@@ -1086,7 +1086,7 @@ describe('ChatApp', () => {
         fireEvent.change(input, { target: { value: 'Test' } });
       });
       await act(async () => {
-        fireEvent.click(screen.getByText('Send'));
+        fireEvent.click(screen.getByTitle('Send'));
       });
 
       // Wait for stream to complete

@@ -346,6 +346,61 @@ class PostRegenerationServiceTest < ActiveSupport::TestCase
     assert_equal @post.author, x_thread.created_by
   end
 
+  test "auto_regenerate_x_thread supersedes existing non-failed threads" do
+    @post.update!(status: :published, generation_status: :generated)
+
+    # Create an existing non-failed XThread
+    existing_thread = XThread.create!(
+      post: @post,
+      created_by: @post.author,
+      tweets: [],
+      posting_mode: "auto",
+      generation_status: "generated",
+      source_content_hash: "old_hash"
+    )
+
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Regen", subtitle: "Sub", tldr: "TL;DR", body: "Body", channels: []
+    })
+
+    service = PostRegenerationService.new(@post, llm: mock_llm)
+    service.regenerate!
+
+    existing_thread.reload
+    assert_equal "failed", existing_thread.generation_status
+    assert_equal "Superseded by post regeneration", existing_thread.last_error
+
+    new_thread = @post.x_threads.where.not(id: existing_thread.id).last
+    assert_not_nil new_thread
+    assert_equal "generating", new_thread.generation_status
+  end
+
+  test "auto_regenerate_x_thread skips outline_only posts" do
+    @post.update!(status: :published, generation_status: :generated, outline_only: true)
+
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Regen", subtitle: "Sub", tldr: "TL;DR", body: "Body", channels: []
+    })
+
+    assert_no_difference "XThread.count" do
+      PostRegenerationService.new(@post, llm: mock_llm).regenerate!
+    end
+  end
+
+  test "auto_regenerate_x_thread failure does not fail regeneration" do
+    @post.update!(status: :published, generation_status: :generated)
+
+    mock_llm = create_two_phase_mock_llm(write_response: {
+      title: "Regen", subtitle: "Sub", tldr: "TL;DR", body: "Body", channels: []
+    })
+
+    # Stub XThread.create! to raise
+    XThread.stubs(:create!).raises("XThread creation failed")
+    result = PostRegenerationService.new(@post, llm: mock_llm).regenerate!
+    assert_equal "generated", result.reload.generation_status,
+      "Post should still be generated even when X thread auto-regen fails"
+  end
+
   test "auto_regenerate_x_thread falls back to admin when author and approved_by are nil" do
     # Create post with a temporary author, then nullify
     @post.update_columns(approved_by_id: nil, status: "published", generation_status: "generated")
