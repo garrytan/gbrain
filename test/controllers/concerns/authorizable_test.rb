@@ -33,6 +33,25 @@ class AuthorizableTest < ActionDispatch::IntegrationTest
     assert_equal "You are not authorized to access this page.", flash[:alert]
   end
 
+  test "non-super-admin denied on controller with no permit declarations" do
+    editor = create_member(@gl, role: :editor)
+    sign_in_as editor
+    switch_to_newsroom @gl
+
+    # FeatureFlagsController has no permit declarations — default-deny
+    get admin_feature_flags_path
+    assert_response :redirect
+    assert_equal "You are not authorized to access this page.", flash[:alert]
+  end
+
+  test "super admin can access controller with no permit declarations" do
+    sign_in_as users(:admin_user)
+    switch_to_newsroom @gl
+
+    get admin_feature_flags_path
+    assert_response :success
+  end
+
   test "member without required role is denied" do
     author = create_member(@gl, role: :author)
     sign_in_as author

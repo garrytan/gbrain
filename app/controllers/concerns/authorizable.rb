@@ -42,10 +42,12 @@ module Authorizable
 
   def enforce_permits
     declarations = self.class.permit_declarations
-    return if declarations.empty?
 
-    # Super admins bypass role checks
+    # Super admins bypass all checks
     return if current_user&.admin?
+
+    # No declarations = super-admin-only (default-deny)
+    raise NotAuthorizedError if declarations.empty?
 
     raise NotAuthorizedError unless current_newsroom_membership
 

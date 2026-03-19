@@ -49,10 +49,13 @@ end
 ### How it works
 
 1. `Authorizable` concern (included via `Admin::BaseController`) installs a `before_action`
-2. For each action, it finds applicable `permit` declarations
-3. Super admins (`current_user.admin?`) bypass all checks
-4. Otherwise, checks `current_newsroom_membership.role` against the permitted roles
-5. No membership = denied. Wrong role = denied.
+2. Super admins (`current_user.admin?`) bypass all checks
+3. If the controller has **no** `permit` declarations, non-super-admins are denied (default-deny)
+4. For each action, it finds applicable `permit` declarations
+5. Checks `current_newsroom_membership.role` against the permitted roles
+6. No membership = denied. Wrong role = denied.
+
+**Default-deny:** Controllers without `permit` declarations are super-admin-only. This ensures that as we open the admin panel to newsroom members, undeclared controllers stay locked down. To grant non-super-admin access, add explicit `permit` declarations.
 
 ### Roles
 
@@ -162,4 +165,4 @@ See `test/integration/admin_newsroom_security_test.rb` for the reference pattern
 - **Don't bypass newsroom scoping.** Always scope queries to `Current.newsroom`, never use `Model.all`.
 - **Don't check authorization after loading records.** Scope the query first. This prevents cross-newsroom data leaks.
 - **Don't ship a controller without auth tests.** Every action, every role boundary, every newsroom boundary.
-- **Don't forget `permit` declarations.** An admin controller without `permit` has no enforcement. Use `assert_all_actions_permitted` in tests to catch this.
+- **Don't forget `permit` declarations.** An admin controller without `permit` is super-admin-only (default-deny). To grant non-super-admin access, add explicit declarations. A static coverage test (`test/controllers/admin/authorization_coverage_test.rb`) ensures every admin controller is either declared or on the allowlist.
