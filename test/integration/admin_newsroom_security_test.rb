@@ -7,7 +7,7 @@ require "test_helper"
 # These tests verify that:
 # 1. Records are scoped to the current newsroom (cross-newsroom access denied)
 # 2. Newsroom reassignment via params is blocked
-# 3. Action-level authorization gates are enforced via Gatekeeper v2
+# 3. Action-level authorization gates are enforced via permit declarations
 #
 # Pattern: each new controller conversion should add a section here
 # following the same structure.
@@ -112,7 +112,7 @@ class AdminNewsroomSecurityTest < ActionDispatch::IntegrationTest
 
   # ── Bug 3: Action-level authorization gates ─────────────────────────
   #
-  # Gatekeeper v2 authorize declarations enforce role-based access.
+  # Permit declarations enforce role-based access.
   # Authors can read/create but not update/destroy. Editors can do all
   # except destroy. Only admins (and super admins) can destroy.
 

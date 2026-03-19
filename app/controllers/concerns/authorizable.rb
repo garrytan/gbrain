@@ -1,61 +1,56 @@
 # frozen_string_literal: true
 
-# Provides role-based authorization via Gatekeeper.
+# Role-based authorization via `permit` declarations.
 #
 #   class Admin::PostsController < Admin::BaseController
-#     authorize :admin
-#     authorize :editor, except: [:destroy]
-#     authorize :author, only: [:index, :show, :create]
+#     permit roles: [:admin]
+#     permit roles: [:editor, :admin], except: [:destroy]
+#     permit roles: [:author, :editor, :admin], only: [:index, :show, :create]
 #   end
 #
-# Multiple `authorize` calls are additive (OR). For a given action,
+# Multiple `permit` calls are additive (OR). For a given action,
 # the user passes if they match ANY applicable declaration.
 #
 module Authorizable
   extend ActiveSupport::Concern
 
+  class NotAuthorizedError < StandardError; end
+
   included do
-    rescue_from Gatekeeper::NotAuthorizedError, with: :deny_access
-    class_attribute :_gatekeeper_declarations, default: []
-    before_action :_enforce_gatekeeper
+    rescue_from NotAuthorizedError, with: :deny_access
+    class_attribute :_permit_declarations, default: []
+    before_action :_enforce_permits
   end
 
   class_methods do
-    def authorize(*roles, only: nil, except: nil)
-      location = caller_locations(1, 1).first
+    def permit(role: nil, roles: nil, only: nil, except: nil)
+      permitted_roles = Array(roles || role).map(&:to_sym)
 
-      # Append without mutating parent class array
-      self._gatekeeper_declarations = _gatekeeper_declarations + [{
-        roles: Array(roles).map(&:to_sym),
+      self._permit_declarations = _permit_declarations + [{
+        roles: permitted_roles,
         only: only&.then { |o| Array(o).map(&:to_sym) },
         except: except&.then { |e| Array(e).map(&:to_sym) }
       }]
-
-      # Register for introspection
-      Gatekeeper.registry.register(
-        Gatekeeper::Permission.new(
-          roles: roles,
-          source: self,
-          source_type: :controller,
-          actions: only,
-          file: location.path,
-          line: location.lineno
-        )
-      )
     end
   end
 
   private
 
-  def policy
-    @policy ||= NewsroomPolicy.new(user: current_user, newsroom: Current.newsroom)
+  def current_newsroom_membership
+    @current_newsroom_membership ||= current_user&.newsroom_memberships&.find_by(newsroom: Current.newsroom)
   end
 
-  def _enforce_gatekeeper
-    declarations = self.class._gatekeeper_declarations
+  def _enforce_permits
+    declarations = self.class._permit_declarations
     return if declarations.empty?
 
+    # Super admins bypass role checks
+    return if current_user&.admin?
+
+    raise NotAuthorizedError unless current_newsroom_membership
+
     action = action_name.to_sym
+    role = current_newsroom_membership.role.to_sym
 
     applicable = declarations.select do |d|
       next false if d[:only] && !d[:only].include?(action)
@@ -65,17 +60,8 @@ module Authorizable
 
     return if applicable.empty?
 
-    authorized = applicable.any? do |d|
-      d[:roles].any? do |role|
-        result = policy.send(role)
-        unless result.is_a?(NewsroomPolicy::Role)
-          raise ArgumentError, "authorize :#{role} must resolve to a NewsroomPolicy::Role, got #{result.class}"
-        end
-        result.authorized?
-      end
-    end
-
-    raise Gatekeeper::NotAuthorizedError unless authorized
+    authorized = applicable.any? { |d| d[:roles].include?(role) }
+    raise NotAuthorizedError unless authorized
   end
 
   def deny_access

@@ -1,17 +1,17 @@
 class Admin::PostsController < Admin::BaseController
   include GenerationStalenessDetector
 
-  authorize :admin
-  authorize :editor, except: [:destroy]
-  authorize :author, only: [:index, :show, :pending, :archived, :rejected,
-                            :published, :generating_failed, :create,
-                            :generate_from_urls, :generation_status,
-                            :pinned_positions, :bookmark, :unbookmark,
-                            :update_bookmark, :media_status,
-                            :concept_generation_status, :render_media_card,
-                            :preview, :rendered_media, :caption_status,
-                            :search_sources, :search_sources_status,
-                            :review_link, :writer_chat, :fact_check]
+  permit roles: [:admin]
+  permit roles: [:editor, :admin], except: [:destroy]
+  permit roles: [:author, :editor, :admin], only: [:index, :show, :pending, :archived, :rejected,
+                                                    :published, :generating_failed, :create,
+                                                    :generate_from_urls, :generation_status,
+                                                    :pinned_positions, :bookmark, :unbookmark,
+                                                    :update_bookmark, :media_status,
+                                                    :concept_generation_status, :render_media_card,
+                                                    :preview, :rendered_media, :caption_status,
+                                                    :search_sources, :search_sources_status,
+                                                    :review_link, :writer_chat, :fact_check]
 
   layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
   after_action :bust_nav_cache, only: %i[approve reject unreject reingest_all_failed]
@@ -1414,7 +1414,9 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def posts_scope
-    policy.editor.scope(Post, owned_by: :author)
+    scope = Post.where(newsroom: Current.newsroom)
+    scope = scope.where(author: current_user) if current_newsroom_membership&.author?
+    scope
   end
 
   def set_post

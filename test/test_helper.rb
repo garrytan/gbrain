@@ -5,7 +5,7 @@ require "mocha/minitest"
 require "ostruct"
 require_relative "test_helpers/session_test_helper"
 require_relative "test_helpers/outlet_test_helper"
-require_relative "test_helpers/gatekeeper_test_helper"
+require_relative "test_helpers/authorization_test_helper"
 require_relative "support/failure_scenario_helper"
 require_relative "support/api_fixture_helpers"
 require_relative "evals/support/eval_logger"
@@ -48,7 +48,7 @@ module ActiveSupport
     set_fixture_class content_media: ContentMedia
 
     include OutletTestHelper
-    include GatekeeperTestHelper
+    include AuthorizationTestHelper
 
     # Add more helper methods to be used by all tests here...
 
