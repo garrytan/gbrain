@@ -66,7 +66,13 @@ module Authorizable
     return if applicable.empty?
 
     authorized = applicable.any? do |d|
-      d[:roles].any? { |role| policy.send(role).authorized? }
+      d[:roles].any? do |role|
+        result = policy.send(role)
+        unless result.is_a?(NewsroomPolicy::Role)
+          raise ArgumentError, "authorize :#{role} must resolve to a NewsroomPolicy::Role, got #{result.class}"
+        end
+        result.authorized?
+      end
     end
 
     raise Gatekeeper::NotAuthorizedError unless authorized
