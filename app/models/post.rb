@@ -119,10 +119,8 @@ class Post < ApplicationRecord
   scope :feed_eligible, -> { publicly_listed }
 
   # Homepage scopes
-  scope :for_homepage, -> {
-    scope = published
-    scope = scope.where(newsroom: Current.newsroom) if Current.newsroom
-    scope
+  scope :for_homepage, ->(newsroom = Current.newsroom) {
+    published.where(newsroom: newsroom)
   }
   scope :pinned, -> {
     where(id: PagePosition.where(page: "homepage", positionable_type: "Post").select(:positionable_id))

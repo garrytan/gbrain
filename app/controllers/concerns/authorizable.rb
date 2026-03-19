@@ -58,7 +58,9 @@ module Authorizable
       true
     end
 
-    return if applicable.empty?
+    # Deny-by-default: if permit declarations exist but none cover this action,
+    # the action is not permitted. Prevents new actions from being accidentally open.
+    raise NotAuthorizedError if applicable.empty?
 
     authorized = applicable.any? { |d| d[:roles].include?(role) }
     raise NotAuthorizedError unless authorized

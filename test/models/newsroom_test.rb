@@ -131,8 +131,8 @@ class PostNewsroomTest < ActiveSupport::TestCase
     assert_includes Post.for_homepage, ra_post
   end
 
-  test "for_homepage returns all when Current.newsroom is nil" do
+  test "for_homepage returns nothing when newsroom is nil" do
     Current.newsroom = nil
-    assert Post.for_homepage.count > 0
+    assert_equal 0, Post.for_homepage.count
   end
 end
