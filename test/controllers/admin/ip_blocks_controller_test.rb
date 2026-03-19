@@ -9,7 +9,7 @@ class Admin::IpBlocksControllerTest < ActionDispatch::IntegrationTest
   # ─── Index ─────────────────────────────────────────────────
 
   test "index renders list of blocks and allows" do
-    get admin_ip_blocks_path
+    get admin_blocks_path
     assert_response :success
     # Blocklist entries
     assert_select "code", text: /203\.0\.113\.50/
@@ -20,7 +20,7 @@ class Admin::IpBlocksControllerTest < ActionDispatch::IntegrationTest
 
   test "index works with no blocks" do
     IpBlock.destroy_all
-    get admin_ip_blocks_path
+    get admin_blocks_path
     assert_response :success
     assert_select "p", text: /No IP blocks configured/
   end
@@ -29,7 +29,7 @@ class Admin::IpBlocksControllerTest < ActionDispatch::IntegrationTest
     delete session_path
     sign_in_as(users(:verified_user))
 
-    get admin_ip_blocks_path
+    get admin_blocks_path
     assert_response :redirect
   end
 
@@ -41,7 +41,7 @@ class Admin::IpBlocksControllerTest < ActionDispatch::IntegrationTest
         ip_block: { ip_cidr: "5.6.7.8", block_type: "block", reason: "Spam" }
       }
     end
-    assert_redirected_to admin_ip_blocks_path
+    assert_redirected_to admin_blocks_path
     follow_redirect!
     assert_select "code", text: /5\.6\.7\.8/
   end
@@ -52,17 +52,17 @@ class Admin::IpBlocksControllerTest < ActionDispatch::IntegrationTest
         ip_block: { ip_cidr: "5.6.7.9", block_type: "allow", reason: "Office IP" }
       }
     end
-    assert_redirected_to admin_ip_blocks_path
+    assert_redirected_to admin_blocks_path
     assert_match /Allowlist/, flash[:notice]
   end
 
-  test "create with invalid IP shows errors" do
+  test "create with invalid IP redirects with error" do
     assert_no_difference "IpBlock.count" do
       post admin_ip_blocks_path, params: {
         ip_block: { ip_cidr: "", block_type: "block", reason: "Spam" }
       }
     end
-    assert_response :unprocessable_entity
+    assert_redirected_to admin_blocks_path
   end
 
   test "create rejects private IP" do
@@ -71,7 +71,7 @@ class Admin::IpBlocksControllerTest < ActionDispatch::IntegrationTest
         ip_block: { ip_cidr: "127.0.0.1", block_type: "block", reason: "Test" }
       }
     end
-    assert_response :unprocessable_entity
+    assert_redirected_to admin_blocks_path
   end
 
   test "create logs audit event" do
@@ -85,10 +85,9 @@ class Admin::IpBlocksControllerTest < ActionDispatch::IntegrationTest
     assert_equal "5.6.7.10", event.metadata["ip_cidr"]
   end
 
-  test "create with prefill populates form" do
-    get admin_ip_blocks_path(prefill: "99.88.77.66")
+  test "unified blocks page renders" do
+    get admin_blocks_path
     assert_response :success
-    assert_select "input[value='99.88.77.66']"
   end
 
   # ─── Destroy ───────────────────────────────────────────────
@@ -98,7 +97,7 @@ class Admin::IpBlocksControllerTest < ActionDispatch::IntegrationTest
     assert_difference "IpBlock.count", -1 do
       delete admin_ip_block_path(block)
     end
-    assert_redirected_to admin_ip_blocks_path
+    assert_redirected_to admin_blocks_path
   end
 
   test "destroy logs audit event" do

@@ -13,10 +13,10 @@ class Admin::DeviceBlocksControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Index ───────────────────────────────────────────────
 
-  test "index renders successfully" do
-    get admin_device_blocks_path
+  test "unified blocks page renders device section" do
+    get admin_blocks_path
     assert_response :success
-    assert_select "h1", "Device Blocks"
+    assert_select "h2", "Device Blocks"
   end
 
   # ─── Create ──────────────────────────────────────────────
@@ -37,7 +37,7 @@ class Admin::DeviceBlocksControllerTest < ActionDispatch::IntegrationTest
     assert_equal "12345678-abcd-ef01-2345-678901234567", block.device_id
     assert_equal "Spam", block.reason
     assert_equal @admin.id, block.blocked_by_id
-    assert_redirected_to admin_device_blocks_path
+    assert_redirected_to admin_blocks_path
   end
 
   test "create allow entry" do
@@ -54,7 +54,7 @@ class Admin::DeviceBlocksControllerTest < ActionDispatch::IntegrationTest
     assert_equal "allow", DeviceBlock.last.block_type
   end
 
-  test "create with invalid UUID shows errors" do
+  test "create with invalid UUID redirects with error" do
     assert_no_difference "DeviceBlock.count" do
       post admin_device_blocks_path, params: {
         device_block: {
@@ -65,10 +65,10 @@ class Admin::DeviceBlocksControllerTest < ActionDispatch::IntegrationTest
       }
     end
 
-    assert_response :unprocessable_entity
+    assert_redirected_to admin_blocks_path
   end
 
-  test "create duplicate device_id + block_type shows errors" do
+  test "create duplicate device_id + block_type redirects with error" do
     assert_no_difference "DeviceBlock.count" do
       post admin_device_blocks_path, params: {
         device_block: {
@@ -79,7 +79,7 @@ class Admin::DeviceBlocksControllerTest < ActionDispatch::IntegrationTest
       }
     end
 
-    assert_response :unprocessable_entity
+    assert_redirected_to admin_blocks_path
   end
 
   test "create redirects back when referer is present" do
@@ -103,14 +103,14 @@ class Admin::DeviceBlocksControllerTest < ActionDispatch::IntegrationTest
       delete admin_device_block_path(block)
     end
 
-    assert_redirected_to admin_device_blocks_path
+    assert_redirected_to admin_blocks_path
   end
 
   # ─── Non-admin access ───────────────────────────────────
 
-  test "non-admin cannot access device blocks" do
+  test "non-admin cannot access blocks page" do
     sign_in_as(users(:regular_user))
-    get admin_device_blocks_path
+    get admin_blocks_path
     assert_redirected_to root_path
   end
 end

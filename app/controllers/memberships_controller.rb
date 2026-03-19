@@ -1,6 +1,6 @@
 class MembershipsController < ApplicationController
   include ElectedOfficialSaveable
-
+  include IdentityBlockCheckable
   before_action :load_google_maps_key, only: [:show, :create]
 
 
@@ -99,6 +99,12 @@ class MembershipsController < ApplicationController
       current_user.update(name: params[:user][:name])
       if params[:name_flagged] == "1"
         current_user.update_columns(name_flagged: true, name_flag_reason: "confirmed_by_user", name_flagged_at: Time.current)
+      end
+      # Check identity blocks on every name update
+      if identity_block_enforced?(current_user)
+        terminate_session
+        redirect_to root_path
+        return
       end
     end
 
@@ -204,6 +210,11 @@ class MembershipsController < ApplicationController
     # Update user name if provided
     if params.dig(:user, :name).present?
       current_user.update!(name: params[:user][:name])
+      if identity_block_enforced?(current_user)
+        terminate_session
+        redirect_to root_path
+        return
+      end
     end
 
     # Save elected official status to user

@@ -1,17 +1,4 @@
 class Admin::DeviceBlocksController < Admin::BaseController
-  def index
-    scope = DeviceBlock.includes(:blocked_by).order(block_type: :asc, created_at: :desc)
-    @pagy, @device_blocks = pagy(scope, limit: 50)
-
-    # Batch affected users (single SQL query, not N+1)
-    block_ids = @device_blocks.map(&:id)
-    @affected_users = DeviceBlock.affected_users_by_block(block_ids) if block_ids.any?
-    @affected_users ||= {}
-
-    # Hit counts from Redis (24h)
-    @hit_counts = DeviceBlock::HitCounter.counts_for(block_ids, hours: 24)
-  end
-
   def create
     @device_block = DeviceBlock.new(device_block_params)
     @device_block.blocked_by = Current.session.user
@@ -22,15 +9,10 @@ class Admin::DeviceBlocksController < Admin::BaseController
         metadata: { device_id: @device_block.device_id, reason: @device_block.reason }
       )
       bust_nav_cache
-      redirect_back fallback_location: admin_device_blocks_path,
+      redirect_to admin_blocks_path,
         notice: "#{@device_block.allow? ? 'Allowlist' : 'Block'} entry created for device #{@device_block.device_id.first(8)}..."
     else
-      # Re-run index data for re-render
-      scope = DeviceBlock.includes(:blocked_by).order(block_type: :asc, created_at: :desc)
-      @pagy, @device_blocks = pagy(scope, limit: 50)
-      @affected_users = {}
-      @hit_counts = {}
-      render :index, status: :unprocessable_entity
+      redirect_to admin_blocks_path, alert: @device_block.errors.full_messages.join(", ")
     end
   end
 
@@ -42,7 +24,7 @@ class Admin::DeviceBlocksController < Admin::BaseController
     )
     block.destroy!
     bust_nav_cache
-    redirect_back fallback_location: admin_device_blocks_path,
+    redirect_back fallback_location: admin_blocks_path,
       notice: "Removed #{block.block_type} entry for device #{block.device_id.first(8)}..."
   end
 

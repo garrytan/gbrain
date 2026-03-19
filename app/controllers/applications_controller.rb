@@ -1,4 +1,5 @@
 class ApplicationsController < ApplicationController
+  include IdentityBlockCheckable
   allow_unauthenticated_access
   rate_limit to: 5, within: 1.minute, only: %i[create quick_start], with: -> {
     redirect_to apply_path, alert: "Too many requests. Please try again later."
@@ -73,6 +74,11 @@ class ApplicationsController < ApplicationController
       end
       if user.save
         user.update!(signup_metadata: build_signup_metadata(source: "direct", channel: "apply", extra: { action_group_id: params[:action_group] }.compact))
+        # Check identity blocks before proceeding
+        if identity_block_enforced?(user)
+          redirect_to magic_link_sent_path
+          return
+        end
         # Create draft membership
         user.create_membership!(status: "draft", membership_version: Membership.current_version)
         token = user.generate_token_for(:magic_link)
@@ -105,6 +111,14 @@ class ApplicationsController < ApplicationController
     user = User.new(email_address: email)
     if user.save
       user.update!(signup_metadata: build_signup_metadata(source: "article", channel: "email_grabber", extra: { source_url: source_url }.compact))
+      # Check identity blocks before proceeding
+      if identity_block_enforced?(user)
+        respond_to do |format|
+          format.turbo_stream { render :quick_start_new }
+          format.html { redirect_to magic_link_sent_path }
+        end
+        return
+      end
       user.create_membership!(status: "draft", referral_source: build_referral_source(source_url), membership_version: Membership.current_version)
       token = user.generate_token_for(:magic_link)
       MagicLinkMailer.login_link(user, token, redirect_to: "/membership?src=article").deliver_later

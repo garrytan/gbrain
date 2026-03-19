@@ -4,6 +4,27 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.26.4.0] - 2026-03-17
+
+### Added
+- **Identity blocks (name/email blocklist)** — New `IdentityBlock` model for admin-editable name and email blocklist. When a user registers (via /apply, OAuth, magic link, or article footer) with a matching name or email, the system automatically blocks the user account, blocks their device, and adds their IP to the IP blocklist. Stealth UX — blocked users see normal success pages, no error shown.
+- **Affinity score short-circuit** — Block list matches (X block/mute list or identity blocks) now set affinity score to 0, skipping the LLM scoring call entirely. Admin can review flagged applicants manually.
+- **Unified admin blocks page** — Merged `/admin/ip_blocks` and `/admin/device_blocks` into a single `/admin/blocks` page with three sections: Name & Email Blocks, IP Blocks, and Device Blocks. Single nav entry replaces two.
+- **Identity block enforcement audit trail** — Every identity block enforcement creates an `AdminAuditEvent` with match details, IP, and device info.
+- **Daily report integration** — Identity block enforcement events included in the daily block report email.
+- **Retroactive scan** — `rake identity_blocks:scan` scans active users against identity blocks (informational only, no auto-block).
+- **Rescore re-checks block lists** — `rescore!` now re-runs `correlate_block_list` before scoring, so newly added blocks are picked up on rescore.
+
+### Changed
+- **IdentityBlockCheckable concern** — Extracted repeated `IdentityBlockEnforcer` instantiation into a shared controller concern used across 5 controllers (Applications, MagicLinks, Memberships, OAuth, Registrations).
+- **Enforcer idempotency** — `IdentityBlockEnforcer#enforce` now uses idempotent `create!` with `RecordNotUnique` rescue instead of check-then-create (eliminates TOCTOU race).
+- **Scanning consolidated into model** — Moved `scan_users` from standalone `IdentityBlockScanner` service into `IdentityBlock` model. Added `admin_list` scopes to all block models.
+- **Name blocks normalized to lowercase** — Name block matching now normalizes to lowercase for case-insensitive comparison.
+
+### Fixed
+- **Identity block session leak** — `RegistrationsController` was creating sessions for identity-blocked users. Removed session creation for blocked users across all controllers.
+- **MembershipsController session termination** — Identity-blocked users during name update now have their session terminated before redirect.
+
 ## [1.26.3.0] - 2026-03-17
 
 ### Added

@@ -11,9 +11,9 @@ class ApplicantScreeningService
   #
   #   scrape_social_media ──► correlate_block_list ──► score_affinity
   #         │                       │                      │
-  #     (X + LinkedIn)        (BlockListMatcher)     (Haiku LLM → score)
-  #         │                       │                      │
-  #         ▼                       ▼                      ▼
+  #     (X + LinkedIn)        (BlockListMatcher       (short-circuit if
+  #         │                  + IdentityBlock)        matches → score=0,
+  #         ▼                       │                  else Haiku LLM)
   #   assign_channels ──────► extract_application_memories
   #     (non-fatal)                (non-fatal)
   #
@@ -55,10 +55,11 @@ class ApplicantScreeningService
     raise
   end
 
-  # Re-run scoring only (keeps existing social data, block list, etc.).
+  # Re-run scoring only (re-checks block lists, keeps existing social data).
   # Handles status lifecycle: scoring → completed/failed.
   def rescore!
     Rails.logger.info("[ApplicantScreeningService] Rescoring user ##{@user.id}")
+    correlate_block_list
     result = score_affinity
     if result.is_a?(Hash) && result["error"]
       @screening.update!(screening_status: "failed", last_error: result["error"])
@@ -380,6 +381,7 @@ class ApplicantScreeningService
       end
 
       matches = BlockListMatcher.check_user(@user)
+      identity_matches = IdentityBlock.match_user(@user)
 
       @screening.update!(
         block_list_matches: matches.map { |m|
@@ -392,16 +394,44 @@ class ApplicantScreeningService
             blocked: m.blocked_account.blocked_by_garrytan,
             muted: m.blocked_account.muted_by_garrytan
           }
+        },
+        identity_block_matches: identity_matches.map { |ib|
+          { id: ib.id, value: ib.value, block_type: ib.block_type, reason: ib.reason }
         }
       )
 
-      # Return context-enriching result (not an error hash, so track_step records success)
-      { matches_count: matches.size }
+      { matches_count: matches.size, identity_block_matches_count: identity_matches.size }
     end
   end
 
   def score_affinity
     @screening.update!(screening_status: "scoring")
+
+    # Short-circuit: block list or identity block matches → score 0, skip LLM
+    x_matches = @screening.block_list_matches || []
+    id_matches = @screening.identity_block_matches || []
+
+    if x_matches.any? || id_matches.any?
+      reasoning = build_block_reasoning(x_matches, id_matches)
+
+      @screening.update!(
+        affinity_score: 0,
+        affinity_reasoning: reasoning,
+        flags: [{ "category" => "block_list_match", "severity" => "high", "detail" => reasoning }],
+        admin_summary: reasoning.truncate(200)
+      )
+
+      prev = @screening.score_history&.last
+      @screening.update!(score_history: (@screening.score_history || []) + [{
+        "score" => 0,
+        "previous_score" => prev&.dig("score"),
+        "delta" => prev ? (0 - prev["score"].to_i) : nil,
+        "scored_at" => Time.current.iso8601,
+        "trigger" => "block_list_match"
+      }])
+
+      return { affinity_score: 0, reasoning: reasoning, flags: @screening.flags, admin_summary: @screening.admin_summary }
+    end
 
     track_step(:llm_call) do
       begin
@@ -460,5 +490,22 @@ class ApplicantScreeningService
         { "error" => "Memory extraction failed: #{e.message}" }
       end
     end
+  end
+
+  def build_block_reasoning(x_matches, id_matches)
+    parts = []
+
+    if x_matches.any?
+      usernames = x_matches.map { |m| m["username"] || m[:username] }.compact.join(", ")
+      parts << "X block/mute list match: #{usernames}" if usernames.present?
+      parts << "X block/mute list match (#{x_matches.size} account#{"s" if x_matches.size > 1})" if usernames.blank?
+    end
+
+    if id_matches.any?
+      details = id_matches.map { |m| "#{m["block_type"] || m[:block_type]}: #{m["value"] || m[:value]}" }.join(", ")
+      parts << "Identity block match: #{details}"
+    end
+
+    parts.join(". ") + ". Affinity score set to 0 — admin review required."
   end
 end

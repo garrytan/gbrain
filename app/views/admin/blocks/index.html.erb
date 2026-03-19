@@ -1,0 +1,422 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-6">
+    <h1 class="text-xl font-semibold">Blocks</h1>
+  </div>
+
+  <%# ═══════════════════════════════════════════════════════════════ %>
+  <%# ═══ SECTION 1: Name & Email Blocks ═══ %>
+  <%# ═══════════════════════════════════════════════════════════════ %>
+  <div class="mb-8">
+    <h2 class="text-lg font-semibold mb-1">Name & Email Blocks</h2>
+    <p class="text-sm admin-text-light mb-4">Registrations matching these trigger automatic blocking: user account blocked, device blocked, IP added to blocklist.</p>
+
+    <%# Create form %>
+    <div class="admin-card mb-4">
+      <div class="admin-card-header">Add Name or Email Block</div>
+      <div class="admin-card-body">
+        <%= form_with model: [:admin, IdentityBlock.new] do |f| %>
+          <div class="flex flex-wrap gap-3 items-end">
+            <div>
+              <label class="block text-xs font-medium admin-text-muted mb-1">Type</label>
+              <%= f.select :block_type, [["Name", "name_block"], ["Email", "email_block"]], {}, class: "border border-gray-300 rounded px-3 py-2 text-sm" %>
+            </div>
+            <div class="flex-1 min-w-[250px]">
+              <label class="block text-xs font-medium admin-text-muted mb-1">Value</label>
+              <%= f.text_field :value, placeholder: "e.g. spam@evil.com or Bad Actor", class: "w-full border border-gray-300 rounded px-3 py-2 text-sm" %>
+            </div>
+            <div class="flex-1 min-w-[150px]">
+              <label class="block text-xs font-medium admin-text-muted mb-1">Reason</label>
+              <%= f.text_field :reason, placeholder: "Why blocked", class: "w-full border border-gray-300 rounded px-3 py-2 text-sm" %>
+            </div>
+            <div>
+              <%= f.submit "Add", data: { turbo_submits_with: "Adding..." }, class: "admin-btn admin-btn--primary" %>
+            </div>
+          </div>
+        <% end %>
+      </div>
+    </div>
+
+    <% if @identity_blocks.any? %>
+      <div class="admin-card">
+        <div class="admin-card-header">Active Blocks (<%= @pagy_identity.count %>)</div>
+        <div class="admin-card-body p-0">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>Type</th>
+                <th>Value</th>
+                <th>Reason</th>
+                <th>Added By</th>
+                <th>Created</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <% @identity_blocks.each do |block| %>
+                <tr>
+                  <td>
+                    <% if block.email_block? %>
+                      <span class="admin-badge admin-badge--info">Email</span>
+                    <% else %>
+                      <span class="admin-badge admin-badge--neutral">Name</span>
+                    <% end %>
+                  </td>
+                  <td><code class="text-xs"><%= block.value %></code></td>
+                  <td><%= block.reason || "—" %></td>
+                  <td><%= block.blocked_by&.name || block.blocked_by&.email_address %></td>
+                  <td class="admin-text-light"><%= local_time_ago(block.created_at) %></td>
+                  <td>
+                    <%= button_to "Delete", admin_identity_block_path(block), method: :delete, data: { turbo_confirm: "Delete #{block.block_type.titleize} for \"#{block.value}\"?", turbo_submits_with: "Deleting..." }, class: "admin-btn admin-btn--danger" %>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    <%== pagy_nav(@pagy_identity) if @pagy_identity.pages > 1 %>
+    <% else %>
+      <div class="admin-card">
+        <div class="admin-card-body">
+          <p class="admin-text-light" style="font-size: 13px;">No identity blocks configured.</p>
+        </div>
+      </div>
+    <% end %>
+  </div>
+
+  <%# ═══════════════════════════════════════════════════════════════ %>
+  <%# ═══ SECTION 2: IP Blocks ═══ %>
+  <%# ═══════════════════════════════════════════════════════════════ %>
+  <div class="mb-8">
+    <h2 class="text-lg font-semibold mb-1">IP Blocks</h2>
+    <p class="text-sm admin-text-light mb-4">IPs blocked from visiting the site. Blocked IPs receive a stealth empty 200 response.</p>
+
+    <%# Create form %>
+    <div class="admin-card mb-4">
+      <div class="admin-card-header">Add IP Block / Allow</div>
+      <div class="admin-card-body">
+        <%= form_with model: [:admin, IpBlock.new] do |f| %>
+          <div class="flex flex-wrap gap-3 items-end">
+            <div>
+              <label class="block text-xs font-medium admin-text-muted mb-1">Type</label>
+              <%= f.select :block_type, [["Block", "block"], ["Allow", "allow"]], {}, class: "border border-gray-300 rounded px-3 py-2 text-sm" %>
+            </div>
+            <div class="flex-1 min-w-[200px]">
+              <label class="block text-xs font-medium admin-text-muted mb-1">IP / CIDR</label>
+              <%= f.text_field :ip_cidr, placeholder: "1.2.3.4 or 1.2.3.0/24", class: "w-full border border-gray-300 rounded px-3 py-2 text-sm" %>
+            </div>
+            <div>
+              <label class="block text-xs font-medium admin-text-muted mb-1">Reason</label>
+              <%= f.select :reason, ["Spam", "Bot", "Abuse", "VPN Range", "Tor Exit Node", "Data Center", "Other"], { include_blank: "Select reason..." }, class: "border border-gray-300 rounded px-3 py-2 text-sm" %>
+            </div>
+            <div>
+              <label class="block text-xs font-medium admin-text-muted mb-1">Expires</label>
+              <%= f.datetime_local_field :expires_at, class: "border border-gray-300 rounded px-3 py-2 text-sm" %>
+            </div>
+            <div>
+              <%= f.submit "Add", data: { turbo_submits_with: "Adding..." }, class: "admin-btn admin-btn--primary" %>
+            </div>
+          </div>
+        <% end %>
+      </div>
+    </div>
+
+    <%# Allowlist %>
+    <% ip_allows = @ip_blocks.select(&:allow?) %>
+    <% if ip_allows.any? %>
+      <div class="admin-card mb-4">
+        <div class="admin-card-header" style="background: #E8F5E9;">Allowlist (<%= ip_allows.size %>)</div>
+        <div class="admin-card-body p-0">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>IP / CIDR</th>
+                <th>Location</th>
+                <th>Reason</th>
+                <th>Added By</th>
+                <th>Created</th>
+                <th>Expires</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <% ip_allows.each do |block| %>
+                <tr>
+                  <td>
+                    <code class="text-xs"><%= block.ip_cidr %></code>
+                    <% if block.ip_cidr.to_s.include?(":") %>
+                      <span class="admin-badge admin-badge--info ml-1">v6</span>
+                    <% else %>
+                      <span class="admin-badge admin-badge--neutral ml-1">v4</span>
+                    <% end %>
+                  </td>
+                  <td class="admin-text-light">
+                    <% geo = @geoip[block.id] %>
+                    <%= geo ? "#{geo[:city]}, #{geo[:country]}" : "—" %>
+                  </td>
+                  <td><%= block.reason || "—" %></td>
+                  <td><%= block.blocked_by&.name || block.blocked_by&.email_address %></td>
+                  <td class="admin-text-light"><%= local_time_ago(block.created_at) %></td>
+                  <td class="admin-text-light"><%= block.expires_at ? admin_datetime(block.expires_at) : "Never" %></td>
+                  <td>
+                    <%= button_to "Remove", admin_ip_block_path(block), method: :delete, data: { turbo_confirm: "Remove allowlist entry for #{block.ip_cidr}?", turbo_submits_with: "Removing..." }, class: "admin-btn admin-btn--danger" %>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    <% end %>
+
+    <%# Blocklist %>
+    <% ip_blocks_list = @ip_blocks.select(&:block?) %>
+    <div class="admin-card">
+      <div class="admin-card-header">Blocklist (<%= ip_blocks_list.size %>)</div>
+      <% if ip_blocks_list.any? %>
+        <div class="admin-card-body p-0">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>IP / CIDR</th>
+                <th>Location</th>
+                <th>Reason</th>
+                <th>Added By</th>
+                <th>Created</th>
+                <th>Expires</th>
+                <th class="text-right">Hits (24h)</th>
+                <th>Affected Users</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <% ip_blocks_list.each do |block| %>
+                <tr>
+                  <td>
+                    <code class="text-xs"><%= block.ip_cidr %></code>
+                    <% if block.ip_cidr.to_s.include?(":") %>
+                      <span class="admin-badge admin-badge--info ml-1">v6</span>
+                    <% else %>
+                      <span class="admin-badge admin-badge--neutral ml-1">v4</span>
+                    <% end %>
+                  </td>
+                  <td class="admin-text-light">
+                    <% geo = @geoip[block.id] %>
+                    <%= geo ? "#{geo[:city]}, #{geo[:country]}" : "—" %>
+                  </td>
+                  <td><%= block.reason || "—" %></td>
+                  <td><%= block.blocked_by&.name || block.blocked_by&.email_address %></td>
+                  <td class="admin-text-light"><%= local_time_ago(block.created_at) %></td>
+                  <td class="admin-text-light">
+                    <% if block.expires_at %>
+                      <% if block.expires_at.future? %>
+                        <%= admin_datetime(block.expires_at) %>
+                      <% else %>
+                        <span class="admin-badge admin-badge--warning">Expired</span>
+                      <% end %>
+                    <% else %>
+                      Permanent
+                    <% end %>
+                  </td>
+                  <td class="text-right">
+                    <% hits = @ip_hit_counts[block.id] || 0 %>
+                    <% if hits > 0 %>
+                      <span class="admin-badge admin-badge--danger"><%= number_with_delimiter(hits) %></span>
+                    <% else %>
+                      <span class="admin-text-light">0</span>
+                    <% end %>
+                  </td>
+                  <td>
+                    <% users = @ip_affected_users[block.id] || [] %>
+                    <% if users.any? %>
+                      <% users.first(3).each do |user| %>
+                        <div class="text-xs">
+                          <%= link_to admin_user_path(user), class: "admin-link" do %>
+                            <%= user.name || user.email_address %>
+                          <% end %>
+                          <% if user.blocked? %>
+                            <span class="admin-badge admin-badge--danger ml-1">blocked</span>
+                          <% end %>
+                        </div>
+                      <% end %>
+                      <% if users.size > 3 %>
+                        <div class="text-xs admin-text-light">+<%= users.size - 3 %> more</div>
+                      <% end %>
+                    <% else %>
+                      <span class="admin-text-light">—</span>
+                    <% end %>
+                  </td>
+                  <td>
+                    <%= button_to "Delete", admin_ip_block_path(block), method: :delete, data: { turbo_confirm: "Delete block for #{block.ip_cidr}?", turbo_submits_with: "Deleting..." }, class: "admin-btn admin-btn--danger" %>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      <% else %>
+        <div class="admin-card-body">
+          <p class="admin-text-light" style="font-size: 13px;">No IP blocks configured.</p>
+        </div>
+      <% end %>
+    </div>
+
+    <%== pagy_nav(@pagy_ip) if @pagy_ip.pages > 1 %>
+  </div>
+
+  <%# ═══════════════════════════════════════════════════════════════ %>
+  <%# ═══ SECTION 3: Device Blocks ═══ %>
+  <%# ═══════════════════════════════════════════════════════════════ %>
+  <div class="mb-8">
+    <h2 class="text-lg font-semibold mb-1">Device Blocks</h2>
+    <p class="text-sm admin-text-light mb-4">Devices blocked from visiting the site. Blocked devices receive a stealth empty 200 response.</p>
+
+    <%# Create form %>
+    <div class="admin-card mb-4">
+      <div class="admin-card-header">Add Device Block / Allow</div>
+      <div class="admin-card-body">
+        <%= form_with model: [:admin, DeviceBlock.new] do |f| %>
+          <div class="flex flex-wrap gap-3 items-end">
+            <div>
+              <label class="block text-xs font-medium admin-text-muted mb-1">Type</label>
+              <%= f.select :block_type, [["Block", "block"], ["Allow", "allow"]], {}, class: "border border-gray-300 rounded px-3 py-2 text-sm" %>
+            </div>
+            <div class="flex-1 min-w-[280px]">
+              <label class="block text-xs font-medium admin-text-muted mb-1">Device ID (UUID)</label>
+              <%= f.text_field :device_id, placeholder: "e.g. a1b2c3d4-e5f6-7890-abcd-ef1234567890", class: "w-full border border-gray-300 rounded px-3 py-2 text-sm font-mono" %>
+            </div>
+            <div>
+              <label class="block text-xs font-medium admin-text-muted mb-1">Reason</label>
+              <%= f.select :reason, ["Spam", "Bot", "Abuse", "VPN Hopper", "Multi-account", "Other"], { include_blank: "Select reason..." }, class: "border border-gray-300 rounded px-3 py-2 text-sm" %>
+            </div>
+            <div>
+              <label class="block text-xs font-medium admin-text-muted mb-1">Expires</label>
+              <%= f.datetime_local_field :expires_at, class: "border border-gray-300 rounded px-3 py-2 text-sm" %>
+            </div>
+            <div>
+              <%= f.submit "Add", data: { turbo_submits_with: "Adding..." }, class: "admin-btn admin-btn--primary" %>
+            </div>
+          </div>
+        <% end %>
+      </div>
+    </div>
+
+    <%# Allowlist %>
+    <% device_allows = @device_blocks.select(&:allow?) %>
+    <% if device_allows.any? %>
+      <div class="admin-card mb-4">
+        <div class="admin-card-header" style="background: #E8F5E9;">Allowlist (<%= device_allows.size %>)</div>
+        <div class="admin-card-body p-0">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>Device ID</th>
+                <th>Reason</th>
+                <th>Added By</th>
+                <th>Created</th>
+                <th>Expires</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <% device_allows.each do |block| %>
+                <tr>
+                  <td><code class="text-xs"><%= block.device_id %></code></td>
+                  <td><%= block.reason || "—" %></td>
+                  <td><%= block.blocked_by&.name || block.blocked_by&.email_address %></td>
+                  <td class="admin-text-light"><%= local_time_ago(block.created_at) %></td>
+                  <td class="admin-text-light"><%= block.expires_at ? admin_datetime(block.expires_at) : "Never" %></td>
+                  <td>
+                    <%= button_to "Remove", admin_device_block_path(block), method: :delete, data: { turbo_confirm: "Remove allowlist entry for device #{block.device_id.first(8)}...?", turbo_submits_with: "Removing..." }, class: "admin-btn admin-btn--danger" %>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    <% end %>
+
+    <%# Blocklist %>
+    <% device_blocks_list = @device_blocks.select(&:block?) %>
+    <div class="admin-card">
+      <div class="admin-card-header">Blocklist (<%= device_blocks_list.size %>)</div>
+      <% if device_blocks_list.any? %>
+        <div class="admin-card-body p-0">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th>Device ID</th>
+                <th>Reason</th>
+                <th>Added By</th>
+                <th>Created</th>
+                <th>Expires</th>
+                <th class="text-right">Hits (24h)</th>
+                <th>Affected Users</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <% device_blocks_list.each do |block| %>
+                <tr>
+                  <td><code class="text-xs"><%= block.device_id %></code></td>
+                  <td><%= block.reason || "—" %></td>
+                  <td><%= block.blocked_by&.name || block.blocked_by&.email_address %></td>
+                  <td class="admin-text-light"><%= local_time_ago(block.created_at) %></td>
+                  <td class="admin-text-light">
+                    <% if block.expires_at %>
+                      <% if block.expires_at.future? %>
+                        <%= admin_datetime(block.expires_at) %>
+                      <% else %>
+                        <span class="admin-badge admin-badge--warning">Expired</span>
+                      <% end %>
+                    <% else %>
+                      Permanent
+                    <% end %>
+                  </td>
+                  <td class="text-right">
+                    <% hits = @device_hit_counts[block.id] || 0 %>
+                    <% if hits > 0 %>
+                      <span class="admin-badge admin-badge--danger"><%= number_with_delimiter(hits) %></span>
+                    <% else %>
+                      <span class="admin-text-light">0</span>
+                    <% end %>
+                  </td>
+                  <td>
+                    <% users = @device_affected_users[block.id] || [] %>
+                    <% if users.any? %>
+                      <% users.first(3).each do |user| %>
+                        <div class="text-xs">
+                          <%= link_to admin_user_path(user), class: "admin-link" do %>
+                            <%= user.name || user.email_address %>
+                          <% end %>
+                          <% if user.blocked? %>
+                            <span class="admin-badge admin-badge--danger ml-1">blocked</span>
+                          <% end %>
+                        </div>
+                      <% end %>
+                      <% if users.size > 3 %>
+                        <div class="text-xs admin-text-light">+<%= users.size - 3 %> more</div>
+                      <% end %>
+                    <% else %>
+                      <span class="admin-text-light">—</span>
+                    <% end %>
+                  </td>
+                  <td>
+                    <%= button_to "Delete", admin_device_block_path(block), method: :delete, data: { turbo_confirm: "Delete block for device #{block.device_id.first(8)}...?", turbo_submits_with: "Deleting..." }, class: "admin-btn admin-btn--danger" %>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      <% else %>
+        <div class="admin-card-body">
+          <p class="admin-text-light" style="font-size: 13px;">No device blocks configured.</p>
+        </div>
+      <% end %>
+    </div>
+
+    <%== pagy_nav(@pagy_device) if @pagy_device.pages > 1 %>
+  </div>
+</div>

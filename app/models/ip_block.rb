@@ -54,6 +54,7 @@ class IpBlock < ApplicationRecord
   scope :active, -> { where(expires_at: nil).or(where(expires_at: Time.current..)) }
   scope :blocks, -> { block.active }
   scope :allows, -> { allow.active }
+  scope :admin_list, -> { includes(:blocked_by).order(block_type: :asc, created_at: :desc) }
 
   # ─── Primary API ───────────────────────────────────────────
   # Returns BlockMatch if IP is blocked, nil otherwise.

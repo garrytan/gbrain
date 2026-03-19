@@ -11,9 +11,11 @@
 #       │
 #       ├── device_alerts          ──▶ blocked users whose device appeared on new accounts in 24h
 #       │
+#       ├── identity_enforcements  ──▶ identity block enforcement events in last 24h
+#       │
 #       └── allowlist_summary      ──▶ active allowlist entries
 #
-#   Skips email if no blocks AND no candidates AND no alerts.
+#   Skips email if no blocks AND no candidates AND no alerts AND no enforcements.
 #
 class IpBlockReportService
   THROTTLE_THRESHOLD = 5 # minimum throttle count to suggest blocking
@@ -24,6 +26,7 @@ class IpBlockReportService
       blocked_summary: blocked_ip_summary,
       block_candidates: block_candidates,
       device_alerts: device_alerts,
+      identity_enforcements: identity_enforcements,
       allowlist: allowlist_summary,
       total_hits: total_hits_24h
     }
@@ -31,7 +34,8 @@ class IpBlockReportService
 
   def should_send?
     report = generate
-    report[:blocked_summary].any? || report[:block_candidates].any? || report[:device_alerts].any?
+    report[:blocked_summary].any? || report[:block_candidates].any? ||
+      report[:device_alerts].any? || report[:identity_enforcements].any?
   end
 
   private
@@ -121,6 +125,26 @@ class IpBlockReportService
       }
     end
     alerts.uniq { |a| [a[:device_id], a[:new_user][:email]] }
+  end
+
+  def identity_enforcements
+    events = AdminAuditEvent.where(action: "identity_block_enforced")
+      .where("created_at > ?", 24.hours.ago)
+      .includes(:target_user, :admin_user)
+      .order(created_at: :desc)
+
+    events.map do |event|
+      matches = event.metadata&.dig("matches") || []
+      {
+        user_id: event.target_user&.id,
+        user_name: event.target_user&.name,
+        user_email: event.target_user&.email_address,
+        blocked_by: event.admin_user&.name || event.admin_user&.email_address,
+        matches: matches.map { |m| "#{m["type"]}: #{m["value"]}" }.join(", "),
+        ip: event.ip_address,
+        enforced_at: event.created_at
+      }
+    end
   end
 
   def allowlist_summary

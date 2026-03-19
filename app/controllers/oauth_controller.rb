@@ -1,4 +1,5 @@
 class OauthController < ApplicationController
+  include IdentityBlockCheckable
   allow_unauthenticated_access only: %i[google google_callback]
   before_action :require_authentication, only: :google_link
 
@@ -84,6 +85,12 @@ class OauthController < ApplicationController
 
       if user.blocked?
         redirect_to blocked_path
+        return
+      end
+
+      # Check identity blocks for new users
+      if is_new_user && identity_block_enforced?(user)
+        redirect_to after_authentication_url
         return
       end
 

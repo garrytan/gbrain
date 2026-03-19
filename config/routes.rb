@@ -206,8 +206,10 @@ Rails.application.routes.draw do
     resources :audit_events, only: [:index]
     resources :api_costs, only: [:index]
     resource :cron_dashboard, only: [:show], controller: "cron_dashboard"
-    resources :ip_blocks, only: [:index, :create, :destroy]
-    resources :device_blocks, only: [:index, :create, :destroy]
+    get "blocks", to: "blocks#index", as: :blocks
+    resources :ip_blocks, only: [:create, :destroy]
+    resources :device_blocks, only: [:create, :destroy]
+    resources :identity_blocks, only: [:create, :destroy]
     resources :blocked_accounts, only: [:index, :show, :update] do
       collection do
         post :sync_and_process

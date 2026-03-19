@@ -33,7 +33,7 @@ class Admin::BaseController < ApplicationController
         draft_stories: Story.draft.count,
         scheduled_threads: XThread.scheduled.count,
         pending_comments: Comment.pending_approval.count,
-        active_blocks: IpBlock.blocks.count,
+        active_blocks: IpBlock.blocks.count + DeviceBlock.blocks.count + IdentityBlock.count,
         pending_by_author: pending_by_author,
         rejected_by_author: rejected_by_author,
         contributing_writers: writers.map { |w| { id: w.id, name: w.display_name, email: w.email_address } }

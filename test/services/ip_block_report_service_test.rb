@@ -66,4 +66,71 @@ class IpBlockReportServiceTest < ActiveSupport::TestCase
     # Service should be resilient — fail-open
     assert_nothing_raised { @service.generate }
   end
+
+  # ─── Identity enforcements ─────────────────────────────────
+
+  test "generate includes identity_enforcements key" do
+    report = @service.generate
+    assert_kind_of Array, report[:identity_enforcements]
+  end
+
+  test "identity_enforcements returns recent enforcement events" do
+    admin = users(:admin_user)
+    target = users(:regular_user)
+
+    AdminAuditEvent.create!(
+      admin_user: admin,
+      action: "identity_block_enforced",
+      target_user: target,
+      target_type: "User",
+      target_id: target.id,
+      metadata: { matches: [{ "type" => "email_block", "value" => "bad@evil.com" }] },
+      ip_address: "1.2.3.4"
+    )
+
+    report = @service.generate
+    enforcements = report[:identity_enforcements]
+    assert_equal 1, enforcements.size
+    assert_equal target.id, enforcements.first[:user_id]
+    assert_includes enforcements.first[:matches], "email_block: bad@evil.com"
+  end
+
+  test "identity_enforcements excludes events older than 24h" do
+    admin = users(:admin_user)
+    target = users(:regular_user)
+
+    AdminAuditEvent.create!(
+      admin_user: admin,
+      action: "identity_block_enforced",
+      target_user: target,
+      target_type: "User",
+      target_id: target.id,
+      metadata: { matches: [] },
+      ip_address: "1.2.3.4",
+      created_at: 25.hours.ago
+    )
+
+    report = @service.generate
+    assert_empty report[:identity_enforcements]
+  end
+
+  test "should_send? returns true when identity enforcements exist" do
+    admin = users(:admin_user)
+    target = users(:regular_user)
+
+    # Remove all blocks/candidates so only identity enforcements trigger send
+    IpBlock.destroy_all
+
+    AdminAuditEvent.create!(
+      admin_user: admin,
+      action: "identity_block_enforced",
+      target_user: target,
+      target_type: "User",
+      target_id: target.id,
+      metadata: { matches: [] },
+      ip_address: "1.2.3.4"
+    )
+
+    assert @service.should_send?, "should_send? should be true with identity enforcements"
+  end
 end

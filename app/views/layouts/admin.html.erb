@@ -299,7 +299,7 @@
             content_active = controller_name.in?(%w[stories content_bundles channels content_sources content_media news_bias news_bias_figures news_bias_entities publications])
             social_active = controller_name.in?(%w[x_accounts x_posts x_threads blocked_accounts video_gens])
             community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports comments user_map duplicates])
-            system_active = controller_name.in?(%w[processing_runs stuck_jobs feature_flags highlighter takedowns ip_blocks device_blocks audit_events captain deliverability email_stats api_costs cron_dashboard])
+            system_active = controller_name.in?(%w[processing_runs stuck_jobs feature_flags highlighter takedowns blocks ip_blocks device_blocks identity_blocks audit_events captain deliverability email_stats api_costs cron_dashboard])
           %>
           <nav class="mt-2 flex-1 overflow-y-auto">
             <%# ═══ ALWAYS VISIBLE — daily driver items ═══ %>
@@ -621,20 +621,14 @@
                   </svg>
                   Takedowns
                 <% end %>
-                <%= link_to admin_ip_blocks_path, class: "nav-item #{controller_name == 'ip_blocks' ? 'active' : ''}" do %>
+                <%= link_to admin_blocks_path, class: "nav-item #{controller_name.in?(%w[blocks ip_blocks device_blocks identity_blocks]) ? 'active' : ''}" do %>
                   <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
                   </svg>
-                  IP Blocks
+                  Blocks
                   <% if @active_blocks_count&.positive? %>
                     <span class="ml-auto bg-red-100 text-red-800 text-xs font-medium px-2 py-0.5 rounded-full"><%= @active_blocks_count %></span>
                   <% end %>
-                <% end %>
-                <%= link_to admin_device_blocks_path, class: "nav-item #{controller_name == 'device_blocks' ? 'active' : ''}" do %>
-                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 18h.01M8 21h8a2 2 0 002-2V5a2 2 0 00-2-2H8a2 2 0 00-2 2v14a2 2 0 002 2z" />
-                  </svg>
-                  Device Blocks
                 <% end %>
                 <%= link_to admin_audit_events_path, class: "nav-item #{controller_name == 'audit_events' ? 'active' : ''}" do %>
                   <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">

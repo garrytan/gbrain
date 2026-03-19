@@ -1,0 +1,11 @@
+blocked_email:
+  value: blocked@badactor.com
+  block_type: 1
+  reason: Known bad actor
+  blocked_by: admin_user
+
+blocked_name:
+  value: bad actor
+  block_type: 0
+  reason: Known troublemaker
+  blocked_by: admin_user

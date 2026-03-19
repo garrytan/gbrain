@@ -82,6 +82,7 @@ class AccountMergeService
     { model: "AdminAuditEvent", fk: :target_user_id },
     { model: "Comment",         fk: :moderated_by_id },
     { model: "DeviceBlock",     fk: :blocked_by_id },
+    { model: "IdentityBlock",   fk: :blocked_by_id },
     { model: "IpBlock",         fk: :blocked_by_id },
     { model: "BundleMergeGroup", fk: :merged_by_id },
     { model: "BundleMergeGroup", fk: :dismissed_by_id },

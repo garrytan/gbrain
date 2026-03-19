@@ -310,11 +310,15 @@ Request → Rack::Attack (rack_attack.rb)
 | File | Purpose |
 |------|---------|
 | `app/models/ip_block.rb` | Block/Allow records, CIDR matching, `HitCounter` concern |
+| `app/models/identity_block.rb` | Name/email blocklist, cache-based matching, fail-open design |
 | `config/initializers/rack_attack.rb` | Blocklist, allowlist, throttle rules, stealth responder |
-| `app/controllers/admin/ip_blocks_controller.rb` | Admin CRUD + affected user queries |
-| `app/views/admin/ip_blocks/index.html.erb` | Admin UI at `/admin/ip_blocks` |
+| `app/controllers/admin/blocks_controller.rb` | Unified admin index for IP, device, and identity blocks |
+| `app/controllers/admin/ip_blocks_controller.rb` | Admin CRUD for IP blocks |
+| `app/controllers/admin/identity_blocks_controller.rb` | Admin CRUD for identity (name/email) blocks |
+| `app/services/identity_block_enforcer.rb` | Enforcement service: blocks user + device + IP on match |
+| `app/views/admin/blocks/index.html.erb` | Unified admin UI at `/admin/blocks` |
 
-### Admin UI (`/admin/ip_blocks`)
+### Admin UI (`/admin/blocks`)
 
 - **Add blocks/allows** with IP or CIDR, reason, optional expiry
 - **Blocklist** shows hits (24h from Redis), affected users (linked), GeoIP location
@@ -387,7 +391,17 @@ DeviceSighting.joins(:device_fingerprint)
   .includes(:user).map(&:user).uniq
 ```
 
-## Daily IP Block Report
+## Identity Blocks (Name/Email Blocklist)
+
+Admin-editable name/email blocklist. Matching registrations auto-block user + device + IP. Managed at `/admin/blocks`.
+
+### Rake Tasks
+
+```bash
+rake identity_blocks:scan   # Scan active users against identity blocks (informational only, no auto-block)
+```
+
+## Daily Block Report
 
 Automated email sent to all admins at 8am PT daily.
 

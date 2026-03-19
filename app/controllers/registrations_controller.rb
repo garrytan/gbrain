@@ -1,4 +1,5 @@
 class RegistrationsController < ApplicationController
+  include IdentityBlockCheckable
   allow_unauthenticated_access only: %i[new create]
   rate_limit to: 10, within: 3.minutes, only: :create, with: -> { redirect_to new_registration_path, alert: "Try again later." }
 
@@ -31,6 +32,10 @@ class RegistrationsController < ApplicationController
       @completing_signup = true
 
       if @user.save
+        if identity_block_enforced?(@user)
+          redirect_to after_authentication_url
+          return
+        end
         start_new_session_for @user
         redirect_to after_authentication_url, notice: "Welcome to Garry's List!"
       else
@@ -44,6 +49,10 @@ class RegistrationsController < ApplicationController
       @completing_signup = false
 
       if @user.save
+        if identity_block_enforced?(@user)
+          redirect_to after_authentication_url
+          return
+        end
         start_new_session_for @user
         redirect_to after_authentication_url, notice: "Welcome to Garry's List!"
       else

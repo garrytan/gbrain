@@ -1,5 +1,5 @@
-<h2 style="margin: 0 0 8px; font-size: 20px; font-weight: 600; color: #2F2C27;"><a href="<%= admin_ip_blocks_url %>" style="color: #2F2C27; text-decoration: none;">IP Block Report</a></h2>
-<p style="margin: 0 0 24px; color: #7A7570; font-size: 14px;"><%= @report[:date].strftime('%B %d, %Y') %> &mdash; <%= @report[:total_hits] %> blocked requests in 24h &mdash; <a href="<%= admin_ip_blocks_url %>" style="color: #7A7570;">View in Admin</a></p>
+<h2 style="margin: 0 0 8px; font-size: 20px; font-weight: 600; color: #2F2C27;"><a href="<%= admin_blocks_url %>" style="color: #2F2C27; text-decoration: none;">Block Report</a></h2>
+<p style="margin: 0 0 24px; color: #7A7570; font-size: 14px;"><%= @report[:date].strftime('%B %d, %Y') %> &mdash; <%= @report[:total_hits] %> blocked requests in 24h &mdash; <a href="<%= admin_blocks_url %>" style="color: #7A7570;">View in Admin</a></p>
 
 <%# ═══ Device Alerts ═══ %>
 <% if @report[:device_alerts].any? %>
@@ -21,6 +21,38 @@
           <td style="padding: 10px 12px; font-size: 13px;"><a href="<%= admin_user_url(alert[:new_user][:id]) %>" style="color: #4A6741; text-decoration: none;"><%= alert[:new_user][:name] || alert[:new_user][:email] %></a></td>
           <td style="padding: 10px 12px; font-size: 13px;"><% alert[:blocked_users].each_with_index do |u, i| %><%= ", " if i > 0 %><a href="<%= admin_user_url(u[:id]) %>" style="color: #4A6741; text-decoration: none;"><%= u[:name] || u[:email] %></a><% end %></td>
           <td style="padding: 10px 12px; font-family: monospace; font-size: 13px;"><%= alert[:ip] %></td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+<% end %>
+
+<%# ═══ Identity Block Enforcements ═══ %>
+<% if @report[:identity_enforcements].any? %>
+  <h3 style="margin: 24px 0 8px; font-size: 16px; font-weight: 600; color: #842029;">Identity Block Enforcements (<%= @report[:identity_enforcements].size %>)</h3>
+  <p style="margin: 0 0 12px; color: #7A7570; font-size: 13px;">Users blocked by name/email blocklist match in the last 24h.</p>
+  <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
+    <thead>
+      <tr style="border-bottom: 2px solid #E2DFDA;">
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">User</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">Matched</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">IP</th>
+        <th style="padding: 8px 12px; text-align: left; color: #7A7570; font-size: 12px; text-transform: uppercase;">When</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @report[:identity_enforcements].each do |e| %>
+        <tr style="border-bottom: 1px solid #E2DFDA; background: #f8d7da;">
+          <td style="padding: 10px 12px; font-size: 13px;">
+            <% if e[:user_id] %>
+              <a href="<%= admin_user_url(e[:user_id]) %>" style="color: #4A6741; text-decoration: none;"><%= e[:user_name] || e[:user_email] %></a>
+            <% else %>
+              <span style="color: #7A7570;">Unknown</span>
+            <% end %>
+          </td>
+          <td style="padding: 10px 12px; font-size: 13px;"><%= e[:matches] %></td>
+          <td style="padding: 10px 12px; font-family: monospace; font-size: 13px;"><%= e[:ip] || "&mdash;".html_safe %></td>
+          <td style="padding: 10px 12px; color: #7A7570; font-size: 13px;"><%= e[:enforced_at]&.strftime("%H:%M") %></td>
         </tr>
       <% end %>
     </tbody>

@@ -1077,4 +1077,100 @@ class ApplicantScreeningServiceTest < ActiveSupport::TestCase
     assert_not_nil mem_outcome
     assert_not_equal "success", mem_outcome.outcome
   end
+
+  # ─── Block list / identity block → affinity 0 short-circuit ────
+
+  test "X block list match short-circuits affinity to 0 without LLM call" do
+    # Pre-populate block_list_matches as correlate_block_list would
+    screening = @user.applicant_screening || @user.create_applicant_screening!(screening_status: "pending")
+    screening.update!(block_list_matches: [
+      { "match_type" => "username", "confidence" => "high", "username" => "badactor",
+        "display_name" => "Bad Actor", "blocked" => true, "muted" => false }
+    ])
+
+    # LLM should NOT be called — unstub to prove it
+    AnthropicAdapter.any_instance.unstub(:chat)
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    service = ApplicantScreeningService.new(@user)
+    service.send(:score_affinity)
+
+    screening.reload
+    assert_equal 0, screening.affinity_score
+    assert_includes screening.affinity_reasoning, "X block/mute list match"
+    assert_includes screening.affinity_reasoning, "admin review required"
+    assert_equal [{ "score" => 0, "previous_score" => nil, "delta" => nil,
+                    "scored_at" => screening.score_history.first["scored_at"],
+                    "trigger" => "block_list_match" }],
+                 screening.score_history
+  end
+
+  test "identity block match short-circuits affinity to 0 without LLM call" do
+    IdentityBlock.bust_cache!
+    IdentityBlock.create!(value: "badguy@evil.com", block_type: :email_block,
+      blocked_by: users(:admin_user), reason: "Known bad")
+
+    screening = @user.applicant_screening || @user.create_applicant_screening!(screening_status: "pending")
+    screening.update!(identity_block_matches: [
+      { "id" => 999, "value" => "badguy@evil.com", "block_type" => "email_block", "reason" => "Known bad" }
+    ])
+
+    AnthropicAdapter.any_instance.unstub(:chat)
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    service = ApplicantScreeningService.new(@user)
+    service.send(:score_affinity)
+
+    screening.reload
+    assert_equal 0, screening.affinity_score
+    assert_includes screening.affinity_reasoning, "Identity block match"
+    assert_includes screening.affinity_reasoning, "email_block: badguy@evil.com"
+  end
+
+  test "no block matches proceeds to normal LLM scoring" do
+    screening = @user.applicant_screening || @user.create_applicant_screening!(screening_status: "pending")
+    screening.update!(block_list_matches: [], identity_block_matches: [])
+
+    service = ApplicantScreeningService.new(@user)
+    service.send(:score_affinity)
+
+    screening.reload
+    assert_equal 42, screening.affinity_score, "Should use LLM score when no blocks"
+  end
+
+  test "correlate_block_list stores identity block matches" do
+    IdentityBlock.bust_cache!
+    IdentityBlock.create!(value: @user.email_address, block_type: :email_block,
+      blocked_by: users(:admin_user), reason: "Test block")
+
+    service = ApplicantScreeningService.new(@user)
+    service.send(:correlate_block_list)
+
+    screening = @user.applicant_screening.reload
+    assert_not_empty screening.identity_block_matches, "Should have identity block matches"
+    assert_equal @user.email_address, screening.identity_block_matches.first["value"]
+  end
+
+  test "rescore re-runs correlate_block_list before scoring" do
+    IdentityBlock.bust_cache!
+
+    service = ApplicantScreeningService.new(@user)
+    service.run # Initial run with no blocks — normal score
+
+    screening = @user.applicant_screening.reload
+    assert_equal 42, screening.affinity_score
+
+    # Now add an identity block and rescore
+    IdentityBlock.create!(value: @user.email_address, block_type: :email_block,
+      blocked_by: users(:admin_user), reason: "Late block")
+    IdentityBlock.bust_cache!
+
+    AnthropicAdapter.any_instance.unstub(:chat)
+    AnthropicAdapter.any_instance.expects(:chat).never
+
+    service.rescore!
+
+    screening.reload
+    assert_equal 0, screening.affinity_score, "Rescore should pick up new identity block"
+  end
 end

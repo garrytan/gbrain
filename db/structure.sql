@@ -547,7 +547,8 @@ CREATE TABLE public.applicant_screenings (
     updated_at timestamp(6) without time zone NOT NULL,
     admin_summary text,
     web_search_results jsonb,
-    score_history jsonb DEFAULT '[]'::jsonb
+    score_history jsonb DEFAULT '[]'::jsonb,
+    identity_block_matches jsonb DEFAULT '[]'::jsonb
 );
 
 
@@ -2635,6 +2636,41 @@ CREATE SEQUENCE public.highlight_sets_id_seq
 --
 
 ALTER SEQUENCE public.highlight_sets_id_seq OWNED BY public.highlight_sets.id;
+
+
+--
+-- Name: identity_blocks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.identity_blocks (
+    id bigint NOT NULL,
+    value character varying NOT NULL,
+    block_type integer DEFAULT 0 NOT NULL,
+    reason text,
+    blocked_by_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    CONSTRAINT chk_identity_blocks_block_type CHECK ((block_type = ANY (ARRAY[0, 1])))
+);
+
+
+--
+-- Name: identity_blocks_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.identity_blocks_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: identity_blocks_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.identity_blocks_id_seq OWNED BY public.identity_blocks.id;
 
 
 --
@@ -5524,6 +5560,13 @@ ALTER TABLE ONLY public.highlight_sets ALTER COLUMN id SET DEFAULT nextval('publ
 
 
 --
+-- Name: identity_blocks id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_blocks ALTER COLUMN id SET DEFAULT nextval('public.identity_blocks_id_seq'::regclass);
+
+
+--
 -- Name: incumbents id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -6430,6 +6473,14 @@ ALTER TABLE ONLY public.funnel_snapshots
 
 ALTER TABLE ONLY public.highlight_sets
     ADD CONSTRAINT highlight_sets_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: identity_blocks identity_blocks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_blocks
+    ADD CONSTRAINT identity_blocks_pkey PRIMARY KEY (id);
 
 
 --
@@ -8492,6 +8543,20 @@ CREATE UNIQUE INDEX index_highlight_sets_on_content_media_id ON public.highlight
 --
 
 CREATE INDEX index_highlight_sets_on_user_id ON public.highlight_sets USING btree (user_id);
+
+
+--
+-- Name: index_identity_blocks_on_blocked_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_identity_blocks_on_blocked_by_id ON public.identity_blocks USING btree (blocked_by_id);
+
+
+--
+-- Name: index_identity_blocks_on_value_and_block_type; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_identity_blocks_on_value_and_block_type ON public.identity_blocks USING btree (value, block_type);
 
 
 --
@@ -11230,6 +11295,14 @@ ALTER TABLE ONLY public.draft_comments
 
 
 --
+-- Name: identity_blocks fk_rails_7e39a895f2; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_blocks
+    ADD CONSTRAINT fk_rails_7e39a895f2 FOREIGN KEY (blocked_by_id) REFERENCES public.users(id);
+
+
+--
 -- Name: video_gen_sources fk_rails_804cb581ea; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -12121,6 +12194,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260317000002'),
 ('20260317000001'),
 ('20260316070105'),
+('20260316000000'),
 ('20260315221250'),
 ('20260315203330'),
 ('20260315203325'),

@@ -1,4 +1,5 @@
 class MagicLinksController < ApplicationController
+  include IdentityBlockCheckable
   allow_unauthenticated_access
   rate_limit to: 3, within: 1.minute, only: :check_email, with: -> {
     render json: { error: "Too many requests. Try again later." }, status: :too_many_requests
@@ -17,6 +18,10 @@ class MagicLinksController < ApplicationController
       new_user = User.new(email_address: email)
       if new_user.save
         new_user.update!(signup_metadata: build_signup_metadata(source: "login", channel: "login"))
+        if identity_block_enforced?(new_user)
+          redirect_to magic_link_sent_path
+          return
+        end
         user = new_user
       end
     end
@@ -77,6 +82,10 @@ class MagicLinksController < ApplicationController
         new_user = User.new(email_address: email)
         if new_user.save
           new_user.update!(signup_metadata: build_signup_metadata(source: "login", channel: "login"))
+          if identity_block_enforced?(new_user)
+            render json: { method: "magic_link", created: true }
+            return
+          end
           user = new_user
           created = true
         end
