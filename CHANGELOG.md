@@ -48,6 +48,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Mobile admin chat** — Chat panel hidden on mobile viewports to prevent layout issues; panel focus steal on page load prevented.
 - **Security: trix XSS** — Bumped `action_text-trix` 2.1.16 → 2.1.17 (GHSA-qmpg-8xg6-ph5q).
 
+## [1.26.3.1] - 2026-03-18
+
+### Fixed
+- **Dedup bookmark false flags** — Bookmark check now scoped to unresolved post notes only. Previously, any post note (including resolved ones and general comments) blocked auto-merge, requiring unnecessary admin review.
+- **Dedup merge race condition** — `merge_into!` now acquires row-level locks (`SELECT FOR UPDATE`) on both source and target bundles inside the transaction before checking merged status. Prevents concurrent ProcessJobs from double-merging the same bundle. Also adds lock + guard to admin merge path (`BundleMergeService`) for parity.
+- **Missing embedding fallback logging** — Dedup now logs when falling back to source-overlap-only matching (no embedding available), aiding debugging of coverage gaps.
+
 ## [1.26.3.0] - 2026-03-17
 
 ### Added

@@ -143,7 +143,7 @@ class BundleDedupServiceTest < ActiveSupport::TestCase
     end
   end
 
-  test "flags as merge candidate when target post is bookmarked" do
+  test "flags as merge candidate when target post has unresolved post note" do
     PostNote.create!(post: @target_post, author: users(:admin_user), body: "Good one")
 
     new_bundle = create_overlapping_bundle
@@ -158,6 +158,16 @@ class BundleDedupServiceTest < ActiveSupport::TestCase
     assert_equal @target_bundle.id, new_bundle.merge_candidate_bundle_id
     assert_not_nil new_bundle.merge_candidate_at
     assert_match(/bookmarked/, new_bundle.merge_candidate_reason)
+  end
+
+  test "auto-merges when target post has only resolved post notes" do
+    note = PostNote.create!(post: @target_post, author: users(:admin_user), body: "Reviewed")
+    note.resolve!(by: users(:admin_user))
+
+    new_bundle = create_overlapping_bundle
+    result = BundleDedupService.new(new_bundle).check!
+
+    assert result.merged?, "Should auto-merge when all post notes are resolved, got: #{result.action}"
   end
 
   test "creates BundleMergeGroup when flagging bookmarked target" do
@@ -311,6 +321,24 @@ class BundleDedupServiceTest < ActiveSupport::TestCase
 
     assert_equal false, result, "merge_into! should return false when target is already merged"
     refute new_bundle.reload.merged?, "New bundle should not be marked as merged"
+  end
+
+  test "skips merge when source was merged by another process (race condition)" do
+    new_bundle = create_overlapping_bundle
+    service = BundleDedupService.new(new_bundle)
+
+    # Simulate race: source gets merged between check! and merge_into!
+    other_target = ContentBundle.create!(
+      root_content_source: content_sources(:garry_housing_thread),
+      bundle_type: "single",
+      completeness_status: "complete",
+      published_at: 5.hours.ago
+    )
+    new_bundle.update!(merged_into: other_target, merged_at: Time.current)
+
+    result = service.send(:merge_into!, @target_bundle, "test reason")
+
+    assert_equal false, result, "merge_into! should return false when source is already merged"
   end
 
   test "writes audit log on auto-merge" do

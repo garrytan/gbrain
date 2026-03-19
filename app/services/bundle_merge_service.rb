@@ -44,6 +44,12 @@ class BundleMergeService
 
   def merge_candidate!(candidate)
     bundle = candidate.content_bundle
+    # Lock in ID order — consistent with BundleDedupService to prevent deadlocks
+    first, second = [bundle, @anchor_bundle].sort_by(&:id)
+    first.lock!
+    second.lock!
+    return if bundle.merged?  # Already handled by another process
+    return if @anchor_bundle.merged?  # Anchor was deduped into another bundle
 
     # Copy unique items (uses shared method on ContentBundle)
     copied_ids = @anchor_bundle.copy_items_from!(bundle)

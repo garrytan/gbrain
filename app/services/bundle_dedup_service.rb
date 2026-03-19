@@ -67,6 +67,8 @@ class BundleDedupService
       semantic_candidates.each do |c|
         candidates << c unless seen.include?(c.id)
       end
+    else
+      ilog "Dedup: no embedding available, using source overlap only"
     end
 
     return Result.new(action: :no_match, target_bundle: nil,
@@ -92,7 +94,7 @@ class BundleDedupService
 
     # Step 4: Check bookmark status of target's post
     target_post = target_bundle.post
-    if target_post && PostNote.where(post_id: target_post.id).exists?
+    if target_post && PostNote.where(post_id: target_post.id).unresolved.exists?
       flag_as_merge_candidate!(target_bundle, reason, best[:score])
       Result.new(action: :flagged, target_bundle: target_bundle,
                  reason: "Target Post##{target_post.id} is bookmarked. #{reason}")
@@ -220,16 +222,24 @@ class BundleDedupService
   # ═══════════════════════════════════════════════════════════════
 
   def merge_into!(target_bundle, reason)
-    # Guard against race: if target was merged between find and merge, skip
-    if target_bundle.reload.merged?
-      ilog "Dedup: target ContentBundle##{target_bundle.id} was merged by another process, skipping"
-      return false
-    end
-
-    ilog "Dedup: merging ContentBundle##{@bundle.id} into ContentBundle##{target_bundle.id}"
-
     copied_ids = nil
     ActiveRecord::Base.transaction do
+      # Lock in ID order — globally consistent ordering prevents deadlocks
+      first, second = [@bundle, target_bundle].sort_by(&:id)
+      first.lock!
+      second.lock!
+
+      if target_bundle.merged?
+        ilog "Dedup: target ContentBundle##{target_bundle.id} was merged by another process, skipping"
+        return false
+      end
+      if @bundle.merged?
+        ilog "Dedup: source ContentBundle##{@bundle.id} was merged by another process, skipping"
+        return false
+      end
+
+      ilog "Dedup: merging ContentBundle##{@bundle.id} into ContentBundle##{target_bundle.id}"
+
       copied_ids = target_bundle.copy_items_from!(@bundle)
       ilog "Dedup: copied #{copied_ids.size} unique item(s) to target bundle"
 

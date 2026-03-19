@@ -73,7 +73,7 @@ def detect_only(service, bundle, time_range)
 
     if overlap >= 0.5
       target_post = candidate.post
-      bookmarked = target_post && PostNote.where(post_id: target_post.id).exists?
+      bookmarked = target_post && PostNote.where(post_id: target_post.id).unresolved.exists?
       action = bookmarked ? :flagged : :merged
       puts "  Bundle##{bundle.id} → #{action} into Bundle##{candidate.id} " \
            "(overlap: #{(overlap * 100).round}%, post: #{target_post&.title&.truncate(50)})"
