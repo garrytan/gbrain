@@ -1,278 +1,156 @@
-# Gatekeeper
+# Gatekeeper v2
 
-Authorization where every permission check returns both a boolean and a scope.
-
-```ruby
-policy = PostsPolicy.new(user:, newsroom:)
-policy.manage.authorized?  # can they edit posts?
-policy.manage.scope        # which posts can they edit?
-policy.manage.authorize!   # raise if they can't
-```
-
-Works in controllers, chat tools, background jobs, tests. No framework dependency.
-
-## Quick look
+Role-based authorization. One policy, declarative controller gates, full introspection.
 
 ```ruby
-# Controller — uses the policy() helper from Authorizable
-policy(Post).manage.authorize!
-@posts = policy(Post).read.scope
+# Controller — declare who can access what
+class Admin::PostsController < Admin::BaseController
+  authorize :admin
+  authorize :editor, except: [:destroy]
+  authorize :author, only: [:index, :show, :create]
 
-# Anywhere — instantiate directly
-policy = PostsPolicy.new(user:, newsroom:)
-policy.manage.authorized?            # => true
-policy.manage.scope                  # => Post.where(newsroom: ...)
+  def index
+    @posts = if policy.editor?
+      Post.where(newsroom: Current.newsroom)
+    else
+      Post.where(newsroom: Current.newsroom, author: current_user)
+    end
+  end
+end
 
-# Background job
-policy = PostsPolicy.new(user: job.user, newsroom: job.newsroom)
-posts = policy.read.scope.published
+# Policy — just tells you the role
+policy = NewsroomPolicy.new(user: current_user, newsroom: Current.newsroom)
+policy.role          # => :editor
+policy.editor?       # => true (cascading: admin is also an editor)
+policy.authorized?(:editor, :admin)  # => true (strict match)
 ```
 
 ## Architecture
 
 ```
-┌───────────┐  policy   ┌──────────────┐
-│   Model   │──────────▶│   Registry   │
-│   Post    │ registers │ Post → Posts │
-└───────────┘           └──────┬───────┘
-                               │ lookup
-                               ▼            ┌────────────┐
-                        ┌─────────────┐────▶│   Action   │
-                        │   Policy    │     │ .authorized?│
-                        │ PostsPolicy │     │ .scope     │
-                        └─────────────┘     │ .authorize!│
-                                            └────────────┘
+┌───────────────────────────────────────────────────────┐
+│                    Gatekeeper v2                       │
+│                                                       │
+│  NewsroomPolicy        "what role does this user      │
+│    .role               have in this newsroom?"        │
+│    .admin? .editor? .author?                          │
+│    .super_admin?                                      │
+│    .authorized?(:editor, :admin)                      │
+│                                                       │
+│  authorize :editor     class method on controllers    │
+│                        1. registers in Registry       │
+│                        2. installs before_action      │
+│                                                       │
+│  Registry              enumerable, queryable          │
+│    .for(:editor)       "what can editors do?"         │
+│    .controllers        "what controllers are gated?"  │
+│    .for_source(ctrl)   "what roles does this need?"   │
+│                                                       │
+│  Permission            value object in registry       │
+│    .roles .source .actions .file .line                │
+└───────────────────────────────────────────────────────┘
 ```
 
 Three concepts:
 
-1. **Policy** — the foundation. Pure Ruby class. Takes `user:` and `newsroom:`,
-   answers "can they?" and "what can they see?" Returns Action objects.
-   Works everywhere: controllers, chat tools, jobs, tests.
+1. **NewsroomPolicy** — single policy. Looks up the user's role from their
+   `NewsroomMembership` and provides boolean helpers. Pure Ruby, no Rails dependency.
 
-2. **Registry** — maps AR models to policies. Built when models declare
-   `policy PostsPolicy`. Accepts instances, classes, and relations. Strict
-   lookup — missing registration is a hard error.
+2. **Authorizable** — controller concern. `authorize :editor` registers the
+   permission in the Registry and installs a `before_action` that enforces it.
+   Also provides the `policy` helper (no arguments).
 
-3. **Action** — immutable value object returned by every policy method.
-   Bundles `.authorized?` (boolean), `.scope` (ActiveRecord relation),
-   and `.authorize!` (raise or return self).
+3. **Registry** — enumerable collection of `Permission` value objects. Query by
+   role, source, or type. Used for auditing and introspection.
 
-Policies never depend on `Current` or any framework. Controllers use the
-`policy()` helper from `Authorizable` which wires in `current_user` and
-`Current.newsroom`. Jobs and chat tools instantiate policies directly.
-
-## The defaults
-
-Most admin resources follow the same pattern:
+## Roles
 
 ```
-read    = contributor and above
-write   = author and above
-manage  = editor and above
-admin   = owner and above
-scope   = Model.where(newsroom:)
+admin > editor > author
 ```
 
-These four permission levels cover every admin page. You only write code for
-the exceptions.
+| | Author | Editor | Admin | Super Admin |
+|---|---|---|---|---|
+| Read all posts | own only | yes | yes | all newsrooms |
+| Create posts | yes | yes | yes | yes |
+| Update posts | own only | yes | yes | yes |
+| Delete posts | no | no | yes | yes |
+| Manage memberships | no | no | yes | yes |
 
-## Defining a policy
+**Super admin** = `user.admin?` flag. Bypasses all role checks.
 
-A policy is just rules and a scope:
+**Cascading checks** — `admin?` implies `editor?` implies `author?`. Use these
+for controller logic like `if policy.editor?`.
 
-```ruby
-# app/policies/posts_policy.rb
-class PostsPolicy < NewsroomPolicy
-  def scope = Post.where(newsroom:)
-end
-```
+**Strict matching** — `authorized?(:editor)` only matches the `:editor` role
+(plus super_admin bypass). Used by the `authorize` before_action.
 
-The model registers itself with the policy:
-
-```ruby
-# app/models/post.rb
-class Post < ApplicationRecord
-  policy PostsPolicy
-end
-```
-
-That's it. `NewsroomPolicy` provides the four default permission levels.
-Each returns an `Action` with `.authorized?`, `.scope`, and `.authorize!`.
-The `policy` call registers `Post → PostsPolicy` in the registry.
-
-### Overriding a threshold
-
-Posts require an editor to create (not just an author):
-
-```ruby
-class PostsPolicy < NewsroomPolicy
-  def scope = Post.where(newsroom:)
-
-  def write = action(:editor)
-end
-```
-
-### Disabling an action
-
-Elections are read-only in admin:
-
-```ruby
-class ElectionsPolicy < NewsroomPolicy
-  def scope = Election.where(newsroom:)
-
-  def write = denied
-  def admin = denied
-end
-```
-
-### Feature gates
-
-Policies can check outlet features:
-
-```ruby
-class ElectionsPolicy < NewsroomPolicy
-  def scope = Election.where(newsroom:)
-
-  def enabled? = feature_enabled?(:elections)
-end
-```
-
-`enabled?` defaults to `true`. `feature_enabled?` checks the newsroom's
-outlet feature list. If the outlet has no feature list, everything is enabled.
-
-## The policy hierarchy
-
-```
-Gatekeeper::Policy          # pure Ruby, no Rails — lives in lib/
-  └─ NewsroomPolicy         # default thresholds for newsroom-scoped models
-       ├─ PostsPolicy       # def scope = Post.where(newsroom:)
-       ├─ StoriesPolicy     # def scope = Story.where(newsroom:)
-       └─ ElectionsPolicy   # def write = denied; def admin = denied
-```
-
-Shared behavior goes on an intermediate class:
-
-```ruby
-class ContentPolicy < NewsroomPolicy
-  def write = action(:editor)
-end
-
-class PostsPolicy < ContentPolicy
-  def scope = Post.where(newsroom:)
-end
-
-class StoriesPolicy < ContentPolicy
-  def scope = Story.where(newsroom:)
-end
-```
-
-## Model registration
-
-Models declare their policy with a one-liner:
-
-```ruby
-class Post < ApplicationRecord
-  policy PostsPolicy
-end
-```
-
-The `policy` call is provided by `Gatekeeper::Model`, an ActiveRecord concern
-included in `ApplicationRecord`. Only AR models can register — this is
-intentional. The registry maps models to policies, not controllers or
-arbitrary classes.
-
-## The Registry
-
-The registry resolves models, instances, and relations to policies:
-
-```ruby
-Gatekeeper.policy_for(Post)              # => PostsPolicy (class)
-Gatekeeper.policy_for(Post.first)        # => PostsPolicy (instance)
-Gatekeeper.policy_for(Post.where(...))   # => PostsPolicy (relation)
-```
-
-Missing registration is a hard error, not a silent nil.
-
-## Controller integration
-
-Controllers use the `policy()` helper from the `Authorizable` concern:
+## The `authorize` class method
 
 ```ruby
 class Admin::PostsController < Admin::BaseController
-  before_action :authorize_post_create, only: [:create]
-  before_action :authorize_post_update, only: [:update, :approve, :reject]
-  before_action :authorize_post_destroy, only: [:destroy]
-
-  def index
-    @posts = policy(Post).read.scope.newest_first
-  end
-
-  def update
-    policy(Post).manage.authorize!
-    @post.update!(post_params)
-  end
-
-  private
-
-  def posts_scope = policy(Post).read.scope
-
-  def authorize_post_create  = policy(Post).write.authorize!
-  def authorize_post_update  = policy(Post).manage.authorize!
-  def authorize_post_destroy = policy(Post).admin.authorize!
+  authorize :admin                          # admins can do everything
+  authorize :editor, except: [:destroy]     # editors can do all except destroy
+  authorize :author, only: [:index, :show]  # authors can view
 end
 ```
 
-`Authorizable` provides:
-- `policy(model_or_record)` — resolves via registry, injects `current_user` + `Current.newsroom`
-- `rescue_from Gatekeeper::NotAuthorizedError` — redirects with flash alert
+Multiple `authorize` calls are **additive** (OR). For a given action, the user
+passes if they match ANY applicable declaration.
 
-### Using policies outside controllers
+Options:
+- `only:` — restrict to specific actions
+- `except:` — exclude specific actions
 
-Jobs, chat tools, and other contexts instantiate policies directly:
+## Scoping
+
+Scoping is the controller's job, not the policy's:
 
 ```ruby
-# Background job
-policy = PostsPolicy.new(user: job.user, newsroom: job.newsroom)
-policy.write.authorize!
-
-# Chat tool
-policy = PostsPolicy.new(user: current_user, newsroom: Current.newsroom)
-if policy.write.authorized?
-  post = policy.write.scope.new(title: "Draft from chat")
-  post.save!
+def posts_scope
+  if policy.editor?
+    Post.where(newsroom: Current.newsroom)
+  else
+    Post.where(newsroom: Current.newsroom, author: current_user)
+  end
 end
 ```
 
-## The Action object
+## Feature gates
 
-Every policy method returns an `Action`:
-
-```ruby
-action = policy.manage
-action.authorized?  # => true (can they?)
-action.scope        # => Post.where(newsroom: ...) (what can they see?)
-action.authorize!   # => returns self, or raises NotAuthorizedError
-```
-
-Immutable value object. Cheap to create, safe to pass around, useful in views:
+Feature gates live in controllers, not policies:
 
 ```ruby
-# Controller — resolve once
-@can_edit = policy(Post).manage.authorized?
-
-# View — use N times, zero queries
-<%= link_to "Edit", edit_path(post) if @can_edit %>
+class Admin::ElectionsController < Admin::BaseController
+  authorize :editor, :admin
+  before_action { require_feature!(:elections) }
+end
 ```
 
-## Role hierarchy
+`require_feature!` is provided by `Authorizable`.
 
-```
-owner > editor > author > contributor
+## Using the policy outside controllers
+
+```ruby
+policy = NewsroomPolicy.new(user: job.user, newsroom: job.newsroom)
+policy.editor?       # => true
+policy.role          # => :editor
+policy.authorized?(:editor)  # => true
 ```
 
-`action(:editor)` authorizes editors, owners, and system admins. System admins
-bypass role checks but still get newsroom-scoped results.
+## Registry introspection
+
+```ruby
+# What can editors do?
+Gatekeeper.permissions_for(:editor).each do |p|
+  puts "#{p.source} #{p.actions} #{p.file}:#{p.line}"
+end
+
+# What roles does PostsController require?
+Gatekeeper.registry.for_source(Admin::PostsController).each do |p|
+  puts "#{p.roles} #{p.actions}"
+end
+```
 
 ## Testing
 
@@ -280,90 +158,71 @@ Test helpers in `test/test_helpers/gatekeeper_test_helper.rb`:
 
 ```ruby
 # Policy unit tests
-test "editor can manage posts" do
-  assert_authorized @editor, Post, :manage
+test "editor cascades to author" do
+  user = create_member(@gl, role: :editor)
+  assert policy_for(user).author?
 end
 
-test "author cannot manage posts" do
-  refute_authorized @author, Post, :manage
-end
+# Role assertion
+assert_role @editor, :editor
 
 # Integration tests — assert denied access
-test "contributor cannot create posts" do
-  sign_in_as @contributor
+test "author cannot destroy posts" do
+  sign_in_as @author
   switch_to_newsroom @gl
-  assert_denied { post admin_posts_path, params: { post: { title: "x" } } }
+  assert_denied { delete admin_post_path(@post) }
 end
 
-# Direct policy instantiation (no helpers needed)
-test "scope returns posts for the newsroom" do
-  policy = PostsPolicy.new(user: @admin, newsroom: @gl)
-  assert_equal Post.where(newsroom: @gl).to_sql, policy.scope.to_sql
-end
+# Assert all actions are gated
+assert_all_actions_gated Admin::PostsController
 ```
 
 Available helpers:
-- `policy_as(user, model, newsroom:)` — build a policy
-- `assert_authorized(user, model, level, newsroom:)` — assert permission granted
-- `refute_authorized(user, model, level, newsroom:)` — assert permission denied
-- `assert_denied { ... }` — assert request redirected with access denied flash
-- `switch_to_newsroom(newsroom)` — switch admin newsroom context
-- `create_member(newsroom, role:)` — create a user with a newsroom membership
+
+| Helper | Purpose |
+|--------|---------|
+| `policy_for(user, newsroom:)` | Build a NewsroomPolicy |
+| `assert_role(user, role, newsroom:)` | Assert user has specific role |
+| `assert_denied { ... }` | Assert request redirected with access denied flash |
+| `assert_all_actions_gated(controller)` | Assert all actions covered by authorize |
+| `switch_to_newsroom(newsroom)` | Switch admin newsroom context |
+| `create_member(newsroom, role:)` | Create a user with a newsroom membership |
 
 ## File layout
 
 ```
 lib/
-  gatekeeper.rb               # module + registry singleton + error classes
+  gatekeeper.rb               # module + registry singleton + error class
   gatekeeper/
-    policy.rb                 # Gatekeeper::Policy base class
-    action.rb                 # Gatekeeper::Action value object
-    registry.rb               # Gatekeeper::Registry (model → policy map)
-    model.rb                  # Gatekeeper::Model concern (AR registration)
+    permission.rb             # value object: roles, source, actions, file, line
+    registry.rb               # enumerable Permission collection, chainable queries
 
 app/
-  policies/                   # one per domain
-    newsroom_policy.rb        # common base for newsroom-scoped policies
-    posts_policy.rb
+  policies/
+    newsroom_policy.rb        # single policy: role lookup + boolean helpers
 
   controllers/
     concerns/
-      authorizable.rb         # policy() helper + error rescue
+      authorizable.rb         # authorize class method + policy helper + enforcement
 ```
-
-`lib/gatekeeper/` is pure Ruby — no Rails dependency. `app/` is the Rails glue.
 
 ## Design decisions
 
-**Actions return objects, not booleans.** `policy.write` gives you both the
-permission check and the scoped query. One call, one object, both answers.
+**One policy, not one-per-model.** All newsroom-scoped models follow the same
+role hierarchy. Per-model policies were identical except for scope — and scope
+is the controller's job.
 
-**Four permission levels, not five.** Read/write/manage/admin maps cleanly to
-contributor/author/editor/owner. CRUD's five actions (index, show, create, update,
-destroy) collapse into four levels because index and show are both "read."
+**Declarative controller gates.** `authorize :editor` is greppable, auditable,
+and registered for introspection. No hidden `before_action` methods to trace.
 
-**Models own the registration, not policies.** `Post` declares `policy PostsPolicy`,
-which registers the mapping. Policies don't know or care what models use them.
-Multiple models can share one policy. Only AR models can register — enforced by
-the `Gatekeeper::Model` concern.
+**Cascading vs strict.** `editor?` cascades (admin is also an editor) for
+controller logic. `authorized?(:editor)` is strict for enforcement. Both are
+useful, neither is surprising.
 
-**Registry resolves any input.** Pass a class, an instance, or a relation —
-the registry figures out the model class and finds the policy. Resolution logic
-lives in one place, not scattered across callers.
+**Scoping in controllers.** "Authors see their posts, editors see all" is
+controller-level routing logic, not policy logic. Keeping it in the controller
+makes it visible at the point of use.
 
-**Plain methods, not DSLs.** `def scope = Post.where(newsroom:)` is a regular
-Ruby method. Override it, test it, no magic.
-
-**No wrapper classes.** Controllers call `policy(Post).manage.authorize!` directly.
-No Ability class, no method_missing, no DSL layer between the caller and the
-policy. Every permission check traces directly to a policy method.
-
-**Sane defaults, predictable overrides.** `NewsroomPolicy` defines the common
-case. Override one method to change one threshold. `denied` to lock it down.
-
-**Strict registry.** Missing registration is a hard error, not a silent nil.
-A security auditor can inspect the registry and see every model-to-policy mapping.
-
-**Scope is the primary mechanism.** The scope determines what records are visible.
-`.authorized?` is derived from the same role check — if you have the role, the
-scope is live; if not, `Model.none`. One source of truth.
+**No Action objects.** The old system returned `Action` objects bundling booleans
+with scopes. In practice, the boolean and the scope were always used separately.
+The policy now returns simple booleans; scoping is explicit in the controller.
