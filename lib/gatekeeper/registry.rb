@@ -1,20 +1,27 @@
 # frozen_string_literal: true
 
 class Gatekeeper::Registry
-  def initialize
-    @map = {}
+  include Enumerable
+
+  def initialize(permissions = [])
+    @permissions = permissions
   end
 
-  def register(model, policy)
-    @map[model] = policy
+  def register(permission)
+    @permissions << permission
   end
 
-  def policy_for(model_or_record)
-    klass = case model_or_record
-            when Class then model_or_record
-            when ActiveRecord::Relation then model_or_record.klass
-            else model_or_record.class
-    end
-    @map.fetch(klass) { raise Gatekeeper::NoPolicyError, "No policy registered for #{klass}" }
+  def each(&) = @permissions.each(&)
+
+  def for(*roles)
+    role_set = Set.new(roles.map(&:to_sym))
+    self.class.new(select { |p| p.roles.intersect?(role_set) })
+  end
+
+  def controllers = self.class.new(select { |p| p.source_type == :controller })
+  def jobs        = self.class.new(select { |p| p.source_type == :job })
+
+  def for_source(source)
+    self.class.new(select { |p| p.source == source })
   end
 end
