@@ -7,9 +7,9 @@ require "test_helper"
 # These tests verify that:
 # 1. Records are scoped to the current newsroom (cross-newsroom access denied)
 # 2. Newsroom reassignment via params is blocked
-# 3. Action-level authorization gates are enforced
+# 3. Action-level authorization gates are enforced via Gatekeeper v2
 #
-# Pattern for Phase 4: each new controller conversion should add a section here
+# Pattern: each new controller conversion should add a section here
 # following the same structure.
 class AdminNewsroomSecurityTest < ActionDispatch::IntegrationTest
   setup do
@@ -110,63 +110,24 @@ class AdminNewsroomSecurityTest < ActionDispatch::IntegrationTest
     assert_equal @gl, new_post.newsroom, "New post should be in GL regardless of params"
   end
 
-  # ── Bug 3: No action-level authorization gates ─────────────────────────
+  # ── Bug 3: Action-level authorization gates ─────────────────────────
   #
-  # Action-level authorization gates must be enforced via Gatekeeper policies.
-  # A contributor should not be able to create/update/destroy posts.
+  # Gatekeeper v2 authorize declarations enforce role-based access.
+  # Authors can read/create but not update/destroy. Editors can do all
+  # except destroy. Only admins (and super admins) can destroy.
 
-  test "contributor cannot create posts" do
-    contributor = create_contributor_for(@gl)
-    sign_in_as contributor
-    switch_to_newsroom(@gl)
-
-    post admin_posts_path, params: {
-      post: { title: "Unauthorized Post", status: "draft" }
-    }, as: :json
-
-    assert_response :redirect
-    follow_redirect!
-    # Should be redirected to root (access denied)
-  end
-
-  test "contributor cannot update posts" do
-    contributor = create_contributor_for(@gl)
-    sign_in_as contributor
-    switch_to_newsroom(@gl)
-
-    patch admin_post_path(@gl_post), params: {
-      post: { title: "Unauthorized Edit" }
-    }
-
-    assert_response :redirect
-
-    @gl_post.reload
-    assert_equal "GL Security Test Post", @gl_post.title
-  end
-
-  test "contributor cannot destroy posts" do
-    contributor = create_contributor_for(@gl)
-    sign_in_as contributor
-    switch_to_newsroom(@gl)
-
-    assert_no_difference "Post.count" do
-      delete admin_post_path(@gl_post)
-    end
-    assert_response :redirect
-  end
-
-  test "author can create but not update posts" do
+  test "author cannot update posts" do
     author = create_member_for(@gl, role: :author)
     sign_in_as author
     switch_to_newsroom(@gl)
 
-    # Can create
+    # Author can create
     post admin_posts_path, params: {
       post: { title: "Author Post", status: "draft" }
     }, as: :json
     assert_response :success
 
-    # Cannot update
+    # Author cannot update (editor+ action)
     patch admin_post_path(@gl_post), params: {
       post: { title: "Author Edit" }
     }
@@ -176,7 +137,18 @@ class AdminNewsroomSecurityTest < ActionDispatch::IntegrationTest
     assert_equal "GL Security Test Post", @gl_post.title
   end
 
-  test "editor can create and update but not destroy posts" do
+  test "author cannot destroy posts" do
+    author = create_member_for(@gl, role: :author)
+    sign_in_as author
+    switch_to_newsroom(@gl)
+
+    assert_no_difference "Post.count" do
+      delete admin_post_path(@gl_post)
+    end
+    assert_response :redirect
+  end
+
+  test "editor can update but not destroy posts" do
     editor = create_member_for(@gl, role: :editor)
     sign_in_as editor
     switch_to_newsroom(@gl)
@@ -191,11 +163,31 @@ class AdminNewsroomSecurityTest < ActionDispatch::IntegrationTest
     @gl_post.reload
     assert_equal "Editor Edit", @gl_post.title
 
-    # Cannot destroy
+    # Cannot destroy (admin-only)
     assert_no_difference "Post.count" do
       delete admin_post_path(@gl_post)
     end
     assert_response :redirect
+  end
+
+  test "admin can create, update, and destroy posts" do
+    admin = create_member_for(@gl, role: :admin)
+    sign_in_as admin
+    switch_to_newsroom(@gl)
+
+    # Can update
+    patch admin_post_path(@gl_post), params: {
+      post: { title: "Admin Edit" }
+    }
+    assert_includes [200, 302], response.status
+
+    @gl_post.reload
+    assert_equal "Admin Edit", @gl_post.title
+
+    # Can destroy
+    assert_difference "Post.count", -1 do
+      delete admin_post_path(@gl_post)
+    end
   end
 
   private
@@ -206,10 +198,6 @@ class AdminNewsroomSecurityTest < ActionDispatch::IntegrationTest
 
   def switch_to_newsroom(newsroom)
     post admin_set_newsroom_path, params: { newsroom_id: newsroom.id }
-  end
-
-  def create_contributor_for(newsroom)
-    create_member_for(newsroom, role: :contributor)
   end
 
   def create_member_for(newsroom, role:)

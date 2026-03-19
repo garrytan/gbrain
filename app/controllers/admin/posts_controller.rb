@@ -1,13 +1,22 @@
 class Admin::PostsController < Admin::BaseController
   include GenerationStalenessDetector
 
+  authorize :admin
+  authorize :editor, except: [:destroy]
+  authorize :author, only: [:index, :show, :pending, :archived, :rejected,
+                            :published, :generating_failed, :create,
+                            :generate_from_urls, :generation_status,
+                            :pinned_positions, :bookmark, :unbookmark,
+                            :update_bookmark, :media_status,
+                            :concept_generation_status, :render_media_card,
+                            :preview, :rendered_media, :caption_status,
+                            :search_sources, :search_sources_status,
+                            :review_link, :writer_chat, :fact_check]
+
   layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
   after_action :bust_nav_cache, only: %i[approve reject unreject reingest_all_failed]
 
   before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :bookmark, :unbookmark, :update_bookmark, :regenerate, :reingest, :reclassify, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check, :review_link, :writer_chat, :execute_writer_plan]
-  before_action :authorize_post_create, only: [:create, :generate_from_urls]
-  before_action :authorize_post_update, only: [:update, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :regenerate, :reingest, :reclassify, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :generate_image_concepts, :generate_image, :generate_fact_check, :apply_fact_check, :execute_writer_plan]
-  before_action :authorize_post_destroy, only: [:destroy]
   before_action :load_bookmark_metadata, only: [:index, :pending, :archived, :rejected, :published, :show, :edit]
 
   def index
@@ -1405,12 +1414,8 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def posts_scope
-    policy(Post).read.scope
+    policy.editor.scope(Post, owned_by: :author)
   end
-
-  def authorize_post_create  = policy(Post).write.authorize!
-  def authorize_post_update  = policy(Post).manage.authorize!
-  def authorize_post_destroy = policy(Post).admin.authorize!
 
   def set_post
     # Look up globally (slug/permaslug needs full table), then verify newsroom scope.
