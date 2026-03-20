@@ -283,7 +283,7 @@ class TweetEmbedRenderer
 
     # Render a static fallback card for deleted/unavailable tweets
     def render_fallback_card(tweet_data, url)
-      text = ERB::Util.html_escape(tweet_data[:text] || "Tweet unavailable")
+      text = ERB::Util.html_escape(CGI.unescapeHTML(tweet_data[:text] || "Tweet unavailable"))
       body = <<~BODY.strip
         <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 8px;">
           <span class="tweet-card-secondary" style="font-size: 13px;">Archived tweet</span>
@@ -361,6 +361,9 @@ class TweetEmbedRenderer
     #
     # hide_quote_url: a t.co URL pointing to the rendered quote card — strip it entirely
     def linkify_tweet_text(text, entities_urls: nil, entities_mentions: nil, hide_quote_url: nil)
+      # X API returns text with HTML entities pre-encoded (&gt;, &amp;, etc.)
+      # Decode first so our html_escape doesn't double-encode them.
+      text = CGI.unescapeHTML(text.to_s)
       return ERB::Util.html_escape(text) if entities_urls.blank? && entities_mentions.blank?
 
       working = text.dup
@@ -863,7 +866,7 @@ class TweetEmbedRenderer
     end
 
     def render_with_fallback_content(tweet_data, escaped_url, data_attrs)
-      text = ERB::Util.html_escape(tweet_data[:text] || "")
+      text = ERB::Util.html_escape(CGI.unescapeHTML(tweet_data[:text] || ""))
       username = ERB::Util.html_escape(tweet_data[:author_username] || "")
       author_name = ERB::Util.html_escape(tweet_data[:author_name].presence || username)
       date = tweet_data[:tweeted_at]&.strftime("%B %d, %Y") || ""

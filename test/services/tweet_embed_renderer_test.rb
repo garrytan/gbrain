@@ -1067,6 +1067,21 @@ class TweetEmbedRendererTest < ActiveSupport::TestCase
     refute_includes result, "<script>"
   end
 
+  test "linkify_tweet_text decodes HTML entities from X API before escaping" do
+    # X API returns text with pre-encoded entities (&gt;, &amp;, etc.)
+    text = "&gt; @RoKhanna\n&gt; &quot;anti-elite&quot;\n&gt; $609M of trades &amp; more"
+
+    result = TweetEmbedRenderer.send(:linkify_tweet_text, text)
+
+    # Entities should be decoded then re-escaped (not double-escaped)
+    assert_includes result, "&gt;"
+    refute_includes result, "&amp;gt;"
+    assert_includes result, "&amp;"
+    refute_includes result, "&amp;amp;"
+    assert_includes result, "&quot;"
+    refute_includes result, "&amp;quot;"
+  end
+
   test "linkify_tweet_text HTML-escapes text segments between entities" do
     text = "Hello <b>world</b> https://t.co/abc"
     entities_urls = [{ "url" => "https://t.co/abc", "expanded_url" => "https://example.com", "display_url" => "example.com" }]

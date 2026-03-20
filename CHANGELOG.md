@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.26.6.1] - 2026-03-19
+
+### Fixed
+- **Tweet embed double-escaping** — X API returns tweet text with pre-encoded HTML entities (`&gt;`, `&amp;`). Our renderer was escaping them again, showing literal `&gt;` instead of `>`. Added `CGI.unescapeHTML` decode before `html_escape` in all three tweet text rendering paths.
+
 ## [1.26.6.0] - 2026-03-19
 
 ### Changed
