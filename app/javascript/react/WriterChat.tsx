@@ -228,6 +228,28 @@ function WriterChat({
       for (const { event, data } of final.events) {
         if (event === 'done' && (data as any).html) {
           dispatch({ type: 'DONE', html: (data as any).html });
+          // Refresh messages + plan from server (same as main done handler)
+          try {
+            const resp = await fetch(`/chat/conversations/${conversationId}.json`, {
+              headers: { 'Accept': 'application/json' },
+            });
+            if (resp.ok) {
+              const convData = await resp.json();
+              if (convData.messages) {
+                setMessages(convData.messages);
+                const lastMsg = convData.messages[convData.messages.length - 1];
+                if (lastMsg && lastMsg.role === 'assistant') {
+                  dispatch({ type: 'DONE_FETCHED' });
+                }
+              }
+              if (convData.edit_plan) {
+                setEditPlan(convData.edit_plan);
+                setActiveTab('notes');
+              }
+            }
+          } catch (fetchErr) {
+            console.error('[WriterChat] fetchLatestState failed:', fetchErr);
+          }
         }
       }
     } catch (err) {
@@ -384,7 +406,7 @@ function WriterChat({
                   </div>
                 </div>
               ) : msg.html ? (
-                <div dangerouslySetInnerHTML={{ __html: msg.html }} />
+                <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(msg.html) }} />
               ) : (
                 <div className="chat-message text-earth-dark"
                      dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }} />
@@ -402,7 +424,7 @@ function WriterChat({
 
           {/* Done HTML — replaces streaming with server-rendered version */}
           {streaming.doneHtml && !streaming.isStreaming && (
-            <div dangerouslySetInnerHTML={{ __html: streaming.doneHtml }} />
+            <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(streaming.doneHtml) }} />
           )}
 
           {/* Streaming indicator */}

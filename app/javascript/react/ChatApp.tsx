@@ -4,6 +4,7 @@ import { ModelSelector, getDefaultSelection } from './ModelSelector';
 import type { ModelSelection } from './ModelSelector';
 import { TokenDisplay, accumulateUsage } from './TokenDisplay';
 import type { TokenUsage } from './TokenDisplay';
+import DOMPurify from 'dompurify';
 import { CopyBar } from './CopyBar';
 import { useHashSelection } from './shared/useHashSelection';
 import {
@@ -432,6 +433,32 @@ function ChatApp({
       for (const { event, data } of final.events) {
         if (event === 'done' && (data as { html?: string }).html) {
           dispatch({ type: 'DONE', html: (data as { html: string }).html });
+          // Refresh conversation from server (same as main done handler)
+          try {
+            const convRes = await fetch(`/chat/conversations/${currentId}.json`, {
+              headers: { 'Accept': 'application/json' },
+            });
+            const convData = await convRes.json();
+            if (convData.messages) {
+              setMessages(convData.messages);
+              const lastMsg = convData.messages[convData.messages.length - 1];
+              if (lastMsg && lastMsg.role === 'assistant') {
+                if (streamingTokenUsageRef.current) {
+                  setTokenUsages((prev) => ({ ...prev, [lastMsg.id]: streamingTokenUsageRef.current! }));
+                }
+                dispatch({ type: 'DONE_FETCHED' });
+              }
+            }
+            if (convData.conversation?.title) {
+              setConversations((prev) =>
+                prev.map((c) =>
+                  c.id === currentId ? { ...c, title: convData.conversation.title, message_count: convData.conversation.message_count } : c
+                )
+              );
+            }
+          } catch {
+            // Non-critical: doneHtml is still showing as fallback
+          }
         }
       }
     } catch (err) {
@@ -692,7 +719,7 @@ function ChatApp({
 
           {/* Done HTML — replaces streaming content with server-rendered version */}
           {doneHtml && !isStreaming && (
-            <div className="max-w-[80%]" dangerouslySetInnerHTML={{ __html: doneHtml }} />
+            <div className="max-w-[80%]" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(doneHtml) }} />
           )}
 
           {/* Loading dots */}

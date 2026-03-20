@@ -438,7 +438,7 @@ export function UserMessage({ content, initial }: { content: string; initial: st
 export function AssistantMessage({ message, isAdmin }: { message: Message; isAdmin: boolean }) {
   // Server-rendered HTML includes cards, tweets, citations, tool cards — use it directly
   if (message.html) {
-    return <div dangerouslySetInnerHTML={{ __html: message.html }} />;
+    return <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(message.html) }} />;
   }
 
   // Fallback: client-side markdown (should rarely happen)

@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.26.7.0] - 2026-03-19
+
+### Fixed
+- **Chat XSS regression** — PR #579 removed `DOMPurify.sanitize()` from all `dangerouslySetInnerHTML` render sites in ChatApp, WriterChat, and chatUtils. Restored sanitization on `msg.html`, `doneHtml`, and `AssistantMessage`.
+- **Stale state on buffer-flush stream termination** — When SSE stream terminates mid-chunk, the buffer-flush done path now triggers a server fetch to refresh messages, edit_plan, and conversation title (same as the main done handler).
+
 ## [1.26.6.1] - 2026-03-19
 
 ### Fixed
