@@ -3767,7 +3767,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_includes post_json["body"], "## A Bold Claim"
   end
 
-  test "writer_chat topbar shows Editor Mode label" do
+  test "writer_chat topbar does not show Editor Mode label" do
     post = Post.create!(
       title: "Label Test Post", status: "draft", author: @admin,
       structured_content: { "body" => "Body text." }
@@ -3776,10 +3776,10 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     get writer_chat_admin_post_path(post)
     assert_response :success
 
-    # The topbar label should say "Editor Mode"
+    # Editor Mode label was removed — verify it's gone
     doc = Nokogiri::HTML(response.body)
     label = doc.at_css(".wc-topbar .label")
-    assert_equal "Editor Mode", label&.text&.strip
+    assert_nil label, "Editor Mode label should not be present"
   end
 
   test "execute_writer_plan rejects when no plan exists" do

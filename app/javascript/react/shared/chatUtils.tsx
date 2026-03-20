@@ -466,13 +466,13 @@ export function StreamingMessage({ blocks, mode }: { blocks: StreamingBlock[]; m
   const renderThinkingBlock = (block: StreamingBlock, i: number) => {
     if (block.type === 'model_thinking' && 'content' in block && block.content) {
       return (
-        <div key={i} className="text-hills/70 text-[13px] [&_p]:m-0 [&_p]:mb-1"
+        <div key={i} className="text-hills/70 text-sm [&_p]:m-0 [&_p]:mb-1"
              dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
       );
     }
     if (block.type === 'thinking' && 'content' in block) {
       return (
-        <div key={i} className="text-hills italic text-[13px] [&_p]:m-0 [&_p]:mb-1"
+        <div key={i} className="text-hills italic text-sm [&_p]:m-0 [&_p]:mb-1"
              dangerouslySetInnerHTML={{ __html: renderMarkdown(block.content) }} />
       );
     }

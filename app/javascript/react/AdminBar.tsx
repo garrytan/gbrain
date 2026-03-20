@@ -1812,7 +1812,7 @@ The author is John Smith, not Jane Doe
 https://x.com/garrytan/status/123456
 Make the tone more measured`}
                   className="w-full text-sm p-3 rounded bg-white/10 border border-white/20 text-white placeholder-white/40 resize-vertical"
-                  style={{ fieldSizing: 'content' as any, minHeight: '8rem', overflowWrap: 'break-word' }}
+                  style={{ fieldSizing: 'content' as any, minHeight: '8rem', maxHeight: '60vh', overflowY: 'auto', overflowWrap: 'break-word' }}
                   disabled={isGenerating}
                 />
 

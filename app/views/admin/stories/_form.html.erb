@@ -21,7 +21,7 @@
 
   <div>
     <%= f.label :revision_instructions, class: "block text-sm font-medium text-slate-700 mb-1" %>
-    <%= f.text_area :revision_instructions, rows: 3, placeholder: "Optional: Instructions for LLM regeneration...", class: "w-full border rounded p-2 border-slate-200 text-sm" %>
+    <%= f.text_area :revision_instructions, rows: 3, placeholder: "Optional: Instructions for LLM regeneration...", class: "w-full border rounded p-2 border-slate-200 text-sm bg-white", style: "max-height: 70vh; overflow-y: auto;", data: { controller: "autoresize" } %>
   </div>
 
   <div class="flex gap-2">

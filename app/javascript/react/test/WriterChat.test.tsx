@@ -3,11 +3,13 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import React from 'react';
 
 // ─── WriterChat component tests ───────────────────────────────────
-// Tests for the Writer Chat artifacts feature:
+// Tests for the Writer Chat feature:
 //   - Tab hiding when no body (outline-only mode)
 //   - Research view structured rendering
 //   - EditNoteCard type labels including revise_research
 //   - Button label changes for outline-only mode
+//   - Streaming mode passthrough
+//   - Mobile responsive layout
 
 describe('WriterChat', () => {
   let WriterChat: any;
@@ -21,9 +23,18 @@ describe('WriterChat', () => {
     vi.mock('dompurify', () => ({
       default: { sanitize: (s: string) => s },
     }));
-    // Mock ChatApp imports (parseSSEChunk + StreamingMessage)
-    vi.mock('../ChatApp', () => ({
+    // Mock shared chatUtils imports
+    vi.mock('../shared/chatUtils', () => ({
       parseSSEChunk: vi.fn(),
+      streamingReducer: (state: any, action: any) => {
+        switch (action.type) {
+          case 'STREAM_START':
+            return { isStreaming: true, blocks: [], mode: 'thinking', doneHtml: null, error: null };
+          default:
+            return state || { isStreaming: false, blocks: [], mode: 'thinking', doneHtml: null, error: null };
+        }
+      },
+      INITIAL_STREAMING_STATE: { isStreaming: false, blocks: [], mode: 'thinking', doneHtml: null, error: null },
       StreamingMessage: ({ blocks, mode }: { blocks: any[]; mode: string }) => (
         <div data-testid="streaming-message" data-mode={mode}>{blocks.length} blocks</div>
       ),
@@ -38,7 +49,9 @@ describe('WriterChat', () => {
     messages: [],
     csrfToken: 'test-token',
     executeUrl: '/admin/posts/1/execute_writer_plan',
-    editUrl: '/admin/posts/1/edit',
+    streamUrl: '/chat/conversations/1/messages/stream',
+    backUrl: '/admin/posts/1/edit',
+    isJobRunning: false,
   };
 
   const postWithBody = {
@@ -250,6 +263,65 @@ describe('WriterChat', () => {
           research={sampleResearch} editPlan={planWithAllTypes} />
       );
       expect(screen.getByText(/4 edits/)).toBeTruthy();
+    });
+  });
+
+  // ─── Mobile layout ────────────────────────────────────────────
+
+  describe('mobile layout', () => {
+    it('renders Chat and Content mobile tabs', () => {
+      render(
+        <WriterChat {...baseProps} post={postWithBody} outline={sampleOutline}
+          research={sampleResearch} editPlan={null} />
+      );
+      expect(screen.getByText('Chat')).toBeTruthy();
+      expect(screen.getByText('Content')).toBeTruthy();
+    });
+
+    it('defaults to Chat tab on mobile', () => {
+      render(
+        <WriterChat {...baseProps} post={postWithBody} outline={sampleOutline}
+          research={sampleResearch} editPlan={null} />
+      );
+      const chatBtn = screen.getByText('Chat');
+      expect(chatBtn.className).toContain('text-earth-dark');
+    });
+  });
+
+  // ─── User message styling ────────────────────────────────────
+
+  describe('message styling', () => {
+    it('renders user messages with fog background bubble', () => {
+      const propsWithMessages = {
+        ...baseProps,
+        messages: [
+          { id: 1, role: 'user' as const, content: 'Hello writer', created_at: '2026-03-17T00:00:00Z' },
+        ],
+      };
+      render(
+        <WriterChat {...propsWithMessages} post={postWithBody} outline={sampleOutline}
+          research={sampleResearch} editPlan={null} />
+      );
+      const userMsg = screen.getByText('Hello writer');
+      // Should be inside a fog-colored bubble
+      expect(userMsg.closest('.bg-fog')).toBeTruthy();
+    });
+
+    it('renders assistant messages without bubble wrapper', () => {
+      const propsWithMessages = {
+        ...baseProps,
+        messages: [
+          { id: 1, role: 'assistant' as const, content: 'Here is my analysis', created_at: '2026-03-17T00:00:00Z' },
+        ],
+      };
+      render(
+        <WriterChat {...propsWithMessages} post={postWithBody} outline={sampleOutline}
+          research={sampleResearch} editPlan={null} />
+      );
+      const assistantMsg = screen.getByText('Here is my analysis');
+      // Should have chat-message class, no bg-fog/60
+      expect(assistantMsg.closest('.chat-message')).toBeTruthy();
+      expect(assistantMsg.closest('[class*="bg-fog"]')).toBeNull();
     });
   });
 });

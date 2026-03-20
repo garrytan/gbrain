@@ -91,21 +91,6 @@ export interface Message {
   metadata?: Record<string, unknown>;
 }
 
-export interface ToolCard {
-  name: string;
-  displayName: string;
-  status: 'running' | 'done';
-  summary?: string;
-  durationMs?: number;
-  query?: string;
-}
-
-export type StreamingBlock =
-  | { type: 'model_thinking'; content: string }
-  | { type: 'thinking'; content: string }
-  | { type: 'tool'; tool: ToolCard }
-  | { type: 'answer'; content: string };
-
 export interface WriterChatProps {
   post: PostContext;
   outline: Outline | null;

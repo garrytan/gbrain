@@ -1,5 +1,4 @@
 import React from 'react';
-import { ToolCard } from './types';
 
 export function Spinner({ className = 'h-4 w-4' }: { className?: string }) {
   return (
@@ -39,28 +38,5 @@ export function TabButton({ active, onClick, children, badge }: {
         </span>
       )}
     </button>
-  );
-}
-
-export function ToolCardView({ tool }: { tool: ToolCard }) {
-  const isRunning = tool.status === 'running';
-  return (
-    <div className={`
-      flex items-center gap-2 px-3 py-2 rounded text-xs
-      ${isRunning ? 'bg-blue-50 text-blue-700' : 'bg-fog/50 text-hills'}
-    `}>
-      {isRunning ? (
-        <Spinner className="h-3 w-3 text-blue-500" />
-      ) : (
-        <svg className="h-3 w-3 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7" />
-        </svg>
-      )}
-      <span className="font-medium">{tool.displayName}</span>
-      {tool.query && <span className="text-hills/60 truncate max-w-[200px]">"{tool.query}"</span>}
-      {tool.durationMs !== undefined && (
-        <span className="text-hills/50 ml-auto">{(tool.durationMs / 1000).toFixed(1)}s</span>
-      )}
-    </div>
   );
 }

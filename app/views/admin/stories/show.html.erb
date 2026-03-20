@@ -342,14 +342,14 @@
             Regeneration failed. Try again.
           </div>
           <%= form_with url: regenerate_admin_story_path(@story), method: :post, class: "space-y-2" do |f| %>
-            <textarea name="revision_instructions" rows="3" placeholder="Optional revision instructions..." class="w-full text-sm border rounded p-2 border-slate-200"><%= @story.revision_instructions %></textarea>
+            <textarea name="revision_instructions" rows="3" placeholder="Optional revision instructions..." class="w-full text-sm border rounded p-2 border-slate-200 bg-white" style="max-height: 70vh; overflow-y: auto;" data-controller="autoresize"><%= @story.revision_instructions %></textarea>
             <button type="submit" class="btn btn-secondary w-full text-sm" data-turbo-submits-with="Regenerating...">
               Retry Regeneration
             </button>
           <% end %>
         <% else %>
           <%= form_with url: regenerate_admin_story_path(@story), method: :post, class: "space-y-2" do |f| %>
-            <textarea name="revision_instructions" rows="3" placeholder="Optional revision instructions..." class="w-full text-sm border rounded p-2 border-slate-200"><%= @story.revision_instructions %></textarea>
+            <textarea name="revision_instructions" rows="3" placeholder="Optional revision instructions..." class="w-full text-sm border rounded p-2 border-slate-200 bg-white" style="max-height: 70vh; overflow-y: auto;" data-controller="autoresize"><%= @story.revision_instructions %></textarea>
             <button type="submit" class="btn btn-secondary w-full text-sm" data-turbo-submits-with="Regenerating...">
               Regenerate Story
             </button>

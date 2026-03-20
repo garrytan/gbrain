@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.26.6.0] - 2026-03-19
+
+### Changed
+- **Writer chat streaming parity** — Unified writer chat with main /chat streaming: shared reducer, mode tracking, REASONING_END, buffer flush, STREAM_END lifecycle, doneHtml bridge. Deleted duplicate `streamingReducer.ts`.
+- **Writer chat visual design** — Dropped gray bubbles on assistant messages (match main /chat), user messages now bg-fog rounded bubbles, reasoning traces 14px (up from 13px), proper chat-message class sizing.
+- **Chat message typography** — Stripped HRs from chat messages, tighter paragraph spacing (1rem), proper heading/list styles for LLM-generated structure.
+
+### Added
+- **Writer chat mobile responsive** — Chat/Content tab bar on mobile (<768px), stacked panes with full-width input bar. Desktop layout unchanged.
+- **Scroll-up in writer chat** — Users can scroll up to review earlier messages without being snapped back to bottom. Auto-scroll resumes on new messages.
+
+### Fixed
+- **Admin bar textarea overflow** — Capped revision instructions textarea at 60vh with auto-resize, preventing 4000px+ textareas from pushing the admin bar off screen.
+- **Admin stories textarea overflow** — Applied same 70vh cap + autoresize to stories admin forms.
+- **Execute plan alert** — Replaced browser `alert()` with inline error display when edit plan execution fails.
+- **Editor Mode label** — Removed non-functional "Editor Mode" label from writer chat topbar.
+
 ## [1.26.5.0] - 2026-03-19
 
 ### Changed

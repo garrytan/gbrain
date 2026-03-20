@@ -2,10 +2,9 @@ import React, { useState, useRef, useCallback, useEffect, useReducer } from 'rea
 import { mountReactComponent } from './shared/reactMount';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { parseSSEChunk, StreamingMessage } from './shared/chatUtils';
+import { parseSSEChunk, StreamingMessage, streamingReducer, INITIAL_STREAMING_STATE } from './shared/chatUtils';
 import { WriterChatProps, PostContext, EditPlan, EditNote, Message } from './writer-chat/types';
-import { streamingReducer } from './writer-chat/streamingReducer';
-import { Spinner, TabButton, ToolCardView } from './writer-chat/shared';
+import { Spinner, TabButton } from './writer-chat/shared';
 import { DraftPreview } from './writer-chat/DraftPreview';
 import { ResearchView } from './writer-chat/ResearchView';
 import { OutlineView } from './writer-chat/OutlineView';
@@ -34,22 +33,34 @@ function WriterChat({
   const hasBody = !!(post.body || post.body_html);
   const [activeTab, setActiveTab] = useState<'draft' | 'research' | 'outline' | 'notes'>(hasBody ? 'draft' : 'outline');
   const [leftWidth, setLeftWidth] = useState(45); // percent
+  const [mobileTab, setMobileTab] = useState<'chat' | 'content'>('chat');
   const [inputValue, setInputValue] = useState('');
   const [jobRunning, setJobRunning] = useState(initialJobRunning);
-  const [streaming, dispatch] = useReducer(streamingReducer, {
-    isStreaming: false,
-    blocks: [],
-    doneHtml: null,
-    error: null,
-  });
+  const [streaming, dispatch] = useReducer(streamingReducer, INITIAL_STREAMING_STATE);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const userScrolledUp = useRef(false);
 
-  // ─── Auto-scroll ───
+  // ─── Track user scroll position ───
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    const handleScroll = () => {
+      const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      userScrolledUp.current = !atBottom;
+    };
+    el.addEventListener('scroll', handleScroll, { passive: true });
+    return () => el.removeEventListener('scroll', handleScroll);
+  }, []);
+
+  // ─── Auto-scroll (only if user hasn't scrolled up) ───
+  useEffect(() => {
+    if (!userScrolledUp.current) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
   }, [messages, streaming.blocks]);
 
   // ─── Resize handler ───
@@ -106,6 +117,7 @@ function WriterChat({
     }
 
     dispatch({ type: 'STREAM_START' });
+    userScrolledUp.current = false; // auto-scroll for new messages
 
     try {
       const response = await fetch(streamUrl, {
@@ -148,6 +160,9 @@ function WriterChat({
             case 'thinking_block_end':
               dispatch({ type: 'THINKING_BLOCK_END' });
               break;
+            case 'reasoning_end':
+              dispatch({ type: 'REASONING_END' });
+              break;
             case 'answer_start':
               dispatch({ type: 'ANSWER_START' });
               break;
@@ -178,7 +193,27 @@ function WriterChat({
               const html = (event.data as any).html;
               dispatch({ type: 'DONE', html });
               // Refresh messages + plan from server
-              fetchLatestState();
+              try {
+                const resp = await fetch(`/chat/conversations/${conversationId}.json`, {
+                  headers: { 'Accept': 'application/json' },
+                });
+                if (resp.ok) {
+                  const convData = await resp.json();
+                  if (convData.messages) {
+                    setMessages(convData.messages);
+                    const lastMsg = convData.messages[convData.messages.length - 1];
+                    if (lastMsg && lastMsg.role === 'assistant') {
+                      dispatch({ type: 'DONE_FETCHED' });
+                    }
+                  }
+                  if (convData.edit_plan) {
+                    setEditPlan(convData.edit_plan);
+                    setActiveTab('notes');
+                  }
+                }
+              } catch (fetchErr) {
+                console.error('[WriterChat] fetchLatestState failed:', fetchErr);
+              }
               break;
             }
             case 'error':
@@ -187,10 +222,22 @@ function WriterChat({
           }
         }
       }
+
+      // Flush remaining buffer
+      const final = parseSSEChunk('\n', sseBuffer, sseEventType);
+      for (const { event, data } of final.events) {
+        if (event === 'done' && (data as any).html) {
+          dispatch({ type: 'DONE', html: (data as any).html });
+        }
+      }
     } catch (err) {
-      dispatch({ type: 'ERROR', message: err instanceof Error ? err.message : 'Connection failed' });
+      if ((err as Error).name !== 'AbortError') {
+        dispatch({ type: 'ERROR', message: err instanceof Error ? err.message : 'Connection failed' });
+      }
+    } finally {
+      dispatch({ type: 'STREAM_END' });
     }
-  }, [inputValue, streaming.isStreaming, jobRunning, streamUrl, csrfToken, fetchLatestState]);
+  }, [inputValue, streaming.isStreaming, jobRunning, streamUrl, csrfToken, conversationId]);
 
   // ─── Execute plan ───
   const handleExecute = useCallback(async () => {
@@ -212,7 +259,7 @@ function WriterChat({
       if (!resp.ok) {
         const data = await resp.json().catch(() => ({ error: 'Unknown error' }));
         setJobRunning(false);
-        alert(data.error || 'Failed to start regeneration');
+        dispatch({ type: 'ERROR', message: data.error || 'Failed to start regeneration' });
       }
       // Stay in Writer Chat — polling useEffect below will track progress
     } catch {
@@ -284,13 +331,37 @@ function WriterChat({
   // ─── Layout ──────────────────────────────────────────────────
 
   return (
-    <div ref={containerRef} className="flex h-full bg-white overflow-hidden">
+    <div ref={containerRef} className="flex flex-col h-full bg-white overflow-hidden">
+
+      {/* ═══ MOBILE TAB BAR ═══ */}
+      <div className="shrink-0 flex md:hidden border-b border-fog-dark/50 bg-fog/20">
+        <button
+          onClick={() => setMobileTab('chat')}
+          className={`flex-1 px-3 py-2.5 text-xs font-medium tracking-wide uppercase border-b-2 transition-colors ${
+            mobileTab === 'chat' ? 'text-earth-dark border-earth-dark' : 'text-hills border-transparent'
+          }`}
+        >
+          Chat
+        </button>
+        <button
+          onClick={() => setMobileTab('content')}
+          className={`flex-1 px-3 py-2.5 text-xs font-medium tracking-wide uppercase border-b-2 transition-colors ${
+            mobileTab === 'content' ? 'text-earth-dark border-earth-dark' : 'text-hills border-transparent'
+          }`}
+        >
+          Content
+        </button>
+      </div>
+
+      {/* ═══ SPLIT PANE CONTAINER ═══ */}
+      <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
 
       {/* ═══ LEFT PANE: Writer Chat ═══ */}
-      <div className="flex flex-col" style={{ width: `${leftWidth}%` }}>
+      <div className={`${mobileTab === 'chat' ? 'flex' : 'hidden'} md:flex flex-col flex-1 md:flex-initial min-h-0 md:[width:var(--left-w)]`}
+           style={{ '--left-w': `${leftWidth}%` } as React.CSSProperties}>
 
-        {/* Chat header */}
-        <div className="shrink-0 px-4 py-2.5 border-b border-fog-dark/50 bg-fog/30">
+        {/* Chat header — desktop only */}
+        <div className="shrink-0 px-4 py-2.5 border-b border-fog-dark/50 bg-fog/30 hidden md:block">
           <div className="flex items-center gap-2">
             <svg className="w-4 h-4 text-bridge" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
@@ -301,47 +372,45 @@ function WriterChat({
         </div>
 
         {/* Messages area */}
-        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
+        <div ref={messagesContainerRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
           {messages.map(msg => (
-            <div key={msg.id} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-              <div className={`
-                max-w-[85%] rounded-lg px-3 py-2
-                ${msg.role === 'user'
-                  ? 'bg-earth-dark text-white text-sm'
-                  : 'bg-fog/60 text-earth text-sm'
-                }
-              `}>
-                {msg.html ? (
-                  <div className="chat-message" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(msg.html) }} />
-                ) : (
-                  <div className="chat-message" dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }} />
-                )}
-              </div>
+            <div key={msg.id} className={msg.role === 'user' ? 'flex justify-end' : ''}>
+              {msg.role === 'user' ? (
+                <div className="max-w-[85%] bg-fog text-earth-dark rounded-2xl px-4 py-2">
+                  <div className="chat-message">
+                    {msg.content.split('\n').map((line, i) => (
+                      <div key={i}>{line || '\u00A0'}</div>
+                    ))}
+                  </div>
+                </div>
+              ) : msg.html ? (
+                <div dangerouslySetInnerHTML={{ __html: msg.html }} />
+              ) : (
+                <div className="chat-message text-earth-dark"
+                     dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }} />
+              )}
             </div>
           ))}
 
           {/* Streaming message — reuses ChatApp's StreamingMessage for collapsible thinking */}
           {streaming.isStreaming && streaming.blocks.length > 0 && (
-            <div className="flex justify-start">
-              <div className="max-w-[85%] rounded-lg px-3 py-2 bg-fog/60 text-earth text-sm">
-                <StreamingMessage
-                  blocks={streaming.blocks as any}
-                  mode={streaming.blocks.some(b => b.type === 'answer') ? 'answer' : 'thinking'}
-                />
-              </div>
-            </div>
+            <StreamingMessage
+              blocks={streaming.blocks}
+              mode={streaming.mode}
+            />
+          )}
+
+          {/* Done HTML — replaces streaming with server-rendered version */}
+          {streaming.doneHtml && !streaming.isStreaming && (
+            <div dangerouslySetInnerHTML={{ __html: streaming.doneHtml }} />
           )}
 
           {/* Streaming indicator */}
           {streaming.isStreaming && streaming.blocks.length === 0 && (
-            <div className="flex justify-start">
-              <div className="bg-fog/60 rounded-lg px-3 py-2">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-hills/50 animate-bounce" style={{ animationDelay: '0ms' }} />
-                  <span className="w-1.5 h-1.5 rounded-full bg-hills/50 animate-bounce" style={{ animationDelay: '150ms' }} />
-                  <span className="w-1.5 h-1.5 rounded-full bg-hills/50 animate-bounce" style={{ animationDelay: '300ms' }} />
-                </div>
-              </div>
+            <div className="flex gap-1.5 py-2">
+              <span className="w-2 h-2 bg-hills rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+              <span className="w-2 h-2 bg-hills rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+              <span className="w-2 h-2 bg-hills rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
             </div>
           )}
 
@@ -397,11 +466,13 @@ function WriterChat({
         </div>
       </div>
 
-      {/* ═══ DIVIDER ═══ */}
-      <ResizableDivider onResize={handleResize} />
+      {/* ═══ DIVIDER — desktop only ═══ */}
+      <div className="hidden md:block">
+        <ResizableDivider onResize={handleResize} />
+      </div>
 
       {/* ═══ RIGHT PANE: Post Content ═══ */}
-      <div className="flex-1 flex flex-col min-w-0 bg-white">
+      <div className={`${mobileTab === 'content' ? 'flex' : 'hidden'} md:flex flex-1 flex-col min-w-0 bg-white`}>
 
         {/* Tabs */}
         <div className="shrink-0 flex border-b border-fog-dark/50 bg-fog/20 px-2">
@@ -481,6 +552,7 @@ function WriterChat({
           </div>
         </div>
       </div>
+      </div>{/* end split pane container */}
     </div>
   );
 }
