@@ -136,12 +136,16 @@ npm install --silent
 npx playwright install chromium
 echo ""
 
-# ─── Step 7: Create databases ────────────────────────────────
-echo "▶ Creating databases"
-createdb "garryslist_development_$WORKSPACE_NAME" 2>/dev/null && echo "  Created garryslist_development_$WORKSPACE_NAME" || echo "  garryslist_development_$WORKSPACE_NAME already exists"
-createdb "garryslist_development_${WORKSPACE_NAME}_queue" 2>/dev/null && echo "  Created garryslist_development_${WORKSPACE_NAME}_queue" || echo "  Queue database already exists"
-createdb "garryslist_test_$WORKSPACE_NAME" 2>/dev/null && echo "  Created garryslist_test_$WORKSPACE_NAME" || echo "  Test database already exists"
-createdb "garryslist_test_${WORKSPACE_NAME}_queue" 2>/dev/null && echo "  Created garryslist_test_${WORKSPACE_NAME}_queue" || echo "  Test queue database already exists"
+# ─── Step 7: Drop and create databases ───────────────────────
+echo "▶ Dropping and creating databases"
+dropdb --if-exists "garryslist_development_$WORKSPACE_NAME" && echo "  Dropped garryslist_development_$WORKSPACE_NAME"
+dropdb --if-exists "garryslist_development_${WORKSPACE_NAME}_queue" && echo "  Dropped garryslist_development_${WORKSPACE_NAME}_queue"
+dropdb --if-exists "garryslist_test_$WORKSPACE_NAME" && echo "  Dropped garryslist_test_$WORKSPACE_NAME"
+dropdb --if-exists "garryslist_test_${WORKSPACE_NAME}_queue" && echo "  Dropped garryslist_test_${WORKSPACE_NAME}_queue"
+createdb "garryslist_development_$WORKSPACE_NAME" && echo "  Created garryslist_development_$WORKSPACE_NAME"
+createdb "garryslist_development_${WORKSPACE_NAME}_queue" && echo "  Created garryslist_development_${WORKSPACE_NAME}_queue"
+createdb "garryslist_test_$WORKSPACE_NAME" && echo "  Created garryslist_test_$WORKSPACE_NAME"
+createdb "garryslist_test_${WORKSPACE_NAME}_queue" && echo "  Created garryslist_test_${WORKSPACE_NAME}_queue"
 echo ""
 
 # ─── Step 8: Run migrations (schema on empty DB) ─────────────
