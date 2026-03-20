@@ -3,7 +3,8 @@
 module Outlets::GarrysList
   include Outlets::Hosted
 
-  def host           = "garryslist.org"
+  def host           = AppConstants.site_host
+  def base_url       = AppConstants.site_base_url
   def site_name      = "Garry's List"
   def tagline        = "A 501(c)(4) civic engagement organization for the Bay Area and California."
   def twitter_handle = "@garryslist"

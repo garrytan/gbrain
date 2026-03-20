@@ -26,8 +26,10 @@ class Outlets::InterfaceTest < Outlets::TestCase
     outlet.features.each { |f| assert_kind_of String, f }
   end
 
-  test "base_url is https + host" do
-    assert_equal "https://#{outlet.host}", outlet.base_url
+  test "base_url is a valid URL containing the host" do
+    uri = URI.parse(outlet.base_url)
+    assert_includes %w[http https], uri.scheme
+    assert_equal outlet.host, uri.host
   end
 
   test "feature? works with symbols and strings" do
