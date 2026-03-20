@@ -21,6 +21,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Execute plan alert** — Replaced browser `alert()` with inline error display when edit plan execution fails.
 - **Editor Mode label** — Removed non-functional "Editor Mode" label from writer chat topbar.
 
+## [1.26.5.1] - 2026-03-19
+
+### Fixed
+- **Outreach editor wipes draft on applicant switch** — Editor sync effect was missing `current?.id` in its dependency array, so switching between applicants with identical tab structure left the editor empty. Autosave then wrote empty strings to `final_subject`/`final_body`, corrupting the draft. Fixed with three guards: (1) `current?.id` added to sync deps, (2) autosave skips when both fields empty, (3) Send Now refuses empty subject/body.
+
 ## [1.26.5.0] - 2026-03-19
 
 ### Changed

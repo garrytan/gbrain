@@ -417,7 +417,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         setEditBody(current.welcome_email.final_body || current.welcome_email.generated_body || '');
       }
     }
-  }, [current?.welcome_email?.id, current?.welcome_email?.status, isV2, outreachTabs.length, activeOutreachTab]);
+  }, [current?.id, current?.welcome_email?.id, current?.welcome_email?.status, isV2, outreachTabs.length, activeOutreachTab]);
 
   // Tab change handler: cancel autosave + populate editor from new tab's draft
   const handleOutreachTabChange = useCallback((tab: TabKey) => {
@@ -456,6 +456,9 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
 
   // Debounced autosave — branches between welcome and outreach edits
   useEffect(() => {
+    // Safety: never autosave empty editor (prevents wiping drafts during applicant switch)
+    if (!editSubject && !editBody) return;
+
     const isDecisionTab = !isV2 || activeOutreachTab === 'decision';
 
     if (isDecisionTab) {
@@ -923,6 +926,10 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     if (!current || !activeOutreachDraft || loadingAction) return;
     if (activeOutreachDraft.status !== 'generated') {
       showToast('Draft not ready');
+      return;
+    }
+    if (!editSubject.trim() || !editBody.trim()) {
+      showToast('Subject and body are required');
       return;
     }
     setLoadingAction('send_outreach');

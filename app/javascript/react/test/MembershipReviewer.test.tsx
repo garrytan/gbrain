@@ -2345,4 +2345,249 @@ describe('MembershipReviewer', () => {
       });
     });
   });
+
+  // ─── Editor sync + autosave + send guard fixes ──────────────────────
+
+  describe('v2 editor sync and send guards', () => {
+    const v2MemberA: MembershipData = {
+      id: 70,
+      status: 'applied',
+      membership_version: 2,
+      skipped_at: null,
+      user: {
+        id: 70, name: 'Alice One', email: 'alice@example.com', location: 'SF, CA',
+        why_join: 'testing sync', civic_issues: null, most_broken: null,
+        influential_leader: null, grew_up: null, civic_anger_story: null,
+      },
+      applied_at: '2026-03-10T10:00:00Z',
+      approved_at: null,
+      approved_by: null,
+      lifetime: false,
+      memories: [],
+      screening: { affinity_score: 50, affinity_reasoning: 'test', admin_summary: 'test', recommendation: 'approve', flags: [] },
+      social_connections: [],
+      welcome_email: null,
+      outreach: {
+        step: 'step_1',
+        conversation_id: 1,
+        shared_personal_example: false,
+        extracted_profile_data: null,
+        score_history: null,
+        conversation_thread: [],
+        current_draft: null,
+        drafts: [{
+          id: 300, step: 'step_1', status: 'generated',
+          subject: 'Hey Alice', body: 'Alice draft body',
+          generated_subject: 'Hey Alice', generated_body: 'Alice draft body',
+          final_subject: null, final_body: null,
+          sent_at: null, approved_at: null, metadata: null,
+        }],
+      },
+    };
+
+    const v2MemberB: MembershipData = {
+      id: 71,
+      status: 'applied',
+      membership_version: 2,
+      skipped_at: null,
+      user: {
+        id: 71, name: 'Bob Two', email: 'bob@example.com', location: 'Oakland, CA',
+        why_join: 'testing sync too', civic_issues: null, most_broken: null,
+        influential_leader: null, grew_up: null, civic_anger_story: null,
+      },
+      applied_at: '2026-03-10T11:00:00Z',
+      approved_at: null,
+      approved_by: null,
+      lifetime: false,
+      memories: [],
+      screening: { affinity_score: 45, affinity_reasoning: 'test', admin_summary: 'test', recommendation: 'approve', flags: [] },
+      social_connections: [],
+      welcome_email: null,
+      outreach: {
+        step: 'step_1',
+        conversation_id: 2,
+        shared_personal_example: false,
+        extracted_profile_data: null,
+        score_history: null,
+        conversation_thread: [],
+        current_draft: null,
+        drafts: [{
+          id: 301, step: 'step_1', status: 'generated',
+          subject: 'Hey Bob', body: 'Bob draft body',
+          generated_subject: 'Hey Bob', generated_body: 'Bob draft body',
+          final_subject: null, final_body: null,
+          sent_at: null, approved_at: null, metadata: null,
+        }],
+      },
+    };
+
+    beforeEach(() => {
+      Element.prototype.scrollIntoView = vi.fn();
+    });
+
+    function twoMemberServerMock() {
+      const members = [v2MemberA, v2MemberB];
+      return vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/review.json')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({
+              items: members.map(m => ({
+                id: m.id, label: m.user.name, sub_label: m.user.email,
+                status: 'pending', score: m.screening?.affinity_score ?? null,
+                outreach_step: 'step_1',
+              })),
+              counts: { to_review: 2, skipped: 0, sent: 0, all: 2, queued: 0, skipped_only: 0, bounced: 0, sending: 0, failed: 0, ungenerated: 0, outreach_queued: 0 },
+              page: 1, pages: 1, has_more: false,
+            }),
+          });
+        }
+        if (url.includes('/review_detail.json')) {
+          const idMatch = url.match(/\/memberships\/(\d+)\//);
+          const id = idMatch ? Number(idMatch[1]) : 0;
+          const member = members.find(m => m.id === id) || members[0];
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(member) });
+        }
+        if (url.includes('/send_outreach')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'sent' }) });
+        }
+        if (url.includes('/save_outreach_edits')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ edited: true }) });
+        }
+        if (url.includes('/user_notes.json')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+    }
+
+    it('populates editor when switching between applicants with identical tab structure', async () => {
+      const mock = twoMemberServerMock();
+      vi.stubGlobal('fetch', mock);
+      mockMatchMedia(false);
+
+      render(<MembershipReviewer {...defaultProps} />);
+
+      // Wait for first applicant (Alice) to load and editor to populate
+      await waitFor(() => expect(screen.getByText('Alice One')).toBeInTheDocument());
+      await waitFor(() => {
+        const subjectInput = document.getElementById('draft-subject') as HTMLInputElement;
+        expect(subjectInput).toBeTruthy();
+        expect(subjectInput.value).toBe('Hey Alice');
+      });
+
+      // Click on Bob in the sidebar
+      fireEvent.click(screen.getByText('Bob Two'));
+
+      // Wait for Bob's detail to load and verify editor has Bob's content (not empty)
+      await waitFor(() => {
+        const subjectInput = document.getElementById('draft-subject') as HTMLInputElement;
+        expect(subjectInput.value).toBe('Hey Bob');
+      });
+    });
+
+    it('does not autosave when both subject and body are empty', async () => {
+      const mock = twoMemberServerMock();
+      vi.stubGlobal('fetch', mock);
+      mockMatchMedia(false);
+
+      render(<MembershipReviewer {...defaultProps} />);
+      await waitFor(() => expect(screen.getByText('Alice One')).toBeInTheDocument());
+
+      // Wait for initial load to settle
+      await waitFor(() => {
+        expect(mock).toHaveBeenCalled();
+      });
+
+      // Wait 2 seconds (longer than autosave debounce of 1500ms)
+      await new Promise(r => setTimeout(r, 2000));
+
+      // Verify no save_outreach_edits calls with empty content
+      const saveCalls = mock.mock.calls.filter((c: any[]) =>
+        c[0]?.includes('/save_outreach_edits')
+      );
+      // If autosave fired, check it didn't send empty content
+      for (const call of saveCalls) {
+        const body = JSON.parse(call[1]?.body || '{}');
+        // Should never save both empty
+        expect(body.final_subject === '' && body.final_body === '').toBe(false);
+      }
+    });
+
+    it('Send Now is blocked when subject and body are empty', async () => {
+      // Create a member with a generated draft but empty editor state
+      const memberWithEmptyFinals: MembershipData = {
+        ...v2MemberA,
+        outreach: {
+          ...v2MemberA.outreach!,
+          drafts: [{
+            id: 300, step: 'step_1', status: 'generated',
+            subject: 'Hey Alice', body: 'Alice draft body',
+            generated_subject: 'Hey Alice', generated_body: 'Alice draft body',
+            // Simulate the bug: final fields are empty strings
+            final_subject: '', final_body: '',
+            sent_at: null, approved_at: null, metadata: null,
+          }],
+        },
+      };
+
+      const mock = vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/review.json')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({
+              items: [{ id: 70, label: 'Alice One', sub_label: 'alice@example.com', status: 'pending', score: 50, outreach_step: 'step_1' }],
+              counts: { to_review: 1, skipped: 0, sent: 0, all: 1, queued: 0, skipped_only: 0, bounced: 0, sending: 0, failed: 0, ungenerated: 0, outreach_queued: 0 },
+              page: 1, pages: 1, has_more: false,
+            }),
+          });
+        }
+        if (url.includes('/review_detail.json')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(memberWithEmptyFinals) });
+        }
+        if (url.includes('/send_outreach')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'sent' }) });
+        }
+        if (url.includes('/user_notes.json')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+      vi.stubGlobal('fetch', mock);
+      mockMatchMedia(false);
+
+      render(<MembershipReviewer {...defaultProps} />);
+      await waitFor(() => expect(screen.getByText('Alice One')).toBeInTheDocument());
+
+      // Wait for detail load — editor should show generated content
+      // (final_subject="" is falsy in JS, so generated_subject should be used)
+      await waitFor(() => {
+        const buttons = screen.getAllByRole('button');
+        const sendBtn = buttons.find(b => b.textContent?.includes('Send Now'));
+        expect(sendBtn).toBeTruthy();
+      });
+
+      // Clear the editor fields manually to simulate the bug state
+      const subjectInput = document.getElementById('draft-subject') as HTMLInputElement;
+      if (subjectInput) {
+        fireEvent.change(subjectInput, { target: { value: '' } });
+      }
+      const bodyTextarea = document.getElementById('draft-body') as HTMLTextAreaElement;
+      if (bodyTextarea) {
+        fireEvent.change(bodyTextarea, { target: { value: '' } });
+      }
+
+      // Click Send Now
+      const buttons = screen.getAllByRole('button');
+      const sendBtn = buttons.find(b => b.textContent?.includes('Send Now'));
+      if (sendBtn) {
+        fireEvent.click(sendBtn);
+      }
+
+      // Verify no send_outreach call was made
+      await new Promise(r => setTimeout(r, 100));
+      const sendCalls = mock.mock.calls.filter((c: any[]) => c[0]?.includes('/send_outreach'));
+      expect(sendCalls).toHaveLength(0);
+    });
+  });
 });
