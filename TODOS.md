@@ -2,6 +2,17 @@
 
 Tracked tasks and future work for Garry's List. Organized by feature area, with priority tags (P0-P3) on each item.
 
+## Multi-Tenancy & Newsroom Scoping
+
+- [ ] **P1: StoriesController cross-newsroom post writes** — `add_post`, `remove_post`, `set_representative` all call `Post.find(params[:post_id])` with no newsroom check. An admin scoped to Newsroom B can supply a Newsroom A post_id and attach/detach it from a story. Fix: add newsroom scope verification after find, same pattern as PostsController#set_post. **Files:** `app/controllers/admin/stories_controller.rb` (lines 198, 211, 225). **Effort:** S.
+- [ ] **P1: PostVersionsController missing newsroom guard** — `set_post` finds posts globally without verifying the admin's current newsroom. A Newsroom B admin can view/restore version history for any Newsroom A post by guessing its slug. Fix: add `posts_scope.exists?(id: @post.id)` check, same as PostsController. **Files:** `app/controllers/admin/post_versions_controller.rb` (lines 62-66). **Effort:** S.
+- [ ] **P2: StoriesController unscoped suggested posts** — `load_suggested_posts` and `fallback_suggested_posts` query `Post.published` without newsroom scope, surfacing cross-newsroom posts in the story editor sidebar. **Files:** `app/controllers/admin/stories_controller.rb` (lines 328, 347, 363). **Effort:** S.
+- [ ] **P2: BundleMergeGroupsController unscoped post queries** — `search_candidates` returns `Post.pending_review` from all newsrooms, and `add_posts` uses `Post.where(id:)` without newsroom filter. **Files:** `app/controllers/admin/bundle_merge_groups_controller.rb` (lines 73, 112). **Effort:** S.
+- [ ] **P2: DigestsController unscoped embeddable posts** — `@embeddable_posts` in digest editor shows `Post.published` from all newsrooms. A Newsroom B admin sees Newsroom A posts in the embed picker. **Files:** `app/controllers/admin/digests_controller.rb` (lines 19-24). **Effort:** S.
+- [ ] **P3: BaseController nav counts not newsroom-scoped** — `set_nav_counts` cache counts `Post.pending_review.count` etc. globally. Nav badges leak cross-newsroom operational state. Cache key should include newsroom_id. **Files:** `app/controllers/admin/base_controller.rb` (lines 51-56). **Effort:** S.
+- [ ] **P3: TakedownsController unscoped post lookup** — Takedown workflow reaches posts via `ContentBundle` IDs without newsroom scoping. Low severity (indirect, read-only). **Files:** `app/controllers/admin/takedowns_controller.rb` (line 21). **Effort:** S.
+- [ ] **P3: Current.newsroom leak guard in test setup** — `Authorizable#policy` reads `Current.newsroom` to build policies. If Current isn't cleaned between requests (thread pool reuse), a policy could scope to the wrong newsroom. Rails middleware resets Current per-request, but a test assertion that `Current.newsroom` is nil at test start would catch regressions. **Files:** `test/test_helper.rb`. **Effort:** XS.
+
 ## Content Pipeline & Post Generation
 
 - [x] **~~P0: Download and transcribe TikTok/Instagram Reels/Threads videos via yt-dlp + Whisper~~** — DONE (v1.21.0.0): `SocialMediaVideoDownloader` with domain whitelist + Open3 array args + timeout. Integrated into `UrlContentFetcher#fetch_social_media`. yt-dlp added to Dockerfile.

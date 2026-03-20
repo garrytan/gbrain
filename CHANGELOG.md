@@ -4,6 +4,24 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.0.0] - 2026-03-20
+
+### Added
+- **Multi-tenancy: Newsrooms & Outlets** — The admin panel now supports multiple newsrooms (Garry's List + Root Access). Each newsroom has its own posts, themed sidebar, and branding. Switch between newsrooms via the dropdown in the admin sidebar.
+- **Outlet-based hostname routing** — Each newsroom maps to an outlet module that resolves from the request hostname. `garryslist.org` → Garry's List, `rootaccess.com` → Root Access. Unknown hosts fall back to Garry's List.
+- **Role-based authorization (`permit` DSL)** — Admin controllers now declare who can access what with simple `permit roles: [:editor, :admin]` declarations. Controllers without declarations are locked to super admins only (default-deny).
+- **Newsroom-scoped posts** — All existing posts are assigned to the Garry's List newsroom. The admin posts list is scoped by the selected newsroom. Authors can only see their own posts.
+- **Admin newsroom switcher** — Dropdown in the admin sidebar lets you switch between newsrooms. The sidebar re-themes (colors, logo, nav items) to match the selected newsroom.
+- **Authorization coverage test** — A static safety net ensures every admin controller either has `permit` declarations or is on an explicit admin-only allowlist.
+
+### Changed
+- **Admin sidebar theming** — All hardcoded admin panel colors replaced with CSS custom properties (`--admin-sidebar-bg`, `--admin-accent`, etc.) that change per-newsroom.
+- **Post creation** — Posts are now assigned to the current newsroom on creation.
+
+### Fixed
+- **Impersonation with default-deny** — `stop_impersonating` action now correctly skips the authorization layer so admins can exit impersonation mode.
+- **Staging hostname resolution** — Outlet host detection now uses environment-aware `AppConstants` instead of hardcoded domains, so staging (`garryslist.dev`) resolves correctly.
+
 ## [1.26.7.0] - 2026-03-19
 
 ### Fixed

@@ -1,0 +1,25 @@
+# frozen_string_literal: true
+
+module Outlets::GarrysList
+  include Outlets::Hosted
+
+  def host           = AppConstants.site_host
+  def base_url       = AppConstants.site_base_url
+  def site_name      = "Garry's List"
+  def tagline        = "A 501(c)(4) civic engagement organization for the Bay Area and California."
+  def twitter_handle = "@garryslist"
+  def og_image       = "og-default.png"
+  def logo           = "logo.png"
+  def logo_dark      = "logo-dark.png"
+  def features       = %w[posts x_threads voice chat memberships elections digests comments stripe applications affinity_scoring email_outreach voter_guide article_ideas video_gen]
+  def accent_color   = "#B04A32"
+  def sidebar_bg     = "#2F2C27"
+  def content_bg     = "#f5f3f0"
+  def card_bg        = "#ffffff"
+  def border_color   = "#C9C5C0"
+  def border_subtle  = "#E2DFDA"
+  def neutral_bg     = "#E2DFDA"
+  def text_primary   = "#2F2C27"
+  def text_secondary = "#4A4840"
+  def text_muted     = "#7A7570"
+end

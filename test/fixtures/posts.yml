@@ -3,6 +3,7 @@
 # Post specifically for RAG blog_post chunk testing
 rag_test_housing_post:
   title: "Why Housing Matters for San Francisco's Future"
+  newsroom: garrys_list
   author: admin_user
   status: published
   visibility: public
@@ -10,6 +11,7 @@ rag_test_housing_post:
 
 published_post:
   title: "Published Test Post"
+  newsroom: garrys_list
   author: admin_user
   status: published
   visibility: public
@@ -17,6 +19,7 @@ published_post:
 
 secondary_post:
   title: "Secondary Post"
+  newsroom: garrys_list
   author: admin_user
   status: published
   visibility: public
@@ -24,6 +27,7 @@ secondary_post:
 
 draft_post:
   title: "Draft Post"
+  newsroom: garrys_list
   author: admin_user
   status: draft
   visibility: public
@@ -33,6 +37,7 @@ draft_post:
 search_body_match_post:
   title: "The Future of Bay Area Development"
   subtitle: "Exploring zoning reform and neighborhood planning"
+  newsroom: garrys_list
   author: admin_user
   status: published
   visibility: public
@@ -42,6 +47,7 @@ search_body_match_post:
 # Search test: archived post (should NOT appear in search)
 archived_post:
   title: "Archived Housing Policy Discussion"
+  newsroom: garrys_list
   author: admin_user
   status: archived
   visibility: public
@@ -49,6 +55,7 @@ archived_post:
 # Search test: rejected post (should NOT appear in search)
 rejected_post:
   title: "Rejected Housing Analysis"
+  newsroom: garrys_list
   author: admin_user
   status: rejected
   visibility: public
@@ -56,6 +63,7 @@ rejected_post:
 # Post with multiple bundles for attribution tests
 multi_bundle_post:
   title: "Multi Bundle Test Post"
+  newsroom: garrys_list
   author: admin_user
   status: published
   visibility: public
@@ -66,6 +74,7 @@ multi_bundle_post:
 # Post with social media embeds for E2E testing
 social_embeds_post:
   title: "Social Media Embeds Test"
+  newsroom: garrys_list
   author: admin_user
   status: published
   visibility: public

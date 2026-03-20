@@ -1,6 +1,10 @@
 module DevToolbarHelper
-  def dev_toolbar?
+  def self.enabled?
     Rails.env.development? || ENV["DEV_TOOLBAR"].present?
+  end
+
+  def dev_toolbar?
+    DevToolbarHelper.enabled?
   end
 
   def dev_git_branch

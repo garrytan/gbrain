@@ -3,6 +3,14 @@
     <span class="bg-green-600 text-white px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide">DEV</span>
     <span class="text-water-light font-mono text-[11px]"><%= dev_git_branch %></span>
     <span class="text-hills text-[11px]"><%= dev_workspace_name %></span>
+    <form action="<%= dev_set_outlet_path %>" method="post" style="display:inline-flex; align-items:center;">
+      <%= hidden_field_tag :authenticity_token, form_authenticity_token %>
+      <select name="outlet" onchange="this.form.submit()" class="bg-earth-dark text-[11px] font-medium border border-hills/40 rounded px-1 py-0.5 cursor-pointer text-water-light">
+        <% Outlets::Hosted.all.each do |o| %>
+          <option value="<%= o.host %>" <%= site == o ? 'selected' : '' %>><%= o.site_name %></option>
+        <% end %>
+      </select>
+    </form>
   </div>
 
   <div class="flex items-center gap-1">

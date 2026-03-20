@@ -23,9 +23,10 @@
 #   post = PostCreationService.new(prompt: "An idea without URLs", author: user, article_idea: idea, tier: "lfg").create!
 #
 class PostCreationService
-  def initialize(prompt:, author:, article_idea: nil, tier: "quick", outline_only: false, writing_voice: nil, writing_context: nil, skip_discovery: false)
+  def initialize(prompt:, author:, newsroom: nil, article_idea: nil, tier: "quick", outline_only: false, writing_voice: nil, writing_context: nil, skip_discovery: false)
     @prompt = prompt.to_s.strip
     @author = author
+    @newsroom = newsroom
     @article_idea = article_idea
     @tier = tier.to_s
     @outline_only = outline_only
@@ -66,6 +67,7 @@ class PostCreationService
       post = Post.create!(
         content_bundle: bundle,
         author: @author,
+        newsroom: @newsroom,
         title: "Generating...",
         status: "draft",
         generation_status: "generating",

@@ -59,6 +59,7 @@ class AccountMergeService
     { model: "UserChannelPreference",   fk: :user_id, unique_on: [:channel_id] },
     { model: "UserOrganizationMatch",   fk: :user_id, unique_on: [:organization_id] },
     { model: "BookmarkFolderNotifier", fk: :user_id, unique_on: [:bookmark_folder_id] },
+    { model: "NewsroomMembership",    fk: :user_id, unique_on: [:newsroom_id] },
   ].freeze
 
   # Tables with indirect FKs (not user_id) that should be reassigned to target

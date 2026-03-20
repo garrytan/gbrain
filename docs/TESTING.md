@@ -187,6 +187,14 @@ Recommended for canonical repo setups (no Conductor) to avoid a slow first run.
 | Most eval suites | 8 | API calls are I/O-bound, more workers = faster |
 | `post_generation_eval_test.rb` | 3 | Opus + ActionText = heavy per-worker load |
 
+## Outlet Tests
+
+Outlet tests are parameterized — each suite is bound to an outlet and runs assertions against it. See [docs/OUTLETS.md](OUTLETS.md#testing) for the full pattern (base classes, overriding per outlet, adding new outlets).
+
+```bash
+bin/test-lane test/models/outlets_test.rb test/integration/outlet_routing_test.rb
+```
+
 ## Stubbing Patterns
 
 **Framework:** Mocha (`require "mocha/minitest"`), NOT WebMock. Use `.stubs()` and `.expects()` on instances/classes.

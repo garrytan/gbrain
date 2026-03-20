@@ -1,4 +1,13 @@
 module ApplicationHelper
+  def site = Current.outlet
+  def newsroom = Current.newsroom
+
+  def newsroom_feature?(name)
+    features = Current.newsroom&.outlet&.features
+    return true unless features # no newsroom selected → show everything
+    features.include?(name.to_s)
+  end
+
   # Allowlist for sanitizing Redcarpet-rendered markdown.
   # Sanitize BEFORE embed replacement — embeds are trusted HTML, markdown body is not.
   MARKDOWN_SANITIZE_TAGS = %w[

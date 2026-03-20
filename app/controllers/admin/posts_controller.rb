@@ -1,6 +1,18 @@
 class Admin::PostsController < Admin::BaseController
   include GenerationStalenessDetector
 
+  permit roles: [:admin]
+  permit roles: [:editor, :admin], except: [:destroy]
+  permit roles: [:author, :editor, :admin], only: [:index, :show, :pending, :archived, :rejected,
+                                                    :published, :generating_failed, :create,
+                                                    :generate_from_urls, :generation_status,
+                                                    :pinned_positions, :bookmark, :unbookmark,
+                                                    :update_bookmark, :media_status,
+                                                    :concept_generation_status, :render_media_card,
+                                                    :preview, :rendered_media, :caption_status,
+                                                    :search_sources, :search_sources_status,
+                                                    :review_link, :writer_chat, :fact_check]
+
   layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
   after_action :bust_nav_cache, only: %i[approve reject unreject reingest_all_failed]
 
@@ -8,7 +20,7 @@ class Admin::PostsController < Admin::BaseController
   before_action :load_bookmark_metadata, only: [:index, :pending, :archived, :rejected, :published, :show, :edit]
 
   def index
-    posts = Post.newest_first.includes(:author, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.newest_first.includes(:author, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
@@ -26,12 +38,12 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def archived
-    posts = Post.archived.newest_first.includes(:author, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.archived.newest_first.includes(:author, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def rejected
-    posts = Post.rejected.newest_first.includes(:author, :content_bundle, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.rejected.newest_first.includes(:author, :content_bundle, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     if params[:author_id].present?
       @author_filter = User.find_by(id: params[:author_id].to_i)
       posts = posts.where(author_id: @author_filter.id) if @author_filter
@@ -40,7 +52,7 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def generating_failed
-    posts = Post.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels, :post_notes, post_authors: :user)
+    posts = posts_scope.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels, :post_notes, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
 
     # Auto-clear stale jobs so they show as "failed" with a Reingest button
@@ -56,7 +68,7 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def published
-    posts = Post.publicly_accessible.newest_first.includes(:author, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.publicly_accessible.newest_first.includes(:author, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
@@ -145,6 +157,7 @@ class Admin::PostsController < Admin::BaseController
 
     @post = Post.new(create_params)
     @post.author = current_user
+    @post.newsroom = Current.newsroom
 
     if @post.save
       sync_post_authors(ordered_author_ids.presence || [current_user.id.to_s])
@@ -175,7 +188,7 @@ class Admin::PostsController < Admin::BaseController
     voice = WritingVoice.find_by(id: params[:writing_voice_id]) if params[:writing_voice_id].present?
     writing_context = WritingContext.find_by(id: params[:writing_context_id]) if params[:writing_context_id].present?
     post = PostCreationService.new(
-      prompt: params[:prompt].to_s, author: current_user,
+      prompt: params[:prompt].to_s, author: current_user, newsroom: Current.newsroom,
       outline_only: outline_only, writing_voice: voice, writing_context: writing_context,
       tier: tier, skip_discovery: skip_discovery
     ).create!
@@ -1053,7 +1066,7 @@ class Admin::PostsController < Admin::BaseController
   # for filter state (@tier_filter, @bookmarked_filter, @author_filter,
   # @filter_counts, @bookmarked_count) used by the view.
   def pending_filtered_posts
-    posts = Post.pending_review.newest_first.includes(:author, :content_bundle, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.pending_review.newest_first.includes(:author, :content_bundle, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
 
     if params[:author_id].present?
       @author_filter = User.find_by(id: params[:author_id])
@@ -1400,12 +1413,19 @@ class Admin::PostsController < Admin::BaseController
     bundle
   end
 
+  def posts_scope
+    scope = Post.where(newsroom: Current.newsroom)
+    scope = scope.where(author: current_user) if current_newsroom_membership&.author?
+    scope
+  end
+
   def set_post
-    # Prefer slug/permaslug lookup, fall back to numeric ID only if purely numeric
-    # This prevents "30-000-kids..." from matching Post #30 via to_i conversion
+    # Look up globally (slug/permaslug needs full table), then verify newsroom scope.
+    # This prevents cross-newsroom access: an admin in GL can't reach an RA post.
     @post = Post.find_by_slug_or_permaslug(params[:id])
     @post ||= Post.find_by(id: params[:id]) if params[:id].match?(/\A\d+\z/)
     raise ActiveRecord::RecordNotFound, "Post not found" unless @post
+    raise ActiveRecord::RecordNotFound, "Post not found" unless posts_scope.exists?(id: @post.id)
   end
 
   def post_params

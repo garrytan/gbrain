@@ -210,6 +210,7 @@ CREATE TABLE public.posts (
     generation_tier character varying,
     cached_cost_cents numeric(10,4) DEFAULT 0.0,
     source_index jsonb DEFAULT '[]'::jsonb,
+    newsroom_id bigint NOT NULL,
     lock_version integer DEFAULT 0 NOT NULL
 );
 
@@ -3117,6 +3118,72 @@ ALTER SEQUENCE public.news_scans_id_seq OWNED BY public.news_scans.id;
 
 
 --
+-- Name: newsroom_memberships; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.newsroom_memberships (
+    id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    newsroom_id bigint NOT NULL,
+    role character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: newsroom_memberships_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.newsroom_memberships_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: newsroom_memberships_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.newsroom_memberships_id_seq OWNED BY public.newsroom_memberships.id;
+
+
+--
+-- Name: newsrooms; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.newsrooms (
+    id bigint NOT NULL,
+    name character varying NOT NULL,
+    slug character varying NOT NULL,
+    outlet_module character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: newsrooms_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.newsrooms_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: newsrooms_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.newsrooms_id_seq OWNED BY public.newsrooms.id;
+
+
+--
 -- Name: offices; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4640,16 +4707,16 @@ CREATE TABLE public.users (
     sign_in_count integer DEFAULT 0 NOT NULL,
     last_sign_in_at timestamp(6) without time zone,
     profile_embedding public.vector(1536),
-    event_notifications boolean DEFAULT true NOT NULL,
     contributing_writer boolean DEFAULT false NOT NULL,
+    event_notifications boolean DEFAULT true NOT NULL,
     name_flagged boolean DEFAULT false NOT NULL,
     name_flag_reason character varying,
     name_flagged_at timestamp(6) without time zone,
     merged_into_id bigint,
     merged_at timestamp(6) without time zone,
+    ocd_ids text[] DEFAULT '{}'::text[],
     elected_official boolean DEFAULT false NOT NULL,
-    elected_official_description text,
-    ocd_ids text[] DEFAULT '{}'::text[]
+    elected_official_description text
 );
 
 
@@ -4986,8 +5053,8 @@ CREATE TABLE public.x_accounts (
     metadata jsonb DEFAULT '{}'::jsonb,
     organization_id bigint,
     updated_at timestamp(6) without time zone NOT NULL,
-    user_id character varying,
     username character varying NOT NULL,
+    user_id bigint,
     writer_id bigint
 );
 
@@ -5641,6 +5708,20 @@ ALTER TABLE ONLY public.news_scan_clusters ALTER COLUMN id SET DEFAULT nextval('
 --
 
 ALTER TABLE ONLY public.news_scans ALTER COLUMN id SET DEFAULT nextval('public.news_scans_id_seq'::regclass);
+
+
+--
+-- Name: newsroom_memberships id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.newsroom_memberships ALTER COLUMN id SET DEFAULT nextval('public.newsroom_memberships_id_seq'::regclass);
+
+
+--
+-- Name: newsrooms id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.newsrooms ALTER COLUMN id SET DEFAULT nextval('public.newsrooms_id_seq'::regclass);
 
 
 --
@@ -6569,6 +6650,22 @@ ALTER TABLE ONLY public.news_scan_clusters
 
 ALTER TABLE ONLY public.news_scans
     ADD CONSTRAINT news_scans_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: newsroom_memberships newsroom_memberships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.newsroom_memberships
+    ADD CONSTRAINT newsroom_memberships_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: newsrooms newsrooms_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.newsrooms
+    ADD CONSTRAINT newsrooms_pkey PRIMARY KEY (id);
 
 
 --
@@ -8924,6 +9021,41 @@ CREATE INDEX index_news_scans_on_story_id ON public.news_scans USING btree (stor
 
 
 --
+-- Name: index_newsroom_memberships_on_newsroom_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_newsroom_memberships_on_newsroom_id ON public.newsroom_memberships USING btree (newsroom_id);
+
+
+--
+-- Name: index_newsroom_memberships_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_newsroom_memberships_on_user_id ON public.newsroom_memberships USING btree (user_id);
+
+
+--
+-- Name: index_newsroom_memberships_on_user_id_and_newsroom_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_newsroom_memberships_on_user_id_and_newsroom_id ON public.newsroom_memberships USING btree (user_id, newsroom_id);
+
+
+--
+-- Name: index_newsrooms_on_outlet_module; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_newsrooms_on_outlet_module ON public.newsrooms USING btree (outlet_module);
+
+
+--
+-- Name: index_newsrooms_on_slug; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_newsrooms_on_slug ON public.newsrooms USING btree (slug);
+
+
+--
 -- Name: index_offices_on_jurisdiction_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9208,6 +9340,13 @@ CREATE INDEX index_posts_on_generation_status ON public.posts USING btree (gener
 --
 
 CREATE INDEX index_posts_on_generation_tier ON public.posts USING btree (generation_tier);
+
+
+--
+-- Name: index_posts_on_newsroom_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_posts_on_newsroom_id ON public.posts USING btree (newsroom_id);
 
 
 --
@@ -9823,14 +9962,14 @@ CREATE INDEX index_user_emails_on_user_status_sent ON public.user_emails USING b
 -- Name: index_user_emails_unique_active_draft_per_reply; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY[('sent'::character varying)::text, ('bounced'::character varying)::text])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
 
 
 --
 -- Name: index_user_emails_unique_active_reminder_per_email; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY[('sent'::character varying)::text, ('bounced'::character varying)::text])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
 
 
 --
@@ -10991,6 +11130,14 @@ ALTER TABLE ONLY public.article_views
 
 
 --
+-- Name: newsroom_memberships fk_rails_4a5f0a2384; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.newsroom_memberships
+    ADD CONSTRAINT fk_rails_4a5f0a2384 FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
+
+
+--
 -- Name: user_emails fk_rails_4b3d3275aa; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11068,6 +11215,14 @@ ALTER TABLE ONLY public.offices
 
 ALTER TABLE ONLY public.content_sources
     ADD CONSTRAINT fk_rails_55fd177c14 FOREIGN KEY (pdf_hosted_file_id) REFERENCES public.pdf_hosted_files(id);
+
+
+--
+-- Name: newsroom_memberships fk_rails_5683999bb5; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.newsroom_memberships
+    ADD CONSTRAINT fk_rails_5683999bb5 FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 
 --
@@ -11324,6 +11479,14 @@ ALTER TABLE ONLY public.users
 
 ALTER TABLE ONLY public.memberships
     ADD CONSTRAINT fk_rails_84e8ff2dbd FOREIGN KEY (approved_by_id) REFERENCES public.users(id);
+
+
+--
+-- Name: posts fk_rails_857352aab5; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.posts
+    ADD CONSTRAINT fk_rails_857352aab5 FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
 
 
 --
@@ -12189,8 +12352,10 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260319010459'),
 ('20260318033159'),
 ('20260317053304'),
+('20260317000003'),
 ('20260317000002'),
 ('20260317000001'),
 ('20260316070105'),
@@ -12202,6 +12367,8 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260315193030'),
 ('20260315070638'),
 ('20260315005758'),
+('20260315000002'),
+('20260315000001'),
 ('20260314141635'),
 ('20260314075613'),
 ('20260314073713'),
