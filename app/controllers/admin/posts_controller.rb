@@ -249,9 +249,11 @@ class Admin::PostsController < Admin::BaseController
 
       @post.update!(generation_status: "edited") if @post.generation_status_generated?
 
-      # AJAX save from editor toolbar — stay on edit page
+      # AJAX save from editor toolbar — return lock_version so JS can update the
+      # hidden field; without this, the second save hits StaleObjectError because
+      # the form still holds the pre-save lock_version.
       if request.xhr?
-        head :ok
+        render json: { lock_version: @post.lock_version }, status: :ok
       else
         redirect_to edit_admin_post_path(@post), notice: "Post updated."
       end

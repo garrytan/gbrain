@@ -220,10 +220,11 @@ describe("EditorToolbarController", () => {
         timestamp: Date.now()
       })
 
-      // Mock fetch for save
-      globalThis.fetch = vi.fn().mockResolvedValue({
+      // Mock fetch for save (use global mock — don't replace globalThis.fetch)
+      vi.mocked(global.fetch).mockResolvedValue({
         ok: true,
-        redirected: false
+        redirected: false,
+        json: () => Promise.resolve({ lock_version: 1 })
       })
 
       // Trigger save
@@ -234,9 +235,82 @@ describe("EditorToolbarController", () => {
       await new Promise(resolve => setTimeout(resolve, 200))
 
       expect(localStorageMock.removeItem).toHaveBeenCalledWith("editor_draft_1")
+    })
+  })
 
-      // Cleanup
-      delete globalThis.fetch
+  // ─── lock_version update after save ───
+
+  describe("lock_version update after save", () => {
+    function buildHTMLWithLockVersion(lockVersion = 5) {
+      return `
+        <div data-controller="editor-toolbar"
+             data-editor-toolbar-preview-url-value="/admin/posts/1/preview"
+             data-editor-toolbar-post-id-value="1"
+             data-editor-toolbar-outline-only-value="false">
+          <span data-editor-toolbar-target="dirtyDot" class="dirty-dot"></span>
+          <button data-editor-toolbar-target="saveBtn" data-action="click->editor-toolbar#save">
+            <span class="btn-label">Save</span>
+          </button>
+          <button data-editor-toolbar-target="previewToggle" data-action="click->editor-toolbar#togglePreview">Preview</button>
+          <div class="editor-layout-wrap" data-editor-toolbar-target="layoutWrap">
+            <div class="editor-pane" data-editor-toolbar-target="editorPane">
+              <form id="post-form" action="/admin/posts/1" method="post">
+                <input type="hidden" name="post[lock_version]" value="${lockVersion}">
+                <input name="post[title]" value="Test Title">
+                <textarea name="post[structured_content][body]">Test Body</textarea>
+              </form>
+            </div>
+            <div class="preview-pane" data-editor-toolbar-target="previewPane">
+              <iframe data-editor-toolbar-target="previewFrame" sandbox="allow-same-origin"></iframe>
+            </div>
+          </div>
+          <div class="preview-overlay" data-editor-toolbar-target="mobileOverlay">
+            <iframe data-editor-toolbar-target="mobilePreviewFrame" sandbox="allow-same-origin"></iframe>
+          </div>
+        </div>
+      `
+    }
+
+    it("updates lock_version hidden field from JSON response after save", async () => {
+      document.body.innerHTML = buildHTMLWithLockVersion(5)
+      application = Application.start()
+      application.register("editor-toolbar", EditorToolbarController)
+      await new Promise(resolve => setTimeout(resolve, 20))
+
+      // Mock fetch to return updated lock_version
+      vi.mocked(global.fetch).mockResolvedValue({
+        ok: true,
+        redirected: false,
+        json: () => Promise.resolve({ lock_version: 6 })
+      })
+
+      const saveBtn = document.querySelector('[data-editor-toolbar-target="saveBtn"]')
+      saveBtn.click()
+      await new Promise(resolve => setTimeout(resolve, 200))
+
+      const lockField = document.querySelector('[name="post[lock_version]"]')
+      expect(lockField.value).toBe("6")
+    })
+
+    it("keeps lock_version unchanged when response has no JSON", async () => {
+      document.body.innerHTML = buildHTMLWithLockVersion(5)
+      application = Application.start()
+      application.register("editor-toolbar", EditorToolbarController)
+      await new Promise(resolve => setTimeout(resolve, 20))
+
+      // Mock fetch with non-JSON response (e.g. redirect)
+      vi.mocked(global.fetch).mockResolvedValue({
+        ok: true,
+        redirected: true,
+        json: () => Promise.reject(new Error("not JSON"))
+      })
+
+      const saveBtn = document.querySelector('[data-editor-toolbar-target="saveBtn"]')
+      saveBtn.click()
+      await new Promise(resolve => setTimeout(resolve, 200))
+
+      const lockField = document.querySelector('[name="post[lock_version]"]')
+      expect(lockField.value).toBe("5")
     })
   })
 })

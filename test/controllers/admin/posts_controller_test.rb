@@ -3920,6 +3920,60 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_includes flash[:alert], "modified since you loaded it"
   end
 
+  test "XHR update returns lock_version in JSON response" do
+    post_record = posts(:published_post)
+    original_lock_version = post_record.lock_version
+
+    patch admin_post_path(post_record), params: {
+      post: { title: "Updated Title", lock_version: original_lock_version }
+    }, headers: { "X-Requested-With" => "XMLHttpRequest" }
+
+    assert_response :ok
+    json = JSON.parse(response.body)
+    assert_equal original_lock_version + 1, json["lock_version"]
+  end
+
+  test "XHR consecutive saves succeed when lock_version is updated between requests" do
+    post_record = posts(:published_post)
+
+    # First save
+    patch admin_post_path(post_record), params: {
+      post: { title: "First Update", lock_version: post_record.lock_version }
+    }, headers: { "X-Requested-With" => "XMLHttpRequest" }
+
+    assert_response :ok
+    new_lock_version = JSON.parse(response.body)["lock_version"]
+
+    # Second save with updated lock_version should succeed
+    patch admin_post_path(post_record), params: {
+      post: { title: "Second Update", lock_version: new_lock_version }
+    }, headers: { "X-Requested-With" => "XMLHttpRequest" }
+
+    assert_response :ok
+    assert_equal "Second Update", post_record.reload.title
+  end
+
+  test "XHR consecutive saves fail when lock_version is stale" do
+    post_record = posts(:published_post)
+    stale_lock_version = post_record.lock_version
+
+    # First save succeeds and bumps lock_version
+    patch admin_post_path(post_record), params: {
+      post: { title: "First Update", lock_version: stale_lock_version }
+    }, headers: { "X-Requested-With" => "XMLHttpRequest" }
+
+    assert_response :ok
+
+    # Second save with original (stale) lock_version should fail with 409
+    patch admin_post_path(post_record), params: {
+      post: { title: "Stale Update", lock_version: stale_lock_version }
+    }, headers: { "X-Requested-With" => "XMLHttpRequest" }
+
+    assert_response :conflict
+    json = JSON.parse(response.body)
+    assert_includes json["error"], "modified since you loaded it"
+  end
+
   private
 
   def post_request(path, **params)

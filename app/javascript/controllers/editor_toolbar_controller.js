@@ -131,6 +131,16 @@ export default class extends Controller {
       })
 
       if (response.ok || response.redirected) {
+        // Update lock_version so the next save doesn't hit StaleObjectError
+        try {
+          const data = await response.json()
+          if (data.lock_version !== undefined) {
+            const field = form.querySelector('[name="post[lock_version]"]')
+            if (field) field.value = data.lock_version
+          }
+        } catch (_) {
+          // Non-JSON response (e.g. redirect) — lock_version stays as-is
+        }
         this._clearDirty()
         this._showToast("Saved")
         this._refreshPreview()
