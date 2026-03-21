@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.2.0] - 2026-03-20
+
+### Fixed
+- **Host validation hardening** — Replaced unanchored regex patterns in `config.hosts` (production and staging) with Rails dot-prefix strings (`.garryslist.org`). The old regex matched spoofed domains like `garryslist.org.evil.com`; the dot-prefix form handles subdomains, ports, and spoofed domains correctly.
+- **CSP violation log redaction** — CSP violation reports were logged with unredacted URLs (including magic link tokens) before Sentry redaction ran. Now logs only sliced, redacted fields. Also handles non-hierarchical URIs (`about:blank`, `data:`, etc.) that would have caused 500s.
+
 ## [1.27.1.0] - 2026-03-20
 
 ### Added

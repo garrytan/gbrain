@@ -15,7 +15,12 @@ class CspViolationsController < ApplicationController
     end
 
     violation = report.is_a?(Hash) ? (report["csp-report"] || report) : {}
-    Rails.logger.info("[CSP Violation] #{violation.to_json}")
+    if violation.is_a?(Hash)
+      log_fields = redact_urls(violation.slice("document-uri", "violated-directive", "blocked-uri", "source-file", "line-number"))
+      Rails.logger.info("[CSP Violation] #{log_fields.to_json}")
+    else
+      Rails.logger.info("[CSP Violation] #{violation.to_json}")
+    end
 
     if violation.is_a?(Hash) && violation["violated-directive"].present? && !extension_noise?(violation)
       Sentry.capture_message(
@@ -40,7 +45,11 @@ class CspViolationsController < ApplicationController
     %w[document-uri source-file].each do |key|
       next unless fields[key].present?
       uri = URI.parse(fields[key])
-      fields[key] = "#{uri.scheme}://#{uri.host}#{uri.path.gsub(/\/[a-zA-Z0-9_-]{20,}/, '/[REDACTED]')}"
+      if uri.path
+        fields[key] = "#{uri.scheme}://#{uri.host}#{uri.path.gsub(/\/[a-zA-Z0-9_-]{20,}/, '/[REDACTED]')}"
+      else
+        fields[key] = "#{uri.scheme}:#{uri.opaque&.truncate(50)}"
+      end
     rescue URI::InvalidURIError
       fields[key] = "[invalid-uri]"
     end

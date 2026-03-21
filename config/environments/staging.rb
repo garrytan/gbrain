@@ -82,7 +82,7 @@ Rails.application.configure do
   config.active_record.attributes_for_inspect = [:id]
 
   # Enable DNS rebinding protection and other `Host` header attacks.
-  config.hosts = ["garryslist-staging.fly.dev", "garryslist.dev", /.*\.garryslist\.dev/, "garryslist.org", /.*\.garryslist\.org/, "gli.st"]
+  config.hosts = ["garryslist-staging.fly.dev", "garryslist.dev", ".garryslist.dev", "garryslist.org", ".garryslist.org", "gli.st"]
   # Skip host validation for Fly.io health checks (internal Host header).
   config.host_authorization = { exclude: ->(request) { request.path == "/up" } }
 
