@@ -207,9 +207,10 @@ export default class extends Controller {
 
   _persist(side) {
     const cfg = PANELS[side]
-    const width = parseFloat(
+    const raw = parseFloat(
       getComputedStyle(document.documentElement).getPropertyValue(cfg.prop)
-    ) || cfg.default
+    )
+    const width = isNaN(raw) ? cfg.default : raw
     const isCollapsed = (width <= cfg.collapsed)
 
     // Only save width when not collapsed — toggle methods save the pre-collapse
