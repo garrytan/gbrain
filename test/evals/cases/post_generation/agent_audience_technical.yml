@@ -1,0 +1,48 @@
+name: agent_audience_technical
+description: |
+  Tests the agent tier with audience-shift feedback: rewrite for a
+  technical audience (software engineers, AI researchers). Uses SimCity AI bundle.
+  Verifies:
+  1. Feedback is addressed — output assumes technical knowledge
+  2. Core content is preserved
+  3. Structure is mostly maintained (audience pivot may require reframing)
+
+  Run at EVAL_TIER=agent.
+  Requires Quick artifacts: run EVAL_TIER=quick first.
+
+fixture_name: bundle_simcity_ai
+
+user_prompt: |
+  Rewrite for a technical audience — software engineers and AI researchers.
+  Include specific technical details where sources support them. Remove
+  layperson analogies. Assume the reader knows what LLMs, transformers,
+  and fine-tuning are.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # Must retain core topic
+  - type: body_contains_any
+    patterns:
+      - "/AI/i"
+      - "/model/i"
+      - "/technolog/i"
+      - "/SimCity/i"
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.7
+      structural_continuity: 0.6
+
+tags:
+  - user_prompt
+  - revision
+  - agent_tier
+  - audience_change

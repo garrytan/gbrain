@@ -40,7 +40,7 @@ module EvalPostSerializer
   # Without it, deserialized posts would skip the snapshot, losing the prior tier's content.
   SERIALIZED_POST_FIELDS = %i[
     title subtitle structured_content outline image_caption
-    research_context generation_prompt
+    research_context generation_prompt research_briefing
     user_prompt synthesis_context generation_status generated_at
   ].freeze
 
@@ -91,6 +91,7 @@ module EvalPostSerializer
     post.featured_content_media_id = nil
     post.content_bundle = bundle
     post.author = User.garry_tan
+    post.newsroom = Newsroom.find_by(slug: "garrys-list")
     post.status = :draft
     post.display_date = bundle.root_content_source&.published_at
     post

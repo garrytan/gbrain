@@ -1,0 +1,52 @@
+name: revise_tone_analytical
+description: |
+  Tests the revise tier with tone-shift feedback: make an emotionally
+  charged article more analytical. Same feedback as agent_tone_analytical
+  but runs through PostReviseService instead of the agent pipeline.
+  Catches regressions in the revise path.
+
+  Run at EVAL_TIER=revise.
+
+fixture_name: bundle_union_power
+
+user_prompt: |
+  Too much emotional rhetoric. Make this more analytical and data-driven.
+  Frame the argument around economics and institutional incentives, not
+  moral outrage. Replace adjectives with numbers where possible.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # Must retain core topic
+  - type: body_contains_any
+    patterns:
+      - "/union/i"
+      - "/labor/i"
+      - "/teacher/i"
+      - "/worker/i"
+
+  # Revision instructions must appear in generation prompt
+  - type: generation_prompt_contains
+    skip_if_tier: [agent, quick]
+    patterns:
+      - "/PRIOR DRAFT/i"
+      - "/REVISE MODE/i"
+      - "/analytical/i"
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.7
+      structural_continuity: 0.7
+
+tags:
+  - user_prompt
+  - revision
+  - revise_tier
+  - tone_change

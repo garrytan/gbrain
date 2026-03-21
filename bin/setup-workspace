@@ -196,6 +196,16 @@ echo "▶ Step 3: Installing node dependencies"
 npm install --silent
 echo ""
 
+# ─── Step 3b: gstack (vendored Claude Code skills) ───────────
+echo "▶ Step 3b: Setting up gstack"
+if [ -f .claude/skills/gstack/setup ]; then
+  (cd .claude/skills/gstack && ./setup)
+  echo "  gstack ready"
+else
+  echo "  SKIPPED: .claude/skills/gstack/setup not found"
+fi
+echo ""
+
 # ─── Step 4: Create databases ──────────────────────────────────
 echo "▶ Step 4: Creating databases"
 createdb "garryslist_development_$WORKSPACE_NAME" 2>/dev/null && echo "  Created garryslist_development_$WORKSPACE_NAME" || echo "  garryslist_development_$WORKSPACE_NAME already exists"

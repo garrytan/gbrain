@@ -1,0 +1,54 @@
+name: agent_fix_links
+description: |
+  Tests the agent tier with link insertion feedback: add a specific
+  URL to the body wherever Pirate Wires reporting is referenced.
+  Uses revise_section (NOT source_audit — Exa unavailable in eval).
+  Verifies:
+  1. Specific URL domain appears in body
+  2. Content is preserved
+  3. Sonnet planner chooses revise_section for link insertion
+
+
+fixture_name: bundle_pirate_wires_exodus
+seed_post_fixture: post_seed_pirate_wires_exodus
+
+user_prompt: |
+  Add a markdown link to the Pirate Wires reporting wherever we reference
+  their coverage. Use the URL https://www.piratewires.com/p/great-exodus.
+  Make sure all existing links are preserved.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # The specific URL domain should appear in the body
+  - type: body_contains
+    patterns:
+      - "/piratewires\\.com/i"
+
+  # Must retain core content
+  - type: body_contains_any
+    patterns:
+      - "/tech/i"
+      - "/exodus/i"
+      - "/San Francisco/i"
+
+  # Planner should choose revise_section for link insertion
+  - type: expected_plan_types
+    types: [revise_section]
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.6
+
+tags:
+  - user_prompt
+  - revision
+  - agent_tier
+  - surgical_edit

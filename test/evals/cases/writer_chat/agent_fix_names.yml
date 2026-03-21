@@ -1,0 +1,55 @@
+name: agent_fix_names
+description: |
+  Tests the agent tier with targeted surgical feedback: correct names
+  and insert a specific phrase. Uses SFUSD student safety bundle.
+  Verifies:
+  1. Specific phrase insertion is honored
+  2. Naming corrections applied
+  3. Sonnet planner chooses revise_section (not revise_full)
+
+
+fixture_name: bundle_sfusd_student_safety
+seed_post_fixture: post_seed_sfusd_student_safety
+
+user_prompt: |
+  CRITICAL CORRECTIONS:
+  1. Use 'SFUSD' abbreviation consistently throughout — never spell out
+     'San Francisco Unified School District' in the body.
+  2. Include the phrase 'board accountability' in the conclusion section.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # Must include the required phrase
+  - type: body_contains
+    patterns:
+      - "/board accountability/i"
+
+  # Must retain SFUSD content
+  - type: body_contains_any
+    patterns:
+      - "/SFUSD/i"
+      - "/student safety/i"
+      - "/Lowell/i"
+
+  # Planner should choose revise_section for targeted edits
+  - type: expected_plan_types
+    types: [revise_section]
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.7
+
+tags:
+  - user_prompt
+  - revision
+  - agent_tier
+  - surgical_edit
+  - factual_correction

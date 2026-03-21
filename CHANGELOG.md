@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.1.0] - 2026-03-20
+
+### Added
+- **Writer Chat eval suite** — New fixture-based eval suite that tests revision quality independently from post generation. Loads pre-built post seeds and runs only the revision step (~28 min vs ~4.5 hours). 16 test cases across tone changes, audience changes, targeted fixes, and structural edits.
+- **Post seed fixtures** — 6 pre-generated post snapshots (Mahan housing, Pirate Wires exodus, SFUSD student safety, SimCity AI, UC Regents SAT, union power) for fast revision testing.
+- **14 new post_generation YAML cases** — Revision scenarios for the existing post generation eval suite: tone (happier/analytical/community), audience (technical/nontechnical), targeted fixes (links/names/paragraph), and structural changes (enhance outline, revise research).
+
+### Fixed
+- **PostGenerationJudge crash** — `determine_applicable_criteria` crashed with TypeError when `sounds_like_garry` contained non-Hash elements. Added `.is_a?(Hash)` guards.
+- **EvalPostSerializer newsroom_id** — `deserialize_post` didn't set `newsroom_id`, causing NOT NULL violations when saving deserialized posts.
+- **Writer chat eval gate** — Tests were running during regular `bin/test-lane` without `PROMPT_EVAL=1`, causing LLM failures in CI.
+
 ## [1.27.0.0] - 2026-03-20
 
 ### Added

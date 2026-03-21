@@ -327,6 +327,7 @@ class PostGenerationJudge
     # personal_voice_preserved: applies to community_defense always,
     # and policy_argument when outline has first_person_proposal elements (v3.3)
     has_proposals = post&.outline&.dig("sounds_like_garry")&.any? { |e|
+      next false unless e.is_a?(Hash)
       (e["voice_trait"] || e[:voice_trait]) == "first_person_proposal"
     }
     unless article_type == "community_defense" || (article_type == "policy_argument" && has_proposals)
@@ -368,7 +369,7 @@ class PostGenerationJudge
 
     # Get sounds_like_garry elements for evaluation
     sounds_like_garry = outline["sounds_like_garry"] || []
-    slg_summary = sounds_like_garry.map do |elem|
+    slg_summary = sounds_like_garry.select { |e| e.is_a?(Hash) }.map do |elem|
       elem = elem.symbolize_keys if elem.respond_to?(:symbolize_keys)
       "- #{elem["voice_trait"] || elem[:voice_trait]} (score: #{elem["score"] || elem[:score]}): #{(elem["element"] || elem[:element]).to_s.truncate(100)}"
     end.join("\n")

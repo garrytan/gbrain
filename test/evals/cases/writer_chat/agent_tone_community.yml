@@ -1,0 +1,55 @@
+name: agent_tone_community
+description: |
+  Tests the agent tier with tone-shift feedback: make a policy-wonky
+  article have more community appeal. Uses UC Regents/SAT bundle.
+  Verifies:
+  1. Feedback is addressed — output has community-oriented language
+  2. Core content is preserved
+  3. Structure is maintained
+
+
+fixture_name: bundle_uc_regents_sat
+seed_post_fixture: post_seed_uc_regents_sat
+
+user_prompt: |
+  Too policy-wonky. Add more community appeal — how does this affect
+  real families? Include what this means for a first-generation student
+  applying to UC Berkeley. Make readers feel the stakes, not just
+  understand the policy mechanics.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # Must retain core topic
+  - type: body_contains_any
+    patterns:
+      - "/UC/i"
+      - "/SAT/i"
+      - "/admission/i"
+      - "/regent/i"
+
+  # Should reflect community appeal
+  - type: body_contains_any
+    patterns:
+      - "/famil/i"
+      - "/student/i"
+      - "/communit/i"
+      - "/parent/i"
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.7
+      structural_continuity: 0.7
+
+tags:
+  - user_prompt
+  - revision
+  - agent_tier
+  - tone_change

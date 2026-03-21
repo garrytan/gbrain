@@ -1,0 +1,51 @@
+name: agent_revise_research
+description: |
+  Tests the agent tier with Sanjana-style feedback: update the research
+  briefing with new policy context, then revise the body. Uses Mahan housing bundle.
+  Verifies:
+  1. Sonnet planner produces a revise_research edit
+  2. Research revision is followed by body revision
+  3. Core content is preserved
+  4. New policy context appears in output
+
+
+fixture_name: bundle_mahan_housing
+seed_post_fixture: post_seed_mahan_housing
+
+user_prompt: |
+  The research briefing is missing context about California's housing
+  legislation. Add research about SB 423 (the builder's remedy extension)
+  and recent CEQA reform bills. Update the research briefing, then revise
+  the body to incorporate the new policy context into the relevant sections.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # Must retain core content
+  - type: body_contains_any
+    patterns:
+      - "/housing/i"
+      - "/Mahan/i"
+      - "/supply/i"
+
+  # Planner should include revise_research
+  - type: expected_plan_types
+    types: [revise_research]
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.6
+      structural_continuity: 0.6
+
+tags:
+  - user_prompt
+  - revision
+  - agent_tier
+  - research_revision

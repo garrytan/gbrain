@@ -724,7 +724,13 @@ class PostGenerationEvalRunner
     edit_plan = create_edit_plan_via_sonnet(post, instructions)
     puts "    [RUNNER] Agent: Edit plan created: #{edit_plan[:notes_summary]} (#{edit_plan[:edits].length} edits)"
 
-    EvalLogger.step("Agent edit plan: #{edit_plan[:notes_summary]}") if EvalLogger.enabled?
+    # Store edit plan for expected_plan_types assertion
+    @agent_edit_plan = edit_plan
+
+    if EvalLogger.enabled?
+      EvalLogger.step("Agent edit plan: #{edit_plan[:notes_summary]}")
+      EvalLogger.step("Agent edit plan JSON: #{edit_plan.to_json}")
+    end
     if ENV["EVAL_VERBOSE"]
       puts "    [RUNNER] Agent edit plan:"
       edit_plan[:edits].each_with_index do |edit, i|
@@ -788,7 +794,13 @@ class PostGenerationEvalRunner
             ]
           }
 
-          Valid edit types: revise_section, revise_full, enhance_outline, source_audit
+          Valid edit types and when to use each:
+          - revise_section: Rewrite one specific section (requires section_index, section_header). Use for targeted changes to a single section.
+          - revise_full: Full draft revision incorporating all feedback. Use when feedback affects the entire article's tone, audience, or framing.
+          - enhance_outline: Restructure or add sections to the outline. Use when feedback asks for new sections or structural changes.
+          - source_audit: Verify and fix links/citations. Use when feedback mentions broken links or missing sources.
+          - revise_research: Update the research briefing with new facts, sources, or context. MUST be followed by a revise_section or revise_full edit to incorporate the new research into the body.
+
           Output ONLY the JSON, no explanation.
         PROMPT
       }],
@@ -1120,6 +1132,8 @@ class PostGenerationEvalRunner
       evaluate_discover_related_content_called(expectation, post)
     when "urls_from_sources"
       evaluate_urls_from_sources(expectation, post)
+    when "expected_plan_types"
+      evaluate_expected_plan_types(expectation, post)
     else
       { type: :unknown, error: "Unknown expectation type: #{expectation['type']}" }
     end
@@ -2213,6 +2227,30 @@ class PostGenerationEvalRunner
       return {
         type: :urls_from_sources,
         error: "#{bad_urls.length} URL(s) not in source index: #{bad_urls.first(5).join(', ')}#{bad_urls.length > 5 ? '...' : ''}"
+      }
+    end
+
+    nil
+  end
+
+  # Verify the Sonnet planner chose expected edit types (agent tier only).
+  # Catches cases where the planner silently falls back to revise_full
+  # when a targeted edit type was expected.
+  def evaluate_expected_plan_types(expectation, post)
+    return nil unless @agent_edit_plan # Only applies to agent tier
+
+    expected_types = expectation["types"] || []
+    return nil if expected_types.empty?
+
+    actual_types = (@agent_edit_plan[:edits] || []).map { |e| e[:type].to_s }
+
+    missing = expected_types.select { |t| actual_types.none? { |a| a == t } }
+    if missing.any?
+      return {
+        type: :expected_plan_types,
+        error: "Sonnet planner missing expected edit types: #{missing.join(', ')}. " \
+               "Actual plan: #{actual_types.join(', ')}. " \
+               "Full plan: #{@agent_edit_plan[:notes_summary]}"
       }
     end
 

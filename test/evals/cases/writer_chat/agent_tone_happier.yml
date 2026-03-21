@@ -1,0 +1,55 @@
+name: agent_tone_happier
+description: |
+  Tests the agent tier with tone-shift feedback: make a doom-and-gloom
+  article more optimistic. Uses a tech exodus bundle (naturally negative topic).
+  Verifies:
+  1. Feedback is addressed — output has optimistic framing
+  2. Core content is preserved
+  3. Structure is maintained
+
+
+fixture_name: bundle_pirate_wires_exodus
+seed_post_fixture: post_seed_pirate_wires_exodus
+
+user_prompt: |
+  Too doom-and-gloom. Make more optimistic — focus on what the tech exodus
+  ENABLES rather than what it destroys. Frame departure as opportunity, not loss.
+  The conclusion should inspire, not warn.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # Must retain core content about tech/exodus
+  - type: body_contains_any
+    patterns:
+      - "/tech/i"
+      - "/exodus/i"
+      - "/San Francisco/i"
+      - "/Pirate Wires/i"
+
+  # Should reflect optimistic reframing
+  - type: body_contains_any
+    patterns:
+      - "/opportunit/i"
+      - "/build/i"
+      - "/future/i"
+      - "/enable/i"
+      - "/potential/i"
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.7
+      structural_continuity: 0.7
+
+tags:
+  - user_prompt
+  - revision
+  - agent_tier
+  - tone_change

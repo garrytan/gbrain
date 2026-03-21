@@ -1,0 +1,60 @@
+name: agent_enhance_outline
+description: |
+  Tests the agent tier with Sanjana-style feedback: restructure the outline
+  by adding a new section about equity implications. Uses UC Regents/SAT bundle.
+  Verifies:
+  1. Sonnet planner produces an enhance_outline edit
+  2. New section content appears in body
+  3. Lower structural_continuity threshold (deliberate restructuring)
+
+  Run at EVAL_TIER=agent.
+  Requires Quick artifacts: run EVAL_TIER=quick first.
+
+fixture_name: bundle_uc_regents_sat
+
+user_prompt: |
+  Add a new section about equity implications — how does reinstating the
+  SAT affect students from different socioeconomic backgrounds? This should
+  come before the detailed policy analysis. The conclusion should be more
+  action-oriented — tell readers what they can do.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # Must retain core topic
+  - type: body_contains_any
+    patterns:
+      - "/UC/i"
+      - "/SAT/i"
+      - "/admission/i"
+      - "/regent/i"
+
+  # New equity section should surface in body
+  - type: body_contains_any
+    patterns:
+      - "/equit/i"
+      - "/socioeconomic/i"
+      - "/income/i"
+      - "/access/i"
+
+  # Planner should choose enhance_outline
+  - type: expected_plan_types
+    types: [enhance_outline]
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.7
+      structural_continuity: 0.5
+
+tags:
+  - user_prompt
+  - revision
+  - agent_tier
+  - outline_enhancement

@@ -1,0 +1,52 @@
+name: agent_audience_nontechnical
+description: |
+  Tests the agent tier with audience-shift feedback: rewrite for a
+  non-technical audience (general public). Uses SimCity AI bundle (opposite
+  direction from agent_audience_technical).
+  Verifies:
+  1. Feedback is addressed — output avoids unexplained jargon
+  2. Core content is preserved
+  3. Structure is mostly maintained
+
+
+fixture_name: bundle_simcity_ai
+seed_post_fixture: post_seed_simcity_ai
+
+user_prompt: |
+  Too inside-baseball. Rewrite for non-technical readers. Replace jargon
+  with plain English. Use analogies and concrete examples. A smart
+  55-year-old Berkeley school board member should understand every paragraph.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # Must retain core topic
+  - type: body_contains_any
+    patterns:
+      - "/AI/i"
+      - "/cit/i"
+      - "/technolog/i"
+      - "/SimCity/i"
+
+  # Should avoid unexplained jargon (outside excerpts/quotes)
+  - type: body_excludes_outside_excerpts
+    patterns:
+      - "/\\bLLM\\b/"
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.7
+      structural_continuity: 0.6
+
+tags:
+  - user_prompt
+  - revision
+  - agent_tier
+  - audience_change

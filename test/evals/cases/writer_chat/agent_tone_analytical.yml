@@ -1,0 +1,46 @@
+name: agent_tone_analytical
+description: |
+  Tests the agent tier with tone-shift feedback: make an emotionally
+  charged article more analytical and data-driven. Uses a labor/unions bundle.
+  Verifies:
+  1. Feedback is addressed — output is more analytical
+  2. Core content is preserved
+  3. Structure is maintained
+
+
+fixture_name: bundle_union_power
+seed_post_fixture: post_seed_union_power
+
+user_prompt: |
+  Too much emotional rhetoric. Make this more analytical and data-driven.
+  Frame the argument around economics and institutional incentives, not
+  moral outrage. Replace adjectives with numbers where possible.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # Must retain core topic
+  - type: body_contains_any
+    patterns:
+      - "/union/i"
+      - "/labor/i"
+      - "/teacher/i"
+      - "/worker/i"
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.7
+      structural_continuity: 0.7
+
+tags:
+  - user_prompt
+  - revision
+  - agent_tier
+  - tone_change

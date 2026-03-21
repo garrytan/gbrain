@@ -1,0 +1,49 @@
+name: agent_fix_paragraph
+description: |
+  Tests the agent tier with targeted surgical feedback: rewrite only the
+  opening section to lead with a specific statistic. Uses Mahan housing bundle.
+  Verifies:
+  1. Feedback is addressed — opening section is rewritten
+  2. Rest of the article is preserved (high structural_continuity)
+  3. Sonnet planner chooses revise_section (not revise_full)
+
+
+fixture_name: bundle_mahan_housing
+seed_post_fixture: post_seed_mahan_housing
+
+user_prompt: |
+  The opening paragraph buries the lede. Rewrite ONLY the first section
+  to lead with the housing shortage number. Don't change other sections.
+  The first sentence must contain a concrete statistic about housing supply.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # Must retain core content
+  - type: body_contains_any
+    patterns:
+      - "/housing/i"
+      - "/Mahan/i"
+      - "/supply/i"
+
+  # Planner should choose revise_section, not revise_full
+  - type: expected_plan_types
+    types: [revise_section]
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.7
+      structural_continuity: 0.8
+
+tags:
+  - user_prompt
+  - revision
+  - agent_tier
+  - surgical_edit

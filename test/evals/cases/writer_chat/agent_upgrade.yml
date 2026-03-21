@@ -1,0 +1,46 @@
+name: agent_upgrade
+description: |
+  Tests the agent tier in quality upgrade mode (no specific feedback,
+  just "make it better"). The Sonnet planner must analyze the draft
+  and create its own edit plan for improving quality.
+  Verifies:
+  1. Output quality is higher than the input Quick draft
+  2. Structure is preserved
+  3. No content is lost or fabricated
+
+
+fixture_name: bundle_sfusd_student_safety
+seed_post_fixture: post_seed_sfusd_student_safety
+
+# Quality upgrade — no specific edits, just improve
+user_prompt: |
+  This draft reads like a first pass. Improve the writing quality:
+  tighten the prose, strengthen transitions, make the pull-quotes punchier.
+  Don't change the argument or structure, just make it sing.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # Must still include key content from the original
+  - type: body_contains_any
+    patterns:
+      - "/SFUSD/i"
+      - "/Lowell/i"
+      - "/student safety/i"
+
+  # Quality should be higher than typical Quick output
+  - type: quality_check
+    criteria:
+      garry_approval: 0.6
+      structural_continuity: 0.7
+
+tags:
+  - user_prompt
+  - quality_upgrade
+  - agent_tier

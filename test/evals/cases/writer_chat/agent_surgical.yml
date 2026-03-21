@@ -1,0 +1,56 @@
+name: agent_surgical
+description: |
+  Tests the agent tier (Writer Chat pipeline).
+  Generates Quick draft, then uses Sonnet to create an edit plan from
+  editorial feedback, runs PostWriterJob with Opus, and evaluates the result.
+  Verifies:
+  1. Feedback items are addressed in the revised output
+  2. Structure is preserved from the original Quick draft
+  3. Sources and citations are maintained
+  4. Quality is >= revise tier (quality ladder)
+
+
+fixture_name: bundle_sfusd_student_safety
+seed_post_fixture: post_seed_sfusd_student_safety
+
+# Editorial feedback (the admin's input in Writer Chat)
+user_prompt: |
+  Make the tone more measured and less emphatic.
+  Avoid using exclamation points.
+  IMPORTANT FACTUAL CORRECTION: The incidents at Lowell occurred in early 2026.
+  Include the phrase 'student safety crisis' somewhere in the body.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  # Body should exist and be substantive
+  - type: body_min_length
+    min_words: 150
+
+  # Must include the required phrase from editorial feedback
+  - type: body_contains
+    patterns:
+      - "/student safety crisis/i"
+
+  # Must include content about SFUSD/Lowell from primary bundle
+  - type: body_contains_any
+    patterns:
+      - "/SFUSD/i"
+      - "/Lowell/i"
+      - "/student safety/i"
+
+  # Quality check with standard + revision criteria
+  # Agent results should be >= revise tier thresholds
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.7
+      structural_continuity: 0.7
+
+tags:
+  - user_prompt
+  - revision
+  - agent_tier
