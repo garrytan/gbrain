@@ -518,7 +518,13 @@ class Admin::PostsController < Admin::BaseController
     # Clear stale jobs so page doesn't load with stuck "Executing..." state
     clear_stale_async_job!(@post)
 
-    @conversation = ChatConversation.find_or_create_by!(
+    # ?new=1 starts a fresh conversation (soft-deletes old one)
+    if params[:new].present?
+      old = ChatConversation.visible.find_by(user: current_user, context_type: "Post", context_id: @post.id)
+      old&.soft_delete!
+    end
+
+    @conversation = ChatConversation.visible.find_or_create_by!(
       user: current_user,
       context_type: "Post",
       context_id: @post.id
@@ -548,8 +554,11 @@ class Admin::PostsController < Admin::BaseController
       title: @post.title,
       subtitle: @post.subtitle,
       tldr: @post.tldr,
+      tldr_html: @post.tldr.present? ? helpers.markdown(@post.tldr) : "",
       body: raw_body,
       body_html: rendered_body,
+      image_caption: @post.image_caption,
+      image_caption_html: @post.image_caption.present? ? helpers.inline_markdown(@post.image_caption) : "",
       generation_status: @post.generation_status,
       generated_at: @post.generated_at&.iso8601,
       generation_tier: @post.generation_tier,
@@ -561,7 +570,17 @@ class Admin::PostsController < Admin::BaseController
       sources: @post.content_bundle&.content_bundle_items&.includes(:content_source)&.map { |i|
         { title: i.content_source.title, url: i.content_source.source_url }
       } || [],
-      working_draft: @conversation.working_draft
+      working_draft: @conversation.working_draft,
+      writing_voice_id: @post.writing_voice_id,
+      writing_context_id: @post.writing_context_id,
+      voice_override_id: @conversation.metadata&.dig("voice_override_id"),
+      context_override_id: @conversation.metadata&.dig("context_override_id"),
+      available_voices: WritingVoice.active.includes(:user).order(:name).map { |v|
+        { id: v.id, name: v.name, owner_name: v.user&.name || "System", is_primary: v.is_primary }
+      },
+      available_contexts: WritingContext.for_user(@post.author).ordered.map { |c|
+        { id: c.id, name: c.name, slug: c.slug, is_global: c.is_global }
+      }
     }
 
     render layout: false
@@ -575,7 +594,7 @@ class Admin::PostsController < Admin::BaseController
       context_id: @post.id
     )
 
-    plan = conversation.working_draft
+    plan = conversation.edit_plan
     unless plan.present?
       render json: { error: "No edit plan found. Chat with the writer agent first." }, status: :unprocessable_entity
       return

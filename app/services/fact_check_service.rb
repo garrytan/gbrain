@@ -109,11 +109,12 @@ class FactCheckService
     (AppConstants.fact_check&.dig(:concurrency_limit) || 3).to_i
   )
 
-  def initialize(body:, mode: :editor, existing_urls: [], post: nil)
+  def initialize(body:, mode: :editor, existing_urls: [], post: nil, on_progress: nil)
     @body = body
     @mode = mode.to_sym
     @existing_urls = Set.new(existing_urls)
     @post = post
+    @on_progress = on_progress
     @opus = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
     @haiku = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
     @x_api = begin
@@ -182,8 +183,10 @@ class FactCheckService
 
     # Call 1: Opus extracts ALL claims
     log "[FactCheckService] Call 1: Extracting claims with Opus..."
+    emit_progress("Extracting claims...")
     claims = extract_claims
     log "[FactCheckService] Found #{claims.size} claims"
+    emit_progress("Found #{claims.size} claims")
 
     # Retry once if extraction returned 0 claims — Opus sometimes non-deterministically fails
     if claims.empty?
@@ -202,13 +205,16 @@ class FactCheckService
     }
 
     # Parallel blast: search for evidence
-    log "[FactCheckService] Parallel blast: searching #{[claims.size, max_claims_per_blast].min} claims..."
+    search_count = [claims.size, max_claims_per_blast].min
+    log "[FactCheckService] Parallel blast: searching #{search_count} claims..."
+    emit_progress("Searching evidence for #{search_count} claims...")
     evidence = parallel_evidence_blast(claims, embedded_tweets: @embedded_tweet_texts)
     # DEBUG: per-claim results → @tool_log["evidence_blast"], Exa filtering → diag:{raw,after_blocked,after_dedup,final}
     log "[FactCheckService] Evidence gathered for #{evidence.count { |_, v| v[:sources].present? }} claims"
 
     # Call 1.5: Haiku condenses evidence
     log "[FactCheckService] Call 1.5: Haiku condensing evidence..."
+    emit_progress("Condensing evidence...")
     condensed = condense_evidence(claims, evidence)
     log "[FactCheckService] Condensed #{condensed.size} claim evidence bundles"
 
@@ -233,6 +239,7 @@ class FactCheckService
 
     # Call 2: Opus judges
     log "[FactCheckService] Call 2: Opus judging #{condensed.size} claims..."
+    emit_progress("Judging #{condensed.size} claims...")
     items = judge_claims(claims, condensed, evidence)
     # DEBUG: if 0 items → @tool_log["judgment_empty"], @tool_log["judgment_debug"] (response type + text preview)
     log "[FactCheckService] Produced #{items.size} items"
@@ -1081,6 +1088,10 @@ class FactCheckService
     }
 
     { "items" => items, "summary" => summary }
+  end
+
+  def emit_progress(message)
+    @on_progress&.call(message)
   end
 
   def empty_result(reason)

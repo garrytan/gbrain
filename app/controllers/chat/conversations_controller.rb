@@ -3,7 +3,7 @@ module Chat
     layout "chat"
 
     before_action :require_member
-    before_action :set_conversation, only: [:show, :destroy]
+    before_action :set_conversation, only: [:show, :destroy, :update_metadata]
 
     def index
       @conversations = current_user.chat_conversations.visible.recent.limit(20)
@@ -46,8 +46,8 @@ module Chat
             needs_greeting: @needs_greeting,
             needs_retry: @needs_retry
           }
-          # Include edit plan for Writer Chat conversations
-          json[:edit_plan] = @conversation.working_draft if @conversation.working_draft.present?
+          # Include edit plan for Writer Chat conversations (namespaced or legacy format)
+          json[:edit_plan] = @conversation.edit_plan if @conversation.edit_plan.present?
           render json: json
         end
       end
@@ -73,6 +73,17 @@ module Chat
         format.html { redirect_to chat_conversations_path, notice: "Conversation deleted." }
         format.json { head :no_content }
       end
+    end
+
+    def update_metadata
+      metadata = @conversation.metadata || {}
+      metadata["voice_override_id"] = params[:voice_override_id]
+      metadata["context_override_id"] = params[:context_override_id]
+      # Clean nil values
+      metadata.delete("voice_override_id") if metadata["voice_override_id"].nil?
+      metadata.delete("context_override_id") if metadata["context_override_id"].nil?
+      @conversation.update!(metadata: metadata)
+      head :ok
     end
 
     private

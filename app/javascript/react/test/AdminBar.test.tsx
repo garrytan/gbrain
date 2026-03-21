@@ -3154,4 +3154,63 @@ describe('Bookmark folder dropdown in AdminBar', () => {
       });
     });
   });
+
+  describe('writerChatMode feature flag', () => {
+    it('hides Revise tab when writerChatMode is true (mobile layout)', async () => {
+      // Use mobile width to see tab bar
+      global.ResizeObserver = vi.fn((cb: ResizeObserverCallback) => ({
+        observe: vi.fn((el: Element) => {
+          cb(
+            [{ contentRect: { width: 400, height: 600, x: 0, y: 0, top: 0, left: 0, bottom: 600, right: 400, toJSON: () => {} } } as ResizeObserverEntry],
+            {} as ResizeObserver
+          );
+        }),
+        unobserve: vi.fn(),
+        disconnect: vi.fn(),
+      })) as any;
+
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ generated_at: '2026-03-01T00:00:00Z' });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} writerChatMode={true} />);
+
+      // Should show Actions and Quality tabs but not Revise
+      expect(screen.getByTestId('tab-actions')).toBeInTheDocument();
+      expect(screen.getByTestId('tab-quality')).toBeInTheDocument();
+      expect(screen.queryByTestId('tab-revise')).not.toBeInTheDocument();
+    });
+
+    it('shows Revise tab when writerChatMode is false (mobile layout)', async () => {
+      global.ResizeObserver = vi.fn((cb: ResizeObserverCallback) => ({
+        observe: vi.fn((el: Element) => {
+          cb(
+            [{ contentRect: { width: 400, height: 600, x: 0, y: 0, top: 0, left: 0, bottom: 600, right: 400, toJSON: () => {} } } as ResizeObserverEntry],
+            {} as ResizeObserver
+          );
+        }),
+        unobserve: vi.fn(),
+        disconnect: vi.fn(),
+      })) as any;
+
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ generated_at: '2026-03-01T00:00:00Z' });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} writerChatMode={false} />);
+
+      expect(screen.getByTestId('tab-revise')).toBeInTheDocument();
+    });
+
+    it('shows promoted Writer Chat link when writerChatMode is true', async () => {
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ generated_at: '2026-03-01T00:00:00Z' });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} writerChatMode={true} />);
+
+      // Should have a prominent Writer Chat link in the Actions section
+      const writerChatLinks = screen.getAllByText('Writer Chat');
+      // At least one should be styled as primary (bridge bg)
+      const primaryLink = writerChatLinks.find(el => el.closest('a')?.className.includes('bg-bridge'));
+      expect(primaryLink).toBeTruthy();
+    });
+  });
 });

@@ -229,12 +229,13 @@ class PostWriterToolsTest < ActiveSupport::TestCase
     assert_includes result, "Edit Plan Created"
     assert_includes result, "Sharpen the lede"
 
-    # Plan persisted to conversation
+    # Plan persisted to conversation under "edit_plan" namespace
     conversation.reload
     assert conversation.working_draft.present?
-    assert_equal "surgical_edit", conversation.working_draft["strategy"]
-    assert_equal 1, conversation.working_draft["edits"].length
-    assert_equal "pending", conversation.working_draft["edits"][0]["status"]
+    plan = conversation.edit_plan
+    assert_equal "surgical_edit", plan["strategy"]
+    assert_equal 1, plan["edits"].length
+    assert_equal "pending", plan["edits"][0]["status"]
   end
 
   test "create_edit_plan rejects invalid strategy" do
@@ -310,8 +311,9 @@ class PostWriterToolsTest < ActiveSupport::TestCase
     assert_includes result, "permit data"
 
     conversation.reload
-    assert_equal 1, conversation.working_draft["edits"].length
-    assert_equal "revise_research", conversation.working_draft["edits"][0]["type"]
+    plan = conversation.edit_plan
+    assert_equal 1, plan["edits"].length
+    assert_equal "revise_research", plan["edits"][0]["type"]
   end
 
   test "create_edit_plan rejects revise_research without editorial_notes" do
@@ -349,7 +351,7 @@ class PostWriterToolsTest < ActiveSupport::TestCase
     assert_includes result, "Source Audit"
 
     conversation.reload
-    plan = conversation.working_draft
+    plan = conversation.edit_plan
     assert_equal 4, plan["edits"].length
     assert_equal "revise_research", plan["edits"][0]["type"]
     assert_equal "enhance_outline", plan["edits"][1]["type"]
@@ -393,7 +395,7 @@ class PostWriterToolsTest < ActiveSupport::TestCase
 
     assert_includes result, "Edit Plan Created"
     conversation.reload
-    plan = conversation.working_draft
+    plan = conversation.edit_plan
     assert plan.key?("voice_id"), "Plan should include voice_id key"
     assert plan.key?("context_id"), "Plan should include context_id key"
     # Values come from post.writing_voice_id / post.writing_context_id
@@ -443,15 +445,114 @@ class PostWriterToolsTest < ActiveSupport::TestCase
     assert_includes result, "Generate Body"
 
     conversation.reload
-    plan = conversation.working_draft
+    plan = conversation.edit_plan
     assert_equal 1, plan["edits"].length
     assert_equal "generate_body", plan["edits"][0]["type"]
+  end
+
+  # ─── CreateEditPlanTool: MERGE behavior ─────────────────────
+
+  test "create_edit_plan preserves existing working_draft keys (MERGE not overwrite)" do
+    conversation = ChatConversation.create!(
+      user: @admin, context_type: "Post", context_id: @post.id,
+      working_draft: {
+        "fact_check_items" => [{ "id" => "item_1", "claim" => "test" }],
+        "fact_check_review" => { "decisions" => { "item_1" => "accepted" } }
+      }
+    )
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post, conversation: conversation)
+
+    tool.call({
+      "strategy" => "surgical_edit",
+      "notes_summary" => "Test MERGE",
+      "edits" => [{ "type" => "source_audit" }]
+    })
+
+    conversation.reload
+    # Edit plan saved under namespace
+    assert conversation.working_draft.key?("edit_plan"), "Plan should be under edit_plan key"
+    assert_equal "surgical_edit", conversation.working_draft["edit_plan"]["strategy"]
+
+    # Existing keys preserved
+    assert_equal 1, conversation.working_draft["fact_check_items"].length, "fact_check_items should be preserved"
+    assert_equal "accepted", conversation.working_draft.dig("fact_check_review", "decisions", "item_1"), "fact_check_review should be preserved"
+  end
+
+  # ─── CreateEditPlanTool: synthesize_versions validation ─────
+
+  test "create_edit_plan rejects synthesize_versions not first" do
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post)
+    result = tool.call({
+      "strategy" => "quality_upgrade",
+      "notes_summary" => "Test ordering",
+      "edits" => [
+        { "type" => "source_audit" },
+        { "type" => "synthesize_versions" }
+      ]
+    })
+    assert_includes result, "validation failed"
+    assert_includes result, "must be the first edit"
+  end
+
+  test "create_edit_plan accepts synthesize_versions as first edit" do
+    # Need at least 1 version
+    PostVersion.create!(post: @post, content_snapshot: { "title" => "Old" }, snapshot_trigger: "manual", version_number: 1)
+
+    conversation = ChatConversation.create!(user: @admin, context_type: "Post", context_id: @post.id)
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post, conversation: conversation)
+    result = tool.call({
+      "strategy" => "quality_upgrade",
+      "notes_summary" => "Synthesize then audit",
+      "edits" => [
+        { "type" => "synthesize_versions" },
+        { "type" => "source_audit" }
+      ]
+    })
+    assert_includes result, "Edit Plan Created"
+    assert_includes result, "Synthesize Versions"
+  end
+
+  test "create_edit_plan rejects synthesize_versions with no prior versions" do
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post)
+    result = tool.call({
+      "strategy" => "quality_upgrade",
+      "notes_summary" => "Test",
+      "edits" => [{ "type" => "synthesize_versions" }]
+    })
+    assert_includes result, "validation failed"
+    assert_includes result, "at least 1 prior version"
+  end
+
+  test "create_edit_plan formats apply_fact_check in summary" do
+    conversation = ChatConversation.create!(user: @admin, context_type: "Post", context_id: @post.id)
+    tool = PostWriterTools::CreateEditPlanTool.new(user: @admin, post: @post, conversation: conversation)
+    result = tool.call({
+      "strategy" => "surgical_edit",
+      "notes_summary" => "Apply corrections",
+      "edits" => [{ "type" => "apply_fact_check" }]
+    })
+    assert_includes result, "Apply Fact-Check Corrections"
+  end
+
+  # ─── ChatResponderService: tool registration ─────────────
+
+  test "POST_WRITER_TOOLS includes new fact-check tools" do
+    tool_classes = ChatResponderService::POST_WRITER_TOOLS
+    assert_includes tool_classes, PostWriterTools::RunFactCheckTool
+    assert_includes tool_classes, PostWriterTools::ReviewFactCheckItemTool
+  end
+
+  test "MAX_TOOL_ITERATIONS_WRITER is 15" do
+    assert_equal 15, ChatResponderService::MAX_TOOL_ITERATIONS_WRITER
   end
 
   # ─── Tool definitions ─────────────────────────────────────
 
   test "all tools have valid definitions" do
-    PostWriterTools.constants.select { |c| PostWriterTools.const_get(c).is_a?(Class) && c != :BaseTool }.each do |tool_name|
+    PostWriterTools.constants.select { |c|
+      klass = PostWriterTools.const_get(c)
+      klass.is_a?(Class) && c != :BaseTool && klass.respond_to?(:to_tool_definition)
+    }.each do |tool_name|
       tool_class = PostWriterTools.const_get(tool_name)
       defn = tool_class.to_tool_definition
       assert defn[:name].present?, "#{tool_name} must have a name"

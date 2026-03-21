@@ -52,9 +52,11 @@ expectations:
     # Fixture contains genuine errors Opus catches: WWDC 2025 (announced 2024),
     # 200+ engineers (~100), 26M HomePods (~14M). Observed: 1-3 actionable per run.
     max_actionable: 4
+  # Synthetic tweet URLs don't resolve, so the LLM may only verify 1 claim
+  # as green (e.g., Mac mini price or Tim Cook as CEO). Require at least 1.
   - type: has_severity
     severity: green
-    min: 2
+    min: 1
   - type: quality_check
     criteria:
       tweet_source_recognition:

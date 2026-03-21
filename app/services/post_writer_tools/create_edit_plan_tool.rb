@@ -105,9 +105,11 @@ module PostWriterTools
         created_at: Time.current.iso8601
       }
 
-      # Save to conversation.working_draft
+      # Save to conversation.working_draft under "edit_plan" namespace
+      # MERGE, not overwrite — preserves fact_check_review and other state
       if @conversation
-        @conversation.update!(working_draft: plan)
+        draft = @conversation.working_draft || {}
+        @conversation.update!(working_draft: draft.merge("edit_plan" => plan))
       end
 
       edit_summary = plan[:edits].map.with_index do |edit, i|
@@ -124,6 +126,10 @@ module PostWriterTools
           "#{i + 1}. **Revise Research Briefing**: #{edit[:editorial_notes]&.truncate(100)}"
         when "generate_body"
           "#{i + 1}. **Generate Body**: #{edit[:editorial_notes]&.truncate(100)}"
+        when "synthesize_versions"
+          "#{i + 1}. **Synthesize Versions**: Compare all versions and produce the best synthesis"
+        when "apply_fact_check"
+          "#{i + 1}. **Apply Fact-Check Corrections**: Apply accepted corrections from review"
         end
       end.join("\n")
 
@@ -156,7 +162,20 @@ module PostWriterTools
       body_sections = PostSectionParser.parse(body)
       body_section_count = body_sections.length
 
-      (input["edits"] || []).each_with_index do |edit, i|
+      edits = input["edits"] || []
+
+      # synthesize_versions must be first edit if present
+      synth_indices = edits.each_index.select { |i| edits[i]["type"] == "synthesize_versions" }
+      if synth_indices.any? && synth_indices.first != 0
+        errors << "synthesize_versions must be the first edit (broad rewrite before surgical edits)"
+      end
+
+      # synthesize_versions requires at least 1 prior version
+      if edits.any? { |e| e["type"] == "synthesize_versions" } && post.post_versions.count < 1
+        errors << "synthesize_versions requires at least 1 prior version"
+      end
+
+      edits.each_with_index do |edit, i|
         unless PostWriterTools::VALID_EDIT_TYPES.include?(edit["type"])
           errors << "Edit #{i + 1}: invalid type '#{edit["type"]}'"
         end

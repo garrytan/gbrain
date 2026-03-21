@@ -72,6 +72,7 @@ export type StreamingAction =
   | { type: 'ANSWER_START' }
   | { type: 'TOOL_START'; name: string; displayName: string; query?: string }
   | { type: 'TOOL_QUERY'; name: string; query: string }
+  | { type: 'TOOL_PROGRESS'; name: string; message: string }
   | { type: 'TOOL_RESULT'; name: string; summary?: string; durationMs?: number }
   | { type: 'DONE'; html?: string }
   | { type: 'DONE_FETCHED' }
@@ -375,6 +376,19 @@ export function streamingReducer(state: StreamingState, action: StreamingAction)
         }
       }
       return { ...state, blocks: tqBlocks };
+    }
+
+    case 'TOOL_PROGRESS': {
+      // Update running tool card's query to show progress message
+      const tpBlocks = [...state.blocks];
+      for (let i = tpBlocks.length - 1; i >= 0; i--) {
+        const b = tpBlocks[i];
+        if (b.type === 'tool' && b.tool.name === action.name && b.tool.status === 'running') {
+          tpBlocks[i] = { ...b, tool: { ...b.tool, query: action.message } };
+          break;
+        }
+      }
+      return { ...state, blocks: tpBlocks };
     }
 
     case 'TOOL_RESULT': {

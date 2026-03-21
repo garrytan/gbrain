@@ -185,6 +185,9 @@ module Chat
               display_name: display_name
             })
           end
+        when :tool_progress
+          # Long-running tools emit progress updates (e.g., fact-check stages)
+          sse_write("tool_progress", { name: chunk[:name], message: chunk[:message] })
         when :tool_execute
           # Show search query for all users; full input for admins
           if chunk[:input].is_a?(Hash)
@@ -309,7 +312,21 @@ module Chat
       enqueue_classification_job
 
     rescue ActionController::Live::ClientDisconnected
-      # Client disconnected, cleanup
+      # Client disconnected mid-stream (page reload, navigation, etc.)
+      # Save whatever we have so the conversation isn't "dead" on reload.
+      begin
+        content = if full_response.present?
+          full_response + "\n\n_Response interrupted — you reloaded the page mid-stream. The partial response above may be incomplete._"
+        else
+          "_Response interrupted — you reloaded the page while a tool was running. Try your request again._"
+        end
+        @conversation.add_assistant_message(
+          content,
+          metadata: { interrupted: true, error: "client_disconnected" }
+        )
+      rescue => save_err
+        Rails.logger.warn("[Chat] Failed to save interrupted message: #{save_err.message}")
+      end
     rescue => e
       Rails.logger.error("Stream error: #{e.class} - #{e.message}")
       Rails.logger.error(e.backtrace&.first(5)&.join("\n"))

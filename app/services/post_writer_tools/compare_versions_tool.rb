@@ -27,11 +27,10 @@ module PostWriterTools
       return "No version history for this post." if versions.empty?
 
       versions.map do |v|
-        body = v.structured_content&.dig("body") || ""
-        word_count = body.split.length
+        word_count = v.body&.split&.length || 0
         <<~VER
-          **Version #{v.id}** — #{v.trigger || "unknown"} — #{v.created_at.strftime("%b %d, %Y %I:%M %p")}
-          Title: #{v.structured_content&.dig("title") || "(none)"}
+          **Version #{v.id}** — #{v.snapshot_trigger || "unknown"} — #{v.created_at.strftime("%b %d, %Y %I:%M %p")}
+          Title: #{v.title || "(none)"}
           Words: #{word_count}
         VER
       end.join("\n---\n\n")

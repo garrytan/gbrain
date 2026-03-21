@@ -177,7 +177,14 @@ module ToolCallingLoop
       error_class_name = nil
       result = if tool_class
         begin
-          build_tool_instance(tool_class).call(tool_use[:input] || {})
+          tool_instance = build_tool_instance(tool_class)
+          # Pass a progress callback so long-running tools can emit updates
+          if tool_instance.respond_to?(:on_progress=)
+            tool_instance.on_progress = ->(message) {
+              block&.call({ type: :tool_progress, name: tool_use[:name], message: message })
+            }
+          end
+          tool_instance.call(tool_use[:input] || {})
         rescue => e
           is_error = true
           error_class_name = e.class.name

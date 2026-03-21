@@ -4,6 +4,25 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.3.0] - 2026-03-21
+
+### Added
+- **Interactive fact-check in Writer Chat** — New `RunFactCheckTool` and `ReviewFactCheckItemTool` enable one-at-a-time fact-check triage directly in chat. Walk through each claim, accept/ignore/discuss, then apply corrections via edit plan.
+- **Synthesize versions edit type** — `synthesize_versions` combines the best of all prior post versions via PostVersionComparator + PostRegenerationService. Composable with other edits; Sonnet ensures broad rewrites come before surgical edits.
+- **Slash commands** — Type `/` at the start of Writer Chat input to see available commands (/factcheck, /synthesize, /sources, /rewrite, /revise).
+- **Suggestion chips** — Context-aware action chips shown below the Writer Chat input on new conversations. Disappear after first message.
+- **Auto-triage greeting** — Sonnet assesses the post on conversation start and recommends a workflow based on version count, fact-check status, and quality signals.
+- **Post-execution diff view** — After PostWriterJob completes, the chat message includes a collapsible before/after diff summary.
+- **Writer Chat mode feature flag** — `writer_chat_mode` flag controls admin bar layout. When ON: slimmed 2-tab dashboard with Writer Chat as primary action. When OFF: full legacy 3-tab layout.
+
+### Changed
+- **Admin bar simplified** — Behind `writer_chat_mode` flag: removed tier selector, revision instructions textarea, fact-check buttons, skip discovery checkbox. Reduced from 3 tabs to 2 (Actions + Quality).
+- **working_draft namespaced** — Edit plans stored under `working_draft["edit_plan"]` key to prevent collision with fact-check review state. Backward-compatible fallback via `ChatConversation#edit_plan` helper.
+- **Max tool iterations bumped** — Writer Chat increased from 10 to 15 iterations to support fact-check review of 20+ items.
+
+### Fixed
+- **Fact-check eval thresholds** — Adjusted `unsourced_claims` and `tweet_sourced_claims` eval case thresholds to account for LLM classification variance (Perplexity evidence correctly identifying factual errors vs advisory items).
+
 ## [1.27.2.0] - 2026-03-20
 
 ### Fixed

@@ -182,7 +182,7 @@
                   Context: <% if v_context && v_context.user_id %><%= link_to v_context.name, "/admin/odo/users/#{v_context.user_id}/contexts/#{v_context.id}", class: "link-muted", style: "font-size: 11px;" %><% elsif v_context %><span style="font-size: 11px;"><%= v_context.name %></span><% else %><span class="text-light">(deleted)</span><% end %><br>
                 <% end %>
                 <% if v_tier %>
-                  Tier: <%= { "standard" => "Quick", "max_thinking" => "LFG" }[v_tier] || v_tier %>
+                  Tier: <%= { "standard" => "Quick", "max_thinking" => "Opus 4.6" }[v_tier] || v_tier %>
                 <% end %>
               </div>
             <% end %>

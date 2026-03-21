@@ -113,6 +113,7 @@ interface AdminBarProps {
   post: Post;
   context: 'show' | 'edit';
   csrfToken: string;
+  writerChatMode?: boolean; // Feature flag: when true, hides legacy controls (tier, revise tab, fact-check buttons)
 }
 
 
@@ -148,9 +149,9 @@ function TierBadge({ tier, plain }: { tier: Tier | null | undefined; plain?: boo
 
   const config: Record<string, { label: string; bg: string; text: string }> = {
     quick: { label: 'Quick', bg: 'bg-sky-600/80', text: 'text-sky-400' },
-    lfg: { label: 'LFG', bg: 'bg-violet-600/80', text: 'text-violet-400' },
-    mega: { label: 'MEGA', bg: 'bg-amber-600/80', text: 'text-amber-400' },
-    lfg_mega: { label: 'LFG\u2192MEGA', bg: 'bg-gradient-to-r from-violet-600/80 to-amber-600/80', text: 'text-violet-400' },
+    lfg: { label: 'Opus 4.6', bg: 'bg-violet-600/80', text: 'text-violet-400' },
+    mega: { label: 'Synthesis', bg: 'bg-amber-600/80', text: 'text-amber-400' },
+    lfg_mega: { label: 'Opus\u2192Synthesis', bg: 'bg-gradient-to-r from-violet-600/80 to-amber-600/80', text: 'text-violet-400' },
     revise: { label: 'Revise', bg: 'bg-emerald-600/80', text: 'text-emerald-400' },
   };
 
@@ -856,8 +857,8 @@ function XThreadStatusSection({ post, loading, isGenerating, csrfToken, onQuickC
                   </button>
                 )}
 
-                {/* Quick compose (for draft/failed, first thread only) */}
-                {xt === threads[0] && (xt.status === 'draft' || xt.status === 'failed') && post.quick_compose_url && (
+                {/* Quick compose — always available on first thread when quick_compose_url exists */}
+                {xt === threads[0] && post.quick_compose_url && (
                   <ActionButton onClick={onQuickCompose} loading={loading === 'quick_compose'} loadingText="Composing..." className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-sky-700 hover:bg-sky-800 rounded transition-colors" disabled={isGenerating}>Post to X</ActionButton>
                 )}
               </div>
@@ -966,7 +967,7 @@ function useContainerWidth(ref: React.RefObject<HTMLDivElement | null>): number 
   return width;
 }
 
-function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
+function AdminBar({ post: initialPost, context, csrfToken, writerChatMode = false }: AdminBarProps) {
   const [post, setPost] = useState(initialPost);
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -978,6 +979,8 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
   const [voiceId, setVoiceId] = useState<number | null>(initialPost.writing_voice_id ?? null);
   const [contextId, setContextId] = useState<number | null>(initialPost.writing_context_id ?? null);
   const [showDebugTools, setShowDebugTools] = useState(false);
+  const [showVoiceSettings, setShowVoiceSettings] = useState(false);
+  const voiceSettingsRef = useRef<HTMLDivElement>(null);
   const [elapsedTime, setElapsedTime] = useState(0);
   const [stepInfo, setStepInfo] = useState<StepInfo | null>(null);
   const [startMs, setStartMs] = useState<number>(
@@ -1004,6 +1007,18 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
       el.style.height = el.scrollHeight + 'px';
     }
   }, [revisionInstructions]);
+
+  // Voice settings popover click-outside
+  useEffect(() => {
+    if (!showVoiceSettings) return;
+    const handler = (e: MouseEvent) => {
+      if (voiceSettingsRef.current && !voiceSettingsRef.current.contains(e.target as Node)) {
+        setShowVoiceSettings(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [showVoiceSettings]);
 
   const isGenerating = post.generation_status !== null && PROCESSING_STATUSES.includes(post.generation_status);
   // Show step progress bar for all generating flows (server provides step info)
@@ -1519,7 +1534,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
         {/* Mobile tab bar — shown only in mobile layout mode */}
         {layoutMode === 'mobile' && (
           <div className="flex gap-1 mt-2" data-testid="mobile-tab-bar">
-            {(['actions', 'quality', 'revise'] as const).map(tab => (
+            {(writerChatMode ? ['actions', 'quality'] as const : ['actions', 'quality', 'revise'] as const).map(tab => (
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab)}
@@ -1537,7 +1552,9 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
         {/* Column layout: 3-col (full), 2-col (compact), stacked (mobile) */}
         <div className={`mt-2 ${
           layoutMode === 'full'
-            ? 'grid grid-cols-[1fr_1fr_2fr] divide-x divide-white/10'
+            ? writerChatMode
+              ? 'grid grid-cols-[1fr_1fr] divide-x divide-white/10'
+              : 'grid grid-cols-[1fr_1fr_2fr] divide-x divide-white/10'
             : layoutMode === 'compact'
             ? 'grid grid-cols-2 divide-x divide-white/10'
             : ''
@@ -1626,7 +1643,79 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
                   </>
                 )}
 
-                {/* Fact Check section */}
+                {/* Writer Chat link + settings gear — promoted when writerChatMode is on */}
+                {writerChatMode && post.generated_at && (
+                  <div className="flex items-center gap-2 mt-2">
+                    <a href={`/admin/posts/${post.id}/writer_chat`}
+                       className={`inline-flex items-center gap-2 px-3 py-1.5 text-sm font-semibold bg-bridge hover:bg-bridge-dark text-white rounded transition-colors ${isGenerating ? 'opacity-40 pointer-events-none' : ''}`}>
+                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
+                          d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                      </svg>
+                      Writer Chat
+                    </a>
+                    {/* Voice/context settings gear */}
+                    {((post.available_voices?.length ?? 0) > 0 || (post.available_contexts?.length ?? 0) > 0) && (
+                      <div className="relative" ref={voiceSettingsRef}>
+                        <button
+                          onClick={() => setShowVoiceSettings(!showVoiceSettings)}
+                          className="p-1.5 text-white/50 hover:text-white transition-colors rounded"
+                          aria-label="Voice & context settings"
+                          title="Voice & context settings"
+                          data-testid="voice-settings-gear"
+                        >
+                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
+                              d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                            <circle cx="12" cy="12" r="3" strokeWidth="2" />
+                          </svg>
+                        </button>
+                        {showVoiceSettings && (
+                          <div className="absolute left-0 top-full mt-1 bg-white border border-fog-dark rounded-lg shadow-md p-3 space-y-3 w-56 z-50"
+                               role="dialog" aria-label="Voice and context settings">
+                            {(post.available_voices?.length ?? 0) > 0 && (
+                              <div>
+                                <label className="text-xs text-earth-light uppercase tracking-wide mb-1 block">Voice</label>
+                                <select
+                                  value={voiceId ?? ''}
+                                  onChange={(e) => setVoiceId(e.target.value ? Number(e.target.value) : null)}
+                                  disabled={isGenerating}
+                                  className="w-full bg-white border border-fog-dark rounded px-2 py-1.5 text-sm text-earth focus:outline-none focus:ring-1 focus:ring-bridge"
+                                  data-testid="voice-settings-select"
+                                >
+                                  <option value="">Default voice</option>
+                                  {(post.available_voices || []).map(v => (
+                                    <option key={v.id} value={v.id}>{v.name}{v.is_primary ? ' ★' : ''} — {v.owner_name}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                            {(post.available_contexts?.length ?? 0) > 0 && (
+                              <div>
+                                <label className="text-xs text-earth-light uppercase tracking-wide mb-1 block">Context</label>
+                                <select
+                                  value={contextId ?? ''}
+                                  onChange={(e) => setContextId(e.target.value ? Number(e.target.value) : null)}
+                                  disabled={isGenerating}
+                                  className="w-full bg-white border border-fog-dark rounded px-2 py-1.5 text-sm text-earth focus:outline-none focus:ring-1 focus:ring-bridge"
+                                  data-testid="context-settings-select"
+                                >
+                                  <option value="">Auto (from discovery)</option>
+                                  {(post.available_contexts || []).map(c => (
+                                    <option key={c.id} value={c.id}>{c.name}{c.is_global ? '' : ' (custom)'}</option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Fact Check section — hidden when writerChatMode (fact-check moves to Writer Chat) */}
+                {!writerChatMode && (<>
                 <div className="flex items-center gap-2 mt-2 mb-1">
                   <span className="text-[10px] tracking-widest uppercase opacity-40 font-mono">Fact Check</span>
                   <div className="flex-1 border-t border-white/10" />
@@ -1665,6 +1754,7 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
                 </div>
               </>
             )}
+            </>)}
 
             {/* Bundle info */}
             {post.content_bundle && (
@@ -1779,7 +1869,8 @@ function AdminBar({ post: initialPost, context, csrfToken }: AdminBarProps) {
             </div>
           )}
 
-          {/* RIGHT: Revise */}
+          {/* RIGHT: Revise — hidden when writerChatMode (all revise functionality moves to Writer Chat) */}
+          {!writerChatMode && (
           <div className={`min-w-0 ${layoutMode !== 'mobile' ? 'pl-4' : ''} ${layoutMode === 'mobile' && activeTab !== 'revise' ? 'hidden' : ''}`}>
             {layoutMode !== 'mobile' && <div className="text-[10px] tracking-widest uppercase opacity-40 font-mono mb-2">Revise</div>}
 
@@ -1829,10 +1920,10 @@ Make the tone more measured`}
                       data-testid="tier-select"
                     >
                       <option value="quick">Quick (Sonnet 4.6)</option>
-                      <option value="lfg">LFG (Opus 4.6 Max Thinking)</option>
+                      <option value="lfg">Opus 4.6 (Max Thinking)</option>
                       <option value="revise" disabled={!post.generated_at}>Revise (Surgical Edit)</option>
-                      <option value="mega" disabled={(post.versions_count ?? 0) < 1}>MEGA ULTRA LFG (Version Synthesis)</option>
-                      <option value="lfg_mega" disabled={(post.versions_count ?? 0) >= 1}>LFG → MEGA (Two-Pass)</option>
+                      <option value="mega" disabled={(post.versions_count ?? 0) < 1}>Multi-Run Synthesis (Opus 4.6 + Sonnet 4.6)</option>
+                      <option value="lfg_mega" disabled={(post.versions_count ?? 0) >= 1}>Opus 4.6 → Multi-Run Synthesis (Two-Pass)</option>
                     </select>
                   </div>
 
@@ -1945,6 +2036,63 @@ Make the tone more measured`}
                     </a>
                   )}
                   <ActionButton onClick={handleRegenerate} loading={loading === 'regenerate'} loadingText="Starting..." className="px-3 py-1.5 text-sm font-medium bg-bridge hover:bg-bridge-dark rounded transition-colors" disabled={isGenerating}>Regenerate</ActionButton>
+                  {/* Voice/context settings gear — next to Regenerate */}
+                  {(post.available_voices?.length ?? 0) > 0 || (post.available_contexts?.length ?? 0) > 0 ? (
+                    <div className="relative" ref={voiceSettingsRef}>
+                      <button
+                        onClick={() => setShowVoiceSettings(!showVoiceSettings)}
+                        className="p-1.5 text-white/50 hover:text-white transition-colors rounded"
+                        aria-label="Voice & context settings"
+                        title="Voice & context settings"
+                        data-testid="voice-settings-gear"
+                      >
+                        <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
+                            d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                          <circle cx="12" cy="12" r="3" strokeWidth="2" />
+                        </svg>
+                      </button>
+                      {showVoiceSettings && (
+                        <div className="absolute right-0 bottom-full mb-1 bg-white border border-fog-dark rounded-lg shadow-md p-3 space-y-3 w-56 z-50"
+                             role="dialog" aria-label="Voice and context settings">
+                          {(post.available_voices?.length ?? 0) > 0 && (
+                            <div>
+                              <label className="text-xs text-earth-light uppercase tracking-wide mb-1 block">Voice</label>
+                              <select
+                                value={voiceId ?? ''}
+                                onChange={(e) => setVoiceId(e.target.value ? Number(e.target.value) : null)}
+                                disabled={isGenerating}
+                                className="w-full bg-white border border-fog-dark rounded px-2 py-1.5 text-sm text-earth focus:outline-none focus:ring-1 focus:ring-bridge"
+                                data-testid="voice-settings-select"
+                              >
+                                <option value="">Default voice</option>
+                                {(post.available_voices || []).map(v => (
+                                  <option key={v.id} value={v.id}>{v.name}{v.is_primary ? ' ★' : ''} — {v.owner_name}</option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                          {(post.available_contexts?.length ?? 0) > 0 && (
+                            <div>
+                              <label className="text-xs text-earth-light uppercase tracking-wide mb-1 block">Context</label>
+                              <select
+                                value={contextId ?? ''}
+                                onChange={(e) => setContextId(e.target.value ? Number(e.target.value) : null)}
+                                disabled={isGenerating}
+                                className="w-full bg-white border border-fog-dark rounded px-2 py-1.5 text-sm text-earth focus:outline-none focus:ring-1 focus:ring-bridge"
+                                data-testid="context-settings-select"
+                              >
+                                <option value="">Auto (from discovery)</option>
+                                {(post.available_contexts || []).map(c => (
+                                  <option key={c.id} value={c.id}>{c.name}{c.is_global ? '' : ' (custom)'}</option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
                 </div>
 
                 <button
@@ -1967,6 +2115,7 @@ Make the tone more measured`}
               <p className="text-xs opacity-40">Manual post — regeneration not available</p>
             )}
           </div>
+          )}
 
         </div>
         </>
@@ -2014,8 +2163,9 @@ function mountAdminBar(elementId: string) {
   }
 
   const post: Post = JSON.parse(postData);
+  const writerChatMode = container.dataset.writerChatMode === 'true';
 
-  mountReactComponent(container, <AdminBar post={post} context={context} csrfToken={csrfToken} />, 'AdminBar');
+  mountReactComponent(container, <AdminBar post={post} context={context} csrfToken={csrfToken} writerChatMode={writerChatMode} />, 'AdminBar');
 }
 
 // Auto-mount

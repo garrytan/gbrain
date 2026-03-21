@@ -700,9 +700,9 @@ function ListTierBadge({ post }: { post: Post }) {
 
   const config: Record<string, { label: string; cls: string }> = {
     quick: { label: 'Quick', cls: 'bg-sky-100 text-sky-700' },
-    lfg: { label: 'LFG', cls: 'bg-violet-100 text-violet-700' },
-    mega: { label: 'MEGA', cls: 'bg-amber-100 text-amber-700' },
-    lfg_mega: { label: 'LFG\u2192MEGA', cls: 'bg-gradient-to-r from-violet-100 to-amber-100 text-violet-700' },
+    lfg: { label: 'Opus 4.6', cls: 'bg-violet-100 text-violet-700' },
+    mega: { label: 'Synthesis', cls: 'bg-amber-100 text-amber-700' },
+    lfg_mega: { label: 'Opus\u2192Synthesis', cls: 'bg-gradient-to-r from-violet-100 to-amber-100 text-violet-700' },
     revise: { label: 'Revise', cls: 'bg-emerald-100 text-emerald-700' },
   };
 
@@ -942,9 +942,9 @@ function TierFilterPills({ value, bookmarked, bookmarkFolderId, merged, counts, 
   const pills: { key: TierFilter; label: string; cls: string }[] = [
     { key: 'all', label: `All (${counts.all || 0})`, cls: 'bg-fog text-earth-mid border-fog-dark' },
     { key: 'quick', label: `Quick (${counts.quick || 0})`, cls: 'bg-sky-100 text-sky-700 border-sky-200' },
-    { key: 'lfg', label: `LFG (${counts.lfg || 0})`, cls: 'bg-violet-100 text-violet-700 border-violet-200' },
-    { key: 'mega', label: `MEGA (${counts.mega || 0})`, cls: 'bg-amber-100 text-amber-700 border-amber-200' },
-    { key: 'lfg_mega', label: `LFG\u2192MEGA (${counts.lfg_mega || 0})`, cls: 'bg-gradient-to-r from-violet-100 to-amber-100 text-violet-700 border-violet-200' },
+    { key: 'lfg', label: `Opus 4.6 (${counts.lfg || 0})`, cls: 'bg-violet-100 text-violet-700 border-violet-200' },
+    { key: 'mega', label: `Synthesis (${counts.mega || 0})`, cls: 'bg-amber-100 text-amber-700 border-amber-200' },
+    { key: 'lfg_mega', label: `Opus\u2192Synth (${counts.lfg_mega || 0})`, cls: 'bg-gradient-to-r from-violet-100 to-amber-100 text-violet-700 border-violet-200' },
     { key: 'revise', label: `Revise (${counts.revise || 0})`, cls: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
   ];
 

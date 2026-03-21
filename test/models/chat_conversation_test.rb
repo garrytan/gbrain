@@ -40,4 +40,28 @@ class ChatConversationTest < ActiveSupport::TestCase
   test "user_deleted? returns false for non-deleted conversations" do
     assert_not @conversation.user_deleted?
   end
+
+  # ─── edit_plan helper ─────────────────────────────
+
+  test "edit_plan returns namespaced edit_plan when present" do
+    @conversation.update!(working_draft: {
+      "edit_plan" => { "strategy" => "surgical_edit", "edits" => [] },
+      "fact_check_review" => { "decisions" => {} }
+    })
+    assert_equal "surgical_edit", @conversation.edit_plan["strategy"]
+  end
+
+  test "edit_plan falls back to legacy flat format" do
+    @conversation.update!(working_draft: {
+      "strategy" => "surgical_edit",
+      "edits" => [{ "type" => "source_audit" }]
+    })
+    assert_equal "surgical_edit", @conversation.edit_plan["strategy"]
+    assert_equal 1, @conversation.edit_plan["edits"].length
+  end
+
+  test "edit_plan returns nil when working_draft is nil" do
+    @conversation.update!(working_draft: nil)
+    assert_nil @conversation.edit_plan
+  end
 end

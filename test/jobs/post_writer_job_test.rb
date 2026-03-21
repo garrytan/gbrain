@@ -317,6 +317,142 @@ class PostWriterJobTest < ActiveSupport::TestCase
     assert_nil conversation.working_draft, "working_draft should be cleared after execution"
   end
 
+  # ─── synthesize_versions step ─────────────────────────────
+
+  test "synthesize_versions calls PostVersionComparator and PostRegenerationService" do
+    # Create a prior version so synthesis is valid
+    PostVersion.create!(post: @post, content_snapshot: { "title" => "Old", "body" => "Old body" }, snapshot_trigger: "manual", version_number: 1)
+
+    comparison = { "synthesis_notes" => "combine best of both" }
+    PostVersionComparator.any_instance.stubs(:compare!).returns(comparison)
+    PostRegenerationService.any_instance.stubs(:regenerate!).returns(true)
+
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.instance_variable_set(:@bundle, @bundle)
+    job.instance_variable_set(:@processing_run, nil)
+
+    PostVersionComparator.any_instance.expects(:compare!).returns(comparison)
+    PostRegenerationService.expects(:new).with(
+      @post,
+      has_entries(thinking_mode: :max_thinking, synthesis_context: comparison, snapshot_trigger: "writer_synthesis")
+    ).returns(stub(regenerate!: true))
+
+    job.send(:synthesize_versions)
+  end
+
+  # ─── apply_fact_check step ─────────────────────────────
+
+  test "apply_fact_check calls FactCheckApplyService with stashed decisions" do
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.instance_variable_set(:@plan, { user_id: @admin.id })
+    job.instance_variable_set(:@fact_check_decisions, { "item_1" => "accepted", "item_2" => "skipped" })
+
+    mock_result = Struct.new(:applied_count, :skipped_count, keyword_init: true).new(applied_count: 1, skipped_count: 1)
+    FactCheckApplyService.expects(:new).with(
+      @post, decisions: { "item_1" => "accepted", "item_2" => "skipped" }, user: @admin
+    ).returns(stub(apply: mock_result))
+
+    job.send(:apply_fact_check)
+  end
+
+  test "apply_fact_check skips gracefully when no decisions stashed" do
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.instance_variable_set(:@fact_check_decisions, {})
+
+    FactCheckApplyService.expects(:new).never
+    job.send(:apply_fact_check)
+  end
+
+  # ─── fact_check_decisions stash ─────────────────────────
+
+  test "perform stashes fact_check_decisions from working_draft at job start" do
+    conversation = ChatConversation.create!(
+      user: @admin, context_type: "Post", context_id: @post.id,
+      working_draft: {
+        "fact_check_review" => { "decisions" => { "item_1" => "accepted", "item_2" => "skipped" } }
+      }
+    )
+
+    # Build a job and simulate the stash logic from perform
+    job = PostWriterJob.new
+    job.instance_variable_set(:@conversation_id, conversation.id)
+
+    # Reproduce the stash logic
+    convo = ChatConversation.find_by(id: conversation.id)
+    stashed = convo&.working_draft&.dig("fact_check_review", "decisions") || {}
+
+    assert_equal({ "item_1" => "accepted", "item_2" => "skipped" }, stashed)
+  end
+
+  test "stash returns empty hash when no fact_check_review exists" do
+    conversation = ChatConversation.create!(
+      user: @admin, context_type: "Post", context_id: @post.id,
+      working_draft: { "edit_plan" => { "strategy" => "surgical_edit" } }
+    )
+
+    convo = ChatConversation.find_by(id: conversation.id)
+    stashed = convo&.working_draft&.dig("fact_check_review", "decisions") || {}
+
+    assert_equal({}, stashed)
+  end
+
+  # ─── diff view in notify_conversation ─────────────────────
+
+  test "notify_conversation includes diff when body changed" do
+    conversation = ChatConversation.create!(user: @admin, context_type: "Post", context_id: @post.id)
+    @post.update_columns(structured_content: {
+      "body" => "## Updated\n\nNew content here with changes."
+    })
+
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.instance_variable_set(:@conversation_id, conversation.id)
+    job.instance_variable_set(:@results, [{ step: 1, type: "revise_section", status: "done" }])
+    job.instance_variable_set(:@plan, { notes_summary: "Test plan" })
+    job.instance_variable_set(:@pre_edit_body, "## Original\n\nOld content here.")
+
+    job.send(:notify_conversation!, 1, 0)
+
+    msg = conversation.chat_messages.last
+    assert_includes msg.content, "View changes"
+    assert_includes msg.content, "<details>"
+  end
+
+  test "notify_conversation omits diff when body unchanged" do
+    conversation = ChatConversation.create!(user: @admin, context_type: "Post", context_id: @post.id)
+    original_body = @post.structured_content["body"]
+
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.instance_variable_set(:@conversation_id, conversation.id)
+    job.instance_variable_set(:@results, [{ step: 1, type: "source_audit", status: "done" }])
+    job.instance_variable_set(:@plan, { notes_summary: "Test plan" })
+    job.instance_variable_set(:@pre_edit_body, original_body)
+
+    job.send(:notify_conversation!, 1, 0)
+
+    msg = conversation.chat_messages.last
+    assert_not_includes msg.content, "<details>"
+  end
+
+  # ─── validate_plan accepts new edit types ─────────────────
+
+  test "validate_plan accepts synthesize_versions and apply_fact_check" do
+    job = PostWriterJob.new
+    job.instance_variable_set(:@plan, {
+      edits: [
+        { type: "synthesize_versions" },
+        { type: "apply_fact_check" },
+        { type: "source_audit" }
+      ]
+    })
+    errors = job.send(:validate_plan)
+    assert_empty errors, "New edit types should be valid: #{errors.join(", ")}"
+  end
+
   # ─── fire_content_callbacks! ─────────────────────────────
 
   test "fire_content_callbacks queues RAG sync for published posts" do

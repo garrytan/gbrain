@@ -355,8 +355,8 @@ describe('AdminPostActions', () => {
       await waitFor(() => {
         expect(screen.getByText('All (20)')).toBeInTheDocument();
         expect(screen.getByText('Quick (16)')).toBeInTheDocument();
-        expect(screen.getByText('LFG (1)')).toBeInTheDocument();
-        expect(screen.getByText('MEGA (3)')).toBeInTheDocument();
+        expect(screen.getByText('Opus 4.6 (1)')).toBeInTheDocument();
+        expect(screen.getByText('Synthesis (3)')).toBeInTheDocument();
       });
     });
 

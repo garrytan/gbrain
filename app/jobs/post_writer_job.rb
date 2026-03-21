@@ -47,6 +47,16 @@ class PostWriterJob < ApplicationJob
     @conversation_id = conversation_id
     @results = []
 
+    # Stash fact-check decisions at job start — working_draft is cleared after execution,
+    # so apply_fact_check needs to read from this local copy, not working_draft.
+    if @conversation_id
+      convo = ChatConversation.find_by(id: @conversation_id)
+      @fact_check_decisions = convo&.working_draft&.dig("fact_check_review", "decisions") || {}
+    end
+
+    # Capture pre-edit body for diff view
+    @pre_edit_body = @post.structured_content&.dig("body") || ""
+
     unless @bundle
       log "Post ##{post_id} has no content bundle"
       fail_job!("No content bundle")
@@ -134,6 +144,10 @@ class PostWriterJob < ApplicationJob
       revise_research(edit)
     when "generate_body"
       generate_body(edit, llm)
+    when "synthesize_versions"
+      synthesize_versions
+    when "apply_fact_check"
+      apply_fact_check
     else
       log "Unknown edit type: #{edit[:type]}, skipping"
     end
@@ -242,6 +256,29 @@ class PostWriterJob < ApplicationJob
     @post.reload
   end
 
+  def synthesize_versions
+    comparison = PostVersionComparator.new(@post).compare!
+    PostRegenerationService.new(
+      @post,
+      thinking_mode: :max_thinking,
+      synthesis_context: comparison,
+      snapshot_trigger: "writer_synthesis"
+    ).regenerate!
+    @post.reload
+    log "Synthesize versions complete"
+  end
+
+  def apply_fact_check
+    if @fact_check_decisions.blank?
+      log "No fact-check decisions to apply, skipping"
+      return
+    end
+
+    result = FactCheckApplyService.new(@post, decisions: @fact_check_decisions, user: User.find_by(id: @plan[:user_id]) || @post.author).apply
+    log "Applied #{result.applied_count} fact-check corrections (#{result.skipped_count} skipped)"
+    @post.reload
+  end
+
   def run_source_audit
     body = @post.structured_content&.dig("body")
     return unless body.present?
@@ -277,7 +314,7 @@ class PostWriterJob < ApplicationJob
     errors << "Missing edits" unless @plan[:edits].is_a?(Array) && @plan[:edits].any?
 
     (@plan[:edits] || []).each_with_index do |edit, i|
-      unless %w[revise_section revise_full enhance_outline source_audit revise_research generate_body].include?(edit[:type].to_s)
+      unless PostWriterTools::VALID_EDIT_TYPES.include?(edit[:type].to_s)
         errors << "Edit #{i + 1}: invalid type '#{edit[:type]}'"
       end
       if edit[:type].to_s == "revise_section" && edit[:section_index].nil?
@@ -295,6 +332,12 @@ class PostWriterJob < ApplicationJob
     log "Fired content callbacks (cache invalidation + RAG sync)"
   rescue => e
     Rails.logger.warn("[PostWriterJob] fire_content_callbacks! failed: #{e.message}")
+  end
+
+  def compute_diff_summary(before, after)
+    before_lines = before.lines
+    after_lines = after.lines
+    (before_lines - after_lines).length + (after_lines - before_lines).length
   end
 
   def fail_job!(error)
@@ -317,6 +360,16 @@ class PostWriterJob < ApplicationJob
     else
       failed_steps = @results.select { |r| r[:status] == "failed" }.map { |r| "Step #{r[:step]} (#{r[:type]}): #{r[:error]}" }.join("\n")
       "Writer edits partially complete. #{done_count}/#{done_count + failed_count} changes applied.\n\nFailed steps:\n#{failed_steps}\n\nReview the post and let me know how to proceed."
+    end
+
+    # Append diff view if body changed
+    post_edit_body = @post&.structured_content&.dig("body") || ""
+    if @pre_edit_body.present? && post_edit_body.present? && post_edit_body != @pre_edit_body
+      diff_lines = compute_diff_summary(@pre_edit_body, post_edit_body)
+      summary += "\n\n<details><summary>View changes (#{diff_lines} lines changed)</summary>\n\n"
+      summary += "Body was #{@pre_edit_body.length} chars → #{post_edit_body.length} chars "
+      summary += "(#{post_edit_body.length > @pre_edit_body.length ? "+" : ""}#{post_edit_body.length - @pre_edit_body.length})\n"
+      summary += "</details>"
     end
 
     convo.add_assistant_message(summary, metadata: {

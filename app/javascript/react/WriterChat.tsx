@@ -3,7 +3,7 @@ import { mountReactComponent } from './shared/reactMount';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { parseSSEChunk, StreamingMessage, streamingReducer, INITIAL_STREAMING_STATE } from './shared/chatUtils';
-import { WriterChatProps, PostContext, EditPlan, EditNote, Message } from './writer-chat/types';
+import { WriterChatProps, PostContext, EditPlan, EditNote, Message, VoiceOption, ContextOption } from './writer-chat/types';
 import { Spinner, TabButton } from './writer-chat/shared';
 import { DraftPreview } from './writer-chat/DraftPreview';
 import { ResearchView } from './writer-chat/ResearchView';
@@ -26,6 +26,7 @@ function WriterChat({
   streamUrl,
   backUrl,
   isJobRunning: initialJobRunning,
+  voiceSettings,
 }: WriterChatProps) {
   // ─── State ───
   const [messages, setMessages] = useState<Message[]>(initialMessages);
@@ -37,6 +38,29 @@ function WriterChat({
   const [inputValue, setInputValue] = useState('');
   const [jobRunning, setJobRunning] = useState(initialJobRunning);
   const [streaming, dispatch] = useReducer(streamingReducer, INITIAL_STREAMING_STATE);
+  const [showSettings, setShowSettings] = useState(false);
+  const [selectedVoiceId, setSelectedVoiceId] = useState<number | null>(voiceSettings?.overrideVoiceId ?? voiceSettings?.postVoiceId ?? null);
+  const [selectedContextId, setSelectedContextId] = useState<number | null>(voiceSettings?.overrideContextId ?? voiceSettings?.postContextId ?? null);
+  const settingsRef = useRef<HTMLDivElement>(null);
+
+  // ─── Slash command state ───
+  const SLASH_COMMANDS = [
+    { command: '/factcheck', description: 'Run fact check', message: 'Run a fact check on this post' },
+    { command: '/synthesize', description: 'Synthesize versions', message: 'Synthesize the best of all versions' },
+    { command: '/sources', description: 'Search for sources', message: 'Search for additional sources on this topic' },
+    { command: '/rewrite', description: 'Full rewrite', message: 'Do a full quality rewrite of this post' },
+    { command: '/revise', description: 'Revise a section', message: 'Help me revise a specific section' },
+    { command: '/voice', description: 'Change voice & context', message: 'Show me the current voice and context settings' },
+  ];
+  const [showHelp, setShowHelp] = useState(false);
+  const [showSlashMenu, setShowSlashMenu] = useState(false);
+  const [slashFilter, setSlashFilter] = useState('');
+  const [slashSelectedIndex, setSlashSelectedIndex] = useState(0);
+  const pendingSendRef = useRef<string | null>(null);
+
+  const filteredCommands = SLASH_COMMANDS.filter(c =>
+    c.command.startsWith('/' + slashFilter.toLowerCase())
+  );
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -179,6 +203,9 @@ function WriterChat({
               break;
             case 'tool_query':
               dispatch({ type: 'TOOL_QUERY', name: (event.data as any).name, query: (event.data as any).query });
+              break;
+            case 'tool_progress':
+              dispatch({ type: 'TOOL_PROGRESS', name: (event.data as any).name, message: (event.data as any).message });
               break;
             case 'tool_result': {
               const data = event.data as any;
@@ -334,13 +361,96 @@ function WriterChat({
     return () => clearInterval(interval);
   }, [jobRunning, post.id, editPlan]);
 
+  // ─── Slash command helpers (must be before handleKeyDown) ───
+  const selectSlashCommand = useCallback((message: string) => {
+    setShowSlashMenu(false);
+    setSlashFilter('');
+    pendingSendRef.current = message;
+    setInputValue(message);
+  }, []);
+
+  const handleInputChange = useCallback((e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setInputValue(val);
+    adjustTextarea();
+
+    // Slash command detection — at position 0 or after whitespace
+    const slashMatch = val.match(/(^|\s)\/(\S*)$/);
+    if (slashMatch) {
+      setShowSlashMenu(true);
+      setSlashFilter(slashMatch[2]);
+      setSlashSelectedIndex(0);
+    } else {
+      setShowSlashMenu(false);
+    }
+  }, [adjustTextarea]);
+
+  // Auto-send after slash command or chip selection
+  useEffect(() => {
+    if (pendingSendRef.current && inputValue === pendingSendRef.current && !streaming.isStreaming) {
+      pendingSendRef.current = null;
+      sendMessage();
+    }
+  }, [inputValue, sendMessage, streaming.isStreaming]);
+
+  // ─── Settings popover click-outside ───
+  useEffect(() => {
+    if (!showSettings) return;
+    const handler = (e: MouseEvent) => {
+      if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) {
+        setShowSettings(false);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [showSettings]);
+
+  const saveVoiceContext = useCallback(async (voiceId: number | null, contextId: number | null) => {
+    setSelectedVoiceId(voiceId);
+    setSelectedContextId(contextId);
+    try {
+      await fetch(`/chat/conversations/${conversationId}/update_metadata`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        body: JSON.stringify({
+          voice_override_id: voiceId,
+          context_override_id: contextId,
+        }),
+      });
+    } catch { /* best effort — tool will read from conversation.metadata */ }
+  }, [conversationId, csrfToken]);
+
   // ─── Handle Enter to send ───
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
+    // Slash command menu navigation
+    if (showSlashMenu && filteredCommands.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setSlashSelectedIndex(prev => Math.min(prev + 1, filteredCommands.length - 1));
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setSlashSelectedIndex(prev => Math.max(prev - 1, 0));
+        return;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        selectSlashCommand(filteredCommands[slashSelectedIndex].message);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setShowSlashMenu(false);
+        return;
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       sendMessage();
     }
-  }, [sendMessage]);
+  }, [sendMessage, showSlashMenu, filteredCommands, slashSelectedIndex, selectSlashCommand]);
 
   // ─── Render helpers ───
   const renderMarkdown = (text: string) => {
@@ -349,6 +459,24 @@ function WriterChat({
 
   const inputDisabled = streaming.isStreaming || jobRunning;
   const canExecute = editPlan && !jobRunning && !streaming.isStreaming;
+  const planComplete = editPlan && editPlan.edits.length > 0 && editPlan.edits.every(e => e.status === 'done');
+
+  // ─── Suggestion chips ───
+  const userMessageCount = messages.filter(m => m.role === 'user').length;
+  const showChips = userMessageCount === 0 && !streaming.isStreaming;
+
+  const SUGGESTION_CHIPS = [
+    { label: 'Fact check', message: 'Run a fact check on this post', show: true },
+    { label: 'Synthesize versions', message: 'Synthesize the best of all versions', show: (post as any).versions_count >= 1 || post.generation_tier != null },
+    { label: 'Revise a section', message: 'Help me revise a specific section', show: !!post.generated_at },
+    { label: 'Search for sources', message: 'Search for additional sources on this topic', show: true },
+    { label: 'Full rewrite', message: 'Do a full quality rewrite of this post', show: !!post.generated_at },
+  ].filter(c => c.show);
+
+  const handleChipClick = useCallback((message: string) => {
+    pendingSendRef.current = message;
+    setInputValue(message);
+  }, []);
 
   // ─── Layout ──────────────────────────────────────────────────
 
@@ -390,6 +518,77 @@ function WriterChat({
                 d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
             </svg>
             <h2 className="text-sm font-semibold text-earth-dark">Writer Chat</h2>
+            <div className="flex-1" />
+            <button
+              onClick={() => setShowHelp(true)}
+              className="text-xs text-hills hover:text-earth-dark transition-colors flex items-center gap-1"
+            >
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="10" strokeWidth="2"/>
+                <path strokeLinecap="round" strokeWidth="2" d="M9.09 9a3 3 0 015.83 1c0 2-3 3-3 3"/>
+                <circle cx="12" cy="17" r=".5" fill="currentColor"/>
+              </svg>
+              How to use
+            </button>
+            {/* Settings gear — voice & context */}
+            {voiceSettings && (voiceSettings.availableVoices.length > 0 || voiceSettings.availableContexts.length > 0) && (
+              <div className="relative" ref={settingsRef}>
+                <button
+                  onClick={() => setShowSettings(!showSettings)}
+                  className="p-2 text-hills hover:text-earth-dark transition-colors rounded"
+                  aria-label="Writer settings"
+                  aria-expanded={showSettings}
+                  title="Voice & context settings"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
+                      d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.066 2.573c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.573 1.066c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.066-2.573c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                    <circle cx="12" cy="12" r="3" strokeWidth="2" />
+                  </svg>
+                </button>
+                {showSettings && (
+                  <div className="absolute right-0 top-full mt-1 bg-white border border-fog-dark rounded-lg shadow-md p-3 space-y-3 w-56 z-50"
+                       role="dialog" aria-label="Voice and context settings">
+                    {voiceSettings.availableVoices.length > 0 && (
+                      <div>
+                        <label className="text-xs text-earth-light uppercase tracking-wide mb-1 block">Voice</label>
+                        <select
+                          value={selectedVoiceId ?? ''}
+                          onChange={(e) => {
+                            const v = e.target.value ? Number(e.target.value) : null;
+                            saveVoiceContext(v, selectedContextId);
+                          }}
+                          className="w-full bg-white border border-fog-dark rounded px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-bridge"
+                        >
+                          <option value="">Default voice</option>
+                          {voiceSettings.availableVoices.map(v => (
+                            <option key={v.id} value={v.id}>{v.name}{v.is_primary ? ' ★' : ''} — {v.owner_name}</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {voiceSettings.availableContexts.length > 0 && (
+                      <div>
+                        <label className="text-xs text-earth-light uppercase tracking-wide mb-1 block">Context</label>
+                        <select
+                          value={selectedContextId ?? ''}
+                          onChange={(e) => {
+                            const c = e.target.value ? Number(e.target.value) : null;
+                            saveVoiceContext(selectedVoiceId, c);
+                          }}
+                          className="w-full bg-white border border-fog-dark rounded px-2 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-bridge"
+                        >
+                          <option value="">Auto (from discovery)</option>
+                          {voiceSettings.availableContexts.map(c => (
+                            <option key={c.id} value={c.id}>{c.name}{c.is_global ? '' : ' (custom)'}</option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -445,8 +644,44 @@ function WriterChat({
           <div ref={messagesEndRef} />
         </div>
 
+        {/* Suggestion chips — shown before first user message */}
+        {showChips && SUGGESTION_CHIPS.length > 0 && (
+          <div className="shrink-0 px-4 pb-2 flex flex-wrap gap-2" role="group" aria-label="Quick actions">
+            {SUGGESTION_CHIPS.map(chip => (
+              <button
+                key={chip.label}
+                onClick={() => handleChipClick(chip.message)}
+                className="px-3 py-2 text-sm rounded-full border border-fog-dark text-earth hover:bg-fog hover:border-bridge transition-colors whitespace-nowrap"
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* Input area */}
-        <div className="shrink-0 border-t border-fog-dark/50 p-3">
+        <div className="shrink-0 border-t border-fog-dark/50 p-3 relative">
+          {/* Slash command dropdown */}
+          {showSlashMenu && filteredCommands.length > 0 && (
+            <div className="absolute bottom-full left-3 right-3 mb-1 bg-white border border-fog-dark rounded-lg shadow-md overflow-hidden z-10"
+                 role="listbox" aria-label="Slash commands">
+              {filteredCommands.map((cmd, i) => (
+                <button
+                  key={cmd.command}
+                  role="option"
+                  aria-selected={i === slashSelectedIndex}
+                  onMouseDown={(e) => { e.preventDefault(); selectSlashCommand(cmd.message); }}
+                  className={`w-full text-left px-3 py-2 text-sm flex items-center gap-3 transition-colors ${
+                    i === slashSelectedIndex ? 'bg-fog' : 'hover:bg-fog/50'
+                  }`}
+                >
+                  <span className="font-medium text-earth-dark">{cmd.command}</span>
+                  <span className="text-hills">{cmd.description}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {jobRunning ? (
             <div className="flex items-center gap-2 px-3 py-2 bg-fog/50 rounded-lg text-sm text-hills">
               <Spinner className="h-4 w-4 text-bridge" />
@@ -457,9 +692,10 @@ function WriterChat({
               <textarea
                 ref={textareaRef}
                 value={inputValue}
-                onChange={(e) => { setInputValue(e.target.value); adjustTextarea(); }}
+                onChange={handleInputChange}
                 onKeyDown={handleKeyDown}
-                placeholder="Discuss the post — suggest changes, ask questions, paste sources..."
+                onBlur={() => setTimeout(() => setShowSlashMenu(false), 200)}
+                placeholder="Type a message or / for commands..."
                 disabled={inputDisabled}
                 rows={1}
                 className="
@@ -532,7 +768,7 @@ function WriterChat({
             <div className="text-xs text-hills">
               {post.generation_tier && (
                 <span className="mr-2">
-                  Last gen: <span className="font-medium text-earth">{post.generation_tier.toUpperCase()}</span>
+                  Last gen: <span className="font-medium text-earth">{{ quick: 'Quick', lfg: 'Opus 4.6', mega: 'Synthesis', lfg_mega: 'Opus→Synthesis', revise: 'Revise' }[post.generation_tier] || post.generation_tier}</span>
                 </span>
               )}
               {post.generated_at && (
@@ -544,37 +780,100 @@ function WriterChat({
               )}
             </div>
 
-            <button
-              onClick={handleExecute}
-              disabled={!canExecute}
-              className={`
-                inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold
-                transition-all duration-150
-                ${canExecute
-                  ? 'bg-bridge text-white hover:bg-bridge-dark shadow-sm hover:shadow active:shadow-none'
-                  : 'bg-fog-dark/30 text-hills/50 cursor-not-allowed'
-                }
-              `}
-            >
-              {jobRunning ? (
-                <>
-                  <Spinner className="h-4 w-4" />
-                  Executing...
-                </>
-              ) : (
-                <>
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
-                      d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                  </svg>
-                  {hasBody ? 'Regenerate' : 'Apply Changes'}{editPlan ? ` (${editPlan.edits.length} edits)` : ''}
-                </>
-              )}
-            </button>
+            {planComplete ? (
+              <button
+                onClick={() => window.location.href = `/admin/posts/${post.id}/writer_chat?new=1`}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold bg-earth-dark text-white hover:bg-earth shadow-sm hover:shadow transition-all duration-150"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4" />
+                </svg>
+                Start New Chat
+              </button>
+            ) : (
+              <button
+                onClick={handleExecute}
+                disabled={!canExecute}
+                className={`
+                  inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold
+                  transition-all duration-150
+                  ${canExecute
+                    ? 'bg-bridge text-white hover:bg-bridge-dark shadow-sm hover:shadow active:shadow-none'
+                    : 'bg-fog-dark/30 text-hills/50 cursor-not-allowed'
+                  }
+                `}
+              >
+                {jobRunning ? (
+                  <>
+                    <Spinner className="h-4 w-4" />
+                    Executing...
+                  </>
+                ) : (
+                  <>
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
+                        d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                    </svg>
+                    {editPlan ? `Execute (${editPlan.edits.length} edits)` : hasBody ? 'Regenerate' : 'Apply Changes'}
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
       </div>
       </div>{/* end split pane container */}
+
+      {/* Help modal */}
+      {showHelp && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
+          onClick={(e) => { if (e.target === e.currentTarget) setShowHelp(false); }}
+        >
+          <div className="bg-white rounded-xl max-w-[560px] w-[90%] max-h-[80vh] overflow-y-auto p-6 shadow-2xl">
+            <div className="flex justify-between items-center mb-4">
+              <h2 className="font-display text-xl font-bold text-earth-dark">Writer Chat</h2>
+              <button onClick={() => setShowHelp(false)} className="text-hills hover:text-earth-dark p-1">
+                <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"/>
+                </svg>
+              </button>
+            </div>
+
+            <p className="text-sm text-hills leading-relaxed mb-4">
+              Writer Chat is your AI editorial assistant. Ask it anything about this post, or use slash commands for common workflows.
+            </p>
+
+            <h3 className="text-xs uppercase tracking-wider text-hills font-medium mb-2">Slash Commands</h3>
+            <p className="text-xs text-hills mb-3">
+              Type <code className="bg-fog px-1.5 py-0.5 rounded text-xs">/</code> in the input to see all commands.
+            </p>
+
+            <div className="space-y-3 mb-5">
+              {SLASH_COMMANDS.map(cmd => (
+                <div key={cmd.command} className="flex gap-3 items-start">
+                  <code className="bg-fog px-2 py-1 rounded-md text-xs font-medium whitespace-nowrap min-w-[100px]">{cmd.command}</code>
+                  <span className="text-xs text-earth-mid leading-relaxed">{
+                    cmd.command === '/factcheck' ? 'Run a comprehensive fact check. Extracts every claim, searches for evidence, and judges accuracy. Then walk through each issue one at a time — accept, ignore, or discuss each finding.' :
+                    cmd.command === '/synthesize' ? 'Combine the best of all prior versions into one definitive draft. Compares every version, picks the strongest elements, and rewrites. Best used when you have 2+ versions.' :
+                    cmd.command === '/sources' ? 'Search for additional sources on this topic. Finds relevant articles, reports, and data that could strengthen the post.' :
+                    cmd.command === '/rewrite' ? 'Do a full quality rewrite of the entire post. Use when the draft needs a complete overhaul rather than surgical fixes.' :
+                    'Revise a specific section. Tell the chat which section and what to change — tone, length, angle, or specific edits.'
+                  }</span>
+                </div>
+              ))}
+            </div>
+
+            <h3 className="text-xs uppercase tracking-wider text-hills font-medium mb-2">Tips</h3>
+            <ul className="text-xs text-earth-mid leading-relaxed space-y-1.5 list-disc pl-4">
+              <li>You can also type naturally — &ldquo;make the intro punchier&rdquo; or &ldquo;add a quote from the mayor&rdquo; work great.</li>
+              <li>After the chat creates an edit plan, click <strong>Execute</strong> to apply it. You can review changes before publishing.</li>
+              <li>The right panel shows the current draft, research, outline, and edit plan.</li>
+              <li>Use the suggestion chips on a new conversation for quick actions.</li>
+            </ul>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -599,6 +898,9 @@ function mountWriterChat() {
         body: postData.body || '',
         body_html: postData.body_html || '',
         tldr: postData.tldr || '',
+        tldr_html: postData.tldr_html || '',
+        image_caption: postData.image_caption || '',
+        image_caption_html: postData.image_caption_html || '',
         generated_at: postData.generated_at,
         generation_status: postData.generation_status || 'pending',
         generation_tier: postData.generation_tier,
@@ -633,19 +935,32 @@ function mountWriterChat() {
         created_at: m.created_at || '',
         metadata: m.metadata || {},
       })),
-      editPlan: postData.working_draft ? {
-        strategy: postData.working_draft.strategy || '',
-        notes_summary: postData.working_draft.notes_summary || '',
-        edits: (postData.working_draft.edits || []).map((e: Record<string, unknown>) => ({
-          ...e,
-          status: e.status || 'pending',
-        })),
-      } : null,
+      editPlan: (() => {
+        // Handle both namespaced (working_draft.edit_plan) and legacy (working_draft) formats
+        const plan = postData.working_draft?.edit_plan || postData.working_draft;
+        if (!plan?.strategy) return null;
+        return {
+          strategy: plan.strategy || '',
+          notes_summary: plan.notes_summary || '',
+          edits: (plan.edits || []).map((e: Record<string, unknown>) => ({
+            ...e,
+            status: e.status || 'pending',
+          })),
+        };
+      })(),
       csrfToken: container.dataset.csrfToken || '',
       executeUrl: container.dataset.executeUrl || '',
       streamUrl: `/chat/conversations/${conversationId}/messages/stream`,
       backUrl: container.dataset.editUrl || '',
       isJobRunning: postData.generation_status === 'generating',
+      voiceSettings: (postData.available_voices || postData.available_contexts) ? {
+        postVoiceId: postData.writing_voice_id || null,
+        postContextId: postData.writing_context_id || null,
+        overrideVoiceId: postData.voice_override_id || null,
+        overrideContextId: postData.context_override_id || null,
+        availableVoices: postData.available_voices || [],
+        availableContexts: postData.available_contexts || [],
+      } : undefined,
     };
 
     mountReactComponent(container, <WriterChat {...props} />, 'WriterChat');

@@ -364,6 +364,14 @@ function ChatApp({
               });
               break;
 
+            case 'tool_progress':
+              dispatch({
+                type: 'TOOL_PROGRESS',
+                name: (data as { name: string }).name,
+                message: (data as { message: string }).message,
+              });
+              break;
+
             case 'tool_result':
               dispatch({
                 type: 'TOOL_RESULT',

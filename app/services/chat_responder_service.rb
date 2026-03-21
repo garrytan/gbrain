@@ -72,9 +72,12 @@ class ChatResponderService
     PostWriterTools::SearchWebTool,
     PostWriterTools::SearchGarryTakesTool,
     PostWriterTools::CreateEditPlanTool,
+    PostWriterTools::RunFactCheckTool,
+    PostWriterTools::ReviewFactCheckItemTool,
+    PostWriterTools::SetVoiceContextTool,
   ].freeze
 
-  MAX_TOOL_ITERATIONS_WRITER = 10  # Enough for search + plan
+  MAX_TOOL_ITERATIONS_WRITER = 15  # Enough for search + plan + fact-check review (up to 20 items)
 
   # Tools excluded for negative engagement tier users (limited experience).
   # These users keep: candidate/measure/endorsement/ballot/election lookups,
@@ -470,6 +473,24 @@ class ChatResponderService
         TYPES
         end}
 
+      ## Fact-Check Workflow
+      When the admin asks to fact-check (or you detect unchecked claims):
+      1. Call `run_fact_check` — this takes 30-60 seconds and analyzes all claims in the post
+      2. After completion, iterate through issues one at a time with `review_fact_check_item`:
+         - Call with action "next" to show the first/next unreviewed issue
+         - Present each item clearly: the claim, evidence, severity, and suggested fix
+         - Let the admin accept, ignore, or discuss each item. Answer questions using the evidence.
+         - Call with action "accept" or "ignore" (with item_id) based on the admin's decision
+         - If the admin says "accept all remaining", call with action "accept_all"
+      3. After review is complete, create an edit plan with an `apply_fact_check` edit type to apply corrections
+
+      ## Synthesis / Best-of-Versions Workflow
+      When the admin asks to "make this the best version", synthesize versions, or improve quality:
+      - Use the `synthesize_versions` edit type in your edit plan
+      - `synthesize_versions` must be the FIRST edit in any plan — broad rewrites before surgical edits
+      - You can combine it with other edits (revise_section, source_audit, etc.) — just order them after synthesis
+      - Requires at least 1 prior version to exist (use compare_versions to check)
+
       ## Rules
       - Be SPECIFIC in editorial notes. "Make it punchier" is bad.
         "Lead with the three bullet items, cut the scene-setting" is good.
@@ -477,6 +498,16 @@ class ChatResponderService
       - Include any new research/facts found during search
       - Do NOT write actual post content — just editorial direction
       - You can have a real conversation — not every message needs a plan
+
+      ## First Message (Auto-Triage)
+      When this is a new conversation (no prior messages), assess the post and recommend actions:
+      1. Check: How many versions exist? When was the last generation? Has it been fact-checked?
+      2. Check: Are there quality issues (low confidence, missing sources)?
+      3. Recommend a workflow. Examples:
+         - "This post has 3 versions and hasn't been fact-checked. I'd recommend synthesizing the best, then running a fact check."
+         - "I see some low-confidence sections. Want to start with a fact check?"
+         - "Solid first draft. I can help revise sections, search for sources, or run a fact check."
+      4. End with: "Or tell me what you'd like to work on."
 
       #{build_post_writer_context(post)}
     PROMPT

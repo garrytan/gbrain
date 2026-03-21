@@ -219,6 +219,62 @@ describe('streamingReducer', () => {
     expect(result.blocks[0].type).toBe('thinking');
   });
 
+  it('TOOL_PROGRESS updates running tool query with progress message', () => {
+    const state: StreamingState = {
+      ...INITIAL_STREAMING_STATE,
+      isStreaming: true,
+      blocks: [
+        { type: 'tool', tool: { name: 'run_fact_check', displayName: 'Run fact check', status: 'running' } },
+      ],
+    };
+    const result = streamingReducer(state, { type: 'TOOL_PROGRESS', name: 'run_fact_check', message: 'Extracting claims...' });
+    expect(result.blocks).toHaveLength(1);
+    const tool = (result.blocks[0] as { type: 'tool'; tool: { query?: string } }).tool;
+    expect(tool.query).toBe('Extracting claims...');
+  });
+
+  it('TOOL_PROGRESS updates message on subsequent calls', () => {
+    let state: StreamingState = {
+      ...INITIAL_STREAMING_STATE,
+      isStreaming: true,
+      blocks: [
+        { type: 'tool', tool: { name: 'run_fact_check', displayName: 'Run fact check', status: 'running' } },
+      ],
+    };
+    state = streamingReducer(state, { type: 'TOOL_PROGRESS', name: 'run_fact_check', message: 'Extracting claims...' });
+    state = streamingReducer(state, { type: 'TOOL_PROGRESS', name: 'run_fact_check', message: 'Found 11 claims' });
+    state = streamingReducer(state, { type: 'TOOL_PROGRESS', name: 'run_fact_check', message: 'Searching evidence...' });
+    const tool = (state.blocks[0] as { type: 'tool'; tool: { query?: string } }).tool;
+    expect(tool.query).toBe('Searching evidence...');
+  });
+
+  it('TOOL_PROGRESS ignores non-matching tool name', () => {
+    const state: StreamingState = {
+      ...INITIAL_STREAMING_STATE,
+      isStreaming: true,
+      blocks: [
+        { type: 'tool', tool: { name: 'search_knowledge', displayName: 'Search', status: 'running' } },
+      ],
+    };
+    const result = streamingReducer(state, { type: 'TOOL_PROGRESS', name: 'run_fact_check', message: 'Extracting...' });
+    const tool = (result.blocks[0] as { type: 'tool'; tool: { query?: string } }).tool;
+    expect(tool.query).toBeUndefined();
+  });
+
+  it('TOOL_PROGRESS ignores already-done tools', () => {
+    const state: StreamingState = {
+      ...INITIAL_STREAMING_STATE,
+      isStreaming: true,
+      blocks: [
+        { type: 'tool', tool: { name: 'run_fact_check', displayName: 'Run fact check', status: 'done', summary: 'Complete' } },
+      ],
+    };
+    const result = streamingReducer(state, { type: 'TOOL_PROGRESS', name: 'run_fact_check', message: 'Late progress' });
+    const tool = (result.blocks[0] as { type: 'tool'; tool: { query?: string; summary?: string } }).tool;
+    expect(tool.summary).toBe('Complete');
+    expect(tool.query).toBeUndefined();
+  });
+
   it('DONE stores html', () => {
     const state: StreamingState = { ...INITIAL_STREAMING_STATE, isStreaming: true };
     const result = streamingReducer(state, { type: 'DONE', html: '<p>Response</p>' });

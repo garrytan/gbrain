@@ -15,6 +15,13 @@ class ChatConversation < ApplicationRecord
     context if post_context?
   end
 
+  # Read the edit plan from working_draft, handling both namespaced and legacy formats.
+  # New format: working_draft["edit_plan"] (coexists with fact_check_review, settings, etc.)
+  # Legacy format: working_draft IS the edit plan (top-level strategy/edits keys)
+  def edit_plan
+    working_draft&.dig("edit_plan") || working_draft
+  end
+
   def soft_delete!
     update!(user_deleted_at: Time.current)
   end

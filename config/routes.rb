@@ -176,6 +176,9 @@ Rails.application.routes.draw do
   get "chat", to: "chat/conversations#index", as: :chat
   namespace :chat do
     resources :conversations, only: [:index, :show, :create, :destroy] do
+      member do
+        patch :update_metadata
+      end
       resources :messages, only: [:create] do
         collection do
           post :stream

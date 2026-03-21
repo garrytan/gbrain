@@ -29,8 +29,19 @@ export function DraftPreview({ post }: { post: PostContext }) {
       {post.tldr && (
         <div className="bg-fog/60 rounded px-3 py-2 mb-5 border-l-2 border-bridge/40">
           <p className="text-xs font-medium text-hills uppercase tracking-wide mb-0.5">TL;DR</p>
-          <p className="text-sm text-earth leading-relaxed">{post.tldr}</p>
+          <div
+            className="text-sm text-earth leading-relaxed [&>p]:m-0"
+            dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(post.tldr_html || post.tldr) }}
+          />
         </div>
+      )}
+
+      {/* Image Caption */}
+      {post.image_caption && (
+        <div
+          className="italic text-sm text-hills mb-4"
+          dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(post.image_caption_html || post.image_caption) }}
+        />
       )}
 
       {/* Body */}

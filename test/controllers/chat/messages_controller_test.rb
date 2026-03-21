@@ -184,6 +184,81 @@ module Chat
       assert_equal "text/event-stream", response.headers["Content-Type"]
     end
 
+    # ─── Client disconnect resilience ────────────────────────
+
+    test "client disconnect with no text saves interrupted message" do
+      # Simulate: service.call raises ClientDisconnected (e.g., tool running, SSE write fails)
+      # In the controller, the user message is saved by the service before call raises,
+      # but since we're stubbing call entirely, we need to pre-create the user message.
+      @conversation.chat_messages.create!(role: "user", content: "Run a fact check")
+
+      ChatResponderService.any_instance.stubs(:call).raises(
+        ActionController::Live::ClientDisconnected.new
+      )
+
+      assert_difference -> { @conversation.chat_messages.where(role: "assistant").count }, 1 do
+        post stream_chat_conversation_messages_path(@conversation),
+          params: { content: "Run a fact check", retry: "1" }
+      end
+
+      assistant_msg = @conversation.chat_messages.where(role: "assistant").last
+      assert_includes assistant_msg.content, "Response interrupted"
+      assert_includes assistant_msg.content, "Try your request again"
+      assert_equal true, assistant_msg.metadata["interrupted"]
+      assert_equal "client_disconnected", assistant_msg.metadata["error"]
+    end
+
+    test "client disconnect interrupted message has correct metadata" do
+      @conversation.chat_messages.create!(role: "user", content: "Tell me about this post")
+
+      ChatResponderService.any_instance.stubs(:call).raises(
+        ActionController::Live::ClientDisconnected.new
+      )
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Tell me about this post", retry: "1" }
+
+      assistant_msg = @conversation.chat_messages.where(role: "assistant").last
+      assert assistant_msg.present?, "Should have saved an assistant message on disconnect"
+      assert_equal true, assistant_msg.metadata["interrupted"]
+      assert_equal "client_disconnected", assistant_msg.metadata["error"]
+    end
+
+    test "interrupted message is visible on conversation reload" do
+      @conversation.chat_messages.create!(role: "user", content: "Run a fact check")
+
+      ChatResponderService.any_instance.stubs(:call).raises(
+        ActionController::Live::ClientDisconnected.new
+      )
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Run a fact check", retry: "1" }
+
+      # Simulate page reload — fetch conversation JSON
+      get chat_conversation_path(@conversation), headers: { "Accept" => "application/json" }
+      assert_response :success
+
+      json = JSON.parse(response.body)
+      messages = json["messages"]
+      assert messages.any? { |m| m["role"] == "assistant" && m["content"]&.include?("interrupted") },
+        "Interrupted message should appear in conversation JSON on reload"
+    end
+
+    test "general stream error also saves error message" do
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+
+      ChatResponderService.any_instance.stubs(:call).raises(
+        RuntimeError.new("Anthropic API timeout")
+      )
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello", retry: "1" }
+
+      assistant_msg = @conversation.chat_messages.where(role: "assistant").last
+      assert assistant_msg.present?, "Should save an error message for general errors too"
+      assert_includes assistant_msg.content, "Something went wrong"
+    end
+
     # ─── Thinking persistence ─────────────────────────────────
 
     test "stream persists model thinking in reasoning_traces metadata" do

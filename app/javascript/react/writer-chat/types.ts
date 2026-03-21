@@ -5,6 +5,9 @@ export interface PostContext {
   body: string;             // raw markdown body
   body_html: string;        // server-rendered HTML (via markdown_with_embeds)
   tldr: string;
+  tldr_html?: string;       // server-rendered HTML (via markdown)
+  image_caption?: string;
+  image_caption_html?: string; // server-rendered HTML (via inline_markdown)
   generated_at: string | null;
   generation_status: string;
   generation_tier: string | null;
@@ -91,6 +94,20 @@ export interface Message {
   metadata?: Record<string, unknown>;
 }
 
+export interface VoiceOption {
+  id: number;
+  name: string;
+  owner_name: string;
+  is_primary: boolean;
+}
+
+export interface ContextOption {
+  id: number;
+  name: string;
+  slug: string;
+  is_global: boolean;
+}
+
 export interface WriterChatProps {
   post: PostContext;
   outline: Outline | null;
@@ -103,4 +120,12 @@ export interface WriterChatProps {
   streamUrl: string;
   backUrl: string;             // URL to go back to post edit page
   isJobRunning: boolean;
+  voiceSettings?: {
+    postVoiceId: number | null;
+    postContextId: number | null;
+    overrideVoiceId: number | null;
+    overrideContextId: number | null;
+    availableVoices: VoiceOption[];
+    availableContexts: ContextOption[];
+  };
 }
