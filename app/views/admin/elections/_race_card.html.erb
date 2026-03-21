@@ -17,7 +17,7 @@
       <% end %>
       <span style="font-size: 11px; color: var(--hills); margin-left: 8px;"><%= race.candidacies.size %> candidates</span>
     </div>
-    <div style="display: flex; align-items: center; gap: 8px;" onclick="event.stopPropagation();">
+    <div style="display: flex; align-items: center; gap: 8px;" data-stop-propagation>
       <% if race.ballotpedia_url.present? %>
         <a href="<%= race.ballotpedia_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; text-decoration: none; color: inherit;">ballotpedia &#8599;</a>
       <% end %>

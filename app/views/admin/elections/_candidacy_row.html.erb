@@ -13,7 +13,7 @@
         <span class="badge badge-neutral ml-1">Withdrew</span>
       <% end %>
     </div>
-    <div onclick="event.stopPropagation();">
+    <div data-stop-propagation>
       <% bp_url = candidacy.ballotpedia_url.presence || candidacy.person.ballotpedia_url %>
       <% if bp_url.present? %>
         <a href="<%= bp_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; text-decoration: none; color: inherit;">ballotpedia &#8599;</a>
@@ -31,7 +31,7 @@
            when "not_endorsed" then "#C62828"
            else "var(--hills)"
            end %>
-        <select name="candidacy[gl_endorsement]" onchange="this.form.requestSubmit()" class="form-input" style="max-width: 200px; font-weight: 500; color: <%= color %>;">
+        <select name="candidacy[gl_endorsement]" data-auto-submit class="form-input" style="max-width: 200px; font-weight: 500; color: <%= color %>;">
           <option value="no_position" <%= "selected" if candidacy.gl_endorsement_no_position? %>>No Position</option>
           <option value="endorsed" <%= "selected" if candidacy.gl_endorsement_endorsed? %>>Endorsed</option>
           <option value="not_endorsed" <%= "selected" if candidacy.gl_endorsement_not_endorsed? %>>Not Endorsed</option>

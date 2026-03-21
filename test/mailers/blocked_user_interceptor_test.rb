@@ -58,7 +58,7 @@ class BlockedUserInterceptorTest < ActiveSupport::TestCase
 
   def build_message(to:)
     Mail::Message.new do |m|
-      m.from = "noreply@garryslist.org"
+      m.from = "noreply@notify.localhost"
       m.to = to
       m.subject = "Test"
       m.body = "Test body"

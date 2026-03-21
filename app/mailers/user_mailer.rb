@@ -1,5 +1,5 @@
 class UserMailer < ApplicationMailer
-  layout false # Plain Gmail look, same as digest mailer
+  layout "mailer_minimal" # Plain Gmail look with just the unsubscribe footer
 
   helper UserEmailHelper
   include UserEmailHelper
@@ -10,13 +10,8 @@ class UserMailer < ApplicationMailer
     @body = user_email.body
 
     # Dynamic from-address: use the admin who approved the membership
-    # (same pattern as response mailer lines 56-60)
     admin = user_email.user&.membership&.approved_by
-    from_addr = if admin&.email_address&.ends_with?("@garryslist.org")
-      "#{admin.name} <#{admin.email_address}>"
-    else
-      "Garry Tan <garry@garryslist.org>"
-    end
+    from_addr = admin_from_address(admin, category: :transactional)
 
     mail(
       to: user_email.user.email_address,
@@ -58,7 +53,7 @@ class UserMailer < ApplicationMailer
 
     mail(
       to: user_email.user.email_address,
-      from: "Garry Tan <garry@garryslist.org>",
+      from: from_address(:transactional, display_name: "Garry Tan", local_part: "garry"),
       reply_to: user_email.reply_to_address,
       subject: user_email.subject,
       **headers
@@ -76,7 +71,7 @@ class UserMailer < ApplicationMailer
 
     mail(
       to: target_user.email_address,
-      from: "Garry's List <noreply@garryslist.org>",
+      from: from_address(:transactional),
       subject: "Your Garry's List accounts have been merged"
     )
   end
@@ -88,7 +83,7 @@ class UserMailer < ApplicationMailer
 
     mail(
       to: source_email,
-      from: "Garry's List <noreply@garryslist.org>",
+      from: from_address(:transactional),
       subject: "Your Garry's List account has been merged"
     )
   end
@@ -131,11 +126,7 @@ class UserMailer < ApplicationMailer
     subj = user_email.final_subject.presence ||
            "Re: #{thread_root&.subject || inbound_reply&.subject || user_email.subject}"
 
-    from_addr = if admin&.email_address&.ends_with?("@garryslist.org")
-      "#{admin.name} <#{admin.email_address}>"
-    else
-      "Garry Tan <garry@garryslist.org>"
-    end
+    from_addr = admin_from_address(admin, category: :transactional)
 
     mail(
       to: recipient,

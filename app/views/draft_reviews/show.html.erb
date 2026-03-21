@@ -115,7 +115,7 @@
   </div>
 
   <%# Inline draft comments data for JS highlighting (excludes overall comments) %>
-  <script type="application/json" id="draft-comments-data">
+  <script nonce="<%= content_security_policy_nonce %>" type="application/json" id="draft-comments-data">
     <%= raw json_escape(@draft_comments.reject(&:overall?).map { |c|
       {
         id: c.id,

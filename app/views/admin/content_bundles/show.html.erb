@@ -135,7 +135,7 @@
               <div class="expandable" id="raw-content-<%= item.id %>">
                 <pre class="text-sm admin-text-muted whitespace-pre-wrap bg-gray-50 p-2 rounded" style="font-family: 'Source Sans 3', sans-serif;"><%= source.raw_content %></pre>
               </div>
-              <div class="expand-btn" onclick="toggleExpand('raw-content-<%= item.id %>', this)">Show more</div>
+              <div class="expand-btn" data-expand-target="raw-content-<%= item.id %>">Show more</div>
             </div>
           <% end %>
 
@@ -146,7 +146,7 @@
               <div class="expandable" id="clean-content-<%= item.id %>">
                 <pre class="text-sm admin-text-muted whitespace-pre-wrap bg-gray-50 p-2 rounded" style="font-family: 'Source Sans 3', sans-serif;"><%= source.clean_content %></pre>
               </div>
-              <div class="expand-btn" onclick="toggleExpand('clean-content-<%= item.id %>', this)">Show more</div>
+              <div class="expand-btn" data-expand-target="clean-content-<%= item.id %>">Show more</div>
             </div>
           <% end %>
 
@@ -157,7 +157,7 @@
               <div class="expandable" id="summary-<%= item.id %>">
                 <pre class="text-sm admin-text-muted whitespace-pre-wrap bg-green-50 p-2 rounded" style="font-family: 'Source Sans 3', sans-serif;"><%= source.generated_summary %></pre>
               </div>
-              <div class="expand-btn" onclick="toggleExpand('summary-<%= item.id %>', this)">Show more</div>
+              <div class="expand-btn" data-expand-target="summary-<%= item.id %>">Show more</div>
             </div>
           <% end %>
 
@@ -223,7 +223,7 @@
                           <div class="expandable" id="media-text-<%= media.id %>">
                             <pre class="text-xs admin-text-muted whitespace-pre-wrap bg-white p-1 rounded" style="font-family: 'Source Sans 3', sans-serif;"><%= media.extracted_text %></pre>
                           </div>
-                          <div class="expand-btn" onclick="toggleExpand('media-text-<%= media.id %>', this)">Show more</div>
+                          <div class="expand-btn" data-expand-target="media-text-<%= media.id %>">Show more</div>
                         </div>
                       <% end %>
 
@@ -285,15 +285,17 @@
   <% end %>
 </div>
 
-<script>
-function toggleExpand(elementId, btn) {
-  const el = document.getElementById(elementId);
-  if (el.classList.contains('expanded')) {
-    el.classList.remove('expanded');
-    btn.textContent = 'Show more';
-  } else {
-    el.classList.add('expanded');
-    btn.textContent = 'Show less';
-  }
-}
+<script nonce="<%= content_security_policy_nonce %>">
+  document.querySelectorAll('[data-expand-target]').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      var el = document.getElementById(this.getAttribute('data-expand-target'));
+      if (el.classList.contains('expanded')) {
+        el.classList.remove('expanded');
+        this.textContent = 'Show more';
+      } else {
+        el.classList.add('expanded');
+        this.textContent = 'Show less';
+      }
+    });
+  });
 </script>

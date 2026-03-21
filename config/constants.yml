@@ -21,6 +21,11 @@ default: &default
     base_url: "https://garryslist.org"
     reply_domain: "reply.garryslist.org"
     short_url_host: "gli.st"
+    email_domains:
+      transactional: "mail.garryslist.org"
+      marketing: "news.garryslist.org"
+      events: "events.garryslist.org"
+      notifications: "notify.garryslist.org"
 
   # ===========================================================================
   # EMBEDDING/RAG SYSTEM - Text chunking for vector search
@@ -383,6 +388,11 @@ staging:
     base_url: "https://garryslist.dev"
     reply_domain: "reply.garryslist.dev"
     short_url_host: "shorturl.garryslist.dev"
+    email_domains:
+      transactional: "mail.garryslist.dev"
+      marketing: "news.garryslist.dev"
+      events: "events.garryslist.dev"
+      notifications: "notify.garryslist.dev"
 
 development:
   <<: *default
@@ -392,6 +402,11 @@ development:
     base_url: "http://localhost:3000"
     reply_domain: "reply.garryslist.org"
     short_url_host:
+    email_domains:
+      transactional: "mail.localhost"
+      marketing: "news.localhost"
+      events: "events.localhost"
+      notifications: "notify.localhost"
   citations:
     enabled: true
   mosaic:
@@ -410,6 +425,11 @@ test:
     base_url: "http://localhost:3000"
     reply_domain: "reply.garryslist.org"
     short_url_host: "short.test"
+    email_domains:
+      transactional: "mail.localhost"
+      marketing: "news.localhost"
+      events: "events.localhost"
+      notifications: "notify.localhost"
 
 production:
   <<: *default

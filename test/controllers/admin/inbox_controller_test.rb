@@ -129,7 +129,7 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
 
     outbound = msgs.find { |m| m["direction"] == "outbound" }
     assert_not_nil outbound
-    assert_equal "garry@garryslist.org", outbound["from"]
+    assert_equal "garry@mail.localhost", outbound["from"]
     assert_equal "welcome", outbound["email_type"]
 
     inbound = msgs.find { |m| m["direction"] == "inbound" }

@@ -38,7 +38,7 @@ class DigestEmailJudge
       weight: 0.05
     },
     format_compliance: {
-      description: "No markdown headers (#, ##, ###). Bold (**text**) is OK for link titles and section transitions. Links use [text](url). Images only for top 3 stories via {{media:ID}} notation. Dashes for lists. Ends with -Garry signature and PS preferences link.",
+      description: "No markdown headers (#, ##, ###). Bold (**text**) is OK for link titles and section transitions. Links use [text](url). Images only for top 3 stories via {{media:ID}} notation. Dashes for lists. Ends with -Garry signature.",
       weight: 0.02
     },
     no_ai_tells: {
@@ -202,7 +202,7 @@ class DigestEmailJudge
       - 0.0: "Newsletter" or "Weekly Update" style
 
       **8. format_compliance** (0.0-1.0):
-      - 1.0: No markdown headers (#). Bold (**) OK for link titles and transitions. [link](url) format, {{media:ID}} for images, -Garry signature, PS link
+      - 1.0: No markdown headers (#). Bold (**) OK for link titles and transitions. [link](url) format, {{media:ID}} for images, -Garry signature
       - 0.5: Most formatting correct, minor issues
       - 0.0: Uses markdown headers (#, ##, ###)
 

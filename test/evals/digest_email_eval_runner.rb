@@ -141,7 +141,6 @@ class DigestEmailEvalRunner
     user_context = symbolize_user_context(@test_case["user_context"] || {})
     posts = (@test_case["posts"] || []).map { |p| p.symbolize_keys }
     special_instructions = @test_case["special_instructions"]
-    preferences_url = @test_case["preferences_url"] || "https://garryslist.org/account"
     apply_url = @test_case["apply_url"]
 
     # Build prompt via DigestPromptBuilder
@@ -149,7 +148,6 @@ class DigestEmailEvalRunner
       user_context: user_context,
       posts: posts,
       special_instructions: special_instructions,
-      preferences_url: preferences_url,
       apply_url: apply_url
     ).build
 

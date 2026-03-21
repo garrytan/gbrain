@@ -305,7 +305,7 @@
         <div class="editor-toast <%= flash[:alert] ? 'error' : 'success' %>" id="editorFlash">
           <%= flash[:alert] || flash[:notice] %>
         </div>
-        <script>setTimeout(function(){ var el = document.getElementById('editorFlash'); if(el) { el.style.opacity='0'; setTimeout(function(){ el.remove(); }, 300); } }, 3000);</script>
+        <script nonce="<%= content_security_policy_nonce %>">setTimeout(function(){ var el = document.getElementById('editorFlash'); if(el) { el.style.opacity='0'; setTimeout(function(){ el.remove(); }, 300); } }, 3000);</script>
       <% end %>
 
       <%# ═══ Split Pane Layout ═══ %>

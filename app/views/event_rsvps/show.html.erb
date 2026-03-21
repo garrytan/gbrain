@@ -148,7 +148,7 @@
       </div>
     <% end %>
 
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
       (function() {
         var form = document.getElementById('rsvp-form');
         if (!form) return;

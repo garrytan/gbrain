@@ -23,27 +23,27 @@
   <%# Filters %>
   <div class="flex flex-wrap gap-3 mb-4">
     <%= form_with url: admin_x_posts_path, method: :get, local: true, class: "flex flex-wrap gap-3" do %>
-      <select name="step" onchange="this.form.submit()">
+      <select name="step" data-auto-submit>
         <option value="">All Steps</option>
         <% XPost.processing_steps.keys.each do |step| %>
           <option value="<%= step %>" <%= params[:step] == step ? "selected" : "" %>><%= step.titleize %></option>
         <% end %>
       </select>
 
-      <select name="worthy" onchange="this.form.submit()">
+      <select name="worthy" data-auto-submit>
         <option value="">All Worthiness</option>
         <option value="true" <%= params[:worthy] == "true" ? "selected" : "" %>>Worthy</option>
         <option value="false" <%= params[:worthy] == "false" ? "selected" : "" %>>Not Worthy</option>
         <option value="nil" <%= params[:worthy] == "nil" ? "selected" : "" %>>Unclear</option>
       </select>
 
-      <select name="has_post" onchange="this.form.submit()">
+      <select name="has_post" data-auto-submit>
         <option value="">All</option>
         <option value="true" <%= params[:has_post] == "true" ? "selected" : "" %>>Has Post</option>
         <option value="false" <%= params[:has_post] == "false" ? "selected" : "" %>>No Post</option>
       </select>
 
-      <select name="tweet_type" onchange="this.form.submit()">
+      <select name="tweet_type" data-auto-submit>
         <option value="">All Types</option>
         <option value="repost" <%= params[:tweet_type] == "repost" ? "selected" : "" %>>Reposts (RT)</option>
         <option value="quote" <%= params[:tweet_type] == "quote" ? "selected" : "" %>>Quote Tweets (QT)</option>
@@ -178,3 +178,9 @@
     </div>
   <% end %>
 </div>
+
+<script nonce="<%= content_security_policy_nonce %>">
+  document.querySelectorAll('[data-auto-submit]').forEach(function(el) {
+    el.addEventListener('change', function() { this.form.submit(); });
+  });
+</script>

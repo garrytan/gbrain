@@ -236,7 +236,7 @@
 </div>
 
 <%# ═══ QUERY PLAYGROUND CONTROLLER ═══ %>
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
   document.addEventListener("turbo:load", function() {
     const controller = {
       search: async function() {

@@ -69,8 +69,6 @@ posts:
     user_channel_match: []
 
 special_instructions: null
-preferences_url: "https://garryslist.org/account"
-
 expectations:
   - type: body_contains
     patterns:

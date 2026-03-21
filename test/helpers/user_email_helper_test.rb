@@ -24,11 +24,39 @@ class UserEmailHelperTest < ActionView::TestCase
     refute_includes result, "<br><br>"
   end
 
-  test "strips markdown links to plain text" do
+  test "converts article markdown links to titled anchor tags" do
+    result = body_to_html("[Housing Bill](https://garryslist.org/posts/housing-bill)")
+    assert_includes result, '<a href='
+    assert_includes result, ">Housing Bill</a>"
+    assert_includes result, "utm_source=digest"
+  end
+
+  test "strips non-article markdown links to plain text" do
     result = body_to_html("[Click here](https://example.com)")
-    refute_includes result, '<a href='
-    refute_includes result, "example.com"
+    refute_includes result, '<a href="https://example.com'
     assert_includes result, "Click here"
+  end
+
+  test "removes bare URL line after converted article markdown link" do
+    input = "**[Housing Bill](https://garryslist.org/posts/housing)**\nhttps://garryslist.org/posts/housing"
+    result = body_to_html(input)
+    assert_includes result, ">Housing Bill</a>"
+    # The bare URL should be removed, not shown as a second link
+    refute_match %r{>https://garryslist\.org/posts/housing</a>}, result
+  end
+
+  test "bold wrapping around article markdown link produces b>a nesting" do
+    result = body_to_html("**[SB 1234](https://garryslist.org/posts/sb-1234)**")
+    assert_includes result, "<b><a href="
+    assert_includes result, ">SB 1234</a></b>"
+  end
+
+  test "non-article markdown links are stripped so downstream handlers work" do
+    magic = { apply: "http://localhost:3179/auth/magic_link/TOKEN?redirect_to=%2Fapply" }
+    result = body_to_html("[Apply Now](https://garryslist.org/apply)\nhttps://garryslist.org/apply", magic_link_urls: magic)
+    # The markdown link should be stripped to plain text, magic link handler takes the bare URL
+    assert_includes result, "Apply Now"
+    assert_includes result, "magic_link/TOKEN"
   end
 
   test "strips em dashes and replaces with commas" do
@@ -312,10 +340,21 @@ class UserEmailHelperTest < ActionView::TestCase
   test "shorten_email_urls does not shorten external URLs" do
     user = users(:verified_user)
     result = body_to_html(
-      "Check [Click](https://example.com/page)\nhttps://example.com/page",
+      "Check https://example.com/page",
       shorten_links: true, link_user: user, link_context: { user_email_id: 42 }
     )
     refute_includes result, 'href="https://short.test/'
+  end
+
+  test "shorten_email_urls works with titled article links" do
+    user = users(:verified_user)
+    result = body_to_html(
+      "**[Housing Bill](https://garryslist.org/posts/housing)**\nhttps://garryslist.org/posts/housing",
+      shorten_links: true, link_user: user, link_context: { user_email_id: 42 }
+    )
+    # Link should be shortened and display the title, not the URL
+    assert_includes result, 'href="https://short.test/'
+    assert_includes result, ">Housing Bill</a>"
   end
 
   test "shorten_email_urls gracefully falls back on ShortLink error" do

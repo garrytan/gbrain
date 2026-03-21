@@ -59,7 +59,7 @@
     <button type="submit" class="btn btn-secondary" style="padding: 4px 10px; font-size: 11px;">Add Slug</button>
   <% end %>
 
-  <script>
+  <script nonce="<%= content_security_policy_nonce %>">
     // Clear input after successful Turbo Stream response
     document.getElementById('add-permaslug-form')?.addEventListener('turbo:submit-end', function(event) {
       if (event.detail.success) {

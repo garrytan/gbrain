@@ -37,7 +37,8 @@ class UserMailerTest < ActionMailer::TestCase
     )
 
     mail = UserMailer.welcome(welcome)
-    assert_equal "#{admin.name} <#{admin.email_address}>", mail[:from].to_s
+    # admin@garryslist.org → admin@mail.localhost (subdomain rewrite, keeps local part)
+    assert_equal "#{admin.name} <admin@mail.localhost>", mail[:from].to_s
   end
 
   test "welcome from-address falls back to Garry when no approved_by" do
@@ -47,7 +48,7 @@ class UserMailerTest < ActionMailer::TestCase
     )
 
     mail = UserMailer.welcome(welcome)
-    assert_equal "Garry Tan <garry@garryslist.org>", mail[:from].to_s
+    assert_equal "Garry Tan <garry@mail.localhost>", mail[:from].to_s
   end
 
   test "welcome from-address falls back to Garry when approved_by has non-garryslist email" do
@@ -67,7 +68,7 @@ class UserMailerTest < ActionMailer::TestCase
     )
 
     mail = UserMailer.welcome(welcome)
-    assert_equal "Garry Tan <garry@garryslist.org>", mail[:from].to_s
+    assert_equal "Garry Tan <garry@mail.localhost>", mail[:from].to_s
   end
 
   # ─── Default recipient ──────────────────────────────────────────
@@ -173,7 +174,8 @@ class UserMailerTest < ActionMailer::TestCase
     )
 
     mail = UserMailer.response(response)
-    assert_equal "#{admin.name} <#{admin.email_address}>", mail[:from].to_s
+    # admin@garryslist.org → admin@mail.localhost (subdomain rewrite, keeps local part)
+    assert_equal "#{admin.name} <admin@mail.localhost>", mail[:from].to_s
   end
 
   test "from-address falls back to Garry when no edited_by" do
@@ -184,7 +186,7 @@ class UserMailerTest < ActionMailer::TestCase
     )
 
     mail = UserMailer.response(response)
-    assert_equal "Garry Tan <garry@garryslist.org>", mail[:from].to_s
+    assert_equal "Garry Tan <garry@mail.localhost>", mail[:from].to_s
   end
 
   test "from-address falls back to Garry when admin has non-garryslist email" do
@@ -203,7 +205,7 @@ class UserMailerTest < ActionMailer::TestCase
     )
 
     mail = UserMailer.response(response)
-    assert_equal "Garry Tan <garry@garryslist.org>", mail[:from].to_s
+    assert_equal "Garry Tan <garry@mail.localhost>", mail[:from].to_s
   end
 
   # ─── Signoff resolution safety net ────────────────────────────────
@@ -311,7 +313,7 @@ class UserMailerTest < ActionMailer::TestCase
 
     mail = UserMailer.outreach(outreach)
     assert_equal [@user.email_address], mail.to
-    assert_equal "Garry Tan <garry@garryslist.org>", mail[:from].to_s
+    assert_equal "Garry Tan <garry@mail.localhost>", mail[:from].to_s
     assert_equal "Hey - saw your profile", mail.subject
     assert_includes mail.text_part.body.to_s, "What issues matter to you?"
     assert_includes mail.html_part.body.to_s, "What issues matter to you?"

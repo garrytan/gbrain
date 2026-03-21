@@ -24,6 +24,25 @@ async function waitForCommentsRendered(page: import('@playwright/test').Page) {
   await page.waitForSelector('[data-comments-rendered]', { timeout: 10000 });
 }
 
+// Wait for the draft review Stimulus controller to be fully connected
+async function waitForControllerReady(page: import('@playwright/test').Page) {
+  await page.waitForSelector('[data-draft-review-ready="true"]', { timeout: 10000 });
+}
+
+// Select text and trigger mouseup with retry logic to handle timing races.
+// The Stimulus controller's mouseup listener may not be ready when the synthetic
+// event fires, so we retry the selection + dispatch until the flyout appears.
+async function selectTextAndExpectFlyout(
+  page: import('@playwright/test').Page,
+  selectionFn: () => void | boolean
+) {
+  await waitForControllerReady(page);
+  await expect(async () => {
+    await page.evaluate(selectionFn);
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 10000 });
+}
+
 test.describe.serial('Draft review', () => {
   let reviewToken: string;
 
@@ -78,8 +97,8 @@ test.describe.serial('Draft review', () => {
     // Wait for post body to load
     await expect(page.locator('[data-draft-review-target="body"]')).toBeVisible({ timeout: 5000 });
 
-    // Programmatic text selection
-    await page.evaluate(() => {
+    // Programmatic text selection with retry (controller may not be ready for first mouseup)
+    await selectTextAndExpectFlyout(page, () => {
       const body = document.querySelector('[data-draft-review-target="body"]');
       const textNode = body?.querySelector('p')?.firstChild;
       if (!textNode) return;
@@ -90,9 +109,6 @@ test.describe.serial('Draft review', () => {
       window.getSelection()?.addRange(range);
       body?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
-
-    // Wait for flyout to appear
-    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
 
     // Fill comment
     const commentText = `E2E draft review comment ${Date.now()}`;
@@ -124,7 +140,7 @@ test.describe.serial('Draft review', () => {
     await expect(page.locator('[data-draft-review-target="body"]')).toBeVisible({ timeout: 5000 });
 
     // Select text and submit XSS payload
-    await page.evaluate(() => {
+    await selectTextAndExpectFlyout(page, () => {
       const body = document.querySelector('[data-draft-review-target="body"]');
       const paragraphs = body?.querySelectorAll('p');
       const textNode = paragraphs?.[1]?.firstChild || paragraphs?.[0]?.firstChild;
@@ -136,8 +152,6 @@ test.describe.serial('Draft review', () => {
       window.getSelection()?.addRange(range);
       body?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
-
-    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
 
     const xssPayload = '<script>alert("xss")</script>';
     await page.locator('[data-draft-review-flyout="true"] textarea').fill(xssPayload);
@@ -186,7 +200,7 @@ test.describe.serial('Draft review', () => {
     await expect(page.locator('[data-draft-review-target="body"]')).toBeVisible({ timeout: 5000 });
 
     // Create a comment to delete
-    await page.evaluate(() => {
+    await selectTextAndExpectFlyout(page, () => {
       const body = document.querySelector('[data-draft-review-target="body"]');
       const paragraphs = body?.querySelectorAll('p');
       const textNode = (paragraphs && paragraphs.length > 2 ? paragraphs[2] : paragraphs?.[0])?.firstChild;
@@ -198,8 +212,6 @@ test.describe.serial('Draft review', () => {
       window.getSelection()?.addRange(range);
       body?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
-
-    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
     const deleteTestComment = `Delete-me-comment-${Date.now()}`;
     await page.locator('[data-draft-review-flyout="true"] textarea').fill(deleteTestComment);
     await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
@@ -225,7 +237,7 @@ test.describe.serial('Draft review', () => {
     await expect(page.locator('[data-draft-review-target="body"]')).toBeVisible({ timeout: 5000 });
 
     // Create a comment to edit
-    await page.evaluate(() => {
+    await selectTextAndExpectFlyout(page, () => {
       const body = document.querySelector('[data-draft-review-target="body"]');
       const paragraphs = body?.querySelectorAll('p');
       const textNode = (paragraphs && paragraphs.length > 2 ? paragraphs[2] : paragraphs?.[0])?.firstChild;
@@ -237,8 +249,6 @@ test.describe.serial('Draft review', () => {
       window.getSelection()?.addRange(range);
       body?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
-
-    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
     const originalText = `Edit-me-comment-${Date.now()}`;
     await page.locator('[data-draft-review-flyout="true"] textarea').fill(originalText);
     await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
@@ -477,23 +487,34 @@ test.describe.serial('Draft review', () => {
     // Check if there's a figcaption in the post — if not, skip gracefully
     const figcaptionCount = await page.locator('[data-draft-review-target="body"] figcaption').count();
     if (figcaptionCount === 0) {
-      // No figcaption in fixture post — test that title commenting works instead
-      // (title is always present and exercises the same non-prose-body path)
-      await page.evaluate(() => {
+      // No figcaption in fixture post — select text from a paragraph instead.
+      // The h1 may already be wrapped in <mark> from earlier serial tests.
+      await page.locator('[data-draft-review-target="body"] p').last().scrollIntoViewIfNeeded();
+      await selectTextAndExpectFlyout(page, () => {
         const body = document.querySelector('[data-draft-review-target="body"]');
-        const h1 = body?.querySelector('h1');
-        const textNode = h1?.firstChild;
-        if (!textNode) return;
+        // Use the last paragraph — less likely to be highlighted by prior tests
+        const paragraphs = body?.querySelectorAll('p');
+        const target = paragraphs?.[paragraphs.length - 1];
+        if (!target) return;
+        // Walk to find a raw text node not inside a <mark>
+        const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+        let textNode = walker.nextNode();
+        while (textNode && textNode.parentElement?.closest('mark')) {
+          textNode = walker.nextNode();
+        }
+        if (!textNode || !textNode.textContent || textNode.textContent.trim().length < 3) return;
         const range = document.createRange();
         range.setStart(textNode, 0);
-        range.setEnd(textNode, Math.min(10, textNode.textContent?.length || 0));
+        range.setEnd(textNode, Math.min(10, textNode.textContent.length));
         window.getSelection()?.removeAllRanges();
         window.getSelection()?.addRange(range);
-        body?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
       });
     } else {
+      // Scroll figcaption into view to ensure selection is visible
+      await page.locator('[data-draft-review-target="body"] figcaption').first().scrollIntoViewIfNeeded();
       // Select text within the figcaption
-      await page.evaluate(() => {
+      await selectTextAndExpectFlyout(page, () => {
         const body = document.querySelector('[data-draft-review-target="body"]');
         const figcaption = body?.querySelector('figcaption');
         const textNode = figcaption?.querySelector('div, span, p')?.firstChild || figcaption?.firstChild;
@@ -503,12 +524,9 @@ test.describe.serial('Draft review', () => {
         range.setEnd(textNode, Math.min(10, textNode.textContent.length));
         window.getSelection()?.removeAllRanges();
         window.getSelection()?.addRange(range);
-        body?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        figcaption?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
       });
     }
-
-    // Flyout should appear
-    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
 
     // Submit comment
     const commentText = `Caption-comment-${Date.now()}`;
@@ -535,12 +553,30 @@ test.describe.serial('Draft review', () => {
     // Select text that spans from plain text into a link: "history of civic activism"
     // The fixture has: "a long history of [civic activism](https://example.com/activism), from"
     // So "history of civic activism" crosses the text→link boundary
+    await waitForControllerReady(page);
+
     const selectionMade = await page.evaluate(() => {
       const body = document.querySelector('[data-draft-review-target="body"]');
       if (!body) return false;
       const prose = body.querySelector('.prose') || body;
       const paragraphs = prose.querySelectorAll('p');
-      // Find the paragraph with the link
+      let targetP: Element | null = null;
+      for (const p of paragraphs) {
+        if (p.querySelector('a') && p.textContent?.includes('civic activism')) {
+          targetP = p;
+          break;
+        }
+      }
+      return !!targetP;
+    });
+
+    if (!selectionMade) return;
+
+    await selectTextAndExpectFlyout(page, () => {
+      const body = document.querySelector('[data-draft-review-target="body"]');
+      if (!body) return false;
+      const prose = body.querySelector('.prose') || body;
+      const paragraphs = prose.querySelectorAll('p');
       let targetP: Element | null = null;
       for (const p of paragraphs) {
         if (p.querySelector('a') && p.textContent?.includes('civic activism')) {
@@ -550,7 +586,6 @@ test.describe.serial('Draft review', () => {
       }
       if (!targetP) return false;
 
-      // Find "history of " in the text before the link, and "civic activism" inside the link
       const walker = document.createTreeWalker(targetP, NodeFilter.SHOW_TEXT);
       let textNode: Text | null = null;
       let linkTextNode: Text | null = null;
@@ -571,14 +606,6 @@ test.describe.serial('Draft review', () => {
       body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
       return true;
     });
-
-    if (!selectionMade) {
-      // Fixture may not have the expected content — skip gracefully
-      return;
-    }
-
-    // Flyout should appear with the cross-element selection
-    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
 
     const commentText = `Cross-element-comment-${Date.now()}`;
     await page.locator('[data-draft-review-flyout="true"] textarea').fill(commentText);
@@ -616,7 +643,22 @@ test.describe.serial('Draft review', () => {
 
     // Select text spanning bold: "from environmental protection to"
     // The fixture has: "from **environmental protection** to *housing advocacy*"
-    const selectionMade = await page.evaluate(() => {
+    await waitForControllerReady(page);
+
+    const hasTargetContent = await page.evaluate(() => {
+      const body = document.querySelector('[data-draft-review-target="body"]');
+      if (!body) return false;
+      const prose = body.querySelector('.prose') || body;
+      const paragraphs = prose.querySelectorAll('p');
+      for (const p of paragraphs) {
+        if (p.querySelector('strong') && p.textContent?.includes('environmental protection')) return true;
+      }
+      return false;
+    });
+
+    if (!hasTargetContent) return;
+
+    await selectTextAndExpectFlyout(page, () => {
       const body = document.querySelector('[data-draft-review-target="body"]');
       if (!body) return false;
       const prose = body.querySelector('.prose') || body;
@@ -653,10 +695,6 @@ test.describe.serial('Draft review', () => {
       body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
       return true;
     });
-
-    if (!selectionMade) return;
-
-    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
 
     const commentText = `Bold-boundary-comment-${Date.now()}`;
     await page.locator('[data-draft-review-flyout="true"] textarea').fill(commentText);
@@ -727,14 +765,12 @@ test.describe.serial('Draft review', () => {
 
     // Create a new comment via text selection — use TreeWalker to find a clean text node
     // (earlier tests may have wrapped text in <mark> elements)
-    await page.evaluate(() => {
+    await selectTextAndExpectFlyout(page, () => {
       const body = document.querySelector('[data-draft-review-target="body"]');
       if (!body) return;
-      // Pick a paragraph deep in the article to avoid marks from prior tests
       const paragraphs = body.querySelectorAll('p');
       const targetP = paragraphs[Math.min(3, paragraphs.length - 1)] || paragraphs[0];
       if (!targetP) return;
-      // TreeWalker to find a real text node with enough content
       const walker = document.createTreeWalker(targetP, NodeFilter.SHOW_TEXT);
       let textNode: Text | null = null;
       let node: Text | null;
@@ -752,8 +788,6 @@ test.describe.serial('Draft review', () => {
       window.getSelection()?.addRange(range);
       body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
-
-    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
 
     const commentText = `Mobile-inline-${Date.now()}`;
     await page.locator('[data-draft-review-flyout="true"] textarea').fill(commentText);
@@ -777,7 +811,7 @@ test.describe.serial('Draft review', () => {
     await waitForCommentsRendered(page);
 
     // Create a comment to edit — use TreeWalker to find clean text node (avoid marks from prior tests)
-    await page.evaluate(() => {
+    await selectTextAndExpectFlyout(page, () => {
       const body = document.querySelector('[data-draft-review-target="body"]');
       if (!body) return;
       const paragraphs = body.querySelectorAll('p');
@@ -800,8 +834,6 @@ test.describe.serial('Draft review', () => {
       window.getSelection()?.addRange(range);
       body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
-
-    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
     const originalText = `Mobile-edit-me-${Date.now()}`;
     await page.locator('[data-draft-review-flyout="true"] textarea').fill(originalText);
     await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
@@ -837,7 +869,7 @@ test.describe.serial('Draft review', () => {
     await waitForCommentsRendered(page);
 
     // Create a comment to delete — use TreeWalker to find clean text node
-    await page.evaluate(() => {
+    await selectTextAndExpectFlyout(page, () => {
       const body = document.querySelector('[data-draft-review-target="body"]');
       if (!body) return;
       const paragraphs = body.querySelectorAll('p');
@@ -860,8 +892,6 @@ test.describe.serial('Draft review', () => {
       window.getSelection()?.addRange(range);
       body.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
-
-    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 5000 });
     const deleteText = `Mobile-delete-me-${Date.now()}`;
     await page.locator('[data-draft-review-flyout="true"] textarea').fill(deleteText);
     await page.locator('[data-draft-review-flyout="true"] button:has-text("Submit")').click();
@@ -940,6 +970,9 @@ test.describe.serial('Draft review', () => {
       window.getComputedStyle(el).userSelect
     );
     expect(userSelect).toBe('none');
+
+    // Ensure controller is ready before testing selection rejection
+    await waitForControllerReady(page);
 
     // Try selecting text inside the card and triggering mouseup
     const flyoutAppeared = await page.evaluate(() => {

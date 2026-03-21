@@ -22,7 +22,7 @@
     <%= javascript_importmap_tags %>
     <%= javascript_include_tag "ChatApp", defer: true %>
     <!-- Twitter Embedded Tweets -->
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
       window.twttr = (function(d, s, id) {
         var js, fjs = d.getElementsByTagName(s)[0], t = window.twttr || {};
         if (d.getElementById(id)) return t;
@@ -37,7 +37,7 @@
     </script>
     <!-- Social media embed scripts (loaded on demand, with MutationObserver for SSE) -->
     <!-- CSS hides processed blockquotes via .text-post-media-registered / .instagram-media-registered -->
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
       (function() {
         var reprocessInstgrm = function() { if (window.instgrm) window.instgrm.Embeds.process(); };
         var embeds = [

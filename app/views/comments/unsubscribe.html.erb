@@ -13,7 +13,7 @@
       <button
         id="unsubscribe-btn"
         class="bg-bridge hover:bg-bridge-dark text-white px-6 py-3 rounded-md font-medium cursor-pointer transition-colors"
-        onclick="doUnsubscribe()"
+        data-unsubscribe
       >
         Unsubscribe
       </button>
@@ -28,7 +28,12 @@
       <p class="text-red-700 font-medium">Something went wrong. Please try again.</p>
     </div>
 
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
+      var unsubBtn = document.querySelector('[data-unsubscribe]');
+      if (unsubBtn) {
+        unsubBtn.addEventListener('click', doUnsubscribe);
+      }
+
       function doUnsubscribe() {
         var btn = document.getElementById('unsubscribe-btn');
         btn.disabled = true;

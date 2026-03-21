@@ -556,6 +556,7 @@ Rails.application.routes.draw do
         end
         resources :emails, controller: "event_email_run_emails", only: [:index, :show, :update] do
           member do
+            post :preview
             post :approve
             post :skip
             post :unskip
@@ -690,6 +691,7 @@ Rails.application.routes.draw do
       end
       resources :emails, controller: "user_emails", only: [:index, :show, :update] do
         member do
+          post :preview
           post :approve
           post :skip
           post :unskip

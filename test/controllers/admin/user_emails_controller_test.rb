@@ -291,6 +291,40 @@ class Admin::UserEmailsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ============================================
+  # Preview
+  # ============================================
+
+  test "preview renders email body as HTML" do
+    email = user_emails(:generated_email)
+    post preview_admin_digest_email_path(@run, email), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert data.key?("html"), "Expected html key in response"
+    assert data["html"].present?, "Expected non-empty HTML for email with body"
+  end
+
+  test "preview accepts custom body param" do
+    email = user_emails(:generated_email)
+    post preview_admin_digest_email_path(@run, email),
+      params: { body: "Custom preview body" }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert data.key?("html")
+  end
+
+  test "preview returns empty html for blank body" do
+    @email.update!(generated_body: nil)
+
+    post preview_admin_digest_email_path(@run, @email), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "", data["html"]
+  end
+
+  # ============================================
   # Simulate Reply (dev-only)
   # ============================================
 

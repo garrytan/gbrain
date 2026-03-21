@@ -150,6 +150,36 @@ class SessionsControllerTest < ActionDispatch::IntegrationTest
     assert_nil session.login_city
   end
 
+  # ─── Session Expiry ─────────────────────────────────
+
+  test "expired session (older than 30 days) is destroyed on next request" do
+    user = users(:regular_user)
+    sign_in_as(user)
+    session_record = Current.session
+
+    # Age the session past 30 days
+    session_record.update_columns(created_at: 31.days.ago)
+
+    # Hit a protected endpoint (account requires authentication)
+    get account_path
+
+    assert_not Session.exists?(session_record.id), "Expired session should be destroyed"
+    assert_redirected_to new_session_path
+  end
+
+  test "session just under 30 days old is still valid" do
+    user = users(:regular_user)
+    sign_in_as(user)
+    session_record = Current.session
+
+    session_record.update_columns(created_at: 29.days.ago)
+
+    get account_path
+
+    assert Session.exists?(session_record.id), "Session under 30 days should still be valid"
+    assert_response :success
+  end
+
   test "destroy deletes ALL sessions for user (sign out everywhere)" do
     user = users(:regular_user)
     # Create 3 sessions to simulate multiple devices

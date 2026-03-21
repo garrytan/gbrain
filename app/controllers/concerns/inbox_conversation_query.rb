@@ -184,7 +184,7 @@ module InboxConversationQuery
 
         msg = {
           direction: "outbound",
-          from: "garry@garryslist.org",
+          from: "garry@#{AppConstants.email_domain(:transactional)}",
           to: [user&.email_address || cold_from],
           subject: email.subject,
           body: email.body,

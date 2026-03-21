@@ -16,7 +16,7 @@
 <a href="<%= url %>" target="_blank" rel="noopener" class="flex max-w-sm my-2 border border-fog/60 rounded-lg overflow-hidden hover:border-hills transition-colors no-underline">
   <% if og_image_url.present? %>
     <div class="w-20 flex-shrink-0 overflow-hidden bg-fog">
-      <img src="<%= og_image_url %>" alt="" class="w-full h-full object-cover" loading="lazy" onerror="this.parentElement.style.display='none'">
+      <img src="<%= og_image_url %>" alt="" class="w-full h-full object-cover" loading="lazy" data-hide-parent-on-error>
     </div>
   <% end %>
   <div class="flex-1 min-w-0 flex items-start gap-2 px-3 py-2">

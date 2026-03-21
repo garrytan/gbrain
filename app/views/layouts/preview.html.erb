@@ -5,6 +5,8 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;1,9..144,400&family=Source+Sans+3:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+    <%= csrf_meta_tags %>
+    <%= csp_meta_tag %>
     <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
     <style>
       body { margin: 0; padding: 0; font-family: 'Source Sans 3', -apple-system, sans-serif; }
@@ -14,8 +16,14 @@
     <article class="max-w-3xl mx-auto px-4 sm:px-6 py-8">
       <%= yield %>
     </article>
-    <script async src="https://platform.twitter.com/widgets.js" charset="utf-8"></script>
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
+      var js = document.createElement('script');
+      js.async = true;
+      js.src = 'https://platform.twitter.com/widgets.js';
+      js.charset = 'utf-8';
+      document.head.appendChild(js);
+    </script>
+    <script nonce="<%= content_security_policy_nonce %>">
       // CSS hides processed blockquotes via .text-post-media-registered / .instagram-media-registered
       var embeds = [
         { sel: '.instagram-media', src: 'https://www.instagram.com/embed.js' },

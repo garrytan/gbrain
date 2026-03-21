@@ -29,10 +29,10 @@ class DigestMailerHelperTest < ActionView::TestCase
     assert_includes result, "Click here"
   end
 
-  test "strips markdown link but keeps title text" do
+  test "converts article markdown link to titled anchor tag" do
     result = digest_body_to_html("- [Scott Wiener's Big Housing Bill](https://garryslist.org/posts/test)")
-    refute_includes result, '<a href='
-    assert_includes result, "Scott Wiener&#39;s Big Housing Bill"
+    assert_includes result, '<a href='
+    assert_includes result, "Scott Wiener&#39;s Big Housing Bill</a>"
   end
 
   test "resolves media embeds" do
@@ -274,8 +274,11 @@ class DigestMailerHelperTest < ActionView::TestCase
     body = "Hi Mike\n\n{{media:999999}}\n[Read more](https://garryslist.org/posts/1)\nhttps://garryslist.org/posts/1\n\n**In housing:**\n- [Title](https://garryslist.org/posts/2)\n\n-Garry"
     result = digest_body_to_html(body)
     assert_includes result, "Hi Mike"
-    assert_includes result, "Read more"
-    refute_includes result, "Read more</a>"
+    # Article markdown links become titled anchor tags
+    assert_includes result, "Read more</a>"
+    assert_includes result, "Title</a>"
+    # Bare URL after markdown link is removed (not shown as duplicate)
+    refute_match %r{>https://garryslist\.org/posts/1</a>}, result
     assert_includes result, "<b>In housing:</b>"
     assert_includes result, "<div>-Garry</div>"
   end

@@ -42,7 +42,7 @@
         <span id="ysm-progress-message" class="text-sm"><%= @event.you_should_meet_progress || "Generating groups — this may take a minute..." %></span>
       </div>
     </div>
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
       (function() {
         var url = "<%= generation_status_admin_event_you_should_meet_path(@event) %>";
         var msgEl = document.getElementById("ysm-progress-message");
@@ -105,8 +105,7 @@
                   <%= link_to group.name,
                     group_show_admin_event_you_should_meet_path(@event, id: group.id),
                     style: "color: var(--earth-dark); text-decoration: none;",
-                    onmouseover: "this.style.color='var(--bridge)'",
-                    onmouseout: "this.style.color='var(--earth-dark)'" %>
+                    class: "hover-bridge-text" %>
                 </h3>
                 <p class="text-sm" style="color: var(--hills); margin-top: 4px; line-height: 1.5;">
                   <span style="font-style: italic;">You'll click with this group if...</span>
@@ -119,7 +118,7 @@
               <%= form_with url: update_meeting_area_admin_event_you_should_meet_path(@event), method: :post, local: true, style: "display: inline-flex; align-items: center; gap: 4px;" do |f| %>
                 <%= hidden_field_tag :group_id, group.id %>
                 <label style="font-size: 11px; color: var(--hills); white-space: nowrap;">Area</label>
-                <%= number_field_tag :meeting_area, group.meeting_area, min: 0, max: 30, style: "width: 48px; padding: 2px 4px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; text-align: center;", onchange: "this.form.requestSubmit()" %>
+                <%= number_field_tag :meeting_area, group.meeting_area, min: 0, max: 30, style: "width: 48px; padding: 2px 4px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; text-align: center;", data: { auto_submit: true } %>
               <% end %>
               <span class="badge badge-neutral"><%= group.member_profiles.size %> members</span>
               <%= link_to "Print",
@@ -138,8 +137,7 @@
               <%= link_to group_show_admin_event_you_should_meet_path(@event, id: group.id),
                 style: "display: inline-flex; align-items: center; padding: 4px 10px; background: white; border: 1px solid var(--fog-dark); border-radius: 16px; font-size: 12px; font-weight: 500; color: var(--earth); text-decoration: none; transition: all 0.15s;",
                 title: tagline.present? ? tagline : name,
-                onmouseover: "this.style.borderColor='var(--bridge)'; this.style.color='var(--bridge)'",
-                onmouseout: "this.style.borderColor='var(--fog-dark)'; this.style.color='var(--earth)'" do %>
+                class: "hover-bridge-chip" do %>
                 <%= name %>
               <% end %>
             <% end %>
@@ -174,7 +172,7 @@
         </div>
         <button type="button" data-action="click->member-move#close"
           style="background: none; border: none; font-size: 20px; cursor: pointer; color: var(--hills, #7A7570); padding: 4px 8px; border-radius: 4px;"
-          onmouseover="this.style.background='var(--fog, #E2DFDA)'" onmouseout="this.style.background='none'">&times;</button>
+          class="hover-fog">&times;</button>
       </div>
 
       <%# LLM Suggestions Section %>
@@ -235,7 +233,7 @@
         </div>
         <button type="button" data-action="click->ysm-generate#close"
           style="background: none; border: none; font-size: 20px; cursor: pointer; color: var(--hills, #7A7570); padding: 4px 8px; border-radius: 4px;"
-          onmouseover="this.style.background='var(--fog, #E2DFDA)'" onmouseout="this.style.background='none'">&times;</button>
+          class="hover-fog">&times;</button>
       </div>
 
       <% if @groups.any? %>
@@ -268,3 +266,9 @@
     </div>
   </dialog>
 </div>
+
+<script nonce="<%= content_security_policy_nonce %>">
+  document.querySelectorAll('[data-auto-submit]').forEach(function(el) {
+    el.addEventListener('change', function() { this.form.requestSubmit(); });
+  });
+</script>

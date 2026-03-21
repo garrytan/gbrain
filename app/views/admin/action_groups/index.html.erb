@@ -23,7 +23,7 @@
         </thead>
         <tbody>
           <% @action_groups.each do |group| %>
-            <tr onclick="window.location='<%= admin_action_group_path(group) %>'" style="cursor: pointer;" class="hover:bg-gray-50">
+            <tr data-nav-url="<%= admin_action_group_path(group) %>" style="cursor: pointer;" class="hover:bg-gray-50">
               <td>
                 <span class="font-medium text-primary"><%= group.emoji %> <%= group.name %></span>
                 <% if group.description.present? %>
@@ -47,3 +47,11 @@
     </div>
   <% end %>
 </div>
+
+<script nonce="<%= content_security_policy_nonce %>">
+  document.querySelectorAll('[data-nav-url]').forEach(function(el) {
+    el.addEventListener('click', function(e) {
+      if (!e.target.closest('a,button')) window.location = this.dataset.navUrl;
+    });
+  });
+</script>

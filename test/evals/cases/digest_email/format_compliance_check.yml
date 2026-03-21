@@ -3,7 +3,7 @@ category: format
 description: |
   Tests that the email strictly follows format rules: plain text only,
   no markdown headers, correct link format, media embed notation,
-  proper sign-off with -Garry and PS preferences link.
+  proper sign-off with -Garry.
 
 user_context:
   first_name: Chris
@@ -68,16 +68,13 @@ posts:
     user_has_read: false
     user_channel_match: []
 
-preferences_url: "https://garryslist.org/account"
-
 expectations:
   # Structural format checks
   - type: body_contains
     patterns:
       - "Hi Chris"
-      - "/-Garry/i"
-      - "PS"
-      - "garryslist.org/account"
+      - "Garry"
+      - "Founder, garryslist.org"
   # Section headers must use underline notation (__text__), not bold
   - type: body_contains_any
     patterns:

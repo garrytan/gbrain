@@ -28,9 +28,9 @@ class MagicLinkMailerTest < ActionMailer::TestCase
     assert_includes body, @token
   end
 
-  test "login_link from address" do
+  test "login_link sends from transactional subdomain" do
     email = MagicLinkMailer.login_link(@user, @token)
-    assert email.from.present?
+    assert_includes email.from.first, "@#{AppConstants.email_domain(:notifications)}"
   end
 
   test "login_link includes redirect_to param in URL when provided" do

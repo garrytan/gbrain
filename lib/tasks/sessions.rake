@@ -6,4 +6,10 @@ namespace :sessions do
     count = Session.clear_after_restore!
     puts "Cleared #{count} session(s). All users will need to re-login."
   end
+
+  desc "Delete expired sessions (older than 30 days)"
+  task cleanup: :environment do
+    count = Session.where("created_at < ?", 30.days.ago).delete_all
+    puts "Deleted #{count} expired session(s)."
+  end
 end

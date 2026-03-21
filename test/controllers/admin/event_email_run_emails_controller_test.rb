@@ -225,6 +225,35 @@ class Admin::EventEmailRunEmailsControllerTest < ActionDispatch::IntegrationTest
     assert_nil @email_generated.diff
   end
 
+  # ─── Preview ─────────────────────────────────────────────
+
+  test "preview renders email body as HTML" do
+    post preview_admin_event_email_run_email_path(@event, @run, @email_generated), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert data.key?("html"), "Expected html key in response"
+  end
+
+  test "preview accepts custom body param" do
+    post preview_admin_event_email_run_email_path(@event, @run, @email_generated),
+      params: { body: "Custom preview body" }, as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert data.key?("html")
+  end
+
+  test "preview returns empty html for blank body" do
+    @email_generated.update!(generated_body: nil)
+
+    post preview_admin_event_email_run_email_path(@event, @run, @email_generated), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "", data["html"]
+  end
+
   # ─── Authorization ─────────────────────────────────────
 
   test "non-admin is blocked from index" do

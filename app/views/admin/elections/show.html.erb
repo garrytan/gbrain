@@ -76,7 +76,7 @@
                     <% end %>
                   <% end %>
                 </div>
-                <div style="display: flex; gap: 4px;" onclick="event.stopPropagation();">
+                <div style="display: flex; gap: 4px;" data-stop-propagation>
                   <%= button_to "Approve", approve_admin_election_race_path(@election, race), method: :post, style: "font-size: 11px; padding: 2px 8px; background: #059669; color: white; border: none; border-radius: 3px; cursor: pointer;", data: { turbo_submits_with: "..." } %>
                   <%= button_to "Reject", reject_admin_election_race_path(@election, race), method: :post, style: "font-size: 11px; padding: 2px 8px; background: #dc2626; color: white; border: none; border-radius: 3px; cursor: pointer;", data: { turbo_submits_with: "...", turbo_confirm: "Reject and delete this race?" } %>
                 </div>
@@ -354,3 +354,9 @@
     </div>
   <% end %>
 </div>
+
+<script nonce="<%= content_security_policy_nonce %>">
+  document.querySelectorAll('[data-auto-submit]').forEach(function(el) {
+    el.addEventListener('change', function() { this.form.requestSubmit(); });
+  });
+</script>

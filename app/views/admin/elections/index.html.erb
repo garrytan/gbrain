@@ -108,7 +108,7 @@
         </thead>
         <tbody>
           <% @elections.each do |election| %>
-            <tr onclick="window.location='<%= admin_election_path(election) %>'" style="cursor: pointer;" class="hover:bg-gray-50">
+            <tr data-nav-url="<%= admin_election_path(election) %>" style="cursor: pointer;" class="hover:bg-gray-50">
               <td><span class="font-medium text-primary"><%= election.date.strftime("%B %-d, %Y") %></span></td>
               <td><span class="font-medium"><%= @race_counts[election.id] || 0 %></span></td>
               <td><span class="font-medium"><%= @measure_counts[election.id] || 0 %></span></td>
@@ -134,3 +134,11 @@
     </div>
   <% end %>
 </div>
+
+<script nonce="<%= content_security_policy_nonce %>">
+  document.querySelectorAll('[data-nav-url]').forEach(function(el) {
+    el.addEventListener('click', function(e) {
+      if (!e.target.closest('a,button')) window.location = this.dataset.navUrl;
+    });
+  });
+</script>

@@ -79,6 +79,17 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
     assert_nil reply.admin_read_at
   end
 
+  test "emails tab shows full email body without truncation" do
+    email = user_emails(:sent_email)
+    long_body = "Start of the email. " + ("This is important content that must not be truncated. " * 10) + "End of the email."
+    email.update!(generated_body: long_body)
+
+    get admin_user_path(@admin, tab: "emails")
+    assert_response :success
+    assert_match "Start of the email.", response.body
+    assert_match "End of the email.", response.body
+  end
+
   test "emails tab shows empty state when no sent emails" do
     user = users(:regular_user)
     get admin_user_path(user, tab: "emails")

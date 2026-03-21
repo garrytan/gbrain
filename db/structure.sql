@@ -4202,6 +4202,39 @@ ALTER SEQUENCE public.races_id_seq OWNED BY public.races.id;
 
 
 --
+-- Name: retention_snapshots; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.retention_snapshots (
+    id bigint NOT NULL,
+    week_start date NOT NULL,
+    wau_count integer DEFAULT 0 NOT NULL,
+    wau_user_ids bigint[] DEFAULT '{}'::bigint[],
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: retention_snapshots_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.retention_snapshots_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: retention_snapshots_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.retention_snapshots_id_seq OWNED BY public.retention_snapshots.id;
+
+
+--
 -- Name: schema_migrations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6202,6 +6235,13 @@ ALTER TABLE ONLY public.races ALTER COLUMN id SET DEFAULT nextval('public.races_
 
 
 --
+-- Name: retention_snapshots id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.retention_snapshots ALTER COLUMN id SET DEFAULT nextval('public.retention_snapshots_id_seq'::regclass);
+
+
+--
 -- Name: sessions id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -7225,6 +7265,14 @@ ALTER TABLE ONLY public.race_change_alerts
 
 ALTER TABLE ONLY public.races
     ADD CONSTRAINT races_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: retention_snapshots retention_snapshots_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.retention_snapshots
+    ADD CONSTRAINT retention_snapshots_pkey PRIMARY KEY (id);
 
 
 --
@@ -10234,6 +10282,13 @@ CREATE INDEX index_races_pending_review ON public.races USING btree (verified) W
 
 
 --
+-- Name: index_retention_snapshots_on_week_start; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_retention_snapshots_on_week_start ON public.retention_snapshots USING btree (week_start);
+
+
+--
 -- Name: index_sessions_on_ip_address; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -13127,6 +13182,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ('20260311062958'),
 ('20260311020000'),
 ('20260311011449'),
+('20260311002707'),
 ('20260311000103'),
 ('20260311000102'),
 ('20260311000101'),

@@ -1,4 +1,6 @@
 class MagicLinkMailer < ApplicationMailer
+  default from: -> { from_address(:notifications) }
+
   def login_link(user, token, redirect_to: nil, to_email: nil)
     @user = user
     @token = token

@@ -13,7 +13,7 @@
         <span class="badge badge-neutral ml-1"><%= ballot_measure.status.humanize %></span>
       <% end %>
     </div>
-    <div onclick="event.stopPropagation();">
+    <div data-stop-propagation>
       <% if ballot_measure.ballotpedia_url.present? %>
         <a href="<%= ballot_measure.ballotpedia_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; text-decoration: none; color: inherit;">ballotpedia &#8599;</a>
       <% end %>
@@ -30,7 +30,7 @@
            when "no" then "#C62828"
            else "var(--hills)"
            end %>
-        <select name="ballot_measure[gl_position]" onchange="this.form.requestSubmit()" class="form-input" style="max-width: 200px; font-weight: 500; color: <%= color %>;">
+        <select name="ballot_measure[gl_position]" data-auto-submit class="form-input" style="max-width: 200px; font-weight: 500; color: <%= color %>;">
           <option value="no_position" <%= "selected" if ballot_measure.gl_position_no_position? %>>No Position</option>
           <option value="yes" <%= "selected" if ballot_measure.gl_position_yes? %>>YES</option>
           <option value="no" <%= "selected" if ballot_measure.gl_position_no? %>>NO</option>

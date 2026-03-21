@@ -3658,7 +3658,7 @@ class Admin::PostsControllerTest < ActionDispatch::IntegrationTest
     get preview_admin_post_path(draft)
     assert_response :success
 
-    json_match = response.body.match(%r{<script type="application/json" id="draft-comments-data">\s*(.*?)\s*</script>}m)
+    json_match = response.body.match(%r{<script[^>]*id="draft-comments-data"[^>]*>\s*(.*?)\s*</script>}m)
     assert json_match, "Expected draft-comments-data script tag in response"
     json_str = json_match[1]
 

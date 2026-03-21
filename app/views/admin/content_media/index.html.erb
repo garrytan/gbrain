@@ -39,7 +39,7 @@
         <input type="text" name="url" placeholder="Paste YouTube, article, or PDF URL..." required />
         <button type="submit" class="btn btn-primary" data-turbo-submits-with="Ingesting...">Ingest</button>
       </div>
-      <button type="button" class="collapsible-toggle" onclick="toggleCollapsible(this)">
+      <button type="button" class="collapsible-toggle" data-collapsible-toggle>
         <svg width="8" height="8" viewBox="0 0 8 8" fill="currentColor"><path d="M2 0l4 4-4 4z"/></svg>
         Research Instructions (optional)
       </button>
@@ -74,13 +74,13 @@
   <%# Filters %>
   <div class="flex flex-wrap gap-3 mb-4">
     <%= form_with url: admin_content_media_path, method: :get, local: true, class: "flex flex-wrap gap-3 items-end" do %>
-      <select name="media_type" onchange="this.form.submit()" class="btn btn-secondary" style="padding: 5px 10px; font-size: 13px; min-width: 130px;">
+      <select name="media_type" data-auto-submit class="btn btn-secondary" style="padding: 5px 10px; font-size: 13px; min-width: 130px;">
         <option value="">All Types</option>
         <% ContentMedia.media_types.keys.each do |type| %>
           <option value="<%= type %>" <%= params[:media_type] == type ? "selected" : "" %>><%= type.titleize %></option>
         <% end %>
       </select>
-      <select name="status" onchange="this.form.submit()" class="btn btn-secondary" style="padding: 5px 10px; font-size: 13px; min-width: 130px;">
+      <select name="status" data-auto-submit class="btn btn-secondary" style="padding: 5px 10px; font-size: 13px; min-width: 130px;">
         <option value="">All Statuses</option>
         <% ContentMedia.processing_statuses.keys.each do |status| %>
           <option value="<%= status %>" <%= params[:status] == status ? "selected" : "" %>><%= status.titleize %></option>
@@ -215,10 +215,15 @@
   <% end %>
 </div>
 
-<script>
-  function toggleCollapsible(btn) {
-    btn.classList.toggle('open');
-    var content = btn.nextElementSibling;
-    content.classList.toggle('open');
-  }
+<script nonce="<%= content_security_policy_nonce %>">
+  document.querySelectorAll('[data-collapsible-toggle]').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      this.classList.toggle('open');
+      var content = this.nextElementSibling;
+      content.classList.toggle('open');
+    });
+  });
+  document.querySelectorAll('[data-auto-submit]').forEach(function(el) {
+    el.addEventListener('change', function() { this.form.submit(); });
+  });
 </script>

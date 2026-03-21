@@ -33,6 +33,7 @@ fixtures_to_load = %w[
   content_bundles
   content_sources
   content_bundle_items
+  draft_comments
 ]
 
 fixtures_to_load.select! { |f| File.exist?(fixture_path.join("#{f}.yml")) }

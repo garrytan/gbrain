@@ -26,7 +26,7 @@ class ResendWebhookTest < ActiveSupport::TestCase
     retries = 0
     begin
       result = Resend::Emails.send({
-        from: "Garry's List <garry@garryslist.org>",
+        from: "Garry's List <noreply@#{AppConstants.email_domain(:notifications)}>",
         to: ["garry@garryslist.org"],
         subject: "[Smoke Test] Resend API - #{Rails.env} - #{Time.current.strftime('%Y-%m-%d %H:%M')}",
         html: "<p>Smoke test email from #{Rails.env} at #{Time.current}.</p>"

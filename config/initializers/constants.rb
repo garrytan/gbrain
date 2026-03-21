@@ -82,6 +82,14 @@ module AppConstants
     site[:short_url_host]
   end
 
+  def self.email_domains
+    site[:email_domains]
+  end
+
+  def self.email_domain(category)
+    email_domains[category.to_sym]
+  end
+
   # Convenience accessors
   def self.chunk_size
     chunking[:chunk_size]

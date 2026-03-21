@@ -174,6 +174,12 @@ production: &production_jobs
     queue: low
     schedule: "0 14 * * *"  # 6am PT = 14:00 UTC
 
+  # Retention snapshots - compute WAU sets for cohort retention matrix
+  retention_snapshot_weekly:
+    class: RetentionSnapshotJob
+    queue: low
+    schedule: "0 1 * * 1 America/Los_Angeles"
+
 # Staging runs the same recurring jobs as production.
 # Schedules are identical — jobs are safe to run on staging data.
 staging:

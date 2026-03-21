@@ -103,14 +103,12 @@ posts:
     user_channel_match: ["SF Politics"]
 
 special_instructions: null
-preferences_url: "https://garryslist.org/account"
-
 expectations:
   - type: body_contains
     patterns:
       - "Hi Sarah"
-      - "/-Garry/i"
-      - "PS"
+      - "Garry"
+      - "Founder, garryslist.org"
   - type: body_contains_any
     patterns:
       - "/safety/i"

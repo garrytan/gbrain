@@ -347,7 +347,7 @@ function EventEmailReviewer({
   // YSM emails use server-rendered preview (includes structured group/member sections from the mailer template).
   // Other email types use client-side rendering since the body IS the whole email.
   const previewHtml = useMemo(
-    () => detail?.rendered_preview_html || digestBodyToPreviewHtml(debouncedBody, []),
+    () => detail?.rendered_preview_html || (digestBodyToPreviewHtml(debouncedBody, []) + '<p style="font-size:11px;color:#a0a0a0;margin-top:24px">To unsubscribe from all emails, click <a href="https://garryslist.org/account" style="color:#4A90D9;text-decoration:underline">here</a></p>'),
     [debouncedBody, detail?.rendered_preview_html]
   );
 

@@ -117,8 +117,7 @@
   <p style="margin: 0 0 20px;">
     <%= link_to admin_event_you_should_meet_path(@event),
       style: "font-size: 12px; color: var(--hills, #7A7570); text-decoration: none; letter-spacing: 0.02em; text-transform: uppercase; font-weight: 600;",
-      onmouseover: "this.style.color='var(--bridge, #B04A32)'",
-      onmouseout: "this.style.color='var(--hills, #7A7570)'" do %>
+      class: "hover-bridge" do %>
       &larr; All Groups
     <% end %>
   </p>
@@ -147,7 +146,7 @@
         <%= form_with url: update_meeting_area_admin_event_you_should_meet_path(@event), method: :post, local: true, style: "display: inline-flex; align-items: center; gap: 4px;" do |f| %>
           <%= hidden_field_tag :group_id, @group.id %>
           <label style="font-size: 11px; color: var(--hills); white-space: nowrap;">Area</label>
-          <%= number_field_tag :meeting_area, @group.meeting_area, min: 0, max: 30, style: "width: 48px; padding: 2px 4px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; text-align: center;", onchange: "this.form.requestSubmit()" %>
+          <%= number_field_tag :meeting_area, @group.meeting_area, min: 0, max: 30, style: "width: 48px; padding: 2px 4px; font-size: 12px; border: 1px solid var(--fog-dark); border-radius: 4px; text-align: center;", data: { auto_submit: true } %>
         <% end %>
         <span class="badge badge-neutral"><%= @group.member_profiles.size %> members</span>
         <%= link_to "Print",
@@ -237,7 +236,7 @@
         </div>
         <button type="button" data-action="click->member-move#close"
           style="background: none; border: none; font-size: 20px; cursor: pointer; color: var(--hills, #7A7570); padding: 4px 8px; border-radius: 4px;"
-          onmouseover="this.style.background='var(--fog, #E2DFDA)'" onmouseout="this.style.background='none'">&times;</button>
+          class="hover-fog">&times;</button>
       </div>
 
       <p style="font-size: 12px; color: var(--hills, #7A7570); margin-bottom: 12px;">AI-suggested groups (click to move):</p>
@@ -278,3 +277,9 @@
     </div>
   </dialog>
 </div>
+
+<script nonce="<%= content_security_policy_nonce %>">
+  document.querySelectorAll('[data-auto-submit]').forEach(function(el) {
+    el.addEventListener('change', function() { this.form.requestSubmit(); });
+  });
+</script>

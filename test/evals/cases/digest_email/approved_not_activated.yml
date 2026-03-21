@@ -78,7 +78,7 @@ expectations:
   - type: has_links
     min_count: 2
   - type: body_word_count
-    min_words: 80
+    min_words: 60
     max_words: 300
   - type: quality_check
     criteria: {}

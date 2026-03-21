@@ -8,8 +8,8 @@
 #     api_key:       { present:, prefix:, length: },
 #     environments: {
 #       production: {
-#         reply_domain:, sending_domain:, webhook_secret:,
-#         dns:, resend_domain:, recent_emails:
+#         reply_domain:, sending_domains:, webhook_secret:,
+#         dns:, resend_domains:, recent_emails:
 #       },
 #       staging: { ... same ... }
 #     },
@@ -25,12 +25,22 @@
 class ResendDiagnosticService
   ENVIRONMENTS = {
     production: {
-      sending_domain: "garryslist.org",
+      sending_domains: %w[
+        mail.garryslist.org
+        news.garryslist.org
+        events.garryslist.org
+        notify.garryslist.org
+      ],
       reply_domain: "reply.garryslist.org",
       webhook_secret_key: :webhook_secret
     },
     staging: {
-      sending_domain: "garryslist.dev",
+      sending_domains: %w[
+        mail.garryslist.dev
+        news.garryslist.dev
+        events.garryslist.dev
+        notify.garryslist.dev
+      ],
       reply_domain: "reply.garryslist.dev",
       webhook_secret_key: :staging_webhook_secret
     }
@@ -69,12 +79,12 @@ class ResendDiagnosticService
 
   def check_environment(config, resend_domains, resend_emails)
     {
-      sending_domain: config[:sending_domain],
+      sending_domains: config[:sending_domains],
       reply_domain: config[:reply_domain],
       webhook_secret: check_webhook_secret(config[:webhook_secret_key]),
       dns: check_reply_domain_dns(config[:reply_domain]),
       resend_domains: extract_resend_domains(config, resend_domains),
-      recent_emails: extract_recent_emails(config[:sending_domain], resend_emails)
+      recent_emails: extract_recent_emails(config[:sending_domains], resend_emails)
     }
   end
 
@@ -115,7 +125,7 @@ class ResendDiagnosticService
   def extract_resend_domains(config, all_domains)
     return { error: "API unavailable" } unless all_domains
 
-    relevant = [config[:sending_domain], config[:reply_domain]]
+    relevant = config[:sending_domains] + [config[:reply_domain]]
     domains = all_domains.select { |d| relevant.include?(d["name"]) }
     domains.map do |d|
       {
@@ -136,11 +146,11 @@ class ResendDiagnosticService
     nil
   end
 
-  def extract_recent_emails(sending_domain, all_emails, limit: 5)
+  def extract_recent_emails(sending_domains, all_emails, limit: 5)
     return { error: "API unavailable" } unless all_emails
 
     all_emails
-      .select { |e| e["from"].to_s.include?("@#{sending_domain}") }
+      .select { |e| sending_domains.any? { |d| e["from"].to_s.include?("@#{d}") } }
       .first(limit)
       .map do |e|
         {

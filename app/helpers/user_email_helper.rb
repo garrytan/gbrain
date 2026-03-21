@@ -5,7 +5,8 @@ module UserEmailHelper
   # Pipeline:
   # 1. Sanitize — strip all HTML except <img> tags
   # 2. Resolve {{media:ID}} → <img src="email_url" width="350">
-  # 3. Strip [text](url) → just "text" (bare URL on next line is the link)
+  # 3. Convert article [title](url) → <a href="url">title</a> (non-article links stripped to plain text)
+  #    Also removes redundant bare URL lines that follow converted article links
   # 4. Convert bare URLs (lines that are just a URL) → <a> tags (same font size)
   # 5. Convert inline URLs (URLs embedded in text) → <a> tags
   # 6. Convert **text** → <b>text</b>
@@ -31,8 +32,8 @@ module UserEmailHelper
     # 2. Resolve {{media:ID}} → <img> tags
     html = resolve_media_embeds(html)
 
-    # 3. Strip [text](url) → plain text (the bare URL on next line is the clickable link)
-    html = strip_markdown_links(html)
+    # 3. Convert article [title](url) → titled <a> tags; strip non-article markdown links
+    html = convert_markdown_links(html)
 
     # 4. Replace garryslist.org/apply and /account URLs with magic link <a> tags
     #    that show pretty display text (garryslist.org/path) but link to magic URL.
@@ -204,10 +205,31 @@ module UserEmailHelper
     end
   end
 
-  def strip_markdown_links(html)
-    html.gsub(/\[([^\]]+)\]\(([^)]+)\)/) do
-      ERB::Util.html_escape($1)
+  # Convert article markdown links [title](url) → <a href="url">title</a>.
+  # Non-article links (magic links, external URLs) are stripped to plain text
+  # so downstream steps (inject_magic_link_tags, convert_inline_urls) handle them.
+  # Also removes redundant bare URL lines that follow converted article links.
+  def convert_markdown_links(html)
+    linked_urls = []
+
+    html = html.gsub(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/) do
+      title, url = $1, $2
+      if url.match?(%r{https?://(garryslist\.(org|dev)|#{Regexp.escape(AppConstants.site_host)})(:\d+)?/posts/})
+        linked_urls << url
+        tracked_url = append_utm_params(url)
+        %(<a href="#{ERB::Util.html_escape(tracked_url)}" style="color: #1a73e8; text-decoration: underline;">#{ERB::Util.html_escape(title)}</a>)
+      else
+        ERB::Util.html_escape(title)
+      end
     end
+
+    # Remove bare URL lines that duplicate a markdown-linked article
+    linked_urls.each do |url|
+      html = html.gsub(/^#{Regexp.escape(url)}\s*$/m, "")
+    end
+
+    # Clean up triple+ newlines left by removed bare URLs
+    html.gsub(/\n{3,}/, "\n\n")
   end
 
   # Replace garryslist.org/apply and /account URLs with <a> tags that show

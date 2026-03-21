@@ -35,7 +35,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   test "signups stage has channel info tooltip" do
     FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
     get admin_root_path
-    assert_select "[data-funnel-stage='signups'] .stat-label span[onclick]", count: 1
+    assert_select "[data-funnel-stage='signups'] .stat-label span[data-controller='toggle-tip']", count: 1
     assert_select "[data-funnel-stage='signups'] .stat-label .info-tip", count: 1
   end
 

@@ -121,7 +121,7 @@
     <div class="flex items-center justify-between mb-3">
       <h2 class="text-base font-semibold" style="font-family: 'Fraunces', Georgia, serif;">MailReach Inbox Placement Tests</h2>
       <div class="flex items-center gap-3">
-        <a href="#" class="link text-xs" onclick="startMailreachImport(this); return false;" id="import-mailreach-btn">
+        <a href="#" class="link text-xs" data-action-import id="import-mailreach-btn">
           Import from MailReach
         </a>
         <% unless @show_all %>
@@ -139,7 +139,7 @@
             Cancel
           <% end %>
         <% else %>
-          <button type="button" class="btn btn-primary" onclick="document.getElementById('spam-test-modal').showModal()">
+          <button type="button" class="btn btn-primary" data-show-modal="spam-test-modal">
             <svg style="width: 14px; height: 14px; margin-right: 6px;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -184,7 +184,7 @@
             <% @spam_tests.each do |test| %>
               <tr id="spam-test-<%= test.id %>"
                 <% if test.processing? || test.status == "pending" %>data-poll-url="<%= spam_test_status_admin_deliverability_path(id: test.id) %>"<% end %>
-                <% if test.completed? && test.results_json.present? %>style="cursor: pointer;" onclick="window.location='<%= spam_test_detail_admin_deliverability_path(id: test.id) %>'"<% end %>>
+                <% if test.completed? && test.results_json.present? %>style="cursor: pointer;" data-visit-url="<%= spam_test_detail_admin_deliverability_path(id: test.id) %>"<% end %>>
                 <td class="text-primary"><%= (test.tested_at || test.created_at).in_time_zone("Pacific Time (US & Canada)").strftime("%b %-d, %Y %l:%M %p %Z") %></td>
                 <td class="text-muted" style="font-size: 12px;"><%= test.email_type&.titleize || "—" %></td>
                 <td>
@@ -271,9 +271,9 @@
   <div style="padding: 20px;">
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
       <div style="font-size: 14px; font-weight: 600; color: var(--earth, #3C3836);">Configure Spam Test</div>
-      <button type="button" onclick="document.getElementById('spam-test-modal').close()"
-        style="background: none; border: none; font-size: 20px; cursor: pointer; color: var(--hills, #7A7570); padding: 4px 8px; border-radius: 4px;"
-        onmouseover="this.style.background='var(--fog, #E2DFDA)'" onmouseout="this.style.background='none'">&times;</button>
+      <button type="button" data-close-modal="spam-test-modal"
+        class="hover-fog"
+        style="background: none; border: none; font-size: 20px; cursor: pointer; color: var(--hills, #7A7570); padding: 4px 8px; border-radius: 4px;">&times;</button>
     </div>
 
     <%= form_with url: run_spam_test_admin_deliverability_path, method: :post, data: { turbo_confirm: "⚠️ Only run this 1–2 times per week!\n\n• Running too often hurts our domain reputation\n• Each run costs ~$1\n\nContinue?" } do |f| %>
@@ -297,11 +297,30 @@
 </dialog>
 
 <%# ═══ JS: Poll processing tests for live updates ═══ %>
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
   document.addEventListener("DOMContentLoaded", function() {
     var rows = document.querySelectorAll("[data-poll-url]");
     rows.forEach(function(row) {
       pollSpamTest(row, row.getAttribute("data-poll-url"), 0);
+    });
+
+    // Wire up data-action-import
+    var importBtn = document.querySelector("[data-action-import]");
+    if (importBtn) importBtn.addEventListener("click", function(e) { e.preventDefault(); startMailreachImport(this); });
+
+    // Wire up data-show-modal
+    document.querySelectorAll("[data-show-modal]").forEach(function(el) {
+      el.addEventListener("click", function() { document.getElementById(this.getAttribute("data-show-modal")).showModal(); });
+    });
+
+    // Wire up data-close-modal
+    document.querySelectorAll("[data-close-modal]").forEach(function(el) {
+      el.addEventListener("click", function() { document.getElementById(this.getAttribute("data-close-modal")).close(); });
+    });
+
+    // Wire up data-visit-url (row click navigation)
+    document.querySelectorAll("[data-visit-url]").forEach(function(el) {
+      el.addEventListener("click", function() { window.location = this.getAttribute("data-visit-url"); });
     });
   });
 

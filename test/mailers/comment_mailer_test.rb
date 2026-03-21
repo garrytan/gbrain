@@ -12,6 +12,11 @@ class CommentMailerTest < ActionMailer::TestCase
   # Admin notification
   # ─────────────────────────────────────────────────────────
 
+  test "sends from notifications subdomain" do
+    email = CommentMailer.admin_notification(@comment)
+    assert_includes email.from.first, "@#{AppConstants.email_domain(:notifications)}"
+  end
+
   test "admin_notification sends to hello@ and garry@" do
     email = CommentMailer.admin_notification(@comment)
     assert_equal ["hello@garryslist.org", "garry@garryslist.org"], email.to

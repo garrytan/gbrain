@@ -55,12 +55,13 @@
             <%= form.label :zip_code, "ZIP Code", class: "block text-sm font-medium text-earth mb-1" %>
             <%= form.text_field :zip_code, id: "zip_code_field", required: true, class: "w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-base", placeholder: "e.g. 94107", maxlength: 10 %>
             <label class="flex items-center mt-2 cursor-pointer">
-              <%= form.check_box :non_us_resident, { id: "non_us_checkbox", class: "mr-2", onchange: "toggleZipCode(this)" }, "1", "0" %>
+              <%= form.check_box :non_us_resident, { id: "non_us_checkbox", class: "mr-2" }, "1", "0" %>
               <span class="text-xs text-hills">I don't live in the USA</span>
             </label>
           </div>
 
-          <script>
+          <script nonce="<%= content_security_policy_nonce %>">
+            document.getElementById('non_us_checkbox').addEventListener('change', function() { toggleZipCode(this); });
             function toggleZipCode(checkbox) {
               var zipField = document.getElementById('zip_code_field');
               if (checkbox.checked) {

@@ -60,6 +60,9 @@ export default class extends Controller {
     this.bodyTarget.addEventListener("touchend", this.boundHandleMouseUp)
     document.addEventListener("keydown", this.boundHandleKeyDown)
 
+    // Signal that the controller is fully connected (used by E2E tests)
+    this.element.setAttribute("data-draft-review-ready", "true")
+
     this.renderExistingComments()
 
     // Reposition annotations on resize

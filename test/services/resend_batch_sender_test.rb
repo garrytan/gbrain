@@ -404,6 +404,60 @@ class ResendBatchSenderTest < ActiveSupport::TestCase
       "Subjects should not have [STAGING] prefix"
   end
 
+  # ─── Per-email headers (List-Unsubscribe) ─────────────────────
+
+  test "render_all produces per-email headers not stale memoized ones" do
+    # Unstub Resend::Mailer so we use real instances (no API calls in build_resend_params)
+    Resend::Mailer.unstub(:new)
+    original_api_key = Resend.api_key
+    Resend.api_key = "re_test_fake_key"
+
+    emails = @emails.first(2)
+
+    # Build real Mail::Messages with different List-Unsubscribe headers
+    token_1 = "token_for_user_1"
+    token_2 = "token_for_user_2"
+
+    mailer = ->(email) {
+      idx = emails.index(email)
+      token = idx == 0 ? token_1 : token_2
+      msg = Mail::Message.new(
+        to: @user.email_address,
+        subject: email.subject,
+        from: "test@example.com"
+      )
+      msg.body = "<p>Hello</p>"
+      msg.content_type = "text/html"
+      msg["List-Unsubscribe"] = "<https://garryslist.org/unsubscribe/one_click/#{token}>"
+      msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+      msg
+    }
+
+    rendered = @sender.send(:render_all, emails, mailer)
+
+    assert_equal 2, rendered.size
+
+    headers_1 = rendered[0][:params][:headers]
+    headers_2 = rendered[1][:params][:headers]
+
+    # Both emails should have List-Unsubscribe headers
+    assert headers_1.key?("List-Unsubscribe"), "Email 1 missing List-Unsubscribe header"
+    assert headers_2.key?("List-Unsubscribe"), "Email 2 missing List-Unsubscribe header"
+
+    # Headers should contain different tokens (not memoized from email #1)
+    assert_includes headers_1["List-Unsubscribe"], token_1
+    assert_includes headers_2["List-Unsubscribe"], token_2
+    refute_equal headers_1["List-Unsubscribe"], headers_2["List-Unsubscribe"],
+      "Email 2 should have its own List-Unsubscribe, not a stale copy from email 1"
+
+    # Both should have List-Unsubscribe-Post
+    assert_equal "List-Unsubscribe=One-Click", headers_1["List-Unsubscribe-Post"]
+    assert_equal "List-Unsubscribe=One-Click", headers_2["List-Unsubscribe-Post"]
+  ensure
+    Resend.api_key = original_api_key
+    Resend::Mailer.stubs(:new).returns(@mock_mailer)
+  end
+
   # ─── Empty input ───────────────────────────────────────────────
 
   test "returns empty results for no emails" do

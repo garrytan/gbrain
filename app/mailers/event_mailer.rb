@@ -1,10 +1,10 @@
 class EventMailer < ApplicationMailer
-  layout false, only: [:ai_event_email, :ai_ysm_email]
+  layout "mailer_minimal", only: [:ai_event_email, :ai_ysm_email]
 
   helper UserEmailHelper
   include UserEmailHelper
 
-  default from: "Garry Tan <garry@garryslist.org>"
+  default from: -> { from_address(:events, display_name: "Garry Tan", local_part: "garry") }
 
   def confirmation(event_invitation)
     @invitation = event_invitation
@@ -19,13 +19,14 @@ class EventMailer < ApplicationMailer
   # AI-generated personalized event email (initial invite, follow-up, or you should meet).
   # Body is LLM-generated and stored on the UserEmail record.
   # Uses Gmail compose format (like digest emails) for natural appearance.
-  def ai_event_email(user_email)
-    raise ArgumentError, "user_email.body is blank" if user_email.body.blank?
+  def ai_event_email(user_email, body_override: nil)
+    body = body_override || user_email.body
+    raise ArgumentError, "user_email.body is blank" if body.blank?
 
     @user_email = user_email
     @user = user_email.user
     @event = user_email.event_email_run.event
-    @body = user_email.body
+    @body = body
     @magic_link_urls = build_magic_link_urls(@user)
     @email_type = user_email.email_type
 

@@ -39,6 +39,13 @@
       }
       <%= newsroom.theme.to_admin_css.html_safe %>
 
+      /* ═══ CSP-safe hover classes (replace inline onmouseover/onmouseout) ═══ */
+      .hover-fog:hover { background: var(--fog, #E2DFDA) !important; }
+      .hover-fog-dark:hover { background: var(--fog-dark, #C9C5C0) !important; }
+      .hover-bridge:hover { color: var(--bridge, #B04A32) !important; }
+      .hover-bridge-text:hover { color: var(--bridge) !important; }
+      .hover-bridge-chip:hover { border-color: var(--bridge) !important; color: var(--bridge) !important; }
+
       /* ═══ Sidebar ═══ */
       .admin-sidebar { background: var(--admin-sidebar-bg); font-family: 'Source Sans 3', -apple-system, sans-serif; }
       .admin-sidebar .brand-logo { height: 44px; width: auto; }
@@ -271,10 +278,10 @@
         <div class="admin-bear-flash" id="bearFlash">
           <div class="admin-bear-bubble">
             <%= flash[:alert] || flash[:notice] %>
-            <button onclick="document.getElementById('bearFlash').style.display='none'" style="background: none; border: none; cursor: pointer; color: var(--hills); font-size: 16px; line-height: 1; padding: 0 0 0 8px; flex-shrink: 0;">&times;</button>
+            <button data-dismiss-flash style="background: none; border: none; cursor: pointer; color: var(--hills); font-size: 16px; line-height: 1; padding: 0 0 0 8px; flex-shrink: 0;">&times;</button>
           </div>
         </div>
-        <script>setTimeout(function(){ var el = document.getElementById('bearFlash'); if(el) el.style.opacity='0'; setTimeout(function(){ if(el) el.style.display='none'; }, 400); }, 4000);</script>
+        <script nonce="<%= content_security_policy_nonce %>">var bf=document.getElementById('bearFlash');if(bf){var db=bf.querySelector('[data-dismiss-flash]');if(db)db.addEventListener('click',function(){bf.style.display='none'});setTimeout(function(){bf.style.opacity='0';setTimeout(function(){bf.style.display='none'},400)},4000)}</script>
       <% end %>
       <main class="admin-main flex-1" style="height: calc(100dvh - 32px); overflow: <%= content_for?(:fullscreen_scrollable) ? 'auto' : 'hidden' %>;">
         <%= yield %>
@@ -327,7 +334,7 @@
             <div class="px-4 pb-2">
               <form action="<%= admin_set_newsroom_path %>" method="post">
                 <%= hidden_field_tag :authenticity_token, form_authenticity_token %>
-                <select name="newsroom_id" onchange="this.form.submit()" style="width: 100%; background: rgba(255,255,255,0.08); color: var(--fog-dark); border: 1px solid var(--earth-mid); border-radius: 4px; padding: 5px 8px; font-size: 12px; font-family: 'Source Sans 3', sans-serif; cursor: pointer;">
+                <select name="newsroom_id" data-auto-submit-form style="width: 100%; background: rgba(255,255,255,0.08); color: var(--fog-dark); border: 1px solid var(--earth-mid); border-radius: 4px; padding: 5px 8px; font-size: 12px; font-family: 'Source Sans 3', sans-serif; cursor: pointer;">
                   <% @newsrooms.each do |nr| %>
                     <option value="<%= nr.id %>" <%= newsroom&.id == nr.id ? 'selected' : '' %>><%= nr.name %></option>
                   <% end %>
@@ -745,10 +752,10 @@
             <div class="admin-bear-flash" id="bearFlash">
               <div class="admin-bear-bubble">
                 <%= flash[:alert] || flash[:notice] %>
-                <button onclick="document.getElementById('bearFlash').style.display='none'" style="background: none; border: none; cursor: pointer; color: var(--hills); font-size: 16px; line-height: 1; padding: 0 0 0 8px; flex-shrink: 0;">&times;</button>
+                <button data-dismiss-flash style="background: none; border: none; cursor: pointer; color: var(--hills); font-size: 16px; line-height: 1; padding: 0 0 0 8px; flex-shrink: 0;">&times;</button>
               </div>
             </div>
-            <script>setTimeout(function(){ var el = document.getElementById('bearFlash'); if(el) el.style.opacity='0'; setTimeout(function(){ if(el) el.style.display='none'; }, 400); }, 4000);</script>
+            <script nonce="<%= content_security_policy_nonce %>">var bf=document.getElementById('bearFlash');if(bf){var db=bf.querySelector('[data-dismiss-flash]');if(db)db.addEventListener('click',function(){bf.style.display='none'});setTimeout(function(){bf.style.opacity='0';setTimeout(function(){bf.style.display='none'},400)},4000)}</script>
           <% end %>
 
           <%= yield %>
@@ -785,7 +792,52 @@
          data-user-id="<%= current_user.id %>">
     </div>
 
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
+      // CSP-safe event handler bootstrapper — replaces inline onclick/onchange handlers
+      (function() {
+        function init() {
+          // data-stop-propagation: replaces onclick="event.stopPropagation()"
+          document.querySelectorAll('[data-stop-propagation]').forEach(function(el) {
+            if (el._cspBound) return; el._cspBound = true;
+            el.addEventListener('click', function(e) { e.stopPropagation(); });
+          });
+          // data-auto-submit: replaces onchange="this.form.requestSubmit()"
+          document.querySelectorAll('[data-auto-submit]').forEach(function(el) {
+            if (el._cspBound) return; el._cspBound = true;
+            el.addEventListener('change', function() { this.form.requestSubmit(); });
+          });
+          // data-auto-submit-form: replaces onchange="this.form.submit()"
+          document.querySelectorAll('[data-auto-submit-form]').forEach(function(el) {
+            if (el._cspBound) return; el._cspBound = true;
+            el.addEventListener('change', function() { this.form.submit(); });
+          });
+          // data-show-modal: replaces onclick="document.getElementById('x').showModal()"
+          document.querySelectorAll('[data-show-modal]').forEach(function(el) {
+            if (el._cspBound) return; el._cspBound = true;
+            el.addEventListener('click', function() { document.getElementById(this.getAttribute('data-show-modal')).showModal(); });
+          });
+          // data-close-modal: replaces onclick="document.getElementById('x').close()"
+          document.querySelectorAll('[data-close-modal]').forEach(function(el) {
+            if (el._cspBound) return; el._cspBound = true;
+            el.addEventListener('click', function() { document.getElementById(this.getAttribute('data-close-modal')).close(); });
+          });
+          // data-visit-url: replaces onclick="window.location='...'"
+          document.querySelectorAll('[data-visit-url]').forEach(function(el) {
+            if (el._cspBound) return; el._cspBound = true;
+            el.addEventListener('click', function() { window.location = this.getAttribute('data-visit-url'); });
+          });
+          // data-hide-parent-on-error: replaces onerror="this.parentElement.style.display='none'"
+          document.querySelectorAll('[data-hide-parent-on-error]').forEach(function(el) {
+            if (el._cspBound) return; el._cspBound = true;
+            el.addEventListener('error', function() { this.parentElement.style.display = 'none'; });
+          });
+        }
+        document.addEventListener('DOMContentLoaded', init);
+        document.addEventListener('turbo:load', init);
+      })();
+    </script>
+
+    <script nonce="<%= content_security_policy_nonce %>">
       // Measure dev toolbar and set CSS offset (dev only — toolbar absent in production).
       // Uses IntersectionObserver so fixed/sticky panels snap to top:0 when toolbar scrolls away.
       (function() {

@@ -48,7 +48,7 @@
     <%= javascript_include_tag "AdminBar", "data-turbo-track": "reload", defer: true if current_user&.admin? && File.exist?(Rails.root.join("app/assets/builds/AdminBar.js")) %>
 
     <%# PostHog Analytics — proxied through /s/ to bypass ad blockers %>
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
       // PostHog stub: queues method calls until the SDK loads
       !function() {
         var ph = window.posthog = window.posthog || [];
@@ -81,7 +81,7 @@
     </script>
 
     <!-- Twitter Embedded Tweets -->
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
       window.twttr = (function(d, s, id) {
         var js, fjs = d.getElementsByTagName(s)[0], t = window.twttr || {};
         if (d.getElementById(id)) return t;
@@ -103,7 +103,7 @@
     </script>
     <!-- Social media embed scripts (loaded on demand) -->
     <!-- CSS hides processed blockquotes via .text-post-media-registered / .instagram-media-registered -->
-    <script>
+    <script nonce="<%= content_security_policy_nonce %>">
       document.addEventListener('turbo:load', function() {
         var reprocessInstgrm = function() { if (window.instgrm) window.instgrm.Embeds.process(); };
         var embeds = [
@@ -125,6 +125,23 @@
           }
         });
       });
+    </script>
+    <script nonce="<%= content_security_policy_nonce %>">
+      // CSP-safe event handler bootstrapper
+      (function() {
+        function init() {
+          document.querySelectorAll('[data-hide-parent-on-error]').forEach(function(el) {
+            if (el._cspBound) return; el._cspBound = true;
+            el.addEventListener('error', function() { this.parentElement.style.display = 'none'; });
+          });
+          document.querySelectorAll('[data-stop-propagation]').forEach(function(el) {
+            if (el._cspBound) return; el._cspBound = true;
+            el.addEventListener('click', function(e) { e.stopPropagation(); });
+          });
+        }
+        document.addEventListener('DOMContentLoaded', init);
+        document.addEventListener('turbo:load', init);
+      })();
     </script>
     <style>
       /* Homepage widget uses smaller 14px font */
@@ -150,7 +167,7 @@
     <% if current_user&.admin? && @post.present? %>
       <%= render "admin/posts/admin_bar", post: @post %>
     <% end %>
-    <%= render "shared/navbar" %>
+    <%= render "shared/navbar", dev_toolbar: dev_toolbar? %>
 
 
     <main class="overflow-x-hidden">

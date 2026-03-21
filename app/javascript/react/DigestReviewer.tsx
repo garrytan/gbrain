@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { mountReactComponent } from './shared/reactMount';
 import autosize from 'autosize';
-import { apiFetch, escapeHtml, digestBodyToPreviewHtml, statusIcon, statusColor } from './shared/helpers';
+import { apiFetch, escapeHtml, statusIcon, statusColor } from './shared/helpers';
 import type { EmbeddableMedia } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
 import { ItemList, FilterTabs, SidebarSearch } from './shared/ItemList';
@@ -90,6 +90,7 @@ interface EmailDetail {
   approved_at: string | null;
   sent_at: string | null;
   delivery_events?: DeliveryEvent[];
+  rendered_preview_html?: string | null;
 }
 
 interface EmbeddablePost {
@@ -669,17 +670,37 @@ function DigestReviewer({
     return () => clearTimeout(timer);
   }, [digestSearch]);
 
-  // Debounced preview body
-  const [debouncedBody, setDebouncedBody] = useState(editBody);
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedBody(editBody), 150);
-    return () => clearTimeout(timer);
-  }, [editBody]);
+  // Server-rendered preview state
+  const [previewHtml, setPreviewHtml] = useState('');
+  const [previewStale, setPreviewStale] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
 
-  const previewHtml = useMemo(
-    () => digestBodyToPreviewHtml(debouncedBody, embeddableMedia),
-    [debouncedBody, embeddableMedia]
-  );
+  const previewRequestId = useRef(0);
+  const refreshPreview = useCallback(async () => {
+    if (!selectedId) return;
+    const requestId = ++previewRequestId.current;
+    setPreviewLoading(true);
+    try {
+      const url = emailsUrl.replace('.json', `/${selectedId}/preview.json`);
+      const res = await apiFetch(url, csrfToken, {
+        method: 'POST',
+        body: JSON.stringify({ body: editBody }),
+      });
+      const data = await res.json();
+      // Ignore stale response if user switched emails during fetch
+      if (requestId !== previewRequestId.current) return;
+      setPreviewHtml(data.html ?? '');
+      setPreviewStale(false);
+    } catch {
+      if (requestId === previewRequestId.current) {
+        showActionToast('Preview failed to render', 'error');
+      }
+    } finally {
+      if (requestId === previewRequestId.current) {
+        setPreviewLoading(false);
+      }
+    }
+  }, [selectedId, editBody, emailsUrl, csrfToken, showActionToast]);
 
   // Sync selected email ↔ URL hash (e.g. #email-42)
   useHashSelection('email', selectedId, setSelectedId);
@@ -726,6 +747,8 @@ function DigestReviewer({
       setDetail(data);
       setEditSubject(data.subject || '');
       setEditBody(data.body || '');
+      setPreviewHtml(data.rendered_preview_html || '');
+      setPreviewStale(false);
       setLoading(false);
       // Sync emails array if detail status differs (e.g. email generated
       // between initial list load and detail fetch during generation).
@@ -751,6 +774,8 @@ function DigestReviewer({
           setDetail(data);
           setEditSubject(data.subject || '');
           setEditBody(data.body || '');
+          setPreviewHtml(data.rendered_preview_html || '');
+          setPreviewStale(false);
           updateEmailStatus(selectedId, data.status, data.subject);
           clearInterval(interval);
         }
@@ -1420,7 +1445,7 @@ function DigestReviewer({
                   <textarea
                     ref={bodyRef}
                     value={editBody}
-                    onChange={e => setEditBody(e.target.value)}
+                    onChange={e => { setEditBody(e.target.value); setPreviewStale(true); }}
                     onFocus={() => { bodyFocusedRef.current = true; }}
                     onBlur={() => { bodyFocusedRef.current = false; }}
                     className="w-full p-2 border border-gray-300 rounded text-sm font-[Arial,Helvetica,sans-serif] leading-normal resize-none min-h-[200px] box-border bg-white"
@@ -1435,14 +1460,27 @@ function DigestReviewer({
                     </button>
                   )}
                 </div>
-                {/* Rendered preview (debounced) — desktop only */}
+                {/* Server-rendered preview — desktop only */}
                 {!isMobile && (
                   <div className="flex-1 min-w-0">
                     <label className="text-xs text-gray-500 block mb-0.5">Preview</label>
-                    <div
-                      className="p-2 border border-gray-300 rounded text-sm font-[Arial,Helvetica,sans-serif] leading-normal min-h-[200px] bg-white break-words text-[#222]"
-                      dangerouslySetInnerHTML={{ __html: previewHtml }}
-                    />
+                    <div className="relative">
+                      <div
+                        className="p-2 border border-gray-300 rounded text-sm font-[Arial,Helvetica,sans-serif] leading-normal min-h-[200px] bg-white break-words text-[#222]"
+                        dangerouslySetInnerHTML={{ __html: previewHtml }}
+                      />
+                      {previewStale && (
+                        <div className="absolute inset-0 bg-white/60 flex items-center justify-center rounded">
+                          <button
+                            onClick={refreshPreview}
+                            disabled={previewLoading}
+                            className="px-4 py-2 bg-gray-700 text-white rounded text-sm hover:bg-gray-800 disabled:opacity-50"
+                          >
+                            {previewLoading ? 'Rendering...' : 'Refresh Preview'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -1593,10 +1631,23 @@ function DigestReviewer({
           </MobileOverlay>
           <MobileOverlay open={previewOpen} onClose={() => setPreviewOpen(false)} mode="fullscreen" title="Preview">
             {previewHtml ? (
-              <div
-                className="p-4 text-sm font-[Arial,Helvetica,sans-serif] leading-normal text-[#222] break-words"
-                dangerouslySetInnerHTML={{ __html: previewHtml }}
-              />
+              <div className="relative">
+                <div
+                  className="p-4 text-sm font-[Arial,Helvetica,sans-serif] leading-normal text-[#222] break-words"
+                  dangerouslySetInnerHTML={{ __html: previewHtml }}
+                />
+                {previewStale && (
+                  <div className="absolute inset-0 bg-white/60 flex items-center justify-center">
+                    <button
+                      onClick={refreshPreview}
+                      disabled={previewLoading}
+                      className="px-4 py-2 bg-gray-700 text-white rounded text-sm hover:bg-gray-800 disabled:opacity-50"
+                    >
+                      {previewLoading ? 'Rendering...' : 'Refresh Preview'}
+                    </button>
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="p-4 text-gray-400 text-[13px]">(empty)</div>
             )}

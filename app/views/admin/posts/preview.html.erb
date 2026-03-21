@@ -9,7 +9,7 @@
 </div>
 
 <% if inline_comments.any? %>
-  <script type="application/json" id="draft-comments-data">
+  <script nonce="<%= content_security_policy_nonce %>" type="application/json" id="draft-comments-data">
     <%= raw json_escape(inline_comments.map { |c|
       {
         id: c.id,
@@ -44,7 +44,7 @@
   </style>
 
   <%= javascript_include_tag "draft_annotations" %>
-  <script>
+  <script nonce="<%= content_security_policy_nonce %>">
     try {
       var DA = window.DraftAnnotations;
       var dataEl = document.getElementById("draft-comments-data");

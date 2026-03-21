@@ -59,7 +59,6 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes system, "QUESTION (optional)"
     assert_includes system, "relevance label"
     assert_includes system, "-Garry"
-    assert_includes system, "garryslist.org/account"
   end
 
   test "system prompt bans chatty openers instead of suggesting them" do
@@ -230,23 +229,12 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes system, "Em dashes"
   end
 
-  test "custom preferences URL" do
-    builder = DigestPromptBuilder.new(
-      user_context: @user_context,
-      posts: @posts,
-      preferences_url: "https://custom.example.com/prefs"
-    )
-    result = builder.build
-
-    assert_includes result[:system], "https://custom.example.com/prefs"
-  end
-
   # --- Link and image requirements ---
 
   test "top stories require links" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
-    assert_includes system, "**[Title](url)** link with bare URL on next line"
+    assert_includes system, "**[Title](url)** link"
   end
 
   test "tech deprioritization instruction" do
@@ -516,14 +504,11 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     ENV.delete("DISABLE_WRITING_CONTEXTS")  # re-enable for this test
     builder = DigestPromptBuilder.new(
       user_context: @user_context,
-      posts: @posts,
-      preferences_url: "https://garryslist.org/prefs"
+      posts: @posts
     )
     system = builder.build[:system]
 
     # Template vars should be interpolated
-    assert_includes system, "https://garryslist.org/prefs"
-    refute_includes system, "{{preferences_url}}"
     refute_includes system, "{{frequency}}"
     refute_includes system, "{{author_name}}"
   end

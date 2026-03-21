@@ -110,6 +110,38 @@ class SendSeedEmailsJobTest < ActiveSupport::TestCase
     assert_includes @spam_test.error_message, "No recent"
   end
 
+  # ─── From-address subdomain mapping ──────────────────
+
+  test "digest emails send from marketing subdomain" do
+    stub_successful_send
+    SendSeedEmailsJob.perform_now(@spam_test.id, @seed_emails, nil, "digest")
+    assert_from_domain(:marketing)
+  end
+
+  test "event emails send from events subdomain" do
+    stub_successful_send
+    SendSeedEmailsJob.perform_now(@spam_test.id, @seed_emails, nil, "event_initial_invite")
+    assert_from_domain(:events)
+  end
+
+  test "event_you_should_meet sends from events subdomain" do
+    stub_successful_send
+    SendSeedEmailsJob.perform_now(@spam_test.id, @seed_emails, nil, "event_you_should_meet")
+    assert_from_domain(:events)
+  end
+
+  test "welcome emails send from transactional subdomain" do
+    stub_successful_send
+    SendSeedEmailsJob.perform_now(@spam_test.id, @seed_emails, nil, "welcome")
+    assert_from_domain(:transactional)
+  end
+
+  test "unknown email type defaults to notifications subdomain" do
+    stub_successful_send
+    SendSeedEmailsJob.perform_now(@spam_test.id, @seed_emails, nil, "something_new")
+    assert_from_domain(:notifications)
+  end
+
   test "marks failed when renderer raises ArgumentError" do
     SpamTestEmailRenderer.stubs(:render).raises(ArgumentError.new("Unknown spam test email type: bogus"))
 
@@ -127,12 +159,21 @@ class SendSeedEmailsJobTest < ActiveSupport::TestCase
     response.stubs(:is_a?).with(Net::HTTPSuccess).returns(true)
     response.stubs(:is_a?).with(Net::HTTPCreated).returns(false)
 
+    @captured_requests = []
     http = mock
     http.stubs(:use_ssl=)
     http.stubs(:open_timeout=)
     http.stubs(:read_timeout=)
-    http.stubs(:request).returns(response)
+    http.stubs(:request).with { |req| @captured_requests << req; true }.returns(response)
     Net::HTTP.stubs(:new).returns(http)
+  end
+
+  def assert_from_domain(category)
+    assert @captured_requests.any?, "Expected at least one HTTP request"
+    body = JSON.parse(@captured_requests.first.body)
+    expected_domain = AppConstants.email_domain(category)
+    assert_includes body["from"], "@#{expected_domain}",
+      "Expected from-address to use #{expected_domain}, got: #{body["from"]}"
   end
 
   def stub_failed_send

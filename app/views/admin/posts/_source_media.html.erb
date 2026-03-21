@@ -81,7 +81,7 @@
     <%# Copy embed code — ALL media %>
     <button type="button" data-action="click->media-actions#copy" title="Copy embed code"
       style="background: none; border: none; padding: 5px 7px; cursor: pointer; color: var(--hills); border-radius: 3px; display: flex; align-items: center;"
-      onmouseover="this.style.background='var(--fog-dark)'" onmouseout="this.style.background='none'">
+      class="hover-fog-dark">
       <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
     </button>
 
@@ -89,7 +89,7 @@
     <% if is_photo %>
       <button type="button" data-action="click->media-actions#highlight" title="Highlight text"
         style="background: none; border: none; padding: 5px 7px; cursor: pointer; color: var(--hills); border-radius: 3px; display: flex; align-items: center;"
-        onmouseover="this.style.background='var(--fog-dark)'" onmouseout="this.style.background='none'">
+        class="hover-fog-dark">
         <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
       </button>
     <% end %>
@@ -98,7 +98,7 @@
     <% if is_native_video && media.public_url.present? %>
       <button type="button" data-action="click->media-actions#videoThumb" title="Set video thumbnail"
         style="background: none; border: none; padding: 5px 7px; cursor: pointer; color: var(--hills); border-radius: 3px; display: flex; align-items: center;"
-        onmouseover="this.style.background='var(--fog-dark)'" onmouseout="this.style.background='none'">
+        class="hover-fog-dark">
         <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z"/></svg>
       </button>
     <% end %>
@@ -107,7 +107,7 @@
     <% if media.displayable_as_image? %>
       <button type="button" data-action="click->media-actions#setFeatured" title="Set as featured image"
         style="background: none; border: none; padding: 5px 7px; cursor: pointer; color: <%= is_featured ? '#2E7D32' : 'var(--hills)' %>; border-radius: 3px; display: flex; align-items: center;"
-        onmouseover="this.style.background='var(--fog-dark)'" onmouseout="this.style.background='none'">
+        class="hover-fog-dark">
         <% if is_featured %>
           <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
         <% else %>
@@ -119,7 +119,7 @@
     <%# Takedown — all media types %>
     <button type="button" data-action="click->media-actions#toggleTakedown" title="Takedown Everywhere"
       style="background: none; border: none; padding: 5px 7px; cursor: pointer; color: <%= is_taken_down ? '#DC2626' : 'var(--hills)' %>; border-radius: 3px; display: flex; align-items: center;"
-      onmouseover="this.style.background='var(--fog-dark)'" onmouseout="this.style.background='none'">
+      class="hover-fog-dark">
       <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
     </button>
   </div>

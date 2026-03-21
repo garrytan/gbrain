@@ -78,7 +78,7 @@
       </thead>
       <tbody>
         <% @users.each do |user| %>
-          <tr>
+          <tr data-controller="clickable-row" data-clickable-row-url-value="<%= admin_user_path(user) %>" data-action="click->clickable-row#click">
             <td>
               <div class="font-medium text-primary"><%= user.name || "No name" %></div>
               <div class="text-xs text-muted"><%= user.email_address %></div>
@@ -132,7 +132,7 @@
   <%# Mobile Cards %>
   <div class="md:hidden card">
     <% @users.each do |user| %>
-      <div style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
+      <div style="padding: 10px 12px; border-bottom: 1px solid var(--fog);" data-controller="clickable-row" data-clickable-row-url-value="<%= admin_user_path(user) %>" data-action="click->clickable-row#click">
         <div class="flex items-center justify-between gap-3">
           <div class="flex-1 min-w-0">
             <%= link_to admin_user_path(user), class: "link", style: "text-decoration: none;" do %>

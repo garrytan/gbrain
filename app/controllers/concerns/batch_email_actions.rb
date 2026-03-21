@@ -12,7 +12,7 @@ module BatchEmailActions
   extend ActiveSupport::Concern
 
   included do
-    before_action :set_batch_email, only: [:update, :approve, :skip, :unskip, :send_single, :reset, :regenerate]
+    before_action :set_batch_email, only: [:update, :approve, :skip, :unskip, :send_single, :reset, :regenerate, :preview]
     before_action :set_batch_email_with_context, only: [:show]
   end
 
@@ -152,6 +152,25 @@ module BatchEmailActions
     render json: { id: @batch_email.id, status: "pending" }
   end
 
+  # POST .../emails/:id/preview.json
+  # Renders the email body through the server-side pipeline so the admin preview
+  # matches what gets sent. Accepts an optional `body` param for in-progress edits.
+  def preview
+    body = params[:body].presence || @batch_email.body
+    return render(json: { html: "" }) if body.blank?
+
+    html = if @batch_email.email_type.in?(%w[event_you_should_meet event_initial_invite event_follow_up])
+      EventMailer.ai_event_email(@batch_email, body_override: body).html_part&.body&.to_s
+    else
+      ApplicationController.helpers.body_to_html(body, magic_link_urls: {}, shorten_links: false)
+    end
+
+    render json: { html: html }
+  rescue => e
+    Rails.logger.warn("[BatchEmailActions] Preview render failed for #{@batch_email.email_type}: #{e.message}")
+    render json: { html: "" }
+  end
+
   # POST .../emails/:id/reset.json
   def reset
     @batch_email.update!(final_subject: nil, final_body: nil, diff: nil)
@@ -232,9 +251,13 @@ module BatchEmailActions
 
   def server_rendered_preview(email)
     return nil unless email.body.present?
-    return nil unless email.email_type.in?(%w[event_you_should_meet event_initial_invite event_follow_up])
 
-    EventMailer.ai_event_email(email).html_part&.body&.to_s
+    if email.email_type.in?(%w[event_you_should_meet event_initial_invite event_follow_up])
+      EventMailer.ai_event_email(email).html_part&.body&.to_s
+    else
+      helper = ApplicationController.helpers
+      helper.body_to_html(email.body, magic_link_urls: {}, shorten_links: false)
+    end
   rescue => e
     Rails.logger.warn("[BatchEmailActions] Preview render failed for #{email.email_type}: #{e.message}")
     nil

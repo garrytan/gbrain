@@ -13,7 +13,7 @@ class DigestMailerTest < ActionMailer::TestCase
 
   test "sets correct from address" do
     mail = DigestMailer.digest(@digest_email)
-    assert_equal ["garry@garryslist.org"], mail.from
+    assert_equal ["garry@news.localhost"], mail.from
   end
 
   test "sets reply-to with digest email id" do
@@ -42,13 +42,11 @@ class DigestMailerTest < ActionMailer::TestCase
     assert_includes text, "-Garry"
   end
 
-  test "html part converts bare URLs to links and strips markdown links" do
+  test "html part converts article markdown links to titled anchor tags" do
     mail = DigestMailer.digest(@digest_email)
     html = mail.html_part.body.to_s
-    # Markdown [Housing Bill](url) is stripped to plain text "Housing Bill"
-    assert_includes html, "Housing Bill"
-    # Bare URL on next line becomes a clickable link (display text preserved)
-    assert_includes html, "garryslist.org/posts/housing</a>"
+    # Article markdown [Housing Bill](url) becomes a titled <a> tag
+    assert_includes html, "Housing Bill</a>"
     # Links are shortened to short URLs with attribution
     assert_includes html, 'href="https://short.test/'
   end

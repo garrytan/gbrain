@@ -250,7 +250,7 @@
           <h2>Transcript</h2>
           <div class="transcript-meta">
             <span><%= @media.full_transcript.split(/\s+/).size %> words</span>
-            <button class="copy-btn" onclick="copyText(this, 'transcript-block')">
+            <button class="copy-btn" data-copy-text="transcript-block">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
               Copy
             </button>
@@ -468,7 +468,11 @@
   </div>
 </div>
 
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
+  document.querySelectorAll('[data-copy-text]').forEach(function(btn) {
+    btn.addEventListener('click', function() { copyText(btn, btn.dataset.copyText); });
+  });
+
   function copyText(btn, blockId) {
     var block = document.getElementById(blockId);
     if (!block) return;

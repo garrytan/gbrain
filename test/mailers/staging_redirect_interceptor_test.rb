@@ -5,7 +5,7 @@ class StagingRedirectInterceptorTest < ActiveSupport::TestCase
     message = Mail::Message.new(
       to: "user@example.com",
       subject: "Welcome to Garry's List",
-      from: "garry@garryslist.org"
+      from: "garry@notify.localhost"
     )
 
     StagingRedirectInterceptor.delivering_email(message)
@@ -17,7 +17,7 @@ class StagingRedirectInterceptorTest < ActiveSupport::TestCase
     message = Mail::Message.new(
       to: "user@example.com",
       subject: "Welcome to Garry's List",
-      from: "garry@garryslist.org"
+      from: "garry@notify.localhost"
     )
 
     StagingRedirectInterceptor.delivering_email(message)
@@ -29,7 +29,7 @@ class StagingRedirectInterceptorTest < ActiveSupport::TestCase
     message = Mail::Message.new(
       to: ["user1@example.com", "user2@example.com"],
       subject: "Test",
-      from: "garry@garryslist.org"
+      from: "garry@notify.localhost"
     )
 
     StagingRedirectInterceptor.delivering_email(message)

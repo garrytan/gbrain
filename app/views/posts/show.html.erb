@@ -102,7 +102,7 @@
 
 <%# Embed scripts (Twitter, Instagram, TikTok, Threads) are loaded by the layout's
     turbo:load handler — do NOT add duplicate script tags here. %>
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
   // Detect failed tweet embeds and show fallbacks
   document.addEventListener('DOMContentLoaded', function() {
     // Wait for Twitter widgets to attempt to load
@@ -141,7 +141,7 @@
 <%= render "shared/email_popup" %>
 
 <%# Article view tracking — fires sendBeacon on page leave for logged-in users %>
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
   (function() {
     var startTime = Date.now();
     var postId = <%= @post.id %>;

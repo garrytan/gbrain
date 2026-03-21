@@ -55,9 +55,16 @@ module Authentication
       return Current.session if Current.session
 
       session_record = find_session_by_cookie
+      if session_record&.created_at&.< 30.days.ago
+        session_record.destroy
+        cookies.delete(CookieNames.session)
+        cookies.delete(CookieNames.admin)
+        return nil
+      end
       if session_record&.user&.blocked?
         session_record.destroy
         cookies.delete(CookieNames.session)
+        cookies.delete(CookieNames.admin)
         return nil
       end
 
@@ -106,9 +113,11 @@ module Authentication
       ip = real_client_ip
       user.sessions.create!(user_agent: request.user_agent, ip_address: ip).tap do |new_session|
         Current.session = new_session
-        cookies.signed.permanent[CookieNames.session] = { value: new_session.id, httponly: true, same_site: :lax }
+        cookies.signed[CookieNames.session] = { value: new_session.id, expires: 30.days.from_now, httponly: true, same_site: :lax }
         if user.admin?
-          cookies.signed.permanent[CookieNames.admin] = { value: user.id, httponly: true, same_site: :lax }
+          cookies.signed[CookieNames.admin] = { value: user.id, expires: 30.days.from_now, httponly: true, same_site: :lax }
+        else
+          cookies.delete(CookieNames.admin)
         end
 
         # IP tracking — must not break login if columns missing or error

@@ -13,7 +13,6 @@ class SendSeedEmailsJob < ApplicationJob
   queue_as :low
 
   RESEND_API_URL = "https://api.resend.com/emails".freeze
-  FROM_ADDRESS = "Garry Tan <garry@garryslist.org>".freeze
   DELAY_BETWEEN_SENDS = 1 # seconds, to avoid Resend's 2 req/s rate limit
   MAX_RETRIES_PER_EMAIL = 3
 
@@ -28,6 +27,7 @@ class SendSeedEmailsJob < ApplicationJob
     rendered = SpamTestEmailRenderer.render(email_type, mailreach_code: mailreach_code)
     @html = rendered[:html]
     @subject = rendered[:subject]
+    @from_address = from_address_for_type(email_type)
 
     # Store the rendered HTML so admins can preview exactly what was sent
     spam_test.update!(rendered_html: @html)
@@ -66,6 +66,17 @@ class SendSeedEmailsJob < ApplicationJob
 
   private
 
+  # Map email type to the from-address on the correct subdomain
+  def from_address_for_type(email_type)
+    category = case email_type
+    when "digest" then :marketing
+    when /^event_/ then :events
+    when "welcome", "outreach", "response" then :transactional
+    else :notifications
+    end
+    "Garry Tan <garry@#{AppConstants.email_domain(category)}>"
+  end
+
   def send_email(api_key, to_address)
     uri = URI(RESEND_API_URL)
     retries = 0
@@ -80,7 +91,7 @@ class SendSeedEmailsJob < ApplicationJob
       request["Authorization"] = "Bearer #{api_key}"
       request["Content-Type"] = "application/json"
       request.body = {
-        from: FROM_ADDRESS,
+        from: @from_address,
         to: to_address,
         subject: @subject,
         html: @html

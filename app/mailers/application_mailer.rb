@@ -1,5 +1,5 @@
 class ApplicationMailer < ActionMailer::Base
-  default from: "Garry's List <noreply@garryslist.org>"
+  default from: -> { "Garry's List <noreply@#{AppConstants.email_domain(:notifications)}>" }
   layout "mailer"
 
   # Read protocol from immutable Rails config, not ActionMailer::Base.default_url_options
@@ -35,5 +35,22 @@ class ApplicationMailer < ActionMailer::Base
       { user_id: user.id, email_type: email_type },
       expires_in: 90.days
     )
+  end
+
+  # Build from address for a specific email category subdomain
+  def from_address(category, display_name: "Garry's List", local_part: "noreply")
+    "#{display_name} <#{local_part}@#{AppConstants.email_domain(category)}>"
+  end
+
+  # Build from address using admin's local part on category subdomain.
+  # Falls back to garry@ if admin email isn't @garryslist.org.
+  def admin_from_address(admin, category:)
+    domain = AppConstants.email_domain(category)
+    if admin&.email_address&.ends_with?("@garryslist.org")
+      local = admin.email_address.split("@").first
+      "#{admin.name} <#{local}@#{domain}>"
+    else
+      "Garry Tan <garry@#{domain}>"
+    end
   end
 end

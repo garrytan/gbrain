@@ -468,6 +468,10 @@ bin/rails avatars:scrape
 # Backfill funnel snapshots (visitors/signups/applications per day from PostHog + DB)
 bin/rails funnel:backfill           # last 90 days (default)
 bin/rails "funnel:backfill[180]"    # custom range
+
+# Backfill retention snapshots (WAU sets per week for cohort retention matrix)
+bin/rails retention:backfill           # last 12 weeks (default)
+bin/rails "retention:backfill[24]"     # custom range
 ```
 
 ### Manual Digest Generation

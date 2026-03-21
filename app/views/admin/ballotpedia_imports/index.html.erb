@@ -39,7 +39,7 @@
         </thead>
         <tbody>
           <% @imports.each do |import| %>
-            <tr onclick="window.location='<%= admin_ballotpedia_import_path(import) %>'" style="cursor: pointer;" class="hover:bg-gray-50">
+            <tr data-nav-url="<%= admin_ballotpedia_import_path(import) %>" style="cursor: pointer;" class="hover:bg-gray-50">
               <td class="text-light" style="font-size: 13px;"><%= import.created_at.strftime("%b %-d, %Y %l:%M %p") %></td>
               <td><%= import.user.name || import.user.email_address %></td>
               <td><span class="font-medium"><%= import.urls.size %></span></td>
@@ -66,3 +66,11 @@
     </div>
   <% end %>
 </div>
+
+<script nonce="<%= content_security_policy_nonce %>">
+  document.querySelectorAll('[data-nav-url]').forEach(function(el) {
+    el.addEventListener('click', function(e) {
+      if (!e.target.closest('a,button')) window.location = this.dataset.navUrl;
+    });
+  });
+</script>

@@ -3,7 +3,7 @@
   <div style="padding: 6px 10px; margin-bottom: 8px; border-radius: 4px; font-size: 11px; <%= type == :alert ? 'background: #FFEBEE; color: #C62828; border: 1px solid #FFCDD2;' : 'background: #E8F5E9; color: #2E7D32; border: 1px solid #C8E6C9;' %>">
     <%= message %>
   </div>
-  <script>
+  <script nonce="<%= content_security_policy_nonce %>">
     // Auto-hide flash after 3 seconds
     setTimeout(function() {
       var flash = document.getElementById('permaslug-flash');

@@ -27,7 +27,7 @@
     <% end %>
   </div>
 </div>
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
   (function() {
     var url = <%= status_url.to_json %>;
     var activeStatuses = <%= raw active_statuses.to_json %>;

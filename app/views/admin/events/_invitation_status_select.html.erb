@@ -2,7 +2,7 @@
 <% status_class = { "confirmed" => "status-confirmed", "declined" => "status-declined", "awaiting_reply" => not_contacted ? "status-not-contacted" : "status-awaiting" }[status] %>
 <%= form_with url: update_invitation_status_admin_event_path(event), method: :patch do |f| %>
   <%= f.hidden_field :invitation_id, value: invitation_id %>
-  <select name="status" class="status-select <%= status_class %>" onchange="if(confirm('Change RSVP status?')){this.form.requestSubmit();this.disabled=true}else{this.value='<%= j(status) %>'}">
+  <select name="status" class="status-select <%= status_class %>" data-confirm-submit data-original-value="<%= j(status) %>">
     <% if not_contacted %>
       <option value="awaiting_reply" selected disabled>Not Contacted</option>
     <% else %>
@@ -11,4 +11,21 @@
     <option value="confirmed" <%= "selected" if status == "confirmed" %>>Confirmed</option>
     <option value="declined" <%= "selected" if status == "declined" %>>Declined</option>
   </select>
+  <script nonce="<%= content_security_policy_nonce %>">
+    (function() {
+      var form = document.querySelector('input[value="<%= j(invitation_id.to_s) %>"][name="invitation_id"]');
+      var sel = form ? form.closest('form').querySelector('[data-confirm-submit]') : null;
+      if (sel && !sel.dataset.listenerAttached) {
+        sel.dataset.listenerAttached = 'true';
+        sel.addEventListener('change', function() {
+          if (confirm('Change RSVP status?')) {
+            this.form.requestSubmit();
+            this.disabled = true;
+          } else {
+            this.value = this.getAttribute('data-original-value');
+          }
+        });
+      }
+    })();
+  </script>
 <% end %>

@@ -12,7 +12,7 @@ class EventMailerTest < ActionMailer::TestCase
   test "confirmation renders with event details" do
     email = EventMailer.confirmation(@invitation)
 
-    assert_equal ["garry@garryslist.org"], email.from
+    assert_equal ["garry@events.localhost"], email.from
     assert_equal [@user.email_address], email.to
     assert_equal "You're confirmed: #{@event.name}", email.subject
   end

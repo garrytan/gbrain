@@ -728,7 +728,8 @@
                   <%# Sent email preview %>
                   <div class="p-2 rounded" style="background: #F5F5F5;">
                     <div class="text-muted mb-1">Sent</div>
-                    <div style="white-space: pre-wrap; word-break: break-word;"><%= email.body&.gsub(/\{\{media:\d+\}\}/, '')&.gsub(/\[([^\]]+)\]\([^)]+\)/, '\1')&.gsub(/\*\*([^*]+)\*\*/, '\1')&.gsub(/__([^_]+)__/, '\1')&.truncate(300) %></div>
+                    <% stripped_body = email.body&.gsub(/\{\{media:\d+\}\}/, '')&.gsub(/\[([^\]]+)\]\([^)]+\)/, '\1')&.gsub(/\*\*([^*]+)\*\*/, '\1')&.gsub(/__([^_]+)__/, '\1') %>
+                    <div style="white-space: pre-wrap; word-break: break-word;"><%= stripped_body %></div>
                   </div>
 
                   <%# Replies %>

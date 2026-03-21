@@ -53,6 +53,12 @@ class Admin::DashboardController < Admin::BaseController
         rates: week[:rates]
       }
     end
+
+    # Member retention (cached 1h, past weeks from snapshots, current week live)
+    retention = RetentionService.dashboard_data
+    @current_wau = retention[:current_wau]
+    @wau_range = retention[:wau_range]
+    @retention_cohorts = retention[:cohorts]
   end
 
   private

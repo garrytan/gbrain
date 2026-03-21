@@ -21,7 +21,7 @@
       </thead>
       <tbody>
         <% @runs.each do |run| %>
-          <tr style="border-bottom: 1px solid var(--fog, #E8E5E0); cursor: pointer;" onclick="Turbo.visit('<%= admin_election_enrichment_run_path(@election, run) %>')">
+          <tr style="border-bottom: 1px solid var(--fog, #E8E5E0); cursor: pointer;" data-controller="clickable-row" data-action="click->clickable-row#click" data-clickable-row-url-value="<%= admin_election_enrichment_run_path(@election, run) %>">
             <td style="padding: 8px 12px;">#<%= run.id %></td>
             <td style="padding: 8px 12px;">
               <% status_colors = { "pending" => "#d97706", "generating" => "#2563eb", "ready_for_review" => "#059669", "failed" => "#dc2626" } %>

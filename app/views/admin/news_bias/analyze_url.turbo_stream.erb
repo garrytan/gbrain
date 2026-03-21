@@ -23,7 +23,7 @@
       <div style="padding: 20px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
           <div style="font-size: 14px; font-weight: 600;">New Publication</div>
-          <button type="button" onclick="this.closest('dialog').close()"
+          <button type="button" data-dialog-close
             style="background: none; border: none; font-size: 20px; cursor: pointer; color: var(--hills);">&times;</button>
         </div>
         <p style="font-size: 12px; color: var(--hills); margin-bottom: 12px;">
@@ -56,7 +56,7 @@
             </div>
           </div>
           <div style="display: flex; justify-content: flex-end; gap: 8px;">
-            <button type="button" onclick="this.closest('dialog').close()" class="btn btn-secondary">Cancel</button>
+            <button type="button" data-dialog-close class="btn btn-secondary">Cancel</button>
             <%= f.submit "Create & Analyze", class: "btn btn-primary" %>
           </div>
         <% end %>
@@ -64,8 +64,11 @@
     </dialog>
   <% end %>
   <%= turbo_stream.append "analyze-url-modal" do %>
-    <script>
-      document.getElementById("create-pub-dialog")?.showModal()
+    <script nonce="<%= content_security_policy_nonce %>">
+      document.getElementById("create-pub-dialog")?.showModal();
+      document.querySelectorAll('[data-dialog-close]').forEach(function(btn) {
+        btn.addEventListener('click', function() { this.closest('dialog').close(); });
+      });
     </script>
   <% end %>
 <% elsif @result == :error %>

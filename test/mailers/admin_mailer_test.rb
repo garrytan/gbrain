@@ -34,6 +34,11 @@ class AdminMailerTest < ActionMailer::TestCase
     )
   end
 
+  test "sends from notifications subdomain" do
+    email = AdminMailer.new_applicant_screened(@user)
+    assert_includes email.from.first, "@#{AppConstants.email_domain(:notifications)}"
+  end
+
   test "sends to all admins except admin@garryslist.org" do
     # admin_user fixture already has admin@garryslist.org — use it as the excluded admin
     excluded_admin = users(:admin_user)
@@ -71,10 +76,11 @@ class AdminMailerTest < ActionMailer::TestCase
     email = AdminMailer.new_applicant_screened(@user)
     html = email.html_part.body.to_s
 
-    # The review URL should always be https (regardless of which host is configured).
-    # Match any internal link (not x.com/linkedin.com which are external).
+    # Test that Rails-generated URLs (review link) use https.
+    # Exclude external links (x.com, linkedin) and the unsubscribe footer link
+    # which uses AppConstants.site_base_url (http://localhost:3000 in test env).
     internal_urls = html.scan(/href="(https?:\/\/[^"]*)"/).flatten
-      .reject { |url| url.include?("x.com") || url.include?("linkedin.com") }
+      .reject { |url| url.include?("x.com") || url.include?("linkedin.com") || url.include?("/account") }
     assert internal_urls.any?, "Email should contain internal links"
     internal_urls.each do |url|
       assert url.start_with?("https://"), "Expected https URL, got: #{url}"

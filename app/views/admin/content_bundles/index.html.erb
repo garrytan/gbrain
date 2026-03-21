@@ -10,21 +10,21 @@
   <%# Filters %>
   <div class="flex flex-wrap gap-3 mb-4">
     <%= form_with url: admin_content_bundles_path, method: :get, local: true, class: "flex flex-wrap gap-3" do %>
-      <select name="type" onchange="this.form.submit()">
+      <select name="type" data-auto-submit>
         <option value="">All Types</option>
         <% ContentBundle.bundle_types.keys.each do |type| %>
           <option value="<%= type %>" <%= params[:type] == type ? "selected" : "" %>><%= type.titleize %></option>
         <% end %>
       </select>
 
-      <select name="worthy" onchange="this.form.submit()">
+      <select name="worthy" data-auto-submit>
         <option value="">All Worthiness</option>
         <option value="true" <%= params[:worthy] == "true" ? "selected" : "" %>>Worthy</option>
         <option value="false" <%= params[:worthy] == "false" ? "selected" : "" %>>Not Worthy</option>
         <option value="nil" <%= params[:worthy] == "nil" ? "selected" : "" %>>Unevaluated</option>
       </select>
 
-      <select name="has_post" onchange="this.form.submit()">
+      <select name="has_post" data-auto-submit>
         <option value="">All</option>
         <option value="true" <%= params[:has_post] == "true" ? "selected" : "" %>>Has Post</option>
         <option value="false" <%= params[:has_post] == "false" ? "selected" : "" %>>No Post</option>
@@ -114,3 +114,9 @@
     </div>
   <% end %>
 </div>
+
+<script nonce="<%= content_security_policy_nonce %>">
+  document.querySelectorAll('[data-auto-submit]').forEach(function(el) {
+    el.addEventListener('change', function() { this.form.submit(); });
+  });
+</script>

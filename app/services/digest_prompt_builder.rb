@@ -49,11 +49,10 @@ class DigestPromptBuilder
     }
   }.freeze
 
-  def initialize(user_context:, posts:, special_instructions: nil, preferences_url: nil, apply_url: nil, frequency: "daily", writing_voice_id: nil)
+  def initialize(user_context:, posts:, special_instructions: nil, apply_url: nil, frequency: "daily", writing_voice_id: nil)
     @user_context = user_context
     @posts = posts
     @special_instructions = special_instructions
-    @preferences_url = preferences_url || "https://garryslist.org/account"
     @apply_url = apply_url
     @frequency = frequency
     @voice_override_id = writing_voice_id
@@ -264,7 +263,7 @@ class DigestPromptBuilder
         connection is natural. If not, just lead with the news angle. Don't force it.
         "This affects Bay Area residents" is worthless. "Your ADU fight in a nutshell."
         is gold.
-      - Then the **[Title](url)** link with bare URL on next line
+      - Then the **[Title](url)** link
       - MUST include at least one {{media:ID}} image from your #1 pick
       - Work the TLDR into your own words naturally
 
@@ -292,7 +291,7 @@ class DigestPromptBuilder
       no commentary. Do NOT drop any posts.
       - Underline section headers using __text__ notation: "__On housing__" not "**On housing**"
         Section headers must NOT end with colons: "__On housing__" not "__On housing:__"
-      - Bold link titles: **[Title](url)** with bare URL on next line
+      - Bold link titles: **[Title](url)**
 
       QUESTION (optional): Ask a question ONLY when something genuinely connects to
       what you know about this person. Keep questions SHORT. One sentence max.
@@ -301,13 +300,6 @@ class DigestPromptBuilder
       #{subscriber_pitch_section}SIGN-OFF (REQUIRED — never omit this):
       -Garry
       Founder, garryslist.org
-
-      PS here's the link if you want to change how often I email you: #{@preferences_url}
-
-      The sign-off block above is MANDATORY. Every email must end with exactly:
-      -Garry
-      Founder, garryslist.org
-      PS here's the link if you want to change how often I email you: #{@preferences_url}
     STRUCTURE
   end
 
@@ -327,31 +319,25 @@ class DigestPromptBuilder
       Your ADU fight in a nutshell. Wiener's SB 1234 eliminates single-family zoning statewide. Fourplexes by right everywhere.
 
       **[Scott Wiener's SB 1234 Would Eliminate Single-Family Zoning Statewide](https://garryslist.org/posts/sb-1234)**
-      https://garryslist.org/posts/sb-1234
 
       {{media:101}}
 
       SFUSD confirmed what you said about school funding. $100M shortfall, 12 schools may close.
 
       **[SFUSD Budget Crisis Deepens](https://garryslist.org/posts/sfusd-budget)**
-      https://garryslist.org/posts/sfusd-budget
 
       DA recall hit 50K signatures. Worth watching.
 
       **[DA Recall Hits 50K Signatures](https://garryslist.org/posts/da-recall)**
-      https://garryslist.org/posts/da-recall
 
       __On transit__
 
       **[BART Ridership Hits Post-Pandemic High](https://garryslist.org/posts/bart-ridership)**
-      https://garryslist.org/posts/bart-ridership
 
       What was the main pushback on the ADU? Parking or "neighborhood character"?
 
       -Garry
       Founder, garryslist.org
-
-      PS here's the link if you want to change how often I email you: https://garryslist.org/account
 
       **EXAMPLE 2** (education-focused user, teacher, no question, ~120 words):
 
@@ -362,29 +348,23 @@ class DigestPromptBuilder
       12 years teaching in the Bayview and now this. $100M shortfall, 12 schools on the chopping block.
 
       **[SFUSD Budget Crisis Deepens](https://garryslist.org/posts/sfusd-budget)**
-      https://garryslist.org/posts/sfusd-budget
 
       {{media:502}}
 
       Some good news. Governor bumped per-pupil spending 8%. Won't fix the structural mess but it's real money.
 
       **[Governor Signs Education Funding Bill](https://garryslist.org/posts/ed-funding)**
-      https://garryslist.org/posts/ed-funding
 
       Wiener's SB 1234 kills single-family zoning. Big for your district.
 
       **[SB 1234 Would Eliminate Single-Family Zoning](https://garryslist.org/posts/sb-1234)**
-      https://garryslist.org/posts/sb-1234
 
       __On public safety__
 
       **[DA Recall Hits 50K Signatures](https://garryslist.org/posts/da-recall)**
-      https://garryslist.org/posts/da-recall
 
       -Garry
       Founder, garryslist.org
-
-      PS here's the link if you want to change how often I email you: https://garryslist.org/account
     EXAMPLES
   end
 
@@ -419,7 +399,7 @@ class DigestPromptBuilder
       ## Format
       - Plain text only. No markdown headers (#, ##, ###). No italic.
       - **Bold** OK for section headers and link titles
-      - Links: **[Title](url)** with bare URL on next line
+      - Links: **[Title](url)**
       - Images: {{media:ID}} only for featured images of top stories
       - Subject line: punchy, specific, names a person or issue. NO em dashes (—). NO "here's why" or other banned phrases.
       - 65-160 words total. Under 100 is ideal.
@@ -509,7 +489,6 @@ class DigestPromptBuilder
       author_name: author_name,
       frequency: @frequency == "weekly" ? "weekly" : "daily",
       time_ref: @frequency == "weekly" ? "this week" : "today",
-      preferences_url: @preferences_url,
       subscriber_pitch: subscriber_pitch_section
     }
   end

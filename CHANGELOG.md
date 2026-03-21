@@ -793,11 +793,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Discovery UI enhancements** — "Why this article" purple badges (Groq classification reason), attribution confidence border colors (green=byline match, yellow=no byline, red=different author), venue result grouping ("Found N more articles at domain.com").
 - **RAG ingestion for writing samples** — `AnalyzeWritingSampleJob` now ingests writing samples into RAG via `ContentIngestionService` after voice analysis. Writing samples marked `garrylist_worthy: true` for eligibility.
 - **writing_samples:backfill_rag rake task** — Backfills RAG embeddings for existing writing samples with content but no chunks.
+- **Content Security Policy with nonces** — Enforce CSP across all layouts, replacing `unsafe-inline` with per-request nonces. All inline event handlers converted to `addEventListener` patterns.
+- **30-day absolute session expiry** — Sessions expire after 30 days server-side with cookie expiry to match. Replaces permanent cookies.
+- **E2E security tests** — Playwright tests for CSP enforcement and session expiry validation.
+- **Admin email stats dashboard** — New `/admin/email_stats` with deliverability metrics.
+- **Static unsubscribe footer** — HTML/text unsubscribe footer added to all mailer layouts, replacing LLM-generated PS footer.
 
 ### Changed
 - **WriterArticleDiscoveryService** — Complete rewrite with smart pipeline. URL heuristic pre-filter removes homepages, tag/category/author/search pages. Perplexity answer text parsed for per-article descriptions.
 - **GroqClusterService** — Refactored to include GroqApiClient concern, removing duplicated API client code. Error class now `GroqApiClient::Error` (was `GroqClusterService::Error`).
 - **VoiceSampleIngester** — Sets `garrylist_worthy: true` on writing sample ContentSources.
+- **Removed LLM-generated PS footer** — Email preference link moved from LLM prompt to static mailer footer for consistent deliverability.
+
+### Fixed
+- **Email deliverability** — Fresh `Resend::Mailer` per email to preserve `List-Unsubscribe` headers across batch sends.
+- **Inline event handlers blocked by CSP** — Converted all `onclick`, `onchange`, `onsubmit` handlers to use nonce-tagged `<script>` blocks or Stimulus controllers.
+- **iOS Safari sticky navbar** — Switched to fixed positioning for mobile Safari compatibility.
+- **MailReach import** — Fetch full test details with summary fallback and error tracking.
+- **Draft review E2E flakiness** — Controller-ready signal and retry logic to eliminate flaky tests.
+
+### Removed
+- **`preferences_url` parameter** — Removed from `DigestPromptBuilder` (no longer needed with static footer).
+
+### Changed
+- **Email subdomain isolation** — All outbound email now sends from purpose-specific subdomains (`mail.garryslist.org` for transactional, `news.garryslist.org` for marketing/digests, `events.garryslist.org` for event emails, `notify.garryslist.org` for notifications). Root domain stops sending. Each subdomain has independent sender reputation so spam complaints on one category don't affect delivery of others. Staging uses equivalent `.dev` subdomains.
 
 ## [1.18.4.0] - 2026-03-13
 

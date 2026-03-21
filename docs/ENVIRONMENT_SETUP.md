@@ -305,22 +305,38 @@ After deploying staging, configure these external services. All callback URLs us
 
 ### Resend (Email Delivery)
 
-Staging sends emails from `@garryslist.org` addresses (shared credentials with production). All recipients are redirected to `garry@garryslist.org` by `StagingRedirectInterceptor`. No separate Resend domain is needed for staging unless you want to send from `@garryslist.dev`.
+All outbound email sends from purpose-specific subdomains (not the root domain). Each subdomain isolates sender reputation so spam complaints on marketing emails don't affect transactional delivery.
 
-**Production domain setup (garryslist.org):**
+| Subdomain | Category | Mailers | From address |
+|-----------|----------|---------|-------------|
+| `mail.garryslist.org` | Transactional | MagicLinkMailer, PasswordsMailer | `noreply@mail.*` |
+| `news.garryslist.org` | Marketing | DigestMailer | `garry@news.*` |
+| `events.garryslist.org` | Events | EventMailer | `garry@events.*` |
+| `notify.garryslist.org` | Notifications | UserMailer, AdminMailer, CommentMailer | `noreply@notify.*` |
+
+Staging uses equivalent `.dev` subdomains (`mail.garryslist.dev`, `news.garryslist.dev`, etc.). All recipients are still redirected to `garry@garryslist.org` by `StagingRedirectInterceptor`.
+
+**Production subdomain setup:**
+
+For each of the 4 sending subdomains (`mail.garryslist.org`, `news.garryslist.org`, `events.garryslist.org`, `notify.garryslist.org`):
 
 1. Go to [Resend Dashboard](https://resend.com/domains) -> **Domains** -> **Add Domain**
-2. Enter `garryslist.org`
-3. Add the DNS records Resend provides:
+2. Enter the subdomain (e.g. `mail.garryslist.org`)
+3. Add the DNS records Resend provides for each subdomain:
 
 | Type | Name | Value | Purpose |
 |------|------|-------|---------|
-| TXT | `@` | `v=spf1 include:resend.dev include:_spf.google.com ~all` | SPF — authorizes Resend + Google to send |
-| CNAME | `resend._domainkey` | *(value from Resend dashboard)* | DKIM signing |
-| CNAME | `r2._domainkey` | *(value from Resend dashboard)* | DKIM signing (second key) |
-| TXT | `_dmarc` | `v=DMARC1; p=none;` | DMARC policy |
+| TXT | `mail` (or `news`, `events`, `notify`) | `v=spf1 include:resend.dev ~all` | SPF — authorizes Resend to send from subdomain |
+| CNAME | `resend._domainkey.mail` | *(value from Resend dashboard)* | DKIM signing |
+| CNAME | `r2._domainkey.mail` | *(value from Resend dashboard)* | DKIM signing (second key) |
+| TXT | `_dmarc.mail` | `v=DMARC1; p=quarantine;` | DMARC policy (quarantine) |
 
-4. Click **Verify** in Resend dashboard (may take a few minutes for DNS propagation)
+4. Repeat for all 4 subdomains
+5. Click **Verify** for each in Resend dashboard (may take a few minutes for DNS propagation)
+
+**Root domain (`garryslist.org`) no longer sends email.** Keep existing SPF/DKIM/DMARC records on the root domain for Google Workspace, but no new outbound mail routes through it.
+
+**Verify all subdomains:** Run `rake resend:debug` to confirm all 4 subdomains show as verified in Resend.
 5. Store in Rails credentials:
    ```yaml
    resend:
@@ -364,21 +380,20 @@ Resend sends ALL `email.received` events to ALL webhook endpoints. The controlle
 
 **Note:** Staging emails are all redirected to `hello+staging@garryslist.org` by the `StagingRedirectInterceptor`, but the reply-to address uses `reply.garryslist.dev` so replies route back to the staging webhook.
 
-**Optional: staging sending domain (garryslist.dev):**
+**Staging subdomain setup (garryslist.dev):**
 
-Only needed if you want staging to send from `@garryslist.dev` instead of `@garryslist.org`:
+Same process as production, but for `.dev` subdomains: `mail.garryslist.dev`, `news.garryslist.dev`, `events.garryslist.dev`, `notify.garryslist.dev`.
 
-1. Add `garryslist.dev` as a domain in [Resend Dashboard](https://resend.com/domains) -> **Domains** -> **Add Domain**
-2. Add DNS records to garryslist.dev:
+For each subdomain, add DNS records to garryslist.dev:
 
 | Type | Name | Value |
 |------|------|-------|
-| TXT | `@` | `v=spf1 include:resend.dev ~all` |
-| CNAME | `resend._domainkey` | *(from Resend dashboard)* |
-| CNAME | `r2._domainkey` | *(from Resend dashboard)* |
-| TXT | `_dmarc` | `v=DMARC1; p=none;` |
+| TXT | `mail` (or `news`, `events`, `notify`) | `v=spf1 include:resend.dev ~all` |
+| CNAME | `resend._domainkey.mail` | *(from Resend dashboard)* |
+| CNAME | `r2._domainkey.mail` | *(from Resend dashboard)* |
+| TXT | `_dmarc.mail` | `v=DMARC1; p=quarantine;` |
 
-3. Verify in Resend dashboard
+Verify all 4 in Resend dashboard.
 
 ## Credentials Summary
 

@@ -109,14 +109,12 @@ posts:
     user_channel_match: ["Housing", "SF Politics"]
 
 special_instructions: null
-preferences_url: "https://garryslist.org/account"
-
 expectations:
   - type: body_contains
     patterns:
       - "Hi Mike"
-      - "/-Garry/i"
-      - "PS"
+      - "Garry"
+      - "Founder, garryslist.org"
   - type: body_contains_any
     patterns:
       - "SB 1234"

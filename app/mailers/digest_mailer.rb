@@ -1,5 +1,5 @@
 class DigestMailer < ApplicationMailer
-  layout false # No standard mailer layout — digest looks like plain Gmail
+  layout "mailer_minimal" # Plain Gmail look with just the unsubscribe footer
 
   helper DigestMailerHelper
   include UserEmailHelper
@@ -12,7 +12,7 @@ class DigestMailer < ApplicationMailer
 
     mail(
       to: digest_email.user.email_address,
-      from: "Garry Tan <garry@garryslist.org>",
+      from: from_address(:marketing, display_name: "Garry Tan", local_part: "garry"),
       reply_to: digest_email.reply_to_address,
       subject: digest_email.subject
     ) do |format|

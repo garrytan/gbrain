@@ -42,7 +42,8 @@ class ResendDiagnosticServiceTest < ActiveSupport::TestCase
     config = ResendDiagnosticService::ENVIRONMENTS[:production]
     result = @service.check_environment(config, [], [])
 
-    assert_equal "garryslist.org", result[:sending_domain]
+    assert_kind_of Array, result[:sending_domains]
+    assert_equal 4, result[:sending_domains].length
     assert_equal "reply.garryslist.org", result[:reply_domain]
     assert result[:webhook_secret].key?(:present)
     assert result[:dns].key?(:has_mx)
@@ -50,9 +51,10 @@ class ResendDiagnosticServiceTest < ActiveSupport::TestCase
     assert_kind_of Array, result[:recent_emails]
   end
 
-  test "extract_resend_domains filters by sending and reply domain" do
+  test "extract_resend_domains filters by sending subdomains and reply domain" do
     all_domains = [
-      { "name" => "garryslist.org", "status" => "verified", "capabilities" => { "sending" => "enabled", "receiving" => "disabled" } },
+      { "name" => "mail.garryslist.org", "status" => "verified", "capabilities" => { "sending" => "enabled", "receiving" => "disabled" } },
+      { "name" => "news.garryslist.org", "status" => "verified", "capabilities" => { "sending" => "enabled", "receiving" => "disabled" } },
       { "name" => "reply.garryslist.org", "status" => "verified", "capabilities" => { "sending" => "enabled", "receiving" => "enabled" } },
       { "name" => "garryslist.dev", "status" => "verified", "capabilities" => { "sending" => "enabled", "receiving" => "enabled" } }
     ]
@@ -60,9 +62,10 @@ class ResendDiagnosticServiceTest < ActiveSupport::TestCase
     config = ResendDiagnosticService::ENVIRONMENTS[:production]
     result = @service.extract_resend_domains(config, all_domains)
 
-    assert_equal 2, result.length
+    assert_equal 3, result.length
     names = result.map { |d| d[:name] }
-    assert_includes names, "garryslist.org"
+    assert_includes names, "mail.garryslist.org"
+    assert_includes names, "news.garryslist.org"
     assert_includes names, "reply.garryslist.org"
     assert_not_includes names, "garryslist.dev"
   end
@@ -73,24 +76,27 @@ class ResendDiagnosticServiceTest < ActiveSupport::TestCase
     assert_equal "API unavailable", result[:error]
   end
 
-  test "extract_recent_emails filters by sending domain" do
+  test "extract_recent_emails filters by sending subdomains" do
     all_emails = [
-      { "from" => "noreply@garryslist.org", "to" => ["user@example.com"], "subject" => "Prod email", "last_event" => "delivered", "created_at" => "2026-02-18" },
-      { "from" => "noreply@garryslist.dev", "to" => ["user@example.com"], "subject" => "Staging email", "last_event" => "delivered", "created_at" => "2026-02-18" },
-      { "from" => "noreply@garryslist.org", "to" => ["other@example.com"], "subject" => "Prod email 2", "last_event" => "sent", "created_at" => "2026-02-17" }
+      { "from" => "noreply@mail.garryslist.org", "to" => ["user@example.com"], "subject" => "Prod transactional", "last_event" => "delivered", "created_at" => "2026-02-18" },
+      { "from" => "garry@news.garryslist.dev", "to" => ["user@example.com"], "subject" => "Staging digest", "last_event" => "delivered", "created_at" => "2026-02-18" },
+      { "from" => "garry@news.garryslist.org", "to" => ["other@example.com"], "subject" => "Prod digest", "last_event" => "sent", "created_at" => "2026-02-17" }
     ]
 
-    prod_emails = @service.extract_recent_emails("garryslist.org", all_emails)
+    prod_domains = ResendDiagnosticService::ENVIRONMENTS[:production][:sending_domains]
+    prod_emails = @service.extract_recent_emails(prod_domains, all_emails)
     assert_equal 2, prod_emails.length
-    assert_equal "Prod email", prod_emails.first[:subject]
+    assert_equal "Prod transactional", prod_emails.first[:subject]
 
-    staging_emails = @service.extract_recent_emails("garryslist.dev", all_emails)
+    staging_domains = ResendDiagnosticService::ENVIRONMENTS[:staging][:sending_domains]
+    staging_emails = @service.extract_recent_emails(staging_domains, all_emails)
     assert_equal 1, staging_emails.length
-    assert_equal "Staging email", staging_emails.first[:subject]
+    assert_equal "Staging digest", staging_emails.first[:subject]
   end
 
   test "extract_recent_emails returns error when API unavailable" do
-    result = @service.extract_recent_emails("garryslist.org", nil)
+    prod_domains = ResendDiagnosticService::ENVIRONMENTS[:production][:sending_domains]
+    result = @service.extract_recent_emails(prod_domains, nil)
     assert_equal "API unavailable", result[:error]
   end
 

@@ -23,12 +23,12 @@
         </thead>
         <tbody>
           <% @events.each do |event| %>
-            <tr style="cursor: pointer;" onclick="Turbo.visit('<%= admin_event_path(event) %>')">
+            <tr style="cursor: pointer;" data-turbo-nav-url="<%= admin_event_path(event) %>">
               <td class="font-medium text-primary"><%= event.name %></td>
               <td class="text-muted"><%= event.event_date&.strftime("%b %d, %Y %l:%M %p") %></td>
               <td class="text-muted"><%= event.capacity %></td>
               <td><%= event.confirmed_count %></td>
-              <td style="text-align: right;" onclick="event.stopPropagation();">
+              <td style="text-align: right;" data-stop-propagation>
                 <%= link_to "Edit", edit_admin_event_path(event), class: "link mr-3" %>
                 <%= button_to "Delete", admin_event_path(event), method: :delete, class: "link-danger", style: "display: inline; background: none; border: none; padding: 0; font: inherit; cursor: pointer;", data: { turbo_confirm: "Delete this event and all its invitations?" } %>
               </td>
@@ -39,3 +39,14 @@
     </div>
   <% end %>
 </div>
+
+<script nonce="<%= content_security_policy_nonce %>">
+  document.querySelectorAll('[data-turbo-nav-url]').forEach(function(el) {
+    el.addEventListener('click', function(e) {
+      if (!e.target.closest('a,button,[data-stop-propagation]')) Turbo.visit(this.dataset.turboNavUrl);
+    });
+  });
+  document.querySelectorAll('[data-stop-propagation]').forEach(function(el) {
+    el.addEventListener('click', function(e) { e.stopPropagation(); });
+  });
+</script>

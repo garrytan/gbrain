@@ -117,12 +117,15 @@ class ResendBatchSender
     end
   end
 
-  # Render all emails via ActionMailer and extract Resend API params
+  # Render all emails via ActionMailer and extract Resend API params.
+  # IMPORTANT: Create a fresh Resend::Mailer per email. The gem memoizes
+  # @unignored_headers on the instance (resend v1.0.0, mailer.rb:237),
+  # so reusing one instance caches stale header fields from email #1
+  # and loses per-email headers like List-Unsubscribe on emails #2+.
   def render_all(emails, mailer_method)
-    resend_mailer = Resend::Mailer.new({})
-
     emails.filter_map do |email|
       mail_message = mailer_method.call(email)
+      resend_mailer = Resend::Mailer.new({})
       params = resend_mailer.build_resend_params(mail_message)
       apply_staging_redirect!(params)
       { email: email, params: params, mail_message: mail_message }

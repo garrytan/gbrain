@@ -2,7 +2,7 @@
   <h1 class="text-xl font-semibold mb-4">Dashboard</h1>
 
   <%# Stats Cards %>
-  <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-6">
+  <div class="grid grid-cols-2 lg:grid-cols-6 gap-3 mb-6">
     <div class="stat-card">
       <div class="text-muted text-xs mb-1">Total Users</div>
       <div class="stat-value"><%= @total_users %></div>
@@ -22,6 +22,23 @@
     <div class="stat-card">
       <div class="text-muted text-xs mb-1">Published Posts</div>
       <div class="stat-value stat-value-blue"><%= @published_posts %></div>
+    </div>
+    <div class="stat-card">
+      <div class="text-muted text-xs mb-1">Weekly Active Users
+        <span style="cursor: pointer; opacity: 0.7; position: relative; display: inline-block;"
+              data-controller="toggle-tip" data-action="click->toggle-tip#toggle">ⓘ
+          <span data-toggle-tip-target="tip" class="info-tip" style="display:none; position:absolute; left:0; top:1.4em; background:#334155; color:#fff; padding:8px 12px; border-radius:6px; font-size:11px; white-space:nowrap; z-index:10; font-weight:normal; line-height:1.5;">
+            Any user who did one of these in the last 7 days:<br>
+            · Read an article for 60s+<br>
+            · Sent a chat message<br>
+            · Confirmed for an event<br>
+            · Posted a comment<br>
+            · Replied to a digest
+          </span>
+        </span>
+      </div>
+      <div class="stat-value"><%= @current_wau %></div>
+      <div class="text-muted" style="font-size: 10px;"><%= @wau_range %></div>
     </div>
   </div>
 
@@ -121,20 +138,20 @@
             <span class="text-xs text-muted"><%= stage[:rate] ? "#{stage[:rate]}%" : "&mdash;".html_safe %></span>
           </div>
         <% end %>
-        <div class="stat-card flex-1 text-center" data-funnel-stage="<%= stage[:key] %>">
+        <div class="stat-card flex-1 text-center" data-funnel-stage="<%= stage[:key] %>"<%= ' data-controller="funnel-channel"'.html_safe if stage[:key] == "signups" %>>
           <div class="stat-label">
             <%= stage[:label] %>
             <% if stage[:key] == "signups" %>
               <span style="cursor: pointer; opacity: 0.7; position: relative; display: inline-block;"
-                    onclick="var t=this.querySelector('.info-tip'); t.style.display=t.style.display==='none'?'block':'none'">ⓘ
-                <span class="info-tip" style="display:none; position:absolute; left:50%; transform:translateX(-50%); top:1.4em; background:#334155; color:#fff; padding:6px 10px; border-radius:6px; font-size:12px; white-space:nowrap; z-index:10; font-weight:normal;">
-                  Channel breakdown only applies to data starting 3/5/2026
+                    data-controller="toggle-tip" data-action="click->toggle-tip#toggle">ⓘ
+                <span data-toggle-tip-target="tip" class="info-tip" style="display:none; position:absolute; left:50%; transform:translateX(-50%); top:1.4em; background:#334155; color:#fff; padding:6px 10px; border-radius:6px; font-size:12px; white-space:nowrap; z-index:10; font-weight:normal;">
+                  Channel breakdown only applies to data starting 3/10/2026
                 </span>
               </span>
             <% end %>
           </div>
           <% if stage[:key] == "signups" %>
-            <select onchange="document.getElementById('onboarding_funnel').src = this.value" class="channel-select" data-channel-select>
+            <select data-action="change->funnel-channel#navigate" class="channel-select" data-channel-select>
               <% [
                 [nil, "All channels"],
                 ["email_grabber", "Email Grabber"],
@@ -183,5 +200,137 @@
       </div>
     </div>
     <% end %>
+  </div>
+
+  <%# User Retention Cohort Matrix (all signed-up users, not just members) %>
+  <div class="mt-6">
+    <div data-controller="retention-tabs">
+    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px;">
+      <h2 class="text-sm font-semibold" style="margin: 0;">User Retention
+        <span style="cursor: pointer; opacity: 0.7; position: relative; display: inline-block;"
+              data-controller="toggle-tip" data-action="click->toggle-tip#toggle">ⓘ
+          <span data-toggle-tip-target="tip" class="info-tip" style="display:none; position:absolute; left:50%; transform:translateX(-50%); top:1.4em; background:#334155; color:#fff; padding:6px 10px; border-radius:6px; font-size:12px; white-space:nowrap; z-index:10; font-weight:normal;">
+            All users who created an account, not just approved members
+          </span>
+        </span>
+      </h2>
+      <% if @retention_cohorts.present? %>
+        <div style="display: inline-flex; background: var(--fog); border-radius: 6px; padding: 2px; gap: 2px;">
+          <button data-retention-tabs-target="chartBtn" data-action="click->retention-tabs#showChart"
+                  class="btn btn-tab-active" style="font-size: 11px; padding: 3px 10px; border-radius: 4px; cursor: pointer;">Chart</button>
+          <button data-retention-tabs-target="tableBtn" data-action="click->retention-tabs#showTable"
+                  class="btn btn-tab" style="font-size: 11px; padding: 3px 10px; border-radius: 4px; cursor: pointer;">Table</button>
+        </div>
+      <% end %>
+    </div>
+
+    <% if @retention_cohorts.present? %>
+      <%
+        max_cols = @retention_cohorts.map { |c| c[:retention].size }.max
+        chart_w = 600
+        chart_h = 240
+        pad_l = 40
+        pad_r = 90
+        pad_t = 10
+        pad_b = 25
+        plot_w = chart_w - pad_l - pad_r
+        plot_h = chart_h - pad_t - pad_b
+        max_weeks = @retention_cohorts.map { |c| c[:retention].size }.max - 1
+      %>
+
+      <%# Chart view (default) %>
+      <div id="retention-chart" data-retention-tabs-target="chart" style="display: block;">
+        <% if max_weeks > 0 %>
+          <svg viewBox="0 0 <%= chart_w %> <%= chart_h %>" style="width: 100%; height: auto; max-height: 260px;" xmlns="http://www.w3.org/2000/svg">
+            <%# Grid lines and Y-axis labels %>
+            <% [0, 25, 50, 75, 100].each do |pct| %>
+              <% y = pad_t + plot_h - (pct / 100.0 * plot_h) %>
+              <line x1="<%= pad_l %>" y1="<%= y %>" x2="<%= pad_l + plot_w %>" y2="<%= y %>" stroke="#e5e7eb" stroke-width="0.5" />
+              <text x="<%= pad_l - 5 %>" y="<%= y + 3 %>" text-anchor="end" fill="#9ca3af" font-size="9"><%= pct %>%</text>
+            <% end %>
+
+            <%# X-axis labels %>
+            <% (0..max_weeks).each do |w| %>
+              <% x = pad_l + (w.to_f / max_weeks * plot_w) %>
+              <text x="<%= x %>" y="<%= pad_t + plot_h + 15 %>" text-anchor="middle" fill="#9ca3af" font-size="9">W<%= w %></text>
+            <% end %>
+
+            <%# Cohort lines — newer cohorts are brighter/more opaque %>
+            <% total = @retention_cohorts.size %>
+            <% @retention_cohorts.each_with_index do |cohort, idx| %>
+              <%
+                # Recency: 0.0 (oldest) → 1.0 (newest)
+                recency = total > 1 ? idx.to_f / (total - 1) : 1.0
+                # Opacity ramps from 0.2 (oldest) to 1.0 (newest)
+                opacity = (0.2 + recency * 0.8).round(2)
+                # Stroke width ramps from 1.0 to 2.5
+                sw = (1.0 + recency * 1.5).round(1)
+                color = "#0891b2"
+                points = cohort[:retention].each_with_index.map do |pct, w|
+                  x = pad_l + (w.to_f / max_weeks * plot_w)
+                  y = pad_t + plot_h - (pct / 100.0 * plot_h)
+                  "#{x.round(1)},#{y.round(1)}"
+                end.join(" ")
+              %>
+              <polyline points="<%= points %>" fill="none" stroke="<%= color %>" stroke-width="<%= sw %>" stroke-linejoin="round" opacity="<%= opacity %>" />
+              <%
+                last_w = cohort[:retention].size - 1
+                last_pct = cohort[:retention].last
+                end_x = pad_l + (last_w.to_f / max_weeks * plot_w)
+                end_y = pad_t + plot_h - (last_pct / 100.0 * plot_h)
+              %>
+              <circle cx="<%= end_x.round(1) %>" cy="<%= end_y.round(1) %>" r="<%= sw %>" fill="<%= color %>" opacity="<%= opacity %>" />
+              <text x="<%= (end_x + 6).round(1) %>" y="<%= (end_y + 3).round(1) %>" fill="<%= color %>" font-size="8" font-weight="500" opacity="<%= opacity %>"><%= cohort[:week_label] %></text>
+            <% end %>
+          </svg>
+        <% end %>
+      </div>
+
+      <%# Table view (hidden by default) %>
+      <div id="retention-table" data-retention-tabs-target="table" style="display: none; overflow-x: auto;">
+        <table style="font-size: 12px; border-collapse: collapse; width: 100%;">
+          <thead>
+            <tr style="border-bottom: 1px solid var(--fog-dark);">
+              <th style="text-align: left; padding: 4px 8px; color: var(--earth-mid); font-weight: 600;">Cohort</th>
+              <th style="text-align: right; padding: 4px 8px; color: var(--earth-mid); font-weight: 600;">WAU</th>
+              <% (1...max_cols).each do |i| %>
+                <th style="text-align: center; padding: 4px 6px; color: var(--earth-mid); font-weight: 600;">W<%= i %></th>
+              <% end %>
+            </tr>
+          </thead>
+          <tbody>
+            <% @retention_cohorts.each do |cohort| %>
+              <tr style="border-bottom: 1px solid var(--fog-dark);">
+                <td style="padding: 4px 8px; color: var(--earth-dark); white-space: nowrap;"><%= cohort[:week_label] %></td>
+                <td style="padding: 4px 8px; text-align: right; color: var(--hills);"><%= cohort[:wau_count] %></td>
+                <% (1...max_cols).each do |i| %>
+                  <% pct = cohort[:retention][i] %>
+                  <%
+                    if pct
+                      t = pct / 100.0
+                      if t >= 0.5
+                        g = (t - 0.5) * 2
+                        bg = "rgba(22, 163, 74, #{(g * 0.25).round(2)})"
+                        fg = g > 0.3 ? "#15803d" : "var(--earth-mid)"
+                      else
+                        r = (0.5 - t) * 2
+                        bg = "rgba(225, 29, 72, #{(r * 0.2).round(2)})"
+                        fg = r > 0.3 ? "#be123c" : "var(--earth-mid)"
+                      end
+                    end
+                  %>
+                  <td style="padding: 4px 6px; text-align: center;<%= " background: #{bg}; color: #{fg};" if pct %>">
+                    <%= pct ? "#{pct}%" : "" %>
+                  </td>
+                <% end %>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    <% else %>
+      <p class="text-sm text-muted">No retention data yet. Run <code>bin/rails retention:backfill</code> to populate.</p>
+    <% end %>
+    </div>
   </div>
 </div>

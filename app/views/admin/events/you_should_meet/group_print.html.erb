@@ -80,7 +80,7 @@
 
 <div class="print-page">
   <div class="no-print" style="margin-bottom: 24px;">
-    <button onclick="window.print()" class="btn btn-primary">Print / Save as PDF</button>
+    <button data-print-page class="btn btn-primary">Print / Save as PDF</button>
     <%= link_to "Back", admin_event_you_should_meet_path(@event), class: "btn btn-secondary", style: "margin-left: 8px;" %>
   </div>
 
@@ -136,3 +136,8 @@
     </div>
   <% end %>
 </div>
+
+<script nonce="<%= content_security_policy_nonce %>">
+  var printBtn = document.querySelector('[data-print-page]');
+  if (printBtn) printBtn.addEventListener('click', function() { window.print(); });
+</script>

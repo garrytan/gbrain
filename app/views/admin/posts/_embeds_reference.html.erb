@@ -205,7 +205,7 @@
           <% embed_code = media.respond_to?(:virtual_youtube?) && media.virtual_youtube? ? "{{youtube:#{media.source_url}}}" : "{{media:#{media.id}}}" %>
           <% is_video = media.media_type.in?(%w[video animated_gif]) || (media.respond_to?(:virtual_youtube?) && media.virtual_youtube?) %>
           <% description = media.visual_description.presence || media.extracted_text.presence %>
-          <div class="embed-thumb" data-embed-code="<%= embed_code %>" onclick="embedThumbCopy(this)">
+          <div class="embed-thumb" data-embed-code="<%= embed_code %>" data-embed-thumb-copy>
             <div class="embed-thumb-img-wrap">
               <% if media.media_type.in?(%w[photo pdf_page pdf_chart uploaded_image]) || (media.respond_to?(:virtual_youtube?) && media.virtual_youtube?) %>
                 <%= image_tag media.display_image_url, loading: "lazy" rescue nil %>
@@ -253,7 +253,7 @@
           <% tweet_embed = "{{tweet:#{tweet_url}}}" %>
           <% handle = source.metadata&.dig("author_username") || "?" %>
           <% author_name = source.author || source.metadata&.dig("author_name") || "Unknown" %>
-          <div class="embed-row" data-embed-code="<%= tweet_embed %>" onclick="embedRowCopy(this)">
+          <div class="embed-row" data-embed-code="<%= tweet_embed %>" data-embed-row-copy>
             <div class="embed-row-icon">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z"/></svg>
             </div>
@@ -286,7 +286,7 @@
       <div style="margin-top: 4px;">
         <% yt_sources.each do |source| %>
           <% yt_embed = "{{youtube:#{source.source_url}}}" %>
-          <div class="embed-row" data-embed-code="<%= yt_embed %>" onclick="embedRowCopy(this)">
+          <div class="embed-row" data-embed-code="<%= yt_embed %>" data-embed-row-copy>
             <div class="embed-row-icon" style="color: #dc2626;">
               <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
             </div>
@@ -308,7 +308,15 @@
   <% end %>
 </div>
 
-<script>
+<script nonce="<%= content_security_policy_nonce %>">
+  /* ═══ Bind click listeners ═══ */
+  document.querySelectorAll('[data-embed-thumb-copy]').forEach(function(el) {
+    el.addEventListener('click', function() { embedThumbCopy(el); });
+  });
+  document.querySelectorAll('[data-embed-row-copy]').forEach(function(el) {
+    el.addEventListener('click', function() { embedRowCopy(el); });
+  });
+
   /* ═══ Copy handlers ═══ */
   function embedThumbCopy(el) {
     if (el.classList.contains('copied')) return;

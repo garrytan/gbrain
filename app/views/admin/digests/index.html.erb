@@ -4,12 +4,12 @@
     <h1 class="text-xl font-semibold">Email Digests</h1>
     <div class="flex items-center gap-3">
       <%= form_with url: admin_digests_path, method: :get, local: true do %>
-        <select name="filter" onchange="this.form.submit()" style="padding: 6px 10px; border: 1px solid var(--color-fog-dark); border-radius: 4px; font-size: 13px;">
+        <select name="filter" data-digest-filter-select style="padding: 6px 10px; border: 1px solid var(--color-fog-dark); border-radius: 4px; font-size: 13px;">
           <option value="active" <%= "selected" if @filter == "active" %>>Active</option>
           <option value="archived" <%= "selected" if @filter == "archived" %>>Archived</option>
         </select>
       <% end %>
-      <button onclick="document.getElementById('generate-modal').style.display='flex'" class="admin-btn admin-btn--primary" style="white-space: nowrap;">
+      <button data-digest-open-modal class="admin-btn admin-btn--primary" style="white-space: nowrap;">
         Generate New Digest
       </button>
     </div>
@@ -179,7 +179,7 @@
 <div id="generate-modal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 50; align-items: center; justify-content: center; padding: 16px;">
   <div style="background: white; border-radius: 8px; padding: 24px; max-width: 480px; width: 100%;">
     <h2 style="font-size: 18px; font-weight: 600; margin-bottom: 16px;">Generate New Digest</h2>
-    <%= form_with url: admin_digests_path, method: :post, local: true, html: { onsubmit: "var btn=this.querySelector('[data-generate-btn]'); btn.disabled=true; btn.querySelector('.btn-label').style.display='none'; btn.querySelector('.btn-spinner').style.display='inline-block';" } do |f| %>
+    <%= form_with url: admin_digests_path, method: :post, local: true, html: { data: { digest_generate_form: true } } do |f| %>
       <div style="margin-bottom: 12px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Frequency</label>
         <select name="frequency" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
@@ -221,8 +221,7 @@
       </div>
       <div style="margin-bottom: 12px;">
         <label style="display: flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer;">
-          <input type="checkbox" id="limit-checkbox"
-                 onchange="var inp=document.getElementById('limit-input'); inp.disabled=!this.checked; if(!this.checked) inp.value='50';">
+          <input type="checkbox" id="limit-checkbox" data-digest-limit-checkbox>
           Generate the first
           <input type="number" id="limit-input" name="limit" value="50" min="1" max="9999" disabled
                  style="width: 70px; padding: 4px 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; text-align: center;">
@@ -237,7 +236,7 @@
         <textarea name="special_instructions" rows="3" placeholder="Extra context for the AI (e.g. 'Focus on housing this week')" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; resize: vertical;"></textarea>
       </div>
       <div style="display: flex; justify-content: flex-end; gap: 8px;">
-        <button type="button" onclick="document.getElementById('generate-modal').style.display='none'" class="admin-btn">Cancel</button>
+        <button type="button" data-digest-close-modal class="admin-btn">Cancel</button>
         <button type="submit" data-generate-btn class="admin-btn admin-btn--primary" style="min-width: 110px;">
           <span class="btn-label">Generate</span>
           <span class="btn-spinner" style="display: none;">
@@ -252,3 +251,41 @@
     <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
   </div>
 </div>
+
+<script nonce="<%= content_security_policy_nonce %>">
+  // Filter dropdown auto-submit
+  var filterSelect = document.querySelector('[data-digest-filter-select]');
+  if (filterSelect) filterSelect.addEventListener('change', function() { this.form.submit(); });
+
+  // Generate modal open/close
+  var modal = document.getElementById('generate-modal');
+  var openBtn = document.querySelector('[data-digest-open-modal]');
+  var closeBtn = document.querySelector('[data-digest-close-modal]');
+  if (openBtn && modal) openBtn.addEventListener('click', function() { modal.style.display = 'flex'; });
+  if (closeBtn && modal) closeBtn.addEventListener('click', function() { modal.style.display = 'none'; });
+
+  // Limit checkbox toggles limit input
+  var limitCb = document.querySelector('[data-digest-limit-checkbox]');
+  var limitInput = document.getElementById('limit-input');
+  if (limitCb && limitInput) {
+    limitCb.addEventListener('change', function() {
+      limitInput.disabled = !this.checked;
+      if (!this.checked) limitInput.value = '50';
+    });
+  }
+
+  // Generate form submit loading state
+  var genForm = document.querySelector('[data-digest-generate-form]');
+  if (genForm) {
+    genForm.addEventListener('submit', function() {
+      var btn = this.querySelector('[data-generate-btn]');
+      if (btn) {
+        btn.disabled = true;
+        var label = btn.querySelector('.btn-label');
+        var spinner = btn.querySelector('.btn-spinner');
+        if (label) label.style.display = 'none';
+        if (spinner) spinner.style.display = 'inline-block';
+      }
+    });
+  }
+</script>
