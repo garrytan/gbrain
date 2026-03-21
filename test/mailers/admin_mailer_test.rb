@@ -71,9 +71,10 @@ class AdminMailerTest < ActionMailer::TestCase
     email = AdminMailer.new_applicant_screened(@user)
     html = email.html_part.body.to_s
 
-    # All internal links should be https, never http
+    # The review URL should always be https (regardless of which host is configured).
+    # Match any internal link (not x.com/linkedin.com which are external).
     internal_urls = html.scan(/href="(https?:\/\/[^"]*)"/).flatten
-      .select { |url| url.include?("example.com") } # test env host
+      .reject { |url| url.include?("x.com") || url.include?("linkedin.com") }
     assert internal_urls.any?, "Email should contain internal links"
     internal_urls.each do |url|
       assert url.start_with?("https://"), "Expected https URL, got: #{url}"

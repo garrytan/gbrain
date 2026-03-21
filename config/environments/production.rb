@@ -96,11 +96,10 @@ Rails.application.configure do
   config.active_record.attributes_for_inspect = [:id]
 
   # Enable DNS rebinding protection and other `Host` header attacks.
-  # config.hosts = [
-  #   "example.com",     # Allow requests from example.com
-  #   /.*\.example\.com/ # Allow requests from subdomains like `www.example.com`
-  # ]
-  #
-  # Skip DNS rebinding protection for the default health check endpoint.
-  # config.host_authorization = { exclude: ->(request) { request.path == "/up" } }
+  config.hosts = ["garryslist.org", /.*\.garryslist\.org/, "gli.st"]
+  # Skip host validation for Fly.io health checks (internal Host header).
+  config.host_authorization = { exclude: ->(request) { request.path == "/up" } }
+
+  # HSTS: 2 years + subdomains + preload flag for HSTS preload list eligibility.
+  config.ssl_options = { hsts: { max_age: 2.years.to_i, subdomains: true, preload: true } }
 end

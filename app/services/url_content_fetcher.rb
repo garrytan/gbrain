@@ -578,7 +578,7 @@ class UrlContentFetcher
   end
 
   def update_source_with_article_data(result)
-    merged_metadata = (@source.metadata || {}).merge(
+    merged_metadata = (@source.metadata || {}).symbolize_keys.merge(
       description: result[:description],
       og_image: result[:og_image],
       author: result[:author],

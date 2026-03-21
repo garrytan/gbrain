@@ -80,4 +80,12 @@ Rails.application.configure do
 
   # Only use :id for inspections in production.
   config.active_record.attributes_for_inspect = [:id]
+
+  # Enable DNS rebinding protection and other `Host` header attacks.
+  config.hosts = ["garryslist-staging.fly.dev", "garryslist.dev", /.*\.garryslist\.dev/, "garryslist.org", /.*\.garryslist\.org/, "gli.st"]
+  # Skip host validation for Fly.io health checks (internal Host header).
+  config.host_authorization = { exclude: ->(request) { request.path == "/up" } }
+
+  # HSTS: 2 years + subdomains + preload flag for HSTS preload list eligibility.
+  config.ssl_options = { hsts: { max_age: 2.years.to_i, subdomains: true, preload: true } }
 end

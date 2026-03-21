@@ -14,9 +14,36 @@ class CspViolationsController < ApplicationController
       {}
     end
 
-    violation = report["csp-report"] || report
+    violation = report.is_a?(Hash) ? (report["csp-report"] || report) : {}
     Rails.logger.info("[CSP Violation] #{violation.to_json}")
 
+    if violation.is_a?(Hash) && violation["violated-directive"].present? && !extension_noise?(violation)
+      Sentry.capture_message(
+        "[CSP Violation] #{violation['violated-directive']}",
+        level: :warning,
+        extra: redact_urls(violation.slice("document-uri", "violated-directive", "blocked-uri", "source-file", "line-number"))
+      )
+    end
+
     head :no_content
+  end
+
+  private
+
+  def extension_noise?(violation)
+    blocked = violation["blocked-uri"].to_s
+    blocked.start_with?("chrome-extension://", "moz-extension://", "safari-extension://", "safari-web-extension://")
+  end
+
+  # Strip path/query from URLs that may contain tokens (magic links, RSVP, etc.)
+  def redact_urls(fields)
+    %w[document-uri source-file].each do |key|
+      next unless fields[key].present?
+      uri = URI.parse(fields[key])
+      fields[key] = "#{uri.scheme}://#{uri.host}#{uri.path.gsub(/\/[a-zA-Z0-9_-]{20,}/, '/[REDACTED]')}"
+    rescue URI::InvalidURIError
+      fields[key] = "[invalid-uri]"
+    end
+    fields
   end
 end

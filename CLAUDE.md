@@ -6,7 +6,7 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 
 ## Critical Safety Rails
 
-**Fly.io:** `fly.toml` points to **PRODUCTION**. EVERY staging command MUST use `--app garryslist-staging`. Verify `--app` before ANY destructive `fly` command. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+**Fly.io:** `fly.toml` points to **PRODUCTION**. EVERY staging command MUST use `--app garryslist-staging`. Verify `--app` before ANY destructive `fly` command. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). **To deploy to staging, use `bin/deploy-staging`** (uses `fly.staging.toml` which sets `RAILS_ENV=staging`). NEVER use bare `fly deploy --app garryslist-staging` — it uses `fly.toml` which has `RAILS_ENV=production` and will break staging.
 
 **S3/CloudFront:** All media URLs MUST go through CloudFront — NEVER use `s3_url`, always `public_url` or `cdn_url`. See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 

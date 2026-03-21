@@ -77,6 +77,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **Pre-generate decision email at application time** — v2 applicants now get both the outreach email and the welcome/decision email generated when they apply, so the Decision tab has content immediately.
 - **Tab memory persists across navigation** — Switching to the Decision tab and navigating away now remembers your choice via sessionStorage instead of resetting to Inbox.
+- **Host header validation** — `config.hosts` enabled in production and staging, preventing host header injection and DNS rebinding attacks. Allows garryslist.org, *.garryslist.org, and gli.st; excludes `/up` for Fly.io health checks
+- **CSP violation capture to Sentry** — Violations now sent to Sentry as searchable warning events (prerequisite for future CSP enforcement). Previously logged only to Rails.logger where they rotated away
+- **Explicit HSTS configuration** — 2-year max-age with subdomains and preload flag, enabling HSTS preload list submission
 
 ### Fixed
 - **Eval logger boot error** — Fixed `Rails.root` eager load in `eval_logger.rb` by switching to lazy initialization.

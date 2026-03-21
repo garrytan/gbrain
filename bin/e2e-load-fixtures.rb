@@ -42,7 +42,7 @@ conn = ActiveRecord::Base.connection
 
 # Tables that accumulate data between E2E runs but don't have fixture files.
 # Without explicit truncation, stale rows from crashed/previous runs cause flaky tests.
-extra_tables_to_truncate = %w[comments admin_audit_events chat_conversations chat_messages draft_comments]
+extra_tables_to_truncate = %w[comments admin_audit_events chat_conversations chat_messages draft_comments identity_blocks]
 
 conn.disable_referential_integrity do
   (fixtures_to_load + extra_tables_to_truncate).each do |table|
