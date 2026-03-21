@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html class="h-full">
+<head>
+  <title><%= content_for?(:title) ? yield(:title) : "Meetings — Garry's List" %></title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <%= csrf_meta_tags %>
+  <%= csp_meta_tag %>
+  <%= stylesheet_link_tag "application", "data-turbo-track": "reload" %>
+  <%= javascript_importmap_tags %>
+</head>
+<body class="h-full bg-white text-earth-dark font-body">
+  <%= yield %>
+</body>
+</html>

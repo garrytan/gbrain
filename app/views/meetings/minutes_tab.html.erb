@@ -1,0 +1,5 @@
+<%= turbo_frame_tag "feed-content", class: "flex-1 min-h-0 flex flex-col overflow-hidden" do %>
+  <div class="flex-1 min-h-0 overflow-y-auto">
+    <%= render "city_chat/feed", feed: @feed %>
+  </div>
+<% end %>

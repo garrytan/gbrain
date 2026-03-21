@@ -1,0 +1,141 @@
+<div class="flex flex-col md:flex-row h-full overflow-hidden">
+  <%# Video — full left side on desktop, top on mobile %>
+  <% if @broadcast&.watchable? %>
+    <div class="flex-shrink-0 md:flex-1 flex flex-col md:min-h-0 bg-black h-[30vh] md:h-auto">
+      <video
+        data-controller="hls-player"
+        data-hls-player-url-value="<%= @broadcast.video_url %>"
+        class="w-full h-full object-contain"
+        autoplay
+        muted
+        playsinline
+        controls
+      ></video>
+    </div>
+  <% end %>
+
+  <%# Right panel %>
+  <div class="flex-1 min-h-0 md:flex-none md:w-[28rem] flex flex-col bg-white" data-controller="city-chat" data-city-chat-poll-url-value="<%= messages_meeting_path(@meeting) %>">
+
+    <%# Now Discussing %>
+    <% active_item = @meeting.active_agenda_item %>
+    <div class="flex-shrink-0 bg-earth-dark text-white px-5 py-3">
+      <div class="flex items-center gap-2 mb-1">
+        <% body_label = @meeting.display_body_name %>
+        <% if @broadcast&.live? %>
+          <span class="inline-block w-2 h-2 rounded-full bg-red-500 animate-pulse flex-shrink-0"></span>
+          <span class="text-xs font-bold uppercase tracking-widest text-red-400"><%= body_label %></span>
+        <% else %>
+          <span class="text-xs font-bold uppercase tracking-widest text-water-light"><%= body_label %></span>
+        <% end %>
+      </div>
+      <% if active_item %>
+        <p class="font-display text-lg text-white leading-snug">Item <%= active_item.number %> — <%= active_item.title %></p>
+        <% if active_item.description.present? %>
+          <p class="text-sm text-water-light mt-1"><%= truncate(active_item.description, length: 120) %></p>
+        <% end %>
+      <% else %>
+        <p class="font-display text-lg text-white leading-snug"><%= @meeting.title %></p>
+      <% end %>
+    </div>
+
+    <%# Tab bar %>
+    <div class="flex-shrink-0 flex border-b border-fog-dark" data-controller="tab-nav">
+      <%= link_to "Chat", meeting_path(@meeting),
+        data: { turbo_frame: "feed-content", tab_nav_target: "link", action: "click->tab-nav#activate" },
+        class: "flex-1 text-center px-4 py-2 text-sm font-semibold border-b-2 transition-colors #{@tab == 'chat' ? 'border-bridge text-earth-dark' : 'border-transparent text-hills hover:text-earth'}" %>
+      <%= link_to "Minutes", minutes_meeting_path(@meeting),
+        data: { turbo_frame: "feed-content", tab_nav_target: "link", action: "click->tab-nav#activate" },
+        class: "flex-1 text-center px-4 py-2 text-sm font-semibold border-b-2 transition-colors #{@tab == 'minutes' ? 'border-bridge text-earth-dark' : 'border-transparent text-hills hover:text-earth'}" %>
+    </div>
+
+    <%# Feed content %>
+    <%= turbo_frame_tag "feed-content", class: "flex-1 min-h-0 flex flex-col overflow-hidden" do %>
+      <div id="city-messages" data-city-chat-target="messages" class="flex-1 min-h-0 overflow-y-auto">
+        <%# Recap (adjourned meetings) %>
+        <% if @meeting.recap.present? && @tab == "chat" %>
+          <div class="px-4 py-4 border-b border-fog-dark">
+            <p class="text-xs font-bold uppercase tracking-widest text-hills mb-2">Meeting Recap</p>
+            <div class="text-sm text-earth leading-relaxed"><%= simple_format(@meeting.recap) %></div>
+          </div>
+        <% end %>
+
+        <%# Agenda items (when on chat tab, before the feed) %>
+        <% if @meeting.meeting_agenda_items.any? && @tab == "chat" %>
+          <div class="px-4 py-3 border-b border-fog-dark">
+            <p class="text-xs font-bold uppercase tracking-widest text-hills mb-2">Agenda</p>
+            <div class="space-y-2">
+              <% @meeting.meeting_agenda_items.order(:id).each do |item| %>
+                <%= link_to meeting_item_path(@meeting, item), class: "block px-3 py-2 rounded hover:bg-fog/50 transition-colors group" do %>
+                  <div class="flex items-start gap-2">
+                    <span class="text-xs text-hills font-mono mt-0.5 flex-shrink-0"><%= item.number %></span>
+                    <div class="flex-1 min-w-0">
+                      <p class="text-sm font-semibold text-earth-dark group-hover:text-bridge transition-colors"><%= item.title %></p>
+                      <% if item.summary.present? %>
+                        <p class="text-xs text-hills mt-0.5"><%= truncate(item.summary, length: 100) %></p>
+                      <% end %>
+                      <div class="flex items-center gap-3 mt-1">
+                        <% if item.channel.present? %>
+                          <span class="text-[10px] font-semibold text-bridge bg-bridge/10 px-1.5 py-0.5 rounded"><%= item.channel.display_name %></span>
+                        <% end %>
+                        <% interest_count = @interest_counts[item.id].to_i %>
+                        <% if interest_count > 0 %>
+                          <span class="text-[10px] text-hills"><%= interest_count %> watching</span>
+                        <% end %>
+                      </div>
+                    </div>
+                  </div>
+                <% end %>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+
+        <%# Attendance (when on chat tab) %>
+        <% if @meeting.meeting_participants.any? && @tab == "chat" %>
+          <div class="px-4 py-3 border-b border-fog-dark">
+            <p class="text-xs font-bold uppercase tracking-widest text-hills mb-2">Attendance</p>
+            <div class="flex flex-wrap gap-2">
+              <% @meeting.meeting_participants.includes(:person).each do |participant| %>
+                <% person = participant.person %>
+                <div class="flex items-center gap-1.5" title="<%= person.name %> — <%= participant.present? ? 'present' : 'absent' %>">
+                  <% if person.photo_url.present? %>
+                    <img src="<%= person.photo_url %>" class="w-6 h-6 rounded-full <%= participant.present? ? '' : 'opacity-40' %>" />
+                  <% else %>
+                    <span class="w-6 h-6 rounded-full bg-fog flex items-center justify-center text-[9px] font-bold text-earth <%= participant.present? ? '' : 'opacity-40' %>"><%= person.name.split(" ").map(&:first).join %></span>
+                  <% end %>
+                  <span class="text-xs <%= participant.present? ? 'text-earth' : 'text-hills line-through' %>"><%= person.name.split(" ").first %></span>
+                </div>
+              <% end %>
+            </div>
+          </div>
+        <% end %>
+
+        <%= render "city_chat/feed", feed: @feed %>
+      </div>
+
+      <% if @broadcast&.live? %>
+        <div class="flex-shrink-0 px-4 py-2.5 border-t border-fog-dark">
+          <div id="city-chat-error" class="text-xs text-red-600 mb-1"></div>
+          <%= form_with url: chat_meeting_path(@meeting), method: :post, data: { action: "turbo:submit-end->city-chat#clearInput" } do |f| %>
+            <div class="flex gap-2">
+              <input
+                type="text"
+                name="body"
+                data-city-chat-target="input"
+                data-action="keydown->city-chat#submitOnEnter"
+                placeholder="Send a message..."
+                autocomplete="off"
+                class="flex-1 rounded border border-fog-dark px-3 py-1.5 text-sm bg-white text-earth-dark placeholder-hills focus:outline-none focus:border-bridge/60 focus:ring-1 focus:ring-bridge/30"
+                maxlength="500"
+              />
+              <button type="submit" class="rounded bg-bridge px-3 py-1.5 text-sm font-semibold text-white hover:bg-bridge-dark transition-colors">
+                Chat
+              </button>
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    <% end %>
+  </div>
+</div>

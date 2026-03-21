@@ -1,0 +1,30 @@
+housing_item:
+  meeting: scheduled_meeting
+  number: "1"
+  title: "Affordable Housing Overlay District"
+  description: "Proposal to create an overlay district for affordable housing"
+  summary: "This would fast-track affordable housing projects in designated areas"
+  status: scheduled
+  featured: true
+  channel: housing
+  metadata: <%= {}.to_json %>
+
+procedural_item:
+  meeting: scheduled_meeting
+  number: "2"
+  title: "Roll Call"
+  description: "Roll call of commissioners"
+  status: scheduled
+  featured: false
+  metadata: <%= { is_consent_calendar: false }.to_json %>
+
+safety_item:
+  meeting: adjourned_meeting
+  number: "1"
+  title: "SFPD Staffing Report"
+  description: "Quarterly report on police staffing levels"
+  summary: "The police department will present updated hiring and retention numbers"
+  status: voted
+  featured: true
+  channel: public_safety
+  metadata: <%= {}.to_json %>

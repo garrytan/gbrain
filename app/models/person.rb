@@ -6,6 +6,11 @@ class Person < ApplicationRecord
   has_many :races, through: :candidacies
   has_many :incumbencies, class_name: "Incumbent", dependent: :destroy
 
+  has_many :meeting_participants, dependent: :destroy
+  has_many :meetings, through: :meeting_participants
+  has_many :meeting_events, dependent: :nullify
+  has_many :meeting_vote_tallies, dependent: :destroy
+
   validates :name, presence: true
   validates :slug, presence: true, uniqueness: true
 
@@ -57,6 +62,14 @@ class Person < ApplicationRecord
 
       other.reload.destroy!
     end
+  end
+
+  # Meeting attendance rate: fraction of meetings where present was marked true
+  def meeting_attendance_rate
+    total = meeting_participants.count
+    return nil if total.zero?
+    present = meeting_participants.where(present: true).count
+    present.to_f / total
   end
 
   private

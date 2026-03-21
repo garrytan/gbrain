@@ -1,0 +1,80 @@
+<div class="flex flex-col md:flex-row h-full overflow-hidden">
+  <%# Video — full left side on desktop, top on mobile %>
+  <% if @broadcast&.watchable? %>
+    <div class="flex-shrink-0 md:flex-1 flex flex-col md:min-h-0 bg-black h-[30vh] md:h-auto">
+      <video
+        data-controller="hls-player"
+        data-hls-player-url-value="<%= @broadcast.video_url %>"
+        class="w-full h-full object-contain"
+        autoplay
+        muted
+        playsinline
+        controls
+      ></video>
+    </div>
+  <% end %>
+
+  <%# Right panel %>
+  <div class="flex-1 min-h-0 md:flex-none md:w-[28rem] flex flex-col bg-white">
+
+    <%# Highlighted agenda item %>
+    <div class="flex-shrink-0 bg-earth-dark text-white px-5 py-3">
+      <div class="flex items-center gap-2 mb-1">
+        <span class="text-xs font-bold uppercase tracking-widest text-water-light"><%= @meeting.display_body_name %></span>
+      </div>
+      <p class="font-display text-lg text-white leading-snug">Item <%= @item.number %> — <%= @item.title %></p>
+      <% if @item.description.present? %>
+        <p class="text-sm text-water-light mt-1"><%= @item.description %></p>
+      <% end %>
+      <% if @item.summary.present? %>
+        <p class="text-sm text-fog mt-2 italic"><%= @item.summary %></p>
+      <% end %>
+
+      <div class="flex items-center gap-4 mt-3">
+        <%# Interest button %>
+        <%= form_with url: toggle_interest_meeting_item_path(@meeting, @item), method: :post, class: "inline" do %>
+          <button type="submit" class="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1 rounded-full transition-colors <%= @user_interested ? 'bg-bridge text-white' : 'bg-white/20 text-white hover:bg-white/30' %>">
+            <% if @user_interested %>
+              Watching
+            <% else %>
+              I care about this
+            <% end %>
+          </button>
+        <% end %>
+        <% if @interest_count > 0 %>
+          <span class="text-xs text-water-light"><%= @interest_count %> <%= @interest_count == 1 ? 'member' : 'members' %> watching</span>
+        <% end %>
+
+        <%# Share: copy link %>
+        <button
+          onclick="navigator.clipboard.writeText(window.location.href).then(() => this.textContent = 'Copied!')"
+          class="text-xs text-water-light hover:text-white transition-colors"
+          title="Copy link"
+        >
+          Copy link
+        </button>
+
+        <%# Share: tweet %>
+        <% tweet_url = "https://twitter.com/intent/tweet?text=#{ERB::Util.url_encode(@item.share_text)}&url=#{ERB::Util.url_encode(meeting_item_url(@meeting, @item))}" %>
+        <a href="<%= tweet_url %>" target="_blank" rel="noopener" class="text-xs text-water-light hover:text-white transition-colors">
+          Tweet
+        </a>
+      </div>
+    </div>
+
+    <%# Tab bar %>
+    <div class="flex-shrink-0 flex border-b border-fog-dark" data-controller="tab-nav">
+      <%= link_to "Chat", meeting_path(@meeting),
+        data: { turbo_frame: "_top" },
+        class: "flex-1 text-center px-4 py-2 text-sm font-semibold border-b-2 border-transparent text-hills hover:text-earth transition-colors" %>
+      <%= link_to "Minutes", minutes_meeting_path(@meeting),
+        data: { turbo_frame: "_top" },
+        class: "flex-1 text-center px-4 py-2 text-sm font-semibold border-b-2 border-bridge text-earth-dark transition-colors" %>
+    </div>
+
+    <%# Feed content — minutes, scrolled to highlighted item %>
+    <div class="flex-1 min-h-0 overflow-y-auto">
+      <%= render "city_chat/feed", feed: @feed %>
+    </div>
+  </div>
+</div>

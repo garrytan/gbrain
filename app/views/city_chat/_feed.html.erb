@@ -1,0 +1,8 @@
+<% feed.each do |item| %>
+  <% case item %>
+  <% when MeetingChatMessage %>
+    <%= render "city_chat/feed/chat_message", message: item %>
+  <% when MeetingEvent %>
+    <%= render "city_chat/feed/event", event: item %>
+  <% end %>
+<% end %>

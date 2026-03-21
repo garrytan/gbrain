@@ -1,0 +1,83 @@
+<% person = event.person %>
+
+<% if event.motion? %>
+  <%# MOTION — the big one, with vote tallies %>
+  <div class="px-4 py-3">
+    <div class="border border-fog-dark rounded-lg px-4 py-3">
+      <div class="flex items-center justify-between">
+        <div>
+          <span class="text-xs text-water tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
+          <p class="text-sm font-semibold text-earth-dark mt-0.5"><%= event.body %></p>
+          <% if event.moved_by.present? %>
+            <p class="text-xs text-hills mt-0.5">Moved by <%= event.moved_by.name %><%= ", seconded by #{event.seconded_by.name}" if event.seconded_by.present? %></p>
+          <% end %>
+        </div>
+        <% if event.motion_result.present? %>
+          <% color = event.motion_result == "passed" ? "green" : (event.motion_result == "failed" ? "red" : "yellow") %>
+          <span class="text-xs font-semibold text-<%= color %>-700 bg-<%= color %>-50 px-2 py-0.5 rounded-full flex-shrink-0 ml-3"><%= event.motion_result_summary || event.motion_result.capitalize %></span>
+        <% end %>
+      </div>
+      <% tallies = event.meeting_vote_tallies %>
+      <% if tallies.any? %>
+        <div class="flex gap-1.5 mt-2.5">
+          <% tallies.each do |tally| %>
+            <% border = case tally.vote
+                 when "aye" then "border-green-400"
+                 when "nay" then "border-red-400"
+                 else "border-yellow-400"
+               end %>
+            <% if tally.person.photo_url.present? %>
+              <%= link_to candidate_path(tally.person.slug), title: "#{tally.person.name} — #{tally.vote}", class: "group" do %>
+                <img src="<%= tally.person.photo_url %>" class="w-7 h-7 rounded-full border <%= border %> group-hover:border-bridge transition-colors" />
+              <% end %>
+            <% else %>
+              <span title="<%= tally.person.name %> — <%= tally.vote %>" class="w-7 h-7 rounded-full border <%= border %> bg-fog flex items-center justify-center text-[9px] font-bold text-earth"><%= tally.person.name.split(" ").map(&:first).join %></span>
+            <% end %>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  </div>
+
+<% elsif event.off_camera? %>
+  <div class="px-4 py-3">
+    <div class="border-l-2 border-bridge/40 pl-3">
+      <span class="text-xs text-water tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
+      <span class="text-xs text-bridge font-medium ml-1">off-camera</span>
+      <p class="text-sm text-earth mt-0.5"><%= event.body %></p>
+    </div>
+  </div>
+
+<% elsif person&.photo_url.present? %>
+  <%# Speech / public comment with avatar %>
+  <div class="px-4 py-3">
+    <span class="text-xs text-water tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
+    <div class="flex items-start gap-2.5 mt-1">
+      <%= link_to candidate_path(person.slug), class: "flex-shrink-0" do %>
+        <img src="<%= person.photo_url %>" class="w-8 h-8 rounded-full" />
+      <% end %>
+      <div>
+        <%= link_to person.name, candidate_path(person.slug), class: "text-sm font-semibold text-earth-dark hover:text-bridge transition-colors" %>
+        <span class="text-xs text-hills"><%= event.speaker_role %></span>
+        <p class="text-sm text-earth mt-0.5 <%= event.body.start_with?('"') ? 'italic' : '' %>"><%= event.body %></p>
+        <% if event.related_url.present? %>
+          <a href="<%= event.related_url %>" class="text-xs text-bridge hover:underline mt-1 inline-block">Related coverage →</a>
+        <% end %>
+      </div>
+    </div>
+  </div>
+
+<% elsif person.present? %>
+  <%# Speaker without avatar (staff, public) %>
+  <div class="px-4 py-3">
+    <span class="text-xs text-water tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
+    <p class="text-sm text-earth mt-0.5"><strong class="font-semibold text-earth-dark"><%= person.name %></strong> <span class="text-hills">(<%= event.speaker_role %>)</span> — <%= event.body %></p>
+  </div>
+
+<% else %>
+  <%# Procedural / no speaker %>
+  <div class="px-4 py-3">
+    <span class="text-xs text-water tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
+    <p class="text-sm text-hills mt-0.5"><%= event.body %></p>
+  </div>
+<% end %>

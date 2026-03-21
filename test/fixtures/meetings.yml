@@ -1,0 +1,23 @@
+scheduled_meeting:
+  title: "Planning Commission Regular Meeting"
+  body_name: "Planning Commission"
+  status: scheduled
+  starts_at: <%= 1.day.from_now.to_fs(:db) %>
+  agenda_url: "https://sfgovtv.org/agenda/planning-2026-03-20.pdf"
+  metadata: <%= {}.to_json %>
+
+adjourned_meeting:
+  title: "Board of Supervisors Meeting"
+  body_name: "Board of Supervisors"
+  status: adjourned
+  starts_at: <%= 2.days.ago.to_fs(:db) %>
+  ends_at: <%= 2.days.ago.advance(hours: 3).to_fs(:db) %>
+  office: sf_board_of_supervisors
+  metadata: <%= {}.to_json %>
+
+live_meeting:
+  title: "Budget Committee Hearing"
+  body_name: "Budget Committee"
+  status: in_session
+  starts_at: <%= 1.hour.ago.to_fs(:db) %>
+  metadata: <%= {}.to_json %>

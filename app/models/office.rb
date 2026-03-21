@@ -2,6 +2,7 @@ class Office < ApplicationRecord
   belongs_to :jurisdiction
   has_many :races, dependent: :destroy
   has_many :incumbents, dependent: :destroy
+  has_many :meetings
 
   validates :title, presence: true
   validates :title, uniqueness: { scope: :jurisdiction_id }

@@ -1,0 +1,76 @@
+<div class="max-w-3xl mx-auto px-4 sm:px-6 py-10">
+  <h1 class="font-display text-3xl text-earth-dark mb-2">Meetings</h1>
+  <p class="text-sm text-hills mb-10">Watch civic meetings live with real-time commentary and community chat.</p>
+
+  <% if @live_meetings.any? %>
+    <div class="mb-10">
+      <h2 class="text-xs font-bold uppercase tracking-widest text-red-500 mb-4">
+        <span class="inline-block w-2 h-2 rounded-full bg-red-500 animate-pulse mr-1"></span>
+        Live now
+      </h2>
+      <div class="space-y-3">
+        <% @live_meetings.each do |meeting| %>
+          <%= link_to meeting_path(meeting), class: "block p-5 rounded-lg border border-fog-dark hover:border-bridge transition-colors group" do %>
+            <div class="flex items-start justify-between gap-4">
+              <div>
+                <p class="font-display text-xl text-earth-dark group-hover:text-bridge transition-colors leading-snug"><%= meeting.title %></p>
+                <p class="text-sm text-hills mt-1"><%= meeting.display_body_name %></p>
+              </div>
+              <span class="flex-shrink-0 inline-flex items-center gap-1.5 text-xs font-bold text-red-500 bg-red-50 px-2.5 py-1 rounded-full">
+                <span class="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse"></span>
+                Live
+              </span>
+            </div>
+          <% end %>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <% if @upcoming_meetings.any? %>
+    <div class="mb-10">
+      <h2 class="text-xs font-bold uppercase tracking-widest text-hills mb-4">Upcoming</h2>
+      <div class="space-y-3">
+        <% @upcoming_meetings.each do |meeting| %>
+          <%= link_to meeting_path(meeting), class: "block p-5 rounded-lg border border-fog-dark hover:border-bridge/50 transition-colors group" do %>
+            <p class="font-display text-lg text-earth-dark group-hover:text-bridge transition-colors leading-snug"><%= meeting.title %></p>
+            <p class="text-sm text-hills mt-1">
+              <%= meeting.display_body_name %>
+              <% if meeting.starts_at %>
+                · <%= meeting.starts_at.strftime("%b %-d, %Y at %-l:%M %p") %>
+              <% end %>
+              <% agenda_count = meeting.meeting_agenda_items.size %>
+              <% if agenda_count > 0 %>
+                · <%= agenda_count %> agenda items
+              <% end %>
+            </p>
+          <% end %>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <% if @past_meetings.any? %>
+    <div>
+      <h2 class="text-xs font-bold uppercase tracking-widest text-hills mb-4">Past meetings</h2>
+      <div class="space-y-3">
+        <% @past_meetings.each do |meeting| %>
+          <%= link_to meeting_path(meeting), class: "block p-5 rounded-lg border border-fog-dark hover:border-bridge/50 transition-colors group" do %>
+            <p class="font-display text-lg text-earth-dark group-hover:text-bridge transition-colors leading-snug"><%= meeting.title %></p>
+            <p class="text-sm text-hills mt-1">
+              <%= meeting.display_body_name %>
+              <% if meeting.starts_at %>
+                · <%= meeting.starts_at.strftime("%b %-d, %Y") %>
+              <% end %>
+              · <%= meeting.meeting_events.count %> entries
+            </p>
+          <% end %>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <% if @live_meetings.empty? && @upcoming_meetings.empty? && @past_meetings.empty? %>
+    <p class="text-hills">No meetings yet.</p>
+  <% end %>
+</div>

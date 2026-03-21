@@ -160,6 +160,18 @@ Rails.application.routes.draw do
   # Stories (Top Stories index + detail)
   resources :stories, only: [:index, :show]
 
+  # Meetings
+  resources :meetings, only: [:index, :show] do
+    member do
+      post :chat, to: "meetings#create_message"
+      get :messages, to: "meetings#messages"
+      get :minutes, to: "meetings#minutes_tab"
+    end
+    resources :items, only: [:show], controller: "meeting_items" do
+      post :toggle_interest, on: :member
+    end
+  end
+
   # Chat
   get "chat", to: "chat/conversations#index", as: :chat
   namespace :chat do

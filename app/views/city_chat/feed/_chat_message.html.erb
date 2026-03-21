@@ -1,0 +1,5 @@
+<div class="px-4 py-2" data-message-id="<%= message.id %>">
+  <span class="text-xs text-water tabular-nums"><%= message.occurred_at&.strftime("%-l:%M") %></span>
+  <span class="text-sm font-semibold text-earth-dark ml-1"><%= message.username %></span>
+  <span class="text-sm text-earth ml-1"><%= message.body %></span>
+</div>

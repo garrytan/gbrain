@@ -2934,6 +2934,301 @@ ALTER SEQUENCE public.login_events_id_seq OWNED BY public.login_events.id;
 
 
 --
+-- Name: meeting_agenda_item_interests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.meeting_agenda_item_interests (
+    id bigint NOT NULL,
+    meeting_agenda_item_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: meeting_agenda_item_interests_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.meeting_agenda_item_interests_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: meeting_agenda_item_interests_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.meeting_agenda_item_interests_id_seq OWNED BY public.meeting_agenda_item_interests.id;
+
+
+--
+-- Name: meeting_agenda_items; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.meeting_agenda_items (
+    id bigint NOT NULL,
+    meeting_id bigint NOT NULL,
+    channel_id bigint,
+    number character varying,
+    title character varying NOT NULL,
+    description text,
+    summary text,
+    status character varying DEFAULT 'scheduled'::character varying NOT NULL,
+    featured boolean DEFAULT false,
+    metadata jsonb DEFAULT '{}'::jsonb,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: meeting_agenda_items_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.meeting_agenda_items_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: meeting_agenda_items_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.meeting_agenda_items_id_seq OWNED BY public.meeting_agenda_items.id;
+
+
+--
+-- Name: meeting_broadcasts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.meeting_broadcasts (
+    id bigint NOT NULL,
+    meeting_id bigint NOT NULL,
+    stream_url character varying,
+    recording_url character varying,
+    live_at timestamp(6) without time zone,
+    ended_live_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: meeting_broadcasts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.meeting_broadcasts_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: meeting_broadcasts_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.meeting_broadcasts_id_seq OWNED BY public.meeting_broadcasts.id;
+
+
+--
+-- Name: meeting_chat_messages; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.meeting_chat_messages (
+    id bigint NOT NULL,
+    meeting_id bigint NOT NULL,
+    meeting_broadcast_id bigint,
+    user_id bigint NOT NULL,
+    body text NOT NULL,
+    username character varying NOT NULL,
+    occurred_at timestamp(6) without time zone,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: meeting_chat_messages_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.meeting_chat_messages_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: meeting_chat_messages_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.meeting_chat_messages_id_seq OWNED BY public.meeting_chat_messages.id;
+
+
+--
+-- Name: meeting_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.meeting_events (
+    id bigint NOT NULL,
+    meeting_id bigint NOT NULL,
+    person_id bigint,
+    meeting_agenda_item_id bigint,
+    entry_type character varying NOT NULL,
+    body text NOT NULL,
+    speaker_role character varying,
+    motion_result character varying,
+    motion_result_summary character varying,
+    motion_text text,
+    moved_by_id bigint,
+    seconded_by_id bigint,
+    off_camera boolean DEFAULT false,
+    related_url character varying,
+    occurred_at timestamp(6) without time zone,
+    metadata jsonb DEFAULT '{}'::jsonb,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: meeting_events_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.meeting_events_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: meeting_events_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.meeting_events_id_seq OWNED BY public.meeting_events.id;
+
+
+--
+-- Name: meeting_participants; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.meeting_participants (
+    id bigint NOT NULL,
+    meeting_id bigint NOT NULL,
+    person_id bigint NOT NULL,
+    role character varying NOT NULL,
+    title character varying,
+    present boolean DEFAULT false,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: meeting_participants_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.meeting_participants_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: meeting_participants_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.meeting_participants_id_seq OWNED BY public.meeting_participants.id;
+
+
+--
+-- Name: meeting_vote_tallies; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.meeting_vote_tallies (
+    id bigint NOT NULL,
+    meeting_event_id bigint NOT NULL,
+    person_id bigint NOT NULL,
+    vote character varying NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: meeting_vote_tallies_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.meeting_vote_tallies_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: meeting_vote_tallies_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.meeting_vote_tallies_id_seq OWNED BY public.meeting_vote_tallies.id;
+
+
+--
+-- Name: meetings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.meetings (
+    id bigint NOT NULL,
+    title character varying NOT NULL,
+    body_name character varying,
+    status character varying DEFAULT 'scheduled'::character varying NOT NULL,
+    starts_at timestamp(6) without time zone,
+    ends_at timestamp(6) without time zone,
+    agenda_url character varying,
+    metadata jsonb DEFAULT '{}'::jsonb,
+    office_id bigint,
+    content_source_id bigint,
+    recap text,
+    created_at timestamp(6) without time zone NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+
+--
+-- Name: meetings_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.meetings_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: meetings_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.meetings_id_seq OWNED BY public.meetings.id;
+
+
+--
 -- Name: memberships; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5683,6 +5978,62 @@ ALTER TABLE ONLY public.login_events ALTER COLUMN id SET DEFAULT nextval('public
 
 
 --
+-- Name: meeting_agenda_item_interests id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_agenda_item_interests ALTER COLUMN id SET DEFAULT nextval('public.meeting_agenda_item_interests_id_seq'::regclass);
+
+
+--
+-- Name: meeting_agenda_items id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_agenda_items ALTER COLUMN id SET DEFAULT nextval('public.meeting_agenda_items_id_seq'::regclass);
+
+
+--
+-- Name: meeting_broadcasts id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_broadcasts ALTER COLUMN id SET DEFAULT nextval('public.meeting_broadcasts_id_seq'::regclass);
+
+
+--
+-- Name: meeting_chat_messages id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_chat_messages ALTER COLUMN id SET DEFAULT nextval('public.meeting_chat_messages_id_seq'::regclass);
+
+
+--
+-- Name: meeting_events id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_events ALTER COLUMN id SET DEFAULT nextval('public.meeting_events_id_seq'::regclass);
+
+
+--
+-- Name: meeting_participants id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_participants ALTER COLUMN id SET DEFAULT nextval('public.meeting_participants_id_seq'::regclass);
+
+
+--
+-- Name: meeting_vote_tallies id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_vote_tallies ALTER COLUMN id SET DEFAULT nextval('public.meeting_vote_tallies_id_seq'::regclass);
+
+
+--
+-- Name: meetings id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meetings ALTER COLUMN id SET DEFAULT nextval('public.meetings_id_seq'::regclass);
+
+
+--
 -- Name: memberships id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -6621,6 +6972,70 @@ ALTER TABLE ONLY public.login_events
 
 
 --
+-- Name: meeting_agenda_item_interests meeting_agenda_item_interests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_agenda_item_interests
+    ADD CONSTRAINT meeting_agenda_item_interests_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: meeting_agenda_items meeting_agenda_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_agenda_items
+    ADD CONSTRAINT meeting_agenda_items_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: meeting_broadcasts meeting_broadcasts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_broadcasts
+    ADD CONSTRAINT meeting_broadcasts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: meeting_chat_messages meeting_chat_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_chat_messages
+    ADD CONSTRAINT meeting_chat_messages_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: meeting_events meeting_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_events
+    ADD CONSTRAINT meeting_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: meeting_participants meeting_participants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_participants
+    ADD CONSTRAINT meeting_participants_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: meeting_vote_tallies meeting_vote_tallies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_vote_tallies
+    ADD CONSTRAINT meeting_vote_tallies_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: meetings meetings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meetings
+    ADD CONSTRAINT meetings_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: memberships memberships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7058,6 +7473,13 @@ ALTER TABLE ONLY public.x_posts
 
 ALTER TABLE ONLY public.x_threads
     ADD CONSTRAINT x_threads_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: idx_agenda_item_interests_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_agenda_item_interests_unique ON public.meeting_agenda_item_interests USING btree (meeting_agenda_item_id, user_id);
 
 
 --
@@ -8864,6 +9286,160 @@ CREATE INDEX index_login_events_on_user_id ON public.login_events USING btree (u
 --
 
 CREATE INDEX index_login_events_on_user_id_and_created_at ON public.login_events USING btree (user_id, created_at);
+
+
+--
+-- Name: index_meeting_agenda_item_interests_on_meeting_agenda_item_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_agenda_item_interests_on_meeting_agenda_item_id ON public.meeting_agenda_item_interests USING btree (meeting_agenda_item_id);
+
+
+--
+-- Name: index_meeting_agenda_item_interests_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_agenda_item_interests_on_user_id ON public.meeting_agenda_item_interests USING btree (user_id);
+
+
+--
+-- Name: index_meeting_agenda_items_on_channel_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_agenda_items_on_channel_id ON public.meeting_agenda_items USING btree (channel_id);
+
+
+--
+-- Name: index_meeting_agenda_items_on_meeting_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_agenda_items_on_meeting_id ON public.meeting_agenda_items USING btree (meeting_id);
+
+
+--
+-- Name: index_meeting_broadcasts_on_meeting_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_broadcasts_on_meeting_id ON public.meeting_broadcasts USING btree (meeting_id);
+
+
+--
+-- Name: index_meeting_chat_messages_on_meeting_broadcast_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_chat_messages_on_meeting_broadcast_id ON public.meeting_chat_messages USING btree (meeting_broadcast_id);
+
+
+--
+-- Name: index_meeting_chat_messages_on_meeting_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_chat_messages_on_meeting_id ON public.meeting_chat_messages USING btree (meeting_id);
+
+
+--
+-- Name: index_meeting_chat_messages_on_user_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_chat_messages_on_user_id ON public.meeting_chat_messages USING btree (user_id);
+
+
+--
+-- Name: index_meeting_events_on_meeting_agenda_item_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_events_on_meeting_agenda_item_id ON public.meeting_events USING btree (meeting_agenda_item_id);
+
+
+--
+-- Name: index_meeting_events_on_meeting_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_events_on_meeting_id ON public.meeting_events USING btree (meeting_id);
+
+
+--
+-- Name: index_meeting_events_on_moved_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_events_on_moved_by_id ON public.meeting_events USING btree (moved_by_id);
+
+
+--
+-- Name: index_meeting_events_on_person_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_events_on_person_id ON public.meeting_events USING btree (person_id);
+
+
+--
+-- Name: index_meeting_events_on_seconded_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_events_on_seconded_by_id ON public.meeting_events USING btree (seconded_by_id);
+
+
+--
+-- Name: index_meeting_participants_on_meeting_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_participants_on_meeting_id ON public.meeting_participants USING btree (meeting_id);
+
+
+--
+-- Name: index_meeting_participants_on_meeting_id_and_person_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_meeting_participants_on_meeting_id_and_person_id ON public.meeting_participants USING btree (meeting_id, person_id);
+
+
+--
+-- Name: index_meeting_participants_on_person_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_participants_on_person_id ON public.meeting_participants USING btree (person_id);
+
+
+--
+-- Name: index_meeting_vote_tallies_on_meeting_event_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_vote_tallies_on_meeting_event_id ON public.meeting_vote_tallies USING btree (meeting_event_id);
+
+
+--
+-- Name: index_meeting_vote_tallies_on_meeting_event_id_and_person_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_meeting_vote_tallies_on_meeting_event_id_and_person_id ON public.meeting_vote_tallies USING btree (meeting_event_id, person_id);
+
+
+--
+-- Name: index_meeting_vote_tallies_on_person_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meeting_vote_tallies_on_person_id ON public.meeting_vote_tallies USING btree (person_id);
+
+
+--
+-- Name: index_meetings_on_content_source_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meetings_on_content_source_id ON public.meetings USING btree (content_source_id);
+
+
+--
+-- Name: index_meetings_on_office_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meetings_on_office_id ON public.meetings USING btree (office_id);
+
+
+--
+-- Name: index_meetings_on_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_meetings_on_status ON public.meetings USING btree (status);
 
 
 --
@@ -10722,6 +11298,14 @@ ALTER TABLE ONLY public.x_threads
 
 
 --
+-- Name: meetings fk_rails_0b57aebb61; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meetings
+    ADD CONSTRAINT fk_rails_0b57aebb61 FOREIGN KEY (content_source_id) REFERENCES public.content_sources(id);
+
+
+--
 -- Name: posts fk_rails_0bef75fa87; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10802,6 +11386,14 @@ ALTER TABLE ONLY public.processing_runs
 
 
 --
+-- Name: meeting_broadcasts fk_rails_19045198b3; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_broadcasts
+    ADD CONSTRAINT fk_rails_19045198b3 FOREIGN KEY (meeting_id) REFERENCES public.meetings(id);
+
+
+--
 -- Name: post_bundle_associations fk_rails_1996a63644; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10839,6 +11431,14 @@ ALTER TABLE ONLY public.admin_audit_events
 
 ALTER TABLE ONLY public.bundle_merge_groups
     ADD CONSTRAINT fk_rails_1dfd9417e8 FOREIGN KEY (merged_by_id) REFERENCES public.users(id);
+
+
+--
+-- Name: meeting_events fk_rails_1f567ae28e; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_events
+    ADD CONSTRAINT fk_rails_1f567ae28e FOREIGN KEY (meeting_agenda_item_id) REFERENCES public.meeting_agenda_items(id);
 
 
 --
@@ -10978,6 +11578,14 @@ ALTER TABLE ONLY public.chat_messages
 
 
 --
+-- Name: meeting_agenda_item_interests fk_rails_3413ffef42; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_agenda_item_interests
+    ADD CONSTRAINT fk_rails_3413ffef42 FOREIGN KEY (meeting_agenda_item_id) REFERENCES public.meeting_agenda_items(id);
+
+
+--
 -- Name: link_clicks fk_rails_34570f3ccc; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11042,6 +11650,14 @@ ALTER TABLE ONLY public.publications
 
 
 --
+-- Name: meeting_events fk_rails_3941bd7dda; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_events
+    ADD CONSTRAINT fk_rails_3941bd7dda FOREIGN KEY (meeting_id) REFERENCES public.meetings(id);
+
+
+--
 -- Name: draft_comments fk_rails_39d062c66b; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11071,6 +11687,14 @@ ALTER TABLE ONLY public.voice_lab_runs
 
 ALTER TABLE ONLY public.content_sources
     ADD CONSTRAINT fk_rails_3e8a661022 FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
+
+
+--
+-- Name: meeting_vote_tallies fk_rails_40bfaa37db; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_vote_tallies
+    ADD CONSTRAINT fk_rails_40bfaa37db FOREIGN KEY (meeting_event_id) REFERENCES public.meeting_events(id);
 
 
 --
@@ -11170,6 +11794,14 @@ ALTER TABLE ONLY public.event_meeting_groups
 
 
 --
+-- Name: meeting_participants fk_rails_4cfc655948; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_participants
+    ADD CONSTRAINT fk_rails_4cfc655948 FOREIGN KEY (person_id) REFERENCES public.people(id);
+
+
+--
 -- Name: bundle_merge_candidates fk_rails_4d2ea7dbcd; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11242,6 +11874,14 @@ ALTER TABLE ONLY public.event_meeting_emails
 
 
 --
+-- Name: meeting_chat_messages fk_rails_5f3d4bae0b; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_chat_messages
+    ADD CONSTRAINT fk_rails_5f3d4bae0b FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: post_versions fk_rails_5f7c4b6bbb; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11279,6 +11919,14 @@ ALTER TABLE ONLY public.news_scans
 
 ALTER TABLE ONLY public.user_channel_preferences
     ADD CONSTRAINT fk_rails_61da68148e FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
+-- Name: meeting_chat_messages fk_rails_61fd27e0e0; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_chat_messages
+    ADD CONSTRAINT fk_rails_61fd27e0e0 FOREIGN KEY (meeting_id) REFERENCES public.meetings(id);
 
 
 --
@@ -11322,11 +11970,27 @@ ALTER TABLE ONLY public.content_bundles
 
 
 --
+-- Name: meeting_agenda_item_interests fk_rails_6e298b3e2b; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_agenda_item_interests
+    ADD CONSTRAINT fk_rails_6e298b3e2b FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
 -- Name: dedup_merge_logs fk_rails_6f2416304f; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.dedup_merge_logs
     ADD CONSTRAINT fk_rails_6f2416304f FOREIGN KEY (source_bundle_id) REFERENCES public.content_bundles(id);
+
+
+--
+-- Name: meeting_chat_messages fk_rails_6f96b9e738; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_chat_messages
+    ADD CONSTRAINT fk_rails_6f96b9e738 FOREIGN KEY (meeting_broadcast_id) REFERENCES public.meeting_broadcasts(id);
 
 
 --
@@ -11562,6 +12226,14 @@ ALTER TABLE ONLY public.x_threads
 
 
 --
+-- Name: meeting_events fk_rails_8be42a455f; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_events
+    ADD CONSTRAINT fk_rails_8be42a455f FOREIGN KEY (seconded_by_id) REFERENCES public.people(id);
+
+
+--
 -- Name: device_blocks fk_rails_8c8823d4ec; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11591,6 +12263,22 @@ ALTER TABLE ONLY public.posts
 
 ALTER TABLE ONLY public.writing_contexts
     ADD CONSTRAINT fk_rails_8fadda62a5 FOREIGN KEY (writing_voice_id) REFERENCES public.writing_voices(id);
+
+
+--
+-- Name: meeting_events fk_rails_8fe78d3eb2; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_events
+    ADD CONSTRAINT fk_rails_8fe78d3eb2 FOREIGN KEY (moved_by_id) REFERENCES public.people(id);
+
+
+--
+-- Name: meeting_agenda_items fk_rails_9089886cdd; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_agenda_items
+    ADD CONSTRAINT fk_rails_9089886cdd FOREIGN KEY (meeting_id) REFERENCES public.meetings(id);
 
 
 --
@@ -11754,11 +12442,27 @@ ALTER TABLE ONLY public.comment_subscriptions
 
 
 --
+-- Name: meeting_events fk_rails_ac5d1f2ce3; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_events
+    ADD CONSTRAINT fk_rails_ac5d1f2ce3 FOREIGN KEY (person_id) REFERENCES public.people(id);
+
+
+--
 -- Name: writing_voices fk_rails_accbfca870; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.writing_voices
     ADD CONSTRAINT fk_rails_accbfca870 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+
+--
+-- Name: meeting_participants fk_rails_ad58214d14; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_participants
+    ADD CONSTRAINT fk_rails_ad58214d14 FOREIGN KEY (meeting_id) REFERENCES public.meetings(id);
 
 
 --
@@ -11807,6 +12511,14 @@ ALTER TABLE ONLY public.article_figure_mentions
 
 ALTER TABLE ONLY public.story_posts
     ADD CONSTRAINT fk_rails_b3a0b1dbb3 FOREIGN KEY (story_id) REFERENCES public.stories(id);
+
+
+--
+-- Name: meeting_agenda_items fk_rails_ba8b0bfedb; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_agenda_items
+    ADD CONSTRAINT fk_rails_ba8b0bfedb FOREIGN KEY (channel_id) REFERENCES public.channels(id);
 
 
 --
@@ -11863,6 +12575,14 @@ ALTER TABLE ONLY public.content_bundles
 
 ALTER TABLE ONLY public.voice_lab_runs
     ADD CONSTRAINT fk_rails_bff6e2fbfa FOREIGN KEY (writing_context_id) REFERENCES public.writing_contexts(id);
+
+
+--
+-- Name: meeting_vote_tallies fk_rails_c09d7308d5; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meeting_vote_tallies
+    ADD CONSTRAINT fk_rails_c09d7308d5 FOREIGN KEY (person_id) REFERENCES public.people(id);
 
 
 --
@@ -11967,6 +12687,14 @@ ALTER TABLE ONLY public.writers
 
 ALTER TABLE ONLY public.content_media
     ADD CONSTRAINT fk_rails_d01a3294d3 FOREIGN KEY (content_source_id) REFERENCES public.content_sources(id);
+
+
+--
+-- Name: meetings fk_rails_d036694f28; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.meetings
+    ADD CONSTRAINT fk_rails_d036694f28 FOREIGN KEY (office_id) REFERENCES public.offices(id);
 
 
 --
@@ -12352,6 +13080,7 @@ ALTER TABLE ONLY public.content_chunks
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20260319202525'),
 ('20260319010459'),
 ('20260318033159'),
 ('20260317053304'),
