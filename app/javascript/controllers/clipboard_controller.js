@@ -2,16 +2,18 @@ import { Controller } from "@hotwired/stimulus"
 
 export default class extends Controller {
   static targets = ["source", "button"]
+  static values = { text: String }
 
   async copy(event) {
-    // Support data-clipboard-text on the button itself (no sourceTarget needed)
     const button = event?.currentTarget
-    const directText = button?.dataset?.clipboardText
     const successText = button?.dataset?.clipboardSuccessText || "Copied"
 
+    // Support Stimulus text value, direct data attribute, or source target
     let text
-    if (directText) {
-      text = directText
+    if (this.hasTextValue) {
+      text = this.textValue
+    } else if (button?.dataset?.clipboardText) {
+      text = button.dataset.clipboardText
     } else {
       const source = this.sourceTarget
       if (!source) return
@@ -23,10 +25,9 @@ export default class extends Controller {
       await navigator.clipboard.writeText(text)
       this.showCopiedState(button, successText)
     } catch (e) {
-      if (!directText) {
-        const source = this.sourceTarget
-        source.focus()
-        source.select()
+      if (this.hasSourceTarget) {
+        this.sourceTarget.focus()
+        this.sourceTarget.select()
         document.execCommand("copy")
       }
       this.showCopiedState(button, successText)
@@ -34,7 +35,7 @@ export default class extends Controller {
   }
 
   showCopiedState(button, successText = "Copied") {
-    const btn = button || this.buttonTarget
+    const btn = button || (this.hasButtonTarget ? this.buttonTarget : this.element)
     if (!btn) return
 
     const original = btn.textContent

@@ -37,6 +37,11 @@ module Garryslist
     # (functions, triggers, custom indexes) are preserved in test databases.
     config.active_record.schema_format = :sql
 
+    # Deterministic structure.sql output — prevents cosmetic diffs from
+    # column ordering and schema_migrations value ordering across PG versions.
+    config.activerecord_clean_db_structure.order_column_definitions = true
+    config.activerecord_clean_db_structure.order_schema_migrations_values = true
+
     # Security headers (middleware-level, covers all responses)
     config.action_dispatch.default_headers.merge!(
       "X-Content-Type-Options" => "nosniff",

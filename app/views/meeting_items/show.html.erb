@@ -47,7 +47,9 @@
 
         <%# Share: copy link %>
         <button
-          data-copy-url="<%= meeting_item_url(@meeting, @item) %>"
+          data-controller="clipboard"
+          data-action="click->clipboard#copy"
+          data-clipboard-text-value="<%= meeting_item_url(@meeting, @item) %>"
           class="text-xs text-water-light hover:text-white transition-colors"
           title="Copy link"
         >
@@ -78,17 +80,3 @@
     </div>
   </div>
 </div>
-
-<script nonce="<%= content_security_policy_nonce %>">
-  document.querySelectorAll('[data-copy-url]').forEach(function(btn) {
-    btn.addEventListener('click', function() {
-      var url = this.getAttribute('data-copy-url');
-      var el = this;
-      navigator.clipboard.writeText(url).then(function() {
-        var orig = el.textContent;
-        el.textContent = 'Copied!';
-        setTimeout(function() { el.textContent = orig; }, 1500);
-      });
-    });
-  });
-</script>

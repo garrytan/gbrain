@@ -83,6 +83,7 @@ OVERNIGHT_LOG.md
 .gstack/
 .hive/
 .claude/skills/gstack.bak/
+.claude/skills/gstack/.bak/
 .claude/skills/gstack/browse/dist/
 .claude/skills/gstack/node_modules/
 .claude/skills/debug
