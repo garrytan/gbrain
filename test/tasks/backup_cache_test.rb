@@ -93,6 +93,30 @@ class BackupCacheTest < ActiveSupport::TestCase
     assert_equal @fake_content, File.read(cached_path)
   end
 
+  test "overwrites pre-existing local file from prior run" do
+    # Pre-populate cache
+    cached_path = File.join(@tmp_cache_dir, @filename)
+    File.write(cached_path, @fake_content)
+
+    # Simulate a leftover file at local_path from a previous run
+    local_path = File.join(@tmp_local_dir, @filename)
+    File.write(local_path, "stale content from prior run")
+
+    s3_client = mock("s3_client")
+    s3_client.expects(:get_object).never
+
+    result = BackupCache.fetch(
+      s3_client: s3_client,
+      bucket: @bucket,
+      s3_key: @s3_key,
+      filename: @filename,
+      local_dir: @tmp_local_dir
+    )
+
+    assert File.exist?(result), "File should exist at local path"
+    assert_equal @fake_content, File.read(result)
+  end
+
   test "falls back to copy when hardlink fails with EXDEV" do
     # Pre-populate cache
     cached_path = File.join(@tmp_cache_dir, @filename)

@@ -260,14 +260,17 @@ namespace :db do
       system(env, "dropdb", *conn_args, "--if-exists", database)
       system(env, "createdb", *conn_args, database)
 
-      # Restore
-      puts "[#{Time.current.strftime('%H:%M:%S')}] Restoring database..."
+      # Restore (parallel: up to 4 jobs for custom-format dumps)
+      require "etc"
+      jobs = [Etc.nprocessors, 4].min
+      puts "[#{Time.current.strftime('%H:%M:%S')}] Restoring database (#{jobs} parallel jobs)..."
       success = system(env,
         "pg_restore",
         *conn_args,
         "-d", database,
         "--no-owner",
         "--no-privileges",
+        "--jobs=#{jobs}",
         local_path.to_s
       )
 

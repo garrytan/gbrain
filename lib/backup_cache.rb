@@ -52,6 +52,7 @@ module BackupCache
       # Hardlink to local workspace tmp/ (instant, zero-copy on same filesystem).
       # Falls back to regular copy if on a different filesystem.
       FileUtils.mkdir_p(local_dir)
+      File.delete(local_path) if File.exist?(local_path)
       begin
         FileUtils.ln(cached_path, local_path)
       rescue Errno::EXDEV

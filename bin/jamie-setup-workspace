@@ -36,6 +36,7 @@ fi
 #   bin/jamie-setup-workspace my-name      # Explicit name
 
 WORKSPACE_NAME="${1:-$(basename $(pwd))}"
+SETUP_START=$SECONDS
 
 # ─── Step 1: Merge latest main ───────────────────────────────
 echo "▶ Pulling latest origin/main..."
@@ -148,27 +149,28 @@ createdb "garryslist_test_$WORKSPACE_NAME" && echo "  Created garryslist_test_$W
 createdb "garryslist_test_${WORKSPACE_NAME}_queue" && echo "  Created garryslist_test_${WORKSPACE_NAME}_queue"
 echo ""
 
-# ─── Step 8: Run migrations (schema on empty DB) ─────────────
-echo "▶ Running migrations"
-bin/rails db:migrate
-echo ""
-
-# ─── Step 9: Setup test lanes ────────────────────────────────
+# ─── Step 8: Setup test lanes ─────────────────────────────────
 echo "▶ Setting up test lanes"
+STEP_START=$SECONDS
 bin/setup-test-lanes
+echo "  ($(( SECONDS - STEP_START ))s)"
 echo ""
 
-# ─── Step 10: Restore prod backup ─────────────────────────────
+# ─── Step 9: Restore prod backup ─────────────────────────────
 echo "▶ Restoring latest production backup..."
+STEP_START=$SECONDS
 CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]"
+echo "  ($(( SECONDS - STEP_START ))s)"
 echo ""
 
-# ─── Step 11: Re-migrate (bring restored DB to branch HEAD) ──
+# ─── Step 10: Migrate (bring restored DB to branch HEAD) ─────
 echo "▶ Running migrations (bring restored DB to current branch)..."
+STEP_START=$SECONDS
 bin/rails db:migrate
+echo "  ($(( SECONDS - STEP_START ))s)"
 echo ""
 
-# ─── Step 12: Reset structure.sql ─────────────────────────────
+# ─── Step 11: Reset structure.sql ─────────────────────────────
 # pg_dump column ordering depends on internal OIDs, which differ between
 # a fresh db:migrate and a restored prod backup. Discard the noise.
 git checkout -- db/structure.sql
@@ -176,8 +178,11 @@ echo "▶ Reset db/structure.sql to match committed version"
 echo ""
 
 # ─── Done ─────────────────────────────────────────────────────
+ELAPSED=$(( SECONDS - SETUP_START ))
+MINS=$(( ELAPSED / 60 ))
+SECS=$(( ELAPSED % 60 ))
 echo "═══════════════════════════════════════════════"
-echo "✓ Workspace '$WORKSPACE_NAME' ready!"
+echo "✓ Workspace '$WORKSPACE_NAME' ready! (${MINS}m ${SECS}s)"
 echo ""
 echo "  INSTANCE:  $WORKSPACE_NAME"
 echo "  Database:  garryslist_development_$WORKSPACE_NAME"
