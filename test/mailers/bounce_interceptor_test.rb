@@ -2,7 +2,7 @@ require "test_helper"
 
 class BounceInterceptorTest < ActiveSupport::TestCase
   setup do
-    @message = Mail::Message.new(to: "good@example.com", from: "noreply@notify.localhost", subject: "Test")
+    @message = Mail::Message.new(to: "good@example.com", from: "hello@notify.localhost", subject: "Test")
   end
 
   test "passes through when no recipients have bounced" do

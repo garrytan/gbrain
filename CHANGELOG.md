@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.4.1] - 2026-03-21
+
+### Changed
+- **Email sender address** — Replaced `noreply@` with `hello@` across all transactional and notification email subdomains for better deliverability and a friendlier sender identity.
+
 ## [1.27.4.0] - 2026-03-21
 
 ### Fixed

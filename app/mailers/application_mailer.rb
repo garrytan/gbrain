@@ -1,5 +1,5 @@
 class ApplicationMailer < ActionMailer::Base
-  default from: -> { "Garry's List <noreply@#{AppConstants.email_domain(:notifications)}>" }
+  default from: -> { "Garry's List <hello@#{AppConstants.email_domain(:notifications)}>" }
   layout "mailer"
 
   # Read protocol from immutable Rails config, not ActionMailer::Base.default_url_options
@@ -38,7 +38,7 @@ class ApplicationMailer < ActionMailer::Base
   end
 
   # Build from address for a specific email category subdomain
-  def from_address(category, display_name: "Garry's List", local_part: "noreply")
+  def from_address(category, display_name: "Garry's List", local_part: "hello")
     "#{display_name} <#{local_part}@#{AppConstants.email_domain(category)}>"
   end
 

@@ -309,10 +309,10 @@ All outbound email sends from purpose-specific subdomains (not the root domain).
 
 | Subdomain | Category | Mailers | From address |
 |-----------|----------|---------|-------------|
-| `mail.garryslist.org` | Transactional | MagicLinkMailer, PasswordsMailer | `noreply@mail.*` |
+| `mail.garryslist.org` | Transactional | MagicLinkMailer, PasswordsMailer | `hello@mail.*` |
 | `news.garryslist.org` | Marketing | DigestMailer | `garry@news.*` |
 | `events.garryslist.org` | Events | EventMailer | `garry@events.*` |
-| `notify.garryslist.org` | Notifications | UserMailer, AdminMailer, CommentMailer | `noreply@notify.*` |
+| `notify.garryslist.org` | Notifications | UserMailer, AdminMailer, CommentMailer | `hello@notify.*` |
 
 Staging uses equivalent `.dev` subdomains (`mail.garryslist.dev`, `news.garryslist.dev`, etc.). All recipients are still redirected to `garry@garryslist.org` by `StagingRedirectInterceptor`.
 

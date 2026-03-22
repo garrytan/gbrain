@@ -78,7 +78,7 @@ class ResendDiagnosticServiceTest < ActiveSupport::TestCase
 
   test "extract_recent_emails filters by sending subdomains" do
     all_emails = [
-      { "from" => "noreply@mail.garryslist.org", "to" => ["user@example.com"], "subject" => "Prod transactional", "last_event" => "delivered", "created_at" => "2026-02-18" },
+      { "from" => "hello@mail.garryslist.org", "to" => ["user@example.com"], "subject" => "Prod transactional", "last_event" => "delivered", "created_at" => "2026-02-18" },
       { "from" => "garry@news.garryslist.dev", "to" => ["user@example.com"], "subject" => "Staging digest", "last_event" => "delivered", "created_at" => "2026-02-18" },
       { "from" => "garry@news.garryslist.org", "to" => ["other@example.com"], "subject" => "Prod digest", "last_event" => "sent", "created_at" => "2026-02-17" }
     ]
