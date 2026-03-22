@@ -118,6 +118,28 @@ class ArticleIdeasControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to membership_path
   end
 
+  # ─── Blocked user cannot access ─────────────────────────────
+
+  test "blocked user is redirected from new article idea" do
+    blocked = users(:blocked_user)
+    sign_in_as blocked
+
+    get new_article_idea_path
+    assert_response :redirect
+  end
+
+  test "blocked user cannot create article idea" do
+    blocked = users(:blocked_user)
+    sign_in_as blocked
+
+    assert_no_difference "ArticleIdea.count" do
+      post article_ideas_path, params: {
+        article_idea: { body: "Should be blocked" }
+      }
+    end
+    assert_response :redirect
+  end
+
   # ─── Admin can also create (admin passes require_member) ────
 
   test "admin can create article idea" do

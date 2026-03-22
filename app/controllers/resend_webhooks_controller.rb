@@ -174,6 +174,32 @@ class ResendWebhooksController < ApplicationController
     # Strip quoted reply text (lines starting with >) for extracted_body
     extracted_body = body.lines.reject { |line| line.start_with?(">") || line.strip == "--" }.join.strip
 
+    # Blocked users: create the UserReply for audit trail + idempotency, but skip all processing.
+    # The record is created with inbox_status "skipped" so it appears in the skipped filter
+    # but never enters "needs_review". No jobs are queued. Duplicate webhooks are caught by
+    # the message_id unique constraint (RecordNotUnique rescue below).
+    if user&.blocked?
+      UserReply.create!(
+        user_email: user_email,
+        user: user,
+        raw_body: body,
+        extracted_body: extracted_body.presence || body,
+        from_email: from_email,
+        subject: subject,
+        message_id: message_id,
+        in_reply_to: in_reply_to,
+        resend_email_id: email_id,
+        to_addresses: to_addresses,
+        cc_addresses: Array(data[:cc]).presence || Array(full_email&.dig(:cc)),
+        html_body: full_email&.dig(:html),
+        processing_status: "processed",
+        inbox_status: "skipped",
+        received_at: Time.current
+      )
+      Rails.logger.info("[ResendWebhook] Blocked user #{user.id} (#{from_email}) — reply saved as skipped, no processing")
+      return
+    end
+
     reply = UserReply.create!(
       user_email: user_email,
       user: user,

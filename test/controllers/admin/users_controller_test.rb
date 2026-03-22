@@ -250,6 +250,24 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
     assert_equal blocked, audit.target_user
   end
 
+  test "block action busts nav cache" do
+    user = users(:regular_user)
+    Rails.cache.write("admin/nav_counts", { needs_review_replies: 5 })
+
+    post block_admin_user_path(user)
+
+    assert_nil Rails.cache.read("admin/nav_counts"), "Nav cache should be busted after blocking"
+  end
+
+  test "unblock action busts nav cache" do
+    blocked = users(:blocked_user)
+    Rails.cache.write("admin/nav_counts", { needs_review_replies: 5 })
+
+    post unblock_admin_user_path(blocked)
+
+    assert_nil Rails.cache.read("admin/nav_counts"), "Nav cache should be busted after unblocking"
+  end
+
   test "show page displays blocked banner for blocked user" do
     blocked = users(:blocked_user)
     get admin_user_path(blocked)

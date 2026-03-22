@@ -1247,4 +1247,108 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_equal "already_exists", data["status"]
     assert_not_nil data["reminder_id"]
   end
+
+  # ─── Blocked user auto-skip ─────────────────────────────────
+
+  test "blocked user conversations show as skipped in inbox" do
+    blocked = users(:blocked_user)
+
+    # Create a conversation with a reply from the blocked user
+    email = UserEmail.create!(
+      user: blocked, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi",
+      generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    UserReply.create!(
+      user_email: email, user: blocked, inbox_status: "needs_review",
+      raw_body: "Hello!", from_email: blocked.email_address,
+      message_id: "<blocked-conv-test@mail.example.com>",
+      processing_status: "processed", received_at: 1.hour.ago
+    )
+
+    get admin_inbox_index_path(format: :json)
+    assert_response :success
+
+    data = JSON.parse(response.body)
+
+    # The blocked user's conversation should not appear in needs_review (default filter)
+    conv_items = data["items"].select { |i| i["type"] == "conversation" }
+    blocked_items = conv_items.select { |i| i["label"]&.include?(blocked.name) || i["sub_label"]&.include?(blocked.email_address) }
+    assert_empty blocked_items, "Blocked user conversations should not appear in needs_review"
+  end
+
+  test "needs_review_count excludes blocked users" do
+    blocked = users(:blocked_user)
+
+    # Create a conversation reply from blocked user
+    email = UserEmail.create!(
+      user: blocked, email_type: "welcome", status: "sent",
+      generated_subject: "Welcome!", generated_body: "Hi",
+      generated_at: 1.day.ago, sent_at: 1.day.ago
+    )
+    UserReply.create!(
+      user_email: email, user: blocked, inbox_status: "needs_review",
+      raw_body: "Hello!", from_email: blocked.email_address,
+      message_id: "<blocked-count-test@mail.example.com>",
+      processing_status: "processed", received_at: 1.hour.ago
+    )
+
+    # Also create an article idea from blocked user
+    ArticleIdea.create!(user: blocked, body: "Blocked idea", status: "enriched")
+
+    count_with_blocked = Admin::InboxController.needs_review_count
+
+    # Unblock and recount — should increase
+    blocked.update_column(:blocked_at, nil)
+    count_without_blocked = Admin::InboxController.needs_review_count
+
+    assert count_without_blocked > count_with_blocked,
+      "needs_review_count should increase after unblocking (was #{count_with_blocked}, now #{count_without_blocked})"
+  end
+
+  test "blocked user article ideas show as skipped in inbox" do
+    blocked = users(:blocked_user)
+    idea = ArticleIdea.create!(user: blocked, body: "Blocked user idea", status: "enriched")
+
+    # Should not appear in needs_review
+    get admin_inbox_index_path(format: :json)
+    data = JSON.parse(response.body)
+    idea_items = data["items"].select { |i| i["type"] == "article_idea" }
+    blocked_ideas = idea_items.select { |i| i["id"] == "idea_#{idea.id}" }
+    assert_empty blocked_ideas, "Blocked user article ideas should not appear in needs_review"
+
+    # Should appear in skipped filter with status "skipped"
+    get admin_inbox_index_path(format: :json, filter: "skipped")
+    data = JSON.parse(response.body)
+    idea_items = data["items"].select { |i| i["type"] == "article_idea" }
+    blocked_ideas = idea_items.select { |i| i["id"] == "idea_#{idea.id}" }
+    assert_equal 1, blocked_ideas.length, "Blocked user article ideas should appear in skipped filter"
+    assert_equal "skipped", blocked_ideas.first["status"]
+  end
+
+  test "article idea detail is viewable for blocked user ideas" do
+    blocked = users(:blocked_user)
+    idea = ArticleIdea.create!(user: blocked, body: "Blocked idea", status: "enriched")
+
+    # article_idea_detail should still work (admins need to view for debugging)
+    get article_idea_detail_admin_inbox_index_path(format: :json, id: idea.id)
+    assert_response :success
+  end
+
+  test "article idea action endpoints return 404 for blocked user ideas" do
+    blocked = users(:blocked_user)
+    idea = ArticleIdea.create!(user: blocked, body: "Blocked idea", status: "enriched")
+
+    # skip_article_idea
+    post skip_article_idea_admin_inbox_index_path(id: idea.id), as: :json
+    assert_response :not_found
+
+    # unskip_article_idea
+    post unskip_article_idea_admin_inbox_index_path(id: idea.id), as: :json
+    assert_response :not_found
+
+    # generate_from_idea
+    post generate_from_idea_admin_inbox_index_path(id: idea.id), as: :json
+    assert_response :not_found
+  end
 end

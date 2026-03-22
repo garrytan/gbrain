@@ -1,6 +1,7 @@
 class ArticleIdeasController < ApplicationController
   before_action :require_authentication
   before_action :require_member
+  before_action :require_not_blocked, only: %i[new create]
 
   def new
     @article_idea = ArticleIdea.new
@@ -27,6 +28,12 @@ class ArticleIdeasController < ApplicationController
   end
 
   private
+
+  def require_not_blocked
+    if current_user&.blocked?
+      redirect_to root_path, alert: "Your account has been suspended."
+    end
+  end
 
   def article_idea_params
     params.require(:article_idea).permit(:body)

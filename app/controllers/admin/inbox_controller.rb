@@ -208,12 +208,16 @@ class Admin::InboxController < Admin::BaseController
 
   def skip_article_idea
     idea = ArticleIdea.find(params[:id])
+    return render json: { error: "Not found" }, status: :not_found if idea.user.blocked?
+
     idea.update!(status: "skipped", admin_read_at: Time.current)
     render json: { status: "skipped" }
   end
 
   def unskip_article_idea
     idea = ArticleIdea.find(params[:id])
+    return render json: { error: "Not found" }, status: :not_found if idea.user.blocked?
+
     idea.update!(status: "enriching")
     ArticleIdeaEnrichmentJob.perform_later(idea.id)
     render json: { status: "unskipped" }
@@ -221,6 +225,7 @@ class Admin::InboxController < Admin::BaseController
 
   def generate_from_idea
     idea = ArticleIdea.find(params[:id])
+    return render json: { error: "Not found" }, status: :not_found if idea.user.blocked?
 
     # Guard against double-generate
     if idea.generating? || idea.generated?
@@ -272,7 +277,14 @@ class Admin::InboxController < Admin::BaseController
   end
 
   # Count conversations + article ideas needing review (for nav badge, cached 5min).
+  # Excludes blocked users' conversations and article ideas.
   def self.needs_review_count
+    # Blocked user conversation IDs to exclude
+    blocked_conv_ids = UserReply.joins(:user)
+      .where.not(users: { blocked_at: nil })
+      .where.not(conversation_id: nil)
+      .distinct.pluck(:conversation_id)
+
     # Conversations needing review
     latest_replies = UserReply.select(
       "DISTINCT ON (conversation_id) conversation_id, inbox_status"
@@ -288,12 +300,15 @@ class Admin::InboxController < Admin::BaseController
     draft_map = latest_drafts.index_by(&:conversation_id)
 
     conv_count = latest_replies.count do |r|
+      next false if blocked_conv_ids.include?(r.conversation_id)
       display = derive_display_status(r.inbox_status, draft_map[r.conversation_id]&.status)
       %w[pending generating generated approved failed].include?(display)
     end
 
-    # Article ideas needing review
-    idea_count = ArticleIdea.where(status: %w[pending enriching enriched generating failed]).count
+    # Article ideas needing review — exclude blocked users
+    idea_count = ArticleIdea.joins(:user)
+      .where(users: { blocked_at: nil })
+      .where(status: %w[pending enriching enriched generating failed]).count
 
     conv_count + idea_count
   end
@@ -303,15 +318,19 @@ class Admin::InboxController < Admin::BaseController
   # ─── Article Idea Query Helpers ───
 
   def build_article_idea_summaries(filter, query = nil)
+    # Blocked users' ideas are treated as "skipped" regardless of actual status
+    blocked_user_ids = User.where.not(blocked_at: nil).pluck(:id)
+
     ideas = case filter
     when "all"
       ArticleIdea.all
     when "skipped"
-      ArticleIdea.where(status: "skipped")
+      # Include both genuinely skipped ideas AND blocked users' ideas
+      ArticleIdea.where("status = ? OR user_id IN (?)", "skipped", blocked_user_ids)
     when "sent"
-      ArticleIdea.where(status: "generated")
-    else # needs_review
-      ArticleIdea.where(status: %w[pending enriching enriched failed])
+      ArticleIdea.where(status: "generated").where.not(user_id: blocked_user_ids)
+    else # needs_review — exclude blocked users
+      ArticleIdea.where(status: %w[pending enriching enriched failed]).where.not(user_id: blocked_user_ids)
     end
 
     if query.present?
@@ -323,12 +342,14 @@ class Admin::InboxController < Admin::BaseController
     ideas = ideas.includes(:user).order(created_at: :desc)
 
     ideas.map do |idea|
+      # Force "skipped" display for blocked users' ideas
+      display_status = idea.user.blocked? ? "skipped" : idea_display_status(idea.status)
       {
         id: "idea_#{idea.id}",
         type: "article_idea",
         label: idea.user.name || idea.user.email_address,
         sub_label: idea.body.truncate(80),
-        status: idea_display_status(idea.status),
+        status: display_status,
         latest_at: idea.created_at.iso8601
       }
     end
@@ -350,7 +371,7 @@ class Admin::InboxController < Admin::BaseController
   def compute_unified_counts
     counts = { needs_review: 0, approved: 0, skipped: 0, sending: 0, sent: 0, failed: 0, all: 0 }
 
-    # Conversation counts
+    # Conversation counts (blocked users' conversations already forced to "skipped" in latest_conversation_statuses)
     latest_conversation_statuses.each_value do |display|
       counts[:all] += 1
       case display
@@ -363,14 +384,19 @@ class Admin::InboxController < Admin::BaseController
       end
     end
 
-    # Article idea counts
-    ArticleIdea.group(:status).count.each do |status, count|
+    # Article idea counts — blocked users' ideas count as "skipped"
+    blocked_user_ids = User.where.not(blocked_at: nil).pluck(:id)
+    ArticleIdea.group(:status, :user_id).count.each do |(status, user_id), count|
       counts[:all] += count
-      case status
-      when "skipped" then counts[:skipped] += count
-      when "generated" then counts[:sent] += count
-      when "pending", "enriching", "enriched", "failed"
-        counts[:needs_review] += count
+      if blocked_user_ids.include?(user_id)
+        counts[:skipped] += count
+      else
+        case status
+        when "skipped" then counts[:skipped] += count
+        when "generated" then counts[:sent] += count
+        when "pending", "enriching", "enriched", "failed"
+          counts[:needs_review] += count
+        end
       end
     end
 

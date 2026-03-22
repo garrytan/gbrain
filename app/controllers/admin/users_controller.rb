@@ -177,6 +177,7 @@ class Admin::UsersController < Admin::BaseController
     end
     @user.block!(by: current_user)
     AdminAuditEvent.log!(action: "block_user", target: @user)
+    bust_nav_cache
     redirect_to admin_user_path(@user), notice: "#{@user.name || @user.email_address} has been blocked."
   end
 
@@ -184,6 +185,7 @@ class Admin::UsersController < Admin::BaseController
     @user = User.find(params[:id])
     @user.unblock!
     AdminAuditEvent.log!(action: "unblock_user", target: @user)
+    bust_nav_cache
     redirect_to admin_user_path(@user), notice: "#{@user.name || @user.email_address} has been unblocked."
   end
 

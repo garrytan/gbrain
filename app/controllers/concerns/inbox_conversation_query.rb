@@ -105,9 +105,19 @@ module InboxConversationQuery
 
       draft_map = latest_drafts.index_by(&:conversation_id)
 
-      latest_replies.each_with_object({}) do |r, map|
-        map[r.conversation_id] = derive_display_status(r.inbox_status, draft_map[r.conversation_id]&.status)
+      # Build the status map from latest replies
+      map = latest_replies.each_with_object({}) do |r, m|
+        m[r.conversation_id] = derive_display_status(r.inbox_status, draft_map[r.conversation_id]&.status)
       end
+
+      # Auto-skip conversations belonging to blocked users. Uses partial index on users.blocked_at.
+      blocked_conv_ids = UserReply.joins(:user)
+        .where.not(users: { blocked_at: nil })
+        .where.not(conversation_id: nil)
+        .distinct.pluck(:conversation_id)
+      blocked_conv_ids.each { |id| map[id] = "skipped" if map.key?(id) }
+
+      map
     end
   end
 

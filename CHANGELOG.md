@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.4.0] - 2026-03-21
+
+### Fixed
+- **Blocked user inbound emails silently skipped** — Emails from blocked users now create a UserReply with `inbox_status: "skipped"` for audit trail but skip all AI processing. Preserves webhook idempotency via message_id unique constraint.
+- **Blocked users auto-skipped from inbox** — Conversations and article ideas from blocked users automatically show as "skipped" in the admin inbox, removing them from "needs_review" while keeping them findable for debugging.
+- **Nav badge excludes blocked users** — `needs_review_count` now filters out blocked users' conversations and article ideas. Cache busted immediately on block/unblock.
+- **Article idea action endpoints guarded** — Skip, unskip, and generate endpoints return 404 for blocked users' ideas. Detail view remains accessible for admin debugging.
+- **Blocked users cannot submit article ideas** — Belt-and-suspenders `require_not_blocked` guard in ArticleIdeasController prevents blocked users from accessing the form even if their session survives.
+
 ## [1.27.3.0] - 2026-03-21
 
 ### Added

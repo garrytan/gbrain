@@ -1312,4 +1312,63 @@ class ResendWebhooksControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :bad_request
   end
+
+  # ─── Blocked user inbound emails ─────────────────────────────
+
+  test "inbound email from blocked user creates UserReply with skipped status and no jobs" do
+    blocked = users(:blocked_user)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: blocked.email_address,
+        to: ["email-999@reply.garryslist.org"],
+        subject: "Why am I being ignored?",
+        text: "Hello? Anyone there?",
+        message_id: "<blocked-inbound-1@mail.example.com>"
+      }
+    }
+
+    InboundEmailHandler.expects(:new).never
+    ProcessUserReplyJob.expects(:perform_later).never
+
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+
+    assert_response :ok
+
+    reply = UserReply.find_by!(message_id: "<blocked-inbound-1@mail.example.com>")
+    assert_equal blocked.id, reply.user_id
+    assert_equal "skipped", reply.inbox_status
+    assert_equal "processed", reply.processing_status
+    assert_equal "Why am I being ignored?", reply.subject
+  end
+
+  test "duplicate webhook for blocked user is idempotent" do
+    blocked = users(:blocked_user)
+
+    payload = {
+      type: "email.received",
+      data: {
+        from: blocked.email_address,
+        to: ["email-999@reply.garryslist.org"],
+        subject: "Duplicate test",
+        text: "Same email twice",
+        message_id: "<blocked-dup-1@mail.example.com>"
+      }
+    }
+
+    # First webhook: creates the reply
+    assert_difference "UserReply.count", 1 do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+    assert_response :ok
+
+    # Second webhook: duplicate, caught by unique constraint
+    assert_no_difference "UserReply.count" do
+      post webhooks_resend_path, params: payload.to_json, headers: { "Content-Type" => "application/json" }
+    end
+    assert_response :ok
+  end
 end
