@@ -64,7 +64,7 @@ class OutreachStepService
     # OutreachRescorerJob). Do NOT queue it here to avoid double-rescoring.
     def on_reply_received!(membership, reply)
       next_step = suggest_next_step(membership)
-      membership.update_column(:outreach_step, next_step)
+      membership.update_columns(outreach_step: next_step, last_activity_at: Time.current)
       next_step
     end
 

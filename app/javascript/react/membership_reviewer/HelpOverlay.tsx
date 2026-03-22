@@ -12,10 +12,12 @@ const SHORTCUTS = {
     { key: 'k / ↑', desc: 'Previous applicant' },
   ],
   review: [
-    { key: 'Space', desc: 'Queue (or generate if none)' },
+    { key: 'Space', desc: 'Queue draft' },
     { key: 'a', desc: 'Queue (same as Space)' },
     { key: 'x', desc: 'Skip / unskip' },
+    { key: 'z', desc: 'Archive' },
     { key: 'X', desc: 'Reject' },
+    { key: 'B', desc: 'Block (permanent)' },
     { key: 'r', desc: 'Regenerate' },
     { key: 'g', desc: 'Generate outreach', v2Only: true },
     { key: 'd', desc: 'Decision tab', v2Only: true },

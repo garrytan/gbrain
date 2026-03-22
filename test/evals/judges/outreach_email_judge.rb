@@ -91,7 +91,7 @@ class OutreachEmailJudge
       ## OUTREACH STEP: #{step}
       Step guidelines:
       - step_1: Terse, like typing on your phone. 40-60 words. Short fragment referencing profile + one direct question.
-      - step_2+: Terse follow-up. 40-60 words. Short acknowledgment of their reply + one question.
+      - step_2+: Terse follow-up. 40-60 words. Short acknowledgment of their reply + 2-3 civic engagement questions.
       - accept: Welcome, personalized. 150-300 words.
       - reject: Brief, respectful. <50 words.
       - reply: Response to applicant-initiated email. 50-150 words.

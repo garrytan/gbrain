@@ -58,10 +58,10 @@ class InboundEmailHandler
   def handle_apply_inbound!
     membership = @user&.membership
 
-    # Don't re-trigger pipeline for rejected applicants
-    if membership&.rejected?
+    # Don't re-trigger pipeline for rejected or blocked applicants
+    if membership&.rejected? || membership&.blocked?
       @reply.update!(inbox_status: "skipped")
-      Rails.logger.info("[InboundEmailHandler] apply@ from rejected applicant #{@reply.from_email}, dropping")
+      Rails.logger.info("[InboundEmailHandler] apply@ from #{membership.status} applicant #{@reply.from_email}, dropping")
       return
     end
 

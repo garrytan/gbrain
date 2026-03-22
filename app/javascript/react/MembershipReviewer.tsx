@@ -30,11 +30,24 @@ import { useAdjacentPreFetch } from './membership_reviewer/useAdjacentPreFetch';
 
 /** Derive display status from email state + server-persisted skip state */
 function getDisplayStatus(m: MembershipData): string {
+  if (m.status === 'archived') return 'archived';
+  if (m.status === 'blocked') return 'blocked';
   if (m.status === 'rejected') return 'rejected';
   if (m.skipped_at) return 'skipped';
   if (m.welcome_email?.status === 'bounced') return 'bounced';
   if (!m.welcome_email) return 'pending';
   return m.welcome_email.status;
+}
+
+/** Relative time ago from ISO string: "now", "3m", "2hr", "5d", "2mo" */
+function timeAgo(isoString?: string | null): string {
+  if (!isoString) return '';
+  const diff = Date.now() - new Date(isoString).getTime();
+  if (diff < 0 || diff < 60_000) return 'now';
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m`;
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}hr`;
+  if (diff < 2_592_000_000) return `${Math.floor(diff / 86_400_000)}d`;
+  return `${Math.floor(diff / 2_592_000_000)}mo`;
 }
 
 function outreachBadge(step?: string | null): { text: string; color: string } | null {
@@ -596,7 +609,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     for (let k = 1; k < listItems.length; k++) {
       const next = (idx + k) % listItems.length;
       const item = listItems[next];
-      if (!['approved', 'sending', 'sent', 'skipped', 'bounced'].includes(item.status)) return item.id;
+      if (!['approved', 'sending', 'sent', 'skipped', 'bounced', 'archived', 'blocked'].includes(item.status)) return item.id;
     }
     return null;
   }, [listItems, selectedId]);
@@ -770,6 +783,82 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     if (current?.skipped_at) handleUnskip();
     else handleSkip();
   }, [current?.skipped_at, handleSkip, handleUnskip]);
+
+  const handleArchive = useCallback(async () => {
+    if (!current || loadingAction) return;
+    if (current.status === 'archived' || current.status === 'blocked') return;
+    const id = current.id;
+    const originalStatus = listItems.find(i => i.id === id)?.status ?? 'applied';
+    // Optimistic: remove from list and advance
+    if (activeFilter === 'to_review') {
+      removeAndAdvance(id);
+    } else {
+      updateListItemStatus(id, 'archived');
+    }
+    setDetail(prev => prev ? { ...prev, status: 'archived' } : prev);
+    setReviewedCount(c => c + 1);
+    showToast('Archived');
+    try {
+      const url = reviewUrl.replace('/review.json', `/${id}/archive.json`);
+      await apiFetch(url, csrfToken, { method: 'POST' });
+      refetchCounts();
+    } catch {
+      if (activeFilter === 'to_review') {
+        setPage(1);
+      } else {
+        updateListItemStatus(id, originalStatus);
+      }
+      setDetail(prev => prev ? { ...prev, status: 'applied' } : prev);
+      showToast('Error archiving');
+    }
+  }, [current, loadingAction, activeFilter, removeAndAdvance, updateListItemStatus, reviewUrl, csrfToken, refetchCounts]);
+
+  const handleUnarchive = useCallback(async () => {
+    if (!current || loadingAction) return;
+    const id = current.id;
+    // Remove from archived tab; in other tabs just update status
+    if (activeFilter === 'archived') {
+      removeAndAdvance(id);
+    } else {
+      updateListItemStatus(id, 'pending');
+    }
+    setDetail(prev => prev ? { ...prev, status: 'applied' } : prev);
+    showToast('Unarchived');
+    try {
+      const url = reviewUrl.replace('/review.json', `/${id}/unarchive.json`);
+      await apiFetch(url, csrfToken, { method: 'POST' });
+      refetchCounts();
+    } catch {
+      if (activeFilter === 'archived') {
+        setPage(1);
+        setRefreshKey(k => k + 1);
+      } else {
+        updateListItemStatus(id, 'archived');
+      }
+      setDetail(prev => prev ? { ...prev, status: 'archived' } : prev);
+      showToast('Error unarchiving');
+    }
+  }, [current, loadingAction, activeFilter, removeAndAdvance, updateListItemStatus, reviewUrl, csrfToken, refetchCounts]);
+
+  const handleBlock = useCallback(async () => {
+    if (!current || loadingAction) return;
+    if (current.status === 'blocked') return;
+    if (!confirm(`Block ${current.user.name || current.user.email}? This is permanent.`)) return;
+    const id = current.id;
+    setReviewedCount(c => c + 1);
+    showToast('Blocked');
+    removeAndAdvance(id);
+    try {
+      const url = reviewUrl.replace('/review.json', `/${id}/block.json`);
+      await apiFetch(url, csrfToken, { method: 'POST' });
+      refetchCounts();
+    } catch {
+      // Rollback: refetch list to restore the removed item
+      setPage(1);
+      setRefreshKey(k => k + 1);
+      showToast('Error blocking');
+    }
+  }, [current, loadingAction, removeAndAdvance, reviewUrl, csrfToken, refetchCounts]);
 
   const handleRegenerateWelcome = useCallback(async () => {
     if (!current || loadingAction) return;
@@ -1152,15 +1241,21 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   }, [selectedId]);
 
   // ─── Queue outreach draft (v2) ─────────────────────────────
-  // Space/a generates ONLY when no draft exists at all.
-  // If a draft already exists in any state, it never re-generates (prevents dupes).
+  // Space/a queues an existing generated draft. NEVER auto-generates.
+  // If no draft is ready, shows contextual toast instead.
   const handleQueueOutreach = useCallback(async () => {
     if (!current || loadingAction) return;
     if (isInFlight(current.id)) return;
 
-    // No draft at all — kick off generation
+    // No draft at all — show contextual toast (never auto-generate)
     if (!activeOutreachDraft) {
-      handleGenerateOutreach();
+      const thread = current.outreach?.conversation_thread || [];
+      const lastMsg = thread[thread.length - 1];
+      if (lastMsg?.type === 'outbound') {
+        showToast('Awaiting reply');
+      } else {
+        showToast('No draft ready');
+      }
       return;
     }
 
@@ -1170,7 +1265,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       if (status === 'generating') {
         showToast('Still generating...');
       } else if (status === 'approved' || status === 'sending' || status === 'sent') {
-        showToast('Already queued');
+        showToast('Already sent');
       } else {
         showToast('Draft not ready');
       }
@@ -1260,7 +1355,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   handlersRef.current = {
     handleApproveAndQueue, handleApproveOnly, handleReject, handleRegenerateWelcome,
     handleSkipOrUnskip, handleGenerateOutreach, handleSendOutreach, handleOutreachTabChange,
-    handleUnreject, handleQueueOutreach, handleSendAllQueued,
+    handleUnreject, handleQueueOutreach, handleSendAllQueued, handleArchive, handleBlock,
   };
 
   useKeyboardShortcuts({
@@ -1345,7 +1440,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
         <FilterTabs
           active={activeFilter}
           onChange={setActiveFilter}
-          tabs={[{ key: 'to_review', label: 'To Review' }, { key: 'skipped', label: 'Skipped' }, { key: 'sent', label: 'Sent' }, { key: 'all', label: 'All' }]}
+          tabs={[{ key: 'to_review', label: 'To Review' }, { key: 'skipped', label: 'Skipped' }, { key: 'archived', label: 'Archived' }, { key: 'sent', label: 'Sent' }, { key: 'all', label: 'All' }]}
         />
         <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
           {approvedCount > 0 && `${approvedCount} queued | `}{skippedCount > 0 && `${skippedCount} skipped | `}{bouncedCount > 0 && `${bouncedCount} bounced | `}{toReviewCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
@@ -1360,7 +1455,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
           const recommended = i.score != null && i.score >= 70;
           const scoreText = i.score != null ? (recommended ? `\u2605 ${i.score}` : String(i.score)) : undefined;
           const scoreClr = i.score != null ? (i.score >= 50 ? '#059669' : i.score >= 20 ? '#2563eb' : i.score >= 0 ? '#d97706' : '#dc2626') : undefined;
-          return { id: i.id, label: i.label, subLabel: i.sub_label, status: i.status, badge: badgeText, badgeColor: badge?.color, trailingText: scoreText, trailingColor: scoreClr };
+          return { id: i.id, label: i.label, subLabel: i.sub_label, status: i.status, badge: badgeText, badgeColor: badge?.color, timeText: timeAgo(i.last_activity_at), trailingText: scoreText, trailingColor: scoreClr };
         })}
         selectedId={selectedId}
         onSelect={handleSidebarSelect}
@@ -1515,6 +1610,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                         isMobile={isMobile}
                         isRejected={current?.status === 'rejected'}
                         isSkipped={!!current?.skipped_at}
+                        isArchived={current?.status === 'archived'}
+                        isBlocked={current?.status === 'blocked'}
                         loadingAction={loadingAction}
                         canSkip={canSkip}
                         canUnskip={canUnskip}
@@ -1530,6 +1627,9 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                         onSendQueued={handleSendQueued}
                         onRetryFailed={handleRetryFailed}
                         onUnreject={handleUnreject}
+                        onArchive={handleArchive}
+                        onUnarchive={handleUnarchive}
+                        onBlock={handleBlock}
                       />
                     </>
                   ) : (

@@ -154,16 +154,25 @@ test.describe('Inbox queue', () => {
     // Blur textarea so keyboard shortcut fires
     await page.locator('#inbox-queue').click({ position: { x: 1, y: 1 } });
 
-    // Press 'r' to regenerate and intercept the API call
+    // Press 'r' to regenerate and intercept the API call.
+    // The handler fires /regenerate.json, then re-fetches the detail (second API call),
+    // and only shows the toast AFTER the detail refetch completes.
+    // We must wait for both network calls to avoid a race with the toast.
     const regenResponse = page.waitForResponse(
       resp => resp.url().includes('/regenerate.json') && resp.request().method() === 'POST'
+    );
+    const detailRefetch = page.waitForResponse(
+      resp => resp.url().includes('/inbox') && resp.url().includes('id=') && resp.request().method() === 'GET'
     );
     await page.keyboard.press('r');
 
     const response = await regenResponse;
     expect(response.status()).toBe(200);
 
-    // Verify toast
+    // Wait for the detail refetch that triggers the toast
+    await detailRefetch;
+
+    // Verify toast (shown after detail refetch completes)
     await expect(page.getByText('Regenerating reminder')).toBeVisible({ timeout: 5000 });
   });
 });

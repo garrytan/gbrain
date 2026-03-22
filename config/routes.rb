@@ -372,6 +372,9 @@ Rails.application.routes.draw do
         post :regenerate_welcome
         post :skip
         post :unskip
+        post :archive
+        post :unarchive
+        post :block
         patch :save_welcome_edits
         patch :save_outreach_edits
         post :generate_outreach

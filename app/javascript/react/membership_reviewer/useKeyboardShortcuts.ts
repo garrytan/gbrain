@@ -12,6 +12,8 @@ export interface KeyboardHandlers {
   handleUnreject: () => void;
   handleQueueOutreach: () => void;
   handleSendAllQueued: () => void;
+  handleArchive: () => void;
+  handleBlock: () => void;
 }
 
 interface UseKeyboardShortcutsOptions {
@@ -33,8 +35,8 @@ interface UseKeyboardShortcutsOptions {
  *
  *   Key     V1 Action                    V2 Action
  *   ───     ─────────                    ─────────
- *   Space   approve + queue welcome      queue (or generate if no draft)
- *   a       approve + queue welcome      queue (or generate if no draft)
+ *   Space   approve + queue welcome      queue draft
+ *   a       approve + queue welcome      queue draft
  *   s       send all queued              send all queued
  *   S       approve without email        (no-op)
  *   x       skip / unskip               skip / unskip
@@ -42,6 +44,8 @@ interface UseKeyboardShortcutsOptions {
  *   r       regenerate welcome           regenerate outreach
  *   g       (no-op)                      generate outreach
  *   d       (no-op)                      switch to decision tab
+ *   z       (no-op)                      archive
+ *   B       (no-op)                      block (confirm dialog)
  *   ?       toggle help overlay          toggle help overlay
  *   j/↓     navigate down                navigate down
  *   k/↑     navigate up                  navigate up
@@ -141,6 +145,18 @@ export function useKeyboardShortcuts({
           if (isV2) {
             e.preventDefault();
             handlersRef.current.handleReject();
+          }
+          break;
+        case 'z':  // z — archive (mnemonic: zzz = sleeping/dormant)
+          if (isV2) {
+            e.preventDefault();
+            handlersRef.current.handleArchive();
+          }
+          break;
+        case 'B':  // B (shift) — block (most severe action)
+          if (isV2) {
+            e.preventDefault();
+            handlersRef.current.handleBlock();
           }
           break;
         case 'r':

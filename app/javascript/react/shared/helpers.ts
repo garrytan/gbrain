@@ -53,6 +53,8 @@ export function statusIcon(status: string): string {
     case 'generated': return '\u25CB';
     case 'sending': return '\u25D0';
     case 'skipped': return '\u2298'; // circle with line
+    case 'archived': return '\u25D0'; // half circle (dormant)
+    case 'blocked': return '\u2718'; // heavy X
     case 'sent': return '\u2713'; // checkmark
     case 'failed': return '\u2717'; // x mark
     default: return '\u25CB';
@@ -69,6 +71,8 @@ export function statusColor(status: string): string {
     case 'generated': return '#6b7280';
     case 'sending': return '#d97706';
     case 'skipped': return '#9ca3af';
+    case 'archived': return '#6B6355'; // earth-light (dormant)
+    case 'blocked': return '#8A3A28'; // bridge-dark (danger)
     case 'sent': return '#059669';
     case 'failed': return '#dc2626';
     default: return '#6b7280';

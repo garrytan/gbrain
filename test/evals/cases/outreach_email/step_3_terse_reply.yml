@@ -2,7 +2,7 @@ name: step_3_terse_reply
 step: step_3
 description: >
   Third exchange after a terse step 2 reply. Should acknowledge their reply with a
-  short fragment and ask one direct question. 40-60 words.
+  short fragment and ask 2-3 civic engagement questions. 40-60 words.
 
 applicant:
   name: "Sarah Kim"

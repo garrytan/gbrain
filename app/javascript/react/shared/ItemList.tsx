@@ -9,6 +9,7 @@ export interface ListItem {
   status: string;
   badge?: string;
   badgeColor?: string;
+  timeText?: string;
   trailingText?: string;
   trailingColor?: string;
 }
@@ -109,9 +110,17 @@ export function ItemList({ items, selectedId, onSelect, emptyMessage }: {
             <span className="font-medium truncate">
               {item.label}
             </span>
+            {item.timeText && (
+              <span
+                className="shrink-0 ml-auto mr-1 text-[10px]"
+                style={{ color: isSelected ? 'rgba(255,255,255,0.5)' : '#9ca3af' }}
+              >
+                {item.timeText}
+              </span>
+            )}
             {item.trailingText && (
               <span
-                className="shrink-0 ml-auto text-[10px] font-medium"
+                className="shrink-0 text-[10px] font-medium"
                 style={{ color: isSelected ? 'rgba(255,255,255,0.7)' : (item.trailingColor || '#9ca3af') }}
               >
                 {item.trailingText}

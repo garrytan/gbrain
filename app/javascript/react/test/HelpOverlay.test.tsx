@@ -13,7 +13,9 @@ describe('HelpOverlay', () => {
     render(<HelpOverlay open={true} onClose={vi.fn()} isV2={true} />);
     expect(screen.getByText('Keyboard Shortcuts')).toBeInTheDocument();
     expect(screen.getByText('Next applicant')).toBeInTheDocument();
-    expect(screen.getByText('Queue (or generate if none)')).toBeInTheDocument();
+    expect(screen.getByText('Queue draft')).toBeInTheDocument();
+    expect(screen.getByText('Archive')).toBeInTheDocument();
+    expect(screen.getByText('Block (permanent)')).toBeInTheDocument();
     expect(screen.getByText('Send all queued')).toBeInTheDocument();
   });
 

@@ -1471,6 +1471,62 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ============================================
+  # Archive / Unarchive / Block
+  # ============================================
+
+  test "archive changes status to archived" do
+    assert_difference "AdminAuditEvent.count", 1 do
+      post archive_admin_membership_path(@membership), as: :json
+    end
+    assert_response :success
+    assert_equal "archived", @membership.reload.status
+    assert_not_nil @membership.last_activity_at
+    assert_equal "archive_membership", AdminAuditEvent.last.action
+  end
+
+  test "archive requires admin auth" do
+    sign_out
+    post archive_admin_membership_path(@membership), as: :json
+    assert_response :redirect
+  end
+
+  test "unarchive moves archived membership back to applied" do
+    @membership.archive!
+    assert_equal "archived", @membership.reload.status
+
+    post unarchive_admin_membership_path(@membership), as: :json
+    assert_response :success
+    assert_equal "applied", @membership.reload.status
+  end
+
+  test "block changes status to blocked and cancels pending outreach" do
+    outreach = UserEmail.create!(
+      user: @user, email_type: "outreach", status: "generated",
+      outreach_step: "step_1", generated_subject: "Hey", generated_body: "Test",
+      generated_at: Time.current
+    )
+
+    post block_admin_membership_path(@membership), as: :json
+    assert_response :success
+    assert_equal "blocked", @membership.reload.status
+    assert_equal "cancelled", outreach.reload.status
+  end
+
+  test "block requires admin auth" do
+    sign_out
+    post block_admin_membership_path(@membership), as: :json
+    assert_response :redirect
+  end
+
+  test "block returns 422 for invalid transition" do
+    @membership.approve!
+    @membership.update_column(:status, "active")
+
+    post block_admin_membership_path(@membership), as: :json
+    assert_response :unprocessable_entity
+  end
+
+  # ============================================
   # Save Welcome Edits (autosave)
   # ============================================
 

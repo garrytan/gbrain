@@ -90,13 +90,19 @@ class ProcessUserReplyJob < ApplicationJob
     applicant = reply.user_email&.user || reply.user
     membership = applicant&.membership
     return unless membership
+    return if membership.blocked?
 
-    # Queue rescoring (enriches profile_snapshot + rescores + chains ConversationIntelligenceJob)
+    # Queue rescoring (enriches profile_snapshot + rescores + chains ConversationIntelligenceJob → AutoDraftJob)
     OutreachRescorerJob.perform_later(applicant.id) if defined?(OutreachRescorerJob)
+
+    # Belt-and-suspenders: queue AutoDraftJob directly with 60s delay as fallback.
+    # If the rescorer chain completes first, AutoDraftJob's duplicate guard skips.
+    # If the chain fails silently, this ensures a draft still gets generated.
+    AutoDraftJob.set(wait: 60.seconds).perform_later(applicant.id) if defined?(AutoDraftJob)
 
     # Update conversation state via OutreachStepService
     OutreachStepService.on_reply_received!(membership, reply) if defined?(OutreachStepService)
 
-    Rails.logger.info("[ProcessUserReplyJob] Outreach reply ##{reply.id}: queued rescoring for user #{applicant.id}")
+    Rails.logger.info("[ProcessUserReplyJob] Outreach reply ##{reply.id}: queued rescoring + fallback auto-draft for user #{applicant.id}")
   end
 end

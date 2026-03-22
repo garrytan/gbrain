@@ -94,26 +94,29 @@ class OutreachPromptBuilder
       # Prioritize the most evocative questions for first exchange
       priority = %w[grew_up most_broken civic_anger_story influential_leader why_join]
       remaining = priority.select { |f| remaining.include?(f) }
+      remaining.first(1)
+    else
+      # Step 2+: ask 2-3 questions to increase hit rate
+      remaining.first(3)
     end
-    remaining.first(1)
   end
+
+  FIELD_DESCRIPTIONS = {
+    "civic_issues" => "what civic/political issues matter to them",
+    "occupation" => "what they do professionally",
+    "location" => "where they live",
+    "grew_up" => "where they grew up and their origin story",
+    "civic_anger_story" => "a specific time civic issues made them angry",
+    "most_broken" => "what's most broken in their city or state",
+    "influential_leader" => "a political leader they admire",
+    "why_join" => "why they want to join Garry's List"
+  }.freeze
 
   def question_fields_description
     fields = question_fields_for_exchange
     return "" if fields.empty?
 
-    field_descriptions = {
-      "civic_issues" => "what civic/political issues matter to them",
-      "occupation" => "what they do professionally",
-      "location" => "where they live",
-      "grew_up" => "where they grew up and their origin story",
-      "civic_anger_story" => "a specific time civic issues made them angry",
-      "most_broken" => "what's most broken in their city or state",
-      "influential_leader" => "a political leader they admire",
-      "why_join" => "why they want to join Garry's List"
-    }
-
-    lines = fields.map { |f| "- #{field_descriptions[f] || f.humanize}" }
+    lines = fields.map { |f| "- #{FIELD_DESCRIPTIONS[f] || f.humanize}" }
     lines.join("\n")
   end
 
@@ -152,28 +155,36 @@ class OutreachPromptBuilder
   end
 
   def followup_exchange_instructions
+    fields_desc = question_fields_description
+    num_questions = question_fields_for_exchange.size
+
     <<~SECTION
       ## Your Task: Follow-up (Exchange #{step_number})
 
-      They replied. Continue the conversation.
+      They replied. Continue the conversation — but steer it toward civic engagement.
+
+      **PURPOSE**: This conversation REPLACES essay questions on the application form.
+      Your job is to learn about their civic engagement, not have a general chat.
+      If they talked about startups, tech, or non-civic topics, acknowledge briefly
+      (max 5 words) then redirect to what matters for Garry's List.
 
       **Length**: 40-60 words max. You're typing on your phone.
       **Subject**: Reply-style subject (Re: previous subject) — do NOT set a new subject.
 
       **Template shape**:
-      "[Short acknowledgment of their reply, max 10 words.
-       Like '18 months for an ADU. Insane.' or 'Two kids in SFUSD, I feel that.']
-
-      [One direct question, max 15 words]
-
+      "[Brief acknowledgment, max 5 words. Like 'Love it.' or 'That's awesome.']
+      [Redirect if off-topic: 'For Garry's List though, I want to know —']
+      [#{num_questions > 1 ? "2-3 direct questions" : "One direct question"}, max 15 words each]
       -g"
 
       CRITICAL RULES:
-      - The acknowledgment must be a SHORT FRAGMENT reacting to what they said.
-        React like a human: "insane", "I feel that", "wow", "that's nuts".
-      - ONE question only. Ask about ONE of these:
-      #{question_fields_description}
-      - The email's only job is to keep the conversation going and get another reply.
+      - If they went off-topic (startup talk, tech, personal stuff), acknowledge in max 5 words
+        then pivot: "Tech is awesome, we do that here. For Garry's List though —"
+      - Do NOT follow their tangent. Do NOT ask follow-up questions about non-civic topics.
+      - The acknowledgment must be a SHORT FRAGMENT. React like a human: "love it", "wild", "wow".
+      - Ask about #{num_questions > 1 ? "2-3" : "ONE"} of these (pick the most relevant):
+      #{fields_desc}
+      - The email's only job is to learn about their civic engagement and get another reply.
 
       #{example_usage_instruction}
     SECTION

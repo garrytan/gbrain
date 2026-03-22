@@ -1,5 +1,5 @@
 class Admin::MembershipsController < Admin::BaseController
-  after_action :bust_nav_cache, only: %i[approve reject unreject skip unskip]
+  after_action :bust_nav_cache, only: %i[approve reject unreject skip unskip archive unarchive block]
 
   def index
     memberships = Membership.includes(user: [:applicant_screening, { user_notes: :author }]).order(created_at: :desc)
@@ -43,9 +43,9 @@ class Admin::MembershipsController < Admin::BaseController
     respond_to do |format|
       format.html # renders review.html.erb (React mount point)
       format.json do
-        base = Membership.where(status: %w[applied approved])
+        base = Membership.where(status: %w[applied approved archived blocked])
           .includes(user: [:applicant_screening, :social_connections], approved_by: [])
-          .order(created_at: :desc)
+          .order(Arel.sql("COALESCE(memberships.last_activity_at, memberships.created_at) DESC"))
 
         # Batch preload welcome email statuses for filtering (lightweight)
         all_user_ids = base.pluck(:user_id)
@@ -93,7 +93,8 @@ class Admin::MembershipsController < Admin::BaseController
             status: derive_review_status(m, email_status),
             score: m.user.applicant_screening&.affinity_score,
             outreach_step: m.outreach_step,
-            exchange_count: ec
+            exchange_count: ec,
+            last_activity_at: m.last_activity_at&.iso8601
           }
         }
 
@@ -485,6 +486,33 @@ class Admin::MembershipsController < Admin::BaseController
     render json: { status: "unskipped" }
   end
 
+  def archive
+    membership = Membership.find(params[:id])
+    membership.archive!
+    AdminAuditEvent.log!(action: "archive_membership", target: membership)
+    render json: { status: "archived" }
+  rescue ActiveRecord::RecordInvalid => e
+    render json: { error: e.message }, status: :unprocessable_entity
+  end
+
+  def unarchive
+    membership = Membership.find(params[:id])
+    membership.unarchive!
+    AdminAuditEvent.log!(action: "unarchive_membership", target: membership)
+    render json: { status: "applied" }
+  rescue ActiveRecord::RecordInvalid => e
+    render json: { error: e.message }, status: :unprocessable_entity
+  end
+
+  def block
+    membership = Membership.find(params[:id])
+    membership.block!
+    AdminAuditEvent.log!(action: "block_membership", target: membership)
+    render json: { status: "blocked" }
+  rescue ActiveRecord::RecordInvalid => e
+    render json: { error: e.message }, status: :unprocessable_entity
+  end
+
   def save_welcome_edits
     membership = Membership.find(params[:id])
     welcome = membership.user.welcome_emails.find(params[:welcome_email_id])
@@ -773,6 +801,8 @@ class Admin::MembershipsController < Admin::BaseController
   #   no email  → 'pending'
   #   otherwise → welcome_email.status
   def derive_review_status(membership, email_status)
+    return "archived" if membership.status == "archived"
+    return "blocked" if membership.status == "blocked"
     return "rejected" if membership.status == "rejected"
     return "skipped" if membership.skipped_at.present?
     return "bounced" if email_status == "bounced"
@@ -783,18 +813,20 @@ class Admin::MembershipsController < Admin::BaseController
   def apply_review_filter(base, filter, welcome_statuses)
     case filter
     when "to_review"
-      # Exclude sent, sending, bounced, skipped, rejected
+      # Exclude sent, sending, bounced, skipped, rejected, archived, blocked
       sent_user_ids = welcome_statuses.select { |_, s| %w[sent sending bounced].include?(s) }.keys
-      scope = base.where(skipped_at: nil).where.not(status: "rejected")
+      scope = base.where(skipped_at: nil).where.not(status: %w[rejected archived blocked])
       scope = scope.where.not(user_id: sent_user_ids) if sent_user_ids.any?
       scope
     when "skipped"
-      # Skipped, rejected, or bounced
+      # Skipped, rejected, or bounced (not archived/blocked — those have their own tab)
       bounced_user_ids = welcome_statuses.select { |_, s| s == "bounced" }.keys
       scope = base.where.not(skipped_at: nil)
         .or(base.where(status: "rejected"))
       scope = scope.or(base.where(user_id: bounced_user_ids)) if bounced_user_ids.any?
       scope
+    when "archived"
+      base.where(status: %w[archived blocked])
     when "sent"
       sent_user_ids = welcome_statuses.select { |_, s| %w[sent sending].include?(s) }.keys
       return base.none if sent_user_ids.empty?
@@ -812,6 +844,7 @@ class Admin::MembershipsController < Admin::BaseController
     tab_to_review = 0
     tab_skipped = 0
     tab_sent = 0
+    tab_archived = 0
     queued = 0       # email approved, ready to send
     skipped_only = 0 # skipped_at set (not rejected/bounced)
     bounced = 0
@@ -820,6 +853,11 @@ class Admin::MembershipsController < Admin::BaseController
     ungenerated = 0  # no welcome email exists
 
     base.each do |m|
+      if m.archived? || m.blocked?
+        tab_archived += 1
+        next
+      end
+
       status = derive_review_status(m, welcome_statuses[m.user_id])
       case status
       when "sent"
@@ -850,7 +888,8 @@ class Admin::MembershipsController < Admin::BaseController
     end
 
     {
-      to_review: tab_to_review, skipped: tab_skipped, sent: tab_sent, all: base.size,
+      to_review: tab_to_review, skipped: tab_skipped, sent: tab_sent,
+      archived: tab_archived, all: base.size,
       queued: queued, skipped_only: skipped_only, bounced: bounced,
       sending: sending, failed: failed, ungenerated: ungenerated,
       outreach_queued: UserEmail.outreach.where(status: "approved").count

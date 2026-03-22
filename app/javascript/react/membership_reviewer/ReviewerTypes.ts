@@ -75,6 +75,7 @@ export interface ListItem {
   score: number | null;
   outreach_step?: string | null;
   exchange_count?: number | null;
+  last_activity_at?: string | null;
 }
 
 // Server list response shape

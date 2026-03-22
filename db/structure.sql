@@ -1503,6 +1503,7 @@ CREATE TABLE public.memberships (
     grew_up text,
     id BIGSERIAL PRIMARY KEY,
     influential_leader text,
+    last_activity_at timestamp(6) without time zone,
     location character varying,
     membership_type character varying DEFAULT 'standard'::character varying NOT NULL,
     membership_version integer DEFAULT 1 NOT NULL,
@@ -3704,6 +3705,10 @@ CREATE INDEX index_meetings_on_status ON public.meetings USING btree (status);
 -- Name: index_memberships_on_approved_by_id; Type: INDEX
 
 CREATE INDEX index_memberships_on_approved_by_id ON public.memberships USING btree (approved_by_id);
+
+-- Name: index_memberships_on_last_activity_at; Type: INDEX
+
+CREATE INDEX index_memberships_on_last_activity_at ON public.memberships USING btree (last_activity_at);
 
 -- Name: index_memberships_on_outreach_conversation_id; Type: INDEX
 
@@ -6253,5 +6258,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260319010459')
 ,('20260319202525')
 ,('20260321160000')
+,('20260321235305')
 ;
 

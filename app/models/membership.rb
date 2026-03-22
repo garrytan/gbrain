@@ -2,7 +2,7 @@ class Membership < ApplicationRecord
   belongs_to :user
   belongs_to :approved_by, class_name: "User", optional: true
 
-  STATUSES = %w[draft applied approved active expired rejected].freeze
+  STATUSES = %w[draft applied approved active expired rejected archived blocked].freeze
   TYPES = %w[standard lifetime].freeze
 
   # Membership version determines the onboarding/review flow:
@@ -36,6 +36,8 @@ class Membership < ApplicationRecord
   scope :active, -> { where(status: "active") }
   scope :rejected, -> { where(status: "rejected") }
   scope :expired, -> { where(status: "expired") }
+  scope :archived, -> { where(status: "archived") }
+  scope :blocked, -> { where(status: "blocked") }
   scope :lifetime, -> { where(membership_type: "lifetime") }
 
   def draft?() = status == "draft"
@@ -45,6 +47,8 @@ class Membership < ApplicationRecord
   def applied?() = status == "applied"
   def rejected?() = status == "rejected"
   def expired?() = status == "expired"
+  def archived?() = status == "archived"
+  def blocked?() = status == "blocked"
 
   def approve!(approved_by: nil)
     update!(status: "approved", approved_at: Time.current, approved_by: approved_by)
@@ -60,6 +64,23 @@ class Membership < ApplicationRecord
       activation_source: "admin_accepted",
       applied_at: Time.current
     )
+  end
+
+  def archive!
+    update!(status: "archived", last_activity_at: Time.current)
+  end
+
+  def unarchive!
+    update!(status: "applied", last_activity_at: Time.current)
+  end
+
+  def block!
+    transaction do
+      # Cancel any pending outreach emails before blocking (keep records for audit trail)
+      user.user_emails.where(email_type: "outreach", status: %w[generating generated approved])
+        .update_all(status: "cancelled")
+      update!(status: "blocked", last_activity_at: Time.current)
+    end
   end
 
   def unreject!
@@ -198,11 +219,13 @@ class Membership < ApplicationRecord
   # Valid forward transitions only — no going backward
   ALLOWED_TRANSITIONS = {
     "draft" => %w[applied],
-    "applied" => %w[approved rejected draft],
+    "applied" => %w[approved rejected draft archived blocked],
     "approved" => %w[active applied],
     "active" => %w[expired],
-    "rejected" => %w[applied],
-    "expired" => %w[active]
+    "rejected" => %w[applied blocked],
+    "expired" => %w[active],
+    "archived" => %w[applied],
+    "blocked" => %w[]
   }.freeze
 
   def status_cannot_regress
