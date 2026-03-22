@@ -40,7 +40,8 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
   'skillmd-setup-discovery':  ['SKILL.md', 'SKILL.md.tmpl'],
   'skillmd-no-local-binary':  ['SKILL.md', 'SKILL.md.tmpl'],
   'skillmd-outside-git':      ['SKILL.md', 'SKILL.md.tmpl'],
-  'contributor-mode':         ['SKILL.md', 'SKILL.md.tmpl'],
+
+  'contributor-mode':           ['SKILL.md.tmpl', 'scripts/gen-skill-docs.ts'],
   'session-awareness':        ['SKILL.md', 'SKILL.md.tmpl'],
 
   // QA
@@ -50,6 +51,7 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
   'qa-b8-checkout': ['qa/**', 'browse/src/**', 'browse/test/fixtures/qa-eval-checkout.html', 'test/fixtures/qa-eval-checkout-ground-truth.json'],
   'qa-only-no-fix': ['qa-only/**', 'qa/templates/**'],
   'qa-fix-loop':    ['qa/**', 'browse/src/**'],
+  'qa-bootstrap':   ['qa/**', 'ship/**'],
 
   // Review
   'review-sql-injection':     ['review/**', 'test/fixtures/review-eval-vuln.rb'],
@@ -68,7 +70,11 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
   'plan-eng-review-artifact':  ['plan-eng-review/**'],
 
   // Ship
-  'ship-base-branch': ['ship/**'],
+  'ship-base-branch':    ['ship/**'],
+  'ship-local-workflow': ['ship/**', 'scripts/gen-skill-docs.ts'],
+
+  // Setup browser cookies
+  'setup-cookies-detect': ['setup-browser-cookies/**'],
 
   // Retro
   'retro':             ['retro/**'],
@@ -88,23 +94,30 @@ export const E2E_TOUCHFILES: Record<string, string[]> = {
   'gemini-discover-skill':  ['.agents/skills/**', 'test/helpers/gemini-session-runner.ts'],
   'gemini-review-findings': ['review/**', '.agents/skills/gstack-review/**', 'test/helpers/gemini-session-runner.ts'],
 
-  // QA bootstrap
-  'qa-bootstrap': ['qa/**', 'browse/src/**', 'ship/**'],
 
   // Ship coverage audit
   'ship-coverage-audit': ['ship/**'],
 
   // Design
-  'design-consultation-core':     ['design-consultation/**'],
-  'design-consultation-research': ['design-consultation/**'],
-  'design-consultation-existing': ['design-consultation/**'],
-  'design-consultation-preview':  ['design-consultation/**'],
+  'design-consultation-core':       ['design-consultation/**'],
+  'design-consultation-existing':   ['design-consultation/**'],
+  'design-consultation-research':   ['design-consultation/**'],
+  'design-consultation-preview':    ['design-consultation/**'],
   'plan-design-review-plan-mode':   ['plan-design-review/**'],
   'plan-design-review-no-ui-scope': ['plan-design-review/**'],
   'design-review-fix':              ['design-review/**', 'browse/src/**'],
 
   // gstack-upgrade
   'gstack-upgrade-happy-path': ['gstack-upgrade/**'],
+
+  // Deploy skills
+  'land-and-deploy-workflow':   ['land-and-deploy/**', 'scripts/gen-skill-docs.ts'],
+  'canary-workflow':            ['canary/**', 'browse/src/**'],
+  'benchmark-workflow':         ['benchmark/**', 'browse/src/**'],
+  'setup-deploy-workflow':      ['setup-deploy/**', 'scripts/gen-skill-docs.ts'],
+
+  // Autoplan
+  'autoplan-core':  ['autoplan/**', 'plan-ceo-review/**', 'plan-eng-review/**', 'plan-design-review/**'],
 
   // Skill routing — journey-stage tests (depend on ALL skill descriptions)
   'journey-ideation':       ['*/SKILL.md.tmpl', 'SKILL.md.tmpl', 'scripts/gen-skill-docs.ts'],
@@ -151,6 +164,12 @@ export const LLM_JUDGE_TOUCHFILES: Record<string, string[]> = {
   // Office Hours
   'office-hours/SKILL.md spec review':    ['office-hours/SKILL.md', 'office-hours/SKILL.md.tmpl', 'scripts/gen-skill-docs.ts'],
   'office-hours/SKILL.md design sketch':  ['office-hours/SKILL.md', 'office-hours/SKILL.md.tmpl', 'scripts/gen-skill-docs.ts'],
+
+  // Deploy skills
+  'land-and-deploy/SKILL.md workflow':    ['land-and-deploy/SKILL.md', 'land-and-deploy/SKILL.md.tmpl'],
+  'canary/SKILL.md monitoring loop':      ['canary/SKILL.md', 'canary/SKILL.md.tmpl'],
+  'benchmark/SKILL.md perf collection':   ['benchmark/SKILL.md', 'benchmark/SKILL.md.tmpl'],
+  'setup-deploy/SKILL.md platform setup': ['setup-deploy/SKILL.md', 'setup-deploy/SKILL.md.tmpl'],
 
   // Other skills
   'retro/SKILL.md instructions':          ['retro/SKILL.md', 'retro/SKILL.md.tmpl'],

@@ -103,8 +103,9 @@ test.describe('React mount: MembershipReviewer', () => {
     await expect(reviewer).toBeVisible({ timeout: 10000 });
 
     // Should render the review UI with action buttons (present in both v1 and v2 views)
+    // Side-by-side layout may show Reject in both panes, so use .first()
     await expect(
-      page.getByRole('button', { name: /\bReject\b/i })
+      page.getByRole('button', { name: /\bReject\b/i }).first()
     ).toBeVisible({ timeout: 10000 });
   });
 });

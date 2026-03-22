@@ -55,11 +55,28 @@ class Admin::MembershipsController < Admin::BaseController
           .uniq(&:first)
           .to_h
 
+        # Batch preload awaiting_reply state for v2 members
+        # Compare latest outbound (sent email) vs latest inbound (reply) per conversation
+        all_conv_ids = base.select(&:v2?).filter_map(&:outreach_conversation_id)
+        latest_outbound = all_conv_ids.any? ?
+          UserEmail.where(conversation_id: all_conv_ids, status: %w[approved sent sending])
+            .group(:conversation_id).maximum(:sent_at) : {}
+        latest_inbound = all_conv_ids.any? ?
+          UserReply.where(conversation_id: all_conv_ids)
+            .group(:conversation_id).maximum(:created_at) : {}
+        awaiting_reply_conv_ids = Set.new
+        all_conv_ids.each do |cid|
+          out_at = latest_outbound[cid]
+          in_at = latest_inbound[cid]
+          # Awaiting reply = we sent something and either no reply yet, or our last send is newer than their last reply
+          awaiting_reply_conv_ids.add(cid) if out_at && (in_at.nil? || out_at > in_at)
+        end
+
         # Compute counts from full set before filtering
-        counts = compute_review_counts(base, welcome_statuses)
+        counts = compute_review_counts(base, welcome_statuses, awaiting_reply_conv_ids)
 
         # Apply filter
-        scope = apply_review_filter(base, params[:filter], welcome_statuses)
+        scope = apply_review_filter(base, params[:filter], welcome_statuses, awaiting_reply_conv_ids)
 
         # Search by user name or email
         if params[:q].present?
@@ -68,7 +85,7 @@ class Admin::MembershipsController < Admin::BaseController
         end
 
         # Paginate
-        @pagy, memberships = pagy(scope, limit: 25)
+        @pagy, memberships = pagy(scope, limit: 1000)
 
         # Batch preload exchange counts for v2 members (2 queries, no N+1)
         conversation_ids = memberships.select(&:v2?).filter_map(&:outreach_conversation_id)
@@ -86,7 +103,8 @@ class Admin::MembershipsController < Admin::BaseController
             (outbound_counts[m.outreach_conversation_id] || 0) +
               (inbound_counts[m.outreach_conversation_id] || 0)
           end
-          {
+          awaiting = m.v2? && m.outreach_conversation_id && awaiting_reply_conv_ids.include?(m.outreach_conversation_id)
+          item = {
             id: m.id,
             label: m.user.display_name,
             sub_label: m.user.email_address,
@@ -96,6 +114,8 @@ class Admin::MembershipsController < Admin::BaseController
             exchange_count: ec,
             last_activity_at: m.last_activity_at&.iso8601
           }
+          item[:awaiting_reply] = true if awaiting
+          item
         }
 
         render json: {
@@ -810,14 +830,25 @@ class Admin::MembershipsController < Admin::BaseController
     email_status
   end
 
-  def apply_review_filter(base, filter, welcome_statuses)
+  def apply_review_filter(base, filter, welcome_statuses, awaiting_reply_conv_ids = Set.new)
     case filter
     when "to_review"
-      # Exclude sent, sending, bounced, skipped, rejected, archived, blocked
+      # Exclude sent, sending, bounced, skipped, rejected, archived, blocked, AND awaiting_reply
       sent_user_ids = welcome_statuses.select { |_, s| %w[sent sending bounced].include?(s) }.keys
       scope = base.where(skipped_at: nil).where.not(status: %w[rejected archived blocked])
       scope = scope.where.not(user_id: sent_user_ids) if sent_user_ids.any?
+      # Exclude v2 members where we're awaiting their reply
+      # Must use OR with NULL check — WHERE NOT IN (...) excludes NULL values in SQL
+      if awaiting_reply_conv_ids.any?
+        scope = scope.where(outreach_conversation_id: nil)
+          .or(scope.where.not(outreach_conversation_id: awaiting_reply_conv_ids.to_a))
+      end
       scope
+    when "awaiting_reply"
+      # V2 members where last outbound is newer than last inbound (waiting on applicant)
+      return base.none if awaiting_reply_conv_ids.empty?
+      base.where(skipped_at: nil).where.not(status: %w[rejected archived blocked sent sending bounced])
+        .where(outreach_conversation_id: awaiting_reply_conv_ids.to_a)
     when "skipped"
       # Skipped, rejected, or bounced (not archived/blocked — those have their own tab)
       bounced_user_ids = welcome_statuses.select { |_, s| s == "bounced" }.keys
@@ -836,12 +867,13 @@ class Admin::MembershipsController < Admin::BaseController
     end
   end
 
-  def compute_review_counts(base, welcome_statuses)
+  def compute_review_counts(base, welcome_statuses, awaiting_reply_conv_ids = Set.new)
     # Count memberships per review tab + detailed counts for batch action buttons
     #
-    # Tab counts: to_review, skipped, sent, all
+    # Tab counts: to_review, awaiting_reply, skipped, sent, archived, all
     # Detail counts: queued, skipped_only, bounced, sending, failed, ungenerated
     tab_to_review = 0
+    tab_awaiting_reply = 0
     tab_skipped = 0
     tab_sent = 0
     tab_archived = 0
@@ -874,21 +906,40 @@ class Admin::MembershipsController < Admin::BaseController
         tab_skipped += 1
         bounced += 1
       when "approved"
-        tab_to_review += 1
+        if m.v2? && m.outreach_conversation_id && awaiting_reply_conv_ids.include?(m.outreach_conversation_id)
+          tab_awaiting_reply += 1
+        else
+          tab_to_review += 1
+        end
         queued += 1
       when "failed"
-        tab_to_review += 1
+        if m.v2? && m.outreach_conversation_id && awaiting_reply_conv_ids.include?(m.outreach_conversation_id)
+          tab_awaiting_reply += 1
+        else
+          tab_to_review += 1
+        end
         failed += 1
       when "pending"
-        tab_to_review += 1
-        ungenerated += 1
+        # Check if this is a v2 member awaiting their reply
+        if m.v2? && m.outreach_conversation_id && awaiting_reply_conv_ids.include?(m.outreach_conversation_id)
+          tab_awaiting_reply += 1
+        else
+          tab_to_review += 1
+          ungenerated += 1
+        end
       else # generating, generated
-        tab_to_review += 1
+        # Check if this is a v2 member awaiting their reply
+        if m.v2? && m.outreach_conversation_id && awaiting_reply_conv_ids.include?(m.outreach_conversation_id)
+          tab_awaiting_reply += 1
+        else
+          tab_to_review += 1
+        end
       end
     end
 
     {
-      to_review: tab_to_review, skipped: tab_skipped, sent: tab_sent,
+      to_review: tab_to_review, awaiting_reply: tab_awaiting_reply,
+      skipped: tab_skipped, sent: tab_sent,
       archived: tab_archived, all: base.size,
       queued: queued, skipped_only: skipped_only, bounced: bounced,
       sending: sending, failed: failed, ungenerated: ungenerated,

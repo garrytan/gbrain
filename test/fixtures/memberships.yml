@@ -95,5 +95,23 @@ v2_applicant_membership:
   most_broken: "The city's permitting process is absurdly slow. Three years for a simple renovation is unacceptable."
   influential_leader: "London Breed inspired me to think about how executive leadership can drive change at the city level."
   outreach_conversation_id: <%= ActiveRecord::FixtureSet.identify(:v2_outreach_step_1) %>
-  outreach_step: step_1
+  outreach_step: step_2
   applied_at: <%= 2.days.ago.to_fs(:db) %>
+  last_activity_at: <%= 12.hours.ago.to_fs(:db) %>
+
+v2_awaiting_reply_membership:
+  user: v2_awaiting_reply
+  status: applied
+  membership_type: standard
+  membership_version: 2
+  location: "Oakland, CA"
+  civic_issues: "Transit, Public Safety"
+  why_join: "I want to help make Oakland safer and better connected."
+  grew_up: "Born and raised in Oakland, watched the city transform over two decades."
+  civic_anger_story: "When BART cut late-night service, I started a petition that got 5000 signatures."
+  most_broken: "Public transit in the East Bay is a disaster. We deserve better."
+  influential_leader: "Libby Schaaf showed me that mayors can drive real change at the city level."
+  outreach_conversation_id: <%= ActiveRecord::FixtureSet.identify(:v2_awaiting_outreach) %>
+  outreach_step: step_1
+  applied_at: <%= 3.days.ago.to_fs(:db) %>
+  last_activity_at: <%= 1.day.ago.to_fs(:db) %>

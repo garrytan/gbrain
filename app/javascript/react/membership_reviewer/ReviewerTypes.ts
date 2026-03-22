@@ -76,6 +76,7 @@ export interface ListItem {
   outreach_step?: string | null;
   exchange_count?: number | null;
   last_activity_at?: string | null;
+  awaiting_reply?: boolean;
 }
 
 // Server list response shape

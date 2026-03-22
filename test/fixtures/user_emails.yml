@@ -241,3 +241,18 @@ v2_outreach_step_2_draft:
   user_context: '{}'
   post_data: '{}'
   generated_at: <%= 12.hours.ago.to_fs(:db) %>
+
+v2_awaiting_outreach:
+  user: v2_awaiting_reply
+  email_type: outreach
+  outreach_step: step_1
+  status: sent
+  conversation_id: <%= ActiveRecord::FixtureSet.identify(:v2_awaiting_outreach) %>
+  generated_subject: "Hey - saw you care about transit in Oakland"
+  generated_body: "Noticed you signed up from Oakland. Your BART petition story is impressive. What drives your passion for better transit?"
+  final_subject: "Hey - saw you care about transit in Oakland"
+  final_body: "Noticed you signed up from Oakland. Your BART petition story is impressive. What drives your passion for better transit?"
+  user_context: '{}'
+  post_data: '{}'
+  generated_at: <%= 1.day.ago.to_fs(:db) %>
+  sent_at: <%= 1.day.ago.to_fs(:db) %>

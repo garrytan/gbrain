@@ -17,3 +17,10 @@ v2_applicant_screening:
       scored_at: <%= 18.hours.ago.iso8601 %>
       trigger: step_1
   screened_at: <%= 2.days.ago.to_fs(:db) %>
+
+v2_awaiting_reply_screening:
+  user: v2_awaiting_reply
+  screening_status: completed
+  affinity_score: 50
+  affinity_reasoning: "Active community organizer with strong transit advocacy background."
+  screened_at: <%= 3.days.ago.to_fs(:db) %>

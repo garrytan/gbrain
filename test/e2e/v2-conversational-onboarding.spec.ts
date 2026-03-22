@@ -9,8 +9,9 @@ async function selectV2Applicant(page: import('@playwright/test').Page) {
   const item = page.locator(`text=${V2_APPLICANT_NAME}`).first();
   await expect(item).toBeVisible({ timeout: 10000 });
   await item.click();
-  // Wait for detail to load by checking for Conversation tab
-  await expect(page.getByRole('button', { name: 'Conversation' })).toBeVisible({ timeout: 10000 });
+  // Wait for detail to load — side-by-side layout shows conversation directly (no tab button),
+  // so wait for the Reject button which appears in both v1 and v2 layouts
+  await expect(page.getByRole('button', { name: /\bReject\b/i }).first()).toBeVisible({ timeout: 10000 });
 }
 
 test.describe('V2 conversational onboarding reviewer', () => {

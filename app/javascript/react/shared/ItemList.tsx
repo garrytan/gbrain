@@ -38,6 +38,27 @@ export function FilterTabs({ active, onChange, tabs }: {
   );
 }
 
+export function FilterDropdown({ active, onChange, tabs, counts }: {
+  active: string;
+  onChange: (v: string) => void;
+  tabs: { key: string; label: string }[];
+  counts?: Record<string, number>;
+}) {
+  return (
+    <select
+      value={active}
+      onChange={e => onChange(e.target.value)}
+      className="text-sm border border-gray-300 rounded bg-white px-2 py-1 cursor-pointer outline-none focus:border-blue-400 w-full"
+    >
+      {tabs.map(tab => {
+        const count = counts?.[tab.key];
+        const label = count != null ? `${tab.label} (${count})` : tab.label;
+        return <option key={tab.key} value={tab.key}>{label}</option>;
+      })}
+    </select>
+  );
+}
+
 export function SidebarSearch({ value, onChange, placeholder }: {
   value: string;
   onChange: (v: string) => void;

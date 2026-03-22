@@ -144,6 +144,12 @@ function mockMatchMedia(matches = false) {
   return { mql, listeners };
 }
 
+/** Switch the filter dropdown to a new value (replaces old tab-click pattern) */
+function switchFilter(filterKey: string) {
+  const select = screen.getByRole('combobox');
+  fireEvent.change(select, { target: { value: filterKey } });
+}
+
 // ─── Helpers for list+detail mock ────────────────────────────────
 
 /** Mirror of the component's getDisplayStatus for test-side computation */
@@ -167,8 +173,10 @@ function buildListResponse(memberships: MembershipData[], filter = 'to_review', 
 
   const counts: Record<string, number> = {
     to_review: toReviewItems.length,
+    awaiting_reply: 0,
     skipped: skippedItems.length,
     sent: sentItems.length,
+    archived: 0,
     all: memberships.length,
     queued: withStatus.filter(({ status }) => status === 'approved').length,
     skipped_only: withStatus.filter(({ m }) => m.skipped_at != null && m.status !== 'rejected').length,
@@ -528,9 +536,8 @@ describe('MembershipReviewer', () => {
 
     render(<MembershipReviewer {...defaultProps} />);
     await waitFor(() => {
-      // With filter tabs visible, user can switch to Skipped/All even when to_review is empty
-      expect(screen.getByText('To Review')).toBeInTheDocument();
-      expect(screen.getByText('Skipped')).toBeInTheDocument();
+      // With filter dropdown visible, user can switch filters even when to_review is empty
+      expect(screen.getByRole('combobox')).toBeInTheDocument();
       expect(screen.getByText('Select an applicant to review')).toBeInTheDocument();
     });
   });
@@ -1112,9 +1119,9 @@ describe('MembershipReviewer', () => {
 
     // Switch to "Sent" filter so sending items are visible (sending is in the 'sent' filter)
     await waitFor(() => {
-      expect(screen.getByText('Sent')).toBeInTheDocument();
+      expect(screen.getByRole('combobox')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('Sent'));
+    switchFilter('sent');
 
     // Initially shows sending status
     await waitFor(() => {
@@ -1177,7 +1184,7 @@ describe('MembershipReviewer', () => {
     });
 
     // Click "Skipped" tab
-    fireEvent.click(screen.getByText('Skipped'));
+    switchFilter('skipped');
 
     await waitFor(() => {
       const sidebar = document.querySelector('.w-60');
@@ -1198,9 +1205,9 @@ describe('MembershipReviewer', () => {
     render(<MembershipReviewer {...defaultProps} />);
     // Switch to "All" tab to see skipped Jane
     await waitFor(() => {
-      expect(screen.getByText('All')).toBeInTheDocument();
+      expect(screen.getByRole('combobox')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('All'));
+    switchFilter('all');
 
     await waitFor(() => {
       const sidebar = document.querySelector('.w-60');
@@ -1583,7 +1590,7 @@ describe('MembershipReviewer', () => {
     });
 
     // Click "All" tab
-    fireEvent.click(screen.getByText('All'));
+    switchFilter('all');
 
     await waitFor(() => {
       const sidebar = document.querySelector('.w-60');
@@ -1683,11 +1690,11 @@ describe('MembershipReviewer', () => {
     render(<MembershipReviewer {...defaultProps} />);
     // Wait for component to load with Tom in "To Review"
     await waitFor(() => {
-      expect(screen.getByText('Sent')).toBeInTheDocument();
+      expect(screen.getByRole('combobox')).toBeInTheDocument();
     });
 
     // Switch to "Sent" tab to see the sent Jane
-    fireEvent.click(screen.getByText('Sent'));
+    switchFilter('sent');
 
     await waitFor(() => {
       const sidebar = document.querySelector('.w-60');
@@ -1752,9 +1759,9 @@ describe('MembershipReviewer', () => {
     render(<MembershipReviewer {...defaultProps} />);
     // Switch to "Skipped" tab where rejected members appear
     await waitFor(() => {
-      expect(screen.getByText('Skipped')).toBeInTheDocument();
+      expect(screen.getByRole('combobox')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('Skipped'));
+    switchFilter('skipped');
 
     await waitFor(() => {
       const sidebar = document.querySelector('.w-60');
@@ -1787,9 +1794,9 @@ describe('MembershipReviewer', () => {
     render(<MembershipReviewer {...defaultProps} />);
     // Switch to "Skipped" tab where rejected members appear
     await waitFor(() => {
-      expect(screen.getByText('Skipped')).toBeInTheDocument();
+      expect(screen.getByRole('combobox')).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText('Skipped'));
+    switchFilter('skipped');
 
     await waitFor(() => {
       const sidebar = document.querySelector('.w-60');

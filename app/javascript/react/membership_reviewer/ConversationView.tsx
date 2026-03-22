@@ -181,14 +181,16 @@ export function ConversationView({
               Reject
             </button>
 
-            {/* → Decision */}
-            <button
-              onClick={onSwitchToDecision}
-              disabled={!!loadingAction}
-              className={`${btnSize} border border-gray-300 rounded bg-white font-medium ml-auto ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
-            >
-              → Decision
-            </button>
+            {/* → Decision (mobile only — desktop shows side-by-side) */}
+            {isMobile && (
+              <button
+                onClick={onSwitchToDecision}
+                disabled={!!loadingAction}
+                className={`${btnSize} border border-gray-300 rounded bg-white font-medium ml-auto ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
+              >
+                → Decision
+              </button>
+            )}
           </>
         )}
       </div>

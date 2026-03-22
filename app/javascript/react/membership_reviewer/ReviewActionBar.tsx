@@ -86,7 +86,7 @@ export function ReviewActionBar({
             onClick={onApproveAndQueue}
             disabled={!!loadingAction || !canQueue}
             className={`${btnPad} ${btnText} rounded border-0 font-medium text-white ${
-              canQueue ? 'bg-blue-600 cursor-pointer' : 'bg-gray-300 cursor-default'
+              canQueue && !loadingAction ? 'bg-blue-600 cursor-pointer' : 'bg-gray-300 cursor-default'
             }`}
             style={{ opacity: loadingAction === 'approve' ? 0.6 : 1 }}
           >

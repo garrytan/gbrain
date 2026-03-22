@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { ItemList, FilterTabs, SidebarSearch } from './ItemList';
+import { ItemList, FilterTabs, FilterDropdown, SidebarSearch } from './ItemList';
 import type { ListItem } from './ItemList';
 
 const items: ListItem[] = [
@@ -87,6 +87,37 @@ describe('FilterTabs', () => {
     render(<FilterTabs active="to_review" onChange={onChange} tabs={tabs} />);
     fireEvent.click(screen.getByText('All'));
     expect(onChange).toHaveBeenCalledWith('all');
+  });
+});
+
+describe('FilterDropdown', () => {
+  const tabs = [
+    { key: 'to_review', label: 'To Review' },
+    { key: 'awaiting_reply', label: 'Awaiting Reply' },
+    { key: 'all', label: 'All' },
+  ];
+
+  it('renders a select with all options', () => {
+    render(<FilterDropdown active="to_review" onChange={() => {}} tabs={tabs} />);
+    const select = screen.getByRole('combobox');
+    expect(select).toBeTruthy();
+    const options = select.querySelectorAll('option');
+    expect(options).toHaveLength(3);
+  });
+
+  it('shows counts in option labels when provided', () => {
+    render(<FilterDropdown active="to_review" onChange={() => {}} tabs={tabs} counts={{ to_review: 24, awaiting_reply: 5, all: 100 }} />);
+    const options = screen.getByRole('combobox').querySelectorAll('option');
+    expect(options[0].textContent).toBe('To Review (24)');
+    expect(options[1].textContent).toBe('Awaiting Reply (5)');
+    expect(options[2].textContent).toBe('All (100)');
+  });
+
+  it('calls onChange when selection changes', () => {
+    const onChange = vi.fn();
+    render(<FilterDropdown active="to_review" onChange={onChange} tabs={tabs} />);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'awaiting_reply' } });
+    expect(onChange).toHaveBeenCalledWith('awaiting_reply');
   });
 });
 

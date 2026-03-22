@@ -57,6 +57,7 @@ export function statusIcon(status: string): string {
     case 'blocked': return '\u2718'; // heavy X
     case 'sent': return '\u2713'; // checkmark
     case 'failed': return '\u2717'; // x mark
+    case 'awaiting_reply': return '\u23F3'; // hourglass (waiting on them)
     default: return '\u25CB';
   }
 }
@@ -75,6 +76,7 @@ export function statusColor(status: string): string {
     case 'blocked': return '#8A3A28'; // bridge-dark (danger)
     case 'sent': return '#059669';
     case 'failed': return '#dc2626';
+    case 'awaiting_reply': return '#6B6355'; // earth-light (waiting on them)
     default: return '#6b7280';
   }
 }

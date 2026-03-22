@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { mountReactComponent } from './shared/reactMount';
 import { apiFetch } from './shared/helpers';
 import { useToast, Toast } from './shared/useToast';
-import { ItemList, FilterTabs, SidebarSearch, LoadMoreButton } from './shared/ItemList';
+import { ItemList, FilterDropdown, SidebarSearch, LoadMoreButton } from './shared/ItemList';
 import { useListNavigation } from './shared/useListNavigation';
 import { useHashSelection } from './shared/useHashSelection';
 import { useIsMobile } from './shared/useIsMobile';
@@ -300,7 +300,12 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
             });
             return;
           }
-          setSelectedId(prev => prev ?? data.items[0].id);
+          setSelectedId(prev => {
+            if (prev !== null) return prev;
+            // Skip items that are already sent/sending/approved/bounced — pick first actionable item
+            const first = data.items.find(i => !['approved', 'sending', 'sent', 'bounced'].includes(i.status));
+            return first?.id ?? data.items[0]?.id ?? null;
+          });
         }
         setLoading(false);
       });
@@ -1311,37 +1316,42 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     const total = approvedCount + outreachQueuedCount;
     if (!total || !confirm(`Send ${total} queued emails?`)) return;
     setLoadingAction('sendAllQueued');
-    let sentSoFar = 0;
-    let failedSoFar = 0;
-    showToast(`Sending 0 of ${total}...`);
+    try {
+      let sentSoFar = 0;
+      let failedSoFar = 0;
+      showToast(`Sending 0 of ${total}...`);
 
-    // Send welcome emails (independent)
-    if (approvedCount > 0) {
-      try {
-        const url = reviewUrl.replace('/review.json', '/send_queued_welcomes.json');
-        const res = await apiFetch(url, csrfToken, { method: 'POST' });
-        const data = await res.json();
-        sentSoFar += data.sent || 0;
-        failedSoFar += data.failed || 0;
-        showToast(`Sent ${sentSoFar} of ${total}...`);
-      } catch { failedSoFar += approvedCount; showToast('Welcome send failed, continuing...'); }
+      // Send welcome emails (independent)
+      if (approvedCount > 0) {
+        try {
+          const url = reviewUrl.replace('/review.json', '/send_queued_welcomes.json');
+          const res = await apiFetch(url, csrfToken, { method: 'POST' });
+          const data = await res.json();
+          sentSoFar += data.sent || 0;
+          failedSoFar += data.failed || 0;
+          showToast(`Sent ${sentSoFar} of ${total}...`);
+        } catch { failedSoFar += approvedCount; showToast('Welcome send failed, continuing...'); }
+      }
+
+      // Send outreach emails (independent)
+      if (outreachQueuedCount > 0) {
+        try {
+          const url = reviewUrl.replace('/review.json', '/send_queued_outreach.json');
+          const res = await apiFetch(url, csrfToken, { method: 'POST' });
+          const data = await res.json();
+          sentSoFar += data.sent || 0;
+          failedSoFar += data.failed || 0;
+        } catch { failedSoFar += outreachQueuedCount; }
+      }
+
+      showToast(failedSoFar > 0 ? `Sent ${sentSoFar}, ${failedSoFar} failed` : `Sent ${sentSoFar} emails`);
+      // Optimistically remove approved/queued items from the visible list
+      setListItems(prev => prev.filter(i => i.status !== 'approved'));
+      setSelectedId(null);
+      refreshList();
+    } finally {
+      setLoadingAction(null);
     }
-
-    // Send outreach emails (independent)
-    if (outreachQueuedCount > 0) {
-      try {
-        const url = reviewUrl.replace('/review.json', '/send_queued_outreach.json');
-        const res = await apiFetch(url, csrfToken, { method: 'POST' });
-        const data = await res.json();
-        sentSoFar += data.sent || 0;
-        failedSoFar += data.failed || 0;
-      } catch { failedSoFar += outreachQueuedCount; }
-    }
-
-    showToast(failedSoFar > 0 ? `Sent ${sentSoFar}, ${failedSoFar} failed` : `Sent ${sentSoFar} emails`);
-    setSelectedId(null);
-    refreshList();
-    setLoadingAction(null);
   }, [approvedCount, outreachQueuedCount, reviewUrl, csrfToken, refreshList]);
 
   // Keyboard shortcuts (extracted hook)
@@ -1437,14 +1447,26 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const sidebarContent = (
     <div className="flex flex-col h-full bg-[var(--fog-light,#f9fafb)]">
       <div className="p-3 border-b border-[var(--fog-dark,#d1d5db)]">
-        <FilterTabs
+        <FilterDropdown
           active={activeFilter}
           onChange={setActiveFilter}
-          tabs={[{ key: 'to_review', label: 'To Review' }, { key: 'skipped', label: 'Skipped' }, { key: 'archived', label: 'Archived' }, { key: 'sent', label: 'Sent' }, { key: 'all', label: 'All' }]}
+          tabs={[
+            { key: 'to_review', label: 'To Review' },
+            { key: 'awaiting_reply', label: 'Awaiting Reply' },
+            { key: 'skipped', label: 'Skipped' },
+            { key: 'archived', label: 'Archived' },
+            { key: 'sent', label: 'Sent' },
+            { key: 'all', label: 'All' },
+          ]}
+          counts={{
+            to_review: toReviewCount,
+            awaiting_reply: counts.awaiting_reply || 0,
+            skipped: skippedCount,
+            archived: counts.archived || 0,
+            sent: sentCount,
+            all: counts.all || 0,
+          }}
         />
-        <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
-          {approvedCount > 0 && `${approvedCount} queued | `}{skippedCount > 0 && `${skippedCount} skipped | `}{bouncedCount > 0 && `${bouncedCount} bounced | `}{toReviewCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{sentCount > 0 ? ` | ${sentCount} sent` : ''}
-        </div>
         <SidebarSearch value={searchText} onChange={setSearchText} placeholder="Search by name or email..." />
       </div>
       <ItemList
@@ -1455,7 +1477,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
           const recommended = i.score != null && i.score >= 70;
           const scoreText = i.score != null ? (recommended ? `\u2605 ${i.score}` : String(i.score)) : undefined;
           const scoreClr = i.score != null ? (i.score >= 50 ? '#059669' : i.score >= 20 ? '#2563eb' : i.score >= 0 ? '#d97706' : '#dc2626') : undefined;
-          return { id: i.id, label: i.label, subLabel: i.sub_label, status: i.status, badge: badgeText, badgeColor: badge?.color, timeText: timeAgo(i.last_activity_at), trailingText: scoreText, trailingColor: scoreClr };
+          const displayStatus = i.awaiting_reply ? 'awaiting_reply' : i.status;
+          return { id: i.id, label: i.label, subLabel: i.sub_label, status: displayStatus, badge: badgeText, badgeColor: badge?.color, timeText: timeAgo(i.last_activity_at), trailingText: scoreText, trailingColor: scoreClr };
         })}
         selectedId={selectedId}
         onSelect={handleSidebarSelect}
@@ -1543,41 +1566,19 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
               />
 
               {isV2 ? (
-                <>
-                  {/* v2: Tab bar */}
-                  <OutreachTabBar
-                    tabs={outreachTabs}
-                    activeTab={activeOutreachTab}
-                    onTabChange={handleOutreachTabChange}
-                  />
+                isMobile ? (
+                  <>
+                    {/* v2 mobile: keep tab-based UI */}
+                    <OutreachTabBar
+                      tabs={outreachTabs}
+                      activeTab={activeOutreachTab}
+                      onTabChange={handleOutreachTabChange}
+                    />
 
-                  {activeOutreachTab === 'decision' ? (
-                    <>
-                      {/* Decision tab: response pane + status + welcome editor + review action bar */}
-                      <OutreachResponsePane
-                        activeTab="decision"
-                        tabState="available"
-                        membership={current}
-                        thread={current.outreach?.conversation_thread || []}
-                        scoreHistory={current.outreach?.score_history || null}
-                      />
-                      <StatusPane welcomeEmail={current.welcome_email} membership={current} />
-
-                      <div className="flex-1 flex overflow-hidden relative">
-                        {currentStatus === 'sending' && (
-                          <div className="absolute inset-0 bg-white/70 flex items-center justify-center z-10">
-                            <div className="text-center">
-                              <div className="inline-block w-6 h-6 border-2 border-gray-300 border-t-emerald-600 rounded-full animate-spin mb-2" />
-                              <div className="text-sm text-gray-600 font-medium">Sending...</div>
-                            </div>
-                          </div>
-                        )}
-                        <div className={`flex-1 flex flex-col overflow-hidden min-w-0${!isMobile ? ' border-r border-gray-300' : ''}`}>
-                          {!isMobile && (
-                            <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0">
-                              Markdown
-                            </div>
-                          )}
+                    {activeOutreachTab === 'decision' ? (
+                      <>
+                        <StatusPane welcomeEmail={current.welcome_email} membership={current} />
+                        <div className="flex-1 flex flex-col overflow-hidden">
                           <WelcomeEmailEditor
                             welcomeEmail={current.welcome_email}
                             onRegenerate={handleRegenerateWelcome}
@@ -1590,78 +1591,151 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                             autosaveStatus={autosaveStatus}
                           />
                         </div>
-                        {!isMobile && (
-                          <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-                            <div className="px-3 py-2 border-b border-gray-200 text-[13px] font-semibold text-gray-500 shrink-0">
-                              Preview
-                            </div>
-                            {emailEditorReady ? (
-                              <WelcomeEmailPreview editSubject={editSubject} editBody={editBody} />
-                            ) : (
-                              <div className="p-6 text-center text-gray-400 text-sm">
-                                {current.welcome_email ? 'Generating...' : 'No email to preview'}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      <ReviewActionBar
+                        <ReviewActionBar
+                          isMobile={isMobile}
+                          isRejected={current?.status === 'rejected'}
+                          isSkipped={!!current?.skipped_at}
+                          isArchived={current?.status === 'archived'}
+                          isBlocked={current?.status === 'blocked'}
+                          loadingAction={loadingAction}
+                          canSkip={canSkip}
+                          canUnskip={canUnskip}
+                          canQueue={canQueue}
+                          canRegen={canRegen}
+                          approvedCount={approvedCount}
+                          failedCount={failedCount}
+                          onSkipOrUnskip={handleSkipOrUnskip}
+                          onApproveAndQueue={handleApproveAndQueue}
+                          onApproveOnly={handleApproveOnly}
+                          onReject={handleReject}
+                          onRegenerateWelcome={handleRegenerateWelcome}
+                          onSendQueued={handleSendQueued}
+                          onRetryFailed={handleRetryFailed}
+                          onUnreject={handleUnreject}
+                          onArchive={handleArchive}
+                          onUnarchive={handleUnarchive}
+                          onBlock={handleBlock}
+                        />
+                      </>
+                    ) : (
+                      <ConversationView
+                        membership={current}
+                        thread={current.outreach?.conversation_thread || []}
+                        scoreHistory={current.outreach?.score_history || null}
+                        drafts={current.outreach?.drafts || []}
+                        activeOutreachStep={activeOutreachStep}
+                        activeTabState={suggestedTab?.state || 'available'}
+                        editSubject={editSubject}
+                        editBody={editBody}
+                        onEditSubject={setEditSubject}
+                        onEditBody={setEditBody}
+                        autosaveStatus={autosaveStatus}
+                        onGenerateOutreach={handleGenerateOutreach}
+                        onSendOutreach={handleSendOutreach}
+                        onSimulateReply={handleSimulateReply}
+                        onDeleteOutreach={handleDeleteOutreach}
+                        onReject={handleReject}
+                        onUnreject={handleUnreject}
+                        onSwitchToDecision={() => handleOutreachTabChange('decision')}
+                        onRetryDecisionEmail={handleRetryDecisionEmail}
+                        loadingAction={loadingAction}
+                        processing={simulateProcessing}
                         isMobile={isMobile}
                         isRejected={current?.status === 'rejected'}
-                        isSkipped={!!current?.skipped_at}
-                        isArchived={current?.status === 'archived'}
-                        isBlocked={current?.status === 'blocked'}
-                        loadingAction={loadingAction}
-                        canSkip={canSkip}
-                        canUnskip={canUnskip}
-                        canQueue={canQueue}
-                        canRegen={canRegen}
-                        approvedCount={approvedCount}
-                        failedCount={failedCount}
-                        onSkipOrUnskip={handleSkipOrUnskip}
-                        onApproveAndQueue={handleApproveAndQueue}
-                        onApproveOnly={handleApproveOnly}
-                        onReject={handleReject}
-                        onRegenerateWelcome={handleRegenerateWelcome}
-                        onSendQueued={handleSendQueued}
-                        onRetryFailed={handleRetryFailed}
-                        onUnreject={handleUnreject}
-                        onArchive={handleArchive}
-                        onUnarchive={handleUnarchive}
-                        onBlock={handleBlock}
+                        isApproved={current?.status === 'approved'}
+                        activeOutreachDraft={activeOutreachDraft}
                       />
-                    </>
-                  ) : (
-                    <ConversationView
-                      membership={current}
-                      thread={current.outreach?.conversation_thread || []}
-                      scoreHistory={current.outreach?.score_history || null}
-                      drafts={current.outreach?.drafts || []}
-                      activeOutreachStep={activeOutreachStep}
-                      activeTabState={suggestedTab?.state || 'available'}
-                      editSubject={editSubject}
-                      editBody={editBody}
-                      onEditSubject={setEditSubject}
-                      onEditBody={setEditBody}
-                      autosaveStatus={autosaveStatus}
-                      onGenerateOutreach={handleGenerateOutreach}
-                      onSendOutreach={handleSendOutreach}
-                      onSimulateReply={handleSimulateReply}
-                      onDeleteOutreach={handleDeleteOutreach}
-                      onReject={handleReject}
-                      onUnreject={handleUnreject}
-                      onSwitchToDecision={() => handleOutreachTabChange('decision')}
-                      onRetryDecisionEmail={handleRetryDecisionEmail}
-                      loadingAction={loadingAction}
-                      processing={simulateProcessing}
-                      isMobile={isMobile}
-                      isRejected={current?.status === 'rejected'}
-                      isApproved={current?.status === 'approved'}
-                      activeOutreachDraft={activeOutreachDraft}
-                    />
-                  )}
-                </>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {/* v2 desktop: side-by-side Conversation + Decision */}
+                    <div className="flex-1 flex overflow-hidden">
+                      {/* Left pane: Conversation (~60%) */}
+                      <div className="flex flex-col overflow-hidden" style={{ flex: '3 1 0%' }}>
+                        <ConversationView
+                          membership={current}
+                          thread={current.outreach?.conversation_thread || []}
+                          scoreHistory={current.outreach?.score_history || null}
+                          drafts={current.outreach?.drafts || []}
+                          activeOutreachStep={activeOutreachStep}
+                          activeTabState={suggestedTab?.state || 'available'}
+                          editSubject={editSubject}
+                          editBody={editBody}
+                          onEditSubject={setEditSubject}
+                          onEditBody={setEditBody}
+                          autosaveStatus={autosaveStatus}
+                          onGenerateOutreach={handleGenerateOutreach}
+                          onSendOutreach={handleSendOutreach}
+                          onSimulateReply={handleSimulateReply}
+                          onDeleteOutreach={handleDeleteOutreach}
+                          onReject={handleReject}
+                          onUnreject={handleUnreject}
+                          onSwitchToDecision={() => {}}
+                          onRetryDecisionEmail={handleRetryDecisionEmail}
+                          loadingAction={loadingAction}
+                          processing={simulateProcessing}
+                          isMobile={false}
+                          isRejected={current?.status === 'rejected'}
+                          isApproved={current?.status === 'approved'}
+                          activeOutreachDraft={activeOutreachDraft}
+                        />
+                      </div>
+
+                      {/* Right pane: Decision email (~40%) */}
+                      <div className="flex flex-col overflow-hidden border-l border-gray-300" style={{ flex: '2 1 0%' }}>
+                        <StatusPane welcomeEmail={current.welcome_email} membership={current} />
+                        {emailEditorReady ? (
+                          <div className="flex-1 flex flex-col overflow-hidden">
+                            <WelcomeEmailEditor
+                              welcomeEmail={current.welcome_email}
+                              onRegenerate={handleRegenerateWelcome}
+                              loadingAction={loadingAction}
+                              editSubject={editSubject}
+                              editBody={editBody}
+                              onEditSubject={setEditSubject}
+                              onEditBody={setEditBody}
+                              onResetEdits={handleResetEdits}
+                              autosaveStatus={autosaveStatus}
+                            />
+                          </div>
+                        ) : (
+                          <div className="flex-1 flex items-center justify-center">
+                            <div className="text-center">
+                              <div className="inline-block w-6 h-6 border-2 border-gray-300 border-t-blue-600 rounded-full animate-spin mb-2" />
+                              <div className="text-sm text-gray-500">Generating welcome email...</div>
+                            </div>
+                          </div>
+                        )}
+                        <ReviewActionBar
+                          isMobile={false}
+                          isRejected={current?.status === 'rejected'}
+                          isSkipped={!!current?.skipped_at}
+                          isArchived={current?.status === 'archived'}
+                          isBlocked={current?.status === 'blocked'}
+                          loadingAction={loadingAction}
+                          canSkip={canSkip}
+                          canUnskip={canUnskip}
+                          canQueue={canQueue}
+                          canRegen={canRegen}
+                          approvedCount={approvedCount}
+                          failedCount={failedCount}
+                          onSkipOrUnskip={handleSkipOrUnskip}
+                          onApproveAndQueue={handleApproveAndQueue}
+                          onApproveOnly={handleApproveOnly}
+                          onReject={handleReject}
+                          onRegenerateWelcome={handleRegenerateWelcome}
+                          onSendQueued={handleSendQueued}
+                          onRetryFailed={handleRetryFailed}
+                          onUnreject={handleUnreject}
+                          onArchive={handleArchive}
+                          onUnarchive={handleUnarchive}
+                          onBlock={handleBlock}
+                        />
+                      </div>
+                    </div>
+                  </>
+                )
               ) : (
                 <>
                   {/* v1: exact same UI as before */}

@@ -4,6 +4,23 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.5.0] - 2026-03-22
+
+### Added
+- **Filter dropdown with "Awaiting Reply" split** — Replaced cramped filter tabs with a compact dropdown showing inline counts. New "Awaiting Reply" filter separates v2 applicants waiting on their reply from those needing admin action.
+- **Side-by-side Conversation + Decision layout** — V2 desktop shows conversation thread and welcome email editor simultaneously, eliminating the tab-switching workflow. Mobile keeps tab-based UI.
+- **Awaiting reply sidebar indicator** — Clock icon (⏳) in earth-light for applicants where we sent outreach but haven't received a reply.
+- **V2 e2e test fixtures** — Added `v2_awaiting_reply` user/membership/email fixtures for comprehensive e2e coverage of conversation states.
+
+### Fixed
+- **Approve & Queue button silently unresponsive** — Button now visually disables (grey) when any loading action is in progress. Previously stayed blue while disabled, making clicks appear broken.
+- **Send All Queued stale selection** — After sending, optimistically removes approved items from list and auto-selects the first actionable item instead of leaving the just-sent person selected.
+- **`handleSendAllQueued` missing try/finally** — `setLoadingAction(null)` now always runs via try/finally, matching all other handlers.
+- **To Review filter excluded v1 members** — SQL `WHERE NOT IN (...)` silently excluded NULL `outreach_conversation_id` values. Fixed with OR NULL check.
+
+### Changed
+- **Page size increased to 1000** — Loads up to 1000 applicants at once instead of 25 with "Load More".
+
 ## [1.27.4.1] - 2026-03-21
 
 ### Changed

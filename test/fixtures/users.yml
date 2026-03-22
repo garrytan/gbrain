@@ -81,3 +81,10 @@ v2_applicant:
   name: V2 Applicant
   admin: false
   accepted_tos_at: <%= Time.current %>
+
+v2_awaiting_reply:
+  email_address: v2awaiting@example.com
+  password_digest: <%= password_digest %>
+  name: V2 Awaiting Reply
+  admin: false
+  accepted_tos_at: <%= Time.current %>
