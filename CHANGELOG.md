@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.6.1] - 2026-03-23
+
+### Fixed
+- **V2 approval emails using wrong prompt** — V2 (conversational onboarding) users now get warm, conversation-aware welcome emails via `OutreachPromptBuilder(step: "accept")` instead of the terse 50-word `WelcomePromptBuilder`. V1 users are unaffected.
+
 ## [1.27.6.0] - 2026-03-23
 
 ### Fixed

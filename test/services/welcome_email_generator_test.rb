@@ -141,6 +141,30 @@ class WelcomeEmailGeneratorTest < ActiveSupport::TestCase
     assert_includes captured_system, corrections_diff
   end
 
+  test "uses outreach accept prompt for V2 membership" do
+    @user.membership.update!(membership_version: Membership::VERSION_CONVERSATIONAL)
+
+    captured_system = nil
+    AnthropicAdapter.any_instance.stubs(:chat).with do |args|
+      captured_system = args[:system]
+      true
+    end.returns({
+      tool_use: [{
+        name: "write_outreach_email",
+        input: { subject: "You're in!", body: "Welcome to Garry's List..." }
+      }],
+      usage: { input_tokens: 3000, output_tokens: 500 }
+    })
+
+    generator = WelcomeEmailGenerator.new(@user)
+    email = generator.generate!
+
+    assert_equal "generated", email.status
+    assert_equal "welcome", email.email_type  # Still stored as welcome
+    assert_includes captured_system, "Welcome / Accept Email"  # OutreachPromptBuilder accept section
+    refute_includes captured_system, "50-80 words"  # NOT the terse WelcomePromptBuilder
+  end
+
   test "does not include corrections section when corrections is nil" do
     captured_system = nil
     AnthropicAdapter.any_instance.stubs(:chat).with do |args|

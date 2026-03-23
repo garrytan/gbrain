@@ -431,6 +431,26 @@ class OutreachPromptBuilder
           required: ["subject", "body"]
         }
       }
+    elsif @step == "accept"
+      # Accept emails are fresh welcome emails — subject is required
+      {
+        name: "write_outreach_email",
+        description: "Write a warm welcome/accept email for a new member.",
+        input_schema: {
+          type: "object",
+          properties: {
+            subject: {
+              type: "string",
+              description: "Fresh subject line for the welcome email. Warm and celebratory."
+            },
+            body: {
+              type: "string",
+              description: "The welcome email body. 150-300 words. Plain text."
+            }
+          },
+          required: ["subject", "body"]
+        }
+      }
     else
       # All other steps reply in-thread (no new subject needed, but allow override)
       {

@@ -25,15 +25,25 @@ class WelcomeEmailGenerator
       return email
     end
 
-    prompt = WelcomePromptBuilder.new(
-      user: @user,
-      screening: @screening,
-      corrections: @corrections
-    ).build
+    # V2 (conversational onboarding) users get the outreach accept prompt,
+    # which references their conversation and generates a warm 150-300 word welcome.
+    # V1 users get the original terse welcome prompt (50-80 words).
+    if @membership&.v2?
+      thread = @membership.conversation_thread || []
+      prompt = OutreachPromptBuilder.new(
+        user: @user, step: "accept", screening: @screening,
+        conversation_thread: thread, corrections: @corrections
+      ).build
+      tool_name = "write_outreach_email"
+      Rails.logger.info "[WelcomeEmailGenerator] Using outreach accept prompt for V2 user #{@user.id}"
+    else
+      prompt = WelcomePromptBuilder.new(user: @user, screening: @screening, corrections: @corrections).build
+      tool_name = "write_welcome_email"
+    end
 
     result = call_email_llm(
       prompt,
-      tool_name: "write_welcome_email",
+      tool_name: tool_name,
       expected_fields: [:subject, :body],
       channel: :welcome
     )
