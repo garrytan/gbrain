@@ -119,13 +119,12 @@ class AdminMailer < ApplicationMailer
     @errors = result[:errors] || []
     @stages = result[:stages] || {}
 
-    admins = User.where(admin: true).where.not(email_address: "admin@garryslist.org")
     new_count = (@diff[:new_races]&.size || 0) + (@diff[:new_measures]&.size || 0)
     error_count = @errors.size
 
     subject = "Election Discovery: #{new_count} new items found"
     subject += " (#{error_count} errors)" if error_count > 0
 
-    mail(to: admins.pluck(:email_address), subject: subject)
+    mail(to: "jamison@garryslist.org", subject: subject)
   end
 end
