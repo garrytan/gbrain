@@ -412,3 +412,7 @@ npm run test 2>&1 | tee tmp/last_npm_test.log | tail -10
 - **"run all"** = all of the above (use 2 lanes for rails + evals simultaneously)
 
 **After running evals:** Follow the MANDATORY Eval Analysis Workflow in [docs/EVALS.md](docs/EVALS.md). Every run requires: input/output diff analysis, per-case score table with deltas, rating (strong improvement / net positive / neutral / net negative / regression), next steps, and cost summary. Check the cost dashboard printed at the end of the run (`/tmp/eval_cost_dashboard.html`).
+
+**CI vs Local:** CI uses 8 sharded test jobs + 2 E2E shards for parallelism. Local runs (`bin/test-lane`, `bin/e2e`) are unchanged — full suite, single machine. System tests (`test/system/`) run in their own `test_system` CI job. See [docs/TESTING.md](docs/TESTING.md) for CI sharding details, timing overrides, and when to split test files.
+
+**Adding new test files:** Prefer smaller focused test files over monolithic ones — CI shard balancing works better with granular files. If a new test file has 50+ methods and does heavy DB/service work, add a timing override in `.github/workflows/ci.yml`. See the "CI Sharding" section in [docs/TESTING.md](docs/TESTING.md).

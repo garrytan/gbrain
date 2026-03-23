@@ -5,9 +5,9 @@ export default defineConfig({
   outputDir: './tmp/playwright-results',
   timeout: 30_000,
   retries: process.env.CI ? 1 : 0,
-  workers: 1,
+  workers: process.env.CI ? 4 : 1,
   reporter: process.env.CI
-    ? [['github'], ['html', { outputFolder: 'tmp/playwright-report', open: 'never' }]]
+    ? [['github'], ['html', { outputFolder: 'tmp/playwright-report', open: 'never' }], ['json', { outputFile: 'tmp/playwright-results.json' }]]
     : [['list']],
 
   use: {

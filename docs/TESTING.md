@@ -287,6 +287,102 @@ bin/e2e --ui                               # Playwright visual debugger
 - **No API keys needed:** `MembershipApplicationEvaluator` fails open in test env (rescue → `{ pass: true }`)
 - **Fixtures:** `bin/e2e-load-fixtures.rb` loads a minimal subset (users, posts, permaslugs, etc.) with Rails 8.1 FK validation monkey-patched away
 - **Test-only endpoint:** `GET /test/magic_link_token?email=...` returns a token for magic link auth (guarded by `Rails.env.test?`)
-- **Config:** `playwright.config.ts` — webServer on :3001, chromium only, workers: 1, CI-aware retries
+- **Config:** `playwright.config.ts` — webServer on :3001, chromium only, 4 workers in CI / 1 locally, CI-aware retries
 - **Auth helper:** `test/e2e/helpers/auth.ts` provides `signIn()` and `signInAsAdmin()` for tests that need pre-authenticated sessions
 - **Dev toolbar:** `DEV_TOOLBAR=1` in `playwright.config.ts` enables the dev toolbar and its quick-login routes in test env. This does NOT affect `bin/test-lane` runs. The toolbar provides one-click login as admin/member/unapproved user without passwords.
+
+## CI Sharding
+
+**Read this before adding new test files or investigating slow CI runs.**
+
+CI splits the Rails test suite across **8 parallel shards**, each running on its own 8vcpu runner with 8 Minitest workers. This is different from local runs — `bin/test-lane` runs the full suite on one machine.
+
+### How shard assignment works
+
+Tests are assigned to shards via greedy bin-packing in `.github/workflows/ci.yml`:
+
+1. Count test methods (`test "..."` / `def test_`) in each file
+2. Apply timing overrides for known-slow files (hardcoded weights)
+3. Sort files by weight descending
+4. Assign each file to the shard with the lowest cumulative weight
+
+This means **more granular test files = better balance**. A single 250-test file blocks one shard while others sit idle. Six 42-test files spread across six shards.
+
+### When to add a timing override
+
+If a test file takes disproportionately long relative to its method count (e.g., heavy DB setup per test, parallel I/O simulation, sleep-based timeout tests), add a timing override in `ci.yml`:
+
+```awk
+$2 ~ /your_slow_test_file/ { $1 = 200 }
+```
+
+Set the weight to roughly match measured seconds. Time it locally: `bin/rails test test/path/to_file.rb` and note the wall clock.
+
+### When to split a test file
+
+Split when a single file has **50+ test methods AND takes 40+ seconds**. The bin-packer can't split a file across shards — the file is the atomic unit. Split by functional area (index/actions/generation, not alphabetically).
+
+After splitting, verify 1-to-1 mapping:
+```bash
+# Before: count tests in original
+grep -c '^\s*test "' test/path/original_test.rb
+# After: count tests across new files
+grep -rc '^\s*test "' test/path/original_*_test.rb
+```
+
+### System tests
+
+System tests (`test/system/`) run in their own `test_system` CI job, not in the sharded `test` jobs. They require the full `bin/rails test:system` Rake task boot sequence and fail under `bin/rails test $FILES`. Don't add system test files to the shard exclusion list — they're already excluded by the `find` command's `-not -path "test/system/*"` filter.
+
+### Debugging slow shards
+
+1. Check the GitHub Actions UI — each shard shows per-step timing
+2. Identify the slow shard number
+3. List its files locally:
+   ```bash
+   # Reproduce shard assignment (replace SHARD with the slow shard number)
+   find test -name "*_test.rb" -not -path "test/evals/*" -not -path "test/smoke/*" -not -path "test/system/*" \
+     | while read f; do count=$(grep -cE '^\s*(def test_|test ['"'"'"])' "$f"); echo "$count $f"; done \
+     | sort -rn | awk -v nshard=8 -v myshard=SHARD '...'
+   ```
+4. Time the top files: `bin/rails test test/path/suspect_test.rb`
+5. If a file is disproportionately slow, add a timing override or split it
+
+### When to add more shards
+
+Each shard pays ~55s of fixed setup (Postgres, Ruby, Node). Only add shards when the slowest shard's test execution time significantly exceeds that setup cost. If the slowest shard runs tests for 4-5 minutes, another shard is worth the 55s overhead. If it's under 2 minutes, fix the balance instead — timing overrides and file splits are free.
+
+**Rule of thumb:** if the slowest shard's execution time is 2x+ the average of the others, first try a timing override or file split. Only add a shard if those don't help. Total compute cost is roughly constant (8 × 1min ≈ 1 × 8min) — the only extra cost is duplicated setup time.
+
+## E2E Parallelism
+
+Playwright runs **4 workers in CI** (file-level parallelism) and **1 worker locally**. Tests are also split across **2 E2E shards** via `--shard=N/2`.
+
+### Serial blocks
+
+Use `test.describe.serial` when tests within a file share DB state (create → modify → verify chains). Playwright respects serial blocks even with multiple workers — the entire serial block runs on one worker sequentially.
+
+```typescript
+test.describe('Feature name', () => {
+  test.describe.configure({ mode: 'serial' });
+  // Tests here run in order on one worker
+});
+```
+
+If your serial block mutates data that retries can't recover from (approve/skip/delete), also disable retries:
+```typescript
+test.describe.configure({ mode: 'serial', retries: 0 });
+```
+
+### Timeouts under parallel load
+
+With 4 browsers hitting Puma simultaneously, server responses are slower than with 1 browser. Use these minimums:
+- **Element visibility:** `{ timeout: 15000 }` (not 5000)
+- **Toast/notification assertions:** `{ timeout: 10000 }` minimum
+- **API response waits:** use `page.waitForResponse()` before asserting UI changes
+
+### Adding new E2E test files
+
+- If the file mutates shared fixture data across tests, add `test.describe.configure({ mode: 'serial' })`
+- If it only reads fixture data or creates unique records, it's safe for parallel execution
+- `RAILS_MAX_THREADS=10` is set in CI so Puma can handle 4 concurrent browsers — don't reduce this

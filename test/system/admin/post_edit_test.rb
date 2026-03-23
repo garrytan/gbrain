@@ -58,11 +58,16 @@ class Admin::PostEditTest < ApplicationSystemTestCase
 
     new_title = "Updated Title #{Time.current.to_i}"
     fill_in "Title", with: new_title
-    click_button "Update Post"
 
-    # Should redirect back to edit page after successful update
-    # The title should be visible in the form and top bar
-    assert_text new_title
+    # Save button is in the editor toolbar (AJAX save, not traditional form submit)
+    find("button[data-action='click->editor-toolbar#save']").click
+
+    # Wait for AJAX save confirmation toast
+    assert_selector ".editor-toast", text: "Saved", wait: 5
+
+    # Reload to verify the title persisted
+    visit_post_edit
+    assert_field "Title", with: new_title
   end
 
   test "tabs are displayed in correct order" do
@@ -70,7 +75,7 @@ class Admin::PostEditTest < ApplicationSystemTestCase
     visit_post_edit
 
     tabs = all(".tab").map(&:text)
-    assert_equal ["Post Content", "AI Logs", "Content Debug"], tabs
+    assert_equal ["Post Content", "Research", "AI Logs", "Content Debug"], tabs
   end
 
   test "only one tab is active at a time" do

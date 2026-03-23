@@ -111,7 +111,7 @@ test.describe('V2 conversational onboarding reviewer', () => {
       resp => (resp.url().includes('/reject') || resp.url().includes('/decide')) && resp.request().method() === 'POST'
     );
 
-    await page.getByRole('button', { name: 'Reject' }).click();
+    await page.getByRole('button', { name: 'Reject' }).first().click();
 
     const response = await rejectResponse;
     expect(response.status()).toBe(200);
