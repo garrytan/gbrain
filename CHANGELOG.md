@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.6.0] - 2026-03-23
+
+### Fixed
+- **Stripe webhook signature bypass** — Added `Rails.env.local?` guard so unsigned webhook payloads are only accepted in dev/test. Production now rejects requests when `webhook_signing_secret` is missing and logs to Sentry.
+- **SSRF redirect bypass in chat document reader** — `ReadDocumentTool` now validates redirect target URLs against the SSRF blocklist before following HTTP redirects, preventing attackers from using open redirects to reach internal/cloud metadata endpoints.
+- **npm dependency vulnerabilities** — Updated rollup and dompurify to patch CVE-2026-26278 (entity expansion bypass) and path traversal file write.
+
 ## [1.27.5.1] - 2026-03-22
 
 ### Fixed

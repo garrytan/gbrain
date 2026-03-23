@@ -270,6 +270,7 @@ module ChatTools
         redirect_url = response["location"]
         # Resolve relative redirects
         redirect_url = URI.join(url, redirect_url).to_s if redirect_url && !redirect_url.start_with?("http")
+        validate_url!(redirect_url)
         fetch_content(redirect_url, redirects_remaining: redirects_remaining - 1)
       else
         { success: false, error: "HTTP #{response.code}" }

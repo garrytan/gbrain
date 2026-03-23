@@ -191,6 +191,30 @@ class ChatTools::ReadDocumentToolTest < ActiveSupport::TestCase
     assert_includes result, "text"
   end
 
+  test "redirect to blocked IP is rejected (SSRF)" do
+    # Initial URL resolves to safe IP
+    redirect = stub_redirect_response("https://evil.com/metadata")
+    Net::HTTP.any_instance.stubs(:request).returns(redirect)
+
+    # Redirect target resolves to AWS metadata IP
+    Resolv.stubs(:getaddress).with("example.com").returns("93.184.216.34")
+    Resolv.stubs(:getaddress).with("evil.com").returns("169.254.169.254")
+
+    result = @tool.call({ "urls" => ["https://example.com/start.jpg"] })
+    assert_includes result, "blocked address"
+  end
+
+  test "redirect to private IP is rejected (SSRF)" do
+    redirect = stub_redirect_response("https://internal.corp/admin")
+    Net::HTTP.any_instance.stubs(:request).returns(redirect)
+
+    Resolv.stubs(:getaddress).with("example.com").returns("93.184.216.34")
+    Resolv.stubs(:getaddress).with("internal.corp").returns("10.0.0.1")
+
+    result = @tool.call({ "urls" => ["https://example.com/start.jpg"] })
+    assert_includes result, "blocked address"
+  end
+
   test "too many redirects returns error" do
     redirect = stub_redirect_response("https://example.com/loop.jpg")
     Net::HTTP.any_instance.stubs(:request).returns(redirect)

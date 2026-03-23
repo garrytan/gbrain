@@ -11,10 +11,14 @@ class StripeWebhooksController < ApplicationController
     begin
       event = if webhook_secret.present?
         Stripe::Webhook.construct_event(payload, sig_header, webhook_secret)
-      else
-        # In development without webhook secret, parse directly
+      elsif Rails.env.local?
+        # In development/test without webhook secret, parse directly
         data = JSON.parse(payload, symbolize_names: true)
         Stripe::Event.construct_from(data)
+      else
+        Rails.logger.error("Stripe webhook_signing_secret is not configured!")
+        Sentry.capture_message("Stripe webhook received without signing secret configured", level: :error) if defined?(Sentry)
+        head :internal_server_error and return
       end
     rescue JSON::ParserError
       head :bad_request and return
