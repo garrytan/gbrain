@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.5.1] - 2026-03-22
+
+### Fixed
+- **Auto-repair invalid outreach_conversation_id** — `generate_outreach` now validates the conversation_id before creating emails. If the membership's `outreach_conversation_id` references a non-existent `UserEmail` (FK constraint violation), it auto-repairs from the user's most recent sent outreach email. Fixes production 500 on "Follow Up" for membership 3565.
+
 ## [1.27.5.0] - 2026-03-22
 
 ### Added

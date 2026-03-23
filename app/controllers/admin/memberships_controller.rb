@@ -616,12 +616,27 @@ class Admin::MembershipsController < Admin::BaseController
       .where.not(status: "sent")
       .destroy_all
 
+    # Validate conversation_id — user_emails.conversation_id has a self-referential FK
+    # to user_emails.id, so an invalid value causes PG::ForeignKeyViolation.
+    # Auto-repair from the user's most recent sent outreach email if mismatched.
+    conv_id = membership.outreach_conversation_id
+    if conv_id && !UserEmail.exists?(conv_id)
+      correct_id = membership.user.user_emails.outreach.where(status: "sent").order(created_at: :desc).pick(:conversation_id)
+      if correct_id && UserEmail.exists?(correct_id)
+        membership.update!(outreach_conversation_id: correct_id)
+        conv_id = correct_id
+        Rails.logger.warn "[generate_outreach] Auto-repaired conversation_id for membership #{membership.id}: #{membership.outreach_conversation_id_before_last_save} → #{correct_id}"
+      else
+        conv_id = nil
+      end
+    end
+
     UserEmail.create!(
       user: membership.user,
       email_type: "outreach",
       outreach_step: step,
       status: "generating",
-      conversation_id: membership.outreach_conversation_id
+      conversation_id: conv_id
     )
 
     OutreachEmailGenerationJob.perform_later(membership.user_id, step: step, corrections: params[:corrections])

@@ -1661,6 +1661,68 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
   end
 
+  test "generate_outreach auto-repairs invalid conversation_id from sent email" do
+    # Create a sent outreach email with a valid conversation_id
+    sent_email = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "sent", generated_subject: "Hey", generated_body: "Hello",
+      generated_at: 1.hour.ago, sent_at: 30.minutes.ago
+    )
+    # Set membership to an invalid conversation_id (no UserEmail with this id exists)
+    invalid_id = sent_email.id + 99999
+    @membership.update_column(:outreach_conversation_id, invalid_id)
+
+    assert_enqueued_with(job: OutreachEmailGenerationJob) do
+      post generate_outreach_admin_membership_path(@membership), params: { step: "step_2" }, as: :json
+    end
+    assert_response :success
+
+    # Membership should be auto-repaired to the sent email's conversation_id
+    @membership.reload
+    assert_equal sent_email.conversation_id, @membership.outreach_conversation_id
+
+    # The new generating email should use the corrected conversation_id
+    generating = @user.user_emails.where(email_type: "outreach", outreach_step: "step_2", status: "generating").last
+    assert_not_nil generating
+    assert_equal sent_email.conversation_id, generating.conversation_id
+  end
+
+  test "generate_outreach uses self-id when invalid and no sent emails exist" do
+    # Set membership to an invalid conversation_id with no sent outreach emails
+    @membership.update_column(:outreach_conversation_id, 999999)
+
+    assert_enqueued_with(job: OutreachEmailGenerationJob) do
+      post generate_outreach_admin_membership_path(@membership), params: { step: "step_1" }, as: :json
+    end
+    assert_response :success
+
+    # conv_id is nil, so UserEmail after_create callback sets conversation_id to its own id
+    generating = @user.user_emails.where(email_type: "outreach", outreach_step: "step_1", status: "generating").last
+    assert_not_nil generating
+    assert_equal generating.id, generating.conversation_id
+  end
+
+  test "generate_outreach falls back to self-id when sent email is deleted after membership setup" do
+    # Membership has invalid conversation_id AND no sent outreach emails exist
+    # (sent email was deleted — simulates double-corrupt where repair source is gone)
+    @membership.update_column(:outreach_conversation_id, 999999)
+
+    # Create and immediately destroy a sent email so the query finds nothing
+    sent = UserEmail.create!(user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "sent", generated_subject: "Hey", generated_body: "Hello",
+      generated_at: 1.hour.ago, sent_at: 30.minutes.ago)
+    sent.destroy!
+
+    assert_enqueued_with(job: OutreachEmailGenerationJob) do
+      post generate_outreach_admin_membership_path(@membership), params: { step: "step_2" }, as: :json
+    end
+    assert_response :success
+
+    generating = @user.user_emails.where(email_type: "outreach", outreach_step: "step_2", status: "generating").last
+    assert_not_nil generating
+    assert_equal generating.id, generating.conversation_id
+  end
+
   test "send_outreach sends generated email" do
     FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
     email = UserEmail.create!(
