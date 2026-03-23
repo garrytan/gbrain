@@ -34,7 +34,7 @@
     }
 
     email_type_label = ->(type) {
-      { "initial_invite" => "Initial Invite", "follow_up" => "Follow-up", "you_should_meet" => "You Should Meet" }[type] || type.titleize
+      { "initial_invite" => "Initial Invite", "follow_up" => "Follow-up", "you_should_meet" => "You Should Meet", "save_the_date" => "Save the Date" }[type] || type.titleize
     }
 
     progress_text = ->(run) {
@@ -137,11 +137,29 @@
     <%= form_with url: admin_event_email_runs_path(@event), method: :post, local: true, data: { turbo: false, generate_form: true } do |f| %>
       <div style="margin-bottom: 12px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Email Type</label>
-        <select name="email_type" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
-          <option value="initial_invite">Initial Invite</option>
-          <option value="follow_up">Follow-up</option>
-          <option value="you_should_meet">You Should Meet</option>
+        <% invite_ready = @event.ready_for_invite_emails? %>
+        <select name="email_type" id="email-type-select" data-email-type-select style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
+          <option value="initial_invite" <%= "disabled" unless invite_ready %> <%= "selected" if invite_ready %>>Initial Invite<%= " (requires time & venue)" unless invite_ready %></option>
+          <option value="follow_up" <%= "disabled" unless invite_ready %>>Follow-up<%= " (requires time & venue)" unless invite_ready %></option>
+          <option value="you_should_meet" <%= "disabled" unless invite_ready %>>You Should Meet<%= " (requires time & venue)" unless invite_ready %></option>
+          <option value="save_the_date" <%= "selected" unless invite_ready %>>Save the Date</option>
         </select>
+        <% unless invite_ready %>
+          <p style="font-size: 12px; color: var(--color-hills); margin: 4px 0 0 0;">
+            Invite emails require a confirmed time and venue address. Update the event to enable them.
+          </p>
+        <% end %>
+      </div>
+      <div id="audience-selector" style="display: <%= invite_ready ? 'none' : 'block' %>; margin-bottom: 12px;">
+        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Audience</label>
+        <select name="audience" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
+          <option value="all">All Users (members + non-members)</option>
+          <option value="members_only">Members Only</option>
+          <option value="non_members_only">Non-Members Only</option>
+        </select>
+        <p style="font-size: 12px; color: var(--color-hills); margin: 4px 0 0 0;">
+          Save the Date emails go to all users, not just invited ones. Non-members get a CTA to apply.
+        </p>
       </div>
       <div style="margin-bottom: 12px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Special Instructions (optional)</label>
@@ -197,6 +215,12 @@
       var inp = document.getElementById('event-limit-input');
       inp.disabled = !this.checked;
       if (!this.checked) inp.value = '20';
+    });
+  }
+  var emailTypeSelect = document.querySelector('[data-email-type-select]');
+  if (emailTypeSelect) {
+    emailTypeSelect.addEventListener('change', function() {
+      document.getElementById('audience-selector').style.display = this.value === 'save_the_date' ? 'block' : 'none';
     });
   }
   var generateForm = document.querySelector('[data-generate-form]');

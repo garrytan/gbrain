@@ -36,11 +36,13 @@ class EventEmailContextBuilder
     invitation = @event.event_invitations.find_by(user: @user)
     {
       event_name: @event.name,
-      event_date: @event.event_date&.strftime("%A, %B %d, %Y at %l:%M %p")&.strip,
+      event_date: @event.formatted_date,
       event_location: @event.location,
       event_description: @event.description,
-      rsvp_status: invitation&.status || "invited",
-      email_type: @email_type
+      rsvp_status: invitation&.status || "not_invited",
+      email_type: @email_type,
+      is_member: @user.member?,
+      membership_status: @user.membership&.status
     }
   end
 

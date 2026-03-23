@@ -39,6 +39,13 @@ class EventMailer < ApplicationMailer
     end
     # No @unsubscribe_token for YSM — transactional
 
+    # Save the Date: marketing email with status-aware CTA for non-members
+    if @email_type == "event_save_the_date"
+      @unsubscribe_token = generate_unsubscribe_token(@user, "event")
+      @membership_status = @user.membership&.status
+      @apply_url = @magic_link_urls[:apply] unless @user.member?
+    end
+
     # YSM emails use a hybrid template: AI intro + structured group/member sections
     template = if @email_type == "event_you_should_meet"
       load_meeting_group_data

@@ -3,7 +3,7 @@
     <div>
       <h1 class="text-xl font-semibold"><%= @event.name %></h1>
       <% if @event.event_date %>
-        <p class="text-muted text-sm"><%= admin_datetime(@event.event_date) %></p>
+        <p class="text-muted text-sm"><%= admin_event_datetime(@event) %></p>
       <% end %>
     </div>
     <div class="flex gap-2">

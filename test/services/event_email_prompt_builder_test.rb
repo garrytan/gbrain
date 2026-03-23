@@ -492,4 +492,91 @@ class EventEmailPromptBuilderTest < ActiveSupport::TestCase
   test "TOOL_DEFINITION is frozen" do
     assert EventEmailPromptBuilder::TOOL_DEFINITION.frozen?
   end
+
+  # ============================================
+  # 17. save_the_date member variant
+  # ============================================
+
+  test "save_the_date member variant includes profile reference instructions" do
+    ctx = @base_context.merge(is_member: true, membership_status: "active")
+    result = EventEmailPromptBuilder.new(
+      user_context: ctx,
+      email_type: "save_the_date"
+    ).build
+
+    assert_includes result[:system], "Save the Date (Member)"
+    assert_includes result[:system], "save-the-date announcement"
+    assert_includes result[:system], "60-100 words"
+    refute_includes result[:system], "not yet a member"
+  end
+
+  # ============================================
+  # 18. save_the_date non-member variant
+  # ============================================
+
+  test "save_the_date non-member variant includes not yet a member context" do
+    ctx = @base_context.merge(is_member: false, membership_status: "draft")
+    result = EventEmailPromptBuilder.new(
+      user_context: ctx,
+      email_type: "save_the_date"
+    ).build
+
+    assert_includes result[:system], "Save the Date (Non-Member)"
+    assert_includes result[:system], "not yet a member"
+    assert_includes result[:system], "do NOT include application links"
+    assert_includes result[:system], "60-100 words"
+  end
+
+  # ============================================
+  # 19. save_the_date variants exclude RSVP/early access language
+  # ============================================
+
+  test "save_the_date member variant instructs to exclude RSVP and early access language" do
+    ctx = @base_context.merge(is_member: true, membership_status: "active")
+    result = EventEmailPromptBuilder.new(
+      user_context: ctx,
+      email_type: "save_the_date"
+    ).build
+
+    # Prompt instructs the LLM to NOT include these — verify the instruction exists
+    assert_includes result[:system], "Do NOT include RSVP language"
+    assert_includes result[:system], "early access"
+  end
+
+  test "save_the_date non-member variant instructs to exclude RSVP and early access language" do
+    ctx = @base_context.merge(is_member: false, membership_status: "applied")
+    result = EventEmailPromptBuilder.new(
+      user_context: ctx,
+      email_type: "save_the_date"
+    ).build
+
+    assert_includes result[:system], "Do NOT include RSVP language"
+    assert_includes result[:system], "early access"
+  end
+
+  # ============================================
+  # 20. identity section context-awareness
+  # ============================================
+
+  test "identity section says someone interested in for non-members" do
+    ctx = @base_context.merge(is_member: false)
+    result = EventEmailPromptBuilder.new(
+      user_context: ctx,
+      email_type: "save_the_date"
+    ).build
+
+    assert_includes result[:system], "someone interested in Garry's List"
+    refute_includes result[:system], "a member of Garry's List"
+  end
+
+  test "identity section says a member of for members" do
+    ctx = @base_context.merge(is_member: true)
+    result = EventEmailPromptBuilder.new(
+      user_context: ctx,
+      email_type: "initial_invite"
+    ).build
+
+    assert_includes result[:system], "a member of Garry's List"
+    refute_includes result[:system], "someone interested in Garry's List"
+  end
 end

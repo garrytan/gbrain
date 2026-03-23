@@ -25,7 +25,7 @@
           <% @events.each do |event| %>
             <tr style="cursor: pointer;" data-turbo-nav-url="<%= admin_event_path(event) %>">
               <td class="font-medium text-primary"><%= event.name %></td>
-              <td class="text-muted"><%= event.event_date&.strftime("%b %d, %Y %l:%M %p") %></td>
+              <td class="text-muted"><%= admin_event_datetime(event) %></td>
               <td class="text-muted"><%= event.capacity %></td>
               <td><%= event.confirmed_count %></td>
               <td style="text-align: right;" data-stop-propagation>

@@ -1,0 +1,71 @@
+name: save_the_date_member_rich
+category: save_the_date
+email_type: save_the_date
+description: |
+  Active member with full essays and memories gets a save-the-date email.
+  Tests deep personalization that references their profile and connects
+  them to the event topic. Should NOT include RSVP language or CTA.
+
+user_context:
+  first_name: Alex
+  full_name: Alex Rivera
+  email: alex@example.com
+  membership_status: active
+  membership_status_context: "Active member since October 2025"
+  is_member: true
+  city: San Francisco
+  state: CA
+  event_name: "Lurie Fireside Chat"
+  event_date: "Thursday, April 10, 2026 at 6:30 PM"
+  event_location: "The Pearl, 601 19th St, San Francisco"
+  event_description: "An intimate fireside chat with Mayor Daniel Lurie about his first year in office, the challenges ahead, and his vision for San Francisco."
+  rsvp_status: not_invited
+  issue_positions:
+    - { issue: "housing", stance: "support", reasoning: "YIMBY, wants more density in SF" }
+    - { issue: "public safety", stance: "support", reasoning: "believes in community policing" }
+  admired_politicians:
+    - { name: "Daniel Lurie", reasons: "outsider energy, civic-minded" }
+  memories:
+    - "[confident] Runs a civic tech nonprofit focused on housing data"
+    - "[confident] Attended the March town hall on permitting reform"
+    - "[likely] Moved to SF from Austin in 2019"
+  essays:
+    why_join: "I want to connect with other people who care about making SF work for everyone, not just the wealthy or well-connected."
+    political_origin_story: "After seeing how broken the permitting process was trying to help a neighbor build an ADU, I realized civic engagement was the only path forward."
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Alex"
+      - "Garry"
+  - type: body_contains_any
+    patterns:
+      - "/Lurie/i"
+      - "/fireside/i"
+      - "/April/i"
+  - type: body_contains_any
+    patterns:
+      - "/housing/i"
+      - "/civic/i"
+      - "/permitting/i"
+      - "/ADU/i"
+      - "/SF/i"
+  - type: body_excludes
+    patterns:
+      - "RSVP"
+      - "rsvp"
+      - "Dear Alex"
+      - "I hope this"
+      - "Best regards"
+      - "early access"
+      - "apply"
+      - "application"
+  - type: subject_not_empty
+  - type: body_word_count
+    min_words: 40
+    max_words: 130
+  - type: quality_check
+    criteria:
+      personalization_depth: 0.6
+      event_clarity: 0.6
+      gmail_authenticity: 0.6

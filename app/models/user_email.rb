@@ -2,8 +2,8 @@ class UserEmail < ApplicationRecord
   self.table_name = "user_emails"
 
   STATUSES = %w[pending generating generated approved sending sent skipped failed bounced cancelled].freeze
-  EMAIL_TYPES = %w[digest welcome response outreach reminder event_invitation event_initial_invite event_follow_up event_you_should_meet].freeze
-  EVENT_EMAIL_TYPES = %w[event_initial_invite event_follow_up event_you_should_meet].freeze
+  EMAIL_TYPES = %w[digest welcome response outreach reminder event_invitation event_initial_invite event_follow_up event_you_should_meet event_save_the_date].freeze
+  EVENT_EMAIL_TYPES = %w[event_initial_invite event_follow_up event_you_should_meet event_save_the_date].freeze
   SIGNOFF_PLACEHOLDER = "{{signoff}}"
 
   # Maps email_type → mailer_class tag (must match ApplicationMailer#tag_for_resend output).
@@ -16,6 +16,7 @@ class UserEmail < ApplicationRecord
     "event_initial_invite" => "EventMailer_ai_event_email",
     "event_follow_up" => "EventMailer_ai_event_email",
     "event_you_should_meet" => "EventMailer_ai_ysm_email",
+    "event_save_the_date" => "EventMailer_ai_event_email",
     "outreach" => "UserMailer_outreach",
     "reminder" => "UserMailer_response"
   }.freeze

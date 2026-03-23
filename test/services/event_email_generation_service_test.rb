@@ -47,6 +47,15 @@ class EventEmailGenerationServiceTest < ActiveSupport::TestCase
     assert_match(/already occurred/, error.message)
   end
 
+  test "allows same-day generation when time_tbd is true" do
+    @event.update_columns(event_date: Time.current.beginning_of_day, time_tbd: true)
+
+    # Should not raise — the event day isn't over yet
+    assert_nothing_raised do
+      @service.generate!(@event, email_type: "initial_invite")
+    end
+  end
+
   # --- raises when no invitations exist ---
 
   test "raises when no invitations exist for the event" do
@@ -324,5 +333,206 @@ class EventEmailGenerationServiceTest < ActiveSupport::TestCase
     run = @service.generate!(@event, email_type: "initial_invite", triggered_by: "scheduler")
 
     assert_equal "scheduler", run.triggered_by
+  end
+
+  # --- save_the_date: targets all non-rejected/expired users ---
+
+  test "save_the_date targets all non-rejected/expired users (not just invited)" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+    # No invitations needed for save_the_date
+
+    run = @service.generate!(event, email_type: "save_the_date")
+
+    # Should include users who are real, not blocked, not rejected/expired,
+    # with non-blank emails — regardless of invitation status
+    assert run.total_count > 0
+    user_ids = run.user_emails.pluck(:user_id)
+    assert_includes user_ids, @verified_user.id
+    assert_includes user_ids, @admin_user.id
+
+    # UserEmail records should have nil event_invitation_id
+    run.user_emails.each do |email|
+      assert_nil email.event_invitation_id
+      assert_equal "event_save_the_date", email.email_type
+    end
+  end
+
+  test "save_the_date stores audience on the run" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+    run = @service.generate!(event, email_type: "save_the_date", audience: "members_only")
+
+    assert_equal "members_only", run.audience
+  end
+
+  test "save_the_date with members_only audience only includes active/approved users" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+    run = @service.generate!(event, email_type: "save_the_date", audience: "members_only")
+
+    user_ids = run.user_emails.pluck(:user_id)
+    # verified_user and admin_user have active memberships
+    assert_includes user_ids, @verified_user.id
+    assert_includes user_ids, @admin_user.id
+
+    # applicant users have applied status — should NOT be included in members_only
+    applicant = users(:applicant_user)
+    refute_includes user_ids, applicant.id
+  end
+
+  test "save_the_date with non_members_only audience only includes draft/applied users" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+    run = @service.generate!(event, email_type: "save_the_date", audience: "non_members_only")
+
+    user_ids = run.user_emails.pluck(:user_id)
+    # active members should NOT be included
+    refute_includes user_ids, @verified_user.id
+    refute_includes user_ids, @admin_user.id
+
+    # applicant users should be included
+    applicant = users(:applicant_user)
+    assert_includes user_ids, applicant.id
+  end
+
+  test "save_the_date hard-excludes rejected users" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+
+    rejected_user = User.create!(email_address: "rejected@example.com", name: "Rejected Person", password: "password123")
+    # Skip membership validations (essay length requirements) — just need the status
+    m = Membership.new(user: rejected_user, status: "rejected")
+    m.save!(validate: false)
+
+    run = @service.generate!(event, email_type: "save_the_date")
+
+    user_ids = run.user_emails.pluck(:user_id)
+    refute_includes user_ids, rejected_user.id
+  end
+
+  test "save_the_date hard-excludes expired users" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+
+    expired_user = User.create!(email_address: "expired@example.com", name: "Expired Person", password: "password123")
+    m = Membership.new(user: expired_user, status: "expired")
+    m.save!(validate: false)
+
+    run = @service.generate!(event, email_type: "save_the_date")
+
+    user_ids = run.user_emails.pluck(:user_id)
+    refute_includes user_ids, expired_user.id
+  end
+
+  test "save_the_date hard-excludes blocked users" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+
+    blocked = users(:blocked_user)
+    # Ensure blocked user has a membership so they'd otherwise qualify
+    unless blocked.membership
+      m = Membership.new(user: blocked, status: "draft")
+      m.save!(validate: false)
+    end
+
+    run = @service.generate!(event, email_type: "save_the_date")
+
+    user_ids = run.user_emails.pluck(:user_id)
+    refute_includes user_ids, blocked.id
+  end
+
+  test "save_the_date hard-excludes bounced email addresses" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+
+    EmailEvent.create!(
+      email_address: @verified_user.email_address,
+      event_type: "bounced",
+      resend_email_id: "bounce_test_#{SecureRandom.hex(4)}"
+    )
+
+    run = @service.generate!(event, email_type: "save_the_date")
+
+    user_ids = run.user_emails.pluck(:user_id)
+    refute_includes user_ids, @verified_user.id
+  end
+
+  test "save_the_date excludes already-sent recipients" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+
+    # Create a prior sent save_the_date for verified_user
+    prior_run = EventEmailRun.create!(
+      event: event,
+      email_type: "save_the_date",
+      status: "sent",
+      total_count: 1,
+      triggered_by: "manual",
+      generation_started_at: 1.day.ago
+    )
+    UserEmail.create!(
+      event_email_run: prior_run,
+      user: @verified_user,
+      email_type: "event_save_the_date",
+      status: "sent",
+      user_context: {},
+      post_data: {}
+    )
+
+    run = @service.generate!(event, email_type: "save_the_date")
+
+    user_ids = run.user_emails.pluck(:user_id)
+    refute_includes user_ids, @verified_user.id
+    assert_includes user_ids, @admin_user.id
+  end
+
+  test "save_the_date does not require event invitations" do
+    event = Event.create!(name: "STD No Invites", event_date: 30.days.from_now)
+    assert_equal 0, event.event_invitations.count
+
+    # Should NOT raise "No users have been invited"
+    run = @service.generate!(event, email_type: "save_the_date")
+    assert run.total_count > 0
+  end
+
+  # --- save_the_date: use_static pre-tagging ---
+
+  test "save_the_date pre-tags use_static for thin-profile drafts" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+
+    draft_user = User.create!(email_address: "draft_thin@example.com", name: "Draft Thin", password: "password123")
+    Membership.create!(user: draft_user, status: "draft")
+
+    run = @service.generate!(event, email_type: "save_the_date")
+
+    draft_email = run.user_emails.find_by(user: draft_user)
+    assert_not_nil draft_email
+    assert_equal true, draft_email.user_context["use_static"]
+  end
+
+  test "save_the_date does NOT pre-tag use_static for drafts WITH essay data" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+
+    draft_user = User.create!(email_address: "draft_rich@example.com", name: "Draft Rich", password: "password123")
+    Membership.create!(user: draft_user, status: "draft", civic_issues: "Housing affordability is my top priority")
+
+    run = @service.generate!(event, email_type: "save_the_date")
+
+    draft_email = run.user_emails.find_by(user: draft_user)
+    assert_not_nil draft_email
+    assert_empty draft_email.user_context
+  end
+
+  test "save_the_date does NOT pre-tag use_static for active members" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+
+    run = @service.generate!(event, email_type: "save_the_date")
+
+    member_email = run.user_emails.find_by(user: @verified_user)
+    assert_not_nil member_email
+    assert_empty member_email.user_context
+  end
+
+  test "save_the_date does NOT pre-tag use_static for applied users" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+
+    applicant = users(:applicant_user)
+    run = @service.generate!(event, email_type: "save_the_date")
+
+    applicant_email = run.user_emails.find_by(user: applicant)
+    assert_not_nil applicant_email
+    assert_empty applicant_email.user_context
   end
 end

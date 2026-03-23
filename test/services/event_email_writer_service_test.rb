@@ -211,6 +211,163 @@ class EventEmailWriterServiceTest < ActiveSupport::TestCase
     assert_includes @user_email.error_message, "API timeout"
   end
 
+  # ─── Save the Date: use_static path ────────────────────
+
+  test "save_the_date uses static fallback when use_static flag is set" do
+    std_run = EventEmailRun.create!(
+      event: @event,
+      email_type: "save_the_date",
+      status: "generating",
+      total_count: 1,
+      triggered_by: "manual",
+      generation_started_at: 1.hour.ago
+    )
+
+    std_email = UserEmail.create!(
+      event_email_run: std_run,
+      user: @user,
+      email_type: "event_save_the_date",
+      status: "pending",
+      user_context: { "use_static" => true }
+    )
+
+    # Should NOT call the LLM at all
+    EventEmailContextBuilder.expects(:build).never
+    EventEmailWriterService.any_instance.expects(:call_email_llm).never
+
+    service = EventEmailWriterService.new(std_email)
+    service.generate!
+
+    std_email.reload
+    assert_equal "generated", std_email.status
+    assert_equal "Save the date: #{@event.name}", std_email.generated_subject
+    assert_includes std_email.generated_body, "Hi #{@user.first_name}"
+    assert_includes std_email.generated_body, "Please save the date for #{@event.name}"
+    assert_includes std_email.generated_body, "-Garry"
+    assert_not_nil std_email.metadata["generation_note"] # Stores the reason
+    assert_includes std_email.metadata["generation_note"], "Thin profile"
+  end
+
+  test "save_the_date AI personalizes when use_static flag is NOT set" do
+    std_run = EventEmailRun.create!(
+      event: @event,
+      email_type: "save_the_date",
+      status: "generating",
+      total_count: 1,
+      triggered_by: "manual",
+      generation_started_at: 1.hour.ago
+    )
+
+    std_email = UserEmail.create!(
+      event_email_run: std_run,
+      user: @user,
+      email_type: "event_save_the_date",
+      status: "pending",
+      user_context: {}
+    )
+
+    stub_event_email_writer_response(
+      subject: "Save the date for Launch Party",
+      body: "Hi Verified - exciting event coming up that connects to your housing work.\n\n-Garry\nFounder, garryslist.org"
+    )
+
+    service = EventEmailWriterService.new(std_email)
+    service.generate!
+
+    std_email.reload
+    assert_equal "generated", std_email.status
+    assert_equal "Save the date for Launch Party", std_email.generated_subject
+    assert_includes std_email.generated_body, "housing work"
+  end
+
+  test "save_the_date falls back to static on LLM error" do
+    std_run = EventEmailRun.create!(
+      event: @event,
+      email_type: "save_the_date",
+      status: "generating",
+      total_count: 1,
+      triggered_by: "manual",
+      generation_started_at: 1.hour.ago
+    )
+
+    std_email = UserEmail.create!(
+      event_email_run: std_run,
+      user: @user,
+      email_type: "event_save_the_date",
+      status: "pending",
+      user_context: {}
+    )
+
+    context = stub_context_and_error_llm
+    service = EventEmailWriterService.new(std_email)
+    service.generate!
+
+    std_email.reload
+    assert_equal "generated", std_email.status
+    assert_equal "Save the date: #{context[:event_name]}", std_email.generated_subject
+    assert_includes std_email.generated_body, "Hi #{context[:first_name]}"
+    assert_includes std_email.generated_body, "save the date"
+    assert_includes std_email.generated_body, "-Garry"
+  end
+
+  test "save_the_date static fallback handles nil event_date" do
+    @event.update_column(:event_date, nil)
+
+    std_run = EventEmailRun.create!(
+      event: @event,
+      email_type: "save_the_date",
+      status: "generating",
+      total_count: 1,
+      triggered_by: "manual",
+      generation_started_at: 1.hour.ago
+    )
+
+    std_email = UserEmail.create!(
+      event_email_run: std_run,
+      user: @user,
+      email_type: "event_save_the_date",
+      status: "pending",
+      user_context: { "use_static" => true }
+    )
+
+    service = EventEmailWriterService.new(std_email)
+    service.generate!
+
+    std_email.reload
+    assert_equal "generated", std_email.status
+    # Should include event name but NOT "on <date>"
+    assert_includes std_email.generated_body, "Please save the date for #{@event.name}"
+    refute_match(/on \w+day,/, std_email.generated_body)
+  end
+
+  test "save_the_date static fallback handles nil location" do
+    @event.update_column(:location, nil)
+
+    std_run = EventEmailRun.create!(
+      event: @event,
+      email_type: "save_the_date",
+      status: "generating",
+      total_count: 1,
+      triggered_by: "manual",
+      generation_started_at: 1.hour.ago
+    )
+
+    std_email = UserEmail.create!(
+      event_email_run: std_run,
+      user: @user,
+      email_type: "event_save_the_date",
+      status: "pending",
+      user_context: { "use_static" => true }
+    )
+
+    service = EventEmailWriterService.new(std_email)
+    service.generate!
+
+    std_email.reload
+    assert_equal "generated", std_email.status
+    refute_includes std_email.generated_body, " in "
+  end
+
   private
 
   # Stub EventEmailContextBuilder to return a valid context hash,

@@ -218,6 +218,53 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "City Hall, SF", @event.reload.location
   end
 
+  # ─── Date/Time TBD ────────────────────────────────────
+
+  test "create with date only sets time_tbd to true" do
+    assert_difference "Event.count" do
+      post admin_events_path, params: {
+        event: { name: "Date Only Event", event_date_date: "2026-04-27", event_time: "" }
+      }
+    end
+    event = Event.last
+    assert event.time_tbd
+    assert_equal 2026, event.event_date.year
+    assert_equal 4, event.event_date.month
+    assert_equal 27, event.event_date.day
+  end
+
+  test "create with date and time sets time_tbd to false" do
+    assert_difference "Event.count" do
+      post admin_events_path, params: {
+        event: { name: "Full DateTime Event", event_date_date: "2026-04-27", event_time: "18:30" }
+      }
+    end
+    event = Event.last
+    refute event.time_tbd
+    assert_equal 18, event.event_date.hour
+    assert_equal 30, event.event_date.min
+  end
+
+  test "update TBD event with time flips time_tbd to false" do
+    @event.update!(time_tbd: true, event_date: Time.zone.parse("2026-04-27 00:00"))
+    patch admin_event_path(@event), params: {
+      event: { event_date_date: "2026-04-27", event_time: "19:00" }
+    }
+    assert_redirected_to admin_event_path(@event)
+    @event.reload
+    refute @event.time_tbd
+    assert_equal 19, @event.event_date.hour
+  end
+
+  test "create with location_confirmed checkbox" do
+    assert_difference "Event.count" do
+      post admin_events_path, params: {
+        event: { name: "Confirmed Location Event", location: "The Pearl, 601 19th St, SF", location_confirmed: "1" }
+      }
+    end
+    assert Event.last.location_confirmed
+  end
+
   # ─── Empty state ─────────────────────────────────────────
 
   test "show with no invitations shows all members as not invited" do

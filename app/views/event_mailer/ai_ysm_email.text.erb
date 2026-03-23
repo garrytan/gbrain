@@ -24,7 +24,7 @@ Things to talk about:
 <% end %>
 <% end %>
 <% if @event.event_date %>
-<%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %>
+<%= @event.formatted_date %>
 <% end %><% if @event.location.present? %>
 <%= @event.location %>
 <% end %>

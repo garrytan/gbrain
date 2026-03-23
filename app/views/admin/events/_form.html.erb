@@ -78,13 +78,26 @@
     </div>
 
     <div style="margin-bottom: 16px;">
-      <%= form.label :event_date, "Date & Time", class: "form-label" %>
-      <%= form.datetime_local_field :event_date, class: "form-input" %>
+      <label class="form-label">Date</label>
+      <%= form.date_field :event_date_date, class: "form-input", value: event.event_date&.to_date %>
+    </div>
+
+    <div style="margin-bottom: 16px;">
+      <label class="form-label">Time (optional)</label>
+      <%= form.time_field :event_time, class: "form-input", value: (event.event_date && !event.time_tbd ? event.event_date.strftime("%H:%M") : nil) %>
+      <p class="form-hint">Leave blank if time is not yet confirmed (save-the-date)</p>
     </div>
 
     <div style="margin-bottom: 16px;">
       <%= form.label :location, class: "form-label" %>
       <%= form.text_field :location, class: "form-input", placeholder: "e.g., The Pearl, 601 19th St, San Francisco" %>
+      <div style="margin-top: 6px;">
+        <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
+          <%= form.check_box :location_confirmed %>
+          Full venue address confirmed
+        </label>
+        <p class="form-hint" style="margin-left: 22px;">Check when location has the full venue address, not just a city</p>
+      </div>
     </div>
 
     <div style="margin-bottom: 16px;">

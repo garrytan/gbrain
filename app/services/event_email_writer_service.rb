@@ -13,6 +13,12 @@ class EventEmailWriterService
   def generate!
     log "[EventEmailWriterService:#{@user_email.id}].generate! - starting for #{@user.name}"
 
+    # Pre-tagged thin profiles skip context building + LLM entirely
+    if @user_email.user_context&.dig("use_static")
+      log "[EventEmailWriterService:#{@user_email.id}].generate! - use_static flag set, using static email"
+      return apply_static_fallback("Thin profile — no essay data for personalization")
+    end
+
     # Determine meeting group for YSM emails
     meeting_group = if @run.email_type == "you_should_meet"
       @event.event_meeting_groups
@@ -100,6 +106,11 @@ class EventEmailWriterService
         "People to meet at #{event_name}",
         "Hi #{first_name} - looking forward to seeing you at #{event_name}. I've put together a group of people I think you'd enjoy meeting.\n\n-Garry\nFounder, garryslist.org"
       ]
+    when "save_the_date"
+      [
+        "Save the date: #{event_name}",
+        build_save_the_date_static_body(first_name, event_name, event_date, location, context[:event_description])
+      ]
     end
 
     @user_email.update!(
@@ -109,5 +120,43 @@ class EventEmailWriterService
       error_message: error.to_s.truncate(500),
       generated_at: Time.current
     )
+  end
+
+  def apply_static_fallback(reason)
+    first_name = @user.first_name || "there"
+    event_name = @event.name
+    event_date = @event.formatted_date
+    location = @event.location
+    description = @event.description
+
+    @user_email.update!(
+      status: "generated",
+      generated_subject: "Save the date: #{event_name}",
+      generated_body: build_save_the_date_static_body(first_name, event_name, event_date, location, description),
+      metadata: (@user_email.metadata || {}).merge("generation_note" => reason),
+      generated_at: Time.current
+    )
+
+    @user_email
+  end
+
+  def build_save_the_date_static_body(first_name, event_name, event_date, location, description)
+    parts = ["Hi #{first_name},"]
+    parts << ""
+    date_loc = ["Please save the date for #{event_name}"]
+    date_loc << "on #{event_date}" if event_date.present?
+    date_loc << "in #{location}" if location.present?
+    parts << "#{date_loc.join(' ')}."
+    if description.present?
+      parts << ""
+      parts << description
+    end
+    parts << ""
+    parts << "Space will be limited and tickets will be available on a first come, first served basis."
+    parts << ""
+    parts << "More details to come soon."
+    parts << ""
+    parts << "-Garry\nFounder, garryslist.org"
+    parts.join("\n")
   end
 end

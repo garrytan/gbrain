@@ -1087,6 +1087,7 @@ CREATE TABLE public.entities (
 
 CREATE TABLE public.event_email_runs (
     approved_count integer DEFAULT 0 NOT NULL,
+    audience character varying DEFAULT 'all'::character varying NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
     deleted_at timestamp(6) without time zone,
     email_type character varying NOT NULL,
@@ -1162,8 +1163,10 @@ CREATE TABLE public.events (
     generation_started_at timestamp(6) without time zone,
     id BIGSERIAL PRIMARY KEY,
     location character varying,
+    location_confirmed boolean DEFAULT false NOT NULL,
     name character varying NOT NULL,
     score_threshold integer,
+    time_tbd boolean DEFAULT false NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     you_should_meet_generated_at timestamp(6) without time zone,
     you_should_meet_progress character varying,
@@ -6257,7 +6260,9 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260318033159')
 ,('20260319010459')
 ,('20260319202525')
+,('20260321053808')
 ,('20260321160000')
+,('20260321204447')
 ,('20260321235305')
 ;
 

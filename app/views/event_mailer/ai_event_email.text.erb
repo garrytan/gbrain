@@ -3,3 +3,11 @@
 
 RSVP: <%= @rsvp_url %>
 <% end %>
+<% if @email_type == "event_save_the_date" && @membership_status == "draft" %>
+
+This event is open to Garry's List members only. Your application has been started but not yet submitted.
+Complete your application: <%= @apply_url %>
+<% elsif @email_type == "event_save_the_date" && @membership_status == "applied" %>
+
+This event is open to Garry's List members only. Your application is currently under review — we'll be in touch soon.
+<% end %>

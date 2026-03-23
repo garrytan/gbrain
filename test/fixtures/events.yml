@@ -3,3 +3,6 @@ launch_party:
   description: "Garry's List launch celebration"
   event_date: <%= 30.days.from_now.to_fs(:db) %>
   capacity: 888
+  location: "The Pearl, 601 19th St, San Francisco"
+  time_tbd: false
+  location_confirmed: true

@@ -65,9 +65,13 @@ class EventEmailContextBuilderTest < ActiveSupport::TestCase
     assert_equal @event.description, result[:event_description] if @event.description.present?
     assert_equal @email_type, result[:email_type]
 
-    # Date is formatted like "Friday, April 05, 2026 at 12:00 AM"
-    expected_date = @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p").strip
-    assert_equal expected_date, result[:event_date]
+    assert_equal @event.formatted_date, result[:event_date]
+  end
+
+  test "formats date without time when event time_tbd is true" do
+    @event.update!(time_tbd: true, event_date: Time.zone.parse("2026-04-27 00:00"))
+    result = EventEmailContextBuilder.build(@user, @event, @email_type)
+    assert_equal "Monday, April 27, 2026", result[:event_date]
   end
 
   # ─── RSVP status ───────────────────────────────────────────
@@ -92,13 +96,13 @@ class EventEmailContextBuilderTest < ActiveSupport::TestCase
     assert_equal "confirmed", result[:rsvp_status]
   end
 
-  test "defaults rsvp_status to invited when no invitation exists" do
+  test "defaults rsvp_status to not_invited when no invitation exists" do
     # Create a fresh event with no invitations for this user
     event = Event.create!(name: "No Invitation Event")
 
     result = EventEmailContextBuilder.build(@user, event, @email_type)
 
-    assert_equal "invited", result[:rsvp_status]
+    assert_equal "not_invited", result[:rsvp_status]
   end
 
   # ─── Nil/empty rejection ───────────────────────────────────
@@ -142,6 +146,28 @@ class EventEmailContextBuilderTest < ActiveSupport::TestCase
 
     refute result.key?(:meeting_group_name), "Expected meeting_group_name to be absent for non-YSM type"
     refute result.key?(:connection_theme), "Expected connection_theme to be absent for non-YSM type"
+  end
+
+  # ─── is_member and membership_status ──────────────────────
+
+  test "context includes is_member field" do
+    result = EventEmailContextBuilder.build(@user, @event, @email_type)
+
+    assert result.key?(:is_member), "Expected :is_member key in context"
+    assert_equal @user.member?, result[:is_member]
+  end
+
+  test "context includes membership_status field" do
+    result = EventEmailContextBuilder.build(@user, @event, @email_type)
+
+    assert result.key?(:membership_status), "Expected :membership_status key in context"
+    assert_equal @user.membership&.status, result[:membership_status]
+  end
+
+  test "context includes email_type field" do
+    result = EventEmailContextBuilder.build(@user, @event, "event_save_the_date")
+
+    assert_equal "event_save_the_date", result[:email_type]
   end
 
   test "meeting_group_context includes group name, connection_theme, members, and talking_points" do

@@ -11,15 +11,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Side-by-side Conversation + Decision layout** — V2 desktop shows conversation thread and welcome email editor simultaneously, eliminating the tab-switching workflow. Mobile keeps tab-based UI.
 - **Awaiting reply sidebar indicator** — Clock icon (⏳) in earth-light for applicants where we sent outreach but haven't received a reply.
 - **V2 e2e test fixtures** — Added `v2_awaiting_reply` user/membership/email fixtures for comprehensive e2e coverage of conversation states.
+- **Save-the-date event emails** — New email type for early-announcement sends before time and venue are confirmed. AI-personalized per recipient with context-aware identity sections.
+- **Audience targeting for save-the-date** — Admin UI selector to send to all users, members only, or non-members only. Non-members get a CTA to apply; applied users see "under review" messaging.
+- **Static fallback for thin profiles** — Users without essay data skip the LLM call entirely and get a well-crafted static template, saving API cost.
+- **Event form date/time split** — Event date and time are now separate fields. Time is optional; when omitted, emails say "time TBD" and invite-type emails are gated until time is confirmed.
+- **Location confirmed checkbox** — Venue address must be explicitly confirmed before invite-style emails can be sent. Save-the-date emails work with just a city name.
+- **Invite email gating** — Initial invite, follow-up, and you-should-meet emails require both confirmed time and confirmed venue address. UI shows which are missing.
 
 ### Fixed
 - **Approve & Queue button silently unresponsive** — Button now visually disables (grey) when any loading action is in progress. Previously stayed blue while disabled, making clicks appear broken.
 - **Send All Queued stale selection** — After sending, optimistically removes approved items from list and auto-selects the first actionable item instead of leaving the just-sent person selected.
 - **`handleSendAllQueued` missing try/finally** — `setLoadingAction(null)` now always runs via try/finally, matching all other handlers.
 - **To Review filter excluded v1 members** — SQL `WHERE NOT IN (...)` silently excluded NULL `outreach_conversation_id` values. Fixed with OR NULL check.
+- **insert_all bypassing callbacks** — Bulk-inserted UserEmail records now get reply_token and conversation_id inline, fixing missing reply-to addresses and broken conversation threading.
+- **Membership-less users excluded from save-the-date** — Query now uses left_joins to include users with no membership record instead of silently excluding them.
+- **CTA blocks rendering for wrong email types** — Membership status CTA blocks in mailer templates now guarded by email_type check.
 
 ### Changed
 - **Page size increased to 1000** — Loads up to 1000 applicants at once instead of 25 with "Load More".
+- **Event email run controller thinned** — Extracted approve_all! and regenerate! into EventEmailRun model methods. Regenerate wrapped in transaction for atomicity.
+- **Audience validation at controller boundary** — Invalid audience values rejected early with custom error class.
 
 ## [1.27.4.1] - 2026-03-21
 

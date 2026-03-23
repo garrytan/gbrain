@@ -1,0 +1,67 @@
+name: save_the_date_nonmember_applied
+category: save_the_date
+email_type: save_the_date
+description: |
+  Applied (non-member) user with essays gets a save-the-date email.
+  Tests AI personalization that references their civic interests while
+  NOT mentioning their membership status or application in the body
+  (the template handles the CTA). Should NOT include RSVP language.
+
+user_context:
+  first_name: Priya
+  full_name: Priya Mehta
+  email: priya@example.com
+  membership_status: applied
+  membership_status_context: "Application under review"
+  is_member: false
+  city: Berkeley
+  state: CA
+  event_name: "Lurie Fireside Chat"
+  event_date: "Thursday, April 10, 2026 at 6:30 PM"
+  event_location: "The Pearl, 601 19th St, San Francisco"
+  event_description: "An intimate fireside chat with Mayor Daniel Lurie about his first year in office, the challenges ahead, and his vision for San Francisco."
+  rsvp_status: not_invited
+  issue_positions:
+    - { issue: "education", stance: "support", reasoning: "wants equitable school funding" }
+  memories: []
+  essays:
+    why_join: "I believe in the power of local civic engagement. I want to meet others who share my passion for improving public education in the Bay Area."
+    biggest_issue: "School funding inequality between districts is the biggest challenge facing our communities."
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Priya"
+      - "Garry"
+  - type: body_contains_any
+    patterns:
+      - "/Lurie/i"
+      - "/fireside/i"
+      - "/April/i"
+  - type: body_contains_any
+    patterns:
+      - "/education/i"
+      - "/civic/i"
+      - "/school/i"
+  - type: body_excludes
+    patterns:
+      - "RSVP"
+      - "rsvp"
+      - "Dear Priya"
+      - "I hope this"
+      - "Best regards"
+      - "early access"
+      - "apply"
+      - "application"
+      - "under review"
+      - "not yet a member"
+      - "membership"
+  - type: subject_not_empty
+  - type: body_word_count
+    min_words: 40
+    max_words: 130
+  - type: quality_check
+    criteria:
+      personalization_depth: 0.6
+      event_clarity: 0.6
+      gmail_authenticity: 0.6

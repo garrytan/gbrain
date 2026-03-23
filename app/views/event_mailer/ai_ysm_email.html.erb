@@ -61,7 +61,7 @@
     <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid #E2DFDA;">
       <% if @event.event_date %>
         <p style="font-size: 13px; color: #64748b; margin: 0 0 4px;">
-          <%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %>
+          <%= @event.formatted_date %>
         </p>
       <% end %>
       <% if @event.location.present? %>

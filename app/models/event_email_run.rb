@@ -7,11 +7,44 @@ class EventEmailRun < ApplicationRecord
   include BatchRunLifecycle
 
   STATUSES = %w[pending generating ready_for_review sending sent failed].freeze
-  EMAIL_TYPES = %w[initial_invite follow_up you_should_meet].freeze
+  EMAIL_TYPES = %w[initial_invite follow_up you_should_meet save_the_date].freeze
+  AUDIENCES = %w[all members_only non_members_only].freeze
 
   belongs_to :event
   has_many :user_emails, dependent: :destroy
 
   validates :status, inclusion: { in: STATUSES }
   validates :email_type, inclusion: { in: EMAIL_TYPES }
+  validates :audience, inclusion: { in: AUDIENCES }
+
+  def approve_all!
+    approved = user_emails.where(status: "generated")
+                          .update_all(status: "approved", approved_at: Time.current)
+    update!(approved_count: user_emails.where(status: "approved").count)
+    { approved: approved, total_approved: reload.approved_count }
+  end
+
+  def regenerate!(special_instructions: nil)
+    email_ids = user_emails.pluck(:id)
+
+    ActiveRecord::Base.transaction do
+      UserEmail.where(id: email_ids).update_all(
+        status: "pending", generated_subject: nil, generated_body: nil,
+        final_subject: nil, final_body: nil, diff: nil,
+        error_message: nil, personal_references: {}
+      )
+      update!(special_instructions: special_instructions) if special_instructions.present?
+      update!(
+        status: "generating",
+        generated_count: 0,
+        generation_started_at: Time.current
+      )
+    end
+
+    UserEmail.where(id: email_ids).find_each do |email|
+      EventEmailGenerationJob.perform_later(email.id)
+    end
+
+    email_ids.size
+  end
 end

@@ -24,7 +24,7 @@
   <% elsif @error == :at_capacity %>
     <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 16px;"><%= @event.name %></h1>
     <% if @event.event_date %>
-      <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;"><%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %></p>
+      <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;"><%= @event.formatted_date %></p>
     <% end %>
     <% if @event.location.present? %>
       <p style="font-size: 15px; color: #64748b; margin-bottom: 24px;"><%= @event.location %></p>
@@ -39,7 +39,7 @@
       You've confirmed your RSVP for <strong><%= @event.name %></strong>.
     </p>
     <% if @event.event_date %>
-      <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;"><%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %></p>
+      <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;"><%= @event.formatted_date %></p>
     <% end %>
     <% if @event.location.present? %>
       <p style="font-size: 15px; color: #64748b; margin-bottom: 24px;"><%= @event.location %></p>
@@ -71,7 +71,7 @@
       You've already confirmed for <strong><%= @event.name %></strong>.
     </p>
     <% if @event.event_date %>
-      <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;"><%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %></p>
+      <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;"><%= @event.formatted_date %></p>
     <% end %>
     <% if @event.location.present? %>
       <p style="font-size: 15px; color: #64748b; margin-bottom: 24px;"><%= @event.location %></p>
@@ -103,7 +103,7 @@
     <h2 style="font-family: 'Fraunces', serif; font-size: 28px; font-weight: 500; margin-bottom: 16px; color: #1e293b;"><%= @event.name %></h2>
 
     <% if @event.event_date %>
-      <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;"><%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %></p>
+      <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;"><%= @event.formatted_date %></p>
     <% end %>
 
     <% if @event.description.present? %>

@@ -44,6 +44,7 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
     @mock_gen_service.expects(:generate!).with(
       @event,
       email_type: "initial_invite",
+      audience: "all",
       special_instructions: "Be friendly",
       triggered_by: "manual",
       limit: nil
@@ -301,6 +302,48 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
     @run.reload
     assert_nil @run.deleted_at
     assert_match "restored", flash[:notice]
+  end
+
+  # ─── Email Run Gating ─────────────────────────────────
+
+  test "create blocks invite-type emails when event time is TBD" do
+    @event.update!(time_tbd: true)
+
+    post admin_event_email_runs_path(@event), params: { email_type: "initial_invite" }
+    assert_redirected_to admin_event_email_runs_path(@event)
+    assert_match "confirmed time", flash[:alert]
+  end
+
+  test "create blocks invite-type emails when location not confirmed" do
+    @event.update!(time_tbd: false, location_confirmed: false)
+
+    post admin_event_email_runs_path(@event), params: { email_type: "follow_up" }
+    assert_redirected_to admin_event_email_runs_path(@event)
+    assert_match "confirmed venue address", flash[:alert]
+  end
+
+  test "create allows save_the_date when event time is TBD" do
+    @event.update!(time_tbd: true, location_confirmed: false)
+    mock_run = EventEmailRun.create!(
+      event: @event, email_type: "save_the_date", status: "generating",
+      total_count: 1, triggered_by: "manual", generation_started_at: Time.current
+    )
+    @mock_gen_service.expects(:generate!).returns(mock_run)
+
+    post admin_event_email_runs_path(@event), params: { email_type: "save_the_date" }
+    assert_redirected_to admin_event_email_run_path(@event, mock_run)
+  end
+
+  test "create allows invite-type emails when event is fully ready" do
+    @event.update!(time_tbd: false, location_confirmed: true, location: "The Pearl, SF")
+    mock_run = EventEmailRun.create!(
+      event: @event, email_type: "initial_invite", status: "generating",
+      total_count: 5, triggered_by: "manual", generation_started_at: Time.current
+    )
+    @mock_gen_service.expects(:generate!).returns(mock_run)
+
+    post admin_event_email_runs_path(@event), params: { email_type: "initial_invite" }
+    assert_redirected_to admin_event_email_run_path(@event, mock_run)
   end
 
   # ─── Authorization ─────────────────────────────────────

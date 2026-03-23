@@ -37,7 +37,7 @@ class SpamTestEmailRenderer
       case user_email.email_type
       when "digest"
         DigestMailer.digest(user_email)
-      when "event_initial_invite", "event_follow_up", "event_you_should_meet"
+      when "event_initial_invite", "event_follow_up", "event_you_should_meet", "event_save_the_date"
         EventMailer.ai_event_email(user_email)
       else
         raise ArgumentError, "No mailer configured for email type: #{user_email.email_type}"

@@ -87,7 +87,7 @@
   <div class="print-header">
     <h1><%= @event.name %></h1>
     <% if @event.event_date %>
-      <p><%= @event.event_date.strftime("%A, %B %d, %Y at %l:%M %p") %></p>
+      <p><%= @event.formatted_date %></p>
     <% end %>
     <% if @event.location.present? %>
       <p><%= @event.location %></p>

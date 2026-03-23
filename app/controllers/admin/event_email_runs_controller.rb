@@ -1,4 +1,5 @@
 class Admin::EventEmailRunsController < Admin::BaseController
+  class EventEmailRunError < StandardError; end
   before_action :set_event
   before_action :set_run, only: [:show, :generation_status, :send_queued, :retry_failed, :approve_all, :regenerate, :archive, :restore]
 
@@ -16,9 +17,24 @@ class Admin::EventEmailRunsController < Admin::BaseController
     special_instructions = params[:special_instructions]
     limit = params[:limit].present? ? params[:limit].to_i : nil
 
+    audience = params[:audience] || "all"
+    unless EventEmailRun::AUDIENCES.include?(audience)
+      raise Admin::EventEmailRunsController::EventEmailRunError, "Invalid audience: #{audience}"
+    end
+
+    # Gate invite-style emails behind confirmed time + venue address
+    invite_types = %w[initial_invite follow_up you_should_meet]
+    if invite_types.include?(email_type) && !@event.ready_for_invite_emails?
+      missing = []
+      missing << "a confirmed time" unless @event.has_confirmed_time?
+      missing << "a confirmed venue address" unless @event.has_confirmed_location?
+      raise Admin::EventEmailRunsController::EventEmailRunError, "Cannot send #{email_type.titleize} emails without #{missing.join(' and ')}. Update the event details first."
+    end
+
     run = EventEmailGenerationService.new.generate!(
       @event,
       email_type: email_type,
+      audience: audience,
       special_instructions: special_instructions,
       triggered_by: "manual",
       limit: limit
@@ -72,39 +88,16 @@ class Admin::EventEmailRunsController < Admin::BaseController
   end
 
   def approve_all
-    emails = @run.user_emails.where(status: "generated")
-    count = emails.count
-    emails.update_all(status: "approved", approved_at: Time.current)
-    @run.update!(approved_count: @run.user_emails.where(status: "approved").count)
-    render json: { approved: count, total_approved: @run.reload.approved_count }
+    result = @run.approve_all!
+    render json: result
   end
 
   def regenerate
-    special_instructions = params[:special_instructions]
-
-    emails = @run.user_emails
-    email_ids = emails.pluck(:id)
-
-    UserEmail.where(id: email_ids).update_all(
-      status: "pending", generated_subject: nil, generated_body: nil,
-      final_subject: nil, final_body: nil, diff: nil,
-      error_message: nil, personal_references: {}
-    )
-    @run.update!(special_instructions: special_instructions) if special_instructions.present?
-
-    @run.update!(
-      status: "generating",
-      generated_count: 0,
-      generation_started_at: Time.current
-    )
-
-    UserEmail.where(id: email_ids).find_each do |email|
-      EventEmailGenerationJob.perform_later(email.id)
-    end
+    count = @run.regenerate!(special_instructions: params[:special_instructions])
 
     respond_to do |format|
-      format.json { render json: { status: "generating", regenerating: email_ids.size, total_count: @run.total_count } }
-      format.html { redirect_to admin_event_email_run_path(@event, @run), notice: "Regenerating #{email_ids.size} emails" }
+      format.json { render json: { status: "generating", regenerating: count, total_count: @run.total_count } }
+      format.html { redirect_to admin_event_email_run_path(@event, @run), notice: "Regenerating #{count} emails" }
     end
   end
 

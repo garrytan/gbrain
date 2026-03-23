@@ -260,4 +260,128 @@ class EventMailerTest < ActionMailer::TestCase
     assert_equal [users(:verified_user).email_address], email.to
     assert_equal "Join us at Launch Party", email.subject
   end
+
+  # ─── Save the Date ──────────────────────────────────
+
+  test "ai_event_email save_the_date for member has no CTA block" do
+    std_run = EventEmailRun.create!(
+      event: @event,
+      email_type: "save_the_date",
+      status: "ready_for_review",
+      total_count: 1,
+      generated_count: 1,
+      triggered_by: "manual",
+      generation_started_at: 2.hours.ago
+    )
+
+    user_email = UserEmail.create!(
+      event_email_run: std_run,
+      user: users(:verified_user),
+      email_type: "event_save_the_date",
+      status: "approved",
+      generated_subject: "Save the date: Launch Party",
+      generated_body: "Hi Verified - exciting event coming up!\n\n-Garry\nFounder, garryslist.org"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+
+    # Member: no RSVP button, no CTA block
+    assert_no_match "RSVP Now", html_body
+    assert_no_match %r{/rsvp/}, html_body
+    assert_no_match "Complete Your Application", html_body
+    assert_no_match "under review", html_body
+    assert_match "exciting event coming up", html_body
+  end
+
+  test "ai_event_email save_the_date for draft user has Complete Your Application CTA" do
+    draft_user = User.create!(email_address: "draft_test@example.com", name: "Draft Tester", password: "password123")
+    Membership.create!(user: draft_user, status: "draft")
+
+    std_run = EventEmailRun.create!(
+      event: @event,
+      email_type: "save_the_date",
+      status: "ready_for_review",
+      total_count: 1,
+      generated_count: 1,
+      triggered_by: "manual",
+      generation_started_at: 2.hours.ago
+    )
+
+    user_email = UserEmail.create!(
+      event_email_run: std_run,
+      user: draft_user,
+      email_type: "event_save_the_date",
+      status: "approved",
+      generated_subject: "Save the date: Launch Party",
+      generated_body: "Hi Draft - exciting event coming up!\n\n-Garry\nFounder, garryslist.org"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+    text_body = email.text_part.body.to_s
+
+    assert_match "Complete Your Application", html_body
+    assert_match "started but not yet submitted", html_body
+    assert_match "Complete your application", text_body
+    assert_no_match "RSVP Now", html_body
+  end
+
+  test "ai_event_email save_the_date for applied user has under review text" do
+    applied_user = users(:applicant_user)
+
+    std_run = EventEmailRun.create!(
+      event: @event,
+      email_type: "save_the_date",
+      status: "ready_for_review",
+      total_count: 1,
+      generated_count: 1,
+      triggered_by: "manual",
+      generation_started_at: 2.hours.ago
+    )
+
+    user_email = UserEmail.create!(
+      event_email_run: std_run,
+      user: applied_user,
+      email_type: "event_save_the_date",
+      status: "approved",
+      generated_subject: "Save the date: Launch Party",
+      generated_body: "Hi Applicant - great event coming!\n\n-Garry\nFounder, garryslist.org"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+    text_body = email.text_part.body.to_s
+
+    assert_match "under review", html_body
+    assert_match "under review", text_body
+    assert_no_match "Complete Your Application", html_body
+    assert_no_match "RSVP Now", html_body
+  end
+
+  test "ai_event_email save_the_date includes List-Unsubscribe header" do
+    std_run = EventEmailRun.create!(
+      event: @event,
+      email_type: "save_the_date",
+      status: "ready_for_review",
+      total_count: 1,
+      generated_count: 1,
+      triggered_by: "manual",
+      generation_started_at: 2.hours.ago
+    )
+
+    user_email = UserEmail.create!(
+      event_email_run: std_run,
+      user: users(:verified_user),
+      email_type: "event_save_the_date",
+      status: "approved",
+      generated_subject: "Save the date: Launch Party",
+      generated_body: "Hi Verified - exciting event!\n\n-Garry\nFounder, garryslist.org"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+
+    assert email["List-Unsubscribe"].present?, "Save the Date should have List-Unsubscribe header"
+    assert_includes email["List-Unsubscribe"].value, "/unsubscribe/one_click/"
+  end
 end

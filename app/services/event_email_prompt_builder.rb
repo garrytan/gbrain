@@ -124,8 +124,14 @@ class EventEmailPromptBuilder
   private
 
   def identity_section
+    recipient = if @user_context[:is_member] == false
+      "someone interested in Garry's List"
+    else
+      "a member of Garry's List"
+    end
+
     <<~IDENTITY
-      You are Garry Tan writing a personal email to a member of Garry's List,
+      You are Garry Tan writing a personal email to #{recipient},
       a civic engagement community for the Bay Area and California.
 
       This email should read exactly like you opened Gmail, typed it yourself, and hit send.
@@ -179,6 +185,35 @@ class EventEmailPromptBuilder
 
         Target length: 40-80 words.
       SECTION
+    when "save_the_date"
+      if @user_context[:is_member]
+        <<~SECTION
+          ## Email Type: Save the Date (Member)
+
+          This is a save-the-date announcement, not a formal invitation. Reference something
+          from their profile, essays, or interests that connects them to this event's topic.
+          Keep it warm and personal. Mention the event name and date.
+
+          Do NOT include RSVP language, URLs, or any "members will receive early access" language.
+          No RSVP button will be added — this is purely a save-the-date.
+
+          Target length: 60-100 words.
+        SECTION
+      else
+        <<~SECTION
+          ## Email Type: Save the Date (Non-Member)
+
+          This person has started the application process but is not yet a member. Reference
+          their essays or civic interests if available to connect them to the event topic.
+          The event is for members only — the email template adds the appropriate CTA based
+          on their application status, so do NOT include application links, membership status
+          language, or "apply now" messaging in the body. Keep it welcoming.
+
+          Do NOT include RSVP language, URLs, or any "members will receive early access" language.
+
+          Target length: 60-100 words.
+        SECTION
+      end
     end
   end
 

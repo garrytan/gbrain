@@ -676,4 +676,13 @@ module ApplicationHelper
     return "—" if t.nil?
     local_time(t, format: "%-l:%M%P")
   end
+
+  def admin_event_datetime(event)
+    return "—" if event.event_date.nil?
+    if event.time_tbd
+      admin_date(event.event_date) + " (time TBD)"
+    else
+      admin_datetime(event.event_date)
+    end
+  end
 end
