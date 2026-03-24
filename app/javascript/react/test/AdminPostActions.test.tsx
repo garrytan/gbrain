@@ -26,13 +26,14 @@ describe('AdminPostActions', () => {
 
   // Helper: render AdminPostTable in a plain div (not table/tbody)
   // since it now renders both desktop table and mobile cards
-  async function renderTable(posts: any[], context: string = 'published') {
+  async function renderTable(posts: any[], context: string = 'published', opts: { writerChatMode?: boolean } = {}) {
     const { AdminPostTable } = await import('../AdminPostActions');
     return render(
       <AdminPostTable
         initialPosts={posts}
         context={context as any}
         csrfToken={mockCsrfToken}
+        writerChatMode={opts.writerChatMode}
       />
     );
   }
@@ -718,6 +719,39 @@ describe('AdminPostActions', () => {
 
       await waitFor(() => {
         expect(screen.getByText('Name has already been taken')).toBeInTheDocument();
+      });
+    });
+  });
+
+  describe('writerChatMode', () => {
+    it('shows Writer Chat button when writerChatMode is true', async () => {
+      await renderTable([mockPost], 'published', { writerChatMode: true });
+
+      await waitFor(() => {
+        const writerChatLinks = screen.getAllByText('Writer Chat');
+        expect(writerChatLinks.length).toBeGreaterThanOrEqual(1);
+        const link = writerChatLinks[0].closest('a');
+        expect(link).toHaveAttribute('href', '/admin/posts/1/writer_chat');
+      });
+    });
+
+    it('hides Writer Chat button when writerChatMode is false', async () => {
+      await renderTable([mockPost], 'published', { writerChatMode: false });
+
+      await waitFor(() => {
+        expect(screen.getAllByText('Edit').length).toBeGreaterThanOrEqual(1);
+      });
+
+      expect(screen.queryByText('Writer Chat')).not.toBeInTheDocument();
+    });
+
+    it('shows Writer Chat button in mobile card view when writerChatMode is true', async () => {
+      await renderTable([mockPost], 'published', { writerChatMode: true });
+
+      await waitFor(() => {
+        // Both desktop and mobile views should have Writer Chat links
+        const writerChatLinks = screen.getAllByText('Writer Chat');
+        expect(writerChatLinks.length).toBeGreaterThanOrEqual(2); // desktop + mobile
       });
     });
   });

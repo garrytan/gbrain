@@ -149,7 +149,10 @@
         /* Removed -webkit-overflow-scrolling: touch — it creates a separate scroll layer
            on iOS Safari that swallows taps on elements outside it (like the topbar Save button).
            Momentum scrolling is default since iOS 13 (2019), so this is no longer needed. */
-        padding: 0 16px 16px;
+        padding-bottom: 16px;
+      }
+      .editor-pane .admin-panel {
+        padding: 0 16px;
       }
       .preview-pane {
         display: none;
@@ -311,6 +314,7 @@
       <%# ═══ Split Pane Layout ═══ %>
       <div class="editor-layout-wrap" data-editor-toolbar-target="layoutWrap">
         <div class="editor-pane" data-editor-toolbar-target="editorPane">
+          <%= content_for(:editor_admin_bar) if content_for?(:editor_admin_bar) %>
           <div class="admin-panel">
             <%= yield %>
           </div>

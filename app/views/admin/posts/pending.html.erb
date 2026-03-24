@@ -25,6 +25,7 @@
       id="admin-posts-table"
       data-react-component="AdminPostTable"
       data-context="pending"
+      data-writer-chat-mode="<%= FeatureFlag.enabled?(:writer_chat_mode) %>"
       data-tier-filter="<%= @tier_filter || 'all' %>"
       data-bookmarked-filter="<%= @bookmarked_filter ? '1' : '0' %>"
       data-tier-counts="<%= @filter_counts.to_json %>"

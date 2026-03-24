@@ -1,4 +1,6 @@
-<%= render "admin/posts/admin_bar", post: @post, context: :edit %>
+<% content_for(:editor_admin_bar) do %>
+  <%= render "admin/posts/admin_bar", post: @post, context: :edit %>
+<% end %>
 
 <%# Tab Navigation %>
 <%

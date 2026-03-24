@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.7.1] - 2026-03-23
+
+### Fixed
+- **Admin bar full-width on post edit page** — moved horizontal padding from `.editor-pane` to `.admin-panel` and rendered admin bar outside the padded wrapper via `content_for`, fixing CSS clipping caused by `overflow-y: auto` forcing `overflow-x: auto`
+
+### Added
+- **Writer Chat in collapsed admin bar** — link appears when `writerChatMode` enabled and post has been generated
+- **Writer Chat on post list pages** — button next to Edit on all 6 admin post list pages (index, pending, published, archived, rejected, generating_failed) when `writerChatMode` feature flag is on
+
 ## [1.27.7.0] - 2026-03-23
 
 ### Changed

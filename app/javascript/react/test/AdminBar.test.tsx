@@ -3212,5 +3212,20 @@ describe('Bookmark folder dropdown in AdminBar', () => {
       const primaryLink = writerChatLinks.find(el => el.closest('a')?.className.includes('bg-bridge'));
       expect(primaryLink).toBeTruthy();
     });
+
+    it('shows Writer Chat link in collapsed bar when writerChatMode is true', async () => {
+      mockLocalStorage.getItem.mockReturnValue(null); // collapsed state
+      const { AdminBar } = await import('../AdminBar');
+      const post = createMockPost({ generated_at: '2026-03-01T00:00:00Z' });
+
+      render(<AdminBar post={post} context="show" csrfToken={mockCsrfToken} writerChatMode={true} />);
+
+      // Should be collapsed
+      expect(screen.getByTestId('adminbar-toggle')).toHaveTextContent('Expand');
+
+      // Writer Chat link should be visible in collapsed bar
+      const writerChatLink = screen.getByText('Writer Chat');
+      expect(writerChatLink.closest('a')).toHaveAttribute('href', `/admin/posts/${post.id}/writer_chat`);
+    });
   });
 });

@@ -1483,6 +1483,9 @@ function AdminBar({ post: initialPost, context, csrfToken, writerChatMode = fals
               {post.status === 'rejected' && (
                 <ActionButton onClick={() => performAction('unreject')} loading={loading === 'unreject'} loadingText="Moving to drafts..." className={btnNavSm}>Unreject</ActionButton>
               )}
+              {writerChatMode && post.generated_at && (
+                <a href={`/admin/posts/${post.id}/writer_chat`} className={btnNavSm}>Writer Chat</a>
+              )}
             </div>
           )}
 

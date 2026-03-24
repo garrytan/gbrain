@@ -18,6 +18,7 @@
         id="admin-posts-table"
         data-react-component="AdminPostTable"
         data-context="published"
+        data-writer-chat-mode="<%= FeatureFlag.enabled?(:writer_chat_mode) %>"
         data-bookmark-folders="<%= @bookmark_folders.to_json %>"
         data-admin-users="<%= @admin_users.to_json %>"
         data-posts="<%= @posts.map { |p| { id: p.id, title: p.title, status: p.status, generation_status: p.generation_status, tldr: p.tldr, published_at: (p.display_date || p.published_at)&.iso8601, channels: p.channels.map { |c| { id: c.id, name: c.name } }, pinned: p.pinned?, view_count: p.view_count, view_count_7d: p.view_count_7d, median_time_on_page: p.median_time_on_page, median_time_on_page_7d: p.median_time_on_page_7d, edit_url: edit_admin_post_path(p), view_url: post_path(p), pin_url: pin_admin_post_path(p), unpin_url: unpin_admin_post_path(p), generation_tier: p.generation_tier, versions_url: admin_post_post_versions_path(p), cached_cost_cents: p.cached_cost_cents, bookmarked: p.post_notes.any?, bookmarks: p.post_notes.map { |n| { id: n.id, body: n.body, priority: n.priority, resolved_at: n.resolved_at&.iso8601, created_at: n.created_at.iso8601, author_name: n.author.first_name, folder: n.bookmark_folder ? { id: n.bookmark_folder.id, name: n.bookmark_folder.name } : nil } }, my_bookmark: p.bookmarked_by?(current_user) } }.to_json %>"

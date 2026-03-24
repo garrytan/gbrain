@@ -129,5 +129,4 @@
   data-context="<%= context %>"
   data-post="<%= post_data.to_json %>"
   data-writer-chat-mode="<%= FeatureFlag.enabled?(:writer_chat_mode) %>"
-  <% if context == :edit %>style="margin: 0 -16px;"<% end %>
 ></div>

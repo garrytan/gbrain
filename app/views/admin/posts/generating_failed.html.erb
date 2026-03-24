@@ -21,6 +21,7 @@
         id="admin-posts-table"
         data-react-component="AdminPostTable"
         data-context="all"
+        data-writer-chat-mode="<%= FeatureFlag.enabled?(:writer_chat_mode) %>"
         data-posts="<%= @posts.map { |p|
           run = @post_errors[p.id]
           {

@@ -209,12 +209,13 @@ interface AdminPostRowProps {
   csrfToken: string;
   bookmarkFolders?: BookmarkFolder[];
   adminUsers?: AdminUser[];
+  writerChatMode?: boolean;
   onRemove?: () => void;
   onUpdate?: (post: Post) => void;
   onFolderCreated?: (folder: BookmarkFolder) => void;
 }
 
-function AdminPostRow({ post, context, csrfToken, bookmarkFolders, adminUsers, onRemove, onUpdate, onFolderCreated }: AdminPostRowProps) {
+function AdminPostRow({ post, context, csrfToken, bookmarkFolders, adminUsers, writerChatMode, onRemove, onUpdate, onFolderCreated }: AdminPostRowProps) {
   const [currentPost, setCurrentPost] = useState(post);
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -535,6 +536,11 @@ function AdminPostRow({ post, context, csrfToken, bookmarkFolders, adminUsers, o
           <a href={currentPost.edit_url} className={btnSecondary}>
             Edit
           </a>
+          {writerChatMode && (
+            <a href={`/admin/posts/${currentPost.id}/writer_chat`} className={btnSecondary}>
+              Writer Chat
+            </a>
+          )}
 
           {/* Draft actions */}
           {currentPost.status === 'draft' && (
@@ -734,7 +740,7 @@ function FactCheckBadge({ post }: { post: Post }) {
   return post.fact_check_url ? <a href={post.fact_check_url} className="hover:opacity-80">{badge}</a> : badge;
 }
 
-function AdminPostCard({ post, context, csrfToken, onRemove, onUpdate }: AdminPostRowProps) {
+function AdminPostCard({ post, context, csrfToken, writerChatMode, onRemove, onUpdate }: AdminPostRowProps) {
   const [currentPost, setCurrentPost] = useState(post);
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -846,6 +852,9 @@ function AdminPostCard({ post, context, csrfToken, onRemove, onUpdate }: AdminPo
       <div className="flex items-center gap-1.5 mt-2 flex-wrap">
         <a href={currentPost.view_url} target="_blank" rel="noopener noreferrer" className={btnSecondary}>View</a>
         <a href={currentPost.edit_url} className={btnSecondary}>Edit</a>
+        {writerChatMode && (
+          <a href={`/admin/posts/${currentPost.id}/writer_chat`} className={btnSecondary}>Writer Chat</a>
+        )}
         {currentPost.status === 'draft' && (
           <>
             <ActionButton onClick={() => performAction('approve')} loading={loading === 'approve'} loadingText="..." className={btnSuccess}>Approve</ActionButton>
@@ -889,6 +898,7 @@ interface AdminPostTableProps {
   csrfToken: string;
   bookmarkFolders?: BookmarkFolder[];
   adminUsers?: AdminUser[];
+  writerChatMode?: boolean;
   // Server-side filter state (pending context only)
   serverTierFilter?: TierFilter;
   serverBookmarkedFilter?: boolean;
@@ -1018,7 +1028,7 @@ function TierFilterPills({ value, bookmarked, bookmarkFolderId, merged, counts, 
   );
 }
 
-function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders: initialBookmarkFolders, adminUsers, serverTierFilter, serverBookmarkedFilter, serverBookmarkFolderFilter, serverTierCounts, serverBookmarkedCount, serverFolderCounts, serverMergedFilter, serverMergedCount }: AdminPostTableProps) {
+function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders: initialBookmarkFolders, adminUsers, writerChatMode, serverTierFilter, serverBookmarkedFilter, serverBookmarkFolderFilter, serverTierCounts, serverBookmarkedCount, serverFolderCounts, serverMergedFilter, serverMergedCount }: AdminPostTableProps) {
   const [posts, setPosts] = useState(initialPosts);
   const [bookmarkFolders, setBookmarkFolders] = useState(initialBookmarkFolders);
 
@@ -1084,6 +1094,7 @@ function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders: ini
                 csrfToken={csrfToken}
                 bookmarkFolders={bookmarkFolders}
                 adminUsers={adminUsers}
+                writerChatMode={writerChatMode}
                 onRemove={() => handleRemove(post.id)}
                 onUpdate={handleUpdate}
                 onFolderCreated={handleFolderCreated}
@@ -1103,6 +1114,7 @@ function AdminPostTable({ initialPosts, context, csrfToken, bookmarkFolders: ini
             csrfToken={csrfToken}
             bookmarkFolders={bookmarkFolders}
             adminUsers={adminUsers}
+            writerChatMode={writerChatMode}
             onRemove={() => handleRemove(post.id)}
             onUpdate={handleUpdate}
             onFolderCreated={handleFolderCreated}
@@ -1146,6 +1158,7 @@ function mountAdminPostTable(elementId: string) {
   const serverFolderCounts = container.dataset.folderCounts ? JSON.parse(container.dataset.folderCounts) : undefined;
   const serverMergedFilter = container.dataset.mergedFilter === '1';
   const serverMergedCount = container.dataset.mergedCount ? parseInt(container.dataset.mergedCount, 10) : undefined;
+  const writerChatMode = container.dataset.writerChatMode === 'true';
 
   mountReactComponent(container, <AdminPostTable
     initialPosts={posts}
@@ -1161,6 +1174,7 @@ function mountAdminPostTable(elementId: string) {
     serverMergedCount={serverMergedCount}
     bookmarkFolders={bookmarkFolders}
     adminUsers={adminUsers}
+    writerChatMode={writerChatMode}
   />, 'AdminPostTable');
 }
 
