@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.7.0] - 2026-03-23
+
+### Changed
+- **CI wall clock 8m → 1m47s (-78%)** — timing-based shard balancing with EMA, custom Postgres+pgvector Docker image, node_modules and asset build caching, composite action for DB setup, Playwright workers 4→8, E2E shards 2→3
+- **Split 6 monolithic test files into 14** for better shard distribution — url_content_fetcher, news_bias_controller, content_media, text_chunker, parallel_content_processor
+- **Deeper stubs on 2 slowest test files** — url_content_fetcher_edge_cases (120s→~1s, tests routing not pipeline), parallel_content_processor_parallel (62s→~1s, mocks timeout instead of sleeping)
+
+### Fixed
+- **Flaky E2E membership-reviewer test** — wait for React mount before asserting sidebar state
+- **Readiness loop timeouts** — Postgres (60s) and Redis (30s) readiness checks now fail fast instead of hanging
+
 ## [1.27.6.1] - 2026-03-23
 
 ### Fixed

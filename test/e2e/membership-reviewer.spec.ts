@@ -291,6 +291,9 @@ test.describe('Membership reviewer', () => {
     await signInAsAdmin(page);
     await page.goto('/admin/memberships/review');
 
+    // Wait for React to mount and sidebar to populate
+    await expect(page.locator('#membership-reviewer')).toBeVisible({ timeout: 10000 });
+
     const dropdown = filterDropdown(page);
     await expect(dropdown).toBeVisible({ timeout: 10000 });
 

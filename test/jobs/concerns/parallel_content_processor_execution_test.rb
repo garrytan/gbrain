@@ -1,6 +1,6 @@
 require "test_helper"
 
-# Unit tests for ParallelContentProcessor: parallel processing, sync mode, timeouts
+# Unit tests for ParallelContentProcessor: sync mode and timeout handling
 class ParallelContentProcessorExecutionTest < ActiveSupport::TestCase
   include FailureScenarioHelper
 
@@ -13,71 +13,6 @@ class ParallelContentProcessorExecutionTest < ActiveSupport::TestCase
 
   teardown do
     ENV.delete('SYNCHRONOUS_MODE')
-  end
-
-  # ═══════════════════════════════════════════════════════════════════════════
-  # PARALLEL PROCESSING TESTS
-  # ═══════════════════════════════════════════════════════════════════════════
-
-  test "run_parallel_io processes all pending work" do
-    stub_all_services_success
-
-    @processor.run_parallel_io(bundle: @bundle)
-
-    @article_source.reload
-    @youtube_source.reload
-
-    # Article should be marked as crawl complete (or at least attempted)
-    # The stub returns success data
-    assert @article_source.crawl_status != "pending" || @article_source.error_count > 0,
-      "Article should have been processed"
-  end
-
-  test "run_parallel_io respects MAX_PARALLEL_PASSES limit" do
-    # Stub to always create new pending work (simulating infinite loop)
-    stub_all_services_success
-    @processor.stubs(:collect_all_pending_work).returns(
-      [{ type: :crawl, record: @article_source }]
-    )
-
-    # Should stop after MAX_PARALLEL_PASSES
-    # Note: current_pass is set at start of iteration, so when we break on
-    # pass > MAX, the value is MAX+1 (6 when MAX=5)
-    @processor.run_parallel_io(bundle: @bundle)
-
-    assert_operator @processor.current_pass, :<=, ParallelContentProcessor::MAX_PARALLEL_PASSES + 1,
-      "Should stop at or shortly after MAX_PARALLEL_PASSES"
-    assert_operator @processor.current_pass, :>=, ParallelContentProcessor::MAX_PARALLEL_PASSES,
-      "Should have reached MAX_PARALLEL_PASSES"
-  end
-
-  test "run_parallel_io stops when no time remaining" do
-    stub_all_services_success
-
-    # Set job start time to way in the past (simulate nearly expired timeout)
-    @processor.job_start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC) - 14.minutes.to_i
-
-    @processor.run_parallel_io(bundle: @bundle, overall_timeout: 15.minutes)
-
-    # Should have stopped early due to time constraint
-    assert_operator @processor.current_pass, :<=, 1
-  end
-
-  test "batch wait raises Timeout::Error when futures exceed remaining time" do
-    # Set job_start_time far in the past so remaining time is minimal
-    @processor.job_start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC) - 14.minutes.to_i
-
-    # Create work that will hang (sleep longer than remaining time)
-    hanging_work = [{ type: :crawl, record: @article_source }]
-    @processor.stubs(:process_work_item).with do |work|
-      sleep 120  # Sleep longer than the 30s minimum wait
-    end
-
-    # Should raise Timeout::Error because remaining time is ~1 minute
-    # but the minimum wait floor is 30 seconds
-    assert_raises(Timeout::Error) do
-      @processor.process_batches(hanging_work, overall_timeout: 15.minutes)
-    end
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

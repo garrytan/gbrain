@@ -1,0 +1,45 @@
+name: Setup PostgreSQL + Redis
+description: Start PostgreSQL (PostGIS + pgvector) and Redis containers for CI
+
+inputs:
+  github-token:
+    description: 'GITHUB_TOKEN for GHCR authentication'
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Log in to GHCR
+      uses: docker/login-action@v3
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ inputs.github-token }}
+
+    - name: Start PostgreSQL (PostGIS + pgvector)
+      shell: bash
+      run: |
+        IMAGE="ghcr.io/garry-s-list/ci-postgres:17-3.5-pgvector"
+        if docker pull "$IMAGE" 2>/dev/null; then
+          echo "Using pre-built GHCR image"
+        else
+          echo "GHCR image not available — building from Dockerfile"
+          docker build -t "$IMAGE" - < Dockerfile.ci-postgres
+        fi
+        docker run -d --name postgres \
+          -e POSTGRES_USER=postgres \
+          -e POSTGRES_PASSWORD=postgres \
+          -p 5432:5432 \
+          "$IMAGE"
+        n=0; until docker exec postgres pg_isready -h localhost -U postgres 2>/dev/null; do
+          sleep 1; n=$((n+1)); [ $n -ge 60 ] && echo "Postgres did not become ready" && exit 1
+        done
+        docker exec postgres psql -h localhost -U postgres -c "CREATE EXTENSION IF NOT EXISTS vector;"
+
+    - name: Start Redis
+      shell: bash
+      run: |
+        docker run -d --name redis -p 6379:6379 redis:7-alpine
+        n=0; until docker exec redis redis-cli ping 2>/dev/null; do
+          sleep 1; n=$((n+1)); [ $n -ge 30 ] && echo "Redis did not become ready" && exit 1
+        done

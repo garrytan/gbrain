@@ -88,28 +88,16 @@ jobs:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
 
     steps:
-      - name: Start PostgreSQL (PostGIS + pgvector)
-        run: |
-          docker run -d --name postgres \
-            -e POSTGRES_USER=postgres \
-            -e POSTGRES_PASSWORD=postgres \
-            -p 5432:5432 \
-            postgis/postgis:17-3.5
-          until docker exec postgres pg_isready -U postgres 2>/dev/null; do sleep 1; done
-          docker exec postgres sh -c \
-            'apt-get update && apt-get install -y --no-install-recommends postgresql-17-pgvector && rm -rf /var/lib/apt/lists/*'
-          docker exec postgres psql -U postgres -c "CREATE EXTENSION IF NOT EXISTS vector;"
+      - name: Checkout code
+        uses: actions/checkout@v6
 
-      - name: Start Redis
-        run: |
-          docker run -d --name redis -p 6379:6379 redis:7-alpine
-          until docker exec redis redis-cli ping 2>/dev/null; do sleep 1; done
+      - name: Setup DB
+        uses: ./.github/actions/setup-db
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install packages
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev imagemagick libidn11-dev
-
-      - name: Checkout code
-        uses: actions/checkout@v6
 
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
@@ -122,8 +110,29 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      - name: Cache node_modules
+        id: node-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Node dependencies
+        if: steps.node-cache.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Cache built assets
+        id: asset-cache
+        uses: actions/cache@v4
+        with:
+          path: app/assets/builds
+          key: built-assets-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json', 'app/javascript/**') }}
+          restore-keys: |
+            built-assets-${{ runner.os }}-
+
       - name: Build assets
-        run: npm ci && npm run build
+        if: steps.asset-cache.outputs.cache-hit != 'true'
+        run: npm run build
 
       - name: Prepare database
         env:
@@ -134,6 +143,14 @@ jobs:
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
         run: bin/rails db:test:prepare db:migrate:queue
 
+      - name: Restore test timing cache
+        uses: actions/cache/restore@v4
+        with:
+          path: tmp/test-timing.json
+          key: ci-test-timing-
+          restore-keys: |
+            ci-test-timing-
+
       - name: Run tests
         env:
           RAILS_ENV: test
@@ -142,29 +159,49 @@ jobs:
           REDIS_URL: redis://localhost:6379/1
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
           PARALLEL_WORKERS: "8"
+          CI_TIMING_OUTPUT: tmp/ci-timing-shard-${{ matrix.shard }}.json
         run: |
-          # Balance shards by test method count (greedy bin-packing) with
-          # timing overrides for known-slow files. The override map uses
-          # measured execution times; everything else uses method count.
+          # Balance shards using cached timing data (from previous main runs)
+          # with fallback to method-count heuristic for new/unknown files.
+          TIMING_FILE="tmp/test-timing.json"
+          if [ -f "$TIMING_FILE" ]; then
+            echo "Using cached timing data for shard balancing"
+            python3 -c "
+          import json
+          with open('$TIMING_FILE') as f:
+              data = json.load(f)
+          for path, secs in data.items():
+              print(f'{secs:.1f} {path}')
+          " > tmp/timing-weights.tsv
+            HAS_TIMING=1
+          else
+            echo "No cached timing data — using method count + hardcoded overrides"
+            HAS_TIMING=0
+          fi
+
           FILES=$(find test -name "*_test.rb" -not -path "test/evals/*" -not -path "test/smoke/*" -not -path "test/system/*" \
             | while read f; do
+                if [ "$HAS_TIMING" = "1" ]; then
+                  cached=$(grep " $f\$" tmp/timing-weights.tsv 2>/dev/null | cut -d' ' -f1)
+                  if [ -n "$cached" ]; then
+                    echo "$cached $f"
+                    continue
+                  fi
+                fi
                 count=$(grep -cE '^\s*(def test_|test ['"'"'"])' "$f" 2>/dev/null || echo 0)
                 echo "$count $f"
               done \
             | awk '
-              # Known-slow files: override weight with measured execution time.
-              # These files take disproportionately long relative to method count
-              # (heavy DB setup, parallel I/O, controller request cycles).
-              # To add: time the file locally with `bin/rails test path/to/file.rb`,
-              # then set weight ≈ measured seconds. See docs/TESTING.md "CI Sharding".
-              $2 ~ /admin\/memberships_controller_test/ { $1 = 300 }
-              $2 ~ /thread_ingestion_service_test/ { $1 = 250 }
-              $2 ~ /user_test\.rb/ { $1 = 200 }
-              $2 ~ /post_test\.rb/ { $1 = 200 }
-              $2 ~ /post_reingest_job_test/ { $1 = 200 }
-              $2 ~ /post_research_service_test/ { $1 = 200 }
-              $2 ~ /fact_check_service_test/ { $1 = 200 }
-              $2 ~ /posts_controller_features_test/ { $1 = 150 }
+              # Hardcoded overrides — used as fallback when no timing cache exists.
+              # Once timing data is populated, these are superseded by real measurements.
+              $2 ~ /admin\/memberships_controller_test/ && $1+0 < 10 { $1 = 300 }
+              $2 ~ /thread_ingestion_service_test/ && $1+0 < 10 { $1 = 250 }
+              $2 ~ /user_test\.rb/ && $1+0 < 10 { $1 = 200 }
+              $2 ~ /post_test\.rb/ && $1+0 < 10 { $1 = 200 }
+              $2 ~ /post_reingest_job_test/ && $1+0 < 10 { $1 = 200 }
+              $2 ~ /post_research_service_test/ && $1+0 < 10 { $1 = 200 }
+              $2 ~ /fact_check_service_test/ && $1+0 < 10 { $1 = 200 }
+              $2 ~ /posts_controller_features_test/ && $1+0 < 10 { $1 = 150 }
               { print }' \
             | sort -rn \
             | awk -v nshard=8 -v myshard=${{ matrix.shard }} '
@@ -179,26 +216,101 @@ jobs:
           [ -z "$FILES" ] && echo "No files assigned to this shard." && exit 0
           bin/rails test $FILES
 
+      - name: Upload shard timing data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-timing-shard-${{ matrix.shard }}
+          path: tmp/ci-timing-shard-${{ matrix.shard }}.json
+          retention-days: 1
+          if-no-files-found: ignore
+
+  # Merge per-shard timing data into a single cache entry for future runs.
+  # Uses exponential moving average (0.7 new + 0.3 cached) to converge quickly
+  # after test file splits or other structural changes. Heavier new-weight is
+  # intentional — an active repo corrects noise on the next run anyway.
+  # Runs on all branches; GitHub Actions cache scoping isolates PR data from main.
+  merge_timing:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    needs: test
+    if: always()
+    steps:
+      - name: Download shard timing artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-timing-shard-*
+          merge-multiple: true
+          path: timing-data
+
+      - name: Restore previous timing cache
+        uses: actions/cache/restore@v4
+        with:
+          path: tmp/test-timing.json
+          key: ci-test-timing-
+          restore-keys: |
+            ci-test-timing-
+
+      - name: Merge timing data with EMA
+        run: |
+          python3 -c "
+          import json, glob, os
+
+          # Load previous cache (if any)
+          cached = {}
+          prev = 'tmp/test-timing.json'
+          if os.path.exists(prev):
+              with open(prev) as f:
+                  cached = json.load(f)
+
+          # Merge all shard files
+          measured = {}
+          for f in sorted(glob.glob('timing-data/ci-timing-shard-*.json')):
+              try:
+                  with open(f) as fh:
+                      data = json.load(fh)
+                  for k, v in data.items():
+                      measured[k] = measured.get(k, 0) + v
+              except (json.JSONDecodeError, IOError) as e:
+                  print(f'Skipping corrupt file {f}: {e}')
+
+          if not measured:
+              print('No timing data to merge')
+              exit(0)
+
+          # EMA blend: 0.7 * new + 0.3 * cached (favors recent measurements)
+          merged = {}
+          for path, secs in measured.items():
+              if path in cached:
+                  merged[path] = 0.7 * secs + 0.3 * cached[path]
+              else:
+                  merged[path] = secs
+
+          # Sort by duration descending
+          sorted_merged = dict(sorted(merged.items(), key=lambda x: -x[1]))
+
+          os.makedirs('tmp', exist_ok=True)
+          with open('tmp/test-timing.json', 'w') as f:
+              json.dump(sorted_merged, f, indent=2)
+          print(f'Merged {len(sorted_merged)} test files ({len(cached)} cached, {len(measured)} measured)')
+          "
+
+      - name: Save timing cache
+        uses: actions/cache/save@v4
+        with:
+          path: tmp/test-timing.json
+          key: ci-test-timing-${{ github.run_id }}
+
   test_system:
     runs-on: blacksmith-8vcpu-ubuntu-2404
 
     steps:
-      - name: Start PostgreSQL (PostGIS + pgvector)
-        run: |
-          docker run -d --name postgres \
-            -e POSTGRES_USER=postgres \
-            -e POSTGRES_PASSWORD=postgres \
-            -p 5432:5432 \
-            postgis/postgis:17-3.5
-          until docker exec postgres pg_isready -U postgres 2>/dev/null; do sleep 1; done
-          docker exec postgres sh -c \
-            'apt-get update && apt-get install -y --no-install-recommends postgresql-17-pgvector && rm -rf /var/lib/apt/lists/*'
-          docker exec postgres psql -U postgres -c "CREATE EXTENSION IF NOT EXISTS vector;"
+      - name: Checkout code
+        uses: actions/checkout@v6
 
-      - name: Start Redis
-        run: |
-          docker run -d --name redis -p 6379:6379 redis:7-alpine
-          until docker exec redis redis-cli ping 2>/dev/null; do sleep 1; done
+      - name: Setup DB
+        uses: ./.github/actions/setup-db
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install packages
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev imagemagick libidn11-dev
@@ -207,9 +319,6 @@ jobs:
         uses: browser-actions/setup-chrome@v1
         with:
           chrome-version: stable
-
-      - name: Checkout code
-        uses: actions/checkout@v6
 
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
@@ -222,8 +331,29 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      - name: Cache node_modules
+        id: node-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Node dependencies
+        if: steps.node-cache.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Cache built assets
+        id: asset-cache
+        uses: actions/cache@v4
+        with:
+          path: app/assets/builds
+          key: built-assets-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json', 'app/javascript/**') }}
+          restore-keys: |
+            built-assets-${{ runner.os }}-
+
       - name: Build assets
-        run: npm ci && npm run build
+        if: steps.asset-cache.outputs.cache-hit != 'true'
+        run: npm run build
 
       - name: Prepare database
         env:
@@ -267,31 +397,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
 
     steps:
-      - name: Start PostgreSQL (PostGIS + pgvector)
-        run: |
-          docker run -d --name postgres \
-            -e POSTGRES_USER=postgres \
-            -e POSTGRES_PASSWORD=postgres \
-            -p 5432:5432 \
-            postgis/postgis:17-3.5
-          until docker exec postgres pg_isready -U postgres 2>/dev/null; do sleep 1; done
-          docker exec postgres sh -c \
-            'apt-get update && apt-get install -y --no-install-recommends postgresql-17-pgvector && rm -rf /var/lib/apt/lists/*'
-          docker exec postgres psql -U postgres -c "CREATE EXTENSION IF NOT EXISTS vector;"
+      - name: Checkout code
+        uses: actions/checkout@v6
 
-      - name: Start Redis
-        run: |
-          docker run -d --name redis -p 6379:6379 redis:7-alpine
-          until docker exec redis redis-cli ping 2>/dev/null; do sleep 1; done
+      - name: Setup DB
+        uses: ./.github/actions/setup-db
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install system packages
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libpq-dev imagemagick libidn11-dev
-
-      - name: Checkout code
-        uses: actions/checkout@v6
 
       - name: Set up Ruby
         uses: ruby/setup-ruby@v1
@@ -304,7 +422,15 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
+      - name: Cache node_modules
+        id: node-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
       - name: Install Node dependencies
+        if: steps.node-cache.outputs.cache-hit != 'true'
         run: npm ci
 
       - name: Cache Playwright browsers
@@ -318,13 +444,24 @@ jobs:
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
 
-      - name: Build assets
+      - name: Cache built assets
+        id: asset-cache
+        uses: actions/cache@v4
+        with:
+          path: app/assets/builds
+          key: built-assets-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json', 'app/javascript/**') }}
+          restore-keys: |
+            built-assets-${{ runner.os }}-
+
+      - name: Build JS assets
+        if: steps.asset-cache.outputs.cache-hit != 'true'
+        run: npm run build
+
+      - name: Build Tailwind CSS
         env:
           RAILS_ENV: test
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
-        run: |
-          npm run build
-          bin/rails tailwindcss:build
+        run: bin/rails tailwindcss:build
 
       - name: Prepare E2E database
         env:
@@ -354,9 +491,9 @@ jobs:
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e_queue
           REDIS_URL: redis://localhost:6379/1
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
-          # Must exceed Playwright workers count (currently 4) to avoid request queuing
-          RAILS_MAX_THREADS: "10"
-        run: npx playwright test --shard=${{ matrix.shard }}/2
+          # Must exceed Playwright workers count (currently 8) to avoid request queuing
+          RAILS_MAX_THREADS: "16"
+        run: npx playwright test --shard=${{ matrix.shard }}/3
 
       - name: Upload Playwright profiling data
         if: always()

@@ -1,0 +1,34 @@
+name: Build CI Postgres Image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Dockerfile.ci-postgres'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.ci-postgres
+          push: true
+          tags: |
+            ghcr.io/garry-s-list/ci-postgres:17-3.5-pgvector
+            ghcr.io/garry-s-list/ci-postgres:latest

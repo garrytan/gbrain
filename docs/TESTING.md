@@ -301,34 +301,42 @@ CI splits the Rails test suite across **8 parallel shards**, each running on its
 
 Tests are assigned to shards via greedy bin-packing in `.github/workflows/ci.yml`:
 
-1. Count test methods (`test "..."` / `def test_`) in each file
-2. Apply timing overrides for known-slow files (hardcoded weights)
+1. **Restore timing cache** — if a previous CI run saved per-file timing data (in `actions/cache`), load it
+2. **Look up each test file's weight** — use cached real duration (in seconds) if available, fall back to method count for new/unknown files
 3. Sort files by weight descending
 4. Assign each file to the shard with the lowest cumulative weight
 
-This means **more granular test files = better balance**. A single 250-test file blocks one shard while others sit idle. Six 42-test files spread across six shards.
+The timing cache is updated after every CI run by a `merge_timing` job that blends new measurements with cached data using exponential moving average (70% new / 30% cached). This means the balancer self-corrects — no manual timing overrides needed for new files.
 
-### When to add a timing override
+Hardcoded timing overrides still exist in the awk script as a fallback for when no cache is available (first run, cache expired). They're superseded by real data after one run.
 
-If a test file takes disproportionately long relative to its method count (e.g., heavy DB setup per test, parallel I/O simulation, sleep-based timeout tests), add a timing override in `ci.yml`:
+### The #1 rule: keep test files under 30 seconds
 
-```awk
-$2 ~ /your_slow_test_file/ { $1 = 200 }
-```
+**A single slow test file is the biggest threat to CI speed.** Each shard has 8 parallel workers, but they can't split a file — one worker gets the whole file while others idle. A 120-second test file means that shard takes 2+ minutes regardless of everything else.
 
-Set the weight to roughly match measured seconds. Time it locally: `bin/rails test test/path/to_file.rb` and note the wall clock.
+**Signs your test file is too slow:**
+- Takes 30+ seconds locally (`bin/rails test test/path/your_test.rb`)
+- Your branch's CI has one shard at 2-3 minutes while others finish in ~1 minute
+- The CI timing data (uploaded as `ci-timing-shard-N` artifacts) shows your file as the top entry
 
-### When to split a test file
+**How to fix a slow test file:**
 
-Split when a single file has **50+ test methods AND takes 40+ seconds**. The bin-packer can't split a file across shards — the file is the atomic unit. Split by functional area (index/actions/generation, not alphabetically).
+1. **Split it** — if the file has many tests and each test is fast, split by functional area. Example: `posts_controller_test.rb` (250 tests) → 6 files of ~42 tests each. Split by section (index, create, actions), not alphabetically.
 
-After splitting, verify 1-to-1 mapping:
-```bash
-# Before: count tests in original
-grep -c '^\s*test "' test/path/original_test.rb
-# After: count tests across new files
-grep -rc '^\s*test "' test/path/original_*_test.rb
-```
+2. **Stub deeper** — if the file has few tests but each takes 10-20 seconds, you're probably testing routing/orchestration logic but paying for the full pipeline. Ask: "what am I actually asserting?" If you're checking that `CaptainService.fetch_article` gets called (routing), you don't need to run the full article creation pipeline (DB writes, summarization, metadata). Stub the pipeline, assert the routing.
+
+   Example from this codebase: `url_content_fetcher_edge_cases_test.rb` tested Captain vs Firecrawl routing but ran the full fetch pipeline per test. Each test took ~20s × 6 tests = 120s. After stubbing `ensure_source!`, `update_source_with_article_data`, and `summarize_if_needed!`, same 6 tests run in ~1s. The full pipeline is still tested in `url_content_fetcher_routing_test.rb` and `url_content_fetcher_errors_test.rb`.
+
+3. **Avoid real sleeps in tests** — if you're testing a timeout mechanism, mock the timer or promise instead of actually sleeping. Example: `parallel_content_processor_parallel_test.rb` used `sleep 120` to trigger a 30-second wait floor. After mocking `Concurrent::Promises.zip` to return an unresolved promise instantly, same test in ~0s.
+
+**When NOT to split/stub:** Race condition tests (`thread_ingestion_race_test.rb`, ~57s) need real concurrency to prove thread safety. These are legitimately slow — the balancer handles them by putting them on their own shard.
+
+### Writing new test files
+
+- **One class per file, one concern per class.** Don't create 200-test monoliths. If a controller has index/create/show/update/destroy actions, split into 2-3 test files by functional area.
+- **Stub external services at the boundary.** Test your code's logic, not the HTTP client. If you're testing "does my service call the right API?", stub the API response and assert the call was made — don't run the full request/response/parse/save pipeline.
+- **Check your file's runtime** before pushing: `bin/rails test test/path/your_file.rb`. If it's over 30 seconds, split or stub before merging.
+- **After merging, check CI shard balance.** If one shard is 2×+ the others, the timing cache will self-correct on the next run. If it persists for 3+ runs, you have a slow file that needs splitting.
 
 ### System tests
 
@@ -338,21 +346,15 @@ System tests (`test/system/`) run in their own `test_system` CI job, not in the 
 
 1. Check the GitHub Actions UI — each shard shows per-step timing
 2. Identify the slow shard number
-3. List its files locally:
-   ```bash
-   # Reproduce shard assignment (replace SHARD with the slow shard number)
-   find test -name "*_test.rb" -not -path "test/evals/*" -not -path "test/smoke/*" -not -path "test/system/*" \
-     | while read f; do count=$(grep -cE '^\s*(def test_|test ['"'"'"])' "$f"); echo "$count $f"; done \
-     | sort -rn | awk -v nshard=8 -v myshard=SHARD '...'
-   ```
-4. Time the top files: `bin/rails test test/path/suspect_test.rb`
-5. If a file is disproportionately slow, add a timing override or split it
+3. Download its timing artifact from the CI run (Artifacts → `ci-timing-shard-N`)
+4. Open the JSON — files are sorted by duration descending. The top file is your bottleneck.
+5. If a file is 30+ seconds: split it or stub deeper (see above)
 
 ### When to add more shards
 
-Each shard pays ~55s of fixed setup (Postgres, Ruby, Node). Only add shards when the slowest shard's test execution time significantly exceeds that setup cost. If the slowest shard runs tests for 4-5 minutes, another shard is worth the 55s overhead. If it's under 2 minutes, fix the balance instead — timing overrides and file splits are free.
+Each shard pays ~35s of fixed setup (Postgres, Ruby, Node, asset cache). Only add shards when the slowest shard's test execution time significantly exceeds that setup cost. If the slowest shard runs tests for 4-5 minutes, another shard is worth the 35s overhead. If it's under 2 minutes, fix the balance instead — file splits and stubbing are free.
 
-**Rule of thumb:** if the slowest shard's execution time is 2x+ the average of the others, first try a timing override or file split. Only add a shard if those don't help. Total compute cost is roughly constant (8 × 1min ≈ 1 × 8min) — the only extra cost is duplicated setup time.
+**Rule of thumb:** if the slowest shard's execution time is 2x+ the average of the others, first try a file split or deeper stubbing. Only add a shard if those don't help. Total compute cost is roughly constant (8 × 1min ≈ 1 × 8min) — the only extra cost is duplicated setup time.
 
 ## E2E Parallelism
 

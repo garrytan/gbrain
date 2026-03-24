@@ -1,0 +1,198 @@
+require "test_helper"
+
+class UrlContentFetcherRoutingTest < ActiveSupport::TestCase
+  setup do
+    @tweet_source = ContentSource.create!(
+      source_url: "https://x.com/test/status/123",
+      source_type: :tweet,
+      title: "Test Tweet"
+    )
+  end
+
+  # ============================================
+  # URL Type Detection & Routing
+  # ============================================
+
+  test "routes youtube.com/watch URLs to youtube fetcher" do
+    YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).returns({
+      success: true,
+      transcript: "Test transcript",
+      title: "Test Video",
+      channel: "Test Channel",
+      source: "manual"
+    })
+
+    result = UrlContentFetcher.fetch(
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      verbose: false
+    )
+
+    assert_kind_of ContentSource, result
+    assert_equal "youtube_video", result.source_type
+    assert_equal "dQw4w9WgXcQ", result.youtube_video_id
+  end
+
+  test "routes youtu.be URLs to youtube fetcher" do
+    YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).returns({
+      success: true,
+      transcript: "Test transcript",
+      title: "Test Video",
+      source: "manual"
+    })
+
+    result = UrlContentFetcher.fetch(
+      "https://youtu.be/abc12345678",  # 11-char video ID
+      verbose: false
+    )
+
+    assert_kind_of ContentSource, result
+    assert_equal "youtube_video", result.source_type
+    assert_equal "abc12345678", result.youtube_video_id
+  end
+
+  test "youtube fetcher triggers thumbnail processing on success" do
+    YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).returns({
+      success: true,
+      transcript: "Test transcript content for thumbnail test",
+      title: "Test Video With Thumbnail",
+      channel: "Test Channel",
+      source: "manual"
+    })
+
+    # Track if ContentMediaProcessor.process was called
+    processor_called = false
+    processor_source_type = nil
+    processor_video_id = nil
+
+    ContentMediaProcessor.stubs(:process).with { |source, **opts|
+      processor_called = true
+      processor_source_type = source.source_type
+      processor_video_id = source.youtube_video_id
+      true
+    }.returns(1)
+
+    result = UrlContentFetcher.fetch(
+      "https://www.youtube.com/watch?v=thumb12test",  # 11-char video ID
+      verbose: false
+    )
+
+    assert_kind_of ContentSource, result
+    assert_equal "crawl_complete", result.crawl_status
+    assert_equal "thumb12test", result.youtube_video_id
+    assert result.metadata["thumbnail_url"].present?, "Should store thumbnail URL in metadata"
+
+    # Verify ContentMediaProcessor was called with correct source
+    assert processor_called, "ContentMediaProcessor.process should be called"
+    assert_equal "youtube_video", processor_source_type
+    assert_equal "thumb12test", processor_video_id
+  end
+
+  test "youtube fetcher does not process thumbnail on failure" do
+    YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).returns({
+      success: false,
+      error: "Video not found"
+    })
+
+    # Track if ContentMediaProcessor.process was called
+    processor_called = false
+    ContentMediaProcessor.stubs(:process).with { |source, **opts|
+      processor_called = true
+      true
+    }.returns(0)
+
+    result = UrlContentFetcher.fetch(
+      "https://www.youtube.com/watch?v=error1test1",  # 11-char video ID
+      verbose: false
+    )
+
+    assert_kind_of ContentSource, result
+    assert_equal "crawl_error", result.crawl_status
+    assert_not processor_called, "ContentMediaProcessor.process should NOT be called on error"
+  end
+
+  test "routes .pdf URLs to pdf fetcher" do
+    MistralOcrService.any_instance.stubs(:extract_from_url).returns({
+      success: true,
+      text: "PDF content here",
+      pages: 5,
+      method: "ocr",
+      images: []
+    })
+    PdfHostingService.any_instance.stubs(:host!).returns(true)
+
+    result = UrlContentFetcher.fetch(
+      "https://example.com/document.pdf",
+      verbose: false
+    )
+
+    assert_kind_of ContentSource, result
+    assert_equal "pdf_document", result.source_type
+    assert_equal "PDF content here", result.raw_content
+  end
+
+  test "routes arxiv PDF URLs to pdf fetcher" do
+    MistralOcrService.any_instance.stubs(:extract_from_url).returns({
+      success: true,
+      text: "Research paper content",
+      pages: 12,
+      method: "text",
+      images: []
+    })
+    PdfHostingService.any_instance.stubs(:host!).returns(true)
+
+    result = UrlContentFetcher.fetch(
+      "https://arxiv.org/pdf/2301.00001.pdf",
+      verbose: false
+    )
+
+    assert_kind_of ContentSource, result
+    assert_equal "pdf_document", result.source_type
+  end
+
+  test "routes regular URLs to article fetcher" do
+    FirecrawlService.stubs(:scrape).returns({
+      title: "Test Article",
+      content: "Article content here",
+      markdown: "# Test Article\n\nArticle content here"
+    })
+
+    result = UrlContentFetcher.fetch(
+      "https://example.com/article-#{SecureRandom.hex(4)}",
+      verbose: false
+    )
+
+    assert_kind_of ContentSource, result
+    # UrlContentFetcher creates with :article type
+    assert_equal "article", result.source_type
+  end
+
+  # ============================================
+  # YouTube Deduplication
+  # ============================================
+
+  test "deduplicates youtube videos by video_id" do
+    YoutubeTranscriptService.any_instance.stubs(:fetch_transcript).returns({
+      success: true,
+      transcript: "Test transcript",
+      title: "Test Video",
+      source: "manual"
+    })
+
+    video_id = "xyz98765432"  # 11-char video ID
+
+    # First fetch creates ContentSource
+    result1 = UrlContentFetcher.fetch(
+      "https://www.youtube.com/watch?v=#{video_id}",
+      verbose: false
+    )
+
+    # Second fetch with different URL format returns same ContentSource
+    result2 = UrlContentFetcher.fetch(
+      "https://youtu.be/#{video_id}",
+      verbose: false
+    )
+
+    assert_equal result1.id, result2.id
+    assert_equal 1, ContentSource.youtube_videos.where("metadata->>'video_id' = ?", video_id).count
+  end
+end

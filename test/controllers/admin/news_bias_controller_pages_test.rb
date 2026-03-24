@@ -1,6 +1,6 @@
 require "test_helper"
 
-class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
+class Admin::NewsBiasControllerPagesTest < ActionDispatch::IntegrationTest
   setup do
     @admin = users(:admin_user)
     @analysis = article_analyses(:growsf_housing_analysis)
@@ -21,234 +21,6 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
     sign_in_as users(:regular_user)
     get admin_news_bias_path
     assert_redirected_to root_path
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # INDEX
-  # ─────────────────────────────────────────────────────────
-
-  test "index renders stat cards" do
-    get admin_news_bias_path
-    assert_response :success
-    assert_select ".stat-card", minimum: 7
-    assert_select ".stat-label", text: "Analyzed"
-    assert_select ".stat-label", text: "Avg Bias"
-    assert_select ".stat-label", text: "Avg Quality"
-    assert_select ".stat-label", text: "Unanalyzed"
-    assert_select ".stat-label", text: "Pending"
-    assert_select ".stat-label", text: "Failed"
-    assert_select ".stat-label", text: "Unworthy"
-  end
-
-  test "index renders publications table" do
-    get admin_news_bias_path
-    assert_response :success
-    assert_select "h2", text: "Publications"
-    assert_select "th", text: "Publication"
-    assert_select "th", text: "Articles"
-    assert_select "th", text: "Analyzed"
-    assert_select "th", text: "Remaining"
-  end
-
-  test "index renders recent analyses table with content" do
-    get admin_news_bias_path
-    assert_response :success
-    assert_select "h2", text: "Recent Analyses"
-    assert_select "th", text: "Article"
-    assert_select "th", text: "Bias"
-    assert_select "th", text: "Quality"
-    assert_select "th", text: "Issues"
-  end
-
-  test "index renders bias distribution when analyses exist" do
-    get admin_news_bias_path
-    assert_response :success
-    assert_select "h2", text: "Bias Distribution"
-    assert_select ".dist-bar"
-  end
-
-  test "index includes blog_post publications" do
-    # Create analysis for the blog post so it appears in publication stats
-    blog_source = content_sources(:garryslist_housing_post)
-    analysis = ArticleAnalysis.create!(
-      content_source: blog_source,
-      status: "completed",
-      bias_score: 5,
-      quality_score: 85
-    )
-
-    get admin_news_bias_path
-    assert_response :success
-    assert_match "Garry&#39;s List", response.body
-  ensure
-    analysis&.destroy
-  end
-
-  test "index renders recently processed sidebar" do
-    get admin_news_bias_path
-    assert_response :success
-    assert_select "h2", text: "Recently Processed"
-  end
-
-  test "index renders analyze all button" do
-    get admin_news_bias_path
-    assert_response :success
-    assert_match "Analyze All Unanalyzed", response.body
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # SHOW — completed analysis with full data
-  # ─────────────────────────────────────────────────────────
-
-  test "show renders bias and quality score cards" do
-    get admin_news_bias_show_path(@analysis)
-    assert_response :success
-    assert_select "h2", text: "Bias Score"
-    assert_select "h2", text: "Quality Score"
-    assert_select ".bias-spectrum"
-  end
-
-  test "show renders bias reasoning" do
-    get admin_news_bias_show_path(@analysis)
-    assert_response :success
-    assert_select "h2", text: "Bias Reasoning"
-    assert_match @analysis.bias_reasoning, response.body
-  end
-
-  test "show renders key concerns" do
-    get admin_news_bias_show_path(@analysis)
-    assert_response :success
-    assert_select "h2", text: "Key Concerns"
-    assert_select ".concern-tag", minimum: 1
-  end
-
-  test "show renders loaded language with alternatives" do
-    get admin_news_bias_show_path(@analysis)
-    assert_response :success
-    assert_select "h2", text: /Loaded Language/
-  end
-
-  test "show renders sourcing analysis with quoted sources" do
-    get admin_news_bias_show_path(@analysis)
-    assert_response :success
-    assert_select "h2", text: /Sourcing Analysis/
-    assert_match "SF Planning", response.body
-  end
-
-  test "show renders framing analysis" do
-    get admin_news_bias_show_path(@analysis)
-    assert_response :success
-    assert_select "h2", text: "Framing Analysis"
-  end
-
-  test "show renders metadata section" do
-    get admin_news_bias_show_path(@analysis)
-    assert_response :success
-    assert_select "h2", text: "Analysis Metadata"
-    assert_match "haiku+sonnet", response.body
-  end
-
-  test "show renders breadcrumb with publication" do
-    get admin_news_bias_show_path(@analysis)
-    assert_response :success
-    assert_select "a", text: "News Bias"
-    assert_select "a", text: @analysis.publication.name
-  end
-
-  test "show renders article type badge" do
-    get admin_news_bias_show_path(@analysis)
-    assert_response :success
-    assert_select ".badge", text: @analysis.article_type
-  end
-
-  test "show renders view original link" do
-    get admin_news_bias_show_path(@analysis)
-    assert_response :success
-    source_url = @analysis.content_source.source_url
-    if source_url.present?
-      assert_select "a[href='#{source_url}']"
-    end
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # SHOW — analysis with fallacies and one-sided sourcing
-  # ─────────────────────────────────────────────────────────
-
-  test "show renders logical fallacies with chips" do
-    get admin_news_bias_show_path(@opposition)
-    assert_response :success
-    assert_select "h2", text: /Logical Fallacies/
-    assert_select ".fallacy-chip", minimum: 1
-  end
-
-  test "show renders one-sided sourcing badge" do
-    get admin_news_bias_show_path(@opposition)
-    assert_response :success
-    assert_select ".badge", text: "One-Sided"
-  end
-
-  test "show renders unsubstantiated claims" do
-    get admin_news_bias_show_path(@opposition)
-    assert_response :success
-    assert_select "h2", text: /Unsubstantiated Claims/
-  end
-
-  test "show renders missing perspectives" do
-    get admin_news_bias_show_path(@opposition)
-    assert_response :success
-    assert_match "housing advocates", response.body
-  end
-
-  test "show renders analysis without publication breadcrumb" do
-    get admin_news_bias_show_path(@opposition)
-    assert_response :success
-    assert_select "a", text: "News Bias"
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # SHOW — pending analysis (nil scores, empty data)
-  # ─────────────────────────────────────────────────────────
-
-  test "show renders pending analysis without crashing on nil scores" do
-    get admin_news_bias_show_path(@pending)
-    assert_response :success
-    assert_select "h2", text: "Bias Score"
-    assert_select "h2", text: "Quality Score"
-    assert_match "N/A", response.body
-  end
-
-  test "show skips empty sections for pending analysis" do
-    get admin_news_bias_show_path(@pending)
-    assert_response :success
-    assert_select "h2", text: /Logical Fallacies/, count: 0
-    assert_select "h2", text: /Loaded Language/, count: 0
-    assert_select "h2", text: /Unsubstantiated Claims/, count: 0
-    assert_select "h2", text: /Sourcing Analysis/, count: 0
-    assert_select "h2", text: "Framing Analysis", count: 0
-    assert_select "h2", text: "Key Concerns", count: 0
-    assert_select "h2", text: "Bias Reasoning", count: 0
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # SHOW — failed analysis
-  # ─────────────────────────────────────────────────────────
-
-  test "show renders failed analysis with error" do
-    get admin_news_bias_show_path(@failed)
-    assert_response :success
-    assert_match "rate limited", response.body
-    assert_select ".badge", text: "failed"
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # SHOW — unworthy analysis
-  # ─────────────────────────────────────────────────────────
-
-  test "show renders unworthy analysis with error" do
-    get admin_news_bias_show_path(@unworthy)
-    assert_response :success
-    assert_match "Content too short", response.body
-    assert_select ".badge", text: "unworthy"
   end
 
   # ─────────────────────────────────────────────────────────
@@ -295,6 +67,27 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
     assert_match "Analyze Unanalyzed", response.body
   end
 
+  test "publication renders new analytics sections" do
+    get admin_news_bias_publication_path(@publication)
+    assert_response :success
+    # Stat cards should include one-sided sourcing
+    assert_select ".stat-label", text: "One-Sided"
+    # AI Observations section should render (even if not generated)
+    assert_match "AI Observations", response.body
+    # Quality distribution section
+    assert_match "Quality Distribution", response.body
+  end
+
+  test "publication renders with zero analyzed articles" do
+    # Use a publication with no analyses
+    pub = publications(:inactive_pub)
+    get admin_news_bias_publication_path(pub)
+    assert_response :success
+    assert_select ".stat-card", minimum: 4
+    # Should not crash even with empty data
+    assert_select "h1", text: pub.name
+  end
+
   # ─────────────────────────────────────────────────────────
   # ARTICLE
   # ─────────────────────────────────────────────────────────
@@ -332,6 +125,15 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_match "Article Metadata", response.body
     assert_match source.source_type.titleize, response.body
+  end
+
+  test "article renders blog_post content via ai_readable_content" do
+    source = content_sources(:garryslist_housing_post)
+    source.update_columns(raw_content: "Blog post full content about housing policy. " * 10)
+    get admin_news_bias_article_path(source)
+    assert_response :success
+    assert_select "h1", text: source.title
+    assert_match "Blog post full content", response.body
   end
 
   # ─────────────────────────────────────────────────────────
@@ -425,19 +227,6 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
     insight = PublicationInsight.find_by(publication: @publication)
     assert_not_nil insight
     assert_equal "pending", insight.status
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # PUBLICATION — new sections
-  # ─────────────────────────────────────────────────────────
-
-  test "article renders blog_post content via ai_readable_content" do
-    source = content_sources(:garryslist_housing_post)
-    source.update_columns(raw_content: "Blog post full content about housing policy. " * 10)
-    get admin_news_bias_article_path(source)
-    assert_response :success
-    assert_select "h1", text: source.title
-    assert_match "Blog post full content", response.body
   end
 
   # ─────────────────────────────────────────────────────────
@@ -573,30 +362,5 @@ class Admin::NewsBiasControllerTest < ActionDispatch::IntegrationTest
     end
     assert_response :success
     assert_match "Fetch failed", response.body
-  end
-
-  # ─────────────────────────────────────────────────────────
-  # PUBLICATION — new sections
-  # ─────────────────────────────────────────────────────────
-
-  test "publication renders new analytics sections" do
-    get admin_news_bias_publication_path(@publication)
-    assert_response :success
-    # Stat cards should include one-sided sourcing
-    assert_select ".stat-label", text: "One-Sided"
-    # AI Observations section should render (even if not generated)
-    assert_match "AI Observations", response.body
-    # Quality distribution section
-    assert_match "Quality Distribution", response.body
-  end
-
-  test "publication renders with zero analyzed articles" do
-    # Use a publication with no analyses
-    pub = publications(:inactive_pub)
-    get admin_news_bias_publication_path(pub)
-    assert_response :success
-    assert_select ".stat-card", minimum: 4
-    # Should not crash even with empty data
-    assert_select "h1", text: pub.name
   end
 end

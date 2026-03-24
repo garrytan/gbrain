@@ -21,6 +21,20 @@ if ENV["TEST_LANE_HEARTBEAT"]
   Minitest::Test.prepend(HeartbeatOnTestComplete)
 end
 
+# Collect per-file timing for CI shard balancing.
+# Uses a Minitest reporter so results from parallel workers (via DRb)
+# flow back to the parent process automatically.
+if ENV["CI_TIMING_OUTPUT"]
+  require_relative "support/ci_timing_reporter"
+
+  module Minitest
+    def self.plugin_ci_timing_init(options)
+      reporter << CiTimingReporter.new
+    end
+  end
+  Minitest.extensions << "ci_timing"
+end
+
 module ActiveSupport
   class TestCase
     # Run tests in parallel with specified workers
