@@ -82,38 +82,28 @@ Current.newsroom = Newsroom.find_by!   ← Phase 2: DB record, owns content
 
 ## Phases = Deploy Boundaries
 
-Each phase is a deployable unit. The mega PR on `bradgessler/features-and-roles`
-contains Phases 1-3. Phase 4 is future work (one PR per page).
-
-**Deploy order matters.** Each phase depends on the previous one. The commits
-on the branch should be split into separate deploys along these boundaries
-to derisk the rollout.
-
-| Phase | What | Status | Deploy Risk |
-|-------|------|--------|-------------|
-| [Phase 1](phase-1-multiple-frontends.md) | Outlet modules, hostname routing, RA views, theming | Ready to deploy | Fly proxy headers, CSS conflicts, view resolution |
-| [Phase 2](phase-2-newsroom-and-admin.md) | Newsroom model, newsroom_id on posts, admin switcher, AdminSession | Ready to deploy | Posts migration, admin access gate, session state |
-| [Phase 3](phase-3-authorization.md) | NewsroomMembership, BaseAuthorization, PostsAuthorization, Authorizable | Ready to deploy | Access control changes, role enforcement |
-| [Phase 4](phase-4-newsroom-scoping.md) | Page-by-page newsroom scoping (content FKs + people filtering) | Planned | Per-resource migrations, security regressions |
+| Phase | What | Status | Branch |
+|-------|------|--------|--------|
+| [Phase 1](phase-1-multiple-frontends.md) | Outlet modules, hostname routing, RA views, theming | ✅ Shipped | `bradgessler/features-and-roles` (merged to main) |
+| [Phase 2](phase-2-newsroom-and-admin.md) | Newsroom model, newsroom_id on posts, admin switcher | ✅ Shipped | `bradgessler/features-and-roles` (merged to main) |
+| [Phase 3](phase-3-authorization.md) | NewsroomMembership, Authorizable, permit declarations | ✅ Shipped | `bradgessler/features-and-roles` (merged to main) |
+| Posts decomposition | 28 RESTful controllers at /newsroom/posts | ✅ PR #635 | `worktree-newsroom-posts-decomposition` |
+| [Phase A](phase-a-get-people-in.md) | Memberships, invitations, dashboard, sidebar | 📋 Next | `bradgessler/newsroom/phase-a` |
+| [Phase B](phase-b-content-organization.md) | Stories, channels, media, scoping fixes | 📋 Planned | `bradgessler/newsroom/phase-b` |
+| [Phase C](phase-c-x-integration.md) | X accounts, ingestion fan-out, threads, onboarding | 📋 Planned | `bradgessler/newsroom/phase-c` |
 | — | [Deploy checklist](deploy-checklist.md) | Running SRE checklist | — |
 
-## Deploy Strategy
-
-Phases 1-3 ship as one mega PR on `bradgessler/features-and-roles` (~40 commits).
-Single deploy to staging, verified in phase order. Single deploy to prod.
+## Branch Strategy
 
 ```
-Staging verification (in order):
-  Phase 1 ─ both hostnames resolve, RA views render, GL unchanged
-  Phase 2 ─ posts migration ran, admin switcher works, newsroom scoping correct
-  Phase 3 ─ newsroom members can access admin, role checks enforced, system admin unchanged
-
-Prod deploy:
-  └─ One deploy after staging is fully verified
-  └─ Rollback: revert entire PR (migrations are additive, safe to roll back)
+main
+  └── bradgessler/newsroom              ← foundation (posts decomposition + plan docs)
+        └── bradgessler/newsroom/phase-a  ← PR: memberships, invitations, dashboard, sidebar
+              └── bradgessler/newsroom/phase-b  ← PR: stories, channels, media, scoping
+                    └── bradgessler/newsroom/phase-c  ← PR: X accounts, ingestion, threads
 ```
 
-Phase 4 (newsroom scoping) ships separately — one PR per admin page, after the mega PR lands.
+Stacked PRs — each phase branches off the previous. Merge order: newsroom → phase-a → phase-b → phase-c → main.
 
 ## Core Concepts
 
