@@ -1,0 +1,155 @@
+<%# Shared post row partial — replaces AdminPostRow React component %>
+<tr id="post_row_<%= post.id %>" class="group">
+  <%# Title + bookmarks + TLDR %>
+  <td class="px-3 py-2.5 border-b border-fog align-top">
+    <div class="font-medium text-earth-dark flex items-start gap-1.5">
+      <%= link_to post.title, post_path(post), target: "_blank", class: "text-bridge hover:underline" %>
+      <% if post.respond_to?(:cached_cost_cents) && post.cached_cost_cents.to_i > 0 %>
+        <span class="text-xs text-hills ml-1.5">$<%= "%.2f" % (post.cached_cost_cents / 100.0) %></span>
+      <% end %>
+    </div>
+    <% post.post_notes.each do |note| %>
+      <div class="relative mt-1.5 mb-0.5 inline-block max-w-[320px]">
+        <div style="background: linear-gradient(135deg, #fef9c3 0%, #fef08a 100%); border-left: 3px solid #eab308; padding: 6px 10px 6px 8px; font-size: 12px; line-height: 1.4; color: #713f12; border-radius: 1px 4px 4px 1px; box-shadow: 1px 2px 4px rgba(0,0,0,0.08); font-style: italic; word-break: break-word;">
+          <% if note.bookmark_folder %>
+            <span style="display: inline-block; font-size: 10px; font-weight: 600; font-style: normal; background: #fbbf24; color: #78350f; padding: 1px 5px; border-radius: 3px; margin-bottom: 3px;">
+              <%= note.bookmark_folder.name %>
+            </span>
+          <% end %>
+          <% if note.priority.present? || note.body.present? %>
+            <div>
+              <% if note.priority.present? %>
+                <% bg = note.priority <= 2 ? "#dc2626" : note.priority <= 3 ? "#ea580c" : "#ca8a04" %>
+                <span style="display: inline-block; width: 16px; height: 16px; line-height: 16px; text-align: center; font-size: 10px; font-weight: 700; font-style: normal; border-radius: 50%; background: <%= bg %>; color: #fff; margin-right: 5px; vertical-align: middle;">
+                  <%= note.priority %>
+                </span>
+              <% end %>
+              <%= note.body&.truncate(120) %>
+            </div>
+          <% end %>
+          <% if note.author %>
+            <span style="display: flex; align-items: center; gap: 3px; font-size: 10px; font-weight: 600; opacity: 0.6; margin-top: 2px; font-style: normal;">
+              <svg style="width: 10px; height: 10px; flex-shrink: 0;" fill="currentColor" viewBox="0 0 24 24"><path d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"/></svg>
+              <%= note.author.first_name %>
+            </span>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+    <% if post.tldr.present? %>
+      <div class="text-xs text-hills mt-1" style="max-width: 400px;"><%= post.tldr.truncate(100) %></div>
+    <% end %>
+  </td>
+
+  <%# Tier badge %>
+  <td class="px-3 py-2.5 border-b border-fog align-top">
+    <% if post.generation_tier.present? %>
+      <% tier_config = { "quick" => ["Quick", "bg-sky-100 text-sky-700"], "lfg" => ["LFG", "bg-violet-100 text-violet-700"], "mega" => ["MEGA", "bg-amber-100 text-amber-700"], "lfg_mega" => ["LFG→MEGA", "bg-gradient-to-r from-violet-100 to-amber-100 text-violet-700"], "revise" => ["Revise", "bg-emerald-100 text-emerald-700"] } %>
+      <% label, cls = tier_config[post.generation_tier] || [post.generation_tier, "bg-gray-100 text-gray-700"] %>
+      <%= link_to label, newsroom_post_versions_path(post), class: "inline-block px-2 py-0.5 text-xs font-medium rounded hover:opacity-80 #{cls}" %>
+    <% end %>
+  </td>
+
+  <%# Channels (non-pending views) %>
+  <% if local_assigns[:context] != "pending" %>
+    <td class="px-3 py-2.5 border-b border-fog align-top">
+      <% post.channels.each do |channel| %>
+        <span class="inline-block px-2 py-0.5 text-xs font-medium bg-blue-50 text-blue-700 rounded mr-1"><%= channel.name %></span>
+      <% end %>
+      <% if post.channels.empty? %>
+        <span class="text-hills">-</span>
+      <% end %>
+    </td>
+  <% end %>
+
+  <%# Date %>
+  <td class="px-3 py-2.5 border-b border-fog align-top text-hills text-xs">
+    <%= (post.display_date || post.published_at)&.strftime("%b %d, %Y") || "-" %>
+  </td>
+
+  <%# Status %>
+  <td class="px-3 py-2.5 border-b border-fog align-top">
+    <% gs = post.generation_status %>
+    <% if gs.present? && !%w[generated pending].include?(gs) %>
+      <span class="inline-block px-2 py-0.5 text-xs font-medium bg-blue-100 text-blue-700 rounded animate-pulse"><%= gs.humanize %></span>
+      <span class="text-xs text-hills"><%= post.status %></span>
+    <% else %>
+      <span class="flex items-center gap-1 flex-wrap">
+        <% case post.status %>
+        <% when "hidden" %>
+          <span class="inline-block px-2 py-0.5 text-xs font-medium bg-orange-100 text-orange-700 rounded">Hidden</span>
+        <% when "published" %>
+          <span class="inline-block px-2 py-0.5 text-xs font-medium bg-emerald-100 text-emerald-700 rounded">Published</span>
+        <% when "draft" %>
+          <span class="inline-block px-2 py-0.5 text-xs font-medium bg-amber-100 text-amber-700 rounded">Draft</span>
+        <% when "rejected" %>
+          <span class="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded">Rejected</span>
+        <% when "archived" %>
+          <span class="inline-block px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-700 rounded">Archived</span>
+        <% end %>
+        <% if gs == "failed" %>
+          <span class="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded">Gen Failed</span>
+        <% end %>
+        <% if post.pinned? %>
+          <span class="inline-block px-2 py-0.5 text-xs font-medium bg-bridge text-white rounded">HERO</span>
+        <% end %>
+      </span>
+    <% end %>
+  </td>
+
+  <%# View counts (non-pending) %>
+  <% if local_assigns[:context] != "pending" %>
+    <td class="px-3 py-2.5 border-b border-fog align-top text-hills text-xs">
+      <%= post.view_count_7d.to_i > 0 ? number_with_delimiter(post.view_count_7d) : "-" %>
+    </td>
+    <td class="px-3 py-2.5 border-b border-fog align-top text-hills text-xs">
+      <%= post.view_count.to_i > 0 ? number_with_delimiter(post.view_count) : "-" %>
+    </td>
+  <% end %>
+
+  <%# Actions %>
+  <td class="px-3 py-2.5 border-b border-fog align-top text-right">
+    <div class="flex items-center justify-end gap-2">
+      <%# Bookmark toggle %>
+      <% if post.bookmarked_by?(current_user) %>
+        <%= button_to newsroom_post_bookmark_path(post), method: :delete, class: "inline-flex items-center justify-center px-2 py-1.5 text-xs bg-amber-100 text-amber-700 border border-amber-200 hover:bg-amber-200 rounded", title: "Remove bookmark", data: { turbo_submits_with: "..." } do %>
+          <svg class="h-3.5 w-3.5" fill="currentColor" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"/></svg>
+        <% end %>
+      <% else %>
+        <%= button_to newsroom_post_bookmark_path(post), method: :post, class: "inline-flex items-center justify-center px-2 py-1.5 text-xs bg-fog text-hills border border-fog-dark hover:bg-fog-dark rounded", title: "Bookmark", data: { turbo_submits_with: "..." } do %>
+          <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-3.5L5 21V5z"/></svg>
+        <% end %>
+      <% end %>
+
+      <%= link_to "View", post_path(post), target: "_blank", class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-fog text-earth-mid border border-fog-dark rounded hover:bg-fog-dark transition-colors" %>
+      <%= link_to "Edit", edit_admin_post_path(post), class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-fog text-earth-mid border border-fog-dark rounded hover:bg-fog-dark transition-colors" %>
+
+      <%# Context-dependent actions %>
+      <% case post.status %>
+      <% when "draft" %>
+        <%= button_to "Approve", newsroom_post_approval_path(post), method: :post, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-emerald-600 text-white rounded hover:bg-emerald-700 transition-colors", data: { turbo_submits_with: "Approving..." } %>
+        <%= button_to "Reject", newsroom_post_rejection_path(post), method: :post, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-red-600 text-white rounded hover:bg-red-700 transition-colors", data: { turbo_confirm: "Reject this post?", turbo_submits_with: "Rejecting..." } %>
+      <% when "published" %>
+        <% if post.pinned? %>
+          <%= button_to "Unpin", newsroom_post_pin_path(post), method: :delete, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-fog text-earth-mid border border-fog-dark rounded hover:bg-fog-dark transition-colors", data: { turbo_confirm: "Unpin this post as hero?", turbo_submits_with: "..." } %>
+        <% else %>
+          <%= button_to "Pin", newsroom_post_pin_path(post), method: :post, params: { position: 1 }, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-fog text-earth-mid border border-fog-dark rounded hover:bg-fog-dark transition-colors", data: { turbo_confirm: "Pin this post as hero?", turbo_submits_with: "..." } %>
+        <% end %>
+        <%= button_to "Hide", newsroom_post_visibility_path(post), method: :patch, params: { visible: false }, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-orange-500 text-white rounded hover:bg-orange-600 transition-colors", data: { turbo_submits_with: "Hiding..." } %>
+        <%= button_to "Archive", newsroom_post_archive_path(post), method: :post, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-red-600 text-white rounded hover:bg-red-700 transition-colors", data: { turbo_confirm: "Archive this post?", turbo_submits_with: "Archiving..." } %>
+      <% when "hidden" %>
+        <%= button_to "Unhide", newsroom_post_visibility_path(post), method: :patch, params: { visible: true }, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-emerald-600 text-white rounded hover:bg-emerald-700 transition-colors", data: { turbo_submits_with: "Unhiding..." } %>
+        <%= button_to "Archive", newsroom_post_archive_path(post), method: :post, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-red-600 text-white rounded hover:bg-red-700 transition-colors", data: { turbo_confirm: "Archive this post?", turbo_submits_with: "Archiving..." } %>
+      <% when "rejected" %>
+        <%= button_to "Unreject", newsroom_post_rejection_path(post), method: :delete, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-orange-500 text-white rounded hover:bg-orange-600 transition-colors", data: { turbo_submits_with: "Unrejecting..." } %>
+      <% when "archived" %>
+        <%= button_to "Republish", newsroom_post_approval_path(post), method: :post, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-emerald-600 text-white rounded hover:bg-emerald-700 transition-colors", data: { turbo_confirm: "Republish this post?", turbo_submits_with: "Republishing..." } %>
+      <% end %>
+
+      <%# Reingest for failed %>
+      <% if post.generation_status == "failed" %>
+        <%= button_to "Reingest", newsroom_post_reingest_path(post), method: :post, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-orange-500 text-white rounded hover:bg-orange-600 transition-colors", data: { turbo_confirm: "Reingest this post?", turbo_submits_with: "Reingesting..." } %>
+      <% end %>
+    </div>
+  </td>
+</tr>

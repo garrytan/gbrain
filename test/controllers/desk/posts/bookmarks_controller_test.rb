@@ -1,0 +1,41 @@
+require "test_helper"
+
+class Desk::Posts::BookmarksControllerTest < ActionDispatch::IntegrationTest
+  setup do
+    @admin = users(:admin_user)
+    sign_in_as(@admin)
+    @post = Post.create!(title: "Bookmark Test", status: "draft", visibility: "public", author: @admin, newsroom: newsrooms(:garrys_list), display_date: Time.current)
+  end
+
+  test "create bookmarks the post" do
+    post newsroom_post_bookmark_path(@post), params: { body: "Check this" }
+    assert_response :redirect
+    assert @post.reload.bookmarked_by?(@admin)
+  end
+
+  test "update resolves the bookmark" do
+    PostNote.create!(post: @post, author: @admin, body: "test")
+    patch newsroom_post_bookmark_path(@post), params: { resolved: "true" }
+    assert_response :redirect
+    assert @post.bookmark_for(@admin).resolved_at.present?
+  end
+
+  test "destroy removes the bookmark" do
+    PostNote.create!(post: @post, author: @admin, body: "test")
+    delete newsroom_post_bookmark_path(@post)
+    assert_response :redirect
+    refute @post.reload.bookmarked_by?(@admin)
+  end
+
+  test "requires auth" do
+    delete session_path
+    post newsroom_post_bookmark_path(@post)
+    assert_redirected_to new_session_path
+  end
+
+  private
+
+  def sign_in_as(user)
+    post session_path, params: { email_address: user.email_address, password: "password" }
+  end
+end

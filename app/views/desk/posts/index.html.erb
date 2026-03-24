@@ -1,0 +1,14 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <h1 class="text-xl font-semibold">Posts</h1>
+    <%= link_to "New Post", new_admin_post_path, class: "btn btn-primary" %>
+  </div>
+
+  <div class="card">
+    <%= render "desk/posts/post_table", posts: @posts, context: "all" %>
+  </div>
+
+  <% if @pagy.last > 1 %>
+    <div class="mt-6"><%== @pagy.series_nav %></div>
+  <% end %>
+</div>

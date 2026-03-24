@@ -1,0 +1,20 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <h1 class="text-xl font-semibold">Fact Check: "<%= @post.title %>"</h1>
+
+  <% if @fact_check.present? %>
+    <p class="mt-2">Status: <strong><%= @fact_check["status"] %></strong></p>
+    <% if @fact_check["claims"].present? %>
+      <h2 class="text-lg font-semibold mt-4">Claims</h2>
+      <% @fact_check["claims"].each do |claim| %>
+        <div class="border-b py-2">
+          <p><strong><%= claim["claim"] %></strong></p>
+          <p class="text-sm text-earth-light"><%= claim["verdict"] %> — <%= claim["explanation"] %></p>
+        </div>
+      <% end %>
+    <% end %>
+  <% else %>
+    <p class="text-earth-light mt-4">No fact check results yet.</p>
+  <% end %>
+
+  <%= link_to "Back", newsroom_post_path(@post), class: "btn mt-4" %>
+</div>

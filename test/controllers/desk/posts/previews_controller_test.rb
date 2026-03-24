@@ -1,0 +1,26 @@
+require "test_helper"
+
+class Desk::Posts::PreviewsControllerTest < ActionDispatch::IntegrationTest
+  setup do
+    @admin = users(:admin_user)
+    sign_in_as(@admin)
+    @post = Post.create!(title: "Preview Test", status: "draft", visibility: "public", author: @admin, newsroom: newsrooms(:garrys_list), display_date: Time.current)
+  end
+
+  test "show renders the preview" do
+    get newsroom_post_preview_path(@post)
+    assert_response :success
+  end
+
+  test "requires auth" do
+    delete session_path
+    get newsroom_post_preview_path(@post)
+    assert_redirected_to new_session_path
+  end
+
+  private
+
+  def sign_in_as(user)
+    post session_path, params: { email_address: user.email_address, password: "password" }
+  end
+end

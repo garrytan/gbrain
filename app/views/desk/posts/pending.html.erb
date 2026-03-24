@@ -1,0 +1,20 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">Pending Review</h1>
+      <p class="text-muted text-sm"><%= @pagy.count %> AI-generated posts awaiting approval</p>
+    </div>
+    <div class="flex items-center gap-2 flex-wrap">
+      <%= link_to "New Post", new_admin_post_path, class: "btn btn-primary" %>
+      <%= link_to "All Posts", newsroom_posts_path, class: "btn btn-secondary" %>
+    </div>
+  </div>
+
+  <div class="card">
+    <%= render "desk/posts/post_table", posts: @posts, context: "pending" %>
+  </div>
+
+  <% if @pagy.last > 1 %>
+    <div class="mt-6"><%== @pagy.series_nav %></div>
+  <% end %>
+</div>

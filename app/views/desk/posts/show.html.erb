@@ -1,0 +1,8 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <h1 class="text-xl font-semibold"><%= @post.title %></h1>
+  <p class="text-sm text-earth-light"><%= @post.status %> &middot; <%= @post.author&.display_name %></p>
+  <div class="mt-4">
+    <%= link_to "Edit", edit_newsroom_post_path(@post), class: "btn btn-primary" %>
+    <%= link_to "Back", newsroom_posts_path, class: "btn" %>
+  </div>
+</div>
