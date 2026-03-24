@@ -23,6 +23,7 @@
  */
 import React from 'react';
 import { createRoot, Root } from 'react-dom/client';
+import { Sentry } from './sentryInit';
 
 // ── Root tracking (shared across all esbuild bundles via window global) ──────
 
@@ -140,6 +141,10 @@ class ReactMountErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorB
     // Harmless no-op for other components (key simply doesn't exist).
     try { localStorage.removeItem('adminbar-expanded'); } catch { /* noop */ }
     console.error(`[${this.props.componentName}] Render error:`, error, info.componentStack);
+    Sentry.captureException(error, {
+      contexts: { react: { componentStack: info.componentStack || '' } },
+      tags: { component: this.props.componentName },
+    });
   }
 
   render(): React.ReactNode {

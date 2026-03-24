@@ -181,11 +181,11 @@ class ChatResponderService
     previous_title = @conversation.title
 
     # - First 2 messages: use simple truncation (fast)
-    # - Message 3+: use LLM to generate smart title (periodically)
+    # - Message 3+: async LLM title generation (non-blocking — was synchronous, added 500-1000ms)
     if @conversation.message_count <= 2
       @conversation.update(title: @conversation.generate_title_from_first_message)
     elsif @conversation.message_count == 3 || (@conversation.message_count > 3 && @conversation.message_count % 5 == 0)
-      @conversation.generate_smart_title
+      ChatSmartTitleJob.perform_later(@conversation.id)
     end
 
     @conversation.reload

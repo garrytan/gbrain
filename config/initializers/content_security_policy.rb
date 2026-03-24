@@ -16,7 +16,7 @@ Rails.application.configure do
     policy.frame_src   :self, "https://www.youtube.com", "https://platform.twitter.com"
     policy.img_src     :self, :data, :blob, :https
     policy.media_src   :self, "https://dm2nowkhw0ff4.cloudfront.net", "https://*.s3.amazonaws.com"
-    policy.connect_src :self, "https://us.posthog.com"
+    policy.connect_src :self, "https://us.posthog.com", "https://*.ingest.us.sentry.io"
     policy.object_src  :none
 
     # Send CSP violation reports to our logging endpoint

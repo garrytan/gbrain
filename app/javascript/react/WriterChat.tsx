@@ -4,6 +4,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { parseSSEChunk, StreamingMessage, streamingReducer, INITIAL_STREAMING_STATE } from './shared/chatUtils';
 import { WriterChatProps, PostContext, EditPlan, EditNote, Message, VoiceOption, ContextOption } from './writer-chat/types';
+import { PROCESSING_STATUSES } from './types';
 import { Spinner, TabButton } from './writer-chat/shared';
 import { DraftPreview } from './writer-chat/DraftPreview';
 import { ResearchView } from './writer-chat/ResearchView';
@@ -11,6 +12,13 @@ import { OutlineView } from './writer-chat/OutlineView';
 import { EditNotesView } from './writer-chat/EditPlanView';
 import { ResizableDivider } from './writer-chat/ResizableDivider';
 
+// Check if a generation_status means a job is actively running.
+// Covers both standard PROCESSING_STATUSES and dynamic writer_step_N_of_M statuses.
+export function isActiveProcessing(status: string | null | undefined): boolean {
+  if (!status) return false;
+  if (PROCESSING_STATUSES.includes(status as any)) return true;
+  return /^writer_step_\d+_of_\d+$/.test(status);
+}
 
 // ─── Main WriterChat Component ─────────────────────────────────
 
@@ -28,6 +36,16 @@ function WriterChat({
   isJobRunning: initialJobRunning,
   voiceSettings,
 }: WriterChatProps) {
+  // ─── Helpers ───
+  const normalizeEditPlan = (plan: any): EditPlan | null => {
+    if (!plan || plan.strategy == null) return null;
+    return {
+      strategy: plan.strategy || '',
+      notes_summary: plan.notes_summary || '',
+      edits: (plan.edits || []).map((e: any) => ({ ...e, status: e.status || 'pending' })),
+    };
+  };
+
   // ─── State ───
   const [messages, setMessages] = useState<Message[]>(initialMessages);
   const [editPlan, setEditPlan] = useState<EditPlan | null>(initialPlan);
@@ -37,6 +55,9 @@ function WriterChat({
   const [mobileTab, setMobileTab] = useState<'chat' | 'content'>('chat');
   const [inputValue, setInputValue] = useState('');
   const [jobRunning, setJobRunning] = useState(initialJobRunning);
+  const [stepInfo, setStepInfo] = useState<{ number: number; total: number; label: string } | null>(null);
+  const [jobStartMs, setJobStartMs] = useState<number>(initialJobRunning ? Date.now() : 0);
+  const [elapsedTime, setElapsedTime] = useState(0);
   const [streaming, dispatch] = useReducer(streamingReducer, INITIAL_STREAMING_STATE);
   const [showSettings, setShowSettings] = useState(false);
   const [selectedVoiceId, setSelectedVoiceId] = useState<number | null>(voiceSettings?.overrideVoiceId ?? voiceSettings?.postVoiceId ?? null);
@@ -64,9 +85,13 @@ function WriterChat({
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const editPlanRef = useRef(editPlan);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const userScrolledUp = useRef(false);
+
+  // Keep editPlanRef in sync so polling effect can read latest without re-subscribing
+  useEffect(() => { editPlanRef.current = editPlan; }, [editPlan]);
 
   // ─── Track user scroll position ───
   useEffect(() => {
@@ -113,7 +138,7 @@ function WriterChat({
         const data = await resp.json();
         if (data.messages) setMessages(data.messages);
         if (data.edit_plan) {
-          setEditPlan(data.edit_plan);
+          setEditPlan(normalizeEditPlan(data.edit_plan));
           setActiveTab('notes'); // Auto-switch to notes when plan arrives
         }
       }
@@ -234,7 +259,7 @@ function WriterChat({
                     }
                   }
                   if (convData.edit_plan) {
-                    setEditPlan(convData.edit_plan);
+                    setEditPlan(normalizeEditPlan(convData.edit_plan));
                     setActiveTab('notes');
                   }
                 }
@@ -270,7 +295,7 @@ function WriterChat({
                 }
               }
               if (convData.edit_plan) {
-                setEditPlan(convData.edit_plan);
+                setEditPlan(normalizeEditPlan(convData.edit_plan));
                 setActiveTab('notes');
               }
             }
@@ -307,9 +332,16 @@ function WriterChat({
 
       if (!resp.ok) {
         const data = await resp.json().catch(() => ({ error: 'Unknown error' }));
+        if (resp.status === 409) {
+          // Already running — keep jobRunning true and let polling handle it
+          return;
+        }
         setJobRunning(false);
         dispatch({ type: 'ERROR', message: data.error || 'Failed to start regeneration' });
+        return;
       }
+      // Execution started — record start time for elapsed timer
+      setJobStartMs(Date.now());
       // Stay in Writer Chat — polling useEffect below will track progress
     } catch {
       setJobRunning(false);
@@ -318,7 +350,11 @@ function WriterChat({
 
   // ─── Poll generation_status while job is running ───
   useEffect(() => {
-    if (!jobRunning) return;
+    if (!jobRunning) {
+      setStepInfo(null);
+      setElapsedTime(0);
+      return;
+    }
 
     const poll = async () => {
       try {
@@ -328,26 +364,43 @@ function WriterChat({
         if (!resp.ok) return;
         const data = await resp.json();
 
-        // Update edit plan card statuses based on step info
-        if (data.step && editPlan) {
-          const updatedEdits = editPlan.edits.map((edit, i) => ({
+        // Update step info for progress display
+        if (data.step) {
+          setStepInfo(data.step);
+        }
+
+        // Track server start time for accurate elapsed display
+        if (data.async_job_started_at) {
+          const serverStartMs = Date.parse(data.async_job_started_at);
+          setJobStartMs(prev => prev !== serverStartMs ? serverStartMs : prev);
+        }
+
+        // Update edit plan card statuses based on step info (read from ref to avoid dep cycle)
+        const currentPlan = editPlanRef.current;
+        if (data.step && currentPlan) {
+          const edits = currentPlan.edits || [];
+          const updatedEdits = edits.map((edit, i) => ({
             ...edit,
             status: (i < data.step.number - 1 ? 'done'
                   : i === data.step.number - 1 ? 'executing'
                   : edit.status === 'failed' ? 'failed' : 'pending') as EditNote['status'],
           }));
-          setEditPlan({ ...editPlan, edits: updatedEdits });
+          setEditPlan({ ...currentPlan, edits: updatedEdits });
         }
 
-        // Job complete — stop polling
-        if (data.status === 'generated' || data.status === 'failed') {
+        // Job complete — only stop on explicit terminal statuses.
+        // Don't stop on 'pending'/'manual' which may appear briefly before the job transitions.
+        const TERMINAL_STATUSES = ['generated', 'edited', 'failed'];
+        if (TERMINAL_STATUSES.includes(data.status)) {
           setJobRunning(false);
-          if (data.status === 'generated') {
+          if (data.status === 'generated' || data.status === 'edited') {
             // Mark all edits as done
-            if (editPlan) {
+            const planAtComplete = editPlanRef.current;
+            if (planAtComplete) {
+              const edits = planAtComplete.edits || [];
               setEditPlan({
-                ...editPlan,
-                edits: editPlan.edits.map(e => ({ ...e, status: 'done' as const })),
+                ...planAtComplete,
+                edits: edits.map(e => ({ ...e, status: 'done' as const })),
               });
             }
           }
@@ -357,9 +410,22 @@ function WriterChat({
       }
     };
 
-    const interval = setInterval(poll, 2000);
-    return () => clearInterval(interval);
-  }, [jobRunning, post.id, editPlan]);
+    // Poll immediately, then every 2s
+    poll();
+    const pollInterval = setInterval(poll, 2000);
+
+    // Elapsed time ticker
+    const timeInterval = setInterval(() => {
+      if (jobStartMs > 0) {
+        setElapsedTime(Math.floor((Date.now() - jobStartMs) / 1000));
+      }
+    }, 1000);
+
+    return () => {
+      clearInterval(pollInterval);
+      clearInterval(timeInterval);
+    };
+  }, [jobRunning, post.id, jobStartMs]);
 
   // ─── Slash command helpers (must be before handleKeyDown) ───
   const selectSlashCommand = useCallback((message: string) => {
@@ -452,6 +518,13 @@ function WriterChat({
     }
   }, [sendMessage, showSlashMenu, filteredCommands, slashSelectedIndex, selectSlashCommand]);
 
+  // ─── Format elapsed time ───
+  const formatElapsed = (seconds: number) => {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+  };
+
   // ─── Render helpers ───
   const renderMarkdown = (text: string) => {
     return DOMPurify.sanitize(marked.parse(text) as string);
@@ -459,7 +532,7 @@ function WriterChat({
 
   const inputDisabled = streaming.isStreaming || jobRunning;
   const canExecute = editPlan && !jobRunning && !streaming.isStreaming;
-  const planComplete = editPlan && editPlan.edits.length > 0 && editPlan.edits.every(e => e.status === 'done');
+  const planComplete = editPlan && editPlan.edits?.length > 0 && editPlan.edits.every(e => e.status === 'done');
 
   // ─── Suggestion chips ───
   const userMessageCount = messages.filter(m => m.role === 'user').length;
@@ -502,6 +575,41 @@ function WriterChat({
           Content
         </button>
       </div>
+
+      {/* ═══ GENERATION PROGRESS BANNER ═══ */}
+      {jobRunning && (
+        <div className="shrink-0 px-4 py-2.5 bg-earth-dark text-white flex items-center gap-3 border-b border-earth">
+          <Spinner className="h-4 w-4 text-white" />
+          <div className="flex items-center gap-2 flex-1 min-w-0">
+            {/* Step progress segments */}
+            {stepInfo && stepInfo.total > 0 && (
+              <div className="flex gap-0.5">
+                {Array.from({ length: stepInfo.total }, (_, i) => {
+                  const segNum = i + 1;
+                  return (
+                    <div
+                      key={i}
+                      className={`w-5 h-1.5 rounded-sm ${
+                        segNum < stepInfo.number ? 'bg-green-400' :
+                        segNum === stepInfo.number ? 'bg-amber-400 animate-pulse' :
+                        'bg-white/20'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            )}
+            <span className="text-sm font-medium truncate">
+              {stepInfo && stepInfo.number > 0
+                ? `Step ${stepInfo.number}/${stepInfo.total}: ${stepInfo.label}`
+                : 'Generating...'}
+            </span>
+          </div>
+          {elapsedTime > 0 && (
+            <span className="text-xs opacity-70 tabular-nums">{formatElapsed(elapsedTime)}</span>
+          )}
+        </div>
+      )}
 
       {/* ═══ SPLIT PANE CONTAINER ═══ */}
       <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
@@ -814,7 +922,7 @@ function WriterChat({
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2"
                         d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                     </svg>
-                    {editPlan ? `Execute (${editPlan.edits.length} edits)` : hasBody ? 'Regenerate' : 'Apply Changes'}
+                    {editPlan ? `Execute (${editPlan.edits?.length || 0} edits)` : hasBody ? 'Regenerate' : 'Apply Changes'}
                   </>
                 )}
               </button>
@@ -952,7 +1060,7 @@ function mountWriterChat() {
       executeUrl: container.dataset.executeUrl || '',
       streamUrl: `/chat/conversations/${conversationId}/messages/stream`,
       backUrl: container.dataset.editUrl || '',
-      isJobRunning: postData.generation_status === 'generating',
+      isJobRunning: isActiveProcessing(postData.generation_status),
       voiceSettings: (postData.available_voices || postData.available_contexts) ? {
         postVoiceId: postData.writing_voice_id || null,
         postContextId: postData.writing_context_id || null,

@@ -52,6 +52,7 @@ module ToolCallingLoop
     iterations = 0
     max_iterations = loop_max_iterations
     current_messages = messages.dup
+    initial_msg_count = current_messages.length
     final_response = nil
     accumulated_content = ""
     tool_call_log = []
@@ -130,6 +131,18 @@ module ToolCallingLoop
           entry[:is_error] = true if result[:is_error]
           entry
         end
+
+        # Prompt caching: mark only the LATEST tool result as a cache breakpoint.
+        # Anthropic limits explicit breakpoints to 4 per request. We use 2
+        # (system prompt + last tool definition), so we can afford 1 more here.
+        # Only strip from messages added by THIS loop (index >= initial_msg_count)
+        # to avoid mutating the caller's original message objects.
+        current_messages.each_with_index do |msg, i|
+          next if i < initial_msg_count
+          next unless msg[:content].is_a?(Array)
+          msg[:content].each { |block| block.delete(:cache_control) if block.is_a?(Hash) }
+        end
+        tool_result_content.last[:cache_control] = { type: "ephemeral" } if tool_result_content.any?
 
         current_messages << { role: "user", content: tool_result_content }
         next

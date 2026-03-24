@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.8.0] - 2026-03-23
+
+### Added
+- **Anthropic prompt caching** — system prompts and tool definitions cached via `cache_control` ephemeral breakpoints, reducing costs ~90% on cached tokens in multi-turn tool loops
+- **Writer Chat generation progress banner** — full-width progress bar with step segments, labels, and elapsed timer matching AdminBar UX
+- **Sentry JS error tracking** — `@sentry/react` captures frontend exceptions with component stack traces, environment-aware initialization via meta tags
+- **Chat smart title background job** — `ChatSmartTitleJob` runs title generation async so users don't wait for the LLM call
+
+### Changed
+- **SSE streaming headers flush early** — client connects faster, 409 Conflict returned when generation already running
+- **Tool-calling loop caches tool results** — prior iteration results cached on subsequent API calls
+
+### Fixed
+- **Writer Chat `writer_step_N_of_M` recognition** — `isActiveProcessing()` checks both `PROCESSING_STATUSES` and dynamic writer step regex so progress banner appears during PostWriterJob execution
+- **Writer Chat edit plan null guards** — `normalizeEditPlan()` prevents crashes on malformed edit plan data
+
 ## [1.27.7.1] - 2026-03-23
 
 ### Fixed

@@ -23,6 +23,23 @@ module ApplicationHelper
   COMMENT_SANITIZE_TAGS = %w[p a em strong b i br ul ol li].freeze
   COMMENT_SANITIZE_ATTRS = %w[href target rel].freeze
 
+  # Sentry JS meta tags — only rendered when SENTRY_DSN is set (production/staging)
+  def sentry_meta_tags
+    dsn = ENV["SENTRY_DSN"]
+    return unless dsn.present?
+
+    env = case ENV["FLY_APP_NAME"]
+          when "garryslist" then "production"
+          when "garryslist-staging" then "staging"
+          else return # Don't init Sentry in dev
+    end
+
+    safe_join([
+      tag.meta(name: "sentry-dsn", content: dsn),
+      tag.meta(name: "sentry-environment", content: env),
+    ], "\n")
+  end
+
   # Validate that a URL is safe for use in link_to href (prevents javascript: XSS)
   # Returns the URL if it's HTTP(S), nil otherwise
   def safe_external_url(url)

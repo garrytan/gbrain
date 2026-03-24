@@ -297,15 +297,32 @@ module Chat
       rendered_html = render_to_string(partial: "chat/messages/message", locals: { message: assistant_msg })
       sse_write("done", { id: assistant_msg&.id, html: rendered_html })
 
-      # Emit token usage for admin cost tracking
+      # Emit token usage for admin cost tracking (includes prompt cache stats)
       if is_admin && assistant_msg&.metadata
         token_meta = assistant_msg.metadata
         if token_meta["input_tokens"] || token_meta["output_tokens"]
-          sse_write("token_usage", {
+          usage_data = {
             input_tokens: token_meta["input_tokens"],
             output_tokens: token_meta["output_tokens"],
             model: token_meta["model"]
-          })
+          }
+          # Include prompt cache stats when present (from tool_calls metadata)
+          tool_calls = token_meta["tool_calls"]
+          if tool_calls.is_a?(Array)
+            # Aggregate cache stats across all tool-loop iterations
+            total_cache_creation = 0
+            total_cache_read = 0
+            tool_calls.each do |tc|
+              total_cache_creation += tc["cache_creation_input_tokens"].to_i if tc["cache_creation_input_tokens"]
+              total_cache_read += tc["cache_read_input_tokens"].to_i if tc["cache_read_input_tokens"]
+            end
+            usage_data[:cache_creation_input_tokens] = total_cache_creation if total_cache_creation > 0
+            usage_data[:cache_read_input_tokens] = total_cache_read if total_cache_read > 0
+          end
+          # Also check top-level metadata (single-call responses without tool loop)
+          usage_data[:cache_creation_input_tokens] ||= token_meta["cache_creation_input_tokens"] if token_meta["cache_creation_input_tokens"].to_i > 0
+          usage_data[:cache_read_input_tokens] ||= token_meta["cache_read_input_tokens"] if token_meta["cache_read_input_tokens"].to_i > 0
+          sse_write("token_usage", usage_data)
         end
       end
 

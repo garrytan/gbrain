@@ -66,6 +66,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 
 ## Chat & RAG
 
+- [ ] **P0: Writer Chat speed — deferred optimizations** — Five remaining wins after prompt caching + async title ship: (1) Short-circuit tool loop after terminal tools like `create_edit_plan` — saves a full LLM round-trip / 1-3 seconds, (2) Deduplicate system prompt + tool content — draft/outline/research are in both the system prompt and `view_*` tools, bloating later turns, (3) Reorder post-stream metadata writes to happen after the "done" SSE event (saves 50-200ms), (4) Embed assistant message JSON in the "done" event to eliminate the post-stream fetch round-trip (saves 100-300ms), (5) Explore parallel tool execution for multi-tool responses. **Files:** `tool_calling_loop.rb` (short-circuit + parallel), `chat_responder_service.rb` (dedup context), `messages_controller.rb` (reorder + embed), `WriterChat.tsx` / `ChatApp.tsx` (use embedded data). **Effort:** M. **Depends on:** Prompt caching + async title PR landing first.
 - [ ] **P2: Agent meta prompt reliability** — Strengthen prompt instructions to always output agent_meta, add eval cases, validate JSON more strictly. **Depends on:** `/admin/chats` showing sparse data.
 - [ ] **P2: ApplicantAffinityScorer RAG context** — Retrieve GL posts/tweets about applicant's stated issues to ground scoring in actual community positions.
 - [ ] **P2: Captain backfill for existing URL-only articles** — Rake task `captain:backfill` to find ContentSources with `paywall_blocked: true` + Captain-supported domains, fetch full content, ingest to RAG. Rate-limited. ~50 LOC. **Depends on:** Ship 1 in production, prod data confirming paywall-blocked records worth upgrading.
@@ -198,7 +199,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 
 ## React Infrastructure
 
-- [ ] **P3: Wire ReactMountErrorBoundary to Sentry** — Update `componentDidCatch` in `app/javascript/react/shared/reactMount.tsx` to forward errors to Sentry (already configured server-side via `sentry-ruby`/`sentry-rails`). Currently only logs to console.error which is invisible in prod without DevTools open.
+- [x] **~~P3: Wire ReactMountErrorBoundary to Sentry~~** — Done in v1.27.8.0. `@sentry/react` initialized via meta tag DSN, `componentDidCatch` now calls `Sentry.captureException` with component stack. **Completed:** v1.27.8.0 (2026-03-23)
 - [ ] **P3: Consider migrating modal React components to shared mount utility** — VideoThumbnailSelector, HighlighterModal, and UserNotesWidget use a create-container/destroy-on-close pattern that differs from the page-mount lifecycle in `mountReactComponent`. Evaluate whether the utility can be extended with a `mountReactModal` helper or if their existing cleanup-on-close pattern is sufficient. **Files:** `app/javascript/react/VideoThumbnailSelector.tsx`, `app/javascript/react/HighlighterModal.tsx`, `app/javascript/react/shared/UserNotesWidget.tsx`.
 
 ### Member Retention

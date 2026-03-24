@@ -744,6 +744,108 @@ class ToolCallingLoopTest < ActiveSupport::TestCase
     assert_match(/Grok API timeout/, tool_result_block[:content])
   end
 
+  # ============================================
+  # Prompt caching — cache_control on tool results
+  # ============================================
+
+  test "adds cache_control to last tool_result in single-tool response" do
+    client = StubLlmClient.new([
+      { content: "Searching...", tool_use: [{ id: "tu_1", name: "echo", input: { text: "cached" } }] },
+      { content: "Found it", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    runner.run_tool_loop([{ role: "user", content: "Search" }])
+
+    # Inspect the tool_result message sent to LLM on second call
+    second_call = client.calls[1]
+    tool_result_msg = second_call[:messages].last
+    assert_equal "user", tool_result_msg[:role]
+
+    # Single tool result should have cache_control
+    tool_result_block = tool_result_msg[:content].last
+    assert_equal "tool_result", tool_result_block[:type]
+    assert_equal({ type: "ephemeral" }, tool_result_block[:cache_control],
+      "Last tool_result should have cache_control for prompt caching")
+  end
+
+  test "adds cache_control only to last tool_result in multi-tool response" do
+    client = StubLlmClient.new([
+      {
+        content: "",
+        tool_use: [
+          { id: "tu_1", name: "echo", input: { text: "alpha" } },
+          { id: "tu_2", name: "echo", input: { text: "beta" } }
+        ]
+      },
+      { content: "Both done", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    runner.run_tool_loop([{ role: "user", content: "Do both" }])
+
+    second_call = client.calls[1]
+    tool_result_msg = second_call[:messages].last
+    assert_equal 2, tool_result_msg[:content].length
+
+    # First tool result should NOT have cache_control
+    refute tool_result_msg[:content][0].key?(:cache_control),
+      "First tool_result should NOT have cache_control"
+
+    # Last tool result should have cache_control
+    assert_equal({ type: "ephemeral" }, tool_result_msg[:content][1][:cache_control],
+      "Last tool_result should have cache_control for prompt caching")
+  end
+
+  test "only latest tool_result has cache_control (avoids exceeding 4-breakpoint limit)" do
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "echo", input: { text: "first" } }] },
+      { content: "", tool_use: [{ id: "tu_2", name: "echo", input: { text: "second" } }] },
+      { content: "All done", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    runner.run_tool_loop([{ role: "user", content: "Two steps" }])
+
+    # Third call should have messages from both prior iterations
+    third_call = client.calls[2]
+    messages = third_call[:messages]
+
+    # messages: [user, assistant+tool_use, user+tool_result, assistant+tool_use, user+tool_result(cached)]
+    assert_equal 5, messages.length
+
+    # Only the LAST tool_result message should have cache_control
+    # (prior breakpoints stripped to stay within Anthropic's 4-breakpoint limit)
+    first_tool_result_msg = messages[2]
+    assert_equal "user", first_tool_result_msg[:role]
+    assert_nil first_tool_result_msg[:content].last[:cache_control],
+      "Prior iteration's tool_result should NOT have cache_control"
+
+    second_tool_result_msg = messages[4]
+    assert_equal "user", second_tool_result_msg[:role]
+    assert_equal({ type: "ephemeral" }, second_tool_result_msg[:content].last[:cache_control],
+      "Latest iteration's tool_result should have cache_control")
+  end
+
+  test "cache_control applied to tool_result even when tool errors" do
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "failing_tool", input: { query: "test" } }] },
+      { content: "Recovered", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [FailingTool, EchoTool], client: client, user: @user)
+
+    runner.run_tool_loop([{ role: "user", content: "Try it" }])
+
+    second_call = client.calls[1]
+    tool_result_msg = second_call[:messages].last
+    tool_result_block = tool_result_msg[:content].last
+
+    # Even errored tool results should be cached (they're still static across iterations)
+    assert_equal true, tool_result_block[:is_error]
+    assert_equal({ type: "ephemeral" }, tool_result_block[:cache_control],
+      "Errored tool_result should still have cache_control")
+  end
+
   test "one tool fails but parallel tool succeeds in same response" do
     client = StubLlmClient.new([
       {

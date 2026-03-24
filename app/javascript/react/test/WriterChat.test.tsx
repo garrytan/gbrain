@@ -266,6 +266,85 @@ describe('WriterChat', () => {
     });
   });
 
+  // ─── Generation progress ──────────────────────────────────────
+
+  describe('isActiveProcessing', () => {
+    let isActiveProcessing: (status: string | null | undefined) => boolean;
+
+    beforeEach(async () => {
+      const mod = await import('../WriterChat');
+      isActiveProcessing = mod.isActiveProcessing;
+    });
+
+    it('returns true for standard PROCESSING_STATUSES', () => {
+      expect(isActiveProcessing('generating')).toBe(true);
+      expect(isActiveProcessing('phase_1_research')).toBe(true);
+      expect(isActiveProcessing('phase_2_write')).toBe(true);
+      expect(isActiveProcessing('step_1_urls')).toBe(true);
+    });
+
+    it('returns true for writer_step_N_of_M dynamic statuses', () => {
+      expect(isActiveProcessing('writer_step_1_of_3')).toBe(true);
+      expect(isActiveProcessing('writer_step_2_of_5')).toBe(true);
+      expect(isActiveProcessing('writer_step_10_of_10')).toBe(true);
+    });
+
+    it('returns false for terminal statuses', () => {
+      expect(isActiveProcessing('generated')).toBe(false);
+      expect(isActiveProcessing('failed')).toBe(false);
+      expect(isActiveProcessing('edited')).toBe(false);
+      expect(isActiveProcessing(null)).toBe(false);
+      expect(isActiveProcessing(undefined)).toBe(false);
+    });
+
+    it('returns false for invalid writer_step patterns', () => {
+      expect(isActiveProcessing('writer_step_abc')).toBe(false);
+      expect(isActiveProcessing('writer_step_')).toBe(false);
+    });
+  });
+
+  describe('generation progress', () => {
+    it('shows progress banner when isJobRunning is true', () => {
+      render(
+        <WriterChat {...baseProps} isJobRunning={true} post={postWithBody} outline={sampleOutline}
+          research={sampleResearch} editPlan={null} />
+      );
+      expect(screen.getByText('Generating...')).toBeTruthy();
+    });
+
+    it('hides progress banner when isJobRunning is false', () => {
+      render(
+        <WriterChat {...baseProps} isJobRunning={false} post={postWithBody} outline={sampleOutline}
+          research={sampleResearch} editPlan={null} />
+      );
+      expect(screen.queryByText('Generating...')).toBeNull();
+    });
+
+    it('shows Executing... in button when job is running', () => {
+      render(
+        <WriterChat {...baseProps} isJobRunning={true} post={postWithBody} outline={sampleOutline}
+          research={sampleResearch} editPlan={null} />
+      );
+      expect(screen.getByText('Executing...')).toBeTruthy();
+    });
+
+    it('disables Execute button when job is running', () => {
+      const plan = {
+        strategy: 'quality_upgrade',
+        notes_summary: 'Test plan',
+        edits: [
+          { type: 'revise_section' as const, section_index: 0, section_header: 'Intro', editorial_notes: 'Fix it', status: 'pending' },
+        ],
+      };
+      render(
+        <WriterChat {...baseProps} isJobRunning={true} post={postWithBody} outline={sampleOutline}
+          research={sampleResearch} editPlan={plan} />
+      );
+      const btn = screen.getByText('Executing...').closest('button');
+      expect(btn?.disabled).toBe(true);
+    });
+  });
+
   // ─── Mobile layout ────────────────────────────────────────────
 
   describe('mobile layout', () => {

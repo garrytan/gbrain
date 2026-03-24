@@ -15,10 +15,11 @@ class AnthropicAdapter
   }.freeze
 
   # Per-model pricing ($ per million tokens) — Anthropic March 2026
+  # cache_write: 1.25x input price, cache_read: 0.1x input price
   PRICING = {
-    MODEL_OPUS   => { input: 5.0, output: 25.0 },
-    MODEL_SONNET => { input: 3.0, output: 15.0 },
-    MODEL_HAIKU  => { input: 1.0, output: 5.0 }
+    MODEL_OPUS   => { input: 5.0, output: 25.0, cache_write: 6.25, cache_read: 0.5 },
+    MODEL_SONNET => { input: 3.0, output: 15.0, cache_write: 3.75, cache_read: 0.3 },
+    MODEL_HAIKU  => { input: 1.0, output: 5.0, cache_write: 1.25, cache_read: 0.1 }
   }.freeze
 
   attr_reader :model
@@ -53,10 +54,19 @@ class AnthropicAdapter
   end
 
   # Estimate cost in dollars for a given model and token counts.
+  # Supports prompt caching: cache_creation tokens cost 1.25x input,
+  # cache_read tokens cost 0.1x input. Non-cached input tokens use base rate.
   # Returns nil for unknown models.
-  def self.cost_estimate(model, input_tokens, output_tokens)
+  def self.cost_estimate(model, input_tokens, output_tokens, cache_creation_input_tokens: 0, cache_read_input_tokens: 0)
     pricing = PRICING[model] || return
-    (input_tokens * pricing[:input] / 1_000_000.0) + (output_tokens * pricing[:output] / 1_000_000.0)
+    cache_creation_input_tokens ||= 0
+    cache_read_input_tokens ||= 0
+    # Non-cached input = total input minus cached portions
+    non_cached_input = [input_tokens - cache_creation_input_tokens - cache_read_input_tokens, 0].max
+    (non_cached_input * pricing[:input] / 1_000_000.0) +
+      (cache_creation_input_tokens * pricing[:cache_write] / 1_000_000.0) +
+      (cache_read_input_tokens * pricing[:cache_read] / 1_000_000.0) +
+      (output_tokens * pricing[:output] / 1_000_000.0)
   end
 
   def chat(messages:, system: nil, tools: nil, tool_choice: nil, max_tokens: nil, max_retries: nil, thinking: nil, effort: nil, output_config: nil, stream: false, &block)
@@ -92,7 +102,13 @@ class AnthropicAdapter
       messages: format_messages(messages)
     }
 
-    params[:system] = system if system.present?
+    # Prompt caching: wrap system prompt in a content block with cache_control.
+    # The API caches everything up to and including the last cache_control breakpoint,
+    # giving 90% input token cost reduction + faster TTFT on subsequent calls.
+    # Gracefully ignored when cached prefix is below minimum threshold (1024 tokens).
+    if system.present?
+      params[:system] = [{ type: "text", text: system, cache_control: { type: "ephemeral" } }]
+    end
     params[:tools] = format_tools(tools) if tools.present?
     params[:tool_choice] = tool_choice if tool_choice.present?
     params[:thinking] = thinking if thinking.present?
@@ -124,13 +140,18 @@ class AnthropicAdapter
   def format_tools(tools)
     return nil unless tools
 
-    tools.map do |tool|
+    formatted = tools.map do |tool|
       {
         name: tool[:name],
         description: tool[:description],
         input_schema: tool[:input_schema]
       }
     end
+    # Prompt caching: add cache_control to the last tool definition.
+    # This creates a second cache breakpoint after the system prompt,
+    # so system + tools are cached together across tool-loop iterations.
+    formatted.last[:cache_control] = { type: "ephemeral" } if formatted.any?
+    formatted
   end
 
   def single_response(params, max_retries: nil)
@@ -175,11 +196,14 @@ class AnthropicAdapter
 
     input_tokens = response.usage&.input_tokens
     output_tokens = response.usage&.output_tokens
+    cache_creation = response.usage&.respond_to?(:cache_creation_input_tokens) ? response.usage.cache_creation_input_tokens : nil
+    cache_read = response.usage&.respond_to?(:cache_read_input_tokens) ? response.usage.cache_read_input_tokens : nil
 
-    Rails.logger.debug("AnthropicAdapter response - content length: #{content.length}, tool_use: #{tool_use.present?}, thinking_blocks: #{thinking_blocks.length}, citations: #{citations.length}, stop_reason: #{response.stop_reason}")
+    Rails.logger.debug("AnthropicAdapter response - content length: #{content.length}, tool_use: #{tool_use.present?}, thinking_blocks: #{thinking_blocks.length}, citations: #{citations.length}, stop_reason: #{response.stop_reason}, cache_creation: #{cache_creation}, cache_read: #{cache_read}")
 
     track_api_usage(
       input_tokens: input_tokens, output_tokens: output_tokens,
+      cache_creation_input_tokens: cache_creation, cache_read_input_tokens: cache_read,
       duration_ms: latency_ms, status: "success",
       metadata: { stop_reason: response.stop_reason, thinking_enabled: params[:thinking].present? }
     )
@@ -195,6 +219,8 @@ class AnthropicAdapter
         model: response.model,
         input_tokens: input_tokens,
         output_tokens: output_tokens,
+        cache_creation_input_tokens: cache_creation,
+        cache_read_input_tokens: cache_read,
         latency_ms: latency_ms
       }
     }
@@ -281,6 +307,8 @@ class AnthropicAdapter
           metadata[:stop_reason] = event.message.stop_reason
           metadata[:input_tokens] = event.message.usage&.input_tokens
           metadata[:output_tokens] = event.message.usage&.output_tokens
+          metadata[:cache_creation_input_tokens] = event.message.usage&.respond_to?(:cache_creation_input_tokens) ? event.message.usage.cache_creation_input_tokens : nil
+          metadata[:cache_read_input_tokens] = event.message.usage&.respond_to?(:cache_read_input_tokens) ? event.message.usage.cache_read_input_tokens : nil
           metadata[:latency_ms] = ((Time.current - start_time) * 1000).round
         end
       end
@@ -310,6 +338,8 @@ class AnthropicAdapter
 
     track_api_usage(
       input_tokens: metadata[:input_tokens], output_tokens: metadata[:output_tokens],
+      cache_creation_input_tokens: metadata[:cache_creation_input_tokens],
+      cache_read_input_tokens: metadata[:cache_read_input_tokens],
       duration_ms: metadata[:latency_ms], status: "success",
       metadata: { stop_reason: metadata[:stop_reason], thinking_enabled: params[:thinking].present? }
     )
@@ -323,11 +353,21 @@ class AnthropicAdapter
     }
   end
 
-  def track_api_usage(input_tokens: nil, output_tokens: nil, duration_ms: nil, status: "success", error_class: nil, metadata: {})
+  def track_api_usage(input_tokens: nil, output_tokens: nil, cache_creation_input_tokens: nil, cache_read_input_tokens: nil, duration_ms: nil, status: "success", error_class: nil, metadata: {})
     cost_dollars = if input_tokens && output_tokens
-      self.class.cost_estimate(@model, input_tokens, output_tokens)
+      self.class.cost_estimate(@model, input_tokens, output_tokens,
+        cache_creation_input_tokens: cache_creation_input_tokens,
+        cache_read_input_tokens: cache_read_input_tokens)
     end
     cost_cents = cost_dollars ? (cost_dollars * 100) : nil
+
+    # Include cache token stats in metadata for observability
+    if cache_creation_input_tokens.to_i > 0 || cache_read_input_tokens.to_i > 0
+      metadata = metadata.merge(
+        cache_creation_input_tokens: cache_creation_input_tokens,
+        cache_read_input_tokens: cache_read_input_tokens
+      )
+    end
 
     ApiUsageLog.track!(
       service: "anthropic",
