@@ -106,7 +106,7 @@ module BatchEmailActions
   # POST .../emails/:id/skip.json
   def skip
     was_approved = @batch_email.status == "approved"
-    @batch_email.update!(status: "skipped")
+    @batch_email.update!(status: "skipped", error_message: nil)
     run_counter_class.decrement_counter(:approved_count, batch_run.id) if was_approved
 
     render json: { id: @batch_email.id, status: "skipped" }

@@ -460,13 +460,13 @@ function EventEmailReviewer({
   //                    EVENT EMAIL LIFECYCLE
   //
   //   pending ──> generating ──> generated ──┬──> approved ──> sending ──> sent
-  //                                |         |
-  //                          [r] regen    [x] skip
-  //                                |         |
-  //                              skipped <───┘
-  //                            [x] unskip
+  //                   |              |        |
+  //                   v        [r] regen   [x] skip
+  //                 failed ──>       |        |
+  //              [r] regen         skipped <───┘
+  //              [x] skip        [x] unskip
   //
-  const isActionable = ['generated', 'approved', 'skipped'].includes(currentStatus || '');
+  const isActionable = ['generated', 'approved', 'skipped', 'failed'].includes(currentStatus || '');
 
   const findNextPending = () => {
     for (let i = currentIndex + 1; i < emails.length; i++) {
@@ -491,7 +491,7 @@ function EventEmailReviewer({
   };
 
   const handleApprove = useCallback(async () => {
-    if (!selectedId || !detail || actionInFlightRef.current || !isActionable || currentStatus === 'approved') return;
+    if (!selectedId || !detail || actionInFlightRef.current || !isActionable || currentStatus === 'approved' || currentStatus === 'failed') return;
     actionInFlightRef.current = true;
     const approveId = selectedId;
     const prevSt = currentStatus || 'generated';
@@ -531,7 +531,7 @@ function EventEmailReviewer({
       updateEmailStatus(skipId, 'generated', undefined, prevSt);
       showActionToast('Unskipped');
     } else {
-      // Skip: generated/approved -> skipped (advance to next)
+      // Skip: generated/approved/failed -> skipped (advance to next)
       if (digestFilter === 'to_review') {
         removeItem(skipId, setEmails);
         refetchCounts();
@@ -539,6 +539,10 @@ function EventEmailReviewer({
         updateEmailStatus(skipId, 'skipped', undefined, prevSt);
         const next = findNextPending();
         if (next) setSelectedId(next);
+      }
+      // Clear stale error banner when skipping a failed email
+      if (prevSt === 'failed') {
+        setDetail(prev => prev ? { ...prev, error_message: null, status: 'skipped' } : prev);
       }
       showActionToast('Skipped');
     }
@@ -593,7 +597,7 @@ function EventEmailReviewer({
       updateEmailStatus(selectedId, 'pending', undefined, prevSt);
       setEditSubject('');
       setEditBody('');
-      setDetail(prev => prev ? { ...prev, generated_subject: null, generated_body: null, final_subject: null, final_body: null, subject: '', body: '', diff: null, status: 'pending' } : prev);
+      setDetail(prev => prev ? { ...prev, generated_subject: null, generated_body: null, final_subject: null, final_body: null, subject: '', body: '', diff: null, error_message: null, status: 'pending' } : prev);
     } finally {
       setLoadingAction(null);
       actionInFlightRef.current = false;
@@ -737,7 +741,7 @@ function EventEmailReviewer({
           break;
         case 'e':
           e.preventDefault();
-          if (isActionable && bodyRef.current) bodyRef.current.focus();
+          if (isActionable && currentStatus !== 'failed' && bodyRef.current) bodyRef.current.focus();
           break;
         case 'r':
           e.preventDefault();
@@ -1135,9 +1139,9 @@ function EventEmailReviewer({
                 </button>
                 <button
                   onClick={handleApprove}
-                  disabled={!isActionable || currentStatus === 'approved' || !!loadingAction}
+                  disabled={!isActionable || currentStatus === 'approved' || currentStatus === 'failed' || !!loadingAction}
                   className={`${btnPad} ${btnText} border-0 rounded text-white ${
-                    isActionable && currentStatus !== 'approved' ? 'bg-blue-600 cursor-pointer' : 'bg-gray-400 cursor-default'
+                    isActionable && currentStatus !== 'approved' && currentStatus !== 'failed' ? 'bg-blue-600 cursor-pointer' : 'bg-gray-400 cursor-default'
                   }`}
                   style={{ opacity: loadingAction === 'approve' ? 0.6 : 1 }}
                 >

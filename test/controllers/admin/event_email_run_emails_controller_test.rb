@@ -204,6 +204,48 @@ class Admin::EventEmailRunEmailsControllerTest < ActionDispatch::IntegrationTest
     assert_nil @email_generated.generated_body
   end
 
+  # ─── Regenerate failed email ───────────────────────────
+
+  test "regenerate works on failed email" do
+    @email_generated.update!(
+      status: "failed",
+      error_message: "Stuck in generating for >15 minutes (auto-recovered)",
+      generated_subject: nil,
+      generated_body: nil
+    )
+
+    EventEmailGenerationJob.expects(:perform_later).with(@email_generated.id).once
+
+    post regenerate_admin_event_email_run_email_path(@event, @run, @email_generated), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "pending", data["status"]
+
+    @email_generated.reload
+    assert_equal "pending", @email_generated.status
+    assert_nil @email_generated.error_message
+  end
+
+  # ─── Skip failed email ───────────────────────────────
+
+  test "skip works on failed email and clears error_message" do
+    @email_generated.update!(
+      status: "failed",
+      error_message: "Stuck in generating for >15 minutes (auto-recovered)"
+    )
+
+    post skip_admin_event_email_run_email_path(@event, @run, @email_generated), as: :json
+    assert_response :success
+
+    data = JSON.parse(response.body)
+    assert_equal "skipped", data["status"]
+
+    @email_generated.reload
+    assert_equal "skipped", @email_generated.status
+    assert_nil @email_generated.error_message
+  end
+
   # ─── Reset ─────────────────────────────────────────────
 
   test "reset clears final fields" do

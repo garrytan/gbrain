@@ -829,7 +829,7 @@ function DigestReviewer({
   //
   // Keys: j/k nav · a approve · x skip · e edit · r regen · ⌘⏎
   //
-  const isActionable = ['generated', 'approved', 'skipped'].includes(currentStatus || '');
+  const isActionable = ['generated', 'approved', 'skipped', 'failed'].includes(currentStatus || '');
 
   const findNextPending = () => {
     for (let i = currentIndex + 1; i < emails.length; i++) {
@@ -854,7 +854,7 @@ function DigestReviewer({
   };
 
   const handleApprove = useCallback(async () => {
-    if (!selectedId || !detail || !isActionable || currentStatus === 'approved') return;
+    if (!selectedId || !detail || !isActionable || currentStatus === 'approved' || currentStatus === 'failed') return;
     if (isInFlight(selectedId)) return;
     markInFlight(selectedId);
     const capturedId = selectedId;
@@ -894,7 +894,7 @@ function DigestReviewer({
       updateEmailStatus(capturedId, 'generated', undefined, prevSt);
       showActionToast('Unskipped');
     } else {
-      // Skip: generated/approved → skipped (advance to next)
+      // Skip: generated/approved/failed → skipped (advance to next)
       if (digestFilter === 'to_review') {
         removeItem(capturedId, setEmails);
         refetchCounts();
@@ -902,6 +902,10 @@ function DigestReviewer({
         updateEmailStatus(capturedId, 'skipped', undefined, prevSt);
         const next = findNextPending();
         if (next) setSelectedId(next);
+      }
+      // Clear stale error banner when skipping a failed email
+      if (prevSt === 'failed') {
+        setDetail(prev => prev ? { ...prev, error_message: null, status: 'skipped' } : prev);
       }
       showActionToast('Skipped');
     }
@@ -957,7 +961,7 @@ function DigestReviewer({
       updateEmailStatus(capturedId, 'pending', undefined, prevSt);
       setEditSubject('');
       setEditBody('');
-      setDetail(prev => prev ? { ...prev, generated_subject: null, generated_body: null, final_subject: null, final_body: null, subject: '', body: '', diff: null, status: 'pending' } : prev);
+      setDetail(prev => prev ? { ...prev, generated_subject: null, generated_body: null, final_subject: null, final_body: null, subject: '', body: '', diff: null, error_message: null, status: 'pending' } : prev);
     } finally {
       setLoadingAction(null);
       clearInFlight(capturedId);
@@ -1115,7 +1119,7 @@ function DigestReviewer({
           break;
         case 'e':
           e.preventDefault();
-          if (isActionable && bodyRef.current) bodyRef.current.focus();
+          if (isActionable && currentStatus !== 'failed' && bodyRef.current) bodyRef.current.focus();
           break;
         case 'r':
           e.preventDefault();
@@ -1540,9 +1544,9 @@ function DigestReviewer({
                 </button>
                 <button
                   onClick={handleApprove}
-                  disabled={!isActionable || currentStatus === 'approved' || !!loadingAction}
+                  disabled={!isActionable || currentStatus === 'approved' || currentStatus === 'failed' || !!loadingAction}
                   className={`${btnPad} ${btnText} border-0 rounded text-white ${
-                    isActionable && currentStatus !== 'approved' ? 'bg-blue-600 cursor-pointer' : 'bg-gray-400 cursor-default'
+                    isActionable && currentStatus !== 'approved' && currentStatus !== 'failed' ? 'bg-blue-600 cursor-pointer' : 'bg-gray-400 cursor-default'
                   }`}
                   style={{ opacity: loadingAction === 'approve' ? 0.6 : 1 }}
                 >
