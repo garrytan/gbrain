@@ -42,6 +42,7 @@
 class PostVersion < ApplicationRecord
   belongs_to :post
   belongs_to :superseded_by_processing_run, class_name: "ProcessingRun", optional: true
+  belongs_to :initiated_by_user, class_name: "User", optional: true
 
   SNAPSHOT_FIELDS = %w[
     title subtitle structured_content research_context outline research_briefing
@@ -60,11 +61,15 @@ class PostVersion < ApplicationRecord
   scope :select_for_list, -> {
     select(
       :id, :post_id, :version_number, :sub_version, :snapshot_trigger, :edit_log,
-      :generated_at, :created_at, :updated_at, :superseded_by_processing_run_id
+      :generated_at, :created_at, :updated_at, :superseded_by_processing_run_id,
+      :initiated_by_user_id
     ).select(
       "content_snapshot->>'title' AS snapshot_title",
       "(content_snapshot->>'writing_voice_id')::integer AS snapshot_voice_id",
-      "(content_snapshot->>'writing_context_id')::integer AS snapshot_context_id"
+      "(content_snapshot->>'writing_context_id')::integer AS snapshot_context_id",
+      "edit_plan->>'notes_summary' AS plan_summary_text",
+      "edit_plan->>'strategy' AS plan_strategy_text",
+      "jsonb_array_length(COALESCE(edit_plan->'edits', '[]'::jsonb)) AS plan_edits_count_val"
     )
   }
 
@@ -83,7 +88,7 @@ class PostVersion < ApplicationRecord
 
   # Create a snapshot of the post's current state before it gets overwritten.
   # Uses row-level lock to prevent version_number race with concurrent restore.
-  def self.snapshot!(post, trigger:, processing_run: nil)
+  def self.snapshot!(post, trigger:, processing_run: nil, initiated_by_user: nil, edit_plan: nil)
     post.with_lock do
       next_version = (where(post: post).maximum(:version_number) || 0) + 1
 
@@ -93,6 +98,8 @@ class PostVersion < ApplicationRecord
         content_snapshot: build_snapshot(post),
         snapshot_trigger: trigger,
         superseded_by_processing_run: processing_run,
+        initiated_by_user: initiated_by_user,
+        edit_plan: edit_plan,
         generated_at: post.generated_at
       )
     end
@@ -233,6 +240,22 @@ class PostVersion < ApplicationRecord
 
   def channel_names
     content_snapshot["channel_names"] || []
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # PLAN ACCESSORS
+  # ─────────────────────────────────────────────────────────────
+
+  def plan_summary
+    edit_plan&.dig("notes_summary")
+  end
+
+  def plan_strategy
+    edit_plan&.dig("strategy")
+  end
+
+  def plan_edits_count
+    edit_plan&.dig("edits")&.length || 0
   end
 
   # ─────────────────────────────────────────────────────────────

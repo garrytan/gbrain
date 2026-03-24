@@ -375,7 +375,21 @@ class PostWriterJob < ApplicationJob
     convo.add_assistant_message(summary, metadata: {
       tool_calls: [{ name: "writer_job_complete", input: { results: @results, plan: @plan[:notes_summary] } }]
     })
-    convo.update!(working_draft: nil)
+
+    # Clear working_draft — handle both legacy (flat) and namespaced formats
+    # Legacy: working_draft has strategy/edits at top level (no "edit_plan" key)
+    # Namespaced: working_draft has "edit_plan" key
+    draft = convo.working_draft
+    if draft.present?
+      if draft.key?("edit_plan")
+        cleaned = draft.except("edit_plan")
+        convo.update!(working_draft: cleaned.presence)
+      elsif draft.key?("strategy") || draft.key?("edits")
+        convo.update!(working_draft: nil)
+      end
+    else
+      convo.update!(working_draft: nil)
+    end
   rescue => e
     Rails.logger.warn("[PostWriterJob] Failed to notify conversation: #{e.message}")
   end

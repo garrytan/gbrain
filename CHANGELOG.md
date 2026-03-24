@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.9.0] - 2026-03-24
+
+### Added
+- **Writer Chat Plan/History pane** — replaces ephemeral "Edit Plan" tab with a persistent timeline showing post provenance: origin card (tweet text, author, source links), version timeline with plan transitions, and user attribution
+- **Version viewer modal** — view any past version's content or compare two versions with word-level diffs using the `diff` npm package
+- **Plan preservation on PostVersion** — `edit_plan` (JSONB) and `initiated_by_user_id` columns store who created each plan and what it contained, surviving execution
+- **Rich origin card** — shows the original tweet/source that spawned the post, with "View on X" links, author handles, source role breakdown, and merge history
+- **Expandable plan details** — "View details" on completed plan transitions lazy-loads the full EditNoteCards showing each edit step
+- **E2E test for Writer Chat Plan/History** — Playwright test verifying the tab renders with version timeline
+
+### Fixed
+- **Execute button race condition** — wrapped `execute_writer_plan` in `@post.with_lock` to prevent double-click creating duplicate PostVersions
+- **Legacy working_draft cleanup** — handles both legacy flat format and namespaced `edit_plan` key format when clearing after execution
+- **AccountMergeService FK registration** — added `initiated_by_user_id` to PostVersion foreign key list
+
 ## [1.27.8.0] - 2026-03-23
 
 ### Added

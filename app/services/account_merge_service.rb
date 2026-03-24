@@ -77,6 +77,7 @@ class AccountMergeService
     { model: "XThread",      fk: :created_by_id },
     { model: "XThread",      fk: :posted_by_id },
     { model: "User",         fk: :blocked_by_id },
+    { model: "PostVersion",  fk: :initiated_by_user_id },
   ].freeze
 
   # Tables with indirect FKs that must NOT be touched (audit trail / attribution)

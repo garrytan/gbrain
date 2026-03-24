@@ -316,10 +316,13 @@ Rails.application.routes.draw do
         # Draft review link
         post :review_link
       end
-      resources :post_versions, only: [:index] do
+      resources :post_versions, only: [:index, :show] do
         member do
           post :restore
           get :preview
+        end
+        collection do
+          get :diff
         end
       end
       collection do

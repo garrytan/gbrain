@@ -108,6 +108,55 @@ export interface ContextOption {
   is_global: boolean;
 }
 
+export interface VersionEntry {
+  id: number;
+  version_number: number;
+  sub_version: number;
+  display_version: string;
+  trigger: string;
+  title: string | null;
+  created_at: string;
+  generated_at: string | null;
+  duration_ms: number | null;
+  generation_tier: string | null;
+  initiated_by: string | null;
+  plan_summary: string | null;
+  plan_strategy: string | null;
+  plan_edits_count: number;
+  edit_log: Array<{ at: string; by_user_id: number; changed_fields: string[] }> | null;
+}
+
+export interface OriginSource {
+  role: string;
+  title: string | null;
+  author: string | null;
+  handle: string | null;
+  source_type: string | null;
+  source_url: string | null;
+  published_at: string | null;
+  text: string | null;
+}
+
+export interface PostOrigin {
+  bundle_type: string;
+  is_admin_created: boolean;
+  source_count: number;
+  sources: OriginSource[];
+  merges: Array<{
+    merged_at: string;
+    source_count: number;
+    bundle_type: string;
+  }>;
+}
+
+export interface VersionContent {
+  label: string;
+  title: string;
+  subtitle: string;
+  tldr: string;
+  body: string;
+}
+
 export interface WriterChatProps {
   post: PostContext;
   outline: Outline | null;
@@ -120,6 +169,9 @@ export interface WriterChatProps {
   streamUrl: string;
   backUrl: string;             // URL to go back to post edit page
   isJobRunning: boolean;
+  versions: VersionEntry[];
+  origin: PostOrigin | null;
+  postId: number;
   voiceSettings?: {
     postVoiceId: number | null;
     postContextId: number | null;

@@ -583,6 +583,72 @@ class Admin::PostsController < Admin::BaseController
       }
     }
 
+    # Version history for Plan/History pane
+    @post_context[:versions] = @post.post_versions
+      .select_for_list
+      .includes(:superseded_by_processing_run, :initiated_by_user)
+      .chronological
+      .map { |v|
+        pr = v.superseded_by_processing_run
+        {
+          id: v.id,
+          version_number: v.version_number,
+          sub_version: v.sub_version,
+          display_version: v.display_version,
+          trigger: v.snapshot_trigger,
+          title: v.try(:snapshot_title),
+          created_at: v.created_at.iso8601,
+          generated_at: v.generated_at&.iso8601,
+          duration_ms: pr&.duration_ms,
+          generation_tier: pr&.metadata&.dig("thinking_mode"),
+          initiated_by: v.initiated_by_user&.name,
+          plan_summary: v.try(:plan_summary_text),
+          plan_strategy: v.try(:plan_strategy_text),
+          plan_edits_count: v.try(:plan_edits_count_val) || 0,
+          edit_log: v.edit_log.presence
+        }
+      }
+
+    # Origin story — where did this post come from?
+    bundle = @post.content_bundle
+    if bundle
+      items = bundle.content_bundle_items.includes(:content_source).order(:id)
+
+      # Build rich source list with tweet text, author, URLs
+      sources = items.map { |item|
+        cs = item.content_source
+        next unless cs
+        # Extract @handle from source_url for tweets
+        handle = cs.source_url&.match(%r{x\.com/([^/]+)/})&.captures&.first
+        {
+          role: item.role,
+          title: cs.title,
+          author: cs.author,
+          handle: handle ? "@#{handle}" : nil,
+          source_type: cs.source_type,
+          source_url: cs.source_url,
+          published_at: cs.published_at&.iso8601,
+          text: cs.raw_content&.presence || cs.clean_content&.presence
+        }
+      }.compact
+
+      root_source = sources.find { |s| s[:role] == "root" }
+
+      @post_context[:origin] = {
+        bundle_type: bundle.bundle_type,
+        is_admin_created: root_source&.dig(:source_url)&.start_with?("admin://"),
+        source_count: items.count,
+        sources: sources,
+        merges: (bundle.respond_to?(:merged_bundles) ? bundle.merged_bundles.includes(:content_bundle_items) : []).map { |mb|
+          {
+            merged_at: mb.merged_at&.iso8601,
+            source_count: mb.content_bundle_items.count,
+            bundle_type: mb.bundle_type
+          }
+        }
+      }
+    end
+
     render layout: false
   end
 
@@ -600,21 +666,32 @@ class Admin::PostsController < Admin::BaseController
       return
     end
 
-    # Don't double-execute (content_locked? catches both PROCESSING_STATUSES and writer_step_N_of_M)
-    if @post.content_locked?
-      render json: { error: "Post is already being processed." }, status: :conflict
-      return
+    # Lock to prevent race condition from double-clicks creating duplicate versions
+    @post.with_lock do
+      # Don't double-execute (content_locked? catches both PROCESSING_STATUSES and writer_step_N_of_M)
+      if @post.content_locked?
+        render json: { error: "Post is already being processed." }, status: :conflict
+        return
+      end
+
+      # Snapshot before changes — preserve the plan and who initiated it
+      if @post.generated_at.present?
+        PostVersion.snapshot!(
+          @post,
+          trigger: "writer_chat",
+          initiated_by_user: current_user,
+          edit_plan: plan
+        )
+      end
+
+      # Queue the job
+      plan["user_id"] = current_user.id
+      @post.update!(
+        generation_status: :generating,
+        async_job_type: "writer_edit",
+        async_job_started_at: Time.current
+      )
     end
-
-    # Snapshot before changes
-    PostVersion.snapshot!(@post, trigger: "writer_chat") if @post.generated_at.present?
-
-    # Queue the job
-    @post.update!(
-      generation_status: :generating,
-      async_job_type: "writer_edit",
-      async_job_started_at: Time.current
-    )
 
     PostWriterJob.perform_later(
       @post.id,

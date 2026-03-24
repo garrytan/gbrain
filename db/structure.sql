@@ -1758,8 +1758,10 @@ CREATE TABLE public.post_versions (
     content_snapshot jsonb DEFAULT '{}'::jsonb NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
     edit_log jsonb DEFAULT '[]'::jsonb NOT NULL,
+    edit_plan jsonb,
     generated_at timestamp(6) without time zone,
     id BIGSERIAL PRIMARY KEY,
+    initiated_by_user_id bigint,
     post_id bigint NOT NULL,
     snapshot_trigger character varying NOT NULL,
     sub_version integer DEFAULT 0 NOT NULL,
@@ -3937,6 +3939,10 @@ CREATE UNIQUE INDEX index_post_notes_on_post_id_and_author_id ON public.post_not
 
 CREATE INDEX index_post_notes_on_resolved_by_id ON public.post_notes USING btree (resolved_by_id);
 
+-- Name: index_post_versions_on_initiated_by_user_id; Type: INDEX
+
+CREATE INDEX index_post_versions_on_initiated_by_user_id ON public.post_versions USING btree (initiated_by_user_id);
+
 -- Name: index_post_versions_on_post_id; Type: INDEX
 
 CREATE INDEX index_post_versions_on_post_id ON public.post_versions USING btree (post_id);
@@ -5119,6 +5125,11 @@ ALTER TABLE ONLY public.article_entity_mentions
 ALTER TABLE ONLY public.offices
     ADD CONSTRAINT fk_rails_532c598edd FOREIGN KEY (jurisdiction_id) REFERENCES public.jurisdictions(id);
 
+-- Name: post_versions fk_rails_54df3d69cc; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.post_versions
+    ADD CONSTRAINT fk_rails_54df3d69cc FOREIGN KEY (initiated_by_user_id) REFERENCES public.users(id);
+
 -- Name: content_sources fk_rails_55fd177c14; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.content_sources
@@ -6264,5 +6275,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260321160000')
 ,('20260321204447')
 ,('20260321235305')
+,('20260324045522')
 ;
 

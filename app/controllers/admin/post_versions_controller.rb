@@ -37,6 +37,32 @@ class Admin::PostVersionsController < Admin::BaseController
     end
   end
 
+  # GET /admin/posts/:post_id/post_versions/:id.json
+  def show
+    version = @post.post_versions.find(params[:id])
+    render json: {
+      id: version.id,
+      display_version: version.display_version,
+      trigger: version.snapshot_trigger,
+      created_at: version.created_at.iso8601,
+      initiated_by: version.initiated_by_user&.name,
+      title: version.content_snapshot["title"],
+      subtitle: version.content_snapshot["subtitle"],
+      tldr: version.content_snapshot.dig("structured_content", "tldr"),
+      body: version.content_snapshot.dig("structured_content", "body"),
+      channels: version.content_snapshot["channel_names"] || [],
+      edit_plan: version.edit_plan
+    }
+  end
+
+  # GET /admin/posts/:post_id/post_versions/diff.json?from=:id&to=:id
+  # "current" as an ID means the current post state
+  def diff
+    from_data = params[:from] == "current" ? current_post_content : version_content(params[:from])
+    to_data = params[:to] == "current" ? current_post_content : version_content(params[:to])
+    render json: { from: from_data, to: to_data }
+  end
+
   def preview
     # Build a read-only copy with version content overlaid.
     # Must keep id/permaslugs so route helpers in _show_body work.
@@ -67,6 +93,27 @@ class Admin::PostVersionsController < Admin::BaseController
 
   def set_version
     @version = @post.post_versions.find(params[:id])
+  end
+
+  def version_content(version_id)
+    v = @post.post_versions.find(version_id)
+    {
+      label: v.display_version,
+      title: v.content_snapshot["title"],
+      subtitle: v.content_snapshot["subtitle"],
+      tldr: v.content_snapshot.dig("structured_content", "tldr"),
+      body: v.content_snapshot.dig("structured_content", "body")
+    }
+  end
+
+  def current_post_content
+    {
+      label: "Current",
+      title: @post.title,
+      subtitle: @post.subtitle,
+      tldr: @post.tldr,
+      body: @post.structured_content&.dig("body")
+    }
   end
 
   # Build a snapshot-like hash from the current post state (for diffing against)

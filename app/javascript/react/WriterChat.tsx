@@ -3,13 +3,14 @@ import { mountReactComponent } from './shared/reactMount';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { parseSSEChunk, StreamingMessage, streamingReducer, INITIAL_STREAMING_STATE } from './shared/chatUtils';
-import { WriterChatProps, PostContext, EditPlan, EditNote, Message, VoiceOption, ContextOption } from './writer-chat/types';
+import { WriterChatProps, PostContext, EditPlan, EditNote, Message, VoiceOption, ContextOption, VersionEntry, PostOrigin } from './writer-chat/types';
 import { PROCESSING_STATUSES } from './types';
 import { Spinner, TabButton } from './writer-chat/shared';
 import { DraftPreview } from './writer-chat/DraftPreview';
 import { ResearchView } from './writer-chat/ResearchView';
 import { OutlineView } from './writer-chat/OutlineView';
-import { EditNotesView } from './writer-chat/EditPlanView';
+import { PlanHistoryView } from './writer-chat/PlanHistoryView';
+import { VersionModal } from './writer-chat/VersionModal';
 import { ResizableDivider } from './writer-chat/ResizableDivider';
 
 // Check if a generation_status means a job is actively running.
@@ -34,6 +35,9 @@ function WriterChat({
   streamUrl,
   backUrl,
   isJobRunning: initialJobRunning,
+  versions: initialVersions,
+  origin,
+  postId,
   voiceSettings,
 }: WriterChatProps) {
   // ─── Helpers ───
@@ -63,6 +67,8 @@ function WriterChat({
   const [selectedVoiceId, setSelectedVoiceId] = useState<number | null>(voiceSettings?.overrideVoiceId ?? voiceSettings?.postVoiceId ?? null);
   const [selectedContextId, setSelectedContextId] = useState<number | null>(voiceSettings?.overrideContextId ?? voiceSettings?.postContextId ?? null);
   const settingsRef = useRef<HTMLDivElement>(null);
+  const [versions, setVersions] = useState<VersionEntry[]>(initialVersions);
+  const [versionModal, setVersionModal] = useState<{ versionId: number; mode: 'view' | 'compare' } | null>(null);
 
   // ─── Slash command state ───
   const SLASH_COMMANDS = [
@@ -314,11 +320,15 @@ function WriterChat({
   }, [inputValue, streaming.isStreaming, jobRunning, streamUrl, csrfToken, conversationId]);
 
   // ─── Execute plan ───
+  // Track when execution was initiated so polling ignores stale terminal statuses
+  const executeInitiatedAtRef = useRef<number>(0);
+
   const handleExecute = useCallback(async () => {
     if (!editPlan || jobRunning) return;
 
     setJobRunning(true);
     setActiveTab('notes'); // Show progress in Edit Plan tab
+    executeInitiatedAtRef.current = Date.now();
 
     try {
       const resp = await fetch(executeUrl, {
@@ -336,6 +346,7 @@ function WriterChat({
           // Already running — keep jobRunning true and let polling handle it
           return;
         }
+        executeInitiatedAtRef.current = 0;
         setJobRunning(false);
         dispatch({ type: 'ERROR', message: data.error || 'Failed to start regeneration' });
         return;
@@ -344,6 +355,7 @@ function WriterChat({
       setJobStartMs(Date.now());
       // Stay in Writer Chat — polling useEffect below will track progress
     } catch {
+      executeInitiatedAtRef.current = 0;
       setJobRunning(false);
     }
   }, [editPlan, jobRunning, executeUrl, csrfToken]);
@@ -390,8 +402,15 @@ function WriterChat({
 
         // Job complete — only stop on explicit terminal statuses.
         // Don't stop on 'pending'/'manual' which may appear briefly before the job transitions.
+        // Guard: ignore stale terminal statuses within 5s of execute click.
+        // The race: we click Execute, setJobRunning(true), poll fires immediately,
+        // but the POST hasn't committed yet so the server returns the OLD status ('generated').
         const TERMINAL_STATUSES = ['generated', 'edited', 'failed'];
-        if (TERMINAL_STATUSES.includes(data.status)) {
+        const msSinceExecute = executeInitiatedAtRef.current > 0
+          ? Date.now() - executeInitiatedAtRef.current : Infinity;
+        const isStaleTerminal = TERMINAL_STATUSES.includes(data.status) && msSinceExecute < 5000;
+        if (TERMINAL_STATUSES.includes(data.status) && !isStaleTerminal) {
+          executeInitiatedAtRef.current = 0;
           setJobRunning(false);
           if (data.status === 'generated' || data.status === 'edited') {
             // Mark all edits as done
@@ -856,9 +875,9 @@ function WriterChat({
           <TabButton
             active={activeTab === 'notes'}
             onClick={() => setActiveTab('notes')}
-            badge={editPlan ? editPlan.edits.length : undefined}
+            badge={editPlan ? editPlan.edits.length : (versions.length > 0 ? versions.length : undefined)}
           >
-            Edit Plan
+            Plan / History
           </TabButton>
         </div>
 
@@ -867,7 +886,17 @@ function WriterChat({
           {activeTab === 'draft' && <DraftPreview post={post} />}
           {activeTab === 'research' && <ResearchView research={research} />}
           {activeTab === 'outline' && <OutlineView outline={outline} />}
-          {activeTab === 'notes' && <EditNotesView plan={editPlan} />}
+          {activeTab === 'notes' && (
+            <PlanHistoryView
+              plan={editPlan}
+              versions={versions}
+              origin={origin}
+              postId={postId}
+              csrfToken={csrfToken}
+              onViewVersion={(id) => setVersionModal({ versionId: id, mode: 'view' })}
+              onCompareVersion={(id) => setVersionModal({ versionId: id, mode: 'compare' })}
+            />
+          )}
         </div>
 
         {/* Bottom action bar */}
@@ -931,6 +960,18 @@ function WriterChat({
         </div>
       </div>
       </div>{/* end split pane container */}
+
+      {/* Version modal */}
+      {versionModal && (
+        <VersionModal
+          versionId={versionModal.versionId}
+          mode={versionModal.mode}
+          versions={versions}
+          postId={postId}
+          csrfToken={csrfToken}
+          onClose={() => setVersionModal(null)}
+        />
+      )}
 
       {/* Help modal */}
       {showHelp && (
@@ -1061,6 +1102,25 @@ function mountWriterChat() {
       streamUrl: `/chat/conversations/${conversationId}/messages/stream`,
       backUrl: container.dataset.editUrl || '',
       isJobRunning: isActiveProcessing(postData.generation_status),
+      versions: (postData.versions || []).map((v: Record<string, unknown>) => ({
+        id: v.id,
+        version_number: v.version_number,
+        sub_version: v.sub_version,
+        display_version: v.display_version,
+        trigger: v.trigger,
+        title: v.title,
+        created_at: v.created_at,
+        generated_at: v.generated_at,
+        duration_ms: v.duration_ms,
+        generation_tier: v.generation_tier,
+        initiated_by: v.initiated_by,
+        plan_summary: v.plan_summary,
+        plan_strategy: v.plan_strategy,
+        plan_edits_count: v.plan_edits_count || 0,
+        edit_log: v.edit_log,
+      })),
+      origin: postData.origin || null,
+      postId: postData.id,
       voiceSettings: (postData.available_voices || postData.available_contexts) ? {
         postVoiceId: postData.writing_voice_id || null,
         postContextId: postData.writing_context_id || null,

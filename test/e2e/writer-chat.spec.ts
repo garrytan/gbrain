@@ -50,6 +50,27 @@ test.describe('Writer Chat', () => {
     }
   });
 
+  test('Plan / History tab loads and shows origin or empty state', async ({ page }) => {
+    await signInAsAdmin(page);
+    await page.goto(`/admin/posts/${POST_SLUG}/writer_chat`);
+
+    const url = page.url();
+    if (url.includes('writer_chat')) {
+      const writerChat = page.locator('[data-react-component="WriterChat"]');
+      await expect(writerChat).toHaveAttribute('data-react-mounted', 'true', { timeout: 10000 });
+
+      // Click Plan / History tab
+      const planTab = page.getByText('Plan / History');
+      await expect(planTab).toBeVisible({ timeout: 5000 });
+      await planTab.click();
+
+      // Should show either origin data or "No history yet" empty state
+      const hasOrigin = await page.getByText('Origin').isVisible().catch(() => false);
+      const hasEmptyState = await page.getByText('No history yet').isVisible().catch(() => false);
+      expect(hasOrigin || hasEmptyState).toBeTruthy();
+    }
+  });
+
   test('Writer Chat button visible on admin bar for generated posts', async ({ page }) => {
     await signInAsAdmin(page);
     await page.goto(`/posts/${POST_SLUG}`);
