@@ -48,13 +48,20 @@
     </div>
   </div>
 
-  <%# ─── Scan Selector Pills ─── %>
-  <% if @recent_scans.any? %>
+  <%# ─── Day Selector Pills (one per day, links to latest scan) ─── %>
+  <% if @scan_day_groups.any? %>
     <div class="scan-selector">
-      <% @recent_scans.each do |scan| %>
+      <% @scan_day_groups.each do |date, scan| %>
+        <% day_label = if date == Date.current
+             "Today"
+           elsif date == Date.yesterday
+             "Yesterday"
+           else
+             date.strftime("%b %-d")
+           end %>
         <%= link_to admin_story_finder_path(scan_id: scan.id, channel_id: params[:channel_id]),
               class: "scan-pill #{'active' if scan == @selected_scan}" do %>
-          <%= scan.created_at.strftime("%b %d %-I:%M%P") %> &middot; <%= scan.article_count || 0 %>a <%= scan.cluster_count || 0 %>c
+          <%= day_label %> &middot; <%= scan.article_count || 0 %>a <%= scan.cluster_count || 0 %>c
         <% end %>
       <% end %>
     </div>

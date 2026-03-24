@@ -15,6 +15,9 @@
      data-cluster-brief="<%= cluster.editorial_brief %>">
   <div class="flex items-start justify-between gap-3 mb-2">
     <div class="flex items-center gap-2">
+      <% if show_channel && cluster.channel %>
+        <span class="channel-badge-prominent"><%= cluster.channel.display_name %></span>
+      <% end %>
       <% if new_badge == "new" %>
         <span class="new-badge">New</span>
       <% elsif new_badge == "developing" %>
@@ -26,9 +29,6 @@
         <div class="text-xs text-muted">
           <% if cluster.angle.present? %><%= cluster.angle %> &middot; <% end %>
           <%= cluster.article_ids.length %> sources
-          <% if show_channel && cluster.channel %>
-            &middot; <span class="channel-badge"><%= cluster.channel.display_name %></span>
-          <% end %>
         </div>
       </div>
     </div>
@@ -41,7 +41,7 @@
   </div>
 
   <% if cluster.why_interesting.present? %>
-    <p class="text-xs" style="color: var(--color-earth-light); margin-bottom: 8px;"><%= cluster.why_interesting %></p>
+    <p style="font-size: 13px; color: var(--color-earth-light); margin-bottom: 8px;"><%= cluster.why_interesting %></p>
   <% end %>
 
   <%# Evidence preview (deduplicated by URL) %>

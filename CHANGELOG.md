@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.9.1] - 2026-03-24
+
+### Fixed
+- **Story Finder day-grouped navigation** — scan selector pills now show "Today", "Yesterday", "Mar 22" instead of confusing individual scan timestamps. One pill per day, linking to the latest scan. Preserves `scan_id` deep links from digest emails.
+- **Story Finder topic clarity** — channel badge promoted from tiny 10px metadata pill to first element in cluster card header with prominent earth-dark styling. Admins can instantly see what topic each story is about.
+- **Story Finder badge comparison** — new/developing badges now compare day-over-day instead of scan-over-scan, giving meaningful freshness indicators.
+
+### Changed
+- **Cluster card readability** — `why_interesting` text bumped from 12px to 13px for better readability on both Story Finder and channel pages.
+
 ## [1.27.9.0] - 2026-03-24
 
 ### Added

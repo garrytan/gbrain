@@ -118,8 +118,8 @@ gem "resend"
 gem "paper_trail"              # Version tracking for WritingVoice, WritingContext
 gem "maxminddb"               # GeoIP lookup (MaxMind GeoLite2-City)
 
-# Error tracking + structured logging (git master for :logger patch + Rails log subscribers)
-gem "sentry-ruby", github: "getsentry/sentry-ruby", glob: "sentry-ruby/**/*.gemspec"
-gem "sentry-rails", github: "getsentry/sentry-ruby", glob: "sentry-rails/**/*.gemspec"
+# Error tracking + structured logging
+gem "sentry-ruby", "~> 6.5"
+gem "sentry-rails", "~> 6.5"
 
 gem "mission_control-jobs", "~> 1.1"

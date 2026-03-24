@@ -289,7 +289,7 @@
   .channel-filter a:hover { color: var(--color-earth); background: var(--color-fog-dark); }
   .channel-filter a.active { background: var(--color-earth-dark); color: #fff; }
 
-  /* Channel badge */
+  /* Channel badge (subtle, used in metadata lines) */
   .channel-badge {
     display: inline-block;
     font-size: 10px;
@@ -298,6 +298,18 @@
     background: var(--color-fog);
     color: var(--color-water);
     font-weight: 500;
+  }
+
+  /* Channel badge prominent (topic label at top of cluster card) */
+  .channel-badge-prominent {
+    display: inline-block;
+    font-size: 11px;
+    padding: 2px 8px;
+    border-radius: 8px;
+    background: var(--color-earth-dark);
+    color: #fff;
+    font-weight: 500;
+    flex-shrink: 0;
   }
 
   /* Freshness badges */
