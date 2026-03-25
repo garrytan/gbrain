@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.10.0] - 2026-03-24
+
+### Added
+- **Linked email conflict → merge redirect** — when an admin enters an email in the Linked Emails form that belongs to another user, auto-redirects to the account merge page with the correct merge direction (conflict user absorbed, current user survives) and merge preview pre-loaded
+
 ## [1.27.9.1] - 2026-03-24
 
 ### Fixed

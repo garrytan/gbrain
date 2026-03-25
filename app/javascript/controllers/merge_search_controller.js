@@ -8,12 +8,18 @@ import { Controller } from "@hotwired/stimulus"
 //       ▼
 //   Click result → POST merge_preview → loads Turbo Frame
 //
+// Prefill flow (from linked email conflict redirect):
+//   connect() → prefillValue set → auto-load preview
+//
 export default class extends Controller {
   static targets = ["input", "results"]
-  static values = { url: String, previewUrl: String }
+  static values = { url: String, previewUrl: String, prefill: String }
 
   connect() {
     this.debounceTimer = null
+    if (this.hasPrefillValue && this.prefillValue) {
+      this.loadPreview(this.prefillValue)
+    }
   }
 
   disconnect() {
@@ -78,6 +84,11 @@ export default class extends Controller {
 
   async selectTarget(event) {
     const targetId = event.currentTarget.dataset.targetId
+    this.resultsTarget.innerHTML = ""
+    await this.loadPreview(targetId)
+  }
+
+  async loadPreview(targetId) {
     this.resultsTarget.innerHTML = `<div class="text-sm text-slate-400 py-2">Loading preview...</div>`
 
     const csrfToken = document.querySelector("meta[name=csrf-token]")?.content

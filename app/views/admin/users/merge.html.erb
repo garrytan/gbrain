@@ -10,7 +10,7 @@
   </p>
 
   <%# Target user search %>
-  <div class="card p-4 mb-4" data-controller="merge-search" data-merge-search-url-value="<%= search_admin_users_path %>" data-merge-search-preview-url-value="<%= merge_preview_admin_user_path(@user) %>">
+  <div class="card p-4 mb-4" data-controller="merge-search" data-merge-search-url-value="<%= search_admin_users_path %>" data-merge-search-preview-url-value="<%= merge_preview_admin_user_path(@user) %>" <%= "data-merge-search-prefill-value=\"#{params[:target_id].to_i}\"".html_safe if params[:target_id].present? %>>
     <label class="block text-sm font-medium mb-2">Search for target user (survives)</label>
     <input type="text"
            class="form-input w-full max-w-md"
