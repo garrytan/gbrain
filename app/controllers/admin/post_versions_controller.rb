@@ -89,6 +89,13 @@ class Admin::PostVersionsController < Admin::BaseController
     @post = Post.find_by_slug_or_permaslug(params[:post_id])
     @post ||= Post.find_by(id: params[:post_id]) if params[:post_id].match?(/\A\d+\z/)
     raise ActiveRecord::RecordNotFound, "Post not found" unless @post
+    raise ActiveRecord::RecordNotFound, "Post not found" unless posts_scope.exists?(id: @post.id)
+  end
+
+  def posts_scope
+    scope = Post.where(newsroom: Current.newsroom)
+    scope = scope.where(author: current_user) if current_newsroom_membership&.author?
+    scope
   end
 
   def set_version

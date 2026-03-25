@@ -190,6 +190,55 @@ class AdminNewsroomSecurityTest < ActionDispatch::IntegrationTest
     end
   end
 
+  # ── Bug 4: StoriesController cross-newsroom post attachment ──────────
+  #
+  # add_post, remove_post, set_representative use Post.find(params[:post_id])
+  # without newsroom scope. An admin in GL can attach/remove an RA post.
+
+  test "cannot add a post from another newsroom to a story" do
+    story = Story.create!(title: "GL Story", status: "draft")
+    switch_to_newsroom(@gl)
+
+    post add_post_admin_story_path(story), params: { post_id: @ra_post.id }
+    assert_response :not_found
+
+    assert_not story.posts.exists?(id: @ra_post.id)
+  end
+
+  test "cannot remove a post from another newsroom from a story" do
+    story = Story.create!(title: "GL Story", status: "draft")
+    story.add_post!(@ra_post) # Directly add for test setup
+    switch_to_newsroom(@gl)
+
+    delete remove_post_admin_story_path(story), params: { post_id: @ra_post.id }
+    assert_response :not_found
+
+    assert story.posts.exists?(id: @ra_post.id), "RA post should still be in story"
+  end
+
+  test "cannot set representative post from another newsroom" do
+    story = Story.create!(title: "GL Story", status: "draft")
+    story.add_post!(@gl_post)
+    switch_to_newsroom(@gl)
+
+    patch set_representative_admin_story_path(story), params: { post_id: @ra_post.id }
+    assert_response :not_found
+
+    story.reload
+    assert_not_equal @ra_post, story.representative_post
+  end
+
+  # ── Bug 5: PostVersionsController cross-newsroom access ────────────
+  #
+  # set_post loads by slug/id without newsroom scope check.
+
+  test "cannot view post versions from another newsroom" do
+    switch_to_newsroom(@gl)
+
+    get admin_post_post_versions_path(@ra_post)
+    assert_response :not_found
+  end
+
   private
 
   def sign_in_as(user)
