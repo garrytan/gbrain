@@ -220,8 +220,6 @@ class OutreachPromptBuilder
       4. Sign off:
          -g
          Founder, garryslist.org
-
-         PS here's the link if you want to change how often I email you: garryslist.org/account
     SECTION
   end
 

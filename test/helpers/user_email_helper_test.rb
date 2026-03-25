@@ -407,10 +407,10 @@ class UserEmailHelperTest < ActionView::TestCase
       Check this out: **CAHSR Just Got Another $3.1B**
       garryslist.org/posts/cahsr-funding
 
+      Check your account settings: garryslist.org/account
+
       -Garry
       Founder, garryslist.org
-
-      PS here's the link to change how often I email you: garryslist.org/account
     EMAIL
 
     html = body_to_html(body, magic_link_urls: magic)

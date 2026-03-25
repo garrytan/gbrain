@@ -229,8 +229,6 @@ email_digest:
     -{{author_name}}
     Founder, garryslist.org
 
-    PS here's the link if you want to change how often I email you: {{preferences_url}}
-
     ## Example emails
 
     These show the voice, format, and length you're targeting. SHORT. Like typing on a phone.
@@ -269,7 +267,6 @@ email_digest:
     -Garry
     Founder, garryslist.org
 
-    PS here's the link if you want to change how often I email you: https://garryslist.org/account
 
     **EXAMPLE 2** (education-focused user, teacher, no question, ~120 words):
 
@@ -301,5 +298,3 @@ email_digest:
 
     -Garry
     Founder, garryslist.org
-
-    PS here's the link if you want to change how often I email you: https://garryslist.org/account

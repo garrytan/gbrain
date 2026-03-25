@@ -61,6 +61,20 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes system, "-Garry"
   end
 
+  test "tool schema does not instruct LLM to generate preferences footer" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    result = builder.build
+
+    tool = result[:tool]
+    body_description = tool[:input_schema][:properties][:body][:description]
+
+    # The mailer layout already adds an unsubscribe/account link footer.
+    # The LLM should not be instructed to generate a duplicate.
+    refute_includes body_description, "preferences_url"
+    refute_includes body_description, "change how often"
+    refute_includes body_description, "PS here"
+  end
+
   test "system prompt bans chatty openers instead of suggesting them" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]

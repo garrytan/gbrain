@@ -22,7 +22,7 @@ class DigestPromptBuilder
       type: "object",
       properties: {
         subject: { type: "string", description: "Email subject line - punchy, specific, names a person or issue" },
-        body: { type: "string", description: "Full email body in plain text with [link](url) and {{media:ID}} notation. MUST end with exactly: '-Garry\\nFounder, garryslist.org\\n\\nPS here\\'s the link if you want to change how often I email you: [preferences_url]'. Never omit the sign-off. No em dashes." },
+        body: { type: "string", description: "Full email body in plain text with [link](url) and {{media:ID}} notation. MUST end with exactly: '-Garry\\nFounder, garryslist.org'. Never omit the sign-off. No em dashes." },
         personal_references: {
           type: "object",
           description: "What personal details about this user you referenced in the email. This is used to avoid repeating the same personal touches in future emails.",

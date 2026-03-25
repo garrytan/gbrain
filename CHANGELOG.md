@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.11.0] - 2026-03-24
+
+### Fixed
+- **Remove duplicate PS preferences footer from digest and outreach emails** — the LLM was instructed to generate a "PS here's the link to change how often I email you" footer, but the mailer layout already adds an unsubscribe link. Removed from prompt builders, WritingContext example emails (via migration), and test fixtures. Added regression tests to prevent re-addition.
+
 ## [1.27.10.0] - 2026-03-24
 
 ### Added

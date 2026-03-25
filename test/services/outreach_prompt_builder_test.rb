@@ -87,7 +87,16 @@ class OutreachPromptBuilderTest < ActiveSupport::TestCase
     assert result[:system].include?("Accept Email")
     assert result[:system].include?("150-300 words")
     assert result[:system].include?("garryslist.org/chat")
-    assert result[:system].include?("garryslist.org/account")
+  end
+
+  test "accept prompt does not instruct LLM to generate preferences footer" do
+    result = OutreachPromptBuilder.new(user: @user, step: "accept").build
+
+    # The mailer layout already adds an unsubscribe/account link footer.
+    # The LLM should not be instructed to generate a duplicate.
+    refute_includes result[:system], "change how often"
+    refute_includes result[:system], "preferences_url"
+    refute_includes result[:system], "PS here"
   end
 
   test "reject prompt is brief with no explanation" do
