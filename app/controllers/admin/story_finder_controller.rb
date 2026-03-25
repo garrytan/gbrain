@@ -33,9 +33,9 @@ module Admin
       # Skip same-day scans to get meaningful day-over-day comparison.
       if @selected_scan
         selected_date = @selected_scan.created_at.in_time_zone(Time.zone).to_date
-        @previous_scan = @recent_scans.detect do |s|
-          s.created_at.in_time_zone(Time.zone).to_date < selected_date
-        end
+        @previous_scan = NewsScan.complete.where(channel_id: nil)
+          .where(created_at: ...selected_date.in_time_zone(Time.zone).beginning_of_day)
+          .recent.first
         @previous_article_id_sets = if @previous_scan
           @previous_scan.news_scan_clusters.visible.pluck(:article_ids)
         else
