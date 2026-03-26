@@ -157,10 +157,61 @@ echo "  ($(( SECONDS - STEP_START ))s)"
 echo ""
 
 # ─── Step 9: Restore prod backup ─────────────────────────────
-echo "▶ Restoring latest production backup..."
+echo "▶ Restoring latest production backup (lite)..."
 STEP_START=$SECONDS
-CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]"
+CONFIRM_RESTORE=1 bin/rails "db:backup:restore_lite[latest,prod]"
 echo "  ($(( SECONDS - STEP_START ))s)"
+echo ""
+
+# ─── Step 9b: Load recent posts from full backup cache ────────
+# Skip if posts table already has data (e.g., restore_lite fell back to full backup)
+DB_NAME="garryslist_development_$WORKSPACE_NAME"
+EXISTING_POSTS=$(psql -d "$DB_NAME" -tAc "SELECT count(*) FROM posts" 2>/dev/null)
+EXISTING_POSTS=${EXISTING_POSTS:-0}
+
+if [ "$EXISTING_POSTS" -gt 0 ]; then
+  echo "▶ Posts table already has $EXISTING_POSTS rows (full backup was restored) — skipping post-loading"
+else
+  CACHE_DIR="$HOME/.garryslist_cache/prod_db_cache"
+  # Find the largest .sql file in cache — the full backup (~1GB) vs any lite/dev backups
+  FULL_BACKUP=$(ls -S "$CACHE_DIR"/*.sql 2>/dev/null | head -1)
+  # Only use if it's larger than 500MB (confirms it's a full backup, not a lite one)
+  if [ -n "$FULL_BACKUP" ]; then
+    BACKUP_SIZE=$(stat -f%z "$FULL_BACKUP" 2>/dev/null || stat --printf="%s" "$FULL_BACKUP" 2>/dev/null)
+    if [ "$BACKUP_SIZE" -lt 524288000 ]; then
+      FULL_BACKUP=""
+    fi
+  fi
+  if [ -n "$FULL_BACKUP" ]; then
+    echo "▶ Loading 50 recent posts from cached full backup..."
+    STEP_START=$SECONDS
+
+    # Restore only posts table data from the full backup into the lite DB
+    # --disable-triggers needed because search_vector trigger references functions
+    # that may not exist in the lite DB
+    pg_restore --data-only --table=posts --no-owner --no-privileges --disable-triggers \
+      -d "$DB_NAME" "$FULL_BACKUP" 2>/dev/null
+
+    # Keep only the 50 most recent published posts (homepage needs published posts for stories)
+    # If no published posts exist, fall back to 50 most recent by created_at
+    PUBLISHED=$(psql -d "$DB_NAME" -tAc "SELECT count(*) FROM posts WHERE status = 'published'" 2>/dev/null)
+    PUBLISHED=${PUBLISHED:-0}
+    if [ "$PUBLISHED" -gt 0 ]; then
+      psql -d "$DB_NAME" -c \
+        "DELETE FROM posts WHERE id NOT IN (SELECT id FROM posts WHERE status = 'published' ORDER BY created_at DESC LIMIT 50)" \
+        2>/dev/null
+    else
+      psql -d "$DB_NAME" -c \
+        "DELETE FROM posts WHERE id NOT IN (SELECT id FROM posts ORDER BY created_at DESC LIMIT 50)" \
+        2>/dev/null
+    fi
+
+  POST_COUNT=$(psql -d "$DB_NAME" -tAc "SELECT count(*) FROM posts" 2>/dev/null)
+  echo "  Loaded $POST_COUNT posts ($(( SECONDS - STEP_START ))s)"
+else
+  echo "▶ No cached full backup found — skipping post loading (posts table will be empty)"
+  fi
+fi
 echo ""
 
 # ─── Step 10: Migrate (bring restored DB to branch HEAD) ─────

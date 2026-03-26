@@ -5,9 +5,9 @@ require "fileutils"
 # Local cache for S3 database backups, shared across all worktrees.
 #
 # Flow:
-#   fetch(s3_client:, bucket:, s3_key:, filename:, local_dir:)
+#   fetch(s3_client:, bucket:, s3_key:, filename:, local_dir:, subdir: nil)
 #     │
-#     ├─ cache_dir/{filename} exists?
+#     ├─ cache_dir/{subdir}/{filename} exists?
 #     │   ├─ YES → skip S3 download
 #     │   └─ NO  → download to {filename}.downloading → atomic rename
 #     │
@@ -24,9 +24,11 @@ module BackupCache
 
     # Downloads a backup from S3 (or uses cached copy) and places it in local_dir.
     # Returns the local file path ready for pg_restore.
-    def fetch(s3_client:, bucket:, s3_key:, filename:, local_dir:)
-      FileUtils.mkdir_p(cache_dir)
-      cached_path = File.join(cache_dir, filename)
+    # Use subdir: "lite" for lite backups (cached separately from full backups).
+    def fetch(s3_client:, bucket:, s3_key:, filename:, local_dir:, subdir: nil)
+      target_cache_dir = subdir ? File.join(cache_dir, subdir) : cache_dir
+      FileUtils.mkdir_p(target_cache_dir)
+      cached_path = File.join(target_cache_dir, filename)
       downloading_path = "#{cached_path}.downloading"
       local_path = File.join(local_dir.to_s, filename)
 
@@ -64,10 +66,11 @@ module BackupCache
 
     # Lists all cached backup files with sizes.
     # Returns array of { filename:, size_bytes:, cached_at: }
-    def list
-      return [] unless Dir.exist?(cache_dir)
+    def list(subdir: nil)
+      target_dir = subdir ? File.join(cache_dir, subdir) : cache_dir
+      return [] unless Dir.exist?(target_dir)
 
-      Dir.glob(File.join(cache_dir, "*.sql")).sort_by { |f| File.mtime(f) }.reverse.map do |path|
+      Dir.glob(File.join(target_dir, "*.sql")).sort_by { |f| File.mtime(f) }.reverse.map do |path|
         {
           filename: File.basename(path),
           size_bytes: File.size(path),
@@ -81,7 +84,8 @@ module BackupCache
       return 0 unless Dir.exist?(cache_dir)
 
       total = 0
-      Dir.glob(File.join(cache_dir, "*")).each do |path|
+      Dir.glob(File.join(cache_dir, "**", "*")).each do |path|
+        next unless File.file?(path)
         total += File.size(path)
         File.delete(path)
       end
