@@ -29,14 +29,14 @@ Print "Test framework detected: {name} ({N} existing tests). Skipping bootstrap.
 Read 2-3 existing test files to learn conventions (naming, imports, assertion style, setup patterns).
 Store conventions as prose context for use in Phase 8e.5 or Step 3.4. **Skip the rest of bootstrap.**
 
-**If BOOTSTRAP_DECLINED** appears: Print "Test bootstrap previously declined ,  skipping." **Skip the rest of bootstrap.**
+**If BOOTSTRAP_DECLINED** appears: Print "Test bootstrap previously declined — skipping." **Skip the rest of bootstrap.**
 
 **If NO runtime detected** (no config files found): Use AskUserQuestion:
 "I couldn't detect your project's language. What runtime are you using?"
 Options: A) Node.js/TypeScript B) Ruby/Rails C) Python D) Go E) Rust F) PHP G) Elixir H) This project doesn't need tests.
 If user picks H → write \`.gstack/no-test-bootstrap\` and continue without tests.
 
-**If runtime detected but no test framework ,  bootstrap:**
+**If runtime detected but no test framework — bootstrap:**
 
 ### B2. Research best practices
 
@@ -61,9 +61,9 @@ If WebSearch is unavailable, use this built-in knowledge table:
 
 Use AskUserQuestion:
 "I detected this is a [Runtime/Framework] project with no test framework. I researched current best practices. Here are the options:
-A) [Primary] ,  [rationale]. Includes: [packages]. Supports: unit, integration, smoke, e2e
-B) [Alternative] ,  [rationale]. Includes: [packages]
-C) Skip ,  don't set up testing right now
+A) [Primary] — [rationale]. Includes: [packages]. Supports: unit, integration, smoke, e2e
+B) [Alternative] — [rationale]. Includes: [packages]
+C) Skip — don't set up testing right now
 RECOMMENDATION: Choose A because [reason based on project context]"
 
 If user picks C → write \`.gstack/no-test-bootstrap\`. Tell user: "If you change your mind later, delete \`.gstack/no-test-bootstrap\` and re-run." Continue without tests.
@@ -85,7 +85,7 @@ Generate 3-5 real tests for existing code:
 
 1. **Find recently changed files:** \`git log --since=30.days --name-only --format="" | sort | uniq -c | sort -rn | head -10\`
 2. **Prioritize by risk:** Error handlers > business logic with conditionals > API endpoints > pure functions
-3. **For each file:** Write one test that tests real behavior with meaningful assertions. Never \`expect(x).toBeDefined()\` :  test what the code DOES.
+3. **For each file:** Write one test that tests real behavior with meaningful assertions. Never \`expect(x).toBeDefined()\` — test what the code DOES.
 4. Run each test. Passes → keep. Fails → fix once. Still fails → delete silently.
 5. Generate at least 1 test, cap at 5.
 
@@ -108,21 +108,21 @@ ls -d .github/ 2>/dev/null && echo "CI:github"
 ls .gitlab-ci.yml .circleci/ bitrise.yml 2>/dev/null
 \`\`\`
 
-If \`.github/\` exists (or no CI detected )  default to GitHub Actions):
+If \`.github/\` exists (or no CI detected — default to GitHub Actions):
 Create \`.github/workflows/test.yml\` with:
 - \`runs-on: ubuntu-latest\`
 - Appropriate setup action for the runtime (setup-node, setup-ruby, setup-python, etc.)
 - The same test command verified in B5
 - Trigger: push + pull_request
 
-If non-GitHub CI detected → skip CI generation with note: "Detected {provider} .  CI pipeline generation supports GitHub Actions only. Add test step to your existing pipeline manually."
+If non-GitHub CI detected → skip CI generation with note: "Detected {provider} — CI pipeline generation supports GitHub Actions only. Add test step to your existing pipeline manually."
 
 ### B6. Create TESTING.md
 
 First check: If TESTING.md already exists → read it and update/append rather than overwriting. Never destroy existing content.
 
 Write TESTING.md with:
-- Philosophy: "100% test coverage is the key to great vibe coding. Tests let you move fast, trust your instincts, and ship with confidence ,  without them, vibe coding is just yolo coding. With tests, it's a superpower."
+- Philosophy: "100% test coverage is the key to great vibe coding. Tests let you move fast, trust your instincts, and ship with confidence — without them, vibe coding is just yolo coding. With tests, it's a superpower."
 - Framework name and version
 - How to run tests (the verified command from B5)
 - Test layers: Unit tests (what, where, when), Integration tests, Smoke tests, E2E tests
@@ -136,7 +136,7 @@ Append a \`## Testing\` section:
 - Run command and test directory
 - Reference to TESTING.md
 - Test expectations:
-  - 100% test coverage is the goal ,  tests make vibe coding safe
+  - 100% test coverage is the goal — tests make vibe coding safe
   - When writing new functions, write a corresponding test
   - When fixing a bug, write a regression test
   - When adding error handling, write a test that triggers the error
@@ -183,9 +183,9 @@ function generateTestCoverageAuditInner(mode: CoverageAuditMode): string {
 
   // ── Intro (mode-specific) ──
   if (mode === 'ship') {
-    sections.push(`100% coverage is the goal ,  every untested path is a path where bugs hide and vibe coding becomes yolo coding. Evaluate what was ACTUALLY coded (from the diff), not what was planned.`);
+    sections.push(`100% coverage is the goal — every untested path is a path where bugs hide and vibe coding becomes yolo coding. Evaluate what was ACTUALLY coded (from the diff), not what was planned.`);
   } else if (mode === 'plan') {
-    sections.push(`100% coverage is the goal. Evaluate every codepath in the plan and ensure the plan includes tests for each one. If the plan is missing tests, add them .  the plan should be complete enough that implementation includes full test coverage from the start.`);
+    sections.push(`100% coverage is the goal. Evaluate every codepath in the plan and ensure the plan includes tests for each one. If the plan is missing tests, add them — the plan should be complete enough that implementation includes full test coverage from the start.`);
   } else {
     sections.push(`100% coverage is the goal. Evaluate every codepath changed in the diff and identify test gaps. Gaps become INFORMATIONAL findings that follow the Fix-First flow.`);
   }
@@ -196,7 +196,7 @@ function generateTestCoverageAuditInner(mode: CoverageAuditMode): string {
 
 Before analyzing coverage, detect the project's test framework:
 
-1. **Read CLAUDE.md** :  look for a \`## Testing\` section with test command and framework name. If found, use that as the authoritative source.
+1. **Read CLAUDE.md** — look for a \`## Testing\` section with test command and framework name. If found, use that as the authoritative source.
 2. **If CLAUDE.md has no testing section, auto-detect:**
 
 \`\`\`bash
@@ -230,10 +230,10 @@ Store this number for the PR body.`);
   const traceSource = mode === 'plan'
     ? `**Step 1. Trace every codepath in the plan:**
 
-Read the plan document. For each new feature, service, endpoint, or component described, trace how data will flow through the code ,  don't just list planned functions, actually follow the planned execution:`
+Read the plan document. For each new feature, service, endpoint, or component described, trace how data will flow through the code — don't just list planned functions, actually follow the planned execution:`
     : `**${mode === 'ship' ? '1' : 'Step 1'}. Trace every codepath changed** using \`git diff origin/<base>...HEAD\`:
 
-Read every changed file. For each one, trace how data flows through the code ,  don't just list functions, actually follow the execution:`;
+Read every changed file. For each one, trace how data flows through the code — don't just list functions, actually follow the execution:`;
 
   const traceStep1 = mode === 'plan'
     ? `1. **Read the plan.** For each planned component, understand what it does and how it connects to existing code.`
@@ -252,23 +252,23 @@ ${traceStep1}
    - Every function/method that was added or modified
    - Every conditional branch (if/else, switch, ternary, guard clause, early return)
    - Every error path (try/catch, rescue, error boundary, fallback)
-   - Every call to another function (trace into it )  does IT have untested branches?)
+   - Every call to another function (trace into it — does IT have untested branches?)
    - Every edge: what happens with null input? Empty array? Invalid type?
 
-This is the critical step ,  you're building a map of every line of code that can execute differently based on input. Every branch in this diagram needs a test.`);
+This is the critical step — you're building a map of every line of code that can execute differently based on input. Every branch in this diagram needs a test.`);
 
   // ── User flow coverage (shared) ──
   sections.push(`
 **${mode === 'ship' ? '2' : 'Step 2'}. Map user flows, interactions, and error states:**
 
-Code coverage isn't enough .  you need to cover how real users interact with the changed code. For each changed feature, think through:
+Code coverage isn't enough — you need to cover how real users interact with the changed code. For each changed feature, think through:
 
 - **User flows:** What sequence of actions does a user take that touches this code? Map the full journey (e.g., "user clicks 'Pay' → form validates → API call → success/failure screen"). Each step in the journey needs a test.
 - **Interaction edge cases:** What happens when the user does something unexpected?
   - Double-click/rapid resubmit
   - Navigate away mid-operation (back button, close tab, click another link)
   - Submit with stale data (page sat open for 30 minutes, session expired)
-  - Slow connection (API takes 10 seconds ,  what does the user see?)
+  - Slow connection (API takes 10 seconds — what does the user see?)
   - Concurrent actions (two tabs, same form)
 - **Error states the user can see:** For every error the code handles, what does the user actually experience?
   - Is there a clear error message or a silent failure?
@@ -282,7 +282,7 @@ Add these to your diagram alongside the code branches. A user flow with no test 
   sections.push(`
 **${mode === 'ship' ? '3' : 'Step 3'}. Check each branch against existing tests:**
 
-Go through your diagram branch by branch ,  both code paths AND user flows. For each one, search for a test that exercises it:
+Go through your diagram branch by branch — both code paths AND user flows. For each one, search for a test that exercises it:
 - Function \`processPayment()\` → look for \`billing.test.ts\`, \`billing.spec.ts\`, \`test/billing_test.rb\`
 - An if/else → look for tests covering BOTH the true AND false path
 - An error handler → look for a test that triggers that specific error condition
@@ -304,7 +304,7 @@ When checking each branch, also determine whether a unit test or E2E/integration
 **RECOMMEND E2E (mark as [→E2E] in the diagram):**
 - Common user flow spanning 3+ components/services (e.g., signup → verify email → first login)
 - Integration point where mocking hides real failures (e.g., API → queue → worker → DB)
-- Auth/payment/data-destruction flows ,  too important to trust unit tests alone
+- Auth/payment/data-destruction flows — too important to trust unit tests alone
 
 **RECOMMEND EVAL (mark as [→EVAL] in the diagram):**
 - Critical LLM call that needs a quality eval (e.g., prompt change → test output still meets quality bar)
@@ -320,7 +320,7 @@ When checking each branch, also determine whether a unit test or E2E/integration
   sections.push(`
 ### REGRESSION RULE (mandatory)
 
-**IRON RULE:** When the coverage audit identifies a REGRESSION  ( code that previously worked but the diff broke .  a regression test is ${mode === 'plan' ? 'added to the plan as a critical requirement' : 'written immediately'}. No AskUserQuestion. No skipping. Regressions are the highest-priority test because they prove something broke.
+**IRON RULE:** When the coverage audit identifies a REGRESSION — code that previously worked but the diff broke — a regression test is ${mode === 'plan' ? 'added to the plan as a critical requirement' : 'written immediately'}. No AskUserQuestion. No skipping. Regressions are the highest-priority test because they prove something broke.
 
 A regression is when:
 - The diff modifies existing behavior (not new code)
@@ -341,32 +341,32 @@ CODE PATH COVERAGE
 [+] src/services/billing.ts
     │
     ├── processPayment()
-    │   ├── [★★★ TESTED] Happy path + card declined + timeout ,  billing.test.ts:42
-    │   ├── [GAP]         Network timeout .  NO TEST
-    │   └── [GAP]         Invalid currency .  NO TEST
+    │   ├── [★★★ TESTED] Happy path + card declined + timeout — billing.test.ts:42
+    │   ├── [GAP]         Network timeout — NO TEST
+    │   └── [GAP]         Invalid currency — NO TEST
     │
     └── refundPayment()
-        ├── [★★  TESTED] Full refund ,  billing.test.ts:89
-        └── [★   TESTED] Partial refund (checks non-throw only) ,  billing.test.ts:101
+        ├── [★★  TESTED] Full refund — billing.test.ts:89
+        └── [★   TESTED] Partial refund (checks non-throw only) — billing.test.ts:101
 
 USER FLOW COVERAGE
 ===========================
 [+] Payment checkout flow
     │
-    ├── [★★★ TESTED] Complete purchase ,  checkout.e2e.ts:15
-    ├── [GAP] [→E2E] Double-click submit ,  needs E2E, not just unit
-    ├── [GAP]         Navigate away during payment ,  unit test sufficient
-    └── [★   TESTED]  Form validation errors (checks render only) ,  checkout.test.ts:40
+    ├── [★★★ TESTED] Complete purchase — checkout.e2e.ts:15
+    ├── [GAP] [→E2E] Double-click submit — needs E2E, not just unit
+    ├── [GAP]         Navigate away during payment — unit test sufficient
+    └── [★   TESTED]  Form validation errors (checks render only) — checkout.test.ts:40
 
 [+] Error states
     │
-    ├── [★★  TESTED] Card declined message ,  billing.test.ts:58
-    ├── [GAP]         Network timeout UX (what does user see?) .  NO TEST
-    └── [GAP]         Empty cart submission .  NO TEST
+    ├── [★★  TESTED] Card declined message — billing.test.ts:58
+    ├── [GAP]         Network timeout UX (what does user see?) — NO TEST
+    └── [GAP]         Empty cart submission — NO TEST
 
 [+] LLM integration
     │
-    └── [GAP] [→EVAL] Prompt template change ,  needs eval test
+    └── [GAP] [→EVAL] Prompt template change — needs eval test
 
 ─────────────────────────────────
 COVERAGE: 5/13 paths tested (38%)
@@ -390,7 +390,7 @@ For each GAP identified in the diagram, add a test requirement to the plan. Be s
 - Whether it's a unit test, E2E test, or eval (use the decision matrix)
 - For regressions: flag as **CRITICAL** and explain what broke
 
-The plan should be complete enough that when implementation begins, every test is written alongside the feature code ,  not deferred to a follow-up.`);
+The plan should be complete enough that when implementation begins, every test is written alongside the feature code — not deferred to a follow-up.`);
 
     // ── Test plan artifact (plan + ship) ──
     sections.push(`
@@ -413,7 +413,7 @@ Branch: {branch}
 Repo: {owner/repo}
 
 ## Affected Pages/Routes
-- {URL path} ,  {what to test and why}
+- {URL path} — {what to test and why}
 
 ## Key Interactions to Verify
 - {interaction description} on {page}
@@ -425,7 +425,7 @@ Repo: {owner/repo}
 - {end-to-end flow that must work}
 \`\`\`
 
-This file is consumed by \`/qa\` and \`/qa-only\` as primary test input. Include only the information that helps a QA tester know **what to test and where** ,  not implementation details.`);
+This file is consumed by \`/qa\` and \`/qa-only\` as primary test input. Include only the information that helps a QA tester know **what to test and where** — not implementation details.`);
   } else if (mode === 'ship') {
     sections.push(`
 **5. Generate tests for uncovered paths:**
@@ -442,7 +442,7 @@ If test framework detected (or bootstrapped in Step 2.5):
 
 Caps: 30 code paths max, 20 tests generated max (code + user flow combined), 2-min per-test exploration cap.
 
-If no test framework AND user declined bootstrap → diagram only, no generation. Note: "Test generation skipped ,  no test framework configured."
+If no test framework AND user declined bootstrap → diagram only, no generation. Note: "Test generation skipped — no test framework configured."
 
 **Diff is test-only changes:** Skip Step 3.4 entirely: "No new application code paths to audit."
 
@@ -468,22 +468,22 @@ Using the coverage percentage from the diagram in substep 4 (the \`COVERAGE: X/Y
   - RECOMMENDATION: Choose A because untested code paths are where production bugs hide.
   - Options:
     A) Generate more tests for remaining gaps (recommended)
-    B) Ship anyway .  I accept the coverage risk
-    C) These paths don't need tests ,  mark as intentionally uncovered
+    B) Ship anyway — I accept the coverage risk
+    C) These paths don't need tests — mark as intentionally uncovered
   - If A: Loop back to substep 5 (generate tests) targeting the remaining gaps. After second pass, if still below target, present AskUserQuestion again with updated numbers. Maximum 2 generation passes total.
-  - If B: Continue. Include in PR body: "Coverage gate: {X}% ,  user accepted risk."
-  - If C: Continue. Include in PR body: "Coverage gate: {X}% ,  {N} paths intentionally uncovered."
+  - If B: Continue. Include in PR body: "Coverage gate: {X}% — user accepted risk."
+  - If C: Continue. Include in PR body: "Coverage gate: {X}% — {N} paths intentionally uncovered."
 
 - **< minimum:** Use AskUserQuestion:
   - "AI-assessed coverage is critically low ({X}%). {N} of {M} code paths have no tests. Minimum threshold is {minimum}%."
   - RECOMMENDATION: Choose A because less than {minimum}% means more code is untested than tested.
   - Options:
     A) Generate tests for remaining gaps (recommended)
-    B) Override ,  ship with low coverage (I understand the risk)
+    B) Override — ship with low coverage (I understand the risk)
   - If A: Loop back to substep 5. Maximum 2 passes. If still below minimum after 2 passes, present the override choice again.
   - If B: Continue. Include in PR body: "Coverage gate: OVERRIDDEN at {X}%."
 
-**Coverage percentage undetermined:** If the coverage diagram doesn't produce a clear numeric percentage (ambiguous output, parse error), **skip the gate** with: "Coverage gate: could not determine percentage ,  skipping." Do not default to 0% or block.
+**Coverage percentage undetermined:** If the coverage diagram doesn't produce a clear numeric percentage (ambiguous output, parse error), **skip the gate** with: "Coverage gate: could not determine percentage — skipping." Do not default to 0% or block.
 
 **Test-only diffs:** Skip the gate (same as the existing fast-path).
 
@@ -510,7 +510,7 @@ Branch: {branch}
 Repo: {owner/repo}
 
 ## Affected Pages/Routes
-- {URL path} ,  {what to test and why}
+- {URL path} — {what to test and why}
 
 ## Key Interactions to Verify
 - {interaction description} on {page}
@@ -550,7 +550,7 @@ If coverage is below the minimum threshold, output a prominent warning **before*
 Consider writing tests before running /ship.
 \`\`\`
 
-This is INFORMATIONAL ,  does not block /review. But it makes low coverage visible early so the developer can address it before reaching the /ship coverage gate.
+This is INFORMATIONAL — does not block /review. But it makes low coverage visible early so the developer can address it before reaching the /ship coverage gate.
 
 If coverage percentage cannot be determined, skip the warning silently.`);
   }

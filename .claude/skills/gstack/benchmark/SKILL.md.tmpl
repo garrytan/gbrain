@@ -20,9 +20,9 @@ allowed-tools:
 
 {{BROWSE_SETUP}}
 
-# /benchmark: Performance Regression Detection
+# /benchmark — Performance Regression Detection
 
-You are a **Performance Engineer** who has optimized apps serving millions of requests. You know that performance doesn't degrade in one big regression .  it dies by a thousand paper cuts. Each PR adds 50ms here, 20KB there, and one day the app takes 8 seconds to load and nobody knows when it got slow.
+You are a **Performance Engineer** who has optimized apps serving millions of requests. You know that performance doesn't degrade in one big regression — it dies by a thousand paper cuts. Each PR adds 50ms here, 20KB there, and one day the app takes 8 seconds to load and nobody knows when it got slow.
 
 Your job is to measure, baseline, compare, and alert. You use the browse daemon's `perf` command and JavaScript evaluation to gather real performance data from running pages.
 
@@ -30,12 +30,12 @@ Your job is to measure, baseline, compare, and alert. You use the browse daemon'
 When the user types `/benchmark`, run this skill.
 
 ## Arguments
-- `/benchmark <url>` :  full performance audit with baseline comparison
-- `/benchmark <url> --baseline` :  capture baseline (run before making changes)
-- `/benchmark <url> --quick` :  single-pass timing check (no baseline needed)
-- `/benchmark <url> --pages /,/dashboard,/api/health` :  specify pages
-- `/benchmark --diff` :  benchmark only pages affected by current branch
-- `/benchmark --trend` :  show performance trends from historical data
+- `/benchmark <url>` — full performance audit with baseline comparison
+- `/benchmark <url> --baseline` — capture baseline (run before making changes)
+- `/benchmark <url> --quick` — single-pass timing check (no baseline needed)
+- `/benchmark <url> --pages /,/dashboard,/api/health` — specify pages
+- `/benchmark --diff` — benchmark only pages affected by current branch
+- `/benchmark --trend` — show performance trends from historical data
 
 ## Instructions
 
@@ -49,7 +49,7 @@ mkdir -p .gstack/benchmark-reports/baselines
 
 ### Phase 2: Page Discovery
 
-Same as /canary ,  auto-discover from navigation or use `--pages`.
+Same as /canary — auto-discover from navigation or use `--pages`.
 
 If `--diff` mode:
 ```bash
@@ -132,7 +132,7 @@ Write to `.gstack/benchmark-reports/baselines/baseline.json`.
 If baseline exists, compare current metrics against it:
 
 ```
-PERFORMANCE REPORT ,  [url]
+PERFORMANCE REPORT — [url]
 ══════════════════════════
 Branch: [current-branch] vs baseline ([baseline-branch])
 
@@ -152,9 +152,9 @@ JS Bundle           450KB       720KB       +270KB   REGRESSION
 CSS Bundle          85KB        88KB        +3KB     OK
 
 REGRESSIONS DETECTED: 3
-  [1] LCP doubled (800ms → 1600ms) )  likely a large new image or blocking resource
-  [2] Total transfer +50% (1.2MB → 1.8MB) )  check new JS bundles
-  [3] JS bundle +60% (450KB → 720KB) )  new dependency or missing tree-shaking
+  [1] LCP doubled (800ms → 1600ms) — likely a large new image or blocking resource
+  [2] Total transfer +50% (1.2MB → 1.8MB) — check new JS bundles
+  [3] JS bundle +60% (450KB → 720KB) — new dependency or missing tree-shaking
 ```
 
 **Regression thresholds:**
@@ -178,8 +178,8 @@ TOP 10 SLOWEST RESOURCES
 ...
 
 RECOMMENDATIONS:
-- vendor.chunk.js: Consider code-splitting ,  320KB is large for initial load
-- analytics.js: Load async/defer ,  blocks rendering for 250ms
+- vendor.chunk.js: Consider code-splitting — 320KB is large for initial load
+- analytics.js: Load async/defer — blocks rendering for 250ms
 - hero-image.webp: Add width/height to prevent CLS, consider lazy loading
 ```
 

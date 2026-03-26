@@ -1,5 +1,5 @@
 /**
- * RESOLVERS record ,  maps {{PLACEHOLDER}} names to generator functions.
+ * RESOLVERS record — maps {{PLACEHOLDER}} names to generator functions.
  * Each resolver takes a TemplateContext and returns the replacement string.
  */
 

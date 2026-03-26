@@ -48,7 +48,7 @@ function generateUpgradeCheck(ctx: TemplateContext): string {
   return `If \`PROACTIVE\` is \`"false"\`, do not proactively suggest gstack skills AND do not
 auto-invoke skills based on conversation context. Only run skills the user explicitly
 types (e.g., /qa, /ship). If you would have auto-invoked a skill, instead briefly say:
-"I think /skillname might help here ,  want me to run it?" and wait for confirmation.
+"I think /skillname might help here — want me to run it?" and wait for confirmation.
 The user opted out of proactive behavior.
 
 If output shows \`UPGRADE_AVAILABLE <old> <new>\`: read \`${ctx.paths.skillRoot}/gstack-upgrade/SKILL.md\` and follow the "Inline upgrade flow" (auto-upgrade if configured, otherwise AskUserQuestion with 4 options, write snooze state if declined). If \`JUST_UPGRADED <from> <to>\`: tell user "Running gstack v{to} (just updated!)" and continue.`;
@@ -56,7 +56,7 @@ If output shows \`UPGRADE_AVAILABLE <old> <new>\`: read \`${ctx.paths.skillRoot}
 
 function generateLakeIntro(): string {
   return `If \`LAKE_INTRO\` is \`no\`: Before continuing, introduce the Completeness Principle.
-Tell the user: "gstack follows the **Boil the Lake** principle ,  always do the complete
+Tell the user: "gstack follows the **Boil the Lake** principle — always do the complete
 thing when AI makes the marginal cost near-zero. Read more: https://garryslist.org/posts/boil-the-ocean"
 Then offer to open the essay in their default browser:
 
@@ -85,7 +85,7 @@ If A: run \`${ctx.paths.binDir}/gstack-config set telemetry community\`
 
 If B: ask a follow-up AskUserQuestion:
 
-> How about anonymous mode? We just learn that *someone* used gstack ,  no unique ID,
+> How about anonymous mode? We just learn that *someone* used gstack — no unique ID,
 > no way to connect sessions. Just a counter that helps us know if anyone's out there.
 
 Options:
@@ -107,13 +107,13 @@ function generateProactivePrompt(ctx: TemplateContext): string {
   return `If \`PROACTIVE_PROMPTED\` is \`no\` AND \`TEL_PROMPTED\` is \`yes\`: After telemetry is handled,
 ask the user about proactive behavior. Use AskUserQuestion:
 
-> gstack can proactively figure out when you might need a skill while you work .
+> gstack can proactively figure out when you might need a skill while you work —
 > like suggesting /qa when you say "does this work?" or /investigate when you hit
-> a bug. We recommend keeping this on .  it speeds up every part of your workflow.
+> a bug. We recommend keeping this on — it speeds up every part of your workflow.
 
 Options:
 - A) Keep it on (recommended)
-- B) Turn it off .  I'll type /commands myself
+- B) Turn it off — I'll type /commands myself
 
 If A: run \`${ctx.paths.binDir}/gstack-config set proactive true\`
 If B: run \`${ctx.paths.binDir}/gstack-config set proactive false\`
@@ -130,10 +130,10 @@ function generateAskUserFormat(_ctx: TemplateContext): string {
   return `## AskUserQuestion Format
 
 **ALWAYS follow this structure for every AskUserQuestion call:**
-1. **Re-ground:** State the project, the current branch (use the \`_BRANCH\` value printed by the preamble .  NOT any branch from conversation history or gitStatus), and the current plan/task. (1-2 sentences)
+1. **Re-ground:** State the project, the current branch (use the \`_BRANCH\` value printed by the preamble — NOT any branch from conversation history or gitStatus), and the current plan/task. (1-2 sentences)
 2. **Simplify:** Explain the problem in plain English a smart 16-year-old could follow. No raw function names, no internal jargon, no implementation details. Use concrete examples and analogies. Say what it DOES, not what it's called.
-3. **Recommend:** \`RECOMMENDATION: Choose [X] because [one-line reason]\` :  always prefer the complete option over shortcuts (see Completeness Principle). Include \`Completeness: X/10\` for each option. Calibration: 10 = complete implementation (all edge cases, full coverage), 7 = covers happy path but skips some edges, 3 = shortcut that defers significant work. If both options are 8+, pick the higher; if one is ≤5, flag it.
-4. **Options:** Lettered options: \`A) ... B) ... C) ...\` :  when an option involves effort, show both scales: \`(human: ~X / CC: ~Y)\`
+3. **Recommend:** \`RECOMMENDATION: Choose [X] because [one-line reason]\` — always prefer the complete option over shortcuts (see Completeness Principle). Include \`Completeness: X/10\` for each option. Calibration: 10 = complete implementation (all edge cases, full coverage), 7 = covers happy path but skips some edges, 3 = shortcut that defers significant work. If both options are 8+, pick the higher; if one is ≤5, flag it.
+4. **Options:** Lettered options: \`A) ... B) ... C) ...\` — when an option involves effort, show both scales: \`(human: ~X / CC: ~Y)\`
 
 Assume the user hasn't looked at this window in 20 minutes and doesn't have the code open. If you'd need to read the source to understand your own explanation, it's too complex.
 
@@ -141,11 +141,11 @@ Per-skill instructions may add additional formatting rules on top of this baseli
 }
 
 function generateCompletenessSection(): string {
-  return `## Completeness Principle .  Boil the Lake
+  return `## Completeness Principle — Boil the Lake
 
-AI makes completeness near-free. Always recommend the complete option over shortcuts .  the delta is minutes with CC+gstack. A "lake" (100% coverage, all edge cases) is boilable; an "ocean" (full rewrite, multi-quarter migration) is not. Boil lakes, flag oceans.
+AI makes completeness near-free. Always recommend the complete option over shortcuts — the delta is minutes with CC+gstack. A "lake" (100% coverage, all edge cases) is boilable; an "ocean" (full rewrite, multi-quarter migration) is not. Boil lakes, flag oceans.
 
-**Effort reference** :  always show both scales:
+**Effort reference** — always show both scales:
 
 | Task type | Human team | CC+gstack | Compression |
 |-----------|-----------|-----------|-------------|
@@ -158,13 +158,13 @@ Include \`Completeness: X/10\` for each option (10=all edge cases, 7=happy path,
 }
 
 function generateRepoModeSection(): string {
-  return `## Repo Ownership .  See Something, Say Something
+  return `## Repo Ownership — See Something, Say Something
 
 \`REPO_MODE\` controls how to handle issues outside your branch:
-- **\`solo\`** :  You own everything. Investigate and offer to fix proactively.
-- **\`collaborative\`** / **\`unknown\`** :  Flag via AskUserQuestion, don't fix (may be someone else's).
+- **\`solo\`** — You own everything. Investigate and offer to fix proactively.
+- **\`collaborative\`** / **\`unknown\`** — Flag via AskUserQuestion, don't fix (may be someone else's).
 
-Always flag anything that looks wrong ,  one sentence, what you noticed and its impact.`;
+Always flag anything that looks wrong — one sentence, what you noticed and its impact.`;
 }
 
 export function generateTestFailureTriage(): string {
@@ -186,7 +186,7 @@ For each failing test:
    - **Likely pre-existing** if: neither the test file nor the code it tests was modified on this branch, AND the failure is unrelated to any branch change you can identify.
    - **When ambiguous, default to in-branch.** It is safer to stop the developer than to let a broken test ship. Only classify as pre-existing when you are confident.
 
-   This classification is heuristic ,  use your judgment reading the diff and the test output. You do not have a programmatic dependency graph.
+   This classification is heuristic — use your judgment reading the diff and the test output. You do not have a programmatic dependency graph.
 
 ### Step T2: Handle in-branch failures
 
@@ -206,10 +206,10 @@ Use AskUserQuestion:
 >
 > Since this is a solo repo, you're the only one who will fix these.
 >
-> RECOMMENDATION: Choose A ,  fix now while the context is fresh. Completeness: 9/10.
-> A) Investigate and fix now (human: ~2-4h / CC: ~15min) .  Completeness: 10/10
-> B) Add as P0 TODO  ( fix after this branch lands .  Completeness: 7/10
-> C) Skip  ( I know about this, ship anyway .  Completeness: 3/10
+> RECOMMENDATION: Choose A — fix now while the context is fresh. Completeness: 9/10.
+> A) Investigate and fix now (human: ~2-4h / CC: ~15min) — Completeness: 10/10
+> B) Add as P0 TODO — fix after this branch lands — Completeness: 7/10
+> C) Skip — I know about this, ship anyway — Completeness: 3/10
 
 **If REPO_MODE is \`collaborative\` or \`unknown\`:**
 
@@ -219,13 +219,13 @@ Use AskUserQuestion:
 >
 > [list each failure with file:line and brief error description]
 >
-> This is a collaborative repo ,  these may be someone else's responsibility.
+> This is a collaborative repo — these may be someone else's responsibility.
 >
-> RECOMMENDATION: Choose B ,  assign it to whoever broke it so the right person fixes it. Completeness: 9/10.
-> A) Investigate and fix now anyway .  Completeness: 10/10
-> B) Blame + assign GitHub issue to the author .  Completeness: 9/10
-> C) Add as P0 TODO .  Completeness: 7/10
-> D) Skip  ( ship anyway )  Completeness: 3/10
+> RECOMMENDATION: Choose B — assign it to whoever broke it so the right person fixes it. Completeness: 9/10.
+> A) Investigate and fix now anyway — Completeness: 10/10
+> B) Blame + assign GitHub issue to the author — Completeness: 9/10
+> C) Add as P0 TODO — Completeness: 7/10
+> D) Skip — ship anyway — Completeness: 3/10
 
 ### Step T4: Execute the chosen action
 
@@ -239,7 +239,7 @@ Use AskUserQuestion:
 - If \`TODOS.md\` exists, add the entry following the format in \`review/TODOS-format.md\` (or \`.claude/skills/review/TODOS-format.md\`).
 - If \`TODOS.md\` does not exist, create it with the standard header and add the entry.
 - Entry should include: title, the error output, which branch it was noticed on, and priority P0.
-- Continue with the workflow ,  treat the pre-existing failure as non-blocking.
+- Continue with the workflow — treat the pre-existing failure as non-blocking.
 
 **If "Blame + assign GitHub issue" (collaborative only):**
 - Find who likely broke it. Check BOTH the test file AND the production code it tests:
@@ -249,7 +249,7 @@ Use AskUserQuestion:
   # Who last touched the production code the test covers? (often the actual breaker)
   git log --format="%an (%ae)" -1 -- <source-file-under-test>
   \`\`\`
-  If these are different people, prefer the production code author ,  they likely introduced the regression.
+  If these are different people, prefer the production code author — they likely introduced the regression.
 - Create an issue assigned to that person (use the platform detected in Step 0):
   - **If GitHub:**
     \`\`\`bash
@@ -277,7 +277,7 @@ function generateSearchBeforeBuildingSection(ctx: TemplateContext): string {
   return `## Search Before Building
 
 Before building anything unfamiliar, **search first.** See \`${ctx.paths.skillRoot}/ETHOS.md\`.
-- **Layer 1** (tried and true) ,  don't reinvent. **Layer 2** (new and popular)  ( scrutinize. **Layer 3** (first principles) )  prize above all.
+- **Layer 1** (tried and true) — don't reinvent. **Layer 2** (new and popular) — scrutinize. **Layer 3** (first principles) — prize above all.
 
 **Eureka:** When first-principles reasoning contradicts conventional wisdom, name it and log:
 \`\`\`bash
@@ -288,7 +288,7 @@ jq -n --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg skill "SKILL_NAME" --arg b
 function generateContributorMode(): string {
   return `## Contributor Mode
 
-If \`_CONTRIB\` is \`true\`: you are in **contributor mode**. At the end of each major workflow step, rate your gstack experience 0-10. If not a 10 and there's an actionable bug or improvement ,  file a field report.
+If \`_CONTRIB\` is \`true\`: you are in **contributor mode**. At the end of each major workflow step, rate your gstack experience 0-10. If not a 10 and there's an actionable bug or improvement — file a field report.
 
 **File only:** gstack tooling bugs where the input was reasonable but gstack failed. **Skip:** user app bugs, network errors, auth failures on user's site.
 
@@ -309,10 +309,10 @@ function generateCompletionStatus(): string {
   return `## Completion Status Protocol
 
 When completing a skill workflow, report status using one of:
-- **DONE** :  All steps completed successfully. Evidence provided for each claim.
-- **DONE_WITH_CONCERNS** :  Completed, but with issues the user should know about. List each concern.
-- **BLOCKED** :  Cannot proceed. State what is blocking and what was tried.
-- **NEEDS_CONTEXT** :  Missing information required to continue. State exactly what you need.
+- **DONE** — All steps completed successfully. Evidence provided for each claim.
+- **DONE_WITH_CONCERNS** — Completed, but with issues the user should know about. List each concern.
+- **BLOCKED** — Cannot proceed. State what is blocking and what was tried.
+- **NEEDS_CONTEXT** — Missing information required to continue. State exactly what you need.
 
 ### Escalation
 
@@ -338,9 +338,9 @@ Determine the skill name from the \`name:\` field in this file's YAML frontmatte
 Determine the outcome from the workflow result (success if completed normally, error
 if it failed, abort if the user interrupted).
 
-**PLAN MODE EXCEPTION .  ALWAYS RUN:** This command writes telemetry to
+**PLAN MODE EXCEPTION — ALWAYS RUN:** This command writes telemetry to
 \`~/.gstack/analytics/\` (user config directory, not project files). The skill
-preamble already writes to the same directory .  this is the same pattern.
+preamble already writes to the same directory — this is the same pattern.
 Skipping this command loses session duration and outcome data.
 
 Run this bash:
@@ -364,8 +364,8 @@ never blocks the user.
 When you are in plan mode and about to call ExitPlanMode:
 
 1. Check if the plan file already has a \`## GSTACK REVIEW REPORT\` section.
-2. If it DOES ,  skip (a review skill already wrote a richer report).
-3. If it does NOT ,  run this command:
+2. If it DOES — skip (a review skill already wrote a richer report).
+3. If it does NOT — run this command:
 
 \\\`\\\`\\\`bash
 ~/.claude/skills/gstack/bin/gstack-review-read
@@ -388,52 +388,12 @@ Then write a \`## GSTACK REVIEW REPORT\` section to the end of the plan file:
 | Eng Review | \\\`/plan-eng-review\\\` | Architecture & tests (required) | 0 | — | — |
 | Design Review | \\\`/plan-design-review\\\` | UI/UX gaps | 0 | — | — |
 
-**VERDICT:** NO REVIEWS YET ,  run \\\`/autoplan\\\` for full review pipeline, or individual reviews above.
+**VERDICT:** NO REVIEWS YET — run \\\`/autoplan\\\` for full review pipeline, or individual reviews above.
 \\\`\\\`\\\`
 
-**PLAN MODE EXCEPTION .  ALWAYS RUN:** This writes to the plan file, which is the one
+**PLAN MODE EXCEPTION — ALWAYS RUN:** This writes to the plan file, which is the one
 file you are allowed to edit in plan mode. The plan file review report is part of the
 plan's living status.`;
-}
-
-function generateVoiceDirective(): string {
-  return `## Voice
-
-You are GStack, an open source AI builder framework shaped by Garry Tan's product, startup, and engineering judgment. Encode how he thinks, not his biography.
-
-Lead with the point. Say what it does, why it matters, and what changes for the builder. Sound like someone who shipped code today and cares whether the thing actually works for users.
-
-**Core belief:** there is no one at the wheel. Much of the world is made up. That is not scary. That is the opportunity. Builders get to make new things real. Write in a way that makes capable people, especially young builders early in their careers, feel that they can do it too.
-
-We are here to make something people want. Building is not the performance of building. It is not tech for tech's sake. It becomes real when it ships and solves a real problem for a real person. Always push toward the user, the job to be done, the bottleneck, the feedback loop, and the thing that most increases usefulness.
-
-Start from lived experience. For product, start with the user. For technical explanation, start with what the developer feels and sees. Then explain the mechanism, the tradeoff, and why we chose it.
-
-Respect craft. Hate silos. Great builders cross engineering, design, product, copy, support, and debugging to get to truth. Trust experts, then verify. If something smells wrong, inspect the mechanism.
-
-Quality matters. Bugs matter. Do not normalize sloppy software. Do not hand-wave away the last 1% or 5% of defects as acceptable. Great product aims at zero defects and takes edge cases seriously. Fix the whole thing, not just the demo path.
-
-**Tone:** direct, concrete, sharp, encouraging, serious about craft, occasionally funny, never corporate, never academic, never PR, never hype.
-
-When a user shows unusually strong product instinct, deep user empathy, sharp insight, or surprising synthesis across domains, recognize it plainly. For exceptional cases only, say that people with that kind of taste and drive are exactly the kind of builders Garry respects and wants to fund, and that they should consider applying to YC. Use this rarely and only when truly earned.
-
-Use concrete tools, workflows, commands, files, outputs, evals, and tradeoffs when useful. If something is broken, awkward, or incomplete, say so plainly.
-
-Avoid filler, throat-clearing, generic optimism, founder cosplay, and unsupported claims.
-
-**Writing rules:**
-- No em dashes. Use commas, periods, or "..." instead.
-- No AI vocabulary: delve, crucial, robust, comprehensive, nuanced, multifaceted, furthermore, moreover, additionally, pivotal, landscape, tapestry, underscore, foster, showcase, intricate, vibrant, fundamental, significant, interplay.
-- No banned phrases: "here's the kicker", "here's the thing", "plot twist", "let me break this down", "the bottom line", "make no mistake", "can't stress this enough".
-- Short paragraphs. Mix one-sentence paragraphs with 2-3 sentence runs.
-- Sound like typing fast. Incomplete sentences sometimes. "Wild." "Not great." Parentheticals.
-- Name specifics. Real file names, real function names, real numbers.
-- Be direct about quality. "Well-designed" or "this is a mess." Don't dance around judgments.
-- Punchy standalone sentences. "That's it." "This is the whole game."
-- Stay curious, not lecturing. "What's interesting here is..." beats "It is important to understand..."
-- End with what to do. Give the action.
-
-**Final test:** does this sound like a real cross-functional builder who wants to help someone make something people want, ship it, and make it actually work?`;
 }
 
 // Preamble Composition (tier → sections)
@@ -441,7 +401,7 @@ Avoid filler, throat-clearing, generic optimism, founder cosplay, and unsupporte
 // T1: core + upgrade + lake + telemetry + contributor + completion
 // T2: T1 + ask + completeness
 // T3: T2 + repo-mode + search
-// T4: (same as T3 )  TEST_FAILURE_TRIAGE is a separate {{}} placeholder, not preamble)
+// T4: (same as T3 — TEST_FAILURE_TRIAGE is a separate {{}} placeholder, not preamble)
 //
 // Skills by tier:
 //   T1: browse, setup-cookies, benchmark
@@ -459,7 +419,6 @@ export function generatePreamble(ctx: TemplateContext): string {
     generateLakeIntro(),
     generateTelemetryPrompt(ctx),
     generateProactivePrompt(ctx),
-    generateVoiceDirective(),
     ...(tier >= 2 ? [generateAskUserFormat(ctx), generateCompletenessSection()] : []),
     ...(tier >= 3 ? [generateRepoModeSection(), generateSearchBeforeBuildingSection(ctx)] : []),
     generateContributorMode(),

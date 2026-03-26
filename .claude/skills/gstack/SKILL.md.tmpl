@@ -53,8 +53,8 @@ Auto-shuts down after 30 min idle. State persists between calls (cookies, tabs, 
 
 - Use the compiled binary via Bash: `$B <command>`
 - NEVER use `mcp__claude-in-chrome__*` tools. They are slow and unreliable.
-- Browser persists between calls ,  cookies, login sessions, and tabs carry over.
-- Dialogs (alert/confirm/prompt) are auto-accepted by default ,  no browser lockup.
+- Browser persists between calls — cookies, login sessions, and tabs carry over.
+- Dialogs (alert/confirm/prompt) are auto-accepted by default — no browser lockup.
 - **Show screenshots:** After `$B screenshot`, `$B snapshot -a -o`, or `$B responsive`, always use the Read tool on the output PNG(s) so the user can see them. Without this, screenshots are invisible.
 
 ## QA Workflows
@@ -83,7 +83,7 @@ $B screenshot /tmp/after-login.png
 
 ```bash
 $B goto https://yourapp.com
-$B text                          # read the page ,  does it load?
+$B text                          # read the page — does it load?
 $B console                       # any JS errors?
 $B network                       # any failed requests?
 $B js "document.title"           # correct title?
@@ -97,7 +97,7 @@ $B screenshot /tmp/prod-check.png
 # Navigate to the feature
 $B goto https://app.example.com/new-feature
 
-# Take annotated screenshot: shows every interactive element with labels
+# Take annotated screenshot — shows every interactive element with labels
 $B snapshot -i -a -o /tmp/feature-annotated.png
 
 # Find ALL clickable things (including divs with cursor:pointer)
@@ -158,7 +158,7 @@ $B screenshot /tmp/upload-result.png
 $B goto https://app.example.com/form
 $B snapshot -i
 
-# Submit empty: check validation errors appear
+# Submit empty — check validation errors appear
 $B click @e10                        # submit button
 $B snapshot -D                       # diff shows error messages appeared
 $B is visible ".error-message"

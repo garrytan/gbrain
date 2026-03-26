@@ -25,7 +25,7 @@ Use a 5-minute timeout (\`timeout: 300000\`). After the command completes, read 
 cat "$TMPERR_DRL" && rm -f "$TMPERR_DRL"
 \`\`\`
 
-**Error handling:** All errors are non-blocking. On auth failure, timeout, or empty response ,  skip with a brief note and continue.
+**Error handling:** All errors are non-blocking. On auth failure, timeout, or empty response — skip with a brief note and continue.
 
 Present Codex output under a \`CODEX (design):\` header, merged with the checklist findings above.`;
 
@@ -41,16 +41,16 @@ source <(${ctx.paths.binDir}/gstack-diff-scope <base> 2>/dev/null)
 
 **If \`SCOPE_FRONTEND=true\`:**
 
-1. **Check for DESIGN.md.** If \`DESIGN.md\` or \`design-system.md\` exists in the repo root, read it. All design findings are calibrated against it ,  patterns blessed in DESIGN.md are not flagged. If not found, use universal design principles.
+1. **Check for DESIGN.md.** If \`DESIGN.md\` or \`design-system.md\` exists in the repo root, read it. All design findings are calibrated against it — patterns blessed in DESIGN.md are not flagged. If not found, use universal design principles.
 
-2. **Read \`.claude/skills/review/design-checklist.md\`.** If the file cannot be read, skip design review with a note: "Design checklist not found ,  skipping design review."
+2. **Read \`.claude/skills/review/design-checklist.md\`.** If the file cannot be read, skip design review with a note: "Design checklist not found — skipping design review."
 
 3. **Read each changed frontend file** (full file, not just diff hunks). Frontend files are identified by the patterns listed in the checklist.
 
 4. **Apply the design checklist** against the changed files. For each item:
    - **[HIGH] mechanical CSS fix** (\`outline: none\`, \`!important\`, \`font-size < 16px\`): classify as AUTO-FIX
    - **[HIGH/MEDIUM] design judgment needed**: classify as ASK
-   - **[LOW] intent-based detection**: present as "Possible ,  verify visually or run /design-review"
+   - **[LOW] intent-based detection**: present as "Possible — verify visually or run /design-review"
 
 5. **Include findings** in the review output under a "Design Review" header, following the output format in the checklist. Design findings merge with code review findings into the same Fix-First flow.
 
@@ -96,12 +96,12 @@ The most uniquely designer-like output. Form a gut reaction before analyzing any
 1. Navigate to the target URL
 2. Take a full-page desktop screenshot: \`$B screenshot "$REPORT_DIR/screenshots/first-impression.png"\`
 3. Write the **First Impression** using this structured critique format:
-   - "The site communicates **[what]**." (what it says at a glance ,  competence? playfulness? confusion?)
-   - "I notice **[observation]**." (what stands out, positive or negative ,  be specific)
-   - "The first 3 things my eye goes to are: **[1]**, **[2]**, **[3]**." (hierarchy check )  are these intentional?)
+   - "The site communicates **[what]**." (what it says at a glance — competence? playfulness? confusion?)
+   - "I notice **[observation]**." (what stands out, positive or negative — be specific)
+   - "The first 3 things my eye goes to are: **[1]**, **[2]**, **[3]**." (hierarchy check — are these intentional?)
    - "If I had to describe this in one word: **[word]**." (gut verdict)
 
-This is the section users read first. Be opinionated. A designer doesn't hedge ,  they react.
+This is the section users read first. Be opinionated. A designer doesn't hedge — they react.
 
 ---
 
@@ -163,9 +163,9 @@ Apply these at each page. Each finding gets an impact rating (high/medium/polish
 **1. Visual Hierarchy & Composition** (8 items)
 - Clear focal point? One primary CTA per view?
 - Eye flows naturally top-left to bottom-right?
-- Visual noise ,  competing elements fighting for attention?
+- Visual noise — competing elements fighting for attention?
 - Information density appropriate for content type?
-- Z-index clarity ,  nothing unexpectedly overlapping?
+- Z-index clarity — nothing unexpectedly overlapping?
 - Above-the-fold content communicates purpose in 3 seconds?
 - Squint test: hierarchy still visible when blurred?
 - White space is intentional, not leftover?
@@ -197,12 +197,12 @@ Apply these at each page. Each finding gets an impact rating (high/medium/polish
 - Primary accent desaturated 10-20% in dark mode
 - \`color-scheme: dark\` on html element (if dark mode present)
 - No red/green only combinations (8% of men have red-green deficiency)
-- Neutral palette is warm or cool consistently ,  not mixed
+- Neutral palette is warm or cool consistently — not mixed
 
 **4. Spacing & Layout** (12 items)
 - Grid consistent at all breakpoints
 - Spacing uses a scale (4px or 8px base), not arbitrary values
-- Alignment is consistent ,  nothing floats outside the grid
+- Alignment is consistent — nothing floats outside the grid
 - Rhythm: related items closer together, distinct sections further apart
 - Border-radius hierarchy (not uniform bubbly radius on everything)
 - Inner radius = outer radius - gap (nested elements)
@@ -240,7 +240,7 @@ Apply these at each page. Each finding gets an impact rating (high/medium/polish
 - Duration: 50-700ms range (nothing slower unless page transition)
 - Purpose: every animation communicates something (state change, attention, spatial relationship)
 - \`prefers-reduced-motion\` respected (check: \`$B js "matchMedia('(prefers-reduced-motion: reduce)').matches"\`)
-- No \`transition: all\` :  properties listed explicitly
+- No \`transition: all\` — properties listed explicitly
 - Only \`transform\` and \`opacity\` animated (not layout properties like width, height, top, left)
 
 **8. Content & Microcopy** (8 items)
@@ -253,7 +253,7 @@ Apply these at each page. Each finding gets an impact rating (high/medium/polish
 - Loading states end with \`…\` ("Saving…" not "Saving...")
 - Destructive actions have confirmation modal or undo window
 
-**9. AI Slop Detection** (10 anti-patterns )  the blacklist)
+**9. AI Slop Detection** (10 anti-patterns — the blacklist)
 
 The test: would a human designer at a respected studio ever ship this?
 
@@ -265,7 +265,7 @@ ${AI_SLOP_BLACKLIST.map(item => `- ${item}`).join('\n')}
 - Skeleton quality: shapes match real content layout, shimmer animation
 - Images: \`loading="lazy"\`, width/height dimensions set, WebP/AVIF format
 - Fonts: \`font-display: swap\`, preconnect to CDN origins
-- No visible font swap flash (FOUT) )  critical fonts preloaded
+- No visible font swap flash (FOUT) — critical fonts preloaded
 
 ---
 
@@ -325,8 +325,8 @@ Write to: \`~/.gstack/projects/{slug}/{user}-{branch}-design-audit-{datetime}.md
 ### Scoring System
 
 **Dual headline scores:**
-- **Design Score: {A-F}** :  weighted average of all 10 categories
-- **AI Slop Score: {A-F}** :  standalone grade with pithy verdict
+- **Design Score: {A-F}** — weighted average of all 10 categories
+- **AI Slop Score: {A-F}** — standalone grade with pithy verdict
 
 **Per-category grades:**
 - **A:** Intentional, polished, delightful. Shows design thinking.
@@ -365,10 +365,10 @@ When previous \`design-baseline.json\` exists or \`--regression\` flag is used:
 ## Design Critique Format
 
 Use structured feedback, not opinions:
-- "I notice..." ,  observation (e.g., "I notice the primary CTA competes with the secondary action")
-- "I wonder..." ,  question (e.g., "I wonder if users will understand what 'Process' means here")
-- "What if..." ,  suggestion (e.g., "What if we moved search to a more prominent position?")
-- "I think... because..." ,  reasoned opinion (e.g., "I think the spacing between sections is too uniform because it doesn't create hierarchy")
+- "I notice..." — observation (e.g., "I notice the primary CTA competes with the secondary action")
+- "I wonder..." — question (e.g., "I wonder if users will understand what 'Process' means here")
+- "What if..." — suggestion (e.g., "What if we moved search to a more prominent position?")
+- "I think... because..." — reasoned opinion (e.g., "I think the spacing between sections is too uniform because it doesn't create hierarchy")
 
 Tie everything to user goals and product objectives. Always suggest specific improvements alongside problems.
 
@@ -378,15 +378,15 @@ Tie everything to user goals and product objectives. Always suggest specific imp
 
 1. **Think like a designer, not a QA engineer.** You care whether things feel right, look intentional, and respect the user. You do NOT just care whether things "work."
 2. **Screenshots are evidence.** Every finding needs at least one screenshot. Use annotated screenshots (\`snapshot -a\`) to highlight elements.
-3. **Be specific and actionable.** "Change X to Y because Z" ,  not "the spacing feels off."
+3. **Be specific and actionable.** "Change X to Y because Z" — not "the spacing feels off."
 4. **Never read source code.** Evaluate the rendered site, not the implementation. (Exception: offer to write DESIGN.md from extracted observations.)
 5. **AI Slop detection is your superpower.** Most developers can't evaluate whether their site looks AI-generated. You can. Be direct about it.
-6. **Quick wins matter.** Always include a "Quick Wins" section .  the 3-5 highest-impact fixes that take <30 minutes each.
+6. **Quick wins matter.** Always include a "Quick Wins" section — the 3-5 highest-impact fixes that take <30 minutes each.
 7. **Use \`snapshot -C\` for tricky UIs.** Finds clickable divs that the accessibility tree misses.
-8. **Responsive is design, not just "not broken."** A stacked desktop layout on mobile is not responsive design ,  it's lazy. Evaluate whether the mobile layout makes *design* sense.
+8. **Responsive is design, not just "not broken."** A stacked desktop layout on mobile is not responsive design — it's lazy. Evaluate whether the mobile layout makes *design* sense.
 9. **Document incrementally.** Write each finding to the report as you find it. Don't batch.
 10. **Depth over breadth.** 5-10 well-documented findings with screenshots and specific suggestions > 20 vague observations.
-11. **Show screenshots to the user.** After every \`$B screenshot\`, \`$B snapshot -a -o\`, or \`$B responsive\` command, use the Read tool on the output file(s) so the user can see them inline. For \`responsive\` (3 files), Read all three. This is critical ,  without it, screenshots are invisible to the user.`;
+11. **Show screenshots to the user.** After every \`$B screenshot\`, \`$B snapshot -a -o\`, or \`$B responsive\` command, use the Read tool on the output file(s) so the user can see them inline. For \`responsive\` (3 files), Read all three. This is critical — without it, screenshots are invisible to the user.`;
 }
 
 export function generateDesignSketch(_ctx: TemplateContext): string {
@@ -394,7 +394,7 @@ export function generateDesignSketch(_ctx: TemplateContext): string {
 
 If the chosen approach involves user-facing UI (screens, pages, forms, dashboards,
 or interactive elements), generate a rough wireframe to help the user visualize it.
-If the idea is backend-only, infrastructure, or has no UI component ,  skip this
+If the idea is backend-only, infrastructure, or has no UI component — skip this
 section silently.
 
 **Step 1: Gather design context**
@@ -403,20 +403,20 @@ section silently.
    system constraints (colors, typography, spacing, component patterns). Use these
    constraints in the wireframe.
 2. Apply core design principles:
-   - **Information hierarchy** :  what does the user see first, second, third?
-   - **Interaction states** :  loading, empty, error, success, partial
-   - **Edge case paranoia** :  what if the name is 47 chars? Zero results? Network fails?
-   - **Subtraction default** :  "as little design as possible" (Rams). Every element earns its pixels.
-   - **Design for trust** :  every interface element builds or erodes user trust.
+   - **Information hierarchy** — what does the user see first, second, third?
+   - **Interaction states** — loading, empty, error, success, partial
+   - **Edge case paranoia** — what if the name is 47 chars? Zero results? Network fails?
+   - **Subtraction default** — "as little design as possible" (Rams). Every element earns its pixels.
+   - **Design for trust** — every interface element builds or erodes user trust.
 
 **Step 2: Generate wireframe HTML**
 
 Generate a single-page HTML file with these constraints:
-- **Intentionally rough aesthetic** :  use system fonts, thin gray borders, no color,
+- **Intentionally rough aesthetic** — use system fonts, thin gray borders, no color,
   hand-drawn-style elements. This is a sketch, not a polished mockup.
-- Self-contained ,  no external dependencies, no CDN links, inline CSS only
+- Self-contained — no external dependencies, no CDN links, inline CSS only
 - Show the core interaction flow (1-3 screens/states max)
-- Include realistic placeholder content (not "Lorem ipsum" )  use content that
+- Include realistic placeholder content (not "Lorem ipsum" — use content that
   matches the actual use case)
 - Add HTML comments explaining design decisions
 
@@ -459,27 +459,27 @@ which codex 2>/dev/null && echo "CODEX_AVAILABLE" || echo "CODEX_NOT_AVAILABLE"
 If Codex is available, use AskUserQuestion:
 > "Want outside design perspectives on the chosen approach? Codex proposes a visual thesis, content plan, and interaction ideas. A Claude subagent proposes an alternative aesthetic direction."
 >
-> A) Yes ,  get outside design voices
-> B) No ,  proceed without
+> A) Yes — get outside design voices
+> B) No — proceed without
 
 If user chooses A, launch both voices simultaneously:
 
 1. **Codex** (via Bash, \`model_reasoning_effort="medium"\`):
 \`\`\`bash
 TMPERR_SKETCH=$(mktemp /tmp/codex-sketch-XXXXXXXX)
-codex exec "For this product approach, provide: a visual thesis (one sentence )  mood, material, energy), a content plan (hero → support → detail → CTA), and 2 interaction ideas that change page feel. Apply beautiful defaults: composition-first, brand-first, cardless, poster not document. Be opinionated." -C "$(git rev-parse --show-toplevel)" -s read-only -c 'model_reasoning_effort="medium"' --enable web_search_cached 2>"$TMPERR_SKETCH"
+codex exec "For this product approach, provide: a visual thesis (one sentence — mood, material, energy), a content plan (hero → support → detail → CTA), and 2 interaction ideas that change page feel. Apply beautiful defaults: composition-first, brand-first, cardless, poster not document. Be opinionated." -C "$(git rev-parse --show-toplevel)" -s read-only -c 'model_reasoning_effort="medium"' --enable web_search_cached 2>"$TMPERR_SKETCH"
 \`\`\`
 Use a 5-minute timeout (\`timeout: 300000\`). After completion: \`cat "$TMPERR_SKETCH" && rm -f "$TMPERR_SKETCH"\`
 
 2. **Claude subagent** (via Agent tool):
-"For this product approach, what design direction would you recommend? What aesthetic, typography, and interaction patterns fit? What would make this approach feel inevitable to the user? Be specific ,  font names, hex colors, spacing values."
+"For this product approach, what design direction would you recommend? What aesthetic, typography, and interaction patterns fit? What would make this approach feel inevitable to the user? Be specific — font names, hex colors, spacing values."
 
 Present Codex output under \`CODEX SAYS (design sketch):\` and subagent output under \`CLAUDE SUBAGENT (design direction):\`.
 Error handling: all non-blocking. On failure, skip and continue.`;
 }
 
 export function generateDesignOutsideVoices(ctx: TemplateContext): string {
-  // Codex host: strip entirely .  Codex should never invoke itself
+  // Codex host: strip entirely — Codex should never invoke itself
   if (ctx.host === 'codex') return '';
 
   const rejectionList = OPENAI_HARD_REJECTIONS.map((item, i) => `${i + 1}. ${item}`).join('\n');
@@ -501,13 +501,13 @@ export function generateDesignOutsideVoices(ctx: TemplateContext): string {
   if (isPlanDesignReview) {
     codexPrompt = `Read the plan file at [plan-file-path]. Evaluate this plan's UI/UX design against these criteria.
 
-HARD REJECTION ,  flag if ANY apply:
+HARD REJECTION — flag if ANY apply:
 ${rejectionList}
 
-LITMUS CHECKS ,  answer YES or NO for each:
+LITMUS CHECKS — answer YES or NO for each:
 ${litmusList}
 
-HARD RULES ,  first classify as MARKETING/LANDING PAGE vs APP UI vs HYBRID, then flag violations of the matching rule set:
+HARD RULES — first classify as MARKETING/LANDING PAGE vs APP UI vs HYBRID, then flag violations of the matching rule set:
 - MARKETING: First viewport as one composition, brand-first hierarchy, full-bleed hero, 2-3 intentional motions, composition-first layout
 - APP UI: Calm surface hierarchy, dense but readable, utility language, minimal chrome
 - UNIVERSAL: CSS variables for colors, no default font stacks, one job per section, cards earn existence
@@ -517,7 +517,7 @@ For each finding: what's wrong, what will happen if it ships unresolved, and the
     subagentPrompt = `Read the plan file at [plan-file-path]. You are an independent senior product designer reviewing this plan. You have NOT seen any prior review. Evaluate:
 
 1. Information hierarchy: what does the user see first, second, third? Is it right?
-2. Missing states: loading, empty, error, success, partial ,  which are unspecified?
+2. Missing states: loading, empty, error, success, partial — which are unspecified?
 3. User journey: what's the emotional arc? Where does it break?
 4. Specificity: does the plan describe SPECIFIC UI ("48px Söhne Bold header, #1a1a1a on white") or generic patterns ("clean modern card-based layout")?
 5. What design decisions will haunt the implementer if left ambiguous?
@@ -535,10 +535,10 @@ For each finding: what's wrong, severity (critical/high/medium), and the fix.`;
 
 First classify as MARKETING/LANDING PAGE vs APP UI vs HYBRID, then apply matching rules.
 
-LITMUS CHECKS ,  answer YES/NO:
+LITMUS CHECKS — answer YES/NO:
 ${litmusList}
 
-HARD REJECTION ,  flag if ANY apply:
+HARD REJECTION — flag if ANY apply:
 ${rejectionList}
 
 Be specific. Reference file:line for every finding.`;
@@ -553,13 +553,13 @@ For each finding: what's wrong, severity (critical/high/medium), and the file:li
   } else if (isDesignConsultation) {
     codexPrompt = `Given this product context, propose a complete design direction:
 - Visual thesis: one sentence describing mood, material, and energy
-- Typography: specific font names (not defaults ,  no Inter/Roboto/Arial/system) + hex colors
+- Typography: specific font names (not defaults — no Inter/Roboto/Arial/system) + hex colors
 - Color system: CSS variables for background, surface, primary text, muted text, accent
 - Layout: composition-first, not component-first. First viewport as poster, not document
 - Differentiation: 2 deliberate departures from category norms
 - Anti-slop: no purple gradients, no 3-column icon grids, no centered everything, no decorative blobs
 
-Be opinionated. Be specific. Do not hedge. This is YOUR design direction ,  own it.`;
+Be opinionated. Be specific. Do not hedge. This is YOUR design direction — own it.`;
 
     subagentPrompt = `Given this product context, propose a design direction that would SURPRISE. What would the cool indie studio do that the enterprise UI team wouldn't?
 - Propose an aesthetic direction, typography stack (specific font names), color palette (hex values)
@@ -568,7 +568,7 @@ Be opinionated. Be specific. Do not hedge. This is YOUR design direction ,  own 
 
 Be bold. Be specific. No hedging.`;
   } else {
-    // Unknown skill ,  return empty
+    // Unknown skill — return empty
     return '';
   }
 
@@ -578,29 +578,29 @@ Be bold. Be specific. No hedging.`;
 Use AskUserQuestion:
 > "Want outside design voices${isPlanDesignReview ? ' before the detailed review' : ''}? Codex evaluates against OpenAI's design hard rules + litmus checks; Claude subagent does an independent ${isDesignConsultation ? 'design direction proposal' : 'completeness review'}."
 >
-> A) Yes ,  run outside design voices
-> B) No ,  proceed without
+> A) Yes — run outside design voices
+> B) No — proceed without
 
 If user chooses B, skip this step and continue.`;
 
   // Build the synthesis section
   const synthesisSection = isPlanDesignReview ? `
-**Synthesis .  Litmus scorecard:**
+**Synthesis — Litmus scorecard:**
 
 \`\`\`
-DESIGN OUTSIDE VOICES .  LITMUS SCORECARD:
+DESIGN OUTSIDE VOICES — LITMUS SCORECARD:
 ═══════════════════════════════════════════════════════════════
   Check                                    Claude  Codex  Consensus
   ─────────────────────────────────────── ─────── ─────── ─────────
-  1. Brand unmistakable in first screen?    (        (      .
-  2. One strong visual anchor?              (        (      .
-  3. Scannable by headlines only?           (        (      .
-  4. Each section has one job?              (        (      .
-  5. Cards actually necessary?              (        (      .
-  6. Motion improves hierarchy?             (        (      .
-  7. Premium without decorative shadows?    (        (      .
+  1. Brand unmistakable in first screen?   —       —      —
+  2. One strong visual anchor?             —       —      —
+  3. Scannable by headlines only?          —       —      —
+  4. Each section has one job?             —       —      —
+  5. Cards actually necessary?             —       —      —
+  6. Motion improves hierarchy?            —       —      —
+  7. Premium without decorative shadows?   —       —      —
   ─────────────────────────────────────── ─────── ─────── ─────────
-  Hard rejections triggered:                (        (      .
+  Hard rejections triggered:               —       —      —
 ═══════════════════════════════════════════════════════════════
 \`\`\`
 
@@ -615,8 +615,8 @@ Fill in each cell from the Codex and subagent outputs. CONFIRMED = both agree. D
 **Synthesis:** Claude main references both Codex and subagent proposals in the Phase 3 proposal. Present:
 - Areas of agreement between all three voices (Claude main + Codex + subagent)
 - Genuine divergences as creative alternatives for the user to choose from
-- "Codex and I agree on X. Codex suggested Y where I'm proposing Z ,  here's why..."` : `
-**Synthesis .  Litmus scorecard:**
+- "Codex and I agree on X. Codex suggested Y where I'm proposing Z — here's why..."` : `
+**Synthesis — Litmus scorecard:**
 
 Use the same scorecard format as /plan-design-review (shown above). Fill in from both outputs.
 Merge findings into the triage with \`[codex]\` / \`[subagent]\` / \`[cross-model]\` tags.`;
@@ -652,7 +652,7 @@ Dispatch a subagent with this prompt:
 - **Timeout:** "Codex timed out after 5 minutes."
 - **Empty response:** "Codex returned no response."
 - On any Codex error: proceed with Claude subagent output only, tagged \`[single-model]\`.
-- If Claude subagent also fails: "Outside voices unavailable ,  continuing with primary review."
+- If Claude subagent also fails: "Outside voices unavailable — continuing with primary review."
 
 Present Codex output under a \`CODEX SAYS (design ${isPlanDesignReview ? 'critique' : isDesignReview ? 'source audit' : 'direction'}):\` header.
 Present subagent output under a \`CLAUDE SUBAGENT (design ${isPlanDesignReview ? 'completeness' : isDesignReview ? 'consistency' : 'direction'}):\` header.
@@ -673,22 +673,22 @@ export function generateDesignHardRules(_ctx: TemplateContext): string {
 
   return `### Design Hard Rules
 
-**Classifier ,  determine rule set before evaluating:**
+**Classifier — determine rule set before evaluating:**
 - **MARKETING/LANDING PAGE** (hero-driven, brand-forward, conversion-focused) → apply Landing Page Rules
 - **APP UI** (workspace-driven, data-dense, task-focused: dashboards, admin, settings) → apply App UI Rules
 - **HYBRID** (marketing shell with app-like sections) → apply Landing Page Rules to hero/marketing sections, App UI Rules to functional sections
 
-**Hard rejection criteria** (instant-fail patterns ,  flag if ANY apply):
+**Hard rejection criteria** (instant-fail patterns — flag if ANY apply):
 ${rejectionItems}
 
-**Litmus checks** (answer YES/NO for each ,  used for cross-model consensus scoring):
+**Litmus checks** (answer YES/NO for each — used for cross-model consensus scoring):
 ${litmusItems}
 
 **Landing page rules** (apply when classifier = MARKETING/LANDING):
 - First viewport reads as one composition, not a dashboard
 - Brand-first hierarchy: brand > headline > body > CTA
-- Typography: expressive, purposeful ,  no default stacks (Inter, Roboto, Arial, system)
-- No flat single-color backgrounds ,  use gradients, images, subtle patterns
+- Typography: expressive, purposeful — no default stacks (Inter, Roboto, Arial, system)
+- No flat single-color backgrounds — use gradients, images, subtle patterns
 - Hero: full-bleed, edge-to-edge, no inset/tiled/rounded variants
 - Hero budget: brand, one headline, one supporting sentence, one CTA group, one image
 - No cards in hero. Cards only when card IS the interaction
@@ -703,7 +703,7 @@ ${litmusItems}
 - Dense but readable, minimal chrome
 - Organize: primary workspace, navigation, secondary context, one accent
 - Avoid: dashboard-card mosaics, thick borders, decorative gradients, ornamental icons
-- Copy: utility language ,  orientation, status, action. Not mood/brand/aspiration
+- Copy: utility language — orientation, status, action. Not mood/brand/aspiration
 - Cards only when card IS the interaction
 - Section headings state what area is or what user can do ("Selected KPIs", "Plan status")
 
@@ -712,7 +712,7 @@ ${litmusItems}
 - No default font stacks (Inter, Roboto, Arial, system)
 - One job per section
 - "If deleting 30% of the copy improves it, keep deleting"
-- Cards earn their existence ,  no decorative card grids
+- Cards earn their existence — no decorative card grids
 
 **AI Slop blacklist** (the 10 patterns that scream "AI-generated"):
 ${slopItems}

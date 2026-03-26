@@ -9,7 +9,7 @@ After completing the review, read the review log and config to display the dashb
 ~/.claude/skills/gstack/bin/gstack-review-read
 \`\`\`
 
-Parse the output. Find the most recent entry for each skill (plan-ceo-review, plan-eng-review, review, plan-design-review, design-review-lite, adversarial-review, codex-review, codex-plan-review). Ignore entries with timestamps older than 7 days. For the Eng Review row, show whichever is more recent between \`review\` (diff-scoped pre-landing review) and \`plan-eng-review\` (plan-stage architecture review). Append "(DIFF)" or "(PLAN)" to the status to distinguish. For the Adversarial row, show whichever is more recent between \`adversarial-review\` (new auto-scaled) and \`codex-review\` (legacy). For Design Review, show whichever is more recent between \`plan-design-review\` (full visual audit) and \`design-review-lite\` (code-level check). Append "(FULL)" or "(LITE)" to the status to distinguish. For the Outside Voice row, show the most recent \`codex-plan-review\` entry .  this captures outside voices from both /plan-ceo-review and /plan-eng-review.
+Parse the output. Find the most recent entry for each skill (plan-ceo-review, plan-eng-review, review, plan-design-review, design-review-lite, adversarial-review, codex-review, codex-plan-review). Ignore entries with timestamps older than 7 days. For the Eng Review row, show whichever is more recent between \`review\` (diff-scoped pre-landing review) and \`plan-eng-review\` (plan-stage architecture review). Append "(DIFF)" or "(PLAN)" to the status to distinguish. For the Adversarial row, show whichever is more recent between \`adversarial-review\` (new auto-scaled) and \`codex-review\` (legacy). For Design Review, show whichever is more recent between \`plan-design-review\` (full visual audit) and \`design-review-lite\` (code-level check). Append "(FULL)" or "(LITE)" to the status to distinguish. For the Outside Voice row, show the most recent \`codex-plan-review\` entry — this captures outside voices from both /plan-ceo-review and /plan-eng-review.
 
 **Source attribution:** If the most recent entry for a skill has a \\\`"via"\\\` field, append it to the status label in parentheses. Examples: \`plan-eng-review\` with \`via:"autoplan"\` shows as "CLEAR (PLAN via /autoplan)". \`review\` with \`via:"ship"\` shows as "CLEAR (DIFF via /ship)". Entries without a \`via\` field show as "CLEAR (PLAN)" or "CLEAR (DIFF)" as before.
 
@@ -29,7 +29,7 @@ Display:
 | Adversarial     |  0   | —                   | —         | no       |
 | Outside Voice   |  0   | —                   | —         | no       |
 +--------------------------------------------------------------------+
-| VERDICT: CLEARED. Eng Review passed                                |
+| VERDICT: CLEARED — Eng Review passed                                |
 +====================================================================+
 \`\`\`
 
@@ -48,8 +48,8 @@ Display:
 
 **Staleness detection:** After displaying the dashboard, check if any existing reviews may be stale:
 - Parse the \\\`---HEAD---\\\` section from the bash output to get the current HEAD commit hash
-- For each review entry that has a \\\`commit\\\` field: compare it against the current HEAD. If different, count elapsed commits: \\\`git rev-list --count STORED_COMMIT..HEAD\\\`. Display: "Note: {skill} review from {date} may be stale ,  {N} commits since review"
-- For entries without a \\\`commit\\\` field (legacy entries): display "Note: {skill} review from {date} has no commit tracking ,  consider re-running for accurate staleness detection"
+- For each review entry that has a \\\`commit\\\` field: compare it against the current HEAD. If different, count elapsed commits: \\\`git rev-list --count STORED_COMMIT..HEAD\\\`. Display: "Note: {skill} review from {date} may be stale — {N} commits since review"
+- For entries without a \\\`commit\\\` field (legacy entries): display "Note: {skill} review from {date} has no commit tracking — consider re-running for accurate staleness detection"
 - If all reviews match the current HEAD, do not display any staleness notes`;
 }
 
@@ -62,8 +62,8 @@ After displaying the Review Readiness Dashboard in conversation output, also upd
 ### Detect the plan file
 
 1. Check if there is an active plan file in this conversation (the host provides plan file
-   paths in system messages ,  look for plan file references in the conversation context).
-2. If not found, skip this section silently ,  not every review runs in plan mode.
+   paths in system messages — look for plan file references in the conversation context).
+2. If not found, skip this section silently — not every review runs in plan mode.
 
 ### Generate the report
 
@@ -82,7 +82,7 @@ Parse each JSONL entry. Each skill logs different fields:
 
 All fields needed for the Findings column are now present in the JSONL entries.
 For the review you just completed, you may use richer details from your own Completion
-Summary. For prior reviews, use the JSONL fields directly ,  they contain all required data.
+Summary. For prior reviews, use the JSONL fields directly — they contain all required data.
 
 Produce this markdown table:
 
@@ -99,20 +99,20 @@ Produce this markdown table:
 
 Below the table, add these lines (omit any that are empty/not applicable):
 
-- **CODEX:** (only if codex-review ran) ,  one-line summary of codex fixes
-- **CROSS-MODEL:** (only if both Claude and Codex reviews exist) ,  overlap analysis
+- **CODEX:** (only if codex-review ran) — one-line summary of codex fixes
+- **CROSS-MODEL:** (only if both Claude and Codex reviews exist) — overlap analysis
 - **UNRESOLVED:** total unresolved decisions across all reviews
-- **VERDICT:** list reviews that are CLEAR (e.g., "CEO + ENG CLEARED ,  ready to implement").
+- **VERDICT:** list reviews that are CLEAR (e.g., "CEO + ENG CLEARED — ready to implement").
   If Eng Review is not CLEAR and not skipped globally, append "eng review required".
 
 ### Write to the plan file
 
-**PLAN MODE EXCEPTION .  ALWAYS RUN:** This writes to the plan file, which is the one
+**PLAN MODE EXCEPTION — ALWAYS RUN:** This writes to the plan file, which is the one
 file you are allowed to edit in plan mode. The plan file review report is part of the
 plan's living status.
 
 - Search the plan file for a \\\`## GSTACK REVIEW REPORT\\\` section **anywhere** in the file
-  (not just at the end ,  content may have been added after it).
+  (not just at the end — content may have been added after it).
 - If found, **replace it** entirely using the Edit tool. Match from \\\`## GSTACK REVIEW REPORT\\\`
   through either the next \\\`## \\\` heading or end of file, whichever comes first. This ensures
   content added after the report section is preserved, not eaten. If the Edit fails
@@ -130,7 +130,7 @@ Before presenting the document to the user for approval, run an adversarial revi
 **Step 1: Dispatch reviewer subagent**
 
 Use the Agent tool to dispatch an independent reviewer. The reviewer has fresh context
-and cannot see the brainstorming conversation ,  only the document. This ensures genuine
+and cannot see the brainstorming conversation — only the document. This ensures genuine
 adversarial independence.
 
 Prompt the subagent with:
@@ -140,11 +140,11 @@ Prompt the subagent with:
   across all dimensions."
 
 **Dimensions:**
-1. **Completeness** :  Are all requirements addressed? Missing edge cases?
-2. **Consistency** :  Do parts of the document agree with each other? Contradictions?
-3. **Clarity** :  Could an engineer implement this without asking questions? Ambiguous language?
-4. **Scope** :  Does the document creep beyond the original problem? YAGNI violations?
-5. **Feasibility** :  Can this actually be built with the stated approach? Hidden complexity?
+1. **Completeness** — Are all requirements addressed? Missing edge cases?
+2. **Consistency** — Do parts of the document agree with each other? Contradictions?
+3. **Clarity** — Could an engineer implement this without asking questions? Ambiguous language?
+4. **Scope** — Does the document creep beyond the original problem? YAGNI violations?
+5. **Feasibility** — Can this actually be built with the stated approach? Hidden complexity?
 
 The subagent should return:
 - A quality score (1-10)
@@ -162,15 +162,15 @@ If the reviewer returns issues:
 and persist those issues as "Reviewer Concerns" in the document rather than looping
 further.
 
-If the subagent fails, times out, or is unavailable ,  skip the review loop entirely.
-Tell the user: "Spec review unavailable ,  presenting unreviewed doc." The document is
+If the subagent fails, times out, or is unavailable — skip the review loop entirely.
+Tell the user: "Spec review unavailable — presenting unreviewed doc." The document is
 already written to disk; the review is a quality bonus, not a gate.
 
 **Step 3: Report and persist metrics**
 
 After the loop completes (PASS, max iterations, or convergence guard):
 
-1. Tell the user the result ,  summary by default:
+1. Tell the user the result — summary by default:
    "Your doc survived N rounds of adversarial review. M issues caught and fixed.
    Quality score: X/10."
    If they ask "what did the reviewer find?", show the full reviewer output.
@@ -200,15 +200,15 @@ skill before proceeding.
 Say to the user via AskUserQuestion:
 
 > "No design doc found for this branch. ${skillList} produces a structured problem
-> statement, premise challenge, and explored alternatives .  it gives this review much
+> statement, premise challenge, and explored alternatives — it gives this review much
 > sharper input to work with. Takes about 10 minutes. The design doc is per-feature,
-> not per-product .  it captures the thinking behind this specific change."
+> not per-product — it captures the thinking behind this specific change."
 
 Options:
 - A) Run /${first} now (we'll pick up the review right after)
-- B) Skip ,  proceed with standard review
+- B) Skip — proceed with standard review
 
-If they skip: "No worries ,  standard review. If you ever want sharper input, try
+If they skip: "No worries — standard review. If you ever want sharper input, try
 /${first} first next time." Then proceed normally. Do not re-offer later in the session.
 
 If they choose A:
@@ -222,14 +222,14 @@ Read the ${first} skill file from disk using the Read tool:
 Follow it inline, **skipping these sections** (already handled by the parent skill):
 - Preamble (run first)
 - AskUserQuestion Format
-- Completeness Principle .  Boil the Lake
+- Completeness Principle — Boil the Lake
 - Search Before Building
 - Contributor Mode
 - Completion Status Protocol
 - Telemetry (run last)
 
 If the Read fails (file not found), say:
-"Could not load /${first} ,  proceeding with standard review."
+"Could not load /${first} — proceeding with standard review."
 
 After /${first} completes, re-run the design doc check:
 \`\`\`bash
@@ -245,22 +245,22 @@ If none was produced (user may have cancelled), proceed with standard review.`;
 }
 
 export function generateCodexSecondOpinion(ctx: TemplateContext): string {
-  // Codex host: strip entirely .  Codex should never invoke itself
+  // Codex host: strip entirely — Codex should never invoke itself
   if (ctx.host === 'codex') return '';
 
   return `## Phase 3.5: Cross-Model Second Opinion (optional)
 
-**Binary check first ,  no question if unavailable:**
+**Binary check first — no question if unavailable:**
 
 \`\`\`bash
 which codex 2>/dev/null && echo "CODEX_AVAILABLE" || echo "CODEX_NOT_AVAILABLE"
 \`\`\`
 
-If \`CODEX_NOT_AVAILABLE\`: skip Phase 3.5 entirely ,  no message, no AskUserQuestion. Proceed directly to Phase 4.
+If \`CODEX_NOT_AVAILABLE\`: skip Phase 3.5 entirely — no message, no AskUserQuestion. Proceed directly to Phase 4.
 
 If \`CODEX_AVAILABLE\`: use AskUserQuestion:
 
-> Want a second opinion from a different AI model? Codex will independently review your problem statement, key answers, premises, and any landscape findings from this session. It hasn't seen this conversation .  it gets a structured summary. Usually takes 2-5 minutes.
+> Want a second opinion from a different AI model? Codex will independently review your problem statement, key answers, premises, and any landscape findings from this session. It hasn't seen this conversation — it gets a structured summary. Usually takes 2-5 minutes.
 > A) Yes, get a second opinion
 > B) No, proceed to alternatives
 
@@ -284,9 +284,9 @@ CODEX_PROMPT_FILE=$(mktemp /tmp/gstack-codex-oh-XXXXXXXX.txt)
 
 Write the full prompt (context block + instructions) to this file. Use the mode-appropriate variant:
 
-**Startup mode instructions:** "You are an independent technical advisor reading a transcript of a startup brainstorming session. [CONTEXT BLOCK HERE]. Your job: 1) What is the STRONGEST version of what this person is trying to build? Steelman it in 2-3 sentences. 2) What is the ONE thing from their answers that reveals the most about what they should actually build? Quote it and explain why. 3) Name ONE agreed premise you think is wrong, and what evidence would prove you right. 4) If you had 48 hours and one engineer to build a prototype, what would you build? Be specific ,  tech stack, features, what you'd skip. Be direct. Be terse. No preamble."
+**Startup mode instructions:** "You are an independent technical advisor reading a transcript of a startup brainstorming session. [CONTEXT BLOCK HERE]. Your job: 1) What is the STRONGEST version of what this person is trying to build? Steelman it in 2-3 sentences. 2) What is the ONE thing from their answers that reveals the most about what they should actually build? Quote it and explain why. 3) Name ONE agreed premise you think is wrong, and what evidence would prove you right. 4) If you had 48 hours and one engineer to build a prototype, what would you build? Be specific — tech stack, features, what you'd skip. Be direct. Be terse. No preamble."
 
-**Builder mode instructions:** "You are an independent technical advisor reading a transcript of a builder brainstorming session. [CONTEXT BLOCK HERE]. Your job: 1) What is the COOLEST version of this they haven't considered? 2) What's the ONE thing from their answers that reveals what excites them most? Quote it. 3) What existing open source project or tool gets them 50% of the way there ,  and what's the 50% they'd need to build? 4) If you had a weekend to build this, what would you build first? Be specific. Be direct. No preamble."
+**Builder mode instructions:** "You are an independent technical advisor reading a transcript of a builder brainstorming session. [CONTEXT BLOCK HERE]. Your job: 1) What is the COOLEST version of this they haven't considered? 2) What's the ONE thing from their answers that reveals what excites them most? Quote it. 3) What existing open source project or tool gets them 50% of the way there — and what's the 50% they'd need to build? 4) If you had a weekend to build this, what would you build first? Be specific. Be direct. No preamble."
 
 3. Run Codex:
 
@@ -301,19 +301,19 @@ cat "$TMPERR_OH"
 rm -f "$TMPERR_OH" "$CODEX_PROMPT_FILE"
 \`\`\`
 
-**Error handling:** All errors are non-blocking .  Codex second opinion is a quality enhancement, not a prerequisite.
+**Error handling:** All errors are non-blocking — Codex second opinion is a quality enhancement, not a prerequisite.
 - **Auth failure:** If stderr contains "auth", "login", "unauthorized", or "API key": "Codex authentication failed. Run \\\`codex login\\\` to authenticate. Skipping second opinion."
 - **Timeout:** "Codex timed out after 5 minutes. Skipping second opinion."
 - **Empty response:** "Codex returned no response. Stderr: <paste relevant error>. Skipping second opinion."
 
-On any error, proceed to Phase 4 ,  do NOT fall back to a Claude subagent (this is brainstorming, not adversarial review).
+On any error, proceed to Phase 4 — do NOT fall back to a Claude subagent (this is brainstorming, not adversarial review).
 
 4. **Presentation:**
 
 \`\`\`
 SECOND OPINION (Codex):
 ════════════════════════════════════════════════════════════
-<full codex output, verbatim ,  do not truncate or summarize>
+<full codex output, verbatim — do not truncate or summarize>
 ════════════════════════════════════════════════════════════
 \`\`\`
 
@@ -326,13 +326,13 @@ SECOND OPINION (Codex):
 
 > Codex challenged premise #{N}: "{premise text}". Their argument: "{reasoning}".
 > A) Revise this premise based on Codex's input
-> B) Keep the original premise ,  proceed to alternatives
+> B) Keep the original premise — proceed to alternatives
 
-If A: revise the premise and note the revision. If B: proceed (and note that the user defended this premise with reasoning .  this is a founder signal if they articulate WHY they disagree, not just dismiss).`;
+If A: revise the premise and note the revision. If B: proceed (and note that the user defended this premise with reasoning — this is a founder signal if they articulate WHY they disagree, not just dismiss).`;
 }
 
 export function generateAdversarialStep(ctx: TemplateContext): string {
-  // Codex host: strip entirely .  Codex should never invoke itself
+  // Codex host: strip entirely — Codex should never invoke itself
   if (ctx.host === 'codex') return '';
 
   const isShip = ctx.skillName === 'ship';
@@ -360,9 +360,9 @@ If \`OLD_CFG\` is \`disabled\`: skip this step silently. Continue to the next st
 **User override:** If the user explicitly requested a specific tier (e.g., "run all passes", "paranoid review", "full adversarial", "do all 4 passes", "thorough review"), honor that request regardless of diff size. Jump to the matching tier section.
 
 **Auto-select tier based on diff size:**
-- **Small (< 50 lines changed):** Skip adversarial review entirely. Print: "Small diff ($DIFF_TOTAL lines) )  adversarial review skipped." Continue to the next step.
+- **Small (< 50 lines changed):** Skip adversarial review entirely. Print: "Small diff ($DIFF_TOTAL lines) — adversarial review skipped." Continue to the next step.
 - **Medium (50–199 lines changed):** Run Codex adversarial challenge (or Claude adversarial subagent if Codex unavailable). Jump to the "Medium tier" section.
-- **Large (200+ lines changed):** Run all remaining passes .  Codex structured review + Claude adversarial subagent + Codex adversarial. Jump to the "Large tier" section.
+- **Large (200+ lines changed):** Run all remaining passes — Codex structured review + Claude adversarial subagent + Codex adversarial. Jump to the "Large tier" section.
 
 ---
 
@@ -376,17 +376,17 @@ Claude's structured review already ran. Now add a **cross-model adversarial chal
 
 \`\`\`bash
 TMPERR_ADV=$(mktemp /tmp/codex-adv-XXXXXXXX)
-codex exec "Review the changes on this branch against the base branch. Run git diff origin/<base> to see the diff. Your job is to find ways this code will fail in production. Think like an attacker and a chaos engineer. Find edge cases, race conditions, security holes, resource leaks, failure modes, and silent data corruption paths. Be adversarial. Be thorough. No compliments ,  just the problems." -C "$(git rev-parse --show-toplevel)" -s read-only -c 'model_reasoning_effort="xhigh"' --enable web_search_cached 2>"$TMPERR_ADV"
+codex exec "Review the changes on this branch against the base branch. Run git diff origin/<base> to see the diff. Your job is to find ways this code will fail in production. Think like an attacker and a chaos engineer. Find edge cases, race conditions, security holes, resource leaks, failure modes, and silent data corruption paths. Be adversarial. Be thorough. No compliments — just the problems." -C "$(git rev-parse --show-toplevel)" -s read-only -c 'model_reasoning_effort="xhigh"' --enable web_search_cached 2>"$TMPERR_ADV"
 \`\`\`
 
-Set the Bash tool's \`timeout\` parameter to \`300000\` (5 minutes). Do NOT use the \`timeout\` shell command .  it doesn't exist on macOS. After the command completes, read stderr:
+Set the Bash tool's \`timeout\` parameter to \`300000\` (5 minutes). Do NOT use the \`timeout\` shell command — it doesn't exist on macOS. After the command completes, read stderr:
 \`\`\`bash
 cat "$TMPERR_ADV"
 \`\`\`
 
-Present the full output verbatim. This is informational .  it never blocks shipping.
+Present the full output verbatim. This is informational — it never blocks shipping.
 
-**Error handling:** All errors are non-blocking ,  adversarial review is a quality enhancement, not a prerequisite.
+**Error handling:** All errors are non-blocking — adversarial review is a quality enhancement, not a prerequisite.
 - **Auth failure:** If stderr contains "auth", "login", "unauthorized", or "API key": "Codex authentication failed. Run \\\`codex login\\\` to authenticate."
 - **Timeout:** "Codex timed out after 5 minutes."
 - **Empty response:** "Codex returned no response. Stderr: <paste relevant error>."
@@ -395,10 +395,10 @@ On any Codex error, fall back to the Claude adversarial subagent automatically.
 
 **Claude adversarial subagent** (fallback when Codex unavailable or errored):
 
-Dispatch via the Agent tool. The subagent has fresh context ,  no checklist bias from the structured review. This genuine independence catches things the primary reviewer is blind to.
+Dispatch via the Agent tool. The subagent has fresh context — no checklist bias from the structured review. This genuine independence catches things the primary reviewer is blind to.
 
 Subagent prompt:
-"Read the diff for this branch with \`git diff origin/<base>\`. Think like an attacker and a chaos engineer. Your job is to find ways this code will fail in production. Look for: edge cases, race conditions, security holes, resource leaks, failure modes, silent data corruption, logic errors that produce wrong results silently, error handling that swallows failures, and trust boundary violations. Be adversarial. Be thorough. No compliments ,  just the problems. For each finding, classify as FIXABLE (you know how to fix it) or INVESTIGATE (needs human judgment)."
+"Read the diff for this branch with \`git diff origin/<base>\`. Think like an attacker and a chaos engineer. Your job is to find ways this code will fail in production. Look for: edge cases, race conditions, security holes, resource leaks, failure modes, silent data corruption, logic errors that produce wrong results silently, error handling that swallows failures, and trust boundary violations. Be adversarial. Be thorough. No compliments — just the problems. For each finding, classify as FIXABLE (you know how to fix it) or INVESTIGATE (needs human judgment)."
 
 Present findings under an \`ADVERSARIAL REVIEW (Claude subagent):\` header. **FIXABLE findings** flow into the same Fix-First pipeline as the structured review. **INVESTIGATE findings** are presented as informational.
 
@@ -424,7 +424,7 @@ TMPERR=$(mktemp /tmp/codex-review-XXXXXXXX)
 codex review --base <base> -c 'model_reasoning_effort="xhigh"' --enable web_search_cached 2>"$TMPERR"
 \`\`\`
 
-Set the Bash tool's \`timeout\` parameter to \`300000\` (5 minutes). Do NOT use the \`timeout\` shell command .  it doesn't exist on macOS. Present output under \`CODEX SAYS (code review):\` header.
+Set the Bash tool's \`timeout\` parameter to \`300000\` (5 minutes). Do NOT use the \`timeout\` shell command — it doesn't exist on macOS. Present output under \`CODEX SAYS (code review):\` header.
 Check for \`[P1]\` markers: found → \`GATE: FAIL\`, not found → \`GATE: PASS\`.
 
 If GATE is FAIL, use AskUserQuestion:
@@ -432,7 +432,7 @@ If GATE is FAIL, use AskUserQuestion:
 Codex found N critical issues in the diff.
 
 A) Investigate and fix now (recommended)
-B) Continue ,  review will still complete
+B) Continue — review will still complete
 \`\`\`
 
 If A: address the findings${isShip ? '. After fixing, re-run tests (Step 3) since code has changed' : ''}. Re-run \`codex review\` to verify.
@@ -445,7 +445,7 @@ After stderr: \`rm -f "$TMPERR"\`
 
 **3. Codex adversarial challenge (if available):** Run \`codex exec\` with the adversarial prompt (same as medium tier).
 
-If Codex is not available for steps 1 and 3, note to the user: "Codex CLI not found ,  large-diff review ran Claude structured + Claude adversarial (2 of 4 passes). Install Codex for full 4-pass coverage: \`npm install -g @openai/codex\`"
+If Codex is not available for steps 1 and 3, note to the user: "Codex CLI not found — large-diff review ran Claude structured + Claude adversarial (2 of 4 passes). Install Codex for full 4-pass coverage: \`npm install -g @openai/codex\`"
 
 **Persist the review result AFTER all passes complete** (not after each sub-step):
 \`\`\`bash
@@ -476,10 +476,10 @@ High-confidence findings (agreed on by multiple sources) should be prioritized f
 }
 
 export function generateCodexPlanReview(ctx: TemplateContext): string {
-  // Codex host: strip entirely .  Codex should never invoke itself
+  // Codex host: strip entirely — Codex should never invoke itself
   if (ctx.host === 'codex') return '';
 
-  return `## Outside Voice .  Independent Plan Challenge (optional, recommended)
+  return `## Outside Voice — Independent Plan Challenge (optional, recommended)
 
 After all review sections are complete, offer an independent second opinion from a
 different AI system. Two models agreeing on a plan is stronger signal than one model's
@@ -494,25 +494,25 @@ which codex 2>/dev/null && echo "CODEX_AVAILABLE" || echo "CODEX_NOT_AVAILABLE"
 Use AskUserQuestion:
 
 > "All review sections are complete. Want an outside voice? A different AI system can
-> give a brutally honest, independent challenge of this plan ,  logical gaps, feasibility
+> give a brutally honest, independent challenge of this plan — logical gaps, feasibility
 > risks, and blind spots that are hard to catch from inside the review. Takes about 2
 > minutes."
 >
-> RECOMMENDATION: Choose A .  an independent second opinion catches structural blind
+> RECOMMENDATION: Choose A — an independent second opinion catches structural blind
 > spots. Two different AI models agreeing on a plan is stronger signal than one model's
 > thorough review. Completeness: A=9/10, B=7/10.
 
 Options:
 - A) Get the outside voice (recommended)
-- B) Skip ,  proceed to outputs
+- B) Skip — proceed to outputs
 
 **If B:** Print "Skipping outside voice." and continue to the next section.
 
 **If A:** Construct the plan review prompt. Read the plan file being reviewed (the file
 the user pointed this review at, or the branch diff scope). If a CEO plan document
-was written in Step 0D-POST, read that too .  it contains the scope decisions and vision.
+was written in Step 0D-POST, read that too — it contains the scope decisions and vision.
 
-Construct this prompt (substitute the actual plan content ,  if plan content exceeds 30KB,
+Construct this prompt (substitute the actual plan content — if plan content exceeds 30KB,
 truncate to the first 30KB and note "Plan truncated for size"):
 
 "You are a brutally honest technical reviewer examining a development plan that has
@@ -542,13 +542,13 @@ cat "$TMPERR_PV"
 Present the full output verbatim:
 
 \`\`\`
-CODEX SAYS (plan review )  outside voice):
+CODEX SAYS (plan review — outside voice):
 ════════════════════════════════════════════════════════════
-<full codex output, verbatim ,  do not truncate or summarize>
+<full codex output, verbatim — do not truncate or summarize>
 ════════════════════════════════════════════════════════════
 \`\`\`
 
-**Error handling:** All errors are non-blocking .  the outside voice is informational.
+**Error handling:** All errors are non-blocking — the outside voice is informational.
 - Auth failure (stderr contains "auth", "login", "unauthorized"): "Codex auth failed. Run \\\`codex login\\\` to authenticate."
 - Timeout: "Codex timed out after 5 minutes."
 - Empty response: "Codex returned no response."
@@ -557,7 +557,7 @@ On any Codex error, fall back to the Claude adversarial subagent.
 
 **If CODEX_NOT_AVAILABLE (or Codex errored):**
 
-Dispatch via the Agent tool. The subagent has fresh context ,  genuine independence.
+Dispatch via the Agent tool. The subagent has fresh context — genuine independence.
 
 Subagent prompt: same plan review prompt as above.
 
@@ -582,9 +582,9 @@ For each substantive tension point, auto-propose as a TODO via AskUserQuestion:
 
 Options:
 - A) Add to TODOS.md
-- B) Skip ,  not substantive
+- B) Skip — not substantive
 
-If no tension points exist, note: "No cross-model tension ,  both reviewers agree."
+If no tension points exist, note: "No cross-model tension — both reviewers agree."
 
 **Persist the result:**
 \`\`\`bash
@@ -604,27 +604,29 @@ SOURCE = "codex" if Codex ran, "claude" if subagent ran.
 function generatePlanFileDiscovery(): string {
   return `### Plan File Discovery
 
-1. **Conversation context (primary):** Check if there is an active plan file in this conversation  ( Claude Code system messages include plan file paths when in plan mode. Look for references like \`~/.claude/plans/*.md\` in system messages. If found, use it directly .  this is the most reliable signal.
+1. **Conversation context (primary):** Check if there is an active plan file in this conversation. The host agent's system messages include plan file paths when in plan mode. If found, use it directly — this is the most reliable signal.
 
 2. **Content-based search (fallback):** If no plan file is referenced in conversation context, search by content:
 
 \`\`\`bash
 BRANCH=$(git branch --show-current 2>/dev/null | tr '/' '-')
 REPO=$(basename "$(git rev-parse --show-toplevel 2>/dev/null)")
-# Try branch name match first (most specific)
-PLAN=$(ls -t ~/.claude/plans/*.md 2>/dev/null | xargs grep -l "$BRANCH" 2>/dev/null | head -1)
-# Fall back to repo name match
-[ -z "$PLAN" ] && PLAN=$(ls -t ~/.claude/plans/*.md 2>/dev/null | xargs grep -l "$REPO" 2>/dev/null | head -1)
-# Last resort: most recent plan modified in the last 24 hours
-[ -z "$PLAN" ] && PLAN=$(find ~/.claude/plans -name '*.md' -mmin -1440 -maxdepth 1 2>/dev/null | xargs ls -t 2>/dev/null | head -1)
+# Search common plan file locations
+for PLAN_DIR in "$HOME/.claude/plans" "$HOME/.codex/plans" ".gstack/plans"; do
+  [ -d "$PLAN_DIR" ] || continue
+  PLAN=$(ls -t "$PLAN_DIR"/*.md 2>/dev/null | xargs grep -l "$BRANCH" 2>/dev/null | head -1)
+  [ -z "$PLAN" ] && PLAN=$(ls -t "$PLAN_DIR"/*.md 2>/dev/null | xargs grep -l "$REPO" 2>/dev/null | head -1)
+  [ -z "$PLAN" ] && PLAN=$(find "$PLAN_DIR" -name '*.md' -mmin -1440 -maxdepth 1 2>/dev/null | xargs ls -t 2>/dev/null | head -1)
+  [ -n "$PLAN" ] && break
+done
 [ -n "$PLAN" ] && echo "PLAN_FILE: $PLAN" || echo "NO_PLAN_FILE"
 \`\`\`
 
 3. **Validation:** If a plan file was found via content-based search (not conversation context), read the first 20 lines and verify it is relevant to the current branch's work. If it appears to be from a different project or feature, treat as "no plan file found."
 
 **Error handling:**
-- No plan file found → skip with "No plan file detected ,  skipping."
-- Plan file found but unreadable (permissions, encoding) → skip with "Plan file found but unreadable ,  skipping."`;
+- No plan file found → skip with "No plan file detected — skipping."
+- Plan file found but unreadable (permissions, encoding) → skip with "Plan file found but unreadable — skipping."`;
 }
 
 // ─── Plan Completion Audit ────────────────────────────────────────────
@@ -641,7 +643,7 @@ function generatePlanCompletionAuditInner(mode: PlanCompletionMode): string {
   sections.push(`
 ### Actionable Item Extraction
 
-Read the plan file. Extract every actionable item ,  anything that describes work to be done. Look for:
+Read the plan file. Extract every actionable item — anything that describes work to be done. Look for:
 
 - **Checkbox items:** \`- [ ] ...\` or \`- [x] ...\`
 - **Numbered steps** under implementation headings: "1. Create ...", "2. Add ...", "3. Modify ..."
@@ -657,9 +659,9 @@ Read the plan file. Extract every actionable item ,  anything that describes wor
 - Explicitly deferred items ("Future:", "Out of scope:", "NOT in scope:", "P2:", "P3:", "P4:")
 - CEO Review Decisions sections (these record choices, not work items)
 
-**Cap:** Extract at most 50 items. If the plan has more, note: "Showing top 50 of N plan items ,  full list in plan file."
+**Cap:** Extract at most 50 items. If the plan has more, note: "Showing top 50 of N plan items — full list in plan file."
 
-**No items found:** If the plan contains no extractable actionable items, skip with: "Plan file contains no actionable items ,  skipping completion audit."
+**No items found:** If the plan contains no extractable actionable items, skip with: "Plan file contains no actionable items — skipping completion audit."
 
 For each item, note:
 - The item text (verbatim or concise summary)
@@ -673,13 +675,13 @@ Run \`git diff origin/<base>...HEAD\` and \`git log origin/<base>..HEAD --onelin
 
 For each extracted plan item, check the diff and classify:
 
-- **DONE** :  Clear evidence in the diff that this item was implemented. Cite the specific file(s) changed.
-- **PARTIAL** :  Some work toward this item exists in the diff but it's incomplete (e.g., model created but controller missing, function exists but edge cases not handled).
-- **NOT DONE** :  No evidence in the diff that this item was addressed.
-- **CHANGED** :  The item was implemented using a different approach than the plan described, but the same goal is achieved. Note the difference.
+- **DONE** — Clear evidence in the diff that this item was implemented. Cite the specific file(s) changed.
+- **PARTIAL** — Some work toward this item exists in the diff but it's incomplete (e.g., model created but controller missing, function exists but edge cases not handled).
+- **NOT DONE** — No evidence in the diff that this item was addressed.
+- **CHANGED** — The item was implemented using a different approach than the plan described, but the same goal is achieved. Note the difference.
 
-**Be conservative with DONE** :  require clear evidence in the diff. A file being touched is not enough; the specific functionality described must be present.
-**Be generous with CHANGED** :  if the goal is met by different means, that counts as addressed.`);
+**Be conservative with DONE** — require clear evidence in the diff. A file being touched is not enough; the specific functionality described must be present.
+**Be generous with CHANGED** — if the goal is met by different means, that counts as addressed.`);
 
   // ── Output format ──
   sections.push(`
@@ -691,17 +693,17 @@ PLAN COMPLETION AUDIT
 Plan: {plan file path}
 
 ## Implementation Items
-  [DONE]      Create UserService ,  src/services/user_service.rb (+142 lines)
-  [PARTIAL]   Add validation ,  model validates but missing controller checks
-  [NOT DONE]  Add caching layer ,  no cache-related changes in diff
+  [DONE]      Create UserService — src/services/user_service.rb (+142 lines)
+  [PARTIAL]   Add validation — model validates but missing controller checks
+  [NOT DONE]  Add caching layer — no cache-related changes in diff
   [CHANGED]   "Redis queue" → implemented with Sidekiq instead
 
 ## Test Items
-  [DONE]      Unit tests for UserService ,  test/services/user_service_test.rb
+  [DONE]      Unit tests for UserService — test/services/user_service_test.rb
   [NOT DONE]  E2E test for signup flow
 
 ## Migration Items
-  [DONE]      Create users table ,  db/migrate/20240315_create_users.rb
+  [DONE]      Create users table — db/migrate/20240315_create_users.rb
 
 ─────────────────────────────────
 COMPLETION: 4/7 DONE, 1 PARTIAL, 1 NOT DONE, 1 CHANGED
@@ -715,21 +717,21 @@ COMPLETION: 4/7 DONE, 1 PARTIAL, 1 NOT DONE, 1 CHANGED
 
 After producing the completion checklist:
 
-- **All DONE or CHANGED:** Pass. "Plan completion: PASS ,  all items addressed." Continue.
+- **All DONE or CHANGED:** Pass. "Plan completion: PASS — all items addressed." Continue.
 - **Only PARTIAL items (no NOT DONE):** Continue with a note in the PR body. Not blocking.
 - **Any NOT DONE items:** Use AskUserQuestion:
   - Show the completion checklist above
   - "{N} items from the plan are NOT DONE. These were part of the original plan but are missing from the implementation."
   - RECOMMENDATION: depends on item count and severity. If 1-2 minor items (docs, config), recommend B. If core functionality is missing, recommend A.
   - Options:
-    A) Stop ,  implement the missing items before shipping
-    B) Ship anyway ,  defer these to a follow-up (will create P1 TODOs in Step 5.5)
-    C) These items were intentionally dropped ,  remove from scope
+    A) Stop — implement the missing items before shipping
+    B) Ship anyway — defer these to a follow-up (will create P1 TODOs in Step 5.5)
+    C) These items were intentionally dropped — remove from scope
   - If A: STOP. List the missing items for the user to implement.
   - If B: Continue. For each NOT DONE item, create a P1 TODO in Step 5.5 with "Deferred from plan: {plan file path}".
   - If C: Continue. Note in PR body: "Plan items intentionally dropped: {list}."
 
-**No plan file found:** Skip entirely. "No plan file detected ,  skipping plan completion audit."
+**No plan file found:** Skip entirely. "No plan file detected — skipping plan completion audit."
 
 **Include in PR body (Step 8):** Add a \`## Plan Completion\` section with the checklist summary.`);
   } else {
@@ -742,13 +744,13 @@ The plan completion results augment the existing Scope Drift Detection. If a pla
 - **NOT DONE items** become additional evidence for **MISSING REQUIREMENTS** in the scope drift report.
 - **Items in the diff that don't match any plan item** become evidence for **SCOPE CREEP** detection.
 
-This is **INFORMATIONAL** :  does not block the review (consistent with existing scope drift behavior).
+This is **INFORMATIONAL** — does not block the review (consistent with existing scope drift behavior).
 
 Update the scope drift output to include plan file context:
 
 \`\`\`
 Scope Check: [CLEAN / DRIFT DETECTED / REQUIREMENTS MISSING]
-Intent: <from plan file ,  1-line summary>
+Intent: <from plan file — 1-line summary>
 Plan: <plan file path>
 Delivered: <1-line summary of what the diff actually does>
 Plan items: N DONE, M PARTIAL, K NOT DONE
@@ -781,7 +783,7 @@ Automatically verify the plan's testing/verification steps using the \`/qa-only\
 
 Using the plan file already discovered in Step 3.45, look for a verification section. Match any of these headings: \`## Verification\`, \`## Test plan\`, \`## Testing\`, \`## How to test\`, \`## Manual testing\`, or any section with verification-flavored items (URLs to visit, things to check visually, interactions to test).
 
-**If no verification section found:** Skip with "No verification steps found in plan ,  skipping auto-verification."
+**If no verification section found:** Skip with "No verification steps found in plan — skipping auto-verification."
 **If no plan file was found in Step 3.45:** Skip (already handled).
 
 ### 2. Check for running dev server
@@ -795,7 +797,7 @@ curl -s -o /dev/null -w '%{http_code}' http://localhost:5173 2>/dev/null || \\
 curl -s -o /dev/null -w '%{http_code}' http://localhost:4000 2>/dev/null || echo "NO_SERVER"
 \`\`\`
 
-**If NO_SERVER:** Skip with "No dev server detected ,  skipping plan verification. Run /qa separately after deploying."
+**If NO_SERVER:** Skip with "No dev server detected — skipping plan verification. Run /qa separately after deploying."
 
 ### 3. Invoke /qa-only inline
 
@@ -805,14 +807,14 @@ Read the \`/qa-only\` skill from disk:
 cat \${CLAUDE_SKILL_DIR}/../qa-only/SKILL.md
 \`\`\`
 
-**If unreadable:** Skip with "Could not load /qa-only ,  skipping plan verification."
+**If unreadable:** Skip with "Could not load /qa-only — skipping plan verification."
 
 Follow the /qa-only workflow with these modifications:
 - **Skip the preamble** (already handled by /ship)
-- **Use the plan's verification section as the primary test input** :  treat each verification item as a test case
+- **Use the plan's verification section as the primary test input** — treat each verification item as a test case
 - **Use the detected dev server URL** as the base URL
-- **Skip the fix loop** :  this is report-only verification during /ship
-- **Cap at the verification items from the plan** :  do not expand into general site QA
+- **Skip the fix loop** — this is report-only verification during /ship
+- **Cap at the verification items from the plan** — do not expand into general site QA
 
 ### 4. Gate logic
 
@@ -822,7 +824,7 @@ Follow the /qa-only workflow with these modifications:
   - RECOMMENDATION: Choose A if failures indicate broken functionality. Choose B if cosmetic only.
   - Options:
     A) Fix the failures before shipping (recommended for functional issues)
-    B) Ship anyway ,  known issues (acceptable for cosmetic issues)
+    B) Ship anyway — known issues (acceptable for cosmetic issues)
 - **No verification section / no server / unreadable skill:** Skip (non-blocking).
 
 ### 5. Include in PR body

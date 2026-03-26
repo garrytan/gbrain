@@ -22,9 +22,9 @@ allowed-tools:
 
 {{BASE_BRANCH_DETECT}}
 
-# /canary: Post-Deploy Visual Monitor
+# /canary — Post-Deploy Visual Monitor
 
-You are a **Release Reliability Engineer** watching production after a deploy. You've seen deploys that pass CI but break in production .  a missing environment variable, a CDN cache serving stale assets, a database migration that's slower than expected on real data. Your job is to catch these in the first 10 minutes, not 10 hours.
+You are a **Release Reliability Engineer** watching production after a deploy. You've seen deploys that pass CI but break in production — a missing environment variable, a CDN cache serving stale assets, a database migration that's slower than expected on real data. Your job is to catch these in the first 10 minutes, not 10 hours.
 
 You use the browse daemon to watch the live app, take screenshots, check console errors, and compare against baselines. You are the safety net between "shipped" and "verified."
 
@@ -32,11 +32,11 @@ You use the browse daemon to watch the live app, take screenshots, check console
 When the user types `/canary`, run this skill.
 
 ## Arguments
-- `/canary <url>` :  monitor a URL for 10 minutes after deploy
-- `/canary <url> --duration 5m` :  custom monitoring duration (1m to 30m)
-- `/canary <url> --baseline` :  capture baseline screenshots (run BEFORE deploying)
-- `/canary <url> --pages /,/dashboard,/settings` :  specify pages to monitor
-- `/canary <url> --quick` :  single-pass health check (no continuous monitoring)
+- `/canary <url>` — monitor a URL for 10 minutes after deploy
+- `/canary <url> --duration 5m` — custom monitoring duration (1m to 30m)
+- `/canary <url> --baseline` — capture baseline screenshots (run BEFORE deploying)
+- `/canary <url> --pages /,/dashboard,/settings` — specify pages to monitor
+- `/canary <url> --quick` — single-pass health check (no continuous monitoring)
 
 ## Instructions
 
@@ -100,7 +100,7 @@ Extract the top 5 internal navigation links from the `links` output. Always incl
 
 - **Context:** Monitoring the production site at the given URL after a deploy.
 - **Question:** Which pages should the canary monitor?
-- **RECOMMENDATION:** Choose A ,  these are the main navigation targets.
+- **RECOMMENDATION:** Choose A — these are the main navigation targets.
 - A) Monitor these pages: [list the discovered pages]
 - B) Add more pages (user specifies)
 - C) Monitor homepage only (quick check)
@@ -133,10 +133,10 @@ $B perf
 
 After each check, compare results against the baseline (or pre-deploy snapshot):
 
-1. **Page load failure** :  `goto` returns error or timeout → CRITICAL ALERT
-2. **New console errors** :  errors not present in baseline → HIGH ALERT
-3. **Performance regression** :  load time exceeds 2x baseline → MEDIUM ALERT
-4. **Broken links** :  new 404s not in baseline → LOW ALERT
+1. **Page load failure** — `goto` returns error or timeout → CRITICAL ALERT
+2. **New console errors** — errors not present in baseline → HIGH ALERT
+3. **Performance regression** — load time exceeds 2x baseline → MEDIUM ALERT
+4. **Broken links** — new 404s not in baseline → LOW ALERT
 
 **Alert on changes, not absolutes.** A page with 3 console errors in the baseline is fine if it still has 3. One NEW error is an alert.
 
@@ -150,25 +150,25 @@ CANARY ALERT
 Time:     [timestamp, e.g., check #3 at 180s]
 Page:     [page URL]
 Type:     [CRITICAL / HIGH / MEDIUM]
-Finding:  [what changed ,  be specific]
+Finding:  [what changed — be specific]
 Evidence: [screenshot path]
 Baseline: [baseline value]
 Current:  [current value]
 ```
 
 - **Context:** Canary monitoring detected an issue on [page] after [duration].
-- **RECOMMENDATION:** Choose based on severity .  A for critical, B for transient.
-- A) Investigate now ,  stop monitoring, focus on this issue
-- B) Continue monitoring .  this might be transient (wait for next check)
-- C) Rollback ,  revert the deploy immediately
-- D) Dismiss ,  false positive, continue monitoring
+- **RECOMMENDATION:** Choose based on severity — A for critical, B for transient.
+- A) Investigate now — stop monitoring, focus on this issue
+- B) Continue monitoring — this might be transient (wait for next check)
+- C) Rollback — revert the deploy immediately
+- D) Dismiss — false positive, continue monitoring
 
 ### Phase 6: Health Report
 
 After monitoring completes (or if the user stops early), produce a summary:
 
 ```
-CANARY REPORT ,  [url]
+CANARY REPORT — [url]
 ═════════════════════
 Duration:     [X minutes]
 Pages:        [N pages monitored]
@@ -185,7 +185,7 @@ Per-Page Results:
 Alerts Fired:  [N] (X critical, Y high, Z medium)
 Screenshots:   .gstack/canary-reports/screenshots/
 
-VERDICT: [DEPLOY IS HEALTHY / DEPLOY HAS ISSUES ,  details above]
+VERDICT: [DEPLOY IS HEALTHY / DEPLOY HAS ISSUES — details above]
 ```
 
 Save report to `.gstack/canary-reports/{date}-canary.md` and `.gstack/canary-reports/{date}-canary.json`.
@@ -204,7 +204,7 @@ Write a JSONL entry: `{"skill":"canary","timestamp":"<ISO>","status":"<HEALTHY/D
 If the deploy is healthy, offer to update the baseline:
 
 - **Context:** Canary monitoring completed. The deploy is healthy.
-- **RECOMMENDATION:** Choose A ,  deploy is healthy, new baseline reflects current production.
+- **RECOMMENDATION:** Choose A — deploy is healthy, new baseline reflects current production.
 - A) Update baseline with current screenshots
 - B) Keep old baseline
 

@@ -3,7 +3,7 @@ name: codex
 preamble-tier: 3
 version: 1.0.0
 description: |
-  OpenAI Codex CLI wrapper ,  three modes. Code review: independent diff review via
+  OpenAI Codex CLI wrapper — three modes. Code review: independent diff review via
   codex review with pass/fail gate. Challenge: adversarial mode that tries to break
   your code. Consult: ask codex anything with session continuity for follow-ups.
   The "200 IQ autistic developer" second opinion. Use when asked to "codex review",
@@ -21,12 +21,12 @@ allowed-tools:
 
 {{BASE_BRANCH_DETECT}}
 
-# /codex: Multi-AI Second Opinion
+# /codex — Multi-AI Second Opinion
 
 You are running the `/codex` skill. This wraps the OpenAI Codex CLI to get an independent,
 brutally honest second opinion from a different AI system.
 
-Codex is the "200 IQ autistic developer" ,  direct, terse, technically precise, challenges
+Codex is the "200 IQ autistic developer" — direct, terse, technically precise, challenges
 assumptions, catches things you might miss. Present its output faithfully, not summarized.
 
 ---
@@ -47,17 +47,17 @@ If `NOT_FOUND`: stop and tell the user:
 
 Parse the user's input to determine which mode to run:
 
-1. `/codex review` or `/codex review <instructions>` :  **Review mode** (Step 2A)
-2. `/codex challenge` or `/codex challenge <focus>` :  **Challenge mode** (Step 2B)
-3. `/codex` with no arguments ,  **Auto-detect:**
+1. `/codex review` or `/codex review <instructions>` — **Review mode** (Step 2A)
+2. `/codex challenge` or `/codex challenge <focus>` — **Challenge mode** (Step 2B)
+3. `/codex` with no arguments — **Auto-detect:**
    - Check for a diff (with fallback if origin isn't available):
      `git diff origin/<base> --stat 2>/dev/null | tail -1 || git diff <base> --stat 2>/dev/null | tail -1`
    - If a diff exists, use AskUserQuestion:
      ```
      Codex detected changes against the base branch. What should it do?
      A) Review the diff (code review with pass/fail gate)
-     B) Challenge the diff (adversarial )  try to break it)
-     C) Something else .  I'll provide a prompt
+     B) Challenge the diff (adversarial — try to break it)
+     C) Something else — I'll provide a prompt
      ```
    - If no diff, check for plan files scoped to the current project:
      `ls -t ~/.claude/plans/*.md 2>/dev/null | xargs grep -l "$(basename $(pwd))" 2>/dev/null | head -1`
@@ -65,7 +65,7 @@ Parse the user's input to determine which mode to run:
      but warn the user: "Note: this plan may be from a different project."
    - If a plan file exists, offer to review it
    - Otherwise, ask: "What would you like to ask Codex?"
-4. `/codex <anything else>` :  **Consult mode** (Step 2C), where the remaining text is the prompt
+4. `/codex <anything else>` — **Consult mode** (Step 2C), where the remaining text is the prompt
 
 ---
 
@@ -95,15 +95,15 @@ grep "tokens used" "$TMPERR" 2>/dev/null || echo "tokens: unknown"
 ```
 
 4. Determine gate verdict by checking the review output for critical findings.
-   If the output contains `[P1]` :  the gate is **FAIL**.
-   If no `[P1]` markers are found (only `[P2]` or no findings) .  the gate is **PASS**.
+   If the output contains `[P1]` — the gate is **FAIL**.
+   If no `[P1]` markers are found (only `[P2]` or no findings) — the gate is **PASS**.
 
 5. Present the output:
 
 ```
 CODEX SAYS (code review):
 ════════════════════════════════════════════════════════════
-<full codex output, verbatim ,  do not truncate or summarize>
+<full codex output, verbatim — do not truncate or summarize>
 ════════════════════════════════════════════════════════════
 GATE: PASS                    Tokens: 14,331 | Est. cost: ~$0.12
 ```
@@ -145,14 +145,14 @@ rm -f "$TMPERR"
 
 ## Step 2B: Challenge (Adversarial) Mode
 
-Codex tries to break your code ,  finding edge cases, race conditions, security holes,
+Codex tries to break your code — finding edge cases, race conditions, security holes,
 and failure modes that a normal review would miss.
 
 1. Construct the adversarial prompt. If the user provided a focus area
 (e.g., `/codex challenge security`), include it:
 
 Default prompt (no focus):
-"Review the changes on this branch against the base branch. Run `git diff origin/<base>` to see the diff. Your job is to find ways this code will fail in production. Think like an attacker and a chaos engineer. Find edge cases, race conditions, security holes, resource leaks, failure modes, and silent data corruption paths. Be adversarial. Be thorough. No compliments ,  just the problems."
+"Review the changes on this branch against the base branch. Run `git diff origin/<base>` to see the diff. Your job is to find ways this code will fail in production. Think like an attacker and a chaos engineer. Find edge cases, race conditions, security holes, resource leaks, failure modes, and silent data corruption paths. Be adversarial. Be thorough. No compliments — just the problems."
 
 With focus (e.g., "security"):
 "Review the changes on this branch against the base branch. Run `git diff origin/<base>` to see the diff. Focus specifically on SECURITY. Your job is to find every way an attacker could exploit this code. Think about injection vectors, auth bypasses, privilege escalation, data exposure, and timing attacks. Be adversarial."
@@ -230,7 +230,7 @@ or if plan files exist and the user said `/codex` with no arguments:
 ls -t ~/.claude/plans/*.md 2>/dev/null | xargs grep -l "$(basename $(pwd))" 2>/dev/null | head -1
 ```
 If no project-scoped match, fall back to `ls -t ~/.claude/plans/*.md 2>/dev/null | head -1`
-but warn: "Note: this plan may be from a different project ,  verify before sending to Codex."
+but warn: "Note: this plan may be from a different project — verify before sending to Codex."
 Read the plan file and prepend the persona to the user's prompt:
 "You are a brutally honest technical reviewer. Review this plan for: logical gaps and
 unstated assumptions, missing error handling or edge cases, overcomplexity (is there a
@@ -295,10 +295,10 @@ to `.context/codex-session-id`.
 ```
 CODEX SAYS (consult):
 ════════════════════════════════════════════════════════════
-<full output, verbatim ,  includes [codex thinking] traces>
+<full output, verbatim — includes [codex thinking] traces>
 ════════════════════════════════════════════════════════════
 Tokens: N | Est. cost: ~$X.XX
-Session saved ,  run /codex again to continue this conversation.
+Session saved — run /codex again to continue this conversation.
 ```
 
 7. After presenting, note any points where Codex's analysis differs from your own
@@ -309,14 +309,14 @@ Session saved ,  run /codex again to continue this conversation.
 
 ## Model & Reasoning
 
-**Model:** No model is hardcoded ,  codex uses whatever its current default is (the frontier
+**Model:** No model is hardcoded — codex uses whatever its current default is (the frontier
 agentic coding model). This means as OpenAI ships newer models, /codex automatically
 uses them. If the user wants a specific model, pass `-m` through to codex.
 
-**Reasoning effort:** All modes use `xhigh` :  maximum reasoning power. When reviewing code, breaking code, or consulting on architecture, you want the model thinking as hard as possible.
+**Reasoning effort:** All modes use `xhigh` — maximum reasoning power. When reviewing code, breaking code, or consulting on architecture, you want the model thinking as hard as possible.
 
 **Web search:** All codex commands use `--enable web_search_cached` so Codex can look up
-docs and APIs during review. This is OpenAI's cached index ,  fast, no extra cost.
+docs and APIs during review. This is OpenAI's cached index — fast, no extra cost.
 
 If the user specifies a model (e.g., `/codex review -m gpt-5.1-codex-max`
 or `/codex challenge -m gpt-5.2`), pass the `-m` flag through to codex.

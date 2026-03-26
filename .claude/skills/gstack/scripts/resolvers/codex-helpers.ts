@@ -85,7 +85,7 @@ export function transformFrontmatter(content: string, host: Host): string {
   const body = content.slice(fmEnd + 4); // includes the leading \n after ---
   const { name, description } = extractNameAndDescription(content);
 
-  // Codex 1024-char description limit ,  fail build, don't ship broken skills
+  // Codex 1024-char description limit — fail build, don't ship broken skills
   const MAX_DESC = 1024;
   if (description.length > MAX_DESC) {
     throw new Error(

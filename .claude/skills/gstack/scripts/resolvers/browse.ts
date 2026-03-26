@@ -72,7 +72,7 @@ export function generateSnapshotFlags(_ctx: TemplateContext): string {
   lines.push('  @e3 [button] "Submit"');
   lines.push('```');
   lines.push('');
-  lines.push('Refs are invalidated on navigation ,  run `snapshot` again after `goto`.');
+  lines.push('Refs are invalidated on navigation — run `snapshot` again after `goto`.');
 
   return lines.join('\n');
 }

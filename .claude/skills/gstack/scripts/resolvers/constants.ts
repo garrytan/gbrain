@@ -1,6 +1,6 @@
 // ─── Shared Design Constants ────────────────────────────────
 
-/** gstack's 10 AI slop anti-patterns ,  shared between DESIGN_METHODOLOGY and DESIGN_HARD_RULES */
+/** gstack's 10 AI slop anti-patterns — shared between DESIGN_METHODOLOGY and DESIGN_HARD_RULES */
 export const AI_SLOP_BLACKLIST = [
   'Purple/violet/indigo gradient backgrounds or blue-to-purple color schemes',
   '**The 3-column feature grid:** icon-in-colored-circle + bold title + 2-line description, repeated 3x symmetrically. THE most recognizable AI layout.',
@@ -25,7 +25,7 @@ export const OPENAI_HARD_REJECTIONS = [
   'App UI made of stacked cards instead of layout',
 ];
 
-/** OpenAI litmus checks ,  7 yes/no tests for cross-model consensus scoring */
+/** OpenAI litmus checks — 7 yes/no tests for cross-model consensus scoring */
 export const OPENAI_LITMUS_CHECKS = [
   'Brand/product unmistakable in first screen?',
   'One strong visual anchor present?',
@@ -42,9 +42,9 @@ export const OPENAI_LITMUS_CHECKS = [
  * DESIGN_OUTSIDE_VOICES, DESIGN_REVIEW_LITE, DESIGN_SKETCH.
  */
 export function codexErrorHandling(feature: string): string {
-  return `**Error handling:** All errors are non-blocking .  the ${feature} is informational.
+  return `**Error handling:** All errors are non-blocking — the ${feature} is informational.
 - Auth failure (stderr contains "auth", "login", "unauthorized"): note and skip
 - Timeout: note timeout duration and skip
 - Empty response: note and skip
-On any error: continue ,  ${feature} is informational, not a gate.`;
+On any error: continue — ${feature} is informational, not a gate.`;
 }

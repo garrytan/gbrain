@@ -7,12 +7,12 @@ description: |
   or working in a shared environment. Use when asked to "be careful", "safety mode",
   "prod mode", or "careful mode".
 ---
-<!-- AUTO-GENERATED from SKILL.md.tmpl ,  do not edit directly -->
+<!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->
 <!-- Regenerate: bun run gen:skill-docs -->
 > **Safety Advisory:** This skill includes safety checks that check bash commands for destructive operations (rm -rf, DROP TABLE, force-push, git reset --hard, etc.) before execution. When using this skill, always pause and verify before executing potentially destructive operations. If uncertain about a command's safety, ask the user for confirmation before proceeding.
 
 
-# /careful: Destructive Command Guardrails
+# /careful — Destructive Command Guardrails
 
 Safety mode is now **active**. Every bash command will be checked for destructive
 patterns before running. If a destructive command is detected, you'll be warned
