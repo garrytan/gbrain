@@ -106,6 +106,12 @@ module Chat
         return render json: { error: "Image not in workshop set" }, status: :unprocessable_entity
       end
 
+      # Validate media still exists in DB before updating any state
+      media = ContentMedia.find_by(id: media_id)
+      unless media
+        return render json: { error: "Image no longer exists" }, status: :unprocessable_entity
+      end
+
       # Derive index from media_ids position (don't trust client-supplied index)
       raw_media_ids = workshop["media_ids"] || []
       derived_index = raw_media_ids.index(media_id)
@@ -121,19 +127,11 @@ module Chat
       featured_set = false
       post = @conversation.post_context
       if post
-        media = ContentMedia.find_by(id: media_id)
-        if media
-          post.update!(featured_content_media_id: media.id)
-          featured_set = true
-        end
+        post.update!(featured_content_media_id: media.id)
+        featured_set = true
       end
 
-      # Derive index from media_ids position (don't trust client-supplied index)
-      raw_media_ids = workshop["media_ids"] || []
-      server_index = raw_media_ids.index(media_id)
-      actual_index = server_index ? server_index + 1 : index
-
-      render json: { selected_index: actual_index, selected_media_id: media_id, featured_set: featured_set }
+      render json: { selected_index: safe_index, selected_media_id: media_id, featured_set: featured_set }
     end
 
     private

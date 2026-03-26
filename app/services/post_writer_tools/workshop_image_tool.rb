@@ -13,6 +13,8 @@
 #
 module PostWriterTools
   class WorkshopImageTool < BaseTool
+    MAX_IMAGES_PER_CONVERSATION = 30
+
     attr_writer :on_progress
 
     def self.name = "workshop_image"
@@ -110,38 +112,41 @@ module PostWriterTools
       return "No concepts available. Call generate_concepts first, or provide concepts directly." if concepts.blank?
 
       count = concepts.length
+      check_generation_cap!(count)
       progress("Generating #{count} images in parallel...")
 
       bundle = post.content_bundle || create_bundle
 
-      # Phase 1: Create all DB records upfront (fast, sequential)
-      media_records = concepts.map do |concept|
-        source = ContentSource.create!(
-          source_type: :ai_generated_image,
-          source_url: "ai-image://#{SecureRandom.uuid}",
-          title: "AI generated: #{post.title.to_s.truncate(80)}",
-          crawl_status: :crawl_complete,
-          metadata: {
-            "concept" => concept,
-            "model" => "gpt-image-1.5",
-            "post_id" => post.id,
-            "auto_generated" => false
-          }
-        )
+      # Phase 1: Create all DB records upfront (fast, sequential, transactional)
+      media_records = ActiveRecord::Base.transaction do
+        concepts.map do |concept|
+          source = ContentSource.create!(
+            source_type: :ai_generated_image,
+            source_url: "ai-image://#{SecureRandom.uuid}",
+            title: "AI generated: #{post.title.to_s.truncate(80)}",
+            crawl_status: :crawl_complete,
+            metadata: {
+              "concept" => concept,
+              "model" => "gpt-image-1.5",
+              "post_id" => post.id,
+              "auto_generated" => false
+            }
+          )
 
-        bundle.content_bundle_items.create!(
-          content_source: source,
-          role: :ai_generated_image,
-          position: bundle.content_bundle_items.maximum(:position).to_i + 1
-        )
+          bundle.content_bundle_items.create!(
+            content_source: source,
+            role: :ai_generated_image,
+            position: bundle.content_bundle_items.maximum(:position).to_i + 1
+          )
 
-        media = source.content_media.create!(
-          media_type: :photo,
-          processing_status: :downloading,
-          metadata: { "source" => "ai_generated", "concept" => concept.truncate(500) }
-        )
+          media = source.content_media.create!(
+            media_type: :photo,
+            processing_status: :downloading,
+            metadata: { "source" => "ai_generated", "concept" => concept.truncate(500) }
+          )
 
-        { media: media, source: source, concept: concept }
+          { media: media, source: source, concept: concept }
+        end
       end
 
       # Phase 2: Generate all images in parallel using Concurrent::Future
@@ -196,16 +201,18 @@ module PostWriterTools
       success_count = statuses.count("ready")
       workshop_status = success_count > 0 ? "images_ready" : "images_failed"
 
-      # Store in working_draft
+      # Store in working_draft (increment generation_count by attempted count for cost tracking)
       if conversation
         draft = conversation.working_draft || {}
-        draft["image_workshop"] = (draft["image_workshop"] || {}).merge(
+        existing_workshop = draft["image_workshop"] || {}
+        draft["image_workshop"] = existing_workshop.merge(
           "concepts" => concepts,
           "media_ids" => media_ids,
           "statuses" => statuses,
           "selected_index" => nil,
           "selected_media_id" => nil,
-          "status" => workshop_status
+          "status" => workshop_status,
+          "generation_count" => (existing_workshop["generation_count"] || 0) + count
         )
         conversation.update!(working_draft: draft)
       end
@@ -242,6 +249,17 @@ module PostWriterTools
       bundle.content_bundle_items.create!(content_source: placeholder_source, role: :root, position: 0)
       post.update!(content_bundle: bundle)
       bundle
+    end
+
+    def check_generation_cap!(requested_count)
+      return unless conversation
+      workshop = conversation.working_draft&.dig("image_workshop") || {}
+      current_count = workshop["generation_count"] || 0
+      remaining = [MAX_IMAGES_PER_CONVERSATION - current_count, 0].max
+      if current_count + requested_count > MAX_IMAGES_PER_CONVERSATION
+        raise "Generation cap reached: #{current_count} images already generated in this conversation " \
+              "(max #{MAX_IMAGES_PER_CONVERSATION}). #{remaining} remaining."
+      end
     end
 
     def cleanup_orphaned_records(media, source)

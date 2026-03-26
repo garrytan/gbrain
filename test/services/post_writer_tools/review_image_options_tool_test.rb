@@ -125,6 +125,45 @@ class PostWriterTools::ReviewImageOptionsToolTest < ActiveSupport::TestCase
     assert_includes result, "Bridge toll booth looming"
   end
 
+  # --- generation cap ---
+
+  test "refine enforces per-conversation generation cap" do
+    setup_working_draft([@media1.id, @media2.id], ["concept A", "concept B"], generation_count: 30)
+
+    result = @tool.call({ "action" => "refine", "index" => 1, "refinement" => "darker" })
+    assert_includes result, "Generation cap reached"
+  end
+
+  test "regenerate enforces per-conversation generation cap" do
+    setup_working_draft([@media1.id, @media2.id], ["concept A", "concept B"], generation_count: 30)
+
+    result = @tool.call({ "action" => "regenerate", "index" => 1, "new_concept" => "something new" })
+    assert_includes result, "Generation cap reached"
+  end
+
+  test "refine persists generation_count after successful generation" do
+    setup_working_draft([@media1.id, @media2.id], ["concept A", "concept B"], generation_count: 5)
+    ImageGenerationService.any_instance.stubs(:generate!)
+
+    @tool.call({ "action" => "refine", "index" => 1, "refinement" => "darker" })
+
+    @conversation.reload
+    assert_equal 6, @conversation.working_draft.dig("image_workshop", "generation_count")
+  end
+
+  test "refine increments generation_count even on failure" do
+    setup_working_draft([@media1.id, @media2.id], ["concept A", "concept B"], generation_count: 5)
+
+    ImageGenerationService.any_instance.stubs(:generate!).raises(
+      ImageGenerationService::ContentPolicyError, "Content policy violation"
+    )
+
+    @tool.call({ "action" => "refine", "index" => 1, "refinement" => "darker" })
+
+    @conversation.reload
+    assert_equal 6, @conversation.working_draft.dig("image_workshop", "generation_count")
+  end
+
   # --- error handling ---
 
   test "returns error when no images exist" do
@@ -177,9 +216,9 @@ class PostWriterTools::ReviewImageOptionsToolTest < ActiveSupport::TestCase
     )
   end
 
-  def setup_working_draft(media_ids, concepts)
+  def setup_working_draft(media_ids, concepts, generation_count: 0)
     draft = @conversation.working_draft || {}
-    draft["image_workshop"] = {
+    workshop = {
       "concepts" => concepts,
       "media_ids" => media_ids,
       "statuses" => media_ids.map { "ready" },
@@ -187,6 +226,8 @@ class PostWriterTools::ReviewImageOptionsToolTest < ActiveSupport::TestCase
       "selected_media_id" => nil,
       "status" => "images_ready"
     }
+    workshop["generation_count"] = generation_count if generation_count > 0
+    draft["image_workshop"] = workshop
     @conversation.update!(working_draft: draft)
   end
 end

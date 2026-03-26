@@ -27,19 +27,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.27.14.0] - 2026-03-26
 
-### Added
-- **Lite database backup for faster workspace setup** — new `DbBackupService` extracts and DRYs backup logic from `DbBackupJob` + `db_backup.rake`. Generates a lite backup (76MB vs 1GB) by excluding heavy tables (RAG embeddings, ingested content, pipeline logs) while preserving all operational data. Daily cron creates lite alongside full backup with error isolation.
-- **`db:backup:restore_lite` rake task** — downloads lite backup from S3, falls back to full backup if no lite exists yet. Workspace setup scripts default to lite restore.
-- **Post-loading from cached full backup** — `jamie-setup-workspace` loads 50 published posts from cached full backup after lite restore, with `--disable-triggers` for search vector compatibility.
-
-### Changed
-- **`BackupCache` supports subdirectories** — `subdir:` parameter separates lite and full backup caches.
-- **`bin/jamie-setup-workspace`** defaults to lite restore.
-
 ### Fixed
-- **Temp file cleanup on S3 upload failure** — `create_full` and `create_lite` now use `begin/ensure` to guarantee temp dump files are deleted even when S3 upload fails.
-- **Full retention isolation** — `apply_retention` for full backups wrapped in its own `begin/rescue` so transient S3 errors don't block lite backup creation.
-- **Retention weekly_count bug** — `weekly_count` now incremented during monthly classification to prevent old backups leaking through as "weekly."
+- **Per-conversation image generation cap** — WorkshopImageTool and ReviewImageOptionsTool now enforce a 30-image cap per conversation, tracked via `generation_count` in working_draft. Prevents runaway API costs from unlimited refine/regenerate cycles.
+- **Transaction safety for image record creation** — WorkshopImageTool wraps ContentSource, ContentBundleItem, and ContentMedia creation in `ActiveRecord::Base.transaction`. Prevents orphaned records if any create fails.
+- **Duplicated index derivation in controller** — `select_workshop_image` calculated `media_ids.index(media_id)` twice with different variable names. Consolidated to single derivation.
+- **Media existence validation** — `select_workshop_image` now validates the selected ContentMedia still exists in DB before updating working_draft or post state. Returns 422 with clear error if deleted.
+- **Dead code removal** — Removed unused `grid_data` hash in ReviewImageOptionsTool that was built but never returned.
+- **generation_count clobbered on success** — `save_workshop(workshop)` overwrote the count incremented by `increment_generation_count!` with a stale snapshot. Fixed by updating count inline in the workshop hash. Deduplicated MAX_IMAGES_PER_CONVERSATION constant.
+
+## [1.27.14.0]
 
 ## [1.27.13.0] - 2026-03-26
 

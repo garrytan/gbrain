@@ -361,6 +361,36 @@ module Chat
       assert_response :not_found
     end
 
+    test "select_workshop_image returns error when media no longer exists in DB" do
+      admin = users(:admin_user)
+      sign_in_as(admin)
+
+      source = ContentSource.create!(source_type: :ai_generated_image, source_url: "ai-image://ghost", crawl_status: :crawl_complete)
+      media = source.content_media.create!(media_type: :photo, processing_status: :complete)
+      ghost_id = media.id
+      media.destroy!
+
+      conv = admin.chat_conversations.create!(
+        title: "Image Workshop",
+        working_draft: {
+          "image_workshop" => {
+            "concepts" => ["falcon"],
+            "media_ids" => [ghost_id],
+            "statuses" => ["ready"],
+            "status" => "images_ready"
+          }
+        }
+      )
+
+      patch select_workshop_image_chat_conversation_path(conv),
+        params: { media_id: ghost_id, index: 1 },
+        as: :json
+
+      assert_response :unprocessable_entity
+      json = JSON.parse(response.body)
+      assert_equal "Image no longer exists", json["error"]
+    end
+
     test "select_workshop_image rejects non-admin members" do
       # @user is verified_user (member, not admin) — should get 403
       conv = @user.chat_conversations.create!(

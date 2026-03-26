@@ -12,6 +12,8 @@
 #
 module PostWriterTools
   class ReviewImageOptionsTool < BaseTool
+    MAX_IMAGES_PER_CONVERSATION = WorkshopImageTool::MAX_IMAGES_PER_CONVERSATION
+
     attr_writer :on_progress
 
     def self.name = "review_image_options"
@@ -87,13 +89,6 @@ module PostWriterTools
       bundle_photos = load_bundle_photos(raw_media_ids.compact)
       selected_index = workshop["selected_index"]
 
-      # Build structured JSON for ImageWorkshopGrid component
-      grid_data = {
-        "ai_images" => ai_images,
-        "bundle_photos" => bundle_photos,
-        "selected_index" => selected_index
-      }
-
       # Build chat summary
       ready_count = ai_images.count { |img| img["status"] == "ready" }
       bundle_count = bundle_photos.length
@@ -134,6 +129,7 @@ module PostWriterTools
       workshop = image_workshop_data
       return "No images found. Generate images first." unless workshop
       return "Please provide a refinement direction." if refinement.blank?
+      check_generation_cap!
 
       concepts = workshop["concepts"] || []
       media_ids = workshop["media_ids"] || []
@@ -147,6 +143,8 @@ module PostWriterTools
       progress("Refining image #{index}: #{refinement.truncate(60)}...")
 
       media = generate_single_image(refined_concept)
+      # Always count the attempt for cost tracking (even on failure)
+      workshop["generation_count"] = (workshop["generation_count"] || 0) + 1
       if media
         media_ids[index - 1] = media.id
         concepts[index - 1] = refined_concept
@@ -157,7 +155,9 @@ module PostWriterTools
         if workshop["selected_index"] == index
           workshop["selected_media_id"] = media.id
         end
-        save_workshop(workshop)
+      end
+      save_workshop(workshop)
+      if media
         "Refined image #{index}. Use `review_image_options` with action `show` to see the updated grid."
       else
         "Refinement failed — the original image is still in place. Try a different direction."
@@ -168,6 +168,7 @@ module PostWriterTools
       workshop = image_workshop_data
       return "No images found. Generate images first." unless workshop
       return "Please provide a new concept." if new_concept.blank?
+      check_generation_cap!
 
       media_ids = workshop["media_ids"] || []
       concepts = workshop["concepts"] || []
@@ -176,6 +177,8 @@ module PostWriterTools
       progress("Regenerating image #{index}: #{new_concept.truncate(60)}...")
 
       media = generate_single_image(new_concept)
+      # Always count the attempt for cost tracking (even on failure)
+      workshop["generation_count"] = (workshop["generation_count"] || 0) + 1
       if media
         media_ids[index - 1] = media.id
         concepts[index - 1] = new_concept
@@ -186,7 +189,9 @@ module PostWriterTools
         if workshop["selected_index"] == index
           workshop["selected_media_id"] = media.id
         end
-        save_workshop(workshop)
+      end
+      save_workshop(workshop)
+      if media
         "Regenerated image #{index}. Use `review_image_options` with action `show` to see the updated grid."
       else
         "Regeneration failed. Try a different concept."
@@ -329,6 +334,17 @@ module PostWriterTools
       media&.destroy
       source&.reload&.destroy rescue nil
       nil
+    end
+
+    def check_generation_cap!(requested_count = 1)
+      return unless conversation
+      workshop = conversation.working_draft&.dig("image_workshop") || {}
+      current_count = workshop["generation_count"] || 0
+      remaining = [MAX_IMAGES_PER_CONVERSATION - current_count, 0].max
+      if current_count + requested_count > MAX_IMAGES_PER_CONVERSATION
+        raise "Generation cap reached: #{current_count} images already generated in this conversation " \
+              "(max #{MAX_IMAGES_PER_CONVERSATION}). #{remaining} remaining."
+      end
     end
 
     def save_workshop(workshop)

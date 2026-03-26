@@ -141,6 +141,35 @@ class PostWriterTools::WorkshopImageToolTest < ActiveSupport::TestCase
     assert_includes result, "No concepts available"
   end
 
+  # --- generation cap ---
+
+  test "generate_images enforces per-conversation cap" do
+    setup_working_draft_concepts(["c1"], generation_count: 29)
+    ImageGenerationService.any_instance.stubs(:generate!)
+
+    # 29 + 1 = 30, should still work (at the limit)
+    result = @tool.call({ "action" => "generate_images" })
+    assert_includes result, "Generated 1 of 1 images"
+
+    # Now at 30 — requesting 1 more should fail
+    @conversation.reload
+    assert_equal 30, @conversation.working_draft.dig("image_workshop", "generation_count")
+
+    setup_working_draft_concepts(["c2"], generation_count: 30)
+    result = @tool.call({ "action" => "generate_images" })
+    assert_includes result, "Generation cap reached"
+  end
+
+  test "generate_images tracks generation_count in working_draft" do
+    setup_working_draft_concepts(["c1", "c2"])
+    ImageGenerationService.any_instance.stubs(:generate!)
+
+    @tool.call({ "action" => "generate_images" })
+
+    @conversation.reload
+    assert_equal 2, @conversation.working_draft.dig("image_workshop", "generation_count")
+  end
+
   # --- parallel generation ---
 
   test "generate_images runs all concepts via Concurrent::Future in parallel" do
@@ -254,9 +283,11 @@ class PostWriterTools::WorkshopImageToolTest < ActiveSupport::TestCase
 
   private
 
-  def setup_working_draft_concepts(concepts)
+  def setup_working_draft_concepts(concepts, generation_count: 0)
     draft = @conversation.working_draft || {}
-    draft["image_workshop"] = { "concepts" => concepts, "status" => "concepts_ready" }
+    workshop = { "concepts" => concepts, "status" => "concepts_ready" }
+    workshop["generation_count"] = generation_count if generation_count > 0
+    draft["image_workshop"] = workshop
     @conversation.update!(working_draft: draft)
   end
 end

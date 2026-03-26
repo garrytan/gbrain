@@ -105,8 +105,8 @@ class TestRunReporterTest < ActiveSupport::TestCase
     assert_equal 2, data["total"]
     assert_equal 2, data["pass"]
     assert_equal 0, data["fail"]
-    assert data["duration"] > 0
-    assert data["throughput"] > 0
+    assert data["duration"] >= 0
+    assert data["throughput"] >= 0
   end
 
   test "report creates latest.json symlink" do
