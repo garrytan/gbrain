@@ -471,6 +471,56 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
     assert_includes result[:audit][:error], "API timeout"
   end
 
+  # ─────────────────────────────────────────────────────────
+  # Pathological edge cases
+  # ─────────────────────────────────────────────────────────
+
+  test "0 claims extracted returns empty audit with unchanged body" do
+    LlmClient.any_instance.unstub(:chat)
+    # Return tool_use with empty claims array
+    LlmClient.any_instance.stubs(:chat).with do |args|
+      args[:tools]&.any? { |t| t[:name] == "report_unsourced_claims" }
+    end.returns({
+      tool_use: [{ input: { claims: [] } }]
+    })
+    stub_verification_pass
+
+    result = SourceAuditService.new(SAMPLE_BODY).audit
+
+    assert_equal SAMPLE_BODY, result[:patched_body]
+    assert_equal 0, result[:audit][:claims_found]
+    assert_equal 0, result[:audit][:claims_sourced]
+    assert_equal [], result[:audit][:patches]
+  end
+
+  test "both Exa and Captain unavailable does not crash" do
+    WebSearchService.stubs(:available?).returns(false)
+    CaptainService.stubs(:available?).returns(false)
+
+    result = SourceAuditService.new(SAMPLE_BODY).audit
+
+    assert_equal SAMPLE_BODY, result[:patched_body]
+    assert result[:audit][:claims_found] >= 0
+    assert_equal 0, result[:audit][:claims_sourced]
+    assert_equal 0, result[:audit][:searches_performed]
+  end
+
+  test "claim extraction returns malformed response with no tool_use" do
+    LlmClient.any_instance.unstub(:chat)
+    # Return plain text content, no tool_use key
+    LlmClient.any_instance.stubs(:chat).with do |args|
+      args[:tools]&.any? { |t| t[:name] == "report_unsourced_claims" }
+    end.returns({ content: "I found some claims but forgot to use the tool." })
+    stub_verification_pass
+
+    result = SourceAuditService.new(SAMPLE_BODY).audit
+
+    assert_equal SAMPLE_BODY, result[:patched_body]
+    assert_equal 0, result[:audit][:claims_found]
+    assert_equal 0, result[:audit][:claims_sourced]
+    assert_equal [], result[:audit][:patches]
+  end
+
   private
 
   def stub_verification_pass

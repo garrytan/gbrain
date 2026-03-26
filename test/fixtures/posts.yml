@@ -16,6 +16,9 @@ published_post:
   status: published
   visibility: public
   published_at: <%= 1.day.ago %>
+  generation_status: generated
+  generated_at: <%= 2.days.ago %>
+  structured_content: <%= { "tldr" => "A test post about civic engagement.", "body" => "## Introduction\n\nThis is a test post about civic engagement in San Francisco. The city has 800,000 residents and a $14 billion annual budget.\n\n## The Numbers\n\nSan Francisco spends approximately $100 million per year on public safety programs. Officer Jane Smith leads the community policing initiative.\n\n## What Comes Next\n\nThirty years of civic participation have shaped the city. The future depends on continued engagement from residents." }.to_json %>
 
 secondary_post:
   title: "Secondary Post"

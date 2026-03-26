@@ -1842,4 +1842,70 @@ class FactCheckServiceTest < ActiveSupport::TestCase
 
     assert service.instance_variable_get(:@tool_log)["condensation_truncated"], "Should log truncation"
   end
+
+  # ─────────────────────────────────────────────────────
+  # PATHOLOGICAL / EDGE CASES
+  # ─────────────────────────────────────────────────────
+
+  test "empty body returns body_too_short result with empty items" do
+    service = FactCheckService.new(body: "Short.", mode: :editor)
+
+    result = service.check
+
+    assert_equal "body_too_short", result["skipped"]
+    assert_equal [], result["items"]
+    assert_equal 0, result["summary"]["total"]
+    assert_equal 0, result["summary"]["verified"]
+    assert_equal 0, result["summary"]["actionable"]
+    assert_equal 0, result["summary"]["advisory"]
+    assert_equal 0, result["summary"]["red"]
+    assert_equal 0, result["summary"]["yellow"]
+    assert_equal 0, result["summary"]["green"]
+    assert result["ran_at"].present?
+  end
+
+  test "malformed LLM response with no tool_use on extraction returns no_claims gracefully" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+
+    # Both extraction and retry return text-only responses with no tool_use
+    no_tool_response = {
+      content: "I could not find any claims in this text.",
+      tool_use: nil,
+      metadata: { model: "test", input_tokens: 100, output_tokens: 50, latency_ms: 100 },
+      usage: { input_tokens: 100, output_tokens: 50 }
+    }
+    LlmClient.any_instance.stubs(:chat).returns(no_tool_response)
+
+    result = service.check
+
+    assert_equal "no_claims", result["skipped"]
+    assert_equal [], result["items"]
+    assert_equal 0, result["summary"]["total"]
+    assert result["tool_log"]["extraction_retry"], "Should have attempted extraction retry"
+    assert result["ran_at"].present?
+  end
+
+  test "LLM judge returns empty items array produces zero-item result" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+
+    service.stubs(:extract_claims).returns([
+      { id: "claim_1", text: "voted 8-3", category: "statistic", context_sentence: "Board voted 8-3", has_existing_link: false, existing_link_url: "" },
+      { id: "claim_2", text: "$1.4 million", category: "statistic", context_sentence: "Median price $1.4 million", has_existing_link: false, existing_link_url: "" }
+    ])
+    service.stubs(:parallel_evidence_blast).returns({
+      "claim_1" => { sources: [], link_status: nil },
+      "claim_2" => { sources: [], link_status: nil }
+    })
+    service.stubs(:condense_evidence).returns({})
+    service.stubs(:judge_claims).returns([])
+
+    result = service.check
+
+    # Auto-flagging may add items for claims matching SPECIFICS_PATTERN,
+    # but the judge itself returned 0 items
+    assert result["items"].is_a?(Array)
+    assert result["summary"]["total"].is_a?(Integer)
+    assert result["ran_at"].present?
+    assert result["duration_seconds"].is_a?(Numeric)
+  end
 end

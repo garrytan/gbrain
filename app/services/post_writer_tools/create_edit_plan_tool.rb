@@ -53,7 +53,11 @@ module PostWriterTools
                 type: {
                   type: "string",
                   enum: PostWriterTools::VALID_EDIT_TYPES,
-                  description: "Edit type"
+                  description: "Edit type. Prefer 'revise' for all content edits — it uses a smart agent that reads the draft and makes targeted changes."
+                },
+                description: {
+                  type: "string",
+                  description: "Short description of this edit (for admin display)"
                 },
                 section_index: {
                   type: "integer",
@@ -115,6 +119,8 @@ module PostWriterTools
 
       edit_summary = plan[:edits].map.with_index do |edit, i|
         case edit[:type]
+        when "revise"
+          "#{i + 1}. **Revise**: #{edit[:description] || edit[:editorial_notes]&.truncate(100)}"
         when "revise_section"
           "#{i + 1}. **Revise Section #{edit[:section_index]}** (#{edit[:section_header]}): #{edit[:editorial_notes]&.truncate(100)}"
         when "revise_full"
@@ -190,6 +196,10 @@ module PostWriterTools
           errors << "Edit #{i + 1}: revise_section requires editorial_notes" if edit["editorial_notes"].blank?
         end
 
+        if edit["type"] == "revise" && edit["editorial_notes"].blank?
+          errors << "Edit #{i + 1}: revise requires editorial_notes"
+        end
+
         if edit["type"] == "revise_full" && edit["editorial_notes"].blank?
           errors << "Edit #{i + 1}: revise_full requires editorial_notes"
         end
@@ -208,11 +218,17 @@ module PostWriterTools
 
     def clean_edit(edit)
       cleaned = { type: edit["type"] }
+      cleaned[:description] = edit["description"] if edit["description"]
       cleaned[:section_index] = edit["section_index"] if edit["section_index"]
       cleaned[:section_header] = edit["section_header"] if edit["section_header"]
       cleaned[:editorial_notes] = edit["editorial_notes"] if edit["editorial_notes"]
       cleaned[:research_context] = edit["research_context"] if edit["research_context"]
       cleaned[:new_sources] = edit["new_sources"] if edit["new_sources"]&.any?
+      # Store body hash for revise type edits — detect draft drift at execution time
+      if edit["type"] == "revise"
+        body = post.structured_content&.dig("body") || ""
+        cleaned[:body_hash] = Digest::SHA256.hexdigest(body)
+      end
       cleaned[:status] = "pending"
       cleaned
     end

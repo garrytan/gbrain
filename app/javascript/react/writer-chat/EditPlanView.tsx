@@ -35,12 +35,15 @@ function EditNoteCard({ edit, index }: { edit: EditNote; index: number }) {
   };
 
   const status = statusConfig[edit.status] || statusConfig.pending;
-  const typeLabel = edit.type === 'revise_section' ? 'Revise'
+  const typeLabel = edit.type === 'revise' ? 'Revise'
+    : edit.type === 'revise_section' ? 'Revise Section'
     : edit.type === 'revise_full' ? 'Full Rewrite'
     : edit.type === 'enhance_outline' ? 'Outline'
     : edit.type === 'source_audit' ? 'Source Audit'
     : edit.type === 'revise_research' ? 'Research'
     : edit.type === 'generate_body' ? 'Generate Body'
+    : edit.type === 'synthesize_versions' ? 'Synthesize Versions'
+    : edit.type === 'apply_fact_check' ? 'Apply Fact-Check'
     : edit.type;
 
   return (
@@ -51,8 +54,8 @@ function EditNoteCard({ edit, index }: { edit: EditNote; index: number }) {
         <span className="text-xs font-semibold text-earth-dark">
           {index + 1}. {typeLabel}
         </span>
-        {edit.section_header && (
-          <span className="text-xs text-hills">— {edit.section_header}</span>
+        {(edit.description || edit.section_header) && (
+          <span className="text-xs text-hills">— {edit.description || edit.section_header}</span>
         )}
         <span className={`
           ml-auto text-[10px] font-medium uppercase tracking-wider

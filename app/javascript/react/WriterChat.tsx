@@ -372,18 +372,13 @@ function WriterChat({
         const isStaleTerminal = TERMINAL_STATUSES.includes(data.status) && msSinceExecute < 5000;
         if (TERMINAL_STATUSES.includes(data.status) && !isStaleTerminal) {
           executeInitiatedAtRef.current = 0;
-          setJobRunning(false);
           if (data.status === 'generated' || data.status === 'edited') {
-            // Mark all edits as done
-            const planAtComplete = editPlanRef.current;
-            if (planAtComplete) {
-              const edits = planAtComplete.edits || [];
-              setEditPlan({
-                ...planAtComplete,
-                edits: edits.map(e => ({ ...e, status: 'done' as const })),
-              });
-            }
+            // Reload the page to refresh versions, post body, and plan state.
+            // The job is done so there's no in-progress state to lose.
+            window.location.reload();
+            return;
           }
+          setJobRunning(false);
         }
       } catch (err) {
         console.error('[WriterChat] Poll error:', err);

@@ -1,0 +1,54 @@
+name: agent_synthesize
+description: |
+  Tests the agent tier with synthesis-style feedback: combine the best
+  elements of the draft into a tighter, more cohesive version. Uses
+  SFUSD bundle (strong existing draft with multiple angles).
+
+  Note: The eval runner's Sonnet planner does not include synthesize_versions
+  as a valid edit type, so this tests the planner's ability to interpret
+  synthesis instructions as a coherent revise_full plan. The actual
+  synthesize_versions execution path is covered by unit tests
+  (PostVersionComparator + PostRegenerationService).
+
+  Verifies:
+  1. Planner creates a coherent revision plan from synthesis feedback
+  2. Output preserves the strongest elements of the original
+  3. Structure is maintained or improved
+
+
+fixture_name: bundle_sfusd_student_safety
+seed_post_fixture: post_seed_sfusd_student_safety
+
+user_prompt: |
+  Combine the strongest elements of this draft into one cohesive version.
+  The policy analysis is strong — keep that. The personal stories are
+  compelling — keep those too. But cut the repetitive transitions and
+  tighten the argument flow. The result should feel like a "best of"
+  synthesis, not a rewrite.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # Must retain core content from original
+  - type: body_contains_any
+    patterns:
+      - "/SFUSD/i"
+      - "/Lowell/i"
+      - "/student/i"
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.6
+      structural_continuity: 0.6
+
+tags:
+  - user_prompt
+  - synthesis
+  - agent_tier

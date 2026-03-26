@@ -69,7 +69,8 @@ export interface ResearchData {
 }
 
 export interface EditNote {
-  type: 'revise_section' | 'revise_full' | 'enhance_outline' | 'source_audit' | 'revise_research' | 'generate_body';
+  type: 'revise' | 'revise_section' | 'revise_full' | 'enhance_outline' | 'source_audit' | 'revise_research' | 'generate_body' | 'synthesize_versions' | 'apply_fact_check';
+  description?: string;
   section_index?: number;
   section_header?: string;
   editorial_notes?: string;

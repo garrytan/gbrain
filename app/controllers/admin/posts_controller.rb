@@ -260,12 +260,13 @@ class Admin::PostsController < Admin::BaseController
         )
       end
 
-      @post.update!(generation_status: "edited") if @post.generation_status_generated?
+      @post.update_column(:generation_status, "edited") if @post.generation_status_generated?
 
       # AJAX save from editor toolbar — return lock_version so JS can update the
       # hidden field; without this, the second save hits StaleObjectError because
       # the form still holds the pre-save lock_version.
       if request.xhr?
+        @post.reload # Refresh lock_version after callbacks (with_lock, update_column, etc.)
         render json: { lock_version: @post.lock_version }, status: :ok
       else
         redirect_to edit_admin_post_path(@post), notice: "Post updated."
@@ -654,7 +655,7 @@ class Admin::PostsController < Admin::BaseController
 
   # Execute the edit plan created by the Writer Chat agent
   def execute_writer_plan
-    conversation = ChatConversation.find_by!(
+    conversation = ChatConversation.visible.find_by!(
       user: current_user,
       context_type: "Post",
       context_id: @post.id

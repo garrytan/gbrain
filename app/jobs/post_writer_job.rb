@@ -71,6 +71,16 @@ class PostWriterJob < ApplicationJob
       return
     end
 
+    # Verify body hash precondition once before execution starts (detect drift between approve and execute)
+    first_hash = @plan[:edits].find { |e| e[:body_hash].present? }&.dig(:body_hash)
+    if first_hash.present?
+      current_hash = Digest::SHA256.hexdigest(@post.structured_content&.dig("body") || "")
+      if current_hash != first_hash
+        fail_job!("Body changed since plan was approved (hash mismatch). Please re-create the edit plan.")
+        return
+      end
+    end
+
     start_processing_run!(target: @post, content_bundle: @bundle,
                           metadata: { strategy: @plan[:strategy], edit_count: @plan[:edits].length })
 
@@ -132,6 +142,8 @@ class PostWriterJob < ApplicationJob
 
   def execute_edit(edit, llm, deadline)
     case edit[:type].to_s
+    when "revise"
+      revise_via_agent(edit, llm)
     when "revise_section"
       revise_section(edit, llm, deadline)
     when "revise_full"
@@ -153,6 +165,14 @@ class PostWriterJob < ApplicationJob
     end
   end
 
+  def revise_via_agent(edit, llm)
+    PostWriterAgentService.new(@post, llm: llm).execute_edit(
+      editorial_notes: edit[:editorial_notes],
+      research_context: edit[:research_context]
+    )
+    @post.reload
+  end
+
   def revise_section(edit, llm, deadline)
     body = @post.structured_content&.dig("body") || ""
     outline = @post.outline&.deep_symbolize_keys
@@ -164,7 +184,14 @@ class PostWriterJob < ApplicationJob
     end
 
     if edit[:section_header].present? && sections[idx][:header] != edit[:section_header]
-      raise "Section header mismatch at index #{idx}: expected '#{edit[:section_header]}' but found '#{sections[idx][:header]}'"
+      # Try to find the section by header name elsewhere (auto-correct index)
+      correct_idx = sections.index { |s| s[:header] == edit[:section_header] }
+      if correct_idx
+        Rails.logger.warn("[PostWriterJob] Section header mismatch at index #{idx}, auto-corrected to index #{correct_idx} (header: '#{edit[:section_header]}')")
+        idx = correct_idx
+      else
+        raise "Section header '#{edit[:section_header]}' not found in any section (index #{idx} has '#{sections[idx][:header]}')"
+      end
     end
 
     # Build revision prompt for this section

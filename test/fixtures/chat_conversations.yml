@@ -25,6 +25,16 @@ analytics_long:
   created_at: <%= 5.days.ago %>
   updated_at: <%= 5.minutes.ago %>
 
+# E2E test fixture — writer chat with pre-built edit plan for execute flow testing
+e2e_writer_chat_with_plan:
+  user: admin_user
+  context: published_post (Post)
+  title: Writer Chat — test plan execution
+  message_count: 2
+  working_draft: <%= { "edit_plan" => { "strategy" => "surgical_edit", "notes_summary" => "4 specific text changes", "edits" => [{ "type" => "revise", "description" => "Update intro figures", "editorial_notes" => "Change '800,000 residents' to '850,000 residents' and '$14 billion' to '$15 billion'", "body_hash" => "placeholder", "status" => "pending" }, { "type" => "revise", "description" => "Fix name in Numbers section", "editorial_notes" => "Change 'Jane Smith' to 'Jane M. Smith'", "body_hash" => "placeholder", "status" => "pending" }, { "type" => "revise", "description" => "Update duration reference", "editorial_notes" => "Change 'Thirty years' to 'Three decades'", "body_hash" => "placeholder", "status" => "pending" }, { "type" => "revise", "description" => "Update title", "editorial_notes" => "Change title from 'Published Test Post' to 'Published Test Article'", "body_hash" => "placeholder", "status" => "pending" }] } }.to_json %>
+  created_at: <%= 1.hour.ago %>
+  updated_at: <%= 1.hour.ago %>
+
 # E2E test fixture — verified_user has a pre-existing conversation
 e2e_verified:
   user: verified_user

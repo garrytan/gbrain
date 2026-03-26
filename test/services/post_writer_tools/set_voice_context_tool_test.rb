@@ -81,4 +81,35 @@ class PostWriterTools::SetVoiceContextToolTest < ActiveSupport::TestCase
     assert schema[:properties].key?(:voice_id)
     assert schema[:properties].key?(:context_id)
   end
+
+  test "voice_id 0 returns not found" do
+    result = @tool.call({ "voice_id" => 0 })
+    assert_equal "Voice #0 not found or not active.", result
+    @conversation.reload
+    assert_nil @conversation.metadata["voice_override_id"]
+  end
+
+  test "both voice and context set to nil simultaneously clears both" do
+    @conversation.update!(metadata: { "voice_override_id" => 999, "context_override_id" => 888 })
+
+    result = @tool.call({ "voice_id" => nil, "context_id" => nil })
+    @conversation.reload
+    assert_nil @conversation.metadata["voice_override_id"]
+    assert_nil @conversation.metadata["context_override_id"]
+    assert_includes result, "Voice reset to default."
+    assert_includes result, "Context reset to default."
+  end
+
+  test "existing metadata keys preserved on voice override" do
+    voice = WritingVoice.active.first
+    skip "No active voices in fixtures" unless voice
+
+    @conversation.update!(metadata: { "custom_flag" => true, "some_other_key" => "hello" })
+
+    @tool.call({ "voice_id" => voice.id })
+    @conversation.reload
+    assert_equal voice.id, @conversation.metadata["voice_override_id"]
+    assert_equal true, @conversation.metadata["custom_flag"]
+    assert_equal "hello", @conversation.metadata["some_other_key"]
+  end
 end

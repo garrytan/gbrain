@@ -698,6 +698,106 @@ describe('WriterChat', () => {
       // After 5s, the next poll with 'generated' should be treated as real
       // (The actual assertion timing depends on poll intervals, but the grace period logic is correct)
     });
+
+    it('reloads page when execution completes successfully', async () => {
+      // Spy on window.location.reload
+      const reloadSpy = vi.fn();
+      Object.defineProperty(window, 'location', {
+        value: { ...window.location, reload: reloadSpy },
+        writable: true,
+      });
+
+      let fetchCount = 0;
+      global.fetch = vi.fn(() => {
+        fetchCount++;
+        if (fetchCount === 1) {
+          // Execute POST succeeds
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ status: 'executing', edits: 1 }),
+          });
+        }
+        if (fetchCount === 2) {
+          // First poll: still processing (within 5s grace)
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({
+              status: 'writer_step_1_of_1',
+              async_job_type: 'writer_edit',
+              async_job_started_at: new Date().toISOString(),
+              step: { number: 1, total: 1, label: 'Applying edit 1 of 1' },
+            }),
+          });
+        }
+        // Subsequent polls: completed
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            status: 'generated',
+            updated_at: new Date().toISOString(),
+            step: null,
+          }),
+        });
+      }) as unknown as typeof fetch;
+
+      render(
+        <WriterChat {...baseProps} post={postWithBody} outline={sampleOutline}
+          research={sampleResearch} editPlan={plan} />
+      );
+
+      const executeBtn = screen.getByText(/Execute/);
+      fireEvent.click(executeBtn);
+
+      // Wait for polling to detect completion and trigger reload.
+      // Grace period is 5s, polls fire every 2s, so reload fires ~6-8s after click.
+      await vi.waitFor(() => {
+        expect(reloadSpy).toHaveBeenCalled();
+      }, { timeout: 15000 });
+    }, 20000);
+
+    it('does NOT reload page when execution fails', async () => {
+      const reloadSpy = vi.fn();
+      Object.defineProperty(window, 'location', {
+        value: { ...window.location, reload: reloadSpy },
+        writable: true,
+      });
+
+      let fetchCount = 0;
+      global.fetch = vi.fn(() => {
+        fetchCount++;
+        if (fetchCount === 1) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ status: 'executing', edits: 1 }),
+          });
+        }
+        // Polls return 'failed' (not 'generated' or 'edited')
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            status: 'failed',
+            updated_at: new Date().toISOString(),
+            step: null,
+          }),
+        });
+      }) as unknown as typeof fetch;
+
+      render(
+        <WriterChat {...baseProps} post={postWithBody} outline={sampleOutline}
+          research={sampleResearch} editPlan={plan} />
+      );
+
+      const executeBtn = screen.getByText(/Execute/);
+      fireEvent.click(executeBtn);
+
+      // Wait for 3 poll cycles (grace period 5s + 2s polls = ~7s total)
+      await vi.waitFor(() => {
+        expect(fetchCount).toBeGreaterThanOrEqual(4);
+      }, { timeout: 15000 });
+
+      // Should NOT have reloaded — failure status doesn't trigger reload
+      expect(reloadSpy).not.toHaveBeenCalled();
+    }, 20000);
   });
 
   // ─── Mobile layout ────────────────────────────────────────────

@@ -1,0 +1,61 @@
+name: revise_full_adversarial
+description: |
+  Pathological rewrite case: contradictory user instructions that cannot
+  both be fully satisfied. Tests that the planner resolves the tension
+  gracefully rather than producing incoherent output.
+
+  "Make it shorter but add more detail" is a real editorial request that
+  editors give. The correct response is to cut filler and replace it with
+  substance — net shorter, but higher information density.
+
+  Uses union power bundle — a longer policy piece with room to tighten.
+
+  Verifies:
+  1. Planner produces a coherent plan (doesn't crash or produce garbage)
+  2. Output is structurally sound (headers, readable prose)
+  3. Lower feedback_responsiveness threshold since instructions conflict
+
+
+fixture_name: bundle_union_power
+seed_post_fixture: post_seed_union_power
+
+user_prompt: |
+  Make this piece significantly shorter — cut at least 30% of the word count.
+  But also add more specific detail and evidence to every claim. I know these
+  are contradictory — figure it out. Cut the fluff and padding, replace vague
+  assertions with hard numbers and specific examples. The result should be
+  shorter overall but denser with information.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 100
+
+  # Must retain core topic
+  - type: body_contains_any
+    patterns:
+      - "/union/i"
+      - "/labor/i"
+      - "/worker/i"
+
+  # Should still have structure
+  - type: body_has_headers
+    min_count: 2
+
+  # Lower thresholds — contradictory instructions mean partial compliance is OK
+  - type: quality_check
+    criteria:
+      garry_approval: 0.4
+      feedback_responsiveness: 0.4
+      structural_continuity: 0.5
+
+tags:
+  - user_prompt
+  - revision
+  - adversarial
+  - pathological
+  - revise_full

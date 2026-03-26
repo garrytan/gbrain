@@ -301,6 +301,47 @@ class PostReviseServiceTest < ActiveSupport::TestCase
     assert_not_nil run.generation_response
   end
 
+  # ── Pathological Cases ──────────────────────────────────────
+
+  test "PostOutlineEnhancerService raising error marks post as failed" do
+    @post.update!(user_prompt: "Rewrite with more evidence")
+
+    PostOutlineEnhancerService.any_instance.stubs(:enhance!).raises(StandardError.new("Enhancer timeout"))
+
+    service = PostReviseService.new(@post, llm: create_mock_llm)
+    assert_raises(StandardError, /Enhancer timeout/) { service.revise! }
+
+    @post.reload
+    assert_equal "failed", @post.generation_status
+    assert_nil @post.async_job_type
+  end
+
+  test "empty outline sections array still works" do
+    empty_sections_outline = OUTLINE.merge("sections" => [])
+    @post.update!(outline: empty_sections_outline, user_prompt: nil)
+
+    mock_llm = create_mock_llm
+    service = PostReviseService.new(@post, llm: mock_llm)
+    service.revise!
+
+    @post.reload
+    assert_equal "generated", @post.generation_status
+    assert_equal [], @post.outline["sections"]
+  end
+
+  test "nil research_context AND nil research_briefing simultaneously" do
+    @post.update!(research_context: nil, research_briefing: nil, user_prompt: nil)
+
+    mock_llm = create_mock_llm
+    service = PostReviseService.new(@post, llm: mock_llm)
+    service.revise!
+
+    @post.reload
+    assert_equal "generated", @post.generation_status
+    assert_nil @post.research_context
+    assert_nil @post.research_briefing
+  end
+
   private
 
   def create_mock_llm

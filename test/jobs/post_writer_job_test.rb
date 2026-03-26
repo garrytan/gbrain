@@ -285,18 +285,40 @@ class PostWriterJobTest < ActiveSupport::TestCase
 
   # ─── Header mismatch guard ──────────────────────────────
 
-  test "revise_section raises on header mismatch" do
+  test "revise_section raises when header not found anywhere" do
     job = PostWriterJob.new
     job.instance_variable_set(:@post, @post)
     job.instance_variable_set(:@bundle, @bundle)
 
-    llm = stub("llm")
+    llm = mock("llm")
+
     edit = { type: "revise_section", section_index: 0, section_header: "Wrong Header", editorial_notes: "Fix it" }
 
+    # Should raise — header not found anywhere prevents silent wrong-section edits
     error = assert_raises(RuntimeError) do
       job.send(:revise_section, edit, llm, Time.current + 10.minutes)
     end
-    assert_includes error.message, "Section header mismatch"
+    assert_includes error.message, "not found in any section"
+  end
+
+  test "revise_section auto-corrects index when header found elsewhere" do
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.instance_variable_set(:@bundle, @bundle)
+
+    llm = mock("llm")
+    # The LLM should receive the prompt for Section Two (index 1), since that's where
+    # "Section Two" header actually lives
+    llm.expects(:chat).with { |args|
+      args[:messages].first[:content].include?("Section Two")
+    }.returns({ content: "## Section Two\n\nRevised section two." })
+
+    # Ask for index 0 but header "Section Two" — should auto-correct to index 1
+    edit = { type: "revise_section", section_index: 0, section_header: "Section Two", editorial_notes: "Fix it" }
+
+    assert_nothing_raised do
+      job.send(:revise_section, edit, llm, Time.current + 10.minutes)
+    end
   end
 
   # ─── working_draft clearing ─────────────────────────────
@@ -471,5 +493,34 @@ class PostWriterJobTest < ActiveSupport::TestCase
 
     SyncPostToRagJob.expects(:perform_later).never
     job.send(:fire_content_callbacks!)
+  end
+
+  # ─── Exhaustive validation (multiple errors) ──────────
+
+  test "validate_plan rejects plan with multiple invalid fields and returns all errors" do
+    job = PostWriterJob.new
+    job.instance_variable_set(:@plan, {
+      edits: [
+        { type: "nuke", editorial_notes: "Destroy everything" },
+        { type: "revise_section" },
+        { type: "banana_split", editorial_notes: "Dessert" }
+      ]
+    })
+    errors = job.send(:validate_plan)
+
+    # Should collect ALL errors, not short-circuit on the first
+    assert errors.length >= 3, "Expected at least 3 errors, got #{errors.length}: #{errors.inspect}"
+
+    # Invalid edit type "nuke"
+    assert errors.any? { |e| e.include?("nuke") && e.include?("invalid type") },
+      "Should report invalid type 'nuke': #{errors.inspect}"
+
+    # revise_section missing section_index
+    assert errors.any? { |e| e.include?("section_index") },
+      "Should report missing section_index: #{errors.inspect}"
+
+    # Invalid edit type "banana_split"
+    assert errors.any? { |e| e.include?("banana_split") && e.include?("invalid type") },
+      "Should report invalid type 'banana_split': #{errors.inspect}"
   end
 end

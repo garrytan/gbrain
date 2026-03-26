@@ -68,6 +68,19 @@ e2e_assistant_msg:
   created_at: <%= 1.day.ago + 1.minute %>
 
 # E2E test fixtures — link card rendering
+# E2E test fixtures — writer chat plan execution
+e2e_writer_plan_user_msg:
+  chat_conversation: e2e_writer_chat_with_plan
+  role: user
+  content: "Make 4 changes: update intro figures, fix name, update duration, change title"
+  created_at: <%= 1.hour.ago %>
+
+e2e_writer_plan_assistant_msg:
+  chat_conversation: e2e_writer_chat_with_plan
+  role: assistant
+  content: "Plan ready with 4 edits. Click Execute to apply."
+  created_at: <%= 1.hour.ago + 30.seconds %>
+
 e2e_card_user_msg:
   chat_conversation: e2e_link_cards
   role: user

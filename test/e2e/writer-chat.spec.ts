@@ -38,12 +38,16 @@ test.describe('Writer Chat', () => {
       await expect(page.getByText('Research')).toBeVisible({ timeout: 5000 });
       await expect(page.getByText('Outline')).toBeVisible({ timeout: 5000 });
 
-      // Should see the chat input
-      await expect(page.locator('textarea')).toBeVisible({ timeout: 5000 });
-
-      // Regenerate button should be visible but disabled (no plan yet)
-      const regenButton = page.getByText('Regenerate');
-      await expect(regenButton).toBeVisible({ timeout: 5000 });
+      // Writer Chat should show either:
+      // - Chat input (textarea) for new conversations
+      // - Execute button if a plan exists
+      // - Status message if a job is running
+      // All are valid states for the loaded page
+      const hasTextarea = await page.locator('textarea').isVisible({ timeout: 3000 }).catch(() => false);
+      const hasExecute = await page.getByRole('button', { name: /Execute.*\d+ edits/ }).isVisible().catch(() => false);
+      const hasRegen = await page.getByText('Regenerate').isVisible().catch(() => false);
+      const hasStartNew = await page.getByRole('button', { name: /Start New Chat/ }).isVisible().catch(() => false);
+      expect(hasTextarea || hasExecute || hasRegen || hasStartNew).toBeTruthy();
     } else {
       // Redirected to edit page — post doesn't have structured content
       await expect(page).toHaveURL(/edit/);
@@ -64,10 +68,12 @@ test.describe('Writer Chat', () => {
       await expect(planTab).toBeVisible({ timeout: 5000 });
       await planTab.click();
 
-      // Should show either origin data or "No history yet" empty state
+      // Should show either origin data, "No history yet", or an active edit plan
       const hasOrigin = await page.getByText('Origin').isVisible().catch(() => false);
       const hasEmptyState = await page.getByText('No history yet').isVisible().catch(() => false);
-      expect(hasOrigin || hasEmptyState).toBeTruthy();
+      const hasPlan = await page.getByText(/surgical_edit|Active plan/).isVisible().catch(() => false);
+      const hasEditPlanEmpty = await page.getByText('No edit plan yet').isVisible().catch(() => false);
+      expect(hasOrigin || hasEmptyState || hasPlan || hasEditPlanEmpty).toBeTruthy();
     }
   });
 

@@ -234,6 +234,85 @@ class PostVersionComparatorTest < ActiveSupport::TestCase
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
+  # PATHOLOGICAL EDGE CASES
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "version with no body key in structured_content handled safely" do
+    no_body_version = PostVersion.create!(
+      post: @post,
+      version_number: 4,
+      snapshot_trigger: "regeneration",
+      content_snapshot: {
+        "title" => "No Body Draft",
+        "structured_content" => { "tldr" => "Just a summary, no body key at all" }
+      }
+    )
+
+    comparator = PostVersionComparator.new(
+      @post,
+      version_ids: [no_body_version.id, @version1.id],
+      include_current: false
+    )
+    mock_comparison_llm(comparator)
+
+    # body accessor returns nil, truncate_body receives "" via || fallback — should not crash
+    result = comparator.compare!
+    assert result.present?
+    assert result["overall_assessment"].present?
+  end
+
+  test "non-existent version_ids fall back to auto-pick" do
+    comparator = PostVersionComparator.new(
+      @post,
+      version_ids: [999999, 888888],
+      include_current: true
+    )
+
+    # With non-existent IDs, the where(id:) query returns nothing.
+    # include_current adds one entry, but that's only 1 — need at least 2.
+    # This verifies the comparator raises cleanly rather than crashing with a
+    # confusing error when explicit IDs don't match any records.
+    assert_raises(RuntimeError, "Need at least 2 versions to compare") do
+      comparator.compare!
+    end
+  end
+
+  test "very long body truncated at 8000 words with correct word count" do
+    long_body = (1..10_500).map { |i| "word#{i}" }.join(" ")
+    long_version = PostVersion.create!(
+      post: @post,
+      version_number: 5,
+      snapshot_trigger: "regeneration",
+      content_snapshot: {
+        "title" => "Long Version",
+        "structured_content" => {
+          "tldr" => "A very long post",
+          "body" => long_body
+        }
+      }
+    )
+
+    comparator = PostVersionComparator.new(
+      @post,
+      version_ids: [long_version.id, @version1.id],
+      include_current: false
+    )
+    prompt_text = nil
+    mock_comparison_llm(comparator) { |prompt| prompt_text = prompt }
+
+    comparator.compare!
+
+    # Verify truncation marker is present with correct total
+    assert_includes prompt_text, "[Truncated at 8000 words — 10500 total]"
+
+    # Verify the body portion in the prompt has <= 8000 real words
+    # (the truncation marker line adds a few words but the content is capped)
+    body_section = prompt_text.split("### Full Body").last.split("##").first
+    content_before_marker = body_section.split("[Truncated").first
+    assert_operator content_before_marker.split.length, :<=, 8000
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
   # MODEL SELECTION
   # ═══════════════════════════════════════════════════════════════════════════
 

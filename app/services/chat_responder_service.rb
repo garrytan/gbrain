@@ -467,8 +467,9 @@ class ChatResponderService
         TYPES
         else
         <<~TYPES
-          - **revise_section**: Rewrite a specific section by index with editorial notes
-          - **revise_full**: Full draft revision with editorial direction
+          - **revise**: Rewrite specific content with editorial direction — the writer reads the draft and makes targeted changes. Preferred over revise_section/revise_full. No section index needed — just describe WHAT to change and HOW.
+          - **revise_section**: (deprecated) Rewrite a specific section by index — prefer 'revise' instead
+          - **revise_full**: (deprecated) Full draft revision — prefer 'revise' instead
           - **enhance_outline**: Refine outline structure and key points
           - **revise_research**: Update the research briefing — add, remove, or modify evidence
           - **source_audit**: Verify all links and citations

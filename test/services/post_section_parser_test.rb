@@ -83,4 +83,63 @@ class PostSectionParserTest < ActiveSupport::TestCase
     assert_includes sections[0][:content], "#### Deep Header"
     assert_includes sections[0][:content], "Still part of main"
   end
+
+  test "parse handles UTF-8 headers with accented and CJK characters" do
+    body = "## Résumé des Résultats\n\nLes données montrent une amélioration.\n\n## 日本語セクション\n\n東京のデータを分析しました。"
+    sections = PostSectionParser.parse(body)
+
+    assert_equal 2, sections.length
+    assert_equal "Résumé des Résultats", sections[0][:header]
+    assert_equal 2, sections[0][:header_level]
+    assert_includes sections[0][:content], "amélioration"
+    assert_equal "日本語セクション", sections[1][:header]
+    assert_equal 2, sections[1][:header_level]
+    assert_includes sections[1][:content], "東京のデータを分析しました"
+  end
+
+  test "parse handles headers with inline markdown formatting" do
+    body = "## **Bold Header**\n\nBold section content.\n\n## *Italic* Header\n\nItalic section content."
+    sections = PostSectionParser.parse(body)
+
+    assert_equal 2, sections.length
+    assert_equal "**Bold Header**", sections[0][:header]
+    assert_equal 2, sections[0][:header_level]
+    assert_includes sections[0][:content], "Bold section content"
+    assert_equal "*Italic* Header", sections[1][:header]
+    assert_equal 2, sections[1][:header_level]
+    assert_includes sections[1][:content], "Italic section content"
+  end
+
+  test "parse handles empty section with header but no content" do
+    body = "## First\n\nContent here.\n\n## Empty\n\n## Third\n\nMore content."
+    sections = PostSectionParser.parse(body)
+
+    assert_equal 3, sections.length
+    assert_equal "First", sections[0][:header]
+    assert_includes sections[0][:content], "Content here"
+    assert_equal "Empty", sections[1][:header]
+    assert_equal 2, sections[1][:header_level]
+    # Empty section has only its header line and trailing blank lines
+    refute_includes sections[1][:content], "Content here"
+    refute_includes sections[1][:content], "More content"
+    assert_equal "Third", sections[2][:header]
+    assert_includes sections[2][:content], "More content"
+  end
+
+  test "parse splits on ## inside code blocks (documents current behavior)" do
+    body = "## Real Header\n\nSome text.\n\n```ruby\n## Not A Header\ndef foo; end\n```\n\nMore text after code block."
+    sections = PostSectionParser.parse(body)
+
+    # Current behavior: the parser uses simple line-by-line regex and does NOT
+    # track fenced code block state, so ## inside a code block is treated as
+    # a section split. This test documents that behavior.
+    assert_equal 2, sections.length
+    assert_equal "Real Header", sections[0][:header]
+    assert_includes sections[0][:content], "Some text"
+    assert_includes sections[0][:content], "```ruby"
+    assert_equal "Not A Header", sections[1][:header]
+    assert_includes sections[1][:content], "def foo; end"
+    assert_includes sections[1][:content], "```"
+    assert_includes sections[1][:content], "More text after code block"
+  end
 end

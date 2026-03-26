@@ -82,4 +82,54 @@ class PostWriterTools::RunFactCheckToolTest < ActiveSupport::TestCase
     result = @tool.call({})
     assert_includes result, "0 claims analyzed"
   end
+
+  test "nil conversation does not crash" do
+    tool = PostWriterTools::RunFactCheckTool.new(user: @admin, post: @post, conversation: nil)
+
+    fc_result = {
+      "items" => [
+        { "id" => "item_1", "status" => "red", "claim_text" => "62% of the vote",
+          "category" => "statistic", "confidence" => 0.9 }
+      ],
+      "duration_seconds" => 3.0,
+      "tool_log" => {}
+    }
+    FactCheckService.any_instance.stubs(:check).returns(fc_result)
+
+    result = tool.call({})
+
+    # Returns summary string without crashing
+    assert_includes result, "1 claims analyzed"
+    assert_includes result, "1** issues"
+
+    # Post still gets fact_check results stored
+    @post.reload
+    assert_equal 1, @post.structured_content["fact_check"]["items"].size
+
+    # Original conversation's working_draft is NOT touched
+    @conversation.reload
+    assert_nil @conversation.working_draft
+  end
+
+  test "FactCheckService raising unexpected error returns error message" do
+    FactCheckService.any_instance.stubs(:check).raises(StandardError.new("API timeout"))
+
+    result = @tool.call({})
+
+    assert_includes result, "Fact-check failed: API timeout"
+  end
+
+  test "empty items array reports no issues found" do
+    fc_result = {
+      "items" => [],
+      "duration_seconds" => 0.5,
+      "tool_log" => {}
+    }
+    FactCheckService.any_instance.stubs(:check).returns(fc_result)
+
+    result = @tool.call({})
+
+    assert_includes result, "0 claims analyzed"
+    assert_includes result, "No issues found"
+  end
 end

@@ -39,7 +39,9 @@
 | `ContentBundleFormatter` | Structured markdown for AI |
 | `PostGenerationService` | Claude Opus generates blog posts from bundles |
 | `PostWriterTools::*` | 9 read-only tools for Writer Chat agent (view_draft, search_knowledge, create_edit_plan, etc.) |
-| `PostWriterJob` | Executes Writer Chat edit plans: iterates section revisions with Opus |
+| `PostWriterExecutionTools::*` | Write-capable tools for Opus execution agent (replace_text, write_field, write_body, read_draft) |
+| `PostWriterAgentService` | Tool-calling Opus agent that executes `revise` edits via read/replace workflow |
+| `PostWriterJob` | Executes Writer Chat edit plans: dispatches to agent service or legacy section revision |
 | `PostWorthinessEvaluator` | Filters bundles for civic relevance |
 | `ChannelClassificationService` | Two-pass classifier (keywords then Haiku LLM) |
 | `FirecrawlService` | Web scraping via Firecrawl API |
@@ -82,7 +84,9 @@ Split-view editor where admins collaborate with a Sonnet agent to improve posts.
 
 - **ChatResponderService** (writer_chat mode) — Runs Sonnet with ~12-15K tokens of article context (full body, outline, research briefing, key facts, sources). Adaptive thinking. PostWriterTools available.
 - **PostWriterTools::*** — 9 read-only planning tools: `view_draft`, `view_outline`, `view_research`, `compare_versions`, `search_knowledge`, `search_web`, `search_garry_takes`, `create_edit_plan`
-- **PostWriterJob** — Executes the edit plan: iterates section revisions with Opus, each guided by editorial notes from the plan
+- **PostWriterExecutionTools::*** — 4 write-capable tools for the Opus execution agent: `read_draft`, `replace_text`, `write_field`, `write_body`. Separate namespace prevents accidental mutation during planning.
+- **PostWriterAgentService** — Tool-calling Opus agent (via `ToolCallingLoop`) that executes `revise` edits by reading the draft and making surgical replacements. Replaces brittle section-index parsing.
+- **PostWriterJob** — Executes the edit plan: dispatches `revise` edits to `PostWriterAgentService`, legacy `revise_section`/`revise_full` to inline Opus calls
 - **WriterChat.tsx** — React split-view: left pane is chat, right pane has Draft/Research/Outline/Edit Plan tabs with a Regenerate button
 - **ChatConversation** — Polymorphic `context` (Post) + `working_draft` JSONB stores the edit plan between chat and job execution
 

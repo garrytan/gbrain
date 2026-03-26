@@ -1,0 +1,63 @@
+name: agent_synthesize_divergent
+description: |
+  Pathological synthesis case: contradictory editorial directions that
+  force the planner to reconcile competing priorities. The feedback asks
+  to strengthen BOTH the policy wonk angle AND the human interest angle,
+  which typically compete for word count and emphasis.
+
+  Uses Mahan housing bundle — a policy topic with strong human stories.
+
+  Verifies:
+  1. Planner doesn't crash on competing instructions
+  2. Output includes elements from BOTH requested angles
+  3. Quality stays above minimum threshold despite tension
+
+
+fixture_name: bundle_mahan_housing
+seed_post_fixture: post_seed_mahan_housing
+
+user_prompt: |
+  This draft needs to be stronger in two contradictory ways:
+  1. More data-driven policy analysis — specific numbers, legislative
+     references, cost projections. The wonky readers need substance.
+  2. More personal stories — real families affected, neighborhood voices,
+     emotional stakes. The general audience needs to feel it.
+  Find a way to serve both audiences without making the piece twice as long.
+  Cut filler to make room.
+
+cleanup_post: true
+
+expectations:
+  - type: has_title
+    min_words: 3
+
+  - type: body_min_length
+    min_words: 150
+
+  # Must retain housing topic
+  - type: body_contains_any
+    patterns:
+      - "/housing/i"
+      - "/Mahan/i"
+      - "/afford/i"
+
+  # Should include both data AND human elements
+  - type: body_contains_any
+    patterns:
+      - "/\\d+/i"
+      - "/percent/i"
+      - "/million/i"
+      - "/cost/i"
+
+  - type: quality_check
+    criteria:
+      garry_approval: 0.5
+      feedback_responsiveness: 0.5
+      structural_continuity: 0.5
+
+tags:
+  - user_prompt
+  - synthesis
+  - divergent
+  - agent_tier
+  - pathological
