@@ -21,6 +21,7 @@ module PostWriterTools
   class CreateEditPlanTool < BaseTool
     VALID_STRATEGIES = %w[surgical_edit quality_upgrade research_then_edit full_regen].freeze
 
+    def self.terminal? = true
     def self.name = "create_edit_plan"
 
     def self.description

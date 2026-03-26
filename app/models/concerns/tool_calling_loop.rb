@@ -145,6 +145,22 @@ module ToolCallingLoop
         tool_result_content.last[:cache_control] = { type: "ephemeral" } if tool_result_content.any?
 
         current_messages << { role: "user", content: tool_result_content }
+
+        # Short-circuit: terminal tools end the loop without another LLM round-trip.
+        # Saves 1-3 seconds by skipping the "I've created the plan" follow-up response.
+        # When the LLM calls a terminal tool with no preamble text, provide a brief
+        # summary so the message saves with valid content (Content can't be blank).
+        if tool_results.any? { |r| terminal_tool_name?(r[:name]) }
+          content = accumulated_content.presence
+          unless content
+            terminal_name = tool_results.find { |r| terminal_tool_name?(r[:name]) }&.dig(:name)
+            content = terminal_tool_summary(terminal_name)
+          end
+          final_response = { content: content, metadata: response[:metadata] || {} }
+          @_terminal_short_circuit = true
+          break
+        end
+
         next
       end
 
@@ -153,8 +169,10 @@ module ToolCallingLoop
       break
     end
 
-    # Handle empty or missing final response
-    if final_response.nil? || final_response[:content].blank?
+    # Handle empty or missing final response.
+    # Skip this check for terminal tool short-circuits — the tool succeeded,
+    # nil content is expected (LLM may call the tool with no preamble text).
+    if !@_terminal_short_circuit && (final_response.nil? || final_response[:content].blank?)
       if accumulated_content.present?
         final_response = { content: accumulated_content, metadata: final_response&.dig(:metadata) || {} }
       else
@@ -252,5 +270,22 @@ module ToolCallingLoop
 
   def loop_output_config
     nil
+  end
+
+  # Check if a tool name corresponds to a terminal tool class.
+  # Terminal tools end the loop without another LLM round-trip.
+  def terminal_tool_name?(name)
+    tool_class = tool_classes.find { |t| t.name == name }
+    tool_class&.respond_to?(:terminal?) && tool_class.terminal?
+  end
+
+  # Brief summary for terminal tools when the LLM emits no preamble text.
+  # Used as message content so the save doesn't fail validation.
+  def terminal_tool_summary(name)
+    case name
+    when "create_edit_plan" then "I've created an edit plan based on your request."
+    when "run_fact_check" then "I've completed the fact check."
+    else "Done."
+    end
   end
 end

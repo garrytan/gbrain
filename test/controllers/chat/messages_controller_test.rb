@@ -420,7 +420,9 @@ module Chat
         params: { content: "Hello" }
 
       body = response.body
-      assert_includes body, "event: token_usage"
+      # token_usage is now embedded in the html_ready event (not a separate SSE event)
+      assert_includes body, "event: html_ready"
+      assert_includes body, "token_usage"
       assert_includes body, "input_tokens"
     end
 
@@ -443,6 +445,48 @@ module Chat
 
       body = response.body
       refute_includes body, "event: token_usage"
+    end
+
+    test "stream emits connected event before any content" do
+      ChatResponderService.any_instance.stubs(:call).returns({
+        content: "Response",
+        metadata: {},
+        title_updated: false
+      })
+
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+      @conversation.chat_messages.create!(role: "assistant", content: "Response")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello" }
+
+      body = response.body
+      assert_includes body, "event: connected"
+      # connected should appear before any chunk or done event
+      connected_pos = body.index("event: connected")
+      done_pos = body.index("event: done")
+      assert_operator connected_pos, :<, done_pos, "connected event should appear before done"
+    end
+
+    test "stream emits done before html_ready" do
+      ChatResponderService.any_instance.stubs(:call).returns({
+        content: "Response",
+        metadata: {},
+        title_updated: false
+      })
+
+      @conversation.chat_messages.create!(role: "user", content: "Hello")
+      @conversation.chat_messages.create!(role: "assistant", content: "Response")
+
+      post stream_chat_conversation_messages_path(@conversation),
+        params: { content: "Hello" }
+
+      body = response.body
+      done_pos = body.index("event: done")
+      html_ready_pos = body.index("event: html_ready")
+      assert_not_nil done_pos, "should have done event"
+      assert_not_nil html_ready_pos, "should have html_ready event"
+      assert_operator done_pos, :<, html_ready_pos, "done should appear before html_ready"
     end
 
     test "stream without retry=1 emits user_message event normally" do

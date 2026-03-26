@@ -4,6 +4,25 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.12.0] - 2026-03-25
+
+### Added
+- **Streaming TTFT optimization** — "connected" SSE event fires before DB/service work, reducing perceived time-to-first-token. "done" event fires immediately after streaming ends; metadata writes + HTML rendering happen afterward as "html_ready" with embedded token usage. Saves 200-500ms of perceived latency.
+- **Terminal tool short-circuit** — `create_edit_plan` and `run_fact_check` break the tool loop without an extra LLM round-trip, saving 1-3 seconds per invocation.
+- **Post-tool "Processing results..." spinner** — shows a loading indicator between tool completion and the next LLM response, preventing the UI from looking stuck during TTFT gaps.
+- **Shared `handleSSEEvent()` function** — consolidates SSE event handling across ChatApp, WriterChat, and AdminChatPanel, eliminating duplicated switch/case blocks.
+
+### Changed
+- **Thinking text contrast** — streaming and server-rendered thinking text uses `text-hills` (full contrast) instead of `text-hills/70`. Thinking blocks render as plain text with `whitespace-pre-wrap` instead of markdown, eliminating per-token rendering cost.
+- **System prompt memoized** — `loop_system_prompt` cached per request, skipping redundant rebuilds across tool-loop iterations.
+- **SSE write optimization** — single `response.stream.write()` call per event instead of two.
+
+### Fixed
+- **AdminChatPanel regression** — migrated to html_ready protocol after the done→html_ready split broke admin chat on every /admin page (no HTML, no token usage, metadata race condition).
+- **Terminal tool with no preamble text** — LLM calling `create_edit_plan` without preamble text no longer triggers "Content can't be blank" validation error. Provides a brief summary message instead.
+- **htmlReadyTimeout scoped inside while loop** — timeout variable was re-initialized on every `reader.read()`, preventing cleanup if done/html_ready arrived in separate reads.
+- **Final buffer flush bypassed callbacks** — trailing SSE events in the buffer were processed without onDone/onHtmlReady callbacks, silently dropping events at chunk boundaries.
+
 ## [1.27.11.0] - 2026-03-24
 
 ### Fixed

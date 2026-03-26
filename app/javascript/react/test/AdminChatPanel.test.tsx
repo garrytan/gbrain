@@ -97,7 +97,8 @@ describe('AdminChatPanel mount', () => {
   it('creates a conversation lazily on first message send', async () => {
     const sseStream = makeSSEStream([
       'event: chunk\ndata: {"content":"Hi"}\n\n',
-      'event: done\ndata: {"html":"<p>Hi</p>"}\n\n',
+      'event: done\ndata: {"id":42}\n\n',
+      'event: html_ready\ndata: {"id":42,"html":"<p>Hi</p>"}\n\n',
     ]);
 
     let callCount = 0;
@@ -254,7 +255,8 @@ describe('Send message', () => {
     const sseStream = makeSSEStream([
       'event: chunk\ndata: {"content":"Hello "}\n\n',
       'event: chunk\ndata: {"content":"world!"}\n\n',
-      'event: done\ndata: {"html":"<p>Hello world!</p>"}\n\n',
+      'event: done\ndata: {"id":2}\n\n',
+      'event: html_ready\ndata: {"id":2,"html":"<p>Hello world!</p>"}\n\n',
     ]);
 
     let callCount = 0;

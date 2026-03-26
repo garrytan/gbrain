@@ -18,7 +18,7 @@
           <div class="mt-1.5 pl-3 border-l border-fog-dark space-y-1.5">
             <% traces.select { |t| t["type"] != "answer" }.each do |trace| %>
               <% if trace["type"] == "model_thinking" %>
-                <div class="text-hills/70 text-[15px]">
+                <div class="text-hills text-[15px]">
                   <%= simple_format(trace["content"].to_s, {}, wrapper_tag: "span") %>
                 </div>
               <% elsif trace["type"] == "thinking" %>

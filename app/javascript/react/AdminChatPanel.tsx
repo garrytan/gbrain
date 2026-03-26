@@ -10,6 +10,7 @@ import {
   parseSSEChunk,
   streamingReducer,
   INITIAL_STREAMING_STATE,
+  handleSSEEvent,
   LoadingDots,
   UserMessage,
   AssistantMessage,
@@ -200,6 +201,74 @@ function AdminChatPanel({ csrfToken, userInitial, userId }: AdminChatPanelProps)
       let buffer = '';
       let eventType: string | null = null;
 
+      // html_ready timeout: scoped OUTSIDE the while loop so the reference
+      // survives across reader.read() calls.
+      let htmlReadyTimeout: ReturnType<typeof setTimeout> | null = null;
+      const htmlReadyFallback = async () => {
+        console.warn('[AdminChat] html_ready timeout — falling back to fetch');
+        try {
+          const convRes = await fetch(`/chat/conversations/${activeConversationId}.json`, {
+            headers: { 'Accept': 'application/json' },
+          });
+          const convData = await convRes.json();
+          if (convData.messages) {
+            setMessages(convData.messages);
+            const lastMsg = convData.messages[convData.messages.length - 1];
+            if (lastMsg && lastMsg.role === 'assistant') {
+              if (streamingTokenUsageRef.current) {
+                setTokenUsages((prev) => ({ ...prev, [lastMsg.id]: streamingTokenUsageRef.current! }));
+              }
+              dispatch({ type: 'DONE_FETCHED' });
+            }
+          }
+        } catch {
+          // Non-critical: streaming view still showing
+        }
+      };
+
+      const sseCallbacks = {
+        onDone: () => {
+          htmlReadyTimeout = setTimeout(htmlReadyFallback, 5000);
+        },
+        onHtmlReady: async (htmlData: { id?: number; html?: string; title?: string; token_usage?: Record<string, unknown>; error?: boolean }) => {
+          if (htmlReadyTimeout) clearTimeout(htmlReadyTimeout);
+          if (htmlData.error) {
+            await htmlReadyFallback();
+            return;
+          }
+          if (htmlData.token_usage) {
+            const tokenData = htmlData.token_usage as { input_tokens?: number; output_tokens?: number; model?: string };
+            if (tokenData.input_tokens != null || tokenData.output_tokens != null) {
+              const usage: TokenUsage = {
+                inputTokens: tokenData.input_tokens || 0,
+                outputTokens: tokenData.output_tokens || 0,
+                model: tokenData.model as string | undefined,
+              };
+              streamingTokenUsageRef.current = accumulateUsage(streamingTokenUsageRef.current, usage);
+              setTotalTokenUsage((prev) => accumulateUsage(prev, usage));
+            }
+          }
+          try {
+            const convRes = await fetch(`/chat/conversations/${activeConversationId}.json`, {
+              headers: { 'Accept': 'application/json' },
+            });
+            const convData = await convRes.json();
+            if (convData.messages) {
+              setMessages(convData.messages);
+              const lastMsg = convData.messages[convData.messages.length - 1];
+              if (lastMsg && lastMsg.role === 'assistant') {
+                if (streamingTokenUsageRef.current) {
+                  setTokenUsages((prev) => ({ ...prev, [lastMsg.id]: streamingTokenUsageRef.current! }));
+                }
+                dispatch({ type: 'DONE_FETCHED' });
+              }
+            }
+          } catch {
+            // Non-critical
+          }
+        },
+      };
+
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -209,108 +278,14 @@ function AdminChatPanel({ csrfToken, userInitial, userId }: AdminChatPanelProps)
         eventType = result.eventType;
 
         for (const { event, data } of result.events) {
-          switch (event) {
-            case 'chunk':
-              dispatch({ type: 'CHUNK', content: (data as { content: string }).content });
-              break;
-
-            case 'thinking_start':
-              dispatch({ type: 'THINKING_START' });
-              break;
-
-            case 'thinking_chunk':
-              dispatch({ type: 'THINKING_CHUNK', content: (data as { content: string }).content });
-              break;
-
-            case 'thinking_block_end':
-              dispatch({ type: 'THINKING_BLOCK_END' });
-              break;
-
-            case 'reasoning_end':
-              dispatch({ type: 'REASONING_END' });
-              break;
-
-            case 'answer_start':
-              dispatch({ type: 'ANSWER_START' });
-              break;
-
-            case 'tool_start':
-              dispatch({
-                type: 'TOOL_START',
-                name: (data as { name: string }).name,
-                displayName: (data as { display_name: string }).display_name || (data as { name: string }).name,
-              });
-              break;
-
-            case 'tool_query':
-              dispatch({
-                type: 'TOOL_QUERY',
-                name: (data as { name: string }).name,
-                query: (data as { query: string }).query,
-              });
-              break;
-
-            case 'tool_result':
-              dispatch({
-                type: 'TOOL_RESULT',
-                name: (data as { name: string }).name,
-                summary: (data as { summary?: string }).summary,
-                durationMs: (data as { duration_ms?: number }).duration_ms,
-              });
-              break;
-
-            case 'done': {
-              const html = (data as { html?: string }).html;
-              dispatch({ type: 'DONE', html });
-              // Fetch persisted messages with server-rendered HTML
-              try {
-                const convRes = await fetch(`/chat/conversations/${activeConversationId}.json`, {
-                  headers: { 'Accept': 'application/json' },
-                });
-                const convData = await convRes.json();
-                if (convData.messages) {
-                  setMessages(convData.messages);
-                  const lastMsg = convData.messages[convData.messages.length - 1];
-                  if (lastMsg && lastMsg.role === 'assistant') {
-                    if (streamingTokenUsageRef.current) {
-                      setTokenUsages((prev) => ({ ...prev, [lastMsg.id]: streamingTokenUsageRef.current! }));
-                    }
-                    dispatch({ type: 'DONE_FETCHED' });
-                  }
-                }
-              } catch {
-                // Non-critical: doneHtml is still showing as fallback
-              }
-              break;
-            }
-
-            case 'token_usage': {
-              const tokenData = data as { input_tokens?: number; output_tokens?: number; model?: string };
-              if (tokenData.input_tokens != null || tokenData.output_tokens != null) {
-                const usage: TokenUsage = {
-                  inputTokens: tokenData.input_tokens || 0,
-                  outputTokens: tokenData.output_tokens || 0,
-                  model: tokenData.model as string | undefined,
-                };
-                streamingTokenUsageRef.current = accumulateUsage(streamingTokenUsageRef.current, usage);
-                setTotalTokenUsage((prev) => accumulateUsage(prev, usage));
-              }
-              break;
-            }
-
-            case 'error':
-              dispatch({ type: 'ERROR', message: (data as { message: string }).message });
-              break;
-          }
+          handleSSEEvent(event, data, dispatch, sseCallbacks);
         }
       }
 
-      // Flush remaining buffer
+      // Flush remaining buffer — pass same callbacks
       const final = parseSSEChunk('\n', buffer, eventType);
-      for (const { event, data } of final.events) {
-        if (event === 'done' && (data as { html?: string }).html) {
-          dispatch({ type: 'DONE', html: (data as { html: string }).html });
-        }
+      for (const { event: evt, data } of final.events) {
+        handleSSEEvent(evt, data, dispatch, sseCallbacks);
       }
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {

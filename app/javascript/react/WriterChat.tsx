@@ -2,7 +2,7 @@ import React, { useState, useRef, useCallback, useEffect, useReducer } from 'rea
 import { mountReactComponent } from './shared/reactMount';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { parseSSEChunk, StreamingMessage, streamingReducer, INITIAL_STREAMING_STATE } from './shared/chatUtils';
+import { parseSSEChunk, StreamingMessage, streamingReducer, INITIAL_STREAMING_STATE, handleSSEEvent } from './shared/chatUtils';
 import { WriterChatProps, PostContext, EditPlan, EditNote, Message, VoiceOption, ContextOption, VersionEntry, PostOrigin } from './writer-chat/types';
 import { PROCESSING_STATUSES } from './types';
 import { Spinner, TabButton } from './writer-chat/shared';
@@ -195,6 +195,63 @@ function WriterChat({
       let sseBuffer = '';
       let sseEventType: string | null = null;
 
+      // html_ready timeout: scoped OUTSIDE the while loop so the reference
+      // survives across reader.read() calls.
+      let htmlReadyTimeout: ReturnType<typeof setTimeout> | null = null;
+      const htmlReadyFallback = async () => {
+        console.warn('[WriterChat] html_ready timeout — falling back to fetch');
+        try {
+          const resp = await fetch(`/chat/conversations/${conversationId}.json`, {
+            headers: { 'Accept': 'application/json' },
+          });
+          if (resp.ok) {
+            const convData = await resp.json();
+            if (convData.messages) {
+              setMessages(convData.messages);
+              dispatch({ type: 'DONE_FETCHED' });
+            }
+            if (convData.edit_plan) {
+              setEditPlan(normalizeEditPlan(convData.edit_plan));
+              setActiveTab('notes');
+            }
+          }
+        } catch (fetchErr) {
+          console.error('[WriterChat] html_ready fallback fetch failed:', fetchErr);
+        }
+      };
+
+      const sseCallbacks = {
+        onEditPlan: () => fetchLatestState(),
+        onDone: () => {
+          htmlReadyTimeout = setTimeout(htmlReadyFallback, 5000);
+        },
+        onHtmlReady: async (data: { id?: number; html?: string; title?: string; token_usage?: Record<string, unknown>; error?: boolean }) => {
+          if (htmlReadyTimeout) clearTimeout(htmlReadyTimeout);
+          if (data.error) {
+            await htmlReadyFallback();
+            return;
+          }
+          if (data.html) {
+            dispatch({ type: 'DONE_FETCHED' });
+            try {
+              const resp = await fetch(`/chat/conversations/${conversationId}.json`, {
+                headers: { 'Accept': 'application/json' },
+              });
+              if (resp.ok) {
+                const convData = await resp.json();
+                if (convData.messages) setMessages(convData.messages);
+                if (convData.edit_plan) {
+                  setEditPlan(normalizeEditPlan(convData.edit_plan));
+                  setActiveTab('notes');
+                }
+              }
+            } catch (fetchErr) {
+              console.error('[WriterChat] post-html_ready refresh failed:', fetchErr);
+            }
+          }
+        },
+      };
+
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -205,110 +262,14 @@ function WriterChat({
         sseEventType = result.eventType;
 
         for (const event of result.events) {
-          switch (event.event) {
-            case 'thinking_start':
-              dispatch({ type: 'THINKING_START' });
-              break;
-            case 'thinking_chunk':
-              dispatch({ type: 'THINKING_CHUNK', content: (event.data as any).content || '' });
-              break;
-            case 'thinking_block_end':
-              dispatch({ type: 'THINKING_BLOCK_END' });
-              break;
-            case 'reasoning_end':
-              dispatch({ type: 'REASONING_END' });
-              break;
-            case 'answer_start':
-              dispatch({ type: 'ANSWER_START' });
-              break;
-            case 'chunk':
-              dispatch({ type: 'CHUNK', content: (event.data as any).content || '' });
-              break;
-            case 'tool_start':
-              dispatch({
-                type: 'TOOL_START',
-                name: (event.data as any).name,
-                displayName: (event.data as any).display_name || (event.data as any).name,
-                query: (event.data as any).query,
-              });
-              break;
-            case 'tool_query':
-              dispatch({ type: 'TOOL_QUERY', name: (event.data as any).name, query: (event.data as any).query });
-              break;
-            case 'tool_progress':
-              dispatch({ type: 'TOOL_PROGRESS', name: (event.data as any).name, message: (event.data as any).message });
-              break;
-            case 'tool_result': {
-              const data = event.data as any;
-              dispatch({ type: 'TOOL_RESULT', name: data.name, summary: data.summary, durationMs: data.duration_ms });
-              // Check if this was create_edit_plan — refresh the plan immediately
-              if (data.name === 'mcp__writer__create_edit_plan' || data.name === 'create_edit_plan') {
-                fetchLatestState();
-              }
-              break;
-            }
-            case 'done': {
-              const html = (event.data as any).html;
-              dispatch({ type: 'DONE', html });
-              // Refresh messages + plan from server
-              try {
-                const resp = await fetch(`/chat/conversations/${conversationId}.json`, {
-                  headers: { 'Accept': 'application/json' },
-                });
-                if (resp.ok) {
-                  const convData = await resp.json();
-                  if (convData.messages) {
-                    setMessages(convData.messages);
-                    const lastMsg = convData.messages[convData.messages.length - 1];
-                    if (lastMsg && lastMsg.role === 'assistant') {
-                      dispatch({ type: 'DONE_FETCHED' });
-                    }
-                  }
-                  if (convData.edit_plan) {
-                    setEditPlan(normalizeEditPlan(convData.edit_plan));
-                    setActiveTab('notes');
-                  }
-                }
-              } catch (fetchErr) {
-                console.error('[WriterChat] fetchLatestState failed:', fetchErr);
-              }
-              break;
-            }
-            case 'error':
-              dispatch({ type: 'ERROR', message: (event.data as any).message || 'Stream error' });
-              break;
-          }
+          handleSSEEvent(event.event, event.data, dispatch, sseCallbacks);
         }
       }
 
-      // Flush remaining buffer
+      // Flush remaining buffer — pass same callbacks
       const final = parseSSEChunk('\n', sseBuffer, sseEventType);
-      for (const { event, data } of final.events) {
-        if (event === 'done' && (data as any).html) {
-          dispatch({ type: 'DONE', html: (data as any).html });
-          // Refresh messages + plan from server (same as main done handler)
-          try {
-            const resp = await fetch(`/chat/conversations/${conversationId}.json`, {
-              headers: { 'Accept': 'application/json' },
-            });
-            if (resp.ok) {
-              const convData = await resp.json();
-              if (convData.messages) {
-                setMessages(convData.messages);
-                const lastMsg = convData.messages[convData.messages.length - 1];
-                if (lastMsg && lastMsg.role === 'assistant') {
-                  dispatch({ type: 'DONE_FETCHED' });
-                }
-              }
-              if (convData.edit_plan) {
-                setEditPlan(normalizeEditPlan(convData.edit_plan));
-                setActiveTab('notes');
-              }
-            }
-          } catch (fetchErr) {
-            console.error('[WriterChat] fetchLatestState failed:', fetchErr);
-          }
-        }
+      for (const evt of final.events) {
+        handleSSEEvent(evt.event, evt.data, dispatch, sseCallbacks);
       }
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {

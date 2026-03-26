@@ -16,6 +16,10 @@ class PostWriterTools::BaseTool
     def self.description = raise NotImplementedError
     def self.input_schema = raise NotImplementedError
 
+    # Terminal tools end the tool-calling loop without an extra LLM round-trip.
+    # Override in subclasses that produce a final result (e.g., create_edit_plan).
+    def self.terminal? = false
+
     def self.to_tool_definition
       { name: name, description: description, input_schema: input_schema }
     end

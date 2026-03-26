@@ -377,8 +377,10 @@ class ChatResponderService
     end
   end
 
+  # Memoize: system prompt is static for the request lifetime.
+  # Tools write to conversation.working_draft, not the Post — post data doesn't change mid-request.
   def loop_system_prompt
-    build_system_prompt
+    @_system_prompt ||= build_system_prompt
   end
 
   def loop_llm_client

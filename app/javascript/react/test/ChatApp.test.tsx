@@ -515,7 +515,7 @@ describe('ChatApp', () => {
           .mockResolvedValueOnce({
             done: false,
             value: new TextEncoder().encode(
-              'event: chunk\ndata: {"content":"Response"}\n\nevent: done\ndata: {"id":99,"html":"<div>Response</div>"}\n\n'
+              'event: chunk\ndata: {"content":"Response"}\n\nevent: done\ndata: {"id":99}\n\nevent: html_ready\ndata: {"id":99,"html":"<div>Response</div>"}\n\n'
             ),
           })
           .mockResolvedValueOnce({ done: true, value: undefined }),
@@ -696,7 +696,8 @@ describe('ChatApp', () => {
         'event: tool_start\ndata: {"name":"search_knowledge","display_name":"Searching knowledge base"}\n\n',
         'event: tool_result\ndata: {"name":"search_knowledge","summary":"Found 3 sources","duration_ms":250}\n\n',
         'event: chunk\ndata: {"content":" Here is what I found."}\n\n',
-        'event: done\ndata: {"id":99,"html":"<div class=\\"chat-message\\">Let me search... Here is what I found.</div>"}\n\n',
+        'event: done\ndata: {"id":99}\n\n',
+        'event: html_ready\ndata: {"id":99,"html":"<div class=\\"chat-message\\">Let me search... Here is what I found.</div>"}\n\n',
       ].join('');
 
       const mockReader = {
@@ -751,7 +752,8 @@ describe('ChatApp', () => {
       // First stream: user asks, assistant responds
       const sseEvents1 = [
         'event: chunk\ndata: {"content":"First response"}\n\n',
-        'event: done\ndata: {"id":99,"html":"<div class=\\"chat-message\\">First response</div>"}\n\n',
+        'event: done\ndata: {"id":99}\n\n',
+        'event: html_ready\ndata: {"id":99,"html":"<div class=\\"chat-message\\">First response</div>"}\n\n',
       ].join('');
 
       const mockReader1 = {
@@ -805,7 +807,8 @@ describe('ChatApp', () => {
       // Now send second message — set up second stream mock
       const sseEvents2 = [
         'event: chunk\ndata: {"content":"Second response"}\n\n',
-        'event: done\ndata: {"id":101,"html":"<div class=\\"chat-message\\">Second response</div>"}\n\n',
+        'event: done\ndata: {"id":101}\n\n',
+        'event: html_ready\ndata: {"id":101,"html":"<div class=\\"chat-message\\">Second response</div>"}\n\n',
       ].join('');
 
       const mockReader2 = {
@@ -1113,7 +1116,8 @@ describe('ChatApp', () => {
     it('scrolls once when streaming ends (isStreaming true→false)', async () => {
       const sseData = [
         'event: chunk\ndata: {"content":"Response"}\n\n',
-        'event: done\ndata: {"html":"<div>Response</div>"}\n\n',
+        'event: done\ndata: {"id":99}\n\n',
+        'event: html_ready\ndata: {"id":99,"html":"<div>Response</div>"}\n\n',
       ].join('');
 
       const mockReader = {

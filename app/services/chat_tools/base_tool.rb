@@ -12,6 +12,10 @@ module ChatTools
       raise NotImplementedError
     end
 
+    # Terminal tools end the tool-calling loop without an extra LLM round-trip.
+    # Override in subclasses that produce a final result.
+    def self.terminal? = false
+
     def self.to_tool_definition
       {
         name: name,

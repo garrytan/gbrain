@@ -846,6 +846,99 @@ class ToolCallingLoopTest < ActiveSupport::TestCase
       "Errored tool_result should still have cache_control")
   end
 
+  # ============================================
+  # Terminal tool short-circuit
+  # ============================================
+
+  # Tool that returns terminal? = true (like create_edit_plan)
+  class TerminalTool
+    def self.name
+      "create_plan"
+    end
+
+    def self.description
+      "Creates an edit plan"
+    end
+
+    def self.input_schema
+      { type: "object", properties: { strategy: { type: "string" } } }
+    end
+
+    def self.to_tool_definition
+      { name: name, description: description, input_schema: input_schema }
+    end
+
+    def self.terminal? = true
+
+    def initialize(user:)
+      @user = user
+    end
+
+    def call(input)
+      "Plan created with strategy: #{input['strategy']}"
+    end
+  end
+
+  test "terminal tool breaks loop without another LLM call" do
+    client = StubLlmClient.new([
+      # LLM calls the terminal tool — loop should break after this, no second LLM call
+      {
+        content: "I'll create the plan now.",
+        tool_use: [{ id: "tu_1", name: "create_plan", input: { strategy: "surgical_edit" } }]
+      },
+      # This response should NEVER be reached
+      { content: "THIS SHOULD NOT APPEAR", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [TerminalTool, EchoTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Create a plan" }])
+
+    # Only 1 LLM call — the short-circuit skipped the follow-up call
+    assert_equal 1, client.call_count, "Terminal tool should break the loop without another LLM call"
+
+    # Accumulated content from the first response is preserved
+    assert_equal "I'll create the plan now.", result[:content]
+
+    # Tool was executed and logged
+    assert_equal 1, result[:tool_call_log].length
+    assert_equal "create_plan", result[:tool_call_log].first[:name]
+  end
+
+  test "terminal tool with no prior text content provides summary content (not blank)" do
+    client = StubLlmClient.new([
+      {
+        content: "",  # No text before tool call — LLM went straight to tool
+        tool_use: [{ id: "tu_1", name: "create_plan", input: { strategy: "full_regen" } }]
+      }
+    ])
+    runner = LoopRunner.new(tools: [TerminalTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Create plan" }])
+
+    assert_equal 1, client.call_count
+    assert_equal 1, result[:tool_call_log].length
+    # CRITICAL: must NOT have error metadata — the tool succeeded
+    refute_equal "empty_response", result[:metadata]&.dig(:error),
+      "Terminal tool with no preamble text should not trigger empty_response error"
+    # CRITICAL: content must be non-blank so ChatMessage validates
+    assert result[:content].present?,
+      "Terminal tool with empty accumulated_content must provide summary content for message save"
+  end
+
+  test "non-terminal tool continues loop normally" do
+    client = StubLlmClient.new([
+      { content: "", tool_use: [{ id: "tu_1", name: "echo", input: { text: "hello" } }] },
+      { content: "Here's the echo result.", metadata: {} }
+    ])
+    runner = LoopRunner.new(tools: [EchoTool], client: client, user: @user)
+
+    result = runner.run_tool_loop([{ role: "user", content: "Echo this" }])
+
+    # Non-terminal tool should NOT short-circuit — 2 LLM calls
+    assert_equal 2, client.call_count
+    assert_equal "Here's the echo result.", result[:content]
+  end
+
   test "one tool fails but parallel tool succeeds in same response" do
     client = StubLlmClient.new([
       {

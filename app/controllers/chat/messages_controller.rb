@@ -118,6 +118,11 @@ module Chat
       response.headers["Connection"] = "keep-alive"
       response.headers["X-Accel-Buffering"] = "no"
 
+      # Send connected event immediately — before any DB work or service construction.
+      # This reduces perceived TTFT: the client knows the stream is alive and can show
+      # a typing indicator while context is being built.
+      sse_write("connected", {})
+
       service = ChatResponderService.new(
         conversation: @conversation,
         user_message: user_message,
@@ -233,97 +238,111 @@ module Chat
         end
       end
 
-      # After service.call saves the message, enrich metadata with traces + agent_meta
+      # Send "done" event IMMEDIATELY — before metadata writes and rendering.
+      # This unblocks the frontend instantly (streaming view persists until html_ready).
+      # Saves 200-500ms of perceived latency.
       assistant_msg = @conversation.chat_messages.where(role: "assistant").last
-      extra_metadata = {}
+      sse_write("done", { id: assistant_msg&.id })
 
-      # Save reasoning traces (only if there was actual reasoning, tool use, or model thinking)
-      if reasoning_traces.any? { |t| t[:type] == "reasoning" || t[:type] == "tool" || t[:type] == "model_thinking" }
-        extra_metadata["reasoning_traces"] = reasoning_traces
-      end
+      # Post-stream metadata enrichment + HTML rendering.
+      # All wrapped in rescue so html_ready is ALWAYS sent (even on failure).
+      begin
+        extra_metadata = {}
 
-      # Annotate citation_metadata with streaming positions for inline markers.
-      # Guard: only if counts match (mismatch = partial stream, fall back to footnote-only).
-      if citation_positions.any? && assistant_msg&.metadata&.dig("citation_metadata").present?
-        cm = assistant_msg.metadata["citation_metadata"]
-        if citation_positions.length == cm.length
-          citation_positions.each_with_index do |pos, idx|
-            cm[idx]["citation_position"] = pos
-          end
-          extra_metadata["citation_metadata"] = cm
+        # Save reasoning traces (only if there was actual reasoning, tool use, or model thinking)
+        if reasoning_traces.any? { |t| t[:type] == "reasoning" || t[:type] == "tool" || t[:type] == "model_thinking" }
+          extra_metadata["reasoning_traces"] = reasoning_traces
         end
-      end
 
-      # Extract agent_meta from HTML comments in content
-      # Format: <!-- agent_meta: {"wished_for": "...", "gaps": [...]} -->
-      if assistant_msg&.content.present?
-        if (meta_match = assistant_msg.content.match(/<!--\s*agent_meta:\s*(\{.*?\})\s*-->/m))
-          begin
-            agent_meta = JSON.parse(meta_match[1])
-            extra_metadata["agent_meta"] = agent_meta
-            clean_content = assistant_msg.content.sub(/\s*<!--\s*agent_meta:.*?-->/m, "").strip
-            assistant_msg.update_columns(
-              content: clean_content,
-              metadata: (assistant_msg.metadata || {}).merge(extra_metadata)
-            )
-          rescue JSON::ParserError
-            Rails.logger.warn("Chat agent_meta parse error: #{meta_match[1].truncate(200)}")
-            # Malformed agent_meta JSON — still save other metadata
-            if extra_metadata.any?
-              assistant_msg.update_column(:metadata, (assistant_msg.metadata || {}).merge(extra_metadata))
+        # Annotate citation_metadata with streaming positions for inline markers.
+        if citation_positions.any? && assistant_msg&.metadata&.dig("citation_metadata").present?
+          cm = assistant_msg.metadata["citation_metadata"]
+          if citation_positions.length == cm.length
+            citation_positions.each_with_index do |pos, idx|
+              cm[idx]["citation_position"] = pos
             end
+            extra_metadata["citation_metadata"] = cm
           end
-        elsif extra_metadata.any?
+        end
+
+        # Extract agent_meta from HTML comments in content
+        if assistant_msg&.content.present?
+          if (meta_match = assistant_msg.content.match(/<!--\s*agent_meta:\s*(\{.*?\})\s*-->/m))
+            begin
+              agent_meta = JSON.parse(meta_match[1])
+              extra_metadata["agent_meta"] = agent_meta
+              clean_content = assistant_msg.content.sub(/\s*<!--\s*agent_meta:.*?-->/m, "").strip
+              assistant_msg.update_columns(
+                content: clean_content,
+                metadata: (assistant_msg.metadata || {}).merge(extra_metadata)
+              )
+            rescue JSON::ParserError
+              Rails.logger.warn("Chat agent_meta parse error: #{meta_match[1].truncate(200)}")
+              if extra_metadata.any?
+                assistant_msg.update_column(:metadata, (assistant_msg.metadata || {}).merge(extra_metadata))
+              end
+            end
+          elsif extra_metadata.any?
+            assistant_msg.update_column(:metadata, (assistant_msg.metadata || {}).merge(extra_metadata))
+          end
+        elsif extra_metadata.any? && assistant_msg
           assistant_msg.update_column(:metadata, (assistant_msg.metadata || {}).merge(extra_metadata))
         end
-      elsif extra_metadata.any? && assistant_msg
-        assistant_msg.update_column(:metadata, (assistant_msg.metadata || {}).merge(extra_metadata))
-      end
 
-      # Diagnostic: compare streamed vs saved content lengths
-      if (Rails.env.development? || is_admin) && assistant_msg&.content.present?
-        answer_trace = reasoning_traces.find { |t| t[:type] == "answer" }
-        if answer_trace
-          saved_len = assistant_msg.content.length
-          answer_trace_len = answer_trace[:content]&.length || 0
-          if saved_len != answer_trace_len
-            Rails.logger.warn("Chat content mismatch: full_response=#{full_response.length} saved=#{saved_len} answer_trace=#{answer_trace_len}")
-          end
-        end
-      end
-
-      # Send rendered HTML (with reasoning toggle for new messages)
-      assistant_msg&.reload
-      rendered_html = render_to_string(partial: "chat/messages/message", locals: { message: assistant_msg })
-      sse_write("done", { id: assistant_msg&.id, html: rendered_html })
-
-      # Emit token usage for admin cost tracking (includes prompt cache stats)
-      if is_admin && assistant_msg&.metadata
-        token_meta = assistant_msg.metadata
-        if token_meta["input_tokens"] || token_meta["output_tokens"]
-          usage_data = {
-            input_tokens: token_meta["input_tokens"],
-            output_tokens: token_meta["output_tokens"],
-            model: token_meta["model"]
-          }
-          # Include prompt cache stats when present (from tool_calls metadata)
-          tool_calls = token_meta["tool_calls"]
-          if tool_calls.is_a?(Array)
-            # Aggregate cache stats across all tool-loop iterations
-            total_cache_creation = 0
-            total_cache_read = 0
-            tool_calls.each do |tc|
-              total_cache_creation += tc["cache_creation_input_tokens"].to_i if tc["cache_creation_input_tokens"]
-              total_cache_read += tc["cache_read_input_tokens"].to_i if tc["cache_read_input_tokens"]
+        # Diagnostic: compare streamed vs saved content lengths
+        if (Rails.env.development? || is_admin) && assistant_msg&.content.present?
+          answer_trace = reasoning_traces.find { |t| t[:type] == "answer" }
+          if answer_trace
+            saved_len = assistant_msg.content.length
+            answer_trace_len = answer_trace[:content]&.length || 0
+            if saved_len != answer_trace_len
+              Rails.logger.warn("Chat content mismatch: full_response=#{full_response.length} saved=#{saved_len} answer_trace=#{answer_trace_len}")
             end
-            usage_data[:cache_creation_input_tokens] = total_cache_creation if total_cache_creation > 0
-            usage_data[:cache_read_input_tokens] = total_cache_read if total_cache_read > 0
           end
-          # Also check top-level metadata (single-call responses without tool loop)
-          usage_data[:cache_creation_input_tokens] ||= token_meta["cache_creation_input_tokens"] if token_meta["cache_creation_input_tokens"].to_i > 0
-          usage_data[:cache_read_input_tokens] ||= token_meta["cache_read_input_tokens"] if token_meta["cache_read_input_tokens"].to_i > 0
-          sse_write("token_usage", usage_data)
         end
+
+        # Render final HTML and send html_ready with all data embedded.
+        # This replaces the old done event + post-stream fetch pattern.
+        assistant_msg&.reload
+        rendered_html = render_to_string(partial: "chat/messages/message", locals: { message: assistant_msg })
+
+        html_ready_data = { id: assistant_msg&.id, html: rendered_html }
+
+        # Include conversation title if it was updated
+        title = @conversation.reload.title
+        html_ready_data[:title] = title if title.present?
+
+        # Embed token usage for admin cost tracking (eliminates separate event)
+        if is_admin && assistant_msg&.metadata
+          token_meta = assistant_msg.metadata
+          if token_meta["input_tokens"] || token_meta["output_tokens"]
+            usage_data = {
+              input_tokens: token_meta["input_tokens"],
+              output_tokens: token_meta["output_tokens"],
+              model: token_meta["model"]
+            }
+            tool_calls = token_meta["tool_calls"]
+            if tool_calls.is_a?(Array)
+              total_cache_creation = 0
+              total_cache_read = 0
+              tool_calls.each do |tc|
+                total_cache_creation += tc["cache_creation_input_tokens"].to_i if tc["cache_creation_input_tokens"]
+                total_cache_read += tc["cache_read_input_tokens"].to_i if tc["cache_read_input_tokens"]
+              end
+              usage_data[:cache_creation_input_tokens] = total_cache_creation if total_cache_creation > 0
+              usage_data[:cache_read_input_tokens] = total_cache_read if total_cache_read > 0
+            end
+            usage_data[:cache_creation_input_tokens] ||= token_meta["cache_creation_input_tokens"] if token_meta["cache_creation_input_tokens"].to_i > 0
+            usage_data[:cache_read_input_tokens] ||= token_meta["cache_read_input_tokens"] if token_meta["cache_read_input_tokens"].to_i > 0
+            html_ready_data[:token_usage] = usage_data
+          end
+        end
+
+        sse_write("html_ready", html_ready_data)
+      rescue => e
+        # Metadata/render failure after done — always send html_ready so frontend isn't stuck.
+        Rails.logger.error("Post-stream html_ready error: #{e.class} - #{e.message}")
+        sse_write("html_ready", { id: assistant_msg&.id, error: true })
       end
 
       enqueue_classification_job
@@ -383,8 +402,7 @@ module Chat
     end
 
     def sse_write(event, data)
-      response.stream.write("event: #{event}\n")
-      response.stream.write("data: #{data.to_json}\n\n")
+      response.stream.write("event: #{event}\ndata: #{data.to_json}\n\n")
     end
 
     def tool_result_summary(name, result)

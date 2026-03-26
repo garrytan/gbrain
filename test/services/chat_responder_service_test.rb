@@ -694,6 +694,72 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     refute_includes prompt, "Word count:"
   end
 
+  # ─── Writer Chat terminal tool short-circuit ────────────
+
+  test "writer chat terminal tool with no preamble saves message without error" do
+    admin = users(:admin_user)
+    post = posts(:published_post)
+    post.update_columns(structured_content: { "body" => "Test body content for edit plan." })
+
+    conversation = ChatConversation.create!(user: admin, context_type: "Post", context_id: post.id)
+    service = ChatResponderService.new(conversation: conversation, user_message: "Turn the first paragraph into iambic pentameter")
+
+    # LLM goes straight to create_edit_plan with NO preamble text
+    tool_response = {
+      content: "",  # No text before tool call
+      tool_use: [{
+        id: "tool_1",
+        name: "create_edit_plan",
+        input: { strategy: "surgical_edit", edits: [{ section: "body", instruction: "Rewrite in iambic pentameter" }] }
+      }],
+      thinking_blocks: [],
+      metadata: { model: "claude-sonnet-4-6" }
+    }
+
+    llm = service.instance_variable_get(:@llm)
+    llm.stubs(:chat).returns(tool_response)
+    PostWriterTools::CreateEditPlanTool.any_instance.stubs(:call).returns('{"strategy":"surgical_edit"}')
+
+    # CRITICAL: this must NOT raise ActiveRecord::RecordInvalid
+    assert_nothing_raised do
+      service.call
+    end
+
+    msg = conversation.chat_messages.where(role: "assistant").last
+    assert msg.content.present?, "Terminal tool must save non-blank content"
+    assert_includes msg.content, "edit plan"
+  end
+
+  test "writer chat terminal tool with preamble text preserves that text" do
+    admin = users(:admin_user)
+    post = posts(:published_post)
+    post.update_columns(structured_content: { "body" => "Test body" })
+
+    conversation = ChatConversation.create!(user: admin, context_type: "Post", context_id: post.id)
+    service = ChatResponderService.new(conversation: conversation, user_message: "Create a plan")
+
+    tool_response = {
+      content: "I'll create an edit plan to restructure the opening.",
+      tool_use: [{
+        id: "tool_1",
+        name: "create_edit_plan",
+        input: { strategy: "surgical_edit", edits: [] }
+      }],
+      thinking_blocks: [],
+      metadata: { model: "claude-sonnet-4-6" }
+    }
+
+    llm = service.instance_variable_get(:@llm)
+    llm.stubs(:chat).returns(tool_response)
+    PostWriterTools::CreateEditPlanTool.any_instance.stubs(:call).returns('{"strategy":"surgical_edit"}')
+
+    service.call
+
+    msg = conversation.chat_messages.where(role: "assistant").last
+    assert_equal "I'll create an edit plan to restructure the opening.", msg.content,
+      "When LLM provides preamble text, that text should be the content (not the summary)"
+  end
+
   test "build_post_writer_context uses source_url not url on ContentSource" do
     # Bug fix: ChatResponderService called src.url (NoMethodError) instead of src.source_url
     admin = users(:admin_user)

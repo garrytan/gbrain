@@ -2,6 +2,7 @@ module PostWriterTools
   class RunFactCheckTool < BaseTool
     attr_writer :on_progress
 
+    def self.terminal? = true
     def self.name = "run_fact_check"
 
     def self.description
