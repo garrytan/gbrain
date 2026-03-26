@@ -151,8 +151,13 @@ Rails.application.routes.draw do
   end
 
   # Action Groups
-  resources :action_groups, only: [:index] do
+  resources :action_groups, only: [:index, :show] do
     post :join, on: :member
+  end
+  resources :action_group_suggestions, only: [:create]
+  resources :action_group_topics, only: [:create] do
+    post :vote, on: :member
+    delete :unvote, on: :member
   end
 
   # Channels (Browse by Topic)
@@ -546,7 +551,13 @@ Rails.application.routes.draw do
       end
     end
     resources :takedowns, only: [:index, :destroy]
-    resources :action_groups
+    resources :action_groups do
+      resources :topics, controller: "action_group_topics", only: [:destroy]
+    end
+    resources :action_group_suggestions, only: [:index] do
+      post :approve, on: :member
+      post :reject, on: :member
+    end
     resources :events do
       member do
         post :invite

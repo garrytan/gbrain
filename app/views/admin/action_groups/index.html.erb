@@ -1,7 +1,14 @@
 <div class="admin-panel min-h-screen p-6">
   <div class="flex justify-between items-center mb-4">
     <h1 class="text-xl font-semibold">Action Groups</h1>
-    <%= link_to "Add Group", new_admin_action_group_path, class: "btn btn-primary" %>
+    <div class="flex items-center gap-3">
+      <% if @pending_suggestions_count > 0 %>
+        <%= link_to "#{@pending_suggestions_count} pending suggestion#{'s' if @pending_suggestions_count != 1}", admin_action_group_suggestions_path, class: "text-xs", style: "color: #E65100; font-weight: 500;" %>
+      <% else %>
+        <%= link_to "Suggestions", admin_action_group_suggestions_path, class: "link text-xs" %>
+      <% end %>
+      <%= link_to "Add Group", new_admin_action_group_path, class: "btn btn-primary" %>
+    </div>
   </div>
 
   <% if @action_groups.empty? %>

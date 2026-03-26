@@ -96,11 +96,12 @@ class TestRunReporterTest < ActiveSupport::TestCase
 
     capture_io { @reporter.report }
 
-    # Find the JSON file written by this reporter (any non-latest JSON in the dir)
-    json_files = Dir.glob(File.join(@tmp_dir, "*.json")).reject { |f| File.basename(f) == "latest.json" }
-    assert json_files.any?, "Expected JSON file in #{@tmp_dir}, found: #{Dir.children(@tmp_dir).join(', ')}"
+    # The reporter writes to {dir}/{run_id}.json — look for it by the known run ID
+    run_id = ENV["TEST_RUN_ID"]
+    expected_path = File.join(@tmp_dir, "#{run_id}.json")
+    assert File.exist?(expected_path), "Expected #{expected_path} to exist. Dir contents: #{Dir.children(@tmp_dir).join(', ')}"
 
-    data = JSON.parse(File.read(json_files.last))
+    data = JSON.parse(File.read(expected_path))
     assert_equal 2, data["total"]
     assert_equal 2, data["pass"]
     assert_equal 0, data["fail"]

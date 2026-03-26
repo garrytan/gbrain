@@ -1,62 +1,54 @@
-<div class="max-w-5xl mx-auto px-3 sm:px-6 py-6 sm:py-8">
-  <div class="mb-8">
-    <h1 class="font-display text-3xl text-earth-dark">Action Groups</h1>
-    <p class="text-earth text-base mt-2">Join a group to connect with members who care about the same issues you do - and actually make change happen.</p>
+<div class="max-w-3xl mx-auto px-3 sm:px-6 py-6 sm:py-8">
+  <div class="mb-6">
+    <h1 class="font-display text-2xl text-earth-dark">Action Groups</h1>
+    <p class="text-earth text-sm mt-1">Join a group to connect with members who care about the same issues you do.</p>
   </div>
 
-  <div class="space-y-10">
+  <div class="divide-y divide-hills/20">
     <% @action_groups.each do |group| %>
-      <div data-controller="action-group-join" data-action-group-join-id-value="<%= group.id %>">
-        <hr class="border-hills/30 mb-4">
-        <h2 class="text-xl font-semibold text-earth-dark"><%= group.emoji %> <%= group.name %></h2>
-        <% if group.description.present? %>
-          <p class="text-earth text-base mt-2"><%= group.description %></p>
-        <% end %>
-
-        <div class="mt-4">
-          <% if @joined_group_ids.include?(group.id) %>
-            <span class="inline-flex items-center gap-1.5 text-base font-medium text-bridge">
-              <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
-              Joined
-            </span>
-            <p class="text-earth text-base mt-2"><%= group.join_info.presence || ActionGroupsController::DEFAULT_JOIN_INFO %></p>
-          <% elsif current_user&.member? || current_user&.admin? %>
-            <button
-              type="button"
-              class="bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-base font-semibold transition-colors"
-              data-action="click->action-group-join#join"
-              data-action-group-join-target="button"
-            >
-              Join
-            </button>
-          <% else %>
-            <%= link_to "Join", apply_path(action_group: group.id), class: "inline-block bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-base font-semibold transition-colors" %>
+      <%= link_to action_group_path(group), class: "flex items-center gap-4 py-4 hover:bg-fog/30 -mx-3 px-3 rounded-lg transition-colors no-underline" do %>
+        <div class="text-2xl flex-shrink-0 w-10 text-center"><%= group.emoji %></div>
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center gap-2">
+            <span class="text-base font-semibold text-earth-dark"><%= group.name %></span>
+          </div>
+          <% if group.description.present? %>
+            <p class="text-sm text-earth mt-0.5 line-clamp-2"><%= group.description %></p>
           <% end %>
         </div>
-
-        <%# Modal shown after joining %>
-        <div class="hidden fixed inset-0 z-50" data-action-group-join-target="modal">
-          <div class="absolute inset-0 bg-black/50" data-action="click->action-group-join#closeModal"></div>
-          <div class="absolute inset-0 flex items-center justify-center p-4">
-            <div class="bg-white rounded-xl shadow-lg p-6 max-w-sm w-full relative">
-              <button type="button" class="absolute top-3 right-3 text-hills hover:text-earth-dark" data-action="click->action-group-join#closeModal">
-                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
-                </svg>
-              </button>
-              <h3 class="text-lg font-semibold text-earth-dark mb-3">You're in!</h3>
-              <p class="text-earth text-sm" data-action-group-join-target="joinInfo"></p>
-              <button type="button" class="mt-4 bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors w-full" data-action="click->action-group-join#closeModal">
-                Got it
-              </button>
-            </div>
-          </div>
+        <div class="flex-shrink-0">
+          <% if @joined_group_ids.include?(group.id) %>
+            <span class="inline-flex items-center gap-1 text-sm font-medium text-bridge">
+              <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
+              Joined
+            </span>
+          <% else %>
+            <span class="inline-block bg-bridge hover:bg-bridge-dark text-white px-4 py-1.5 rounded-full text-sm font-semibold transition-colors">
+              Join
+            </span>
+          <% end %>
         </div>
-      </div>
+      <% end %>
     <% end %>
   </div>
 
-  <div class="mt-12 pt-8 border-t border-hills/30">
-    <p class="text-earth text-base">Not seeing the issue you want to tackle? Email <a href="mailto:hello@garryslist.org" class="text-bridge hover:text-bridge-dark font-medium">hello@garryslist.org</a> and we'll help you make it happen.</p>
+  <%# ── Suggest a Group ── %>
+  <div class="mt-10 pt-6 border-t border-hills/20">
+    <h2 class="text-base font-semibold text-earth-dark mb-2">Suggest a Group</h2>
+    <p class="text-sm text-hills mb-3">Have an issue you'd like to organize around?</p>
+
+    <div data-controller="action-group-suggest">
+      <div class="space-y-2 max-w-md" data-action-group-suggest-target="form">
+        <input type="text" placeholder="Group name" class="w-full bg-white border border-fog-dark rounded-lg px-3 py-2 text-sm text-earth" data-action-group-suggest-target="name">
+        <textarea rows="2" placeholder="What would this group focus on? (optional)" class="w-full bg-white border border-fog-dark rounded-lg px-3 py-2 text-sm text-earth" data-action-group-suggest-target="description"></textarea>
+        <button type="button" class="bg-bridge hover:bg-bridge-dark text-white px-4 py-1.5 rounded-lg text-sm font-semibold transition-colors" data-action="click->action-group-suggest#submit" data-action-group-suggest-target="submitBtn">
+          Suggest
+        </button>
+        <p class="hidden text-xs text-red-700" data-action-group-suggest-target="error"></p>
+      </div>
+      <div class="hidden" data-action-group-suggest-target="success">
+        <p class="text-sm" style="color: #2E7D32;">Suggestion sent! We'll review it and get back to you.</p>
+      </div>
+    </div>
   </div>
 </div>

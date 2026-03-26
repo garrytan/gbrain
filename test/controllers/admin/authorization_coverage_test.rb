@@ -9,6 +9,8 @@ class AdminAuthorizationCoverageTest < ActiveSupport::TestCase
   # this list and add `permit` declarations instead.
   ADMIN_ONLY_CONTROLLERS = %w[
     Admin::ActionGroupsController
+    Admin::ActionGroupSuggestionsController
+    Admin::ActionGroupTopicsController
     Admin::ApiCostsController
     Admin::AuditEventsController
     Admin::BallotMeasuresController

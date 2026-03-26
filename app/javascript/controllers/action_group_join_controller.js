@@ -1,44 +1,67 @@
 import { Controller } from "@hotwired/stimulus"
 
 export default class extends Controller {
-  static targets = ["button", "modal", "joinInfo"]
-  static values = { id: Number }
+  static targets = ["button", "form", "phone", "reason", "submitBtn", "error"]
+  static values = { id: Number, phone: String }
 
-  join() {
-    const btn = this.buttonTarget
+  showForm() {
+    this.buttonTarget.classList.add("hidden")
+    this.formTarget.classList.remove("hidden")
+    if (this.phoneValue) {
+      this.phoneTarget.value = this.phoneValue
+    }
+    this.phoneTarget.focus()
+  }
+
+  hideForm() {
+    this.formTarget.classList.add("hidden")
+    this.buttonTarget.classList.remove("hidden")
+    this.errorTarget.classList.add("hidden")
+  }
+
+  submit() {
+    const phone = this.phoneTarget.value.trim()
+    if (!phone) {
+      this.errorTarget.textContent = "Phone number is required"
+      this.errorTarget.classList.remove("hidden")
+      return
+    }
+
+    const btn = this.submitBtnTarget
     btn.disabled = true
     btn.textContent = "Joining..."
     btn.classList.add("opacity-50")
+    this.errorTarget.classList.add("hidden")
 
     const token = document.querySelector('meta[name="csrf-token"]')?.content
+    const body = new URLSearchParams({
+      phone: phone,
+      reason: this.reasonTarget.value.trim()
+    })
 
     fetch(`/action_groups/${this.idValue}/join`, {
       method: "POST",
       headers: {
         "X-CSRF-Token": token,
-        "Accept": "application/json"
-      }
+        "Accept": "application/json",
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      body: body
     })
-      .then(response => response.json())
-      .then(data => {
-        this.joinInfoTarget.textContent = data.join_info
-        this.modalTarget.classList.remove("hidden")
-
-        // Swap button to "Joined" badge with join info
-        btn.outerHTML = `<span class="inline-flex items-center gap-1.5 text-base font-medium text-bridge">
-          <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
-          Joined
-        </span>
-        <p class="text-earth text-base mt-2">${data.join_info}</p>`
+      .then(response => {
+        if (!response.ok) throw new Error("Server error")
+        return response.json()
+      })
+      .then(() => {
+        // Reload the page — member now sees joined state + can add topics
+        window.location.reload()
       })
       .catch(() => {
         btn.disabled = false
-        btn.textContent = "Join"
+        btn.textContent = "Join Group"
         btn.classList.remove("opacity-50")
+        this.errorTarget.textContent = "Something went wrong. Please try again."
+        this.errorTarget.classList.remove("hidden")
       })
-  }
-
-  closeModal() {
-    this.modalTarget.classList.add("hidden")
   }
 }

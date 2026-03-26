@@ -39,6 +39,9 @@ class User < ApplicationRecord
   has_many :event_invitations, dependent: :destroy
   has_many :action_group_memberships, dependent: :destroy
   has_many :action_groups, through: :action_group_memberships
+  has_many :action_group_suggestions, dependent: :destroy
+  has_many :action_group_topics, dependent: :destroy
+  has_many :action_group_topic_votes, dependent: :destroy
   has_many :digest_emails, -> { where(email_type: "digest") }, class_name: "UserEmail"
   has_many :welcome_emails, -> { where(email_type: "welcome") }, class_name: "UserEmail"
   has_many :response_emails, -> { where(email_type: "response") }, class_name: "UserEmail"
@@ -56,6 +59,11 @@ class User < ApplicationRecord
   generates_token_for :digest_auth, expires_in: 7.days
 
   normalizes :email_address, with: ->(e) { e.strip.downcase }
+
+  # Phone number is write-once — only set if currently blank
+  def phone_number=(value)
+    super if phone_number.blank? && value.present?
+  end
 
   validates :email_address, presence: true, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }
   validates :password, presence: true, length: { minimum: 8 }, if: :password_required?

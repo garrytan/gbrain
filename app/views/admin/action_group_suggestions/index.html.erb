@@ -1,0 +1,55 @@
+<div class="admin-panel min-h-screen p-6">
+  <div class="flex justify-between items-center mb-4">
+    <h1 class="text-xl font-semibold">Group Suggestions</h1>
+    <%= link_to "← Action Groups", admin_action_groups_path, style: "font-size: 13px; color: var(--earth-mid, #4A4840); text-decoration: none;" %>
+  </div>
+
+  <% if @suggestions.empty? %>
+    <div class="card p-8 text-center">
+      <p class="text-light">No suggestions yet.</p>
+    </div>
+  <% else %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Description</th>
+            <th>Suggested by</th>
+            <th>Date</th>
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @suggestions.each do |suggestion| %>
+            <tr>
+              <td><strong><%= suggestion.name %></strong></td>
+              <td class="text-light"><%= suggestion.description.presence || "—" %></td>
+              <td><%= link_to suggestion.user.name.presence || suggestion.user.email_address, admin_user_path(suggestion.user), class: "link" %></td>
+              <td class="text-light"><%= suggestion.created_at.strftime("%b %-d, %Y") %></td>
+              <td>
+                <% case suggestion.status %>
+                <% when "pending" %>
+                  <span style="color: #E65100; font-size: 13px; font-weight: 500;">Pending</span>
+                <% when "approved" %>
+                  <span style="color: #2E7D32; font-size: 13px; font-weight: 500;">Approved</span>
+                <% when "rejected" %>
+                  <span style="color: #C62828; font-size: 13px; font-weight: 500;">Rejected</span>
+                <% end %>
+              </td>
+              <td>
+                <% if suggestion.status == "pending" %>
+                  <div class="flex gap-2">
+                    <%= button_to "Approve", approve_admin_action_group_suggestion_path(suggestion), method: :post, class: "link text-xs", style: "background: none; border: none; cursor: pointer; color: #2E7D32;" %>
+                    <%= button_to "Reject", reject_admin_action_group_suggestion_path(suggestion), method: :post, class: "link-danger text-xs", style: "background: none; border: none; cursor: pointer;" %>
+                  </div>
+                <% end %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</div>

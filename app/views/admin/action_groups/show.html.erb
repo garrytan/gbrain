@@ -23,6 +23,9 @@
           <tr>
             <th>Name</th>
             <th>Email</th>
+            <th>Phone</th>
+            <th>Location</th>
+            <th>Reason</th>
             <th>Joined</th>
           </tr>
         </thead>
@@ -33,6 +36,9 @@
                 <%= link_to membership.user.name.presence || "—", admin_user_path(membership.user), class: "link" %>
               </td>
               <td class="text-light"><%= membership.user.email_address %></td>
+              <td class="text-light"><%= membership.user.phone_number.presence || "—" %></td>
+              <td class="text-light"><%= [membership.user.city, membership.user.state].compact.join(", ").presence || "—" %></td>
+              <td class="text-light"><%= membership.reason.presence || "—" %></td>
               <td class="text-light"><%= membership.created_at.strftime("%b %-d, %Y") %></td>
             </tr>
           <% end %>
@@ -42,6 +48,42 @@
   <% else %>
     <div class="card p-6 mb-6 text-center">
       <p class="text-light">No members yet.</p>
+    </div>
+  <% end %>
+
+  <%# ── Topics ── %>
+  <% if @topics.any? %>
+    <h2 class="text-base font-semibold mt-6 mb-3">Investigative Topics (<%= @topics.size %>)</h2>
+    <div class="card mb-6">
+      <table>
+        <thead>
+          <tr>
+            <th>Votes</th>
+            <th>Title</th>
+            <th>Submitted by</th>
+            <th>Date</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @topics.each do |topic| %>
+            <tr>
+              <td class="font-medium"><%= topic.upvotes_count %></td>
+              <td>
+                <strong><%= topic.title %></strong>
+                <% if topic.description.present? %>
+                  <p class="text-muted text-xs mt-1"><%= topic.description %></p>
+                <% end %>
+              </td>
+              <td class="text-light"><%= topic.user.name.presence || "—" %></td>
+              <td class="text-light"><%= topic.created_at.strftime("%b %-d, %Y") %></td>
+              <td style="text-align: right;">
+                <%= button_to "Delete", admin_action_group_topic_path(@action_group, topic), method: :delete, class: "link-danger", style: "background: none; border: none; cursor: pointer; font-size: 12px;", data: { turbo_confirm: "Delete this topic?" } %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
     </div>
   <% end %>
 

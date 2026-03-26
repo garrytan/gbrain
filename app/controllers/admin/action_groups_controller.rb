@@ -4,12 +4,14 @@ class Admin::ActionGroupsController < Admin::BaseController
     @join_counts = ActionGroupMembership.group(:action_group_id).count
     @signup_counts = User.where("signup_metadata->>'action_group_id' IS NOT NULL")
       .group("signup_metadata->>'action_group_id'").count
+    @pending_suggestions_count = ActionGroupSuggestion.pending.count
   end
 
   def show
     @action_group = ActionGroup.find(params[:id])
     @members = @action_group.action_group_memberships.includes(:user).order(created_at: :desc)
     @signup_count = User.where("signup_metadata->>'action_group_id' = ?", @action_group.id.to_s).count
+    @topics = @action_group.topics.by_popularity.includes(:user)
   end
 
   def new
@@ -37,6 +39,8 @@ class Admin::ActionGroupsController < Admin::BaseController
       redirect_to admin_action_group_path(@action_group), notice: "Action group updated."
     else
       @members = @action_group.action_group_memberships.includes(:user).order(created_at: :desc)
+      @topics = @action_group.topics.by_popularity.includes(:user)
+      @signup_count = User.where("signup_metadata->>'action_group_id' = ?", @action_group.id.to_s).count
       render :show, status: :unprocessable_entity
     end
   end

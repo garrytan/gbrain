@@ -1,0 +1,11 @@
+transit_suggestion:
+  user: verified_user
+  name: "Transit & BART Accountability"
+  description: "Holding BART accountable for safety, cleanliness, and service reliability."
+  status: "pending"
+
+rejected_suggestion:
+  user: verified_user
+  name: "Pet Owners United"
+  description: "A group for pet owners."
+  status: "rejected"

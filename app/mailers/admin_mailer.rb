@@ -127,4 +127,25 @@ class AdminMailer < ApplicationMailer
 
     mail(to: "jamison@garryslist.org", subject: subject)
   end
+
+  def action_group_join_notification(membership)
+    @membership = membership
+    @user = membership.user
+    @group = membership.action_group
+
+    mail(
+      to: "jamison@garryslist.org",
+      subject: "Action Group Join: #{@user.name} joined #{@group.name}"
+    )
+  end
+
+  def action_group_suggestion_notification(suggestion)
+    @suggestion = suggestion
+    @user = suggestion.user
+
+    mail(
+      to: "jamison@garryslist.org",
+      subject: "New Group Suggestion: #{@suggestion.name}"
+    )
+  end
 end

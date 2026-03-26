@@ -1,0 +1,11 @@
+<p><strong><%= @user.name %></strong> suggested a new action group:</p>
+
+<table style="border-collapse: collapse; margin-top: 16px;">
+  <tr><td style="padding: 4px 12px 4px 0; color: #6B6355;">Group name</td><td><strong><%= @suggestion.name %></strong></td></tr>
+  <tr><td style="padding: 4px 12px 4px 0; color: #6B6355;">Description</td><td><%= @suggestion.description.presence || "—" %></td></tr>
+  <tr><td style="padding: 4px 12px 4px 0; color: #6B6355;">Suggested by</td><td><%= @user.name %> (<%= @user.email_address %>)</td></tr>
+</table>
+
+<p style="margin-top: 16px;">
+  <%= link_to "View suggestions in admin", admin_action_group_suggestions_url %>
+</p>

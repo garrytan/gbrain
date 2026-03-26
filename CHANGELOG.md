@@ -4,6 +4,27 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.15.0] - 2026-03-26
+
+### Added
+- **Action Groups V2** — Members-only action groups with Reddit-style UX. Browse groups on index, click into group detail pages with investigative topics.
+- **Join with phone + reason** — Inline join form collects phone number and reason for joining. Jamie gets an email notification on each join. Phone saved to user profile (write-once).
+- **Group suggestions** — Members can suggest new action groups via form on the index page. Emails Jamie and stores in admin dash with approve/reject workflow (transactional).
+- **Investigative topics with upvoting** — Each group has a detail page with member-submitted topics. Topics sorted by upvotes. Group members can add topics and vote; all members can browse.
+- **Admin enhancements** — Group member roster shows phone, city/state, and join reason. Topics with delete. Suggestions management with approve/reject.
+
+### Changed
+- **Action groups are members-only** — Unauthenticated users and non-members are redirected.
+- **Data rules moved to models** — Phone write-once and membership reason guards are model setters, not controller logic.
+
+### Fixed
+- **Server-side phone validation** — Join rejects blank phone unless user already has one on file.
+- **Active group scope on all actions** — show, join, create topic, vote, and unvote all scoped to active groups.
+- **Suggestion status validation** — Status constrained to pending/approved/rejected. Per-user uniqueness prevents spam.
+- **Approve transaction safety** — Group creation + suggestion approval wrapped in transaction.
+- **XSS prevention** — Phone number sanitized in HTML data attributes.
+- **response.ok checks** — All JS controllers check response status before parsing JSON.
+
 ## [1.27.14.0] - 2026-03-26
 
 ### Added

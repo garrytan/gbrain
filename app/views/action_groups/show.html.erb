@@ -1,0 +1,121 @@
+<div class="max-w-3xl mx-auto px-3 sm:px-6 py-6 sm:py-8">
+  <div class="mb-1">
+    <%= link_to "← Action Groups", action_groups_path, class: "text-xs text-hills hover:text-earth-dark" %>
+  </div>
+
+  <%# ── Group header ── %>
+  <div class="flex items-start justify-between gap-4 mb-4">
+    <div>
+      <h1 class="font-display text-2xl text-earth-dark"><%= @action_group.emoji %> <%= @action_group.name %></h1>
+    </div>
+    <% if @is_member %>
+      <span class="inline-flex items-center gap-1 text-sm font-medium text-bridge flex-shrink-0">
+        <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
+        Joined
+      </span>
+    <% end %>
+  </div>
+
+  <% if @action_group.description.present? %>
+    <p class="text-sm text-earth mb-4"><%= @action_group.description %></p>
+  <% end %>
+
+  <%# ── Next Meeting banner (members only) ── %>
+  <% if @is_member %>
+    <div class="mb-6" style="padding: 14px 18px; border-radius: 8px; background: #E8F5E9;">
+      <p class="text-sm font-semibold text-earth-dark">Next meeting</p>
+      <p class="text-sm text-earth mt-1"><%= ActionGroupsController::DEFAULT_JOIN_INFO %></p>
+    </div>
+  <% end %>
+
+  <%# ── Join CTA for non-members ── %>
+  <% unless @is_member %>
+    <div class="mb-6" data-controller="action-group-join" data-action-group-join-id-value="<%= @action_group.id %>" data-action-group-join-phone-value="<%= h(current_user.phone_number) %>">
+      <div data-action-group-join-target="button">
+        <button type="button" class="bg-bridge hover:bg-bridge-dark text-white px-5 py-2 rounded-full text-sm font-semibold transition-colors" data-action="click->action-group-join#showForm">
+          Join this group
+        </button>
+        <p class="text-xs text-hills mt-1.5">Join to add topics and vote.</p>
+      </div>
+
+      <div class="hidden mt-3" data-action-group-join-target="form">
+        <div class="space-y-2 max-w-sm" style="padding: 12px; border: 1px solid #C9C5C0; border-radius: 8px;">
+          <p class="text-sm font-semibold text-earth-dark">Join <%= @action_group.name %></p>
+          <div>
+            <input type="tel" placeholder="Phone number" class="w-full bg-white border border-fog-dark rounded-lg px-3 py-1.5 text-sm text-earth" data-action-group-join-target="phone">
+            <p class="text-xs text-hills mt-0.5">We'll text you when it's time for the first meeting.</p>
+          </div>
+          <textarea rows="2" placeholder="Why do you want to join? (optional)" class="w-full bg-white border border-fog-dark rounded-lg px-3 py-1.5 text-sm text-earth" data-action-group-join-target="reason"></textarea>
+          <div class="flex items-center gap-2">
+            <button type="button" class="bg-bridge hover:bg-bridge-dark text-white px-4 py-1.5 rounded-lg text-sm font-semibold transition-colors" data-action="click->action-group-join#submit" data-action-group-join-target="submitBtn">
+              Join
+            </button>
+            <button type="button" class="text-hills hover:text-earth-dark text-sm" data-action="click->action-group-join#hideForm">
+              Cancel
+            </button>
+          </div>
+          <p class="hidden text-xs text-red-700" data-action-group-join-target="error"></p>
+        </div>
+      </div>
+    </div>
+  <% end %>
+
+  <%# ── Topics ── %>
+  <hr class="border-hills/20 mb-4">
+  <h2 class="text-base font-semibold text-earth-dark mb-3">Investigative Topics</h2>
+
+  <% if @topics.any? %>
+    <div class="divide-y divide-hills/15">
+      <% @topics.each do |topic| %>
+        <div class="flex gap-3 py-3" data-controller="topic-vote" data-topic-vote-id-value="<%= topic.id %>" data-topic-vote-voted-value="<%= @voted_topic_ids.include?(topic.id) %>" data-topic-vote-count-value="<%= topic.upvotes_count %>">
+          <% if @is_member %>
+            <button type="button" class="flex flex-col items-center justify-start min-w-[36px] min-h-[36px]" data-action="click->topic-vote#toggle" data-topic-vote-target="button">
+              <span data-topic-vote-target="arrow" class="text-base leading-none <%= @voted_topic_ids.include?(topic.id) ? 'text-bridge' : 'text-hills' %>">
+                <%= @voted_topic_ids.include?(topic.id) ? "▲" : "△" %>
+              </span>
+              <span data-topic-vote-target="count" class="text-xs <%= @voted_topic_ids.include?(topic.id) ? 'text-bridge font-semibold' : 'text-hills' %>">
+                <%= topic.upvotes_count %>
+              </span>
+            </button>
+          <% else %>
+            <div class="flex flex-col items-center justify-start min-w-[36px]">
+              <span class="text-base leading-none text-hills">&triangle;</span>
+              <span class="text-xs text-hills"><%= topic.upvotes_count %></span>
+            </div>
+          <% end %>
+
+          <div>
+            <p class="text-sm font-semibold text-earth-dark"><%= topic.title %></p>
+            <% if topic.description.present? %>
+              <p class="text-xs text-earth mt-0.5"><%= topic.description %></p>
+            <% end %>
+            <p class="text-xs text-hills mt-0.5">
+              <%= topic.user.name.presence || "Anonymous" %> · <%= time_ago_in_words(topic.created_at) %> ago
+            </p>
+          </div>
+        </div>
+      <% end %>
+    </div>
+  <% else %>
+    <p class="text-sm text-hills py-4">
+      <% if @is_member %>
+        No topics yet. Be the first to suggest one below.
+      <% else %>
+        No topics yet. Join this group to suggest the first topic.
+      <% end %>
+    </p>
+  <% end %>
+
+  <%# ── Add topic (members only) ── %>
+  <% if @is_member %>
+    <div class="mt-6 pt-4 border-t border-hills/20">
+      <p class="text-sm font-semibold text-earth-dark mb-2">Suggest a Topic</p>
+      <%= form_with url: action_group_topics_path, method: :post, local: true, class: "space-y-2 max-w-md" do |f| %>
+        <%= f.hidden_field :action_group_id, value: @action_group.id %>
+        <%= f.text_field :title, placeholder: "What should we investigate?", required: true, class: "w-full bg-white border border-fog-dark rounded-lg px-3 py-1.5 text-sm text-earth" %>
+        <%= f.text_area :description, rows: 2, placeholder: "Brief description (optional)", class: "w-full bg-white border border-fog-dark rounded-lg px-3 py-1.5 text-sm text-earth" %>
+        <%= f.submit "Add Topic", class: "bg-bridge hover:bg-bridge-dark text-white px-4 py-1.5 rounded-lg text-sm font-semibold transition-colors cursor-pointer" %>
+      <% end %>
+    </div>
+  <% end %>
+</div>

@@ -1,0 +1,13 @@
+<p><strong><%= @user.name %></strong> joined the action group <strong><%= @group.name %></strong>.</p>
+
+<table style="border-collapse: collapse; margin-top: 16px;">
+  <tr><td style="padding: 4px 12px 4px 0; color: #6B6355;">Name</td><td><%= @user.name %></td></tr>
+  <tr><td style="padding: 4px 12px 4px 0; color: #6B6355;">Email</td><td><%= @user.email_address %></td></tr>
+  <tr><td style="padding: 4px 12px 4px 0; color: #6B6355;">Phone</td><td><%= @user.phone_number.presence || "—" %></td></tr>
+  <tr><td style="padding: 4px 12px 4px 0; color: #6B6355;">City</td><td><%= [@user.city, @user.state].compact.join(", ").presence || "—" %></td></tr>
+  <tr><td style="padding: 4px 12px 4px 0; color: #6B6355;">Reason</td><td><%= @membership.reason.presence || "—" %></td></tr>
+</table>
+
+<p style="margin-top: 16px;">
+  <%= link_to "View group in admin", admin_action_group_url(@group) %>
+</p>

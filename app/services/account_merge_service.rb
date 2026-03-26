@@ -47,6 +47,8 @@ class AccountMergeService
     { model: "UserReply",          fk: :user_id },
     { model: "WritingContext",     fk: :user_id },
     { model: "MeetingChatMessage",        fk: :user_id },
+    { model: "ActionGroupTopic",           fk: :user_id },
+    { model: "ActionGroupSuggestion",      fk: :user_id },
   ].freeze
 
   # Tables with user_id FK AND a uniqueness constraint — must dedup before transfer
@@ -62,6 +64,7 @@ class AccountMergeService
     { model: "BookmarkFolderNotifier", fk: :user_id, unique_on: [:bookmark_folder_id] },
     { model: "NewsroomMembership",    fk: :user_id, unique_on: [:newsroom_id] },
     { model: "MeetingAgendaItemInterest", fk: :user_id, unique_on: [:meeting_agenda_item_id] },
+    { model: "ActionGroupTopicVote",     fk: :user_id, unique_on: [:action_group_topic_id] },
   ].freeze
 
   # Tables with indirect FKs (not user_id) that should be reassigned to target

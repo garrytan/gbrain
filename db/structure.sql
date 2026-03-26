@@ -200,7 +200,44 @@ CREATE TABLE public.action_group_memberships (
     action_group_id bigint NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
     id BIGSERIAL PRIMARY KEY,
+    reason text,
+    status character varying DEFAULT 'approved'::character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
+    user_id bigint NOT NULL
+);
+
+-- Name: action_group_suggestions; Type: TABLE
+
+CREATE TABLE public.action_group_suggestions (
+    created_at timestamp(6) without time zone NOT NULL,
+    description text,
+    id BIGSERIAL PRIMARY KEY,
+    name character varying NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    user_id bigint NOT NULL
+);
+
+-- Name: action_group_topic_votes; Type: TABLE
+
+CREATE TABLE public.action_group_topic_votes (
+    action_group_topic_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    id BIGSERIAL PRIMARY KEY,
+    updated_at timestamp(6) without time zone NOT NULL,
+    user_id bigint NOT NULL
+);
+
+-- Name: action_group_topics; Type: TABLE
+
+CREATE TABLE public.action_group_topics (
+    action_group_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    description text,
+    id BIGSERIAL PRIMARY KEY,
+    title character varying NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    upvotes_count integer DEFAULT 0 NOT NULL,
     user_id bigint NOT NULL
 );
 
@@ -2320,6 +2357,7 @@ CREATE TABLE public.users (
     name_flagged_at timestamp(6) without time zone,
     ocd_ids text[] DEFAULT '{}'::text[],
     password_digest character varying,
+    phone_number character varying,
     primary_district_code character varying,
     primary_district_type character varying,
     profile_embedding public.vector(1536),
@@ -2679,6 +2717,10 @@ CREATE UNIQUE INDEX idx_story_channels_unique ON public.story_channels USING btr
 
 CREATE UNIQUE INDEX idx_story_posts_unique ON public.story_posts USING btree (story_id, post_id);
 
+-- Name: idx_topic_votes_unique; Type: INDEX
+
+CREATE UNIQUE INDEX idx_topic_votes_unique ON public.action_group_topic_votes USING btree (action_group_topic_id, user_id);
+
 -- Name: idx_user_emails_on_event_email_run_and_status; Type: INDEX
 
 CREATE INDEX idx_user_emails_on_event_email_run_and_status ON public.user_emails USING btree (event_email_run_id, status) WHERE (event_email_run_id IS NOT NULL);
@@ -2706,6 +2748,26 @@ CREATE UNIQUE INDEX index_action_group_memberships_on_action_group_id_and_user_i
 -- Name: index_action_group_memberships_on_user_id; Type: INDEX
 
 CREATE INDEX index_action_group_memberships_on_user_id ON public.action_group_memberships USING btree (user_id);
+
+-- Name: index_action_group_suggestions_on_user_id; Type: INDEX
+
+CREATE INDEX index_action_group_suggestions_on_user_id ON public.action_group_suggestions USING btree (user_id);
+
+-- Name: index_action_group_topic_votes_on_action_group_topic_id; Type: INDEX
+
+CREATE INDEX index_action_group_topic_votes_on_action_group_topic_id ON public.action_group_topic_votes USING btree (action_group_topic_id);
+
+-- Name: index_action_group_topic_votes_on_user_id; Type: INDEX
+
+CREATE INDEX index_action_group_topic_votes_on_user_id ON public.action_group_topic_votes USING btree (user_id);
+
+-- Name: index_action_group_topics_on_action_group_id; Type: INDEX
+
+CREATE INDEX index_action_group_topics_on_action_group_id ON public.action_group_topics USING btree (action_group_id);
+
+-- Name: index_action_group_topics_on_user_id; Type: INDEX
+
+CREATE INDEX index_action_group_topics_on_user_id ON public.action_group_topics USING btree (user_id);
 
 -- Name: index_action_text_rich_texts_uniqueness; Type: INDEX
 
@@ -4770,6 +4832,11 @@ ALTER TABLE ONLY public.action_group_memberships
 ALTER TABLE ONLY public.posts
     ADD CONSTRAINT fk_rails_04d13ef8c7 FOREIGN KEY (author_id) REFERENCES public.users(id);
 
+-- Name: action_group_suggestions fk_rails_0656c8fae7; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.action_group_suggestions
+    ADD CONSTRAINT fk_rails_0656c8fae7 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
 -- Name: device_sightings fk_rails_070b7879eb; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.device_sightings
@@ -4819,6 +4886,11 @@ ALTER TABLE ONLY public.enrichment_runs
 
 ALTER TABLE ONLY public.article_ideas
     ADD CONSTRAINT fk_rails_12a4f70ccd FOREIGN KEY (post_id) REFERENCES public.posts(id) ON DELETE SET NULL;
+
+-- Name: action_group_topics fk_rails_13f05f7ae6; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.action_group_topics
+    ADD CONSTRAINT fk_rails_13f05f7ae6 FOREIGN KEY (action_group_id) REFERENCES public.action_groups(id);
 
 -- Name: article_entity_mentions fk_rails_142a0819b2; Type: FK CONSTRAINT
 
@@ -5415,6 +5487,11 @@ ALTER TABLE ONLY public.linked_emails
 ALTER TABLE ONLY public.ballot_measures
     ADD CONSTRAINT fk_rails_9305a41755 FOREIGN KEY (election_id) REFERENCES public.elections(id);
 
+-- Name: action_group_topics fk_rails_9337f1aa04; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.action_group_topics
+    ADD CONSTRAINT fk_rails_9337f1aa04 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
 -- Name: content_sources fk_rails_97a213da45; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.content_sources
@@ -5479,6 +5556,11 @@ ALTER TABLE ONLY public.user_emails
 
 ALTER TABLE ONLY public.video_gen_sources
     ADD CONSTRAINT fk_rails_a308300f97 FOREIGN KEY (content_source_id) REFERENCES public.content_sources(id);
+
+-- Name: action_group_topic_votes fk_rails_a3ff70dc28; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.action_group_topic_votes
+    ADD CONSTRAINT fk_rails_a3ff70dc28 FOREIGN KEY (action_group_topic_id) REFERENCES public.action_group_topics(id);
 
 -- Name: content_sources fk_rails_a45f8190c7; Type: FK CONSTRAINT
 
@@ -5549,6 +5631,11 @@ ALTER TABLE ONLY public.article_figure_mentions
 
 ALTER TABLE ONLY public.story_posts
     ADD CONSTRAINT fk_rails_b3a0b1dbb3 FOREIGN KEY (story_id) REFERENCES public.stories(id);
+
+-- Name: action_group_topic_votes fk_rails_b48c869047; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.action_group_topic_votes
+    ADD CONSTRAINT fk_rails_b48c869047 FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 -- Name: meeting_agenda_items fk_rails_ba8b0bfedb; Type: FK CONSTRAINT
 
@@ -6275,6 +6362,11 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260321160000')
 ,('20260321204447')
 ,('20260321235305')
+,('20260323181622')
+,('20260323181628')
+,('20260323181633')
+,('20260323181639')
+,('20260323181645')
 ,('20260324045522')
 ,('20260325043144')
 ;

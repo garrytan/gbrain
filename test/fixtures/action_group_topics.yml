@@ -1,0 +1,13 @@
+calpers_topic:
+  action_group: fraud_in_california
+  user: verified_user
+  title: "CalPERS pension fund opacity"
+  description: "Who's watching the money?"
+  upvotes_count: 3
+
+pge_topic:
+  action_group: fraud_in_california
+  user: admin_user
+  title: "PG&E wildfire liability"
+  description: "Shell companies and liability avoidance."
+  upvotes_count: 0
