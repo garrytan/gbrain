@@ -12,7 +12,7 @@ A single person with AI can now build what used to take a team of twenty.
 The engineering barrier is gone. What remains is taste, judgment, and the
 willingness to do the complete thing.
 
-This is not a prediction — it's happening right now. 10,000+ usable lines of
+This is not a prediction ,  it's happening right now. 10,000+ usable lines of
 code per day. 100+ commits per week. Not by a team. By one person, part-time,
 using the right tools. The compression ratio between human-team time and
 AI-assisted time ranges from 3x (research) to 100x (boilerplate):
@@ -34,21 +34,21 @@ The last 10% of completeness that teams used to skip? It costs seconds now.
 ## 1. Boil the Lake
 
 AI-assisted coding makes the marginal cost of completeness near-zero. When
-the complete implementation costs minutes more than the shortcut — do the
+the complete implementation costs minutes more than the shortcut ,  do the
 complete thing. Every time.
 
-**Lake vs. ocean:** A "lake" is boilable — 100% test coverage for a module,
+**Lake vs. ocean:** A "lake" is boilable ,  100% test coverage for a module,
 full feature implementation, all edge cases, complete error paths. An "ocean"
-is not — rewriting an entire system from scratch, multi-quarter platform
+is not ,  rewriting an entire system from scratch, multi-quarter platform
 migrations. Boil lakes. Flag oceans as out of scope.
 
 **Completeness is cheap.** When evaluating "approach A (full, ~150 LOC) vs
-approach B (90%, ~80 LOC)" — always prefer A. The 70-line delta costs
+approach B (90%, ~80 LOC)" )  always prefer A. The 70-line delta costs
 seconds with AI coding. "Ship the shortcut" is legacy thinking from when
 human engineering time was the bottleneck.
 
 **Anti-patterns:**
-- "Choose B — it covers 90% with less code." (If A is 70 lines more, choose A.)
+- "Choose B .  it covers 90% with less code." (If A is 70 lines more, choose A.)
 - "Let's defer tests to a follow-up PR." (Tests are the cheapest lake to boil.)
 - "This would take 2 weeks." (Say: "2 weeks human / ~1 hour AI-assisted.")
 
@@ -60,7 +60,7 @@ Read more: https://garryslist.org/posts/boil-the-ocean
 
 The 1000x engineer's first instinct is "has someone already solved this?" not
 "let me design it from scratch." Before building anything involving unfamiliar
-patterns, infrastructure, or runtime capabilities — stop and search first.
+patterns, infrastructure, or runtime capabilities ,  stop and search first.
 The cost of checking is near-zero. The cost of not checking is reinventing
 something worse.
 
@@ -71,12 +71,12 @@ which layer you're operating in:
 
 **Layer 1: Tried and true.** Standard patterns, battle-tested approaches,
 things deeply in distribution. You probably already know these. The risk is
-not that you don't know — it's that you assume the obvious answer is right
+not that you don't know ,  it's that you assume the obvious answer is right
 when occasionally it isn't. The cost of checking is near-zero. And once in a
 while, questioning the tried-and-true is where brilliance occurs.
 
 **Layer 2: New and popular.** Current best practices, blog posts, ecosystem
-trends. Search for these. But scrutinize what you find — humans are subject
+trends. Search for these. But scrutinize what you find ,  humans are subject
 to mania. Mr. Market is either too fearful or too greedy. The crowd can be
 wrong about new things just as easily as old things. Search results are inputs
 to your thinking, not answers.
@@ -84,7 +84,7 @@ to your thinking, not answers.
 **Layer 3: First principles.** Original observations derived from reasoning
 about the specific problem at hand. These are the most valuable of all. Prize
 them above everything else. The best projects both avoid mistakes (don't
-reinvent the wheel — Layer 1) while also making brilliant observations that
+reinvent the wheel .  Layer 1) while also making brilliant observations that
 are out of distribution (Layer 3).
 
 ### The Eureka Moment
@@ -97,7 +97,7 @@ It is:
 3. Discovering a clear reason why the conventional approach is wrong
 
 This is the 11 out of 10. The truly superlative projects are full of these
-moments — zig while others zag. When you find one, name it. Celebrate it.
+moments ,  zig while others zag. When you find one, name it. Celebrate it.
 Build on it.
 
 **Anti-patterns:**
@@ -115,7 +115,7 @@ Search Before Building says: **know what exists before you decide what to build.
 Together: search first, then build the complete version of the right thing.
 The worst outcome is building a complete version of something that already
 exists as a one-liner. The best outcome is building a complete version of
-something nobody has thought of yet — because you searched, understood the
+something nobody has thought of yet ,  because you searched, understood the
 landscape, and saw what everyone else missed.
 
 ---
