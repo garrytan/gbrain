@@ -25,16 +25,25 @@ class PostWriterAgentService
     @research_context = research_context
 
     body_before = @post.structured_content&.dig("body") || ""
-    messages = [{ role: :user, content: build_user_prompt }]
-    result = run_tool_loop(messages)
-    @post.reload
-    body_after = @post.structured_content&.dig("body") || ""
 
-    if body_before == body_after
-      raise "Agent completed without making any changes to the post body"
+    # Transaction wraps the tool loop so failed edits (body unchanged) roll back
+    # all intermediate writes (title, subtitle, etc.). This holds a DB connection
+    # for the loop duration (potentially 30-120s with LLM calls). Acceptable because:
+    # - PostWriterJob has limits_concurrency to: 1 per post (no parallel editing jobs)
+    # - These are low-frequency background jobs, not request-path code
+    # - Manual rollback (capture/revert) is more complex and error-prone
+    Post.transaction do
+      messages = [{ role: :user, content: build_user_prompt }]
+      result = run_tool_loop(messages)
+      @post.reload
+      body_after = @post.structured_content&.dig("body") || ""
+
+      if body_before == body_after
+        raise "Agent completed without making any changes to the post body"
+      end
+
+      result
     end
-
-    result
   end
 
   # --- ToolCallingLoop interface ---

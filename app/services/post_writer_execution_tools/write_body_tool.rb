@@ -34,8 +34,8 @@ module PostWriterExecutionTools
       old_body = post.structured_content&.dig("body") || ""
       sc = (post.structured_content || {}).dup
       sc["body"] = new_body
-      post.update_column(:structured_content, sc)
-      post.reload
+      error = optimistic_update!(structured_content: sc)
+      return error if error
 
       delta = new_body.split.length - old_body.split.length
       "Replaced entire body. #{old_body.split.length} → #{new_body.split.length} words (#{delta >= 0 ? "+" : ""}#{delta})."

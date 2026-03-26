@@ -495,6 +495,65 @@ class PostWriterJobTest < ActiveSupport::TestCase
     job.send(:fire_content_callbacks!)
   end
 
+  # ─── Hash drift detection ─────────────────────────────
+
+  test "verify_body_hash raises when body changed externally" do
+    body = @post.structured_content["body"]
+    original_hash = Digest::SHA256.hexdigest(body)
+
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.instance_variable_set(:@expected_body_hash, original_hash)
+    job.instance_variable_set(:@results, [])
+
+    # Simulate external edit
+    @post.update_column(:structured_content, @post.structured_content.merge("body" => "Externally modified body"))
+
+    error = assert_raises(RuntimeError) do
+      job.send(:verify_body_hash!, 1)
+    end
+    assert_includes error.message, "hash drift"
+    assert_includes error.message, "step 1"
+  end
+
+  test "verify_body_hash passes when body unchanged" do
+    body = @post.structured_content["body"]
+    original_hash = Digest::SHA256.hexdigest(body)
+
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.instance_variable_set(:@expected_body_hash, original_hash)
+
+    assert_nothing_raised { job.send(:verify_body_hash!, 1) }
+  end
+
+  test "verify_body_hash skips when no expected hash" do
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.instance_variable_set(:@expected_body_hash, nil)
+
+    assert_nothing_raised { job.send(:verify_body_hash!, 1) }
+  end
+
+  test "recompute_body_hash updates expected hash" do
+    body = @post.structured_content["body"]
+    original_hash = Digest::SHA256.hexdigest(body)
+
+    job = PostWriterJob.new
+    job.instance_variable_set(:@post, @post)
+    job.instance_variable_set(:@expected_body_hash, original_hash)
+
+    # Simulate body change via tool
+    new_body = "Completely new body content"
+    sc = @post.structured_content.merge("body" => new_body)
+    @post.update_column(:structured_content, sc)
+
+    job.send(:recompute_body_hash!)
+
+    expected_new_hash = Digest::SHA256.hexdigest(new_body)
+    assert_equal expected_new_hash, job.instance_variable_get(:@expected_body_hash)
+  end
+
   # ─── Exhaustive validation (multiple errors) ──────────
 
   test "validate_plan rejects plan with multiple invalid fields and returns all errors" do

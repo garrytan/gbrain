@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.13.0] - 2026-03-26
+
+### Fixed
+- **Optimistic locking for execution tools** — ReplaceTextTool, WriteFieldTool, and WriteBodyTool now use `update_all` + `lock_version` WHERE clause instead of `update_column`. Detects concurrent writes (e.g., admin editing in UI while agent runs) without triggering after_commit callbacks on every tool call.
+- **Transaction safety for multi-tool edits** — `PostWriterAgentService#execute_edit` wrapped in `Post.transaction`. If the agent fails to change the body, all intermediate writes (title, subtitle) roll back.
+- **Per-step hash drift detection** — `PostWriterJob` now checks body hash before every edit step (not just at job start) and recomputes after each step. External edits mid-execution abort the job instead of silently overwriting.
+- **Whitespace mapping verification** — `ReplaceTextTool` validates that the mapped text range actually matches the search text before replacing. Prevents silent wrong-location replacements from mapping bugs.
+- **Body preview in not-found errors** — When text isn't found, the error now includes a 500-char body preview so the agent can self-correct without a separate `read_draft` call.
+- **Field length validation** — `WriteFieldTool` enforces title (255), subtitle (500), and tldr (1000) character limits with clear error messages. Limits documented in input_schema description.
+
 ## [1.27.12.0] - 2026-03-26
 
 ### Added

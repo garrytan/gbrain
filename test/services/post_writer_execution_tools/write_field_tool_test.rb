@@ -46,4 +46,35 @@ class PostWriterExecutionTools::WriteFieldToolTest < ActiveSupport::TestCase
     result = @tool.call("field" => "user_id", "value" => "999")
     assert_includes result, "Error"
   end
+
+  # ─── Length validation ────────────────────────────────
+
+  test "rejects too-long title" do
+    result = @tool.call("field" => "title", "value" => "x" * 256)
+    assert_includes result, "Error"
+    assert_includes result, "too long"
+    assert_includes result, "256 chars"
+    assert_includes result, "max 255"
+  end
+
+  test "accepts title at exactly max length" do
+    result = @tool.call("field" => "title", "value" => "x" * 255)
+    assert_includes result, "Updated title"
+  end
+
+  test "rejects too-long tldr" do
+    result = @tool.call("field" => "tldr", "value" => "x" * 1001)
+    assert_includes result, "Error"
+    assert_includes result, "too long"
+    assert_includes result, "max 1000"
+  end
+
+  # ─── Optimistic locking ──────────────────────────────
+
+  test "optimistic_update returns error when post modified concurrently" do
+    @post.reload
+    Post.where(id: @post.id).update_all(lock_version: @post.lock_version + 1)
+    error = @tool.send(:optimistic_update!, title: "New Title")
+    assert_includes error, "modified by another process"
+  end
 end

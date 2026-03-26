@@ -33,4 +33,20 @@ class PostWriterExecutionTools::WriteBodyToolTest < ActiveSupport::TestCase
     @post.reload
     assert_equal "tldr", @post.structured_content["tldr"]
   end
+
+  # ─── Optimistic locking ──────────────────────────────
+
+  test "optimistic_update returns error when post modified concurrently" do
+    @post.reload
+    Post.where(id: @post.id).update_all(lock_version: @post.lock_version + 1)
+    error = @tool.send(:optimistic_update!, structured_content: { "body" => "test" })
+    assert_includes error, "modified by another process"
+  end
+
+  test "increments lock_version on successful write" do
+    original_lock = @post.lock_version
+    @tool.call("body" => "New body content here.")
+    @post.reload
+    assert_equal original_lock + 1, @post.lock_version
+  end
 end

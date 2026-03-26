@@ -76,4 +76,39 @@ class PostWriterAgentServiceTest < ActiveSupport::TestCase
     assert_includes classes, PostWriterExecutionTools::WriteFieldTool
     assert_includes classes, PostWriterExecutionTools::WriteBodyTool
   end
+
+  # ─── Transaction safety ───────────────────────────────────
+
+  test "transaction rolls back field writes when body unchanged" do
+    original_title = @post.title
+    post = @post
+    service = PostWriterAgentService.new(post, llm: @llm)
+
+    # Override run_tool_loop to simulate: write title but don't change body
+    service.define_singleton_method(:run_tool_loop) do |_messages|
+      PostWriterExecutionTools::WriteFieldTool.new(post: post).call("field" => "title", "value" => "Changed Title")
+      { content: "Done", metadata: {} }
+    end
+
+    assert_raises(RuntimeError) { service.execute_edit(editorial_notes: "Test") }
+    post.reload
+    assert_equal original_title, post.title, "Title should be rolled back when body unchanged"
+  end
+
+  test "transaction commits when body changes" do
+    post = @post
+    service = PostWriterAgentService.new(post, llm: @llm)
+
+    service.define_singleton_method(:run_tool_loop) do |_messages|
+      PostWriterExecutionTools::ReplaceTextTool.new(post: post).call(
+        "find" => "This is the intro.",
+        "replace" => "A completely new intro."
+      )
+      { content: "Done", metadata: {} }
+    end
+
+    service.execute_edit(editorial_notes: "Test")
+    post.reload
+    assert_includes post.structured_content["body"], "A completely new intro."
+  end
 end

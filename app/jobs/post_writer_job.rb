@@ -71,15 +71,8 @@ class PostWriterJob < ApplicationJob
       return
     end
 
-    # Verify body hash precondition once before execution starts (detect drift between approve and execute)
-    first_hash = @plan[:edits].find { |e| e[:body_hash].present? }&.dig(:body_hash)
-    if first_hash.present?
-      current_hash = Digest::SHA256.hexdigest(@post.structured_content&.dig("body") || "")
-      if current_hash != first_hash
-        fail_job!("Body changed since plan was approved (hash mismatch). Please re-create the edit plan.")
-        return
-      end
-    end
+    # Seed expected body hash from plan (detect drift between approve and execute, and between steps)
+    @expected_body_hash = @plan[:edits].find { |e| e[:body_hash].present? }&.dig(:body_hash)
 
     start_processing_run!(target: @post, content_bundle: @bundle,
                           metadata: { strategy: @plan[:strategy], edit_count: @plan[:edits].length })
@@ -91,6 +84,16 @@ class PostWriterJob < ApplicationJob
 
     Timeout.timeout(WRITER_TIMEOUT, JobTimeout) do
       @plan[:edits].each_with_index do |edit, idx|
+        # Hash drift check — aborts the job entirely on mismatch.
+        # Uses fail_job! + return (not raise) to prevent job queue retries on this
+        # permanent condition. Hash drift means the plan is stale; retrying won't help.
+        begin
+          verify_body_hash!(idx + 1)
+        rescue => drift_error
+          fail_job!(drift_error)
+          return
+        end
+
         step_label = "writer_step_#{idx + 1}_of_#{@plan[:edits].length}"
         @post.update_column(:generation_status, step_label)
 
@@ -105,6 +108,10 @@ class PostWriterJob < ApplicationJob
           Rails.logger.warn("[PostWriterJob] Step #{idx + 1} failed: #{e.class}: #{e.message}")
           Sentry.capture_exception(e, extra: { post_id: @post.id, step: idx + 1, edit: edit }) if defined?(Sentry)
           # Continue on failure — report partial results
+        ensure
+          # Always recompute hash after each step (success or failure) to prevent
+          # false aborts if a failed step partially wrote to the DB
+          recompute_body_hash!
         end
       end
     end
@@ -356,6 +363,20 @@ class PostWriterJob < ApplicationJob
       result_parts << (i == idx ? new_text : section[:content])
     end
     result_parts.join
+  end
+
+  def verify_body_hash!(step_number)
+    return unless @expected_body_hash
+    current = Digest::SHA256.hexdigest(@post.reload.structured_content&.dig("body") || "")
+    return if current == @expected_body_hash
+    raise "Body changed externally (hash drift at step #{step_number}). " \
+          "#{@results.count { |r| r[:status] == "done" }} steps completed before abort. " \
+          "Please re-create the edit plan."
+  end
+
+  def recompute_body_hash!
+    return unless @expected_body_hash
+    @expected_body_hash = Digest::SHA256.hexdigest(@post.reload.structured_content&.dig("body") || "")
   end
 
   def validate_plan

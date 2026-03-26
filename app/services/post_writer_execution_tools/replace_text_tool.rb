@@ -46,7 +46,8 @@ module PostWriterExecutionTools
 
       if exact_count == 1
         new_body = body.sub(find) { replace }
-        persist_body!(new_body)
+        error = persist_body!(new_body)
+        return error if error
         return "Replaced #{find.length} chars with #{replace.length} chars (delta: #{replace.length - find.length}). Body is now #{new_body.split.length} words."
       end
 
@@ -65,8 +66,15 @@ module PostWriterExecutionTools
         original_range = map_normalized_position_to_original(body, normalized_body, norm_start, normalized_find.length)
 
         if original_range
+          mapped_text = body[original_range]
+          if normalize_whitespace(mapped_text) != normalized_find
+            return "Error: Internal whitespace mapping verification failed. " \
+                   "Expected '#{normalized_find.truncate(80)}' but mapped to " \
+                   "'#{normalize_whitespace(mapped_text).truncate(80)}'. Use read_draft to see current content."
+          end
           new_body = body[0...original_range.begin] + replace + body[original_range.end..]
-          persist_body!(new_body)
+          error = persist_body!(new_body)
+          return error if error
           return "Replaced text (whitespace-normalized match). Body is now #{new_body.split.length} words. Note: original text had minor whitespace differences from your 'find' text."
         end
       end
@@ -75,7 +83,9 @@ module PostWriterExecutionTools
         return "Error: Text found #{normalized_count} times (after whitespace normalization). Provide a longer, more unique snippet."
       end
 
-      "Error: Text not found in body (tried exact and whitespace-normalized matching). Use read_draft to see current content."
+      body_preview = body.truncate(500)
+      "Error: Text not found in body (tried exact and whitespace-normalized matching). " \
+      "Current body starts with:\n#{body_preview}\n\nUse read_draft to see full content."
     end
 
     private
@@ -83,8 +93,7 @@ module PostWriterExecutionTools
     def persist_body!(new_body)
       sc = (post.structured_content || {}).dup
       sc["body"] = new_body
-      post.update_column(:structured_content, sc)
-      post.reload
+      optimistic_update!(structured_content: sc)
     end
 
     def normalize_whitespace(text)
