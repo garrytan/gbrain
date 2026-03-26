@@ -266,6 +266,117 @@ module Chat
       refute json.key?("edit_plan"), "JSON response should not include edit_plan when nil"
     end
 
+    # ─── Image workshop selection ─────────────────────────
+
+    test "select_workshop_image updates working_draft and sets featured image on post" do
+      admin = users(:admin_user)
+      sign_in_as(admin)
+
+      post = posts(:published_post)
+      # Create a real ContentMedia for the selection
+      source = ContentSource.create!(source_type: :ai_generated_image, source_url: "ai-image://test", crawl_status: :crawl_complete)
+      media = source.content_media.create!(media_type: :photo, processing_status: :complete)
+
+      conv = admin.chat_conversations.create!(
+        title: "Image Workshop",
+        context: post,
+        working_draft: {
+          "image_workshop" => {
+            "concepts" => ["falcon in flight", "dam with open gates"],
+            "media_ids" => [media.id, media.id + 999],
+            "statuses" => %w[ready ready],
+            "status" => "images_ready"
+          }
+        }
+      )
+
+      patch select_workshop_image_chat_conversation_path(conv),
+        params: { media_id: media.id, index: 1 },
+        headers: { "Content-Type" => "application/json" },
+        as: :json
+
+      assert_response :success
+      json = JSON.parse(response.body)
+      assert_equal 1, json["selected_index"]
+      assert_equal true, json["featured_set"]
+
+      conv.reload
+      assert_equal 1, conv.working_draft.dig("image_workshop", "selected_index")
+
+      post.reload
+      assert_equal media.id, post.featured_content_media_id
+    end
+
+    test "select_workshop_image rejects invalid media_id" do
+      admin = users(:admin_user)
+      sign_in_as(admin)
+
+      conv = admin.chat_conversations.create!(
+        title: "Image Workshop",
+        working_draft: {
+          "image_workshop" => {
+            "concepts" => ["falcon"],
+            "media_ids" => [101],
+            "statuses" => ["ready"],
+            "status" => "images_ready"
+          }
+        }
+      )
+
+      patch select_workshop_image_chat_conversation_path(conv),
+        params: { media_id: 999, index: 1 },
+        headers: { "Content-Type" => "application/json" },
+        as: :json
+
+      assert_response :unprocessable_entity
+    end
+
+    test "select_workshop_image rejects when no workshop data" do
+      admin = users(:admin_user)
+      sign_in_as(admin)
+
+      conv = admin.chat_conversations.create!(title: "No Workshop")
+
+      patch select_workshop_image_chat_conversation_path(conv),
+        params: { media_id: 101, index: 1 },
+        headers: { "Content-Type" => "application/json" },
+        as: :json
+
+      assert_response :unprocessable_entity
+    end
+
+    test "select_workshop_image cannot access other user's conversation" do
+      other_user = users(:admin_user)
+      other_conv = other_user.chat_conversations.create!(
+        title: "Private Workshop",
+        working_draft: {
+          "image_workshop" => { "media_ids" => [101], "status" => "images_ready" }
+        }
+      )
+
+      patch select_workshop_image_chat_conversation_path(other_conv),
+        params: { media_id: 101, index: 1 },
+        as: :json
+
+      assert_response :not_found
+    end
+
+    test "select_workshop_image rejects non-admin members" do
+      # @user is verified_user (member, not admin) — should get 403
+      conv = @user.chat_conversations.create!(
+        title: "Workshop",
+        working_draft: {
+          "image_workshop" => { "media_ids" => [101], "status" => "images_ready" }
+        }
+      )
+
+      patch select_workshop_image_chat_conversation_path(conv),
+        params: { media_id: 101, index: 1 },
+        as: :json
+
+      assert_response :forbidden
+    end
+
     private
 
     def sign_out

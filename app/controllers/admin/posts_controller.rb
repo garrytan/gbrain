@@ -9,14 +9,14 @@ class Admin::PostsController < Admin::BaseController
                                                     :pinned_positions, :bookmark, :unbookmark,
                                                     :update_bookmark, :media_status,
                                                     :concept_generation_status, :render_media_card,
-                                                    :preview, :rendered_media, :caption_status,
+                                                    :preview, :preview_fragment, :rendered_media, :caption_status,
                                                     :search_sources, :search_sources_status,
                                                     :review_link, :writer_chat, :fact_check]
 
   layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
   after_action :bust_nav_cache, only: %i[approve reject unreject reingest_all_failed]
 
-  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :bookmark, :unbookmark, :update_bookmark, :regenerate, :reingest, :reclassify, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check, :review_link, :writer_chat, :execute_writer_plan]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :approve, :reject, :archive, :unreject, :hide, :unhide, :pin, :unpin, :pinned_positions, :bookmark, :unbookmark, :update_bookmark, :regenerate, :reingest, :reclassify, :generation_status, :set_featured_media, :clear_featured_media, :add_permaslug, :set_primary_permaslug, :destroy_permaslug, :save_revision, :upload_media, :media_status, :generate_image_concepts, :concept_generation_status, :generate_image, :render_media_card, :preview, :rendered_media, :caption_status, :search_sources, :search_sources_status, :generate_fact_check, :fact_check, :apply_fact_check, :review_link, :writer_chat, :execute_writer_plan, :preview_fragment]
   before_action :load_bookmark_metadata, only: [:index, :pending, :archived, :rejected, :published, :show, :edit]
 
   def index
@@ -291,6 +291,13 @@ class Admin::PostsController < Admin::BaseController
     @post_for_preview = @post
     @draft_comments = @post.draft_comments.oldest_first.includes(user: { avatar_attachment: :blob })
     render layout: "preview"
+  end
+
+  # Standalone post body fragment for embedding in Writer Chat iframe.
+  # Returns _show_body partial with minimal layout (just CSS, no nav).
+  def preview_fragment
+    @post = @post.reload
+    render partial: "posts/show_body", layout: false
   end
 
   def review_link
@@ -609,6 +616,10 @@ class Admin::PostsController < Admin::BaseController
           edit_log: v.edit_log.presence
         }
       }
+
+    # Image workshop data for the Images tab (enriched with CDN URLs)
+    iw = @conversation.image_workshop
+    @post_context[:image_workshop] = iw if iw.present?
 
     # Origin story — where did this post come from?
     bundle = @post.content_bundle

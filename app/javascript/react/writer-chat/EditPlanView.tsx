@@ -42,6 +42,7 @@ function EditNoteCard({ edit, index }: { edit: EditNote; index: number }) {
     : edit.type === 'source_audit' ? 'Source Audit'
     : edit.type === 'revise_research' ? 'Research'
     : edit.type === 'generate_body' ? 'Generate Body'
+    : edit.type === 'set_featured_image' ? 'Featured Image'
     : edit.type === 'synthesize_versions' ? 'Synthesize Versions'
     : edit.type === 'apply_fact_check' ? 'Apply Fact-Check'
     : edit.type;

@@ -137,6 +137,8 @@ module PostWriterTools
           "#{i + 1}. **Synthesize Versions**: Compare all versions and produce the best synthesis"
         when "apply_fact_check"
           "#{i + 1}. **Apply Fact-Check Corrections**: Apply accepted corrections from review"
+        when "set_featured_image"
+          "#{i + 1}. **Set Featured Image**: Apply selected workshop image"
         end
       end.join("\n")
 
@@ -224,6 +226,7 @@ module PostWriterTools
       cleaned[:editorial_notes] = edit["editorial_notes"] if edit["editorial_notes"]
       cleaned[:research_context] = edit["research_context"] if edit["research_context"]
       cleaned[:new_sources] = edit["new_sources"] if edit["new_sources"]&.any?
+      cleaned[:media_id] = edit["media_id"].to_i if edit["media_id"]
       # Store body hash for revise type edits — detect draft drift at execution time
       if edit["type"] == "revise"
         body = post.structured_content&.dig("body") || ""

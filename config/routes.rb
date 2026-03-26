@@ -178,6 +178,7 @@ Rails.application.routes.draw do
     resources :conversations, only: [:index, :show, :create, :destroy] do
       member do
         patch :update_metadata
+        patch :select_workshop_image
       end
       resources :messages, only: [:create] do
         collection do
@@ -312,6 +313,7 @@ Rails.application.routes.draw do
         patch :apply_fact_check
         # Editor preview + rendered media
         get :preview
+        get :preview_fragment
         get "rendered_media/:media_id", action: :rendered_media, as: :rendered_media
         # Draft review link
         post :review_link

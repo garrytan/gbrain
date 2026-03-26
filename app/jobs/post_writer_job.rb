@@ -160,6 +160,8 @@ class PostWriterJob < ApplicationJob
       synthesize_versions
     when "apply_fact_check"
       apply_fact_check
+    when "set_featured_image"
+      set_featured_image(edit)
     else
       log "Unknown edit type: #{edit[:type]}, skipping"
     end
@@ -304,6 +306,26 @@ class PostWriterJob < ApplicationJob
     result = FactCheckApplyService.new(@post, decisions: @fact_check_decisions, user: User.find_by(id: @plan[:user_id]) || @post.author).apply
     log "Applied #{result.applied_count} fact-check corrections (#{result.skipped_count} skipped)"
     @post.reload
+  end
+
+  def set_featured_image(edit)
+    convo = ChatConversation.find_by(id: @conversation_id) if @conversation_id
+    media_id = edit["media_id"] || edit[:media_id] || convo&.working_draft&.dig("image_workshop", "selected_media_id")
+    unless media_id
+      log "No media_id in edit plan or working_draft — skipping set_featured_image"
+      return
+    end
+    media = ContentMedia.find(media_id)
+    @post.update!(featured_content_media_id: media.id)
+    begin
+      caption = ImageCaptionService.new(@post, media).generate
+      @post.update!(image_caption: caption)
+      log "Set featured image to media #{media.id}, generated caption"
+    rescue => e
+      log "Caption generation failed: #{e.message}, image set without caption"
+    end
+  rescue ActiveRecord::RecordNotFound
+    log "Selected image media #{media_id} no longer exists, skipping"
   end
 
   def run_source_audit

@@ -12,6 +12,7 @@ import { OutlineView } from './writer-chat/OutlineView';
 import { PlanHistoryView } from './writer-chat/PlanHistoryView';
 import { VersionModal } from './writer-chat/VersionModal';
 import { ResizableDivider } from './writer-chat/ResizableDivider';
+import { ImageWorkshopGrid, ImageWorkshopData } from './writer-chat/ImageWorkshopGrid';
 
 // Check if a generation_status means a job is actively running.
 // Covers both standard PROCESSING_STATUSES and dynamic writer_step_N_of_M statuses.
@@ -53,8 +54,11 @@ function WriterChat({
   // ─── State ───
   const [messages, setMessages] = useState<Message[]>(initialMessages);
   const [editPlan, setEditPlan] = useState<EditPlan | null>(initialPlan);
+  const [imageWorkshop, setImageWorkshop] = useState<ImageWorkshopData | null>(
+    post.image_workshop?.ai_images ? (post.image_workshop as ImageWorkshopData) : null
+  );
   const hasBody = !!(post.body || post.body_html);
-  const [activeTab, setActiveTab] = useState<'draft' | 'research' | 'outline' | 'notes'>(hasBody ? 'draft' : 'outline');
+  const [activeTab, setActiveTab] = useState<'draft' | 'research' | 'outline' | 'notes' | 'images'>(hasBody ? 'draft' : 'outline');
   const [leftWidth, setLeftWidth] = useState(45); // percent
   const [mobileTab, setMobileTab] = useState<'chat' | 'content'>('chat');
   const [inputValue, setInputValue] = useState('');
@@ -78,6 +82,7 @@ function WriterChat({
     { command: '/rewrite', description: 'Full rewrite', message: 'Do a full quality rewrite of this post' },
     { command: '/revise', description: 'Revise a section', message: 'Help me revise a specific section' },
     { command: '/voice', description: 'Change voice & context', message: 'Show me the current voice and context settings' },
+    { command: '/image', description: 'Workshop hero image', message: 'Help me create a featured image for this post' },
   ];
   const [showHelp, setShowHelp] = useState(false);
   const [showSlashMenu, setShowSlashMenu] = useState(false);
@@ -147,6 +152,12 @@ function WriterChat({
           setEditPlan(normalizeEditPlan(data.edit_plan));
           setActiveTab('notes'); // Auto-switch to notes when plan arrives
         }
+        if (data.image_workshop) {
+          setImageWorkshop(data.image_workshop as ImageWorkshopData);
+          if (data.image_workshop.status === 'images_ready') {
+            setActiveTab('images');
+          }
+        }
       }
     } catch (err) {
       console.error('[WriterChat] fetchLatestState failed:', err);
@@ -194,6 +205,7 @@ function WriterChat({
       const decoder = new TextDecoder();
       let sseBuffer = '';
       let sseEventType: string | null = null;
+      let receivedDone = false;
 
       // html_ready timeout: scoped OUTSIDE the while loop so the reference
       // survives across reader.read() calls.
@@ -214,6 +226,12 @@ function WriterChat({
               setEditPlan(normalizeEditPlan(convData.edit_plan));
               setActiveTab('notes');
             }
+            if (convData.image_workshop) {
+              setImageWorkshop(convData.image_workshop as ImageWorkshopData);
+              if (convData.image_workshop.status === 'images_ready') {
+                setActiveTab('images');
+              }
+            }
           }
         } catch (fetchErr) {
           console.error('[WriterChat] html_ready fallback fetch failed:', fetchErr);
@@ -222,6 +240,7 @@ function WriterChat({
 
       const sseCallbacks = {
         onEditPlan: () => fetchLatestState(),
+        onImageReview: () => fetchLatestState(),
         onDone: () => {
           htmlReadyTimeout = setTimeout(htmlReadyFallback, 5000);
         },
@@ -244,6 +263,12 @@ function WriterChat({
                   setEditPlan(normalizeEditPlan(convData.edit_plan));
                   setActiveTab('notes');
                 }
+                if (convData.image_workshop) {
+                  setImageWorkshop(convData.image_workshop as ImageWorkshopData);
+                  if (convData.image_workshop.status === 'images_ready') {
+                    setActiveTab('images');
+                  }
+                }
               }
             } catch (fetchErr) {
               console.error('[WriterChat] post-html_ready refresh failed:', fetchErr);
@@ -263,6 +288,8 @@ function WriterChat({
 
         for (const event of result.events) {
           handleSSEEvent(event.event, event.data, dispatch, sseCallbacks);
+          // Track done for stream recovery
+          if (event.event === 'done' || event.event === 'html_ready') receivedDone = true;
         }
       }
 
@@ -270,6 +297,37 @@ function WriterChat({
       const final = parseSSEChunk('\n', sseBuffer, sseEventType);
       for (const evt of final.events) {
         handleSSEEvent(evt.event, evt.data, dispatch, sseCallbacks);
+        if (evt.event === 'done' || evt.event === 'html_ready') receivedDone = true;
+      }
+
+      // If stream ended without done/html_ready, the connection dropped abnormally.
+      // Recover: fetch latest state from server and unfreeze the UI.
+      if (!receivedDone) {
+        console.warn('[WriterChat] Stream ended without done event — recovering');
+        dispatch({ type: 'ERROR', message: 'Response interrupted — reloading latest state...' });
+        try {
+          const resp = await fetch(`/chat/conversations/${conversationId}.json`, {
+            headers: { 'Accept': 'application/json' },
+          });
+          if (resp.ok) {
+            const convData = await resp.json();
+            if (convData.messages) {
+              setMessages(convData.messages);
+              dispatch({ type: 'DONE_FETCHED' });
+            }
+            if (convData.edit_plan) {
+              setEditPlan(normalizeEditPlan(convData.edit_plan));
+            }
+            if (convData.image_workshop) {
+              setImageWorkshop(convData.image_workshop as ImageWorkshopData);
+              if (convData.image_workshop.status === 'images_ready') {
+                setActiveTab('images');
+              }
+            }
+          }
+        } catch (fetchErr) {
+          console.error('[WriterChat] Recovery fetch failed:', fetchErr);
+        }
       }
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
@@ -709,14 +767,34 @@ function WriterChat({
             <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(streaming.doneHtml) }} />
           )}
 
-          {/* Streaming indicator */}
-          {streaming.isStreaming && streaming.blocks.length === 0 && (
-            <div className="flex gap-1.5 py-2">
-              <span className="w-2 h-2 bg-hills rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-              <span className="w-2 h-2 bg-hills rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-              <span className="w-2 h-2 bg-hills rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
-            </div>
-          )}
+          {/* Streaming indicator with progress messages */}
+          {streaming.isStreaming && (() => {
+            // Extract latest tool progress from streaming blocks
+            const runningTool = [...streaming.blocks].reverse().find(
+              b => b.type === 'tool' && b.tool.status === 'running' && b.tool.query
+            );
+            const progressMsg = runningTool?.type === 'tool' ? runningTool.tool.query : null;
+            const toolName = runningTool?.type === 'tool' ? (runningTool.tool.displayName || runningTool.tool.name) : null;
+            return (
+              <div className="flex items-center gap-2 py-2">
+                <div className="flex gap-1">
+                  <span className="w-1.5 h-1.5 bg-hills rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+                  <span className="w-1.5 h-1.5 bg-hills rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+                  <span className="w-1.5 h-1.5 bg-hills rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+                </div>
+                {progressMsg && (
+                  <span className="text-xs text-hills italic truncate max-w-[300px]">
+                    {progressMsg}
+                  </span>
+                )}
+                {!progressMsg && toolName && (
+                  <span className="text-xs text-hills italic">
+                    {toolName}...
+                  </span>
+                )}
+              </div>
+            );
+          })()}
 
           {streaming.error && (
             <div className="bg-red-50 text-red-700 text-xs rounded-lg px-3 py-2">
@@ -813,7 +891,7 @@ function WriterChat({
       </div>
 
       {/* ═══ RIGHT PANE: Post Content ═══ */}
-      <div className={`${mobileTab === 'content' ? 'flex' : 'hidden'} md:flex flex-1 flex-col min-w-0 bg-white`}>
+      <div className={`${mobileTab === 'content' ? 'flex' : 'hidden'} md:flex flex-1 flex-col min-w-0 bg-white relative`}>
 
         {/* Tabs */}
         <div className="shrink-0 flex border-b border-fog-dark/50 bg-fog/20 px-2">
@@ -835,6 +913,15 @@ function WriterChat({
           >
             Plan / History
           </TabButton>
+          {imageWorkshop?.ai_images?.length > 0 && (
+            <TabButton
+              active={activeTab === 'images'}
+              onClick={() => setActiveTab('images')}
+              badge={imageWorkshop.ai_images.filter((img: any) => img.status === 'ready').length}
+            >
+              Images
+            </TabButton>
+          )}
         </div>
 
         {/* Tab content */}
@@ -842,6 +929,25 @@ function WriterChat({
           {activeTab === 'draft' && <DraftPreview post={post} />}
           {activeTab === 'research' && <ResearchView research={research} />}
           {activeTab === 'outline' && <OutlineView outline={outline} />}
+          {activeTab === 'images' && imageWorkshop?.ai_images && (
+            <ImageWorkshopGrid
+              data={imageWorkshop as ImageWorkshopData}
+              onSelect={async (mediaId, index) => {
+                try {
+                  const resp = await fetch(`/chat/conversations/${conversationId}/select_workshop_image`, {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+                    body: JSON.stringify({ media_id: mediaId, index })
+                  });
+                  if (resp.ok) {
+                    setImageWorkshop(prev => prev ? { ...prev, selected_index: index } : prev);
+                  }
+                } catch (e) {
+                  console.error('Failed to select image:', e);
+                }
+              }}
+            />
+          )}
           {activeTab === 'notes' && (
             <PlanHistoryView
               plan={editPlan}
@@ -914,6 +1020,63 @@ function WriterChat({
             )}
           </div>
         </div>
+
+        {/* Help panel — overlays right pane content */}
+        {showHelp && (
+          <div className="absolute inset-0 z-20 bg-white overflow-y-auto">
+            <div className="p-5 max-w-lg mx-auto">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="font-display text-lg font-bold text-earth-dark">Writer Chat</h2>
+                <button onClick={() => setShowHelp(false)} className="text-hills hover:text-earth-dark p-1 rounded-full hover:bg-fog transition-colors">
+                  <svg width="18" height="18" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"/>
+                  </svg>
+                </button>
+              </div>
+
+              <p className="text-sm text-hills leading-relaxed mb-5">
+                Ask anything about this post, or click a command to run it instantly.
+              </p>
+
+              <h3 className="text-xs uppercase tracking-wider text-hills font-medium mb-3">Commands</h3>
+
+              <div className="space-y-1.5 mb-6">
+                {SLASH_COMMANDS.map(cmd => (
+                  <button
+                    key={cmd.command}
+                    className="w-full flex gap-3 items-center text-left rounded-lg px-3 py-2.5 hover:bg-fog/80 active:bg-fog transition-colors group cursor-pointer border border-transparent hover:border-fog-dark/30"
+                    onClick={() => {
+                      setShowHelp(false);
+                      setInputValue(cmd.message);
+                      pendingSendRef.current = cmd.message;
+                    }}
+                  >
+                    <code className="bg-earth-dark text-white px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap min-w-[100px] text-center group-hover:bg-bridge transition-colors">{cmd.command}</code>
+                    <span className="text-xs text-earth leading-relaxed flex-1">{
+                      cmd.command === '/factcheck' ? 'Run a comprehensive fact check on every claim in the post.' :
+                      cmd.command === '/synthesize' ? 'Combine the best of all prior versions into one definitive draft.' :
+                      cmd.command === '/sources' ? 'Search for additional sources on this topic.' :
+                      cmd.command === '/rewrite' ? 'Do a full quality rewrite of the entire post.' :
+                      cmd.command === '/image' ? 'Workshop hero image concepts, generate options, and select a featured image.' :
+                      cmd.command === '/voice' ? 'Show and change voice and context settings.' :
+                      'Revise a specific section with editorial direction.'
+                    }</span>
+                    <svg className="w-4 h-4 text-hills/40 group-hover:text-bridge shrink-0 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5l7 7-7 7" />
+                    </svg>
+                  </button>
+                ))}
+              </div>
+
+              <h3 className="text-xs uppercase tracking-wider text-hills font-medium mb-2">Tips</h3>
+              <ul className="text-xs text-earth-mid leading-relaxed space-y-1.5 list-disc pl-4">
+                <li>Type naturally — &ldquo;make the intro punchier&rdquo; works great.</li>
+                <li>After the chat creates an edit plan, click <strong>Execute</strong> to apply it.</li>
+                <li>Use the tabs above to see draft, research, outline, and edit plan.</li>
+              </ul>
+            </div>
+          </div>
+        )}
       </div>
       </div>{/* end split pane container */}
 
@@ -929,56 +1092,6 @@ function WriterChat({
         />
       )}
 
-      {/* Help modal */}
-      {showHelp && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40"
-          onClick={(e) => { if (e.target === e.currentTarget) setShowHelp(false); }}
-        >
-          <div className="bg-white rounded-xl max-w-[560px] w-[90%] max-h-[80vh] overflow-y-auto p-6 shadow-2xl">
-            <div className="flex justify-between items-center mb-4">
-              <h2 className="font-display text-xl font-bold text-earth-dark">Writer Chat</h2>
-              <button onClick={() => setShowHelp(false)} className="text-hills hover:text-earth-dark p-1">
-                <svg width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"/>
-                </svg>
-              </button>
-            </div>
-
-            <p className="text-sm text-hills leading-relaxed mb-4">
-              Writer Chat is your AI editorial assistant. Ask it anything about this post, or use slash commands for common workflows.
-            </p>
-
-            <h3 className="text-xs uppercase tracking-wider text-hills font-medium mb-2">Slash Commands</h3>
-            <p className="text-xs text-hills mb-3">
-              Type <code className="bg-fog px-1.5 py-0.5 rounded text-xs">/</code> in the input to see all commands.
-            </p>
-
-            <div className="space-y-3 mb-5">
-              {SLASH_COMMANDS.map(cmd => (
-                <div key={cmd.command} className="flex gap-3 items-start">
-                  <code className="bg-fog px-2 py-1 rounded-md text-xs font-medium whitespace-nowrap min-w-[100px]">{cmd.command}</code>
-                  <span className="text-xs text-earth-mid leading-relaxed">{
-                    cmd.command === '/factcheck' ? 'Run a comprehensive fact check. Extracts every claim, searches for evidence, and judges accuracy. Then walk through each issue one at a time — accept, ignore, or discuss each finding.' :
-                    cmd.command === '/synthesize' ? 'Combine the best of all prior versions into one definitive draft. Compares every version, picks the strongest elements, and rewrites. Best used when you have 2+ versions.' :
-                    cmd.command === '/sources' ? 'Search for additional sources on this topic. Finds relevant articles, reports, and data that could strengthen the post.' :
-                    cmd.command === '/rewrite' ? 'Do a full quality rewrite of the entire post. Use when the draft needs a complete overhaul rather than surgical fixes.' :
-                    'Revise a specific section. Tell the chat which section and what to change — tone, length, angle, or specific edits.'
-                  }</span>
-                </div>
-              ))}
-            </div>
-
-            <h3 className="text-xs uppercase tracking-wider text-hills font-medium mb-2">Tips</h3>
-            <ul className="text-xs text-earth-mid leading-relaxed space-y-1.5 list-disc pl-4">
-              <li>You can also type naturally — &ldquo;make the intro punchier&rdquo; or &ldquo;add a quote from the mayor&rdquo; work great.</li>
-              <li>After the chat creates an edit plan, click <strong>Execute</strong> to apply it. You can review changes before publishing.</li>
-              <li>The right panel shows the current draft, research, outline, and edit plan.</li>
-              <li>Use the suggestion chips on a new conversation for quick actions.</li>
-            </ul>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -1010,6 +1123,7 @@ function mountWriterChat() {
         generation_status: postData.generation_status || 'pending',
         generation_tier: postData.generation_tier,
         channels: [],
+        image_workshop: postData.image_workshop || undefined,
       },
       outline: postData.outline ? {
         article_type: postData.outline.article_type || '',

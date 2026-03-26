@@ -12,6 +12,7 @@ export interface PostContext {
   generation_status: string;
   generation_tier: string | null;
   channels: string[];
+  image_workshop?: any;     // ImageWorkshopData from server (initial load)
 }
 
 export interface OutlineSection {
@@ -69,13 +70,14 @@ export interface ResearchData {
 }
 
 export interface EditNote {
-  type: 'revise' | 'revise_section' | 'revise_full' | 'enhance_outline' | 'source_audit' | 'revise_research' | 'generate_body' | 'synthesize_versions' | 'apply_fact_check';
+  type: 'revise' | 'revise_section' | 'revise_full' | 'enhance_outline' | 'source_audit' | 'revise_research' | 'generate_body' | 'set_featured_image' | 'synthesize_versions' | 'apply_fact_check';
   description?: string;
   section_index?: number;
   section_header?: string;
   editorial_notes?: string;
   research_context?: string;
   new_sources?: string[];
+  media_id?: number;
   status: 'pending' | 'executing' | 'done' | 'failed';
   error?: string;
 }

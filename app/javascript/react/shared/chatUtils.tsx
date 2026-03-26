@@ -426,7 +426,7 @@ export function streamingReducer(state: StreamingState, action: StreamingAction)
       return { ...state, doneHtml: action.html ?? null };
 
     case 'DONE_FETCHED':
-      return { ...state, doneHtml: null };
+      return { ...state, doneHtml: null, error: null };
 
     case 'ERROR':
       return { ...state, error: action.message };
@@ -449,6 +449,7 @@ export function streamingReducer(state: StreamingState, action: StreamingAction)
 
 export interface SSEEventCallbacks {
   onEditPlan?: () => void;
+  onImageReview?: () => void;
   onHtmlReady?: (data: { id?: number; html?: string; title?: string; token_usage?: Record<string, unknown>; error?: boolean }) => void;
   onDone?: (data: { id?: number }) => void;
 }
@@ -497,9 +498,13 @@ export function handleSSEEvent(
       break;
     case 'tool_result': {
       dispatch({ type: 'TOOL_RESULT', name: data.name as string, summary: data.summary as string | undefined, durationMs: data.duration_ms as number | undefined });
-      // Component-specific: check if this was create_edit_plan
+      // Component-specific: refresh state for plan tools
       if ((data.name === 'create_edit_plan' || data.name === 'mcp__writer__create_edit_plan') && callbacks?.onEditPlan) {
         callbacks.onEditPlan();
+      }
+      // Separate callback for image tools (avoids auto-switching to Notes tab)
+      if (data.name === 'review_image_options' && callbacks?.onImageReview) {
+        callbacks.onImageReview();
       }
       break;
     }

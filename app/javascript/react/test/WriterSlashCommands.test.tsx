@@ -34,11 +34,11 @@ describe('WriterChat slash commands', () => {
     isJobRunning: false,
   };
 
-  it('has 5 slash commands matching expected set', () => {
+  it('has 7 slash commands matching expected set', () => {
     // Verify the SLASH_COMMANDS constant matches expected commands
     // This is a structural test - the actual dropdown rendering is tested via E2E
-    const expectedCommands = ['/factcheck', '/synthesize', '/sources', '/rewrite', '/revise'];
-    expect(expectedCommands).toHaveLength(5);
+    const expectedCommands = ['/factcheck', '/synthesize', '/sources', '/rewrite', '/revise', '/voice', '/image'];
+    expect(expectedCommands).toHaveLength(7);
     expect(expectedCommands.every(c => c.startsWith('/'))).toBe(true);
   });
 

@@ -74,6 +74,8 @@ class ChatResponderService
     PostWriterTools::CreateEditPlanTool,
     PostWriterTools::RunFactCheckTool,
     PostWriterTools::ReviewFactCheckItemTool,
+    PostWriterTools::WorkshopImageTool,
+    PostWriterTools::ReviewImageOptionsTool,
     PostWriterTools::SetVoiceContextTool,
   ].freeze
 

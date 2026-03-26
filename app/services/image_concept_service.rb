@@ -1,11 +1,15 @@
-# Generates 2-3 abstract, conceptual image concepts from a blog post's content.
+# Generates abstract, conceptual image concepts from a blog post's content.
 #
 # Uses Claude Sonnet 4.6 with extended thinking to deeply reason about the article
 # before generating concepts suitable for GPT Image 1.5 generation — emphasizing
 # prestige magazine aesthetic (The Atlantic, New Yorker cover style).
 #
 # Flow:
-#   full article context (+ optional section_text) → Sonnet 4.6 (extended thinking) → ["concept1", "concept2", "concept3"]
+#   full article context (+ optional section_text) → Sonnet 4.6 (extended thinking) → concept strings
+#
+# Options:
+#   count: number of concepts to generate (default 3, max 4)
+#   section_text: optional focus section for concept generation
 #
 class ImageConceptService
   include VerboseLogging
@@ -15,24 +19,33 @@ class ImageConceptService
 
   MINIMUM_CONCEPT_LENGTH = 20
 
-  def initialize(post, section_text: nil)
+  MAX_CONCEPTS = 4
+
+  # fast: true uses Haiku with no thinking and truncated context (~3-5s instead of ~400s).
+  # Use fast mode for interactive workshop sessions; standard mode for background generation.
+  def initialize(post, section_text: nil, count: 3, fast: false)
     @post = post
     @section_text = section_text
+    @count = [[count.to_i, 1].max, MAX_CONCEPTS].min
+    @fast = fast
   end
 
-  # Returns an array of concept strings (0-3).
+  # Returns an array of concept strings (0-@count).
   # Raises ConceptGenerationError if generation itself fails (empty response, bad JSON).
   def generate
-    context = article_context
-    log "[ImageConceptService].generate - post #{@post.id}, #{context.length} chars"
+    context = @fast ? fast_article_context : article_context
+    model = @fast ? AnthropicAdapter::MODEL_HAIKU : AnthropicAdapter::MODEL_SONNET
+    log "[ImageConceptService].generate - post #{@post.id}, #{context.length} chars, fast=#{@fast}, model=#{model}"
 
-    adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET)
-    response = adapter.chat(
+    adapter = AnthropicAdapter.new(model: model)
+    chat_opts = {
       system: system_prompt,
       messages: [{ role: :user, content: user_message(context) }],
-      thinking: { type: "adaptive" },
-      max_tokens: 16_000
-    )
+      max_tokens: @fast ? 2_000 : 16_000
+    }
+    # Extended thinking only for standard mode — overkill for interactive workshop
+    chat_opts[:thinking] = { type: "adaptive" } unless @fast
+    response = adapter.chat(**chat_opts)
 
     raw = response[:content]
     log "[ImageConceptService].generate - raw response: #{raw&.truncate(200)}"
@@ -40,6 +53,23 @@ class ImageConceptService
   end
 
   private
+
+  # Fast context: title + subtitle + TLDR + section_text only (~500 chars vs ~16K)
+  # Includes a reinforcement line because Haiku needs stronger guidance to stay
+  # abstract/metaphorical rather than defaulting to literal scene descriptions.
+  def fast_article_context
+    parts = []
+    parts << "TITLE: #{@post.title}" if @post.title.present?
+    parts << "SUBTITLE: #{@post.subtitle}" if @post.respond_to?(:subtitle) && @post.subtitle.present?
+    parts << "TLDR: #{@post.tldr}" if @post.respond_to?(:tldr) && @post.tldr.present?
+    parts << "EDITORIAL DIRECTION: #{@section_text}" if @section_text.present?
+    parts << "CRITICAL: Generate ABSTRACT METAPHORICAL concepts — NOT literal photographs of the subject. " \
+             "Think New Yorker cover art: a single powerful visual metaphor with dramatic scale, " \
+             "surreal atmosphere, and painterly texture. NEVER generate realistic/documentary scenes."
+    text = parts.join("\n\n")
+    raise ConceptGenerationError, "Post has no content" if text.blank?
+    text.truncate(2_500)
+  end
 
   def article_context
     parts = []
@@ -61,7 +91,7 @@ class ImageConceptService
       best editorial images don't ILLUSTRATE an article — they REFRAME it. They give the reader
       a new lens to see the story through.
 
-      Given an article, generate 3 image concepts. Each concept will be the FEATURED HERO IMAGE
+      Given an article, generate #{@count} image concepts. Each concept will be the FEATURED HERO IMAGE
       for this article — displayed at card size (400px wide) on the homepage and hero size
       (1536px wide) at the top of the article. It must be instantly compelling at both scales.
 
@@ -117,7 +147,7 @@ class ImageConceptService
       5. "A massive brass school bell sitting abandoned in an overgrown field, wildflowers
          growing through the clapper mechanism, morning fog softening the background."
 
-      Return a JSON object: {"concepts": ["...", "...", "..."]}
+      Return a JSON object: {"concepts": ["...", ...]} with exactly #{@count} concepts.
     SYS
   end
 
@@ -149,7 +179,7 @@ class ImageConceptService
       raise ConceptGenerationError, "Expected 'concepts' array, got: #{parsed.keys.join(', ')}"
     end
 
-    concepts = concepts.map(&:to_s).map(&:strip).reject(&:blank?).first(3)
+    concepts = concepts.map(&:to_s).map(&:strip).reject(&:blank?).first(@count)
     concepts = concepts.select { |c| valid_concept?(c) }
 
     log "[ImageConceptService].generate - #{concepts.size} valid concepts after filtering"

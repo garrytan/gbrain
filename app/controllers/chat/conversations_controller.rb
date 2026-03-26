@@ -3,7 +3,7 @@ module Chat
     layout "chat"
 
     before_action :require_member
-    before_action :set_conversation, only: [:show, :destroy, :update_metadata]
+    before_action :set_conversation, only: [:show, :destroy, :update_metadata, :select_workshop_image]
 
     def index
       @conversations = current_user.chat_conversations.visible.recent.limit(20)
@@ -48,6 +48,8 @@ module Chat
           }
           # Include edit plan for Writer Chat conversations (namespaced or legacy format)
           json[:edit_plan] = @conversation.edit_plan if @conversation.edit_plan.present?
+          # Include image workshop data for the right-pane Images tab
+          json[:image_workshop] = @conversation.image_workshop if @conversation.image_workshop.present?
           render json: json
         end
       end
@@ -84,6 +86,54 @@ module Chat
       metadata.delete("context_override_id") if metadata["context_override_id"].nil?
       @conversation.update!(metadata: metadata)
       head :ok
+    end
+
+    # Select an image from the workshop grid and set it as the post's featured image.
+    # Updates both working_draft state AND the post's featured_content_media_id.
+    def select_workshop_image
+      return head(:forbidden) unless current_user.admin?
+
+      media_id = params[:media_id].to_i
+      index = params[:index].to_i
+
+      draft = @conversation.working_draft || {}
+      workshop = draft["image_workshop"]
+      return head(:unprocessable_entity) unless workshop.present?
+
+      # Validate the media_id is in the workshop set
+      media_ids = (workshop["media_ids"] || []).compact
+      unless media_ids.include?(media_id)
+        return render json: { error: "Image not in workshop set" }, status: :unprocessable_entity
+      end
+
+      # Derive index from media_ids position (don't trust client-supplied index)
+      raw_media_ids = workshop["media_ids"] || []
+      derived_index = raw_media_ids.index(media_id)
+      safe_index = derived_index ? derived_index + 1 : index
+
+      # Update working_draft selection state
+      workshop["selected_index"] = safe_index
+      workshop["selected_media_id"] = media_id
+      draft["image_workshop"] = workshop
+      @conversation.update!(working_draft: draft)
+
+      # Set the featured image on the post immediately (Writer Chat is always post-context)
+      featured_set = false
+      post = @conversation.post_context
+      if post
+        media = ContentMedia.find_by(id: media_id)
+        if media
+          post.update!(featured_content_media_id: media.id)
+          featured_set = true
+        end
+      end
+
+      # Derive index from media_ids position (don't trust client-supplied index)
+      raw_media_ids = workshop["media_ids"] || []
+      server_index = raw_media_ids.index(media_id)
+      actual_index = server_index ? server_index + 1 : index
+
+      render json: { selected_index: actual_index, selected_media_id: media_id, featured_set: featured_set }
     end
 
     private

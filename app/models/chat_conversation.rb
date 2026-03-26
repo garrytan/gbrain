@@ -19,7 +19,74 @@ class ChatConversation < ApplicationRecord
   # New format: working_draft["edit_plan"] (coexists with fact_check_review, settings, etc.)
   # Legacy format: working_draft IS the edit plan (top-level strategy/edits keys)
   def edit_plan
-    working_draft&.dig("edit_plan") || working_draft
+    namespaced = working_draft&.dig("edit_plan")
+    return namespaced if namespaced.present?
+
+    # Legacy fallback: only if working_draft looks like an edit plan (has strategy or edits keys)
+    if working_draft.is_a?(Hash) && (working_draft.key?("strategy") || working_draft.key?("edits"))
+      working_draft
+    end
+  end
+
+  # Returns image workshop data enriched with media URLs for the frontend ImageWorkshopGrid.
+  # Transforms flat working_draft data (concepts, media_ids, statuses) into the structured
+  # format the React component expects (ai_images with urls, bundle_photos).
+  def image_workshop
+    raw = working_draft&.dig("image_workshop")
+    return nil unless raw.present?
+
+    # Only build enriched ai_images structure when images successfully generated
+    # Do NOT build for "images_failed" or "concepts_ready" statuses
+    if raw["status"] == "images_ready" && raw["media_ids"]&.compact&.any?
+      media_ids = raw["media_ids"].compact
+      media_map = ContentMedia.where(id: media_ids).index_by(&:id) if media_ids.any?
+      media_map ||= {}
+
+      ai_images = (raw["concepts"] || []).each_with_index.map do |concept, i|
+        media_id = raw["media_ids"][i]
+        media = media_id ? media_map[media_id] : nil
+        {
+          index: i + 1,
+          media_id: media_id,
+          concept: concept,
+          url: media&.public_url,
+          status: raw["statuses"]&.at(i) || (media ? "ready" : "error")
+        }
+      end
+
+      # Bundle photos from the post's content bundle (via content_bundle_items join table)
+      bundle_photos = []
+      if post_context? && context&.content_bundle_id
+        bundle_source_ids = ContentBundleItem
+          .where(content_bundle_id: context.content_bundle_id)
+          .pluck(:content_source_id)
+        if bundle_source_ids.any?
+          bundle_photos = ContentMedia
+            .joins(:content_source)
+            .where(content_source_id: bundle_source_ids, media_type: :photo)
+            .where.not(id: media_ids)
+            .where.not(content_sources: { source_type: :ai_generated_image })
+            .where(processing_status: :complete)
+            .limit(8)
+            .includes(:content_source, file_attachment: :blob)
+            .filter_map { |m|
+              url = m.public_url
+              next unless url.present?
+              { media_id: m.id, url: url, source: m.content_source&.title }
+            }
+        end
+      end
+
+      {
+        ai_images: ai_images,
+        bundle_photos: bundle_photos,
+        selected_index: raw["selected_index"],
+        status: raw["status"]
+      }
+    else
+      # Concepts only (no images yet) — return raw for status tracking
+      raw
+    end
   end
 
   def soft_delete!

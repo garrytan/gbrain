@@ -77,6 +77,73 @@ test.describe('Writer Chat', () => {
     }
   });
 
+  test('Image workshop tab shows when image_workshop data exists', async ({ page, request }) => {
+    await signInAsAdmin(page);
+    await page.goto(`/admin/posts/${POST_SLUG}/writer_chat`);
+
+    const url = page.url();
+    if (!url.includes('writer_chat')) {
+      test.skip();
+      return;
+    }
+
+    const writerChat = page.locator('[data-react-component="WriterChat"]');
+    await expect(writerChat).toHaveAttribute('data-react-mounted', 'true', { timeout: 10000 });
+
+    // If Images tab exists (post has image workshop data), verify it's clickable
+    const imagesTab = page.getByRole('button', { name: /Images/ });
+    if (await imagesTab.isVisible({ timeout: 2000 }).catch(() => false)) {
+      await imagesTab.click();
+
+      // Should see the AI-Generated Options heading
+      await expect(page.getByText('AI-Generated Options')).toBeVisible({ timeout: 5000 });
+    }
+  });
+
+  test('clicking image in workshop grid selects it with checkmark', async ({ page }) => {
+    await signInAsAdmin(page);
+    await page.goto(`/admin/posts/${POST_SLUG}/writer_chat`);
+
+    const url = page.url();
+    if (!url.includes('writer_chat')) {
+      test.skip();
+      return;
+    }
+
+    const writerChat = page.locator('[data-react-component="WriterChat"]');
+    await expect(writerChat).toHaveAttribute('data-react-mounted', 'true', { timeout: 10000 });
+
+    // Only test if Images tab exists (post has workshop data from prior test runs)
+    const imagesTab = page.getByRole('button', { name: /Images/ });
+    if (await imagesTab.isVisible({ timeout: 2000 }).catch(() => false)) {
+      await imagesTab.click();
+      await expect(page.getByText('AI-Generated Options')).toBeVisible({ timeout: 5000 });
+
+      // Find a clickable image option and click it
+      const imageCard = page.locator('.cursor-pointer.group').first();
+      if (await imageCard.isVisible({ timeout: 2000 }).catch(() => false)) {
+        // Intercept the PATCH request to verify it fires
+        const selectPromise = page.waitForResponse(
+          resp => resp.url().includes('select_workshop_image') && resp.request().method() === 'PATCH',
+          { timeout: 5000 }
+        );
+
+        await imageCard.click();
+
+        const response = await selectPromise;
+        expect(response.status()).toBe(200);
+
+        const body = await response.json();
+        expect(body.selected_index).toBeDefined();
+        expect(body.featured_set).toBe(true);
+
+        // Checkmark should appear on the selected image
+        const checkmark = imageCard.locator('svg path[d*="M5 13l4 4L19 7"]');
+        await expect(checkmark).toBeVisible({ timeout: 3000 });
+      }
+    }
+  });
+
   test('Writer Chat button visible on admin bar for generated posts', async ({ page }) => {
     await signInAsAdmin(page);
     await page.goto(`/posts/${POST_SLUG}`);
