@@ -30,6 +30,8 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 - [x] ~~**P3: Replace DraftPreview with preview_fragment iframe**~~ — preview_fragment endpoint exists, DraftPreview kept as fallback for non-workshop mode. **Completed:** v1.27.12.0 (2026-03-26)
 - [ ] **P3: Non-homepage PagePosition support** — Admin UI for managing positions on pages other than homepage.
 - [ ] **P3: On-demand RAG ingestion from web search results** — Crawl + persist web search results as ContentSource + ContentChunks.
+- [ ] **P3: Chunk parameter versioning for lazy rechunking** — The lazy rechunking optimization (24h freshness window) assumes that recently-created chunks are correct. If chunking logic changes (chunk size, overlap, embedding model), old chunks won't get re-processed until the 24h window expires. Add a `chunking_version` integer to ContentChunk (or hash of chunking params) to invalidate stale chunks when logic changes. **Depends on:** Post gen timing PR landing first. **Effort:** S.
+- [ ] **P3: ProcessingRun timing data retention** — Investigate whether old ProcessingRun rows are pruned. Each run now stores ~20 timing keys in metadata JSONB (~1-2KB). If no existing cleanup job, consider adding a TTL-based pruning task. **Effort:** XS.
 
 ## X Thread Posting
 

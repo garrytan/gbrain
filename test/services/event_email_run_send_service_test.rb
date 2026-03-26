@@ -5,8 +5,24 @@ class EventEmailRunSendServiceTest < ActiveSupport::TestCase
 
   setup do
     @service = EventEmailRunSendService.new
-    @run = event_email_runs(:ready_event_run)
     @event = events(:launch_party)
+
+    # Create a dedicated run for this test to avoid row lock contention
+    # with the 24+ other test files that use the shared ready_event_run fixture.
+    # The shared fixture caused deadlocks when parallel workers all tried to
+    # UPDATE the same row via mark_sending!/mark_sent!.
+    @run = EventEmailRun.create!(
+      event: @event,
+      email_type: "initial_invite",
+      status: "ready_for_review",
+      total_count: 1,
+      generated_count: 1,
+      approved_count: 0,
+      sent_count: 0,
+      skipped_count: 0,
+      triggered_by: "manual",
+      generation_started_at: 2.hours.ago
+    )
 
     # Create approved user_emails on this run
     @user_email = UserEmail.create!(

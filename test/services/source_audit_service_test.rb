@@ -555,4 +555,38 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
       }]
     })
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Timing instrumentation
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "audit result includes timing hash with sub-step durations" do
+    WebSearchService.stubs(:search).returns({
+      results: [{ title: "Result", url: "https://example.com/source", content: "Details...", score: 0.8 }]
+    })
+    stub_patching
+
+    result = SourceAuditService.new(SAMPLE_BODY).audit
+
+    timing = result[:audit][:timing]
+    assert timing.present?, "Expected timing hash in audit result"
+    assert timing[:extract_claims_ms].is_a?(Integer), "extract_claims_ms should be an integer"
+    assert timing[:search_sources_ms].is_a?(Integer), "search_sources_ms should be an integer"
+    assert timing[:propose_patches_ms].is_a?(Integer), "propose_patches_ms should be an integer"
+    assert timing[:apply_patches_ms].is_a?(Integer), "apply_patches_ms should be an integer"
+    assert timing.values.all? { |v| v >= 0 }, "All timing values should be non-negative"
+  end
+
+  test "audit result includes timing even with zero claims" do
+    # Stub LLM to return no claims
+    LlmClient.any_instance.stubs(:chat).returns({
+      tool_use: [{ input: { claims: [] } }]
+    })
+
+    result = SourceAuditService.new(SAMPLE_BODY).audit
+
+    timing = result[:audit][:timing]
+    assert timing.present?, "Expected timing hash even with zero claims"
+    assert timing[:extract_claims_ms].is_a?(Integer)
+  end
 end

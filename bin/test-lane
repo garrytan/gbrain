@@ -132,11 +132,59 @@ fi
 # Set INSTANCE to lane-specific value (e.g., hongkong_a or hongkong_b)
 export INSTANCE="${BASE_INSTANCE}_${CLAIMED_LANE##lane_}"
 
+# ── Telemetry setup ──────────────────────────────────────────────────
+START_TIME=$(date +%s)
+START_TIME_HUMAN=$(date "+%Y-%m-%d %H:%M:%S")
+export TEST_RUN_TELEMETRY_DIR="log/test_runs"
+export TEST_RUN_ID="$(date +%Y%m%d_%H%M%S)_${CLAIMED_LANE##lane_}"
+mkdir -p "$TEST_RUN_TELEMETRY_DIR" log/test_runs tmp/test_diagnostics
+
+# Clear stale memory partials from previous (possibly killed) runs
+rm -rf /tmp/.test_memory_partials 2>/dev/null || true
+
+# ── Resource snapshot ────────────────────────────────────────────────
+FREE_MEM="?"
+if command -v vm_stat &>/dev/null; then
+  # macOS: free pages * 16384 bytes / 1MB
+  FREE_PAGES=$(vm_stat | awk '/Pages free/ {gsub(/\./,"",$3); print $3}')
+  if [ -n "$FREE_PAGES" ]; then
+    FREE_MEM="~$((FREE_PAGES * 16384 / 1048576))MB"
+  fi
+fi
+
+WORKER_COUNT="${PARALLEL_WORKERS:-16}"
+
+# Kill orphaned PostgreSQL connections to this lane's test databases.
+# When test processes are killed mid-run (timeout, Ctrl-C, agent restart),
+# Ruby workers die but their DB connections can linger in PostgreSQL.
+# The next run then fails on db:test:prepare because it can't purge a DB
+# with active connections. This has caused repeated CI/local failures.
+ORPHAN_COUNT=0
+ORPHAN_RESULT=$(psql -d postgres -t -c \
+  "SELECT count(*) FROM pg_stat_activity WHERE datname LIKE 'garryslist_test_${INSTANCE}%' AND pid != pg_backend_pid();" \
+  2>/dev/null || echo "0")
+ORPHAN_COUNT=$(echo "$ORPHAN_RESULT" | tr -d ' ')
+if [ "$ORPHAN_COUNT" -gt 0 ] 2>/dev/null; then
+  psql -d postgres -c \
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname LIKE 'garryslist_test_${INSTANCE}%' AND pid != pg_backend_pid();" \
+    2>/dev/null || true
+  CONN_STATUS="$ORPHAN_COUNT orphaned (killed)"
+else
+  CONN_STATUS="0 (clean)"
+fi
+
+# ── Timing header ───────────────────────────────────────────────────
+echo "─────────────────────────────────────────────────"
 if [ "$EVAL_MODE" = "1" ]; then
   echo "Eval lane: $CLAIMED_LANE → INSTANCE=$INSTANCE (PID $$)"
 else
   echo "Test lane: $CLAIMED_LANE → INSTANCE=$INSTANCE (PID $$)"
 fi
+echo "Test run started: $START_TIME_HUMAN"
+echo "  Free memory: $FREE_MEM"
+echo "  Active test DB connections: $CONN_STATUS"
+echo "  Workers: $WORKER_COUNT"
+echo "─────────────────────────────────────────────────"
 
 # Ensure lane databases exist (idempotent, fast if already created)
 bin/rails db:test:prepare 2>/dev/null
@@ -169,6 +217,69 @@ set -e
 
 # Stop heartbeat loop
 [ -n "$HEARTBEAT_PID" ] && kill "$HEARTBEAT_PID" 2>/dev/null
+
+# ── Timing footer + crash diagnostics ──────────────────────────────
+END_TIME=$(date +%s)
+DURATION=$((END_TIME - START_TIME))
+DURATION_FMT="$((DURATION / 60))m$((DURATION % 60))s"
+
+# Decode exit code to signal name
+decode_signal() {
+  local code=$1
+  if [ "$code" -gt 128 ] 2>/dev/null; then
+    local sig=$((code - 128))
+    case $sig in
+      9)  echo "SIGKILL (OOM?)" ;;
+      15) echo "SIGTERM" ;;
+      11) echo "SIGSEGV" ;;
+      6)  echo "SIGABRT" ;;
+      *)  echo "signal $sig" ;;
+    esac
+  fi
+}
+
+echo "─────────────────────────────────────────────────"
+if [ "$exit_code" -eq 0 ]; then
+  echo "✓ Test run PASSED in $DURATION_FMT"
+elif [ "$exit_code" -gt 128 ]; then
+  SIGNAL_NAME=$(decode_signal "$exit_code")
+  echo "✗ Test run FAILED (exit $exit_code) in $DURATION_FMT"
+  echo "  Process killed by $SIGNAL_NAME"
+
+  # Capture crash diagnostics (bash survives child SIGKILL)
+  DIAG_DIR="tmp/test_diagnostics/$(date +%Y%m%d_%H%M%S)_signal_$((exit_code - 128))"
+  mkdir -p "$DIAG_DIR"
+
+  # pg_stat_activity snapshot — find orphaned connections
+  psql -d postgres -c \
+    "SELECT pid, datname, state, query, backend_start, state_change FROM pg_stat_activity WHERE datname LIKE 'garryslist_test_%' ORDER BY backend_start;" \
+    > "$DIAG_DIR/pg_stat_activity.txt" 2>&1 || true
+
+  # Process tree snapshot
+  ps aux | grep -E 'ruby|rails|postgres|puma' > "$DIAG_DIR/processes.txt" 2>&1 || true
+
+  # Memory snapshot of remaining processes
+  ps -eo pid,rss,vsz,comm | head -50 > "$DIAG_DIR/memory.txt" 2>&1 || true
+
+  echo "  [DIAGNOSTICS] Snapshot saved to $DIAG_DIR/"
+else
+  echo "✗ Test run FAILED (exit $exit_code) in $DURATION_FMT"
+fi
+
+# Post-crash connection cleanup — kill any new orphaned connections
+if [ "$exit_code" -ne 0 ]; then
+  POST_ORPHAN=$(psql -d postgres -t -c \
+    "SELECT count(*) FROM pg_stat_activity WHERE datname LIKE 'garryslist_test_${INSTANCE}%' AND pid != pg_backend_pid();" \
+    2>/dev/null || echo "0")
+  POST_ORPHAN=$(echo "$POST_ORPHAN" | tr -d ' ')
+  if [ "$POST_ORPHAN" -gt 0 ] 2>/dev/null; then
+    psql -d postgres -c \
+      "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname LIKE 'garryslist_test_${INSTANCE}%' AND pid != pg_backend_pid();" \
+      2>/dev/null || true
+    echo "  Orphaned DB connections: $POST_ORPHAN (killed)"
+  fi
+fi
+echo "─────────────────────────────────────────────────"
 
 # cleanup runs via EXIT trap
 exit $exit_code

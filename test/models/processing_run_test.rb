@@ -279,4 +279,73 @@ class ProcessingRunTest < ActiveSupport::TestCase
 
     assert_equal @post, run.target
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # timing_waterfall
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "timing_waterfall returns structured array from metadata" do
+    run = ProcessingRun.start!(
+      job_id: "test-#{SecureRandom.hex(4)}",
+      post: @post,
+      job_type: "GeneratePostFromBundleJob",
+      metadata: {
+        "timings" => {
+          "rag_materialization" => { "duration_ms" => 5000 },
+          "phase_1b_briefing" => { "duration_ms" => 12000 },
+          "phase_2_llm_call" => { "duration_ms" => 180000 }
+        }
+      }
+    )
+
+    waterfall = run.timing_waterfall
+    assert_equal 3, waterfall.length
+
+    rag = waterfall.find { |s| s[:name] == "Rag Materialization" }
+    assert_equal 5000, rag[:duration_ms]
+    assert_in_delta 2.5, rag[:percentage], 0.5  # 5000/197000 ≈ 2.5%
+
+    llm = waterfall.find { |s| s[:name] == "Phase 2 Llm Call" }
+    assert_equal 180000, llm[:duration_ms]
+  end
+
+  test "timing_waterfall returns empty array when no timings" do
+    run = ProcessingRun.start!(
+      job_id: "test-#{SecureRandom.hex(4)}",
+      post: @post,
+      job_type: "GeneratePostFromBundleJob",
+      metadata: {}
+    )
+
+    assert_equal [], run.timing_waterfall
+  end
+
+  test "timing_waterfall returns empty array when metadata is nil" do
+    run = ProcessingRun.start!(
+      job_id: "test-#{SecureRandom.hex(4)}",
+      post: @post,
+      job_type: "GeneratePostFromBundleJob"
+    )
+    run.update_column(:metadata, nil)
+
+    assert_equal [], run.timing_waterfall
+  end
+
+  test "timing_waterfall handles partial timings gracefully" do
+    run = ProcessingRun.start!(
+      job_id: "test-#{SecureRandom.hex(4)}",
+      post: @post,
+      job_type: "GeneratePostFromBundleJob",
+      metadata: {
+        "timings" => {
+          "phase_2_prompt_build" => { "duration_ms" => 1500 }
+          # Only one step — simulates crash mid-pipeline
+        }
+      }
+    )
+
+    waterfall = run.timing_waterfall
+    assert_equal 1, waterfall.length
+    assert_equal 100.0, waterfall.first[:percentage]
+  end
 end

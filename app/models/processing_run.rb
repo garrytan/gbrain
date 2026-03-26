@@ -213,6 +213,35 @@ class ProcessingRun < ApplicationRecord
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
+  # SUB-STEP TIMING (from metadata["timings"])
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # Returns an array of { name:, duration_ms:, percentage: } for admin UI.
+  # Handles missing/partial timing data gracefully (crash recovery scenario).
+  TIMING_STEP_ORDER = %w[
+    rag_materialization phase_1b_briefing phase_2_prompt_build
+    phase_2_llm_call post_process_body phase_3_source_audit
+  ].freeze
+
+  def timing_waterfall
+    timings = metadata&.dig("timings")
+    return [] unless timings.is_a?(Hash) && timings.any?
+
+    total_ms = timings.sum { |_, v| v.is_a?(Hash) ? (v["duration_ms"] || 0) : 0 }
+    return [] if total_ms.zero?
+
+    TIMING_STEP_ORDER.filter_map do |step|
+      data = timings[step]
+      next unless data.is_a?(Hash) && data["duration_ms"]
+      {
+        name: step.titleize,
+        duration_ms: data["duration_ms"],
+        percentage: (data["duration_ms"].to_f / total_ms * 100).round(1)
+      }
+    end
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
   # COST CORRELATION (via ApiUsageLog)
   # ═══════════════════════════════════════════════════════════════════════════
 

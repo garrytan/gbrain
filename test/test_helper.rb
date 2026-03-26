@@ -8,7 +8,18 @@ require_relative "test_helpers/outlet_test_helper"
 require_relative "test_helpers/authorization_test_helper"
 require_relative "support/failure_scenario_helper"
 require_relative "support/api_fixture_helpers"
+require_relative "support/test_run_reporter"
+require_relative "support/test_diagnostics"
 require_relative "evals/support/eval_logger"
+
+# Track current test name for memory sampling attribution
+module TestNameTracking
+  def before_setup
+    super
+    TestDiagnostics.current_test_name = "#{self.class.name}##{name}"
+  end
+end
+Minitest::Test.prepend(TestNameTracking)
 
 # Touch heartbeat file after each test so bin/test-lane can detect stuck runs
 if ENV["TEST_LANE_HEARTBEAT"]
@@ -20,6 +31,15 @@ if ENV["TEST_LANE_HEARTBEAT"]
   end
   Minitest::Test.prepend(HeartbeatOnTestComplete)
 end
+
+# Always-on test telemetry — timing, progress, summary, JSON output.
+# Uses DRb-safe aggregation from all parallel workers.
+module Minitest
+  def self.plugin_test_telemetry_init(options)
+    reporter << TestRunReporter.new
+  end
+end
+Minitest.extensions << "test_telemetry"
 
 # Collect per-file timing for CI shard balancing.
 # Uses a Minitest reporter so results from parallel workers (via DRb)
@@ -51,6 +71,9 @@ module ActiveSupport
           Redis.new(url: ENV["REDIS_URL"], db: redis_db)
         end)
       end
+
+      # Start per-worker memory sampling (POST-fork — threads survive)
+      TestDiagnostics.start_memory_sampling(worker)
     end
 
     # Setup all fixtures in test/fixtures/*.yml for all tests in alphabetical order.

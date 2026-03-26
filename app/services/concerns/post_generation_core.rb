@@ -153,39 +153,69 @@ module PostGenerationCore
     save_voice_and_context_defaults!(outline) if @post
 
     # ─────────────────────────────────────────────────────────────
-    # MATERIALIZE RAG DISCOVERIES (between Phase 1 and Phase 2)
+    # PARALLEL: RAG MATERIALIZATION + PHASE 1b RESEARCH BRIEFING
+    #
+    # These are independent operations that can run concurrently:
+    # - RAG: creates ContentBundleItems, rechunks/summarizes sources
+    # - Briefing: reads Phase 1 research, makes a Sonnet call for admin UI
+    #
+    # Each future gets a fresh bundle query to avoid AR object sharing.
+    # Timing data is collected from each future and merged in one write
+    # to avoid JSONB read-modify-write race conditions.
     # ─────────────────────────────────────────────────────────────
-    if research[:discovered_source_ids].present? && !@skip_discovery
-      materialize_rag_discoveries(research[:discovered_source_ids])
+    has_rag = research[:discovered_source_ids].present? && !@skip_discovery
+    parallel_timings = {}
+    research_briefing = nil
+
+    if has_rag
+      rag_future = Concurrent::Promises.future do
+        rag_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        bundle_for_rag = ContentBundle.find(@bundle.id)
+        materialize_rag_discoveries_on(bundle_for_rag, research[:discovered_source_ids])
+        rag_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - rag_start) * 1000).round
+        { "rag_materialization" => { "duration_ms" => rag_ms, "sources" => research[:discovered_source_ids].length } }
+      end
     end
 
-    # ─────────────────────────────────────────────────────────────
-    # PHASE 1b: RESEARCH BRIEFING (separate Sonnet call)
-    # Non-fatal: failure here does NOT block Phase 2 or outline-only.
-    # Produces a thematic research dossier for the admin UI.
-    # ─────────────────────────────────────────────────────────────
-    research_briefing = nil
-    begin
-      Timeout.timeout(300) do
-        briefing_service = ResearchBriefingService.new(
-          @bundle,
-          research: research,
-          outline: outline,
-          associated_bundles: associated_bundles
-        )
-        research_briefing = briefing_service.generate!
+    briefing_future = Concurrent::Promises.future do
+      briefing_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      briefing_result = nil
+      begin
+        Timeout.timeout(300) do
+          briefing_service = ResearchBriefingService.new(
+            ContentBundle.find(@bundle.id),
+            research: research,
+            outline: outline,
+            associated_bundles: associated_bundles
+          )
+          briefing_result = briefing_service.generate!
+        end
+      rescue Timeout::Error => e
+        log_warn "Phase 1b: Research briefing timed out after 300s (non-fatal)"
+        Sentry.capture_exception(e, extra: { bundle_id: bundle_id, post_id: post_id }) if defined?(Sentry)
+      rescue => e
+        log_warn "Phase 1b: Research briefing failed (non-fatal): #{e.class}: #{e.message}"
+        Sentry.capture_exception(e, extra: { bundle_id: bundle_id, post_id: post_id, phase: "research_briefing" }) if defined?(Sentry)
       end
-      section_count = research_briefing&.dig("sections")&.length || 0
-      log_info "Phase 1b: Research briefing generated (#{section_count} sections)"
-    rescue DeadlineExceeded
-      raise  # Don't swallow deadline checks
-    rescue Timeout::Error => e
-      log_warn "Phase 1b: Research briefing timed out after 300s (non-fatal)"
-      Sentry.capture_exception(e, extra: { bundle_id: bundle_id, post_id: post_id }) if defined?(Sentry)
-    rescue => e
-      log_warn "Phase 1b: Research briefing failed (non-fatal): #{e.class}: #{e.message}"
-      Sentry.capture_exception(e, extra: { bundle_id: bundle_id, post_id: post_id, phase: "research_briefing" }) if defined?(Sentry)
+      briefing_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - briefing_start) * 1000).round
+      section_count = briefing_result&.dig("sections")&.length || 0
+      log_info "Phase 1b: Research briefing generated (#{section_count} sections)" if briefing_result
+      { result: briefing_result, timing: { "phase_1b_briefing" => { "duration_ms" => briefing_ms, "sections" => section_count } } }
     end
+
+    # Wait for both futures. RAG errors propagate; briefing errors are already rescued inside.
+    if has_rag
+      rag_timing = rag_future.value!(120)
+      parallel_timings.merge!(rag_timing) if rag_timing
+      @bundle.reload  # Refresh after RAG materialization in another thread
+    end
+
+    briefing_output = briefing_future.value!(320)
+    research_briefing = briefing_output[:result]
+    parallel_timings.merge!(briefing_output[:timing]) if briefing_output[:timing]
+
+    # Write all parallel timings in one batch to avoid JSONB race
+    store_timing_batch(parallel_timings) if parallel_timings.any?
 
     check_deadline!  # Safe point: after Phase 1b research briefing
 
@@ -221,20 +251,23 @@ module PostGenerationCore
     @post&.update_column(:generation_status, "phase_2_write") # Don't trigger callbacks
     @processing_run&.start_phase_2!
 
-    prompt_builder = PostPromptBuilder.new(
-      @bundle,
-      research: research,
-      outline: outline,
-      user_prompt: user_prompt,
-      associated_bundles: associated_bundles,
-      fact_check_corrections: fact_check_corrections,
-      processing_run: @processing_run,
-      research_briefing: research_briefing
-    )
-    generation_prompt = prompt_builder.build
+    prompt_builder = nil
+    generation_prompt = record_timing("phase_2_prompt_build") do
+      prompt_builder = PostPromptBuilder.new(
+        @bundle,
+        research: research,
+        outline: outline,
+        user_prompt: user_prompt,
+        associated_bundles: associated_bundles,
+        fact_check_corrections: fact_check_corrections,
+        processing_run: @processing_run,
+        research_briefing: research_briefing
+      )
+      prompt_builder.build
+    end
 
     # Persist source index for citation resolution (non-fatal if save fails)
-    if prompt_builder.source_index.present? && @post
+    if prompt_builder&.source_index.present? && @post
       begin
         @post.update_column(:source_index, prompt_builder.source_index)
         log_info "[PostGenerationCore] Source index: #{prompt_builder.source_index.length} sources saved"
@@ -259,7 +292,9 @@ module PostGenerationCore
 
     log_info "Prompt built (#{generation_prompt.length} chars)"
 
-    structured, raw_response = generate_with_tool_use(generation_prompt)
+    structured, raw_response = record_timing("phase_2_llm_call") do
+      generate_with_tool_use(generation_prompt)
+    end
 
     # Complete Phase 2 with telemetry
     @processing_run&.complete_phase_2!(
@@ -270,7 +305,9 @@ module PostGenerationCore
     check_deadline!  # Safe point: after Phase 2 write
 
     # Post-process body: clean up LLM output artifacts
-    post_process_body!(structured, outline)
+    record_timing("post_process_body") do
+      post_process_body!(structured, outline)
+    end
 
     # PHASE 3: FACT-CHECK (MEGA) or SOURCE AUDIT (quick/LFG)
     run_phase_3!(structured, synthesis_context: synth_ctx)
@@ -354,6 +391,10 @@ module PostGenerationCore
           append_source_audit_urls(audit_result[:audit])
         end
         structured[:source_audit] = audit_result&.dig(:audit) || {}
+        # Merge source audit sub-step timing into ProcessingRun metadata
+        if audit_result&.dig(:audit, :timing)
+          store_timing("phase_3_source_audit", audit_result[:audit][:timing])
+        end
         @processing_run&.complete_phase_3!
       end
     rescue DeadlineExceeded
@@ -366,12 +407,19 @@ module PostGenerationCore
     end
   end
 
-  # Materialize RAG-discovered sources as ContentBundleItems
-  # discovered_source_ids: pre-ranked array (frequency descending, first-seen tiebreak)
+  # Materialize RAG-discovered sources as ContentBundleItems.
+  # Delegates to materialize_rag_discoveries_on with @bundle.
   def materialize_rag_discoveries(discovered_source_ids)
+    materialize_rag_discoveries_on(@bundle, discovered_source_ids)
+  end
+
+  # Materialize RAG-discovered sources on a given bundle.
+  # Extracted so parallel futures can pass a fresh bundle reference.
+  # discovered_source_ids: pre-ranked array (frequency descending, first-seen tiebreak)
+  def materialize_rag_discoveries_on(bundle, discovered_source_ids)
     max_items = AppConstants.max_rag_sources_per_bundle
-    existing_ids = @bundle.content_bundle_items.pluck(:content_source_id).to_set
-    max_pos = @bundle.content_bundle_items.maximum(:position) || 0
+    existing_ids = bundle.content_bundle_items.pluck(:content_source_id).to_set
+    max_pos = bundle.content_bundle_items.maximum(:position) || 0
 
     # Filter out sources already in bundle and the current post's own blog_post source
     own_blog_post_source_ids = if @post
@@ -391,7 +439,7 @@ module PostGenerationCore
 
     # Always invalidate formatted_context cache when rag discoveries exist —
     # even if no NEW items are created (retry scenario), formatting rules may have changed
-    @bundle.update!(context_generated_at: nil)
+    bundle.update!(context_generated_at: nil)
 
     return if candidates.empty?
 
@@ -400,7 +448,7 @@ module PostGenerationCore
     candidates.each do |source_id|
       max_pos += 1
       ContentBundleItem.find_or_create_by!(
-        content_bundle: @bundle,
+        content_bundle: bundle,
         content_source_id: source_id
       ) do |item|
         item.role = :rag_discovered
@@ -412,7 +460,7 @@ module PostGenerationCore
     end
 
     # Trim to max if needed (existing rag_discovered + newly created)
-    rag_items = @bundle.content_bundle_items.where(role: :rag_discovered).to_a
+    rag_items = bundle.content_bundle_items.where(role: :rag_discovered).to_a
     if rag_items.length > max_items
       # Keep items from current run (higher priority), trim stale items first
       current_run_ids = discovered_source_ids.to_set
@@ -428,14 +476,49 @@ module PostGenerationCore
     end
 
     # Re-chunk and summarize long sources (articles, YouTube transcripts, PDFs — not tweets)
-    rag_items = @bundle.content_bundle_items.where(role: :rag_discovered).includes(:content_source)
-    rag_items.each do |item|
+    # Lazy rechunking: skip sources whose chunks were created in the last 24 hours.
+    rag_items = bundle.content_bundle_items.where(role: :rag_discovered).includes(:content_source)
+    rag_source_ids = rag_items.map(&:content_source_id)
+    fresh_source_ids = if rag_source_ids.any?
+      ContentChunk.where(content_source_id: rag_source_ids)
+                  .group(:content_source_id)
+                  .having("MAX(created_at) > ?", 24.hours.ago)
+                  .pluck(:content_source_id).to_set
+    else
+      Set.new
+    end
+
+    # Parallelize rechunking across sources — each rechunk! is independent
+    # (sequential within a source due to window-sliding algorithm, but sources don't share state)
+    rechunk_candidates = rag_items.reject do |item|
       source = item.content_source
-      next if source.source_type == "tweet"
-      LlmTextChunker.rechunk!(source)
-      source.summarize_if_needed!
-    rescue => e
-      log_warn "Failed to summarize rag_discovered source #{source.id}: #{e.message}"
+      source.source_type == "tweet" || fresh_source_ids.include?(source.id)
+    end
+
+    fresh_skipped = rag_items.count - rechunk_candidates.count
+    log_info "RAG rechunk: #{rechunk_candidates.count} sources to rechunk, #{fresh_skipped} skipped (fresh/tweet)" if fresh_skipped > 0
+
+    if rechunk_candidates.length > 1
+      # Parallel rechunking — each source in its own future
+      futures = rechunk_candidates.map do |item|
+        source = item.content_source
+        Concurrent::Promises.future do
+          LlmTextChunker.rechunk!(source)
+          source.summarize_if_needed!
+        rescue => e
+          Rails.logger.warn "[PostGenerationCore] Failed to rechunk rag source #{source.id}: #{e.message}"
+        end
+      end
+      futures.each { |f| f.value!(120) }  # 2 min timeout per source
+    else
+      # Single source or empty — no parallelization overhead
+      rechunk_candidates.each do |item|
+        source = item.content_source
+        LlmTextChunker.rechunk!(source)
+        source.summarize_if_needed!
+      rescue => e
+        log_warn "Failed to summarize rag_discovered source #{source.id}: #{e.message}"
+      end
     end
 
     log_info "Materialized #{created_count} rag_discovered items (#{rag_items.count} total)"
@@ -486,6 +569,48 @@ module PostGenerationCore
 
   def log_error(message)
     Rails.logger.error "[#{self.class.name}] #{message}"
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # TIMING INSTRUMENTATION
+  #
+  # Wraps a block with monotonic clock timing and stores the result
+  # in ProcessingRun.metadata["timings"]. No-op when @processing_run
+  # is nil. Uses update_column per step for crash safety — if the job
+  # dies mid-pipeline, completed step timings are already persisted.
+  # ─────────────────────────────────────────────────────────────
+  def record_timing(step_name, extra: {})
+    return yield unless @processing_run
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    result = yield
+    elapsed_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000).round
+    store_timing(step_name, { duration_ms: elapsed_ms }.merge(extra))
+    result
+  end
+
+  def store_timing(step_name, data)
+    return unless @processing_run
+    current = @processing_run.reload.metadata || {}
+    timings = current["timings"] || {}
+    timings[step_name.to_s] = data
+    current["timings"] = timings
+    @processing_run.update_column(:metadata, current)
+  rescue ActiveRecord::ActiveRecordError => e
+    log_warn "Timing write failed for #{step_name} (non-fatal): #{e.message}"
+  end
+
+  # Batch-write multiple timing entries in one DB write.
+  # Used after parallel futures complete to avoid JSONB race conditions.
+  def store_timing_batch(entries)
+    return unless @processing_run
+    return if entries.blank?
+    current = @processing_run.reload.metadata || {}
+    timings = current["timings"] || {}
+    entries.each { |key, data| timings[key.to_s] = data }
+    current["timings"] = timings
+    @processing_run.update_column(:metadata, current)
+  rescue ActiveRecord::ActiveRecordError => e
+    log_warn "Timing batch write failed (non-fatal): #{e.message}"
   end
 
   # Multi-pass improvement: extract prior generation's self-critique for injection

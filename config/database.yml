@@ -66,6 +66,12 @@ test:
   primary:
     <<: *default
     database: garryslist_test<%= ENV["INSTANCE"] ? "_#{ENV['INSTANCE']}" : "" %>
+    # Prevent tests from hanging forever on lock contention or stuck queries.
+    # Normal test queries finish in <100ms. 30s is generous but catches real hangs.
+    # Without this, a single stuck test blocks the entire suite indefinitely.
+    variables:
+      statement_timeout: '30s'
+      lock_timeout: '10s'
   queue:
     <<: *default
     database: garryslist_test<%= ENV["INSTANCE"] ? "_#{ENV['INSTANCE']}" : "" %>_queue

@@ -37,28 +37,38 @@ class SourceAuditService
       return skip_result("body_too_short")
     end
 
+    timing = {}
+
     # Step 1: Extract unsourced claims
+    t1 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     claims = extract_claims
+    timing[:extract_claims_ms] = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t1) * 1000).round
     log "[SourceAuditService].audit - #{claims.size} unsourced claims found"
 
     if claims.empty?
       return {
         patched_body: @body,
-        audit: { claims_found: 0, claims_sourced: 0, searches_performed: 0, patches: [], warnings: [] }
+        audit: { claims_found: 0, claims_sourced: 0, searches_performed: 0, patches: [], warnings: [], timing: timing }
       }
     end
 
     # Step 2: Search Exa for sources (parallel)
+    t2 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     search_results = search_for_sources(claims)
+    timing[:search_sources_ms] = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t2) * 1000).round
     log "[SourceAuditService].audit - #{search_results.count { |_, v| v.present? }} claims matched"
 
     # Step 3: Propose patches
     matched_claims = claims.select { |c| search_results[c[:factual_core]].present? }
+    t3 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     patches = matched_claims.any? ? propose_patches(matched_claims, search_results) : []
+    timing[:propose_patches_ms] = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t3) * 1000).round
     log "[SourceAuditService].audit - #{patches.size} patches proposed"
 
     # Step 4: Apply patches safely
+    t4 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     patch_result = SafeTextPatcher.apply_patches(@body, patches)
+    timing[:apply_patches_ms] = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t4) * 1000).round
     patched_body = patch_result[:patched_body]
     applied = patch_result[:applied_count]
     log "[SourceAuditService].audit - #{applied}/#{patches.size} patches applied"
@@ -71,7 +81,8 @@ class SourceAuditService
         claims_unverifiable: claims.size - matched_claims.size,
         searches_performed: [claims.size, config[:max_searches]].min,
         patches: patches.select { |p| p[:applied] }.map { |p| { claim: p[:claim], url: p[:url], source_title: p[:source_title], domain: p[:domain] } },
-        warnings: (claims - matched_claims).map { |c| { claim: c[:factual_core], reason: "no_matching_source", priority: c[:priority] } }
+        warnings: (claims - matched_claims).map { |c| { claim: c[:factual_core], reason: "no_matching_source", priority: c[:priority] } },
+        timing: timing
       }
     }
   rescue => e

@@ -147,6 +147,40 @@
     </div>
   <% end %>
 
+  <%# Sub-step Timing (from metadata["timings"]) %>
+  <% waterfall = @processing_run.timing_waterfall %>
+  <% if waterfall.any? %>
+    <div class="admin-card mb-4">
+      <div class="admin-card-header">Sub-step Timing</div>
+      <div class="admin-card-body">
+        <table class="admin-table w-full">
+          <thead>
+            <tr>
+              <th class="text-left">Step</th>
+              <th class="text-right">Duration</th>
+              <th class="text-right">%</th>
+              <th class="w-1/2"></th>
+            </tr>
+          </thead>
+          <tbody>
+            <% waterfall.each do |step| %>
+              <tr>
+                <td><%= step[:name] %></td>
+                <td class="text-right"><%= (step[:duration_ms] / 1000.0).round(1) %>s</td>
+                <td class="text-right"><%= step[:percentage] %>%</td>
+                <td>
+                  <div class="bg-fog-dark/20 rounded h-4 overflow-hidden">
+                    <div class="bg-bridge h-full rounded" style="width: <%= [step[:percentage], 100].min %>%"></div>
+                  </div>
+                </td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  <% end %>
+
   <%# Real-time Telemetry (tool calls) %>
   <% if @processing_run.current_step_detail.present? && @processing_run.current_step_detail.any? %>
     <div class="admin-card mb-4">
