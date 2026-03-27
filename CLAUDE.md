@@ -305,6 +305,7 @@ At Long Mode deactivation (merge, SHORT MODE, or STOP):
 
 **Ruby style: classes encapsulate state, compose via dependency injection.** POODR is the style guide. Code should work in web apps, CLI tools, rake tasks, and other contexts.
 
+- **Domain-appropriate naming** — service objects should use domain language, not generic patterns. Name the class for what it represents (`UserAuditedDeletion`, `AccountMerge`, `PostPublisher`) and the method for what it does (`.destroy`, `.merge`, `.publish`). Avoid `FooService#call` — it obscures the domain. `UserAuditedDeletion.new(user, deleted_by:, reason:).destroy` reads like English and makes the action clear. See [beautifulruby.com/code/service-objects](https://beautifulruby.com/code/service-objects).
 - **Classes encapsulate state** — a class exists to hold configuration, collaborators, or runtime data. If it has zero state (`class << self` with only class methods), make it a module instead.
 - **Compose classes** — pass collaborators in the constructor. `MyService.new(logger:, client:)` not `SomeService.new` hardcoded inside methods. This makes classes testable and reusable in different contexts.
 - **Singletons are fine when simple** — an instance assigned to a class variable (`self.instance = new(...)`) or a module with `extend self` are both OK. Avoid elaborate singleton patterns or global mutable state.

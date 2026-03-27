@@ -1,0 +1,50 @@
+<div class="admin-panel min-h-screen p-6">
+  <div class="mb-4">
+    <%= link_to "← Back to #{@user.display_name}", admin_user_path(@user), class: "text-sm text-slate-500 hover:text-slate-700" %>
+  </div>
+
+  <h1 class="text-xl font-semibold mb-1">Delete Account</h1>
+  <p class="text-sm text-slate-500 mb-6">
+    Permanently delete <strong><%= @user.email_address %></strong> (<%= @user.display_name %>).
+    This is <strong>irreversible</strong>. All admins will be notified.
+  </p>
+
+  <% if @rate_limited %>
+    <div class="card p-4 mb-6" style="background: #FEF3C7; border-color: #F59E0B;">
+      <p class="text-sm" style="color: #92400E;">
+        <strong>Rate limited:</strong> An account was deleted within the last hour. Please wait before deleting another account.
+      </p>
+    </div>
+  <% end %>
+
+  <div class="card p-4 mb-6">
+    <h2 class="text-sm font-medium mb-3">Records to be deleted</h2>
+    <table class="text-sm w-full max-w-md">
+      <tbody>
+        <% @preview.each do |assoc, count| %>
+          <tr class="<%= count > 0 ? '' : 'text-slate-400' %>">
+            <td class="py-1"><%= assoc.to_s.humanize %></td>
+            <td class="py-1 text-right font-mono"><%= count %></td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  </div>
+
+  <%= form_with url: admin_user_deletion_path(@user), method: :post, class: "card p-4" do |f| %>
+    <div class="mb-4">
+      <label class="block text-sm font-medium mb-2">Reason <span class="text-danger">*</span></label>
+      <%= f.select :reason, [
+        ["Select a reason...", ""],
+        ["User request", "user_request"],
+        ["CCPA request", "ccpa_request"],
+        ["Admin cleanup", "admin_cleanup"]
+      ], {}, class: "form-select", required: true %>
+    </div>
+
+    <div class="flex gap-3">
+      <%= f.submit "Delete Account", class: "btn btn-danger", disabled: @rate_limited, data: { confirm: "Are you sure? This cannot be undone." } %>
+      <%= link_to "Cancel", admin_user_path(@user), class: "btn btn-secondary" %>
+    </div>
+  <% end %>
+</div>

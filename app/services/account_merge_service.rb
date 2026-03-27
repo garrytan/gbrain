@@ -100,6 +100,7 @@ class AccountMergeService
     { model: "SpamTest",        fk: :triggered_by_id },
     { model: "UserEmail",       fk: :edited_by_id },
     { model: "User",            fk: :merged_into_id },
+    { model: "UserDeletion",    fk: :deleted_by_id },
   ].freeze
 
   # has_one associations handled with conflict resolution in Phase 2

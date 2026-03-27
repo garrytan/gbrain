@@ -1,0 +1,28 @@
+<div class="admin-panel min-h-screen p-6">
+  <h1 class="text-xl font-semibold mb-6">Account Deletions</h1>
+
+  <% if @deletions.any? %>
+    <table class="w-full text-sm">
+      <thead>
+        <tr class="text-left text-slate-500 border-b">
+          <th class="py-2">Email Hash</th>
+          <th class="py-2">Reason</th>
+          <th class="py-2">Deleted By</th>
+          <th class="py-2">Date</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @deletions.each do |deletion| %>
+          <tr class="border-b border-slate-100">
+            <td class="py-2 font-mono text-xs"><%= deletion.email_hash.first(16) %>...</td>
+            <td class="py-2"><%= deletion.reason&.humanize %></td>
+            <td class="py-2"><%= deletion.deleted_by&.display_name || "System" %></td>
+            <td class="py-2"><%= deletion.created_at.strftime("%Y-%m-%d %H:%M") %></td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  <% else %>
+    <p class="text-slate-500">No accounts have been deleted yet.</p>
+  <% end %>
+</div>

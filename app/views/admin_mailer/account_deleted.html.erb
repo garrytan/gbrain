@@ -1,0 +1,10 @@
+<p>An account has been deleted from Garry's List.</p>
+
+<ul>
+  <li><strong>User:</strong> <%= @deleted_name %> (<%= @deleted_email %>)</li>
+  <li><strong>Reason:</strong> <%= @reason.humanize %></li>
+  <li><strong>Deleted by:</strong> <%= @deleted_by.display_name %> (<%= @deleted_by.email_address %>)</li>
+  <li><strong>Time:</strong> <%= Time.current.strftime("%Y-%m-%d %H:%M:%S %Z") %></li>
+</ul>
+
+<p><%= link_to "View Deletions Log", admin_user_deletions_url %></p>

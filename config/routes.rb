@@ -245,6 +245,7 @@ Rails.application.routes.draw do
     resources :users, only: %i[index show edit update] do
       resources :user_notes, only: %i[index create destroy]
       resources :linked_emails, only: %i[create destroy], controller: "linked_emails"
+      resource :deletion, only: %i[new create], controller: "user_deletions"
       collection do
         get :search
         get :export
@@ -263,6 +264,7 @@ Rails.application.routes.draw do
         post :merge_execute
       end
     end
+    resources :user_deletions, only: %i[index]
     post "stop_impersonating", to: "users#stop_impersonating", as: :stop_impersonating
     resources :comments, only: [:index] do
       member do

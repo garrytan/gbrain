@@ -69,6 +69,7 @@ class AdminAuthorizationCoverageTest < ActiveSupport::TestCase
     Admin::StuckJobsController
     Admin::TakedownsController
     Admin::TeamMembersController
+    Admin::UserDeletionsController
     Admin::UserEmailsController
     Admin::UserMapsController
     Admin::UserNotesController

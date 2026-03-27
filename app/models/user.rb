@@ -50,7 +50,7 @@ class User < ApplicationRecord
   has_many :user_notes, dependent: :destroy
   has_many :authored_notes, class_name: "UserNote", foreign_key: :author_id, dependent: :nullify
   has_many :article_ideas, dependent: :destroy
-  has_many :x_accounts, foreign_key: :writer_id
+  has_many :x_accounts, foreign_key: :writer_id, dependent: :nullify
   has_many :writing_voices, dependent: :destroy
   has_many :writing_contexts, dependent: :destroy
   has_many :voice_lab_runs, dependent: :destroy

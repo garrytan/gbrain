@@ -148,4 +148,17 @@ class AdminMailer < ApplicationMailer
       subject: "New Group Suggestion: #{@suggestion.name}"
     )
   end
+
+  def account_deleted(deleted_email:, deleted_name:, deleted_by:, reason:)
+    @deleted_email = deleted_email
+    @deleted_name = deleted_name
+    @deleted_by = deleted_by
+    @reason = reason
+
+    admins = User.where(admin: true).where.not(email_address: "admin@garryslist.org")
+    mail(
+      to: admins.pluck(:email_address),
+      subject: "Account Deleted: #{deleted_name} (#{reason.humanize})"
+    )
+  end
 end

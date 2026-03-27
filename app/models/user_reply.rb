@@ -21,7 +21,7 @@ class UserReply < ApplicationRecord
     self.user_email_id = val
   end
   has_one :response_email, -> { where.not(status: %w[sent bounced]).order(created_at: :desc) },
-          class_name: "UserEmail", foreign_key: :in_response_to_reply_id
+          class_name: "UserEmail", foreign_key: :in_response_to_reply_id, dependent: :nullify
 
   validates :raw_body, presence: true
   validates :processing_status, inclusion: { in: PROCESSING_STATUSES }
