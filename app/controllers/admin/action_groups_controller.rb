@@ -45,6 +45,17 @@ class Admin::ActionGroupsController < Admin::BaseController
     end
   end
 
+  def reorder
+    ids = params[:ids]
+    return head(:bad_request) unless ids.is_a?(Array) && ids.any?
+
+    values = ids.each_with_index.map { |id, i| "(#{id.to_i}, #{i})" }.join(", ")
+    ActionGroup.connection.execute(
+      "UPDATE action_groups SET position = v.pos FROM (VALUES #{values}) AS v(id, pos) WHERE action_groups.id = v.id"
+    )
+    head :ok
+  end
+
   def destroy
     @action_group = ActionGroup.find(params[:id])
     @action_group.destroy

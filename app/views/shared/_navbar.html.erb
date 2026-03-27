@@ -44,7 +44,7 @@
           <div class="hidden sm:flex items-center <%= compact ? 'gap-4 text-sm' : 'gap-6' %>">
             <%= link_to "Top Stories", stories_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
             <%= link_to "Issues", channels_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
-            <% if FeatureFlag.enabled?(:show_action_groups) %>
+            <% if FeatureFlag.enabled?(:show_action_groups) && (current_user&.member? || current_user&.admin?) %>
               <%= link_to "Action Groups", action_groups_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
             <% end %>
             <% if FeatureFlag.enabled?(:show_political_ai) %>
@@ -120,7 +120,7 @@
         <% if has_invite? %>
           <%= link_to "Top Stories", stories_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
           <%= link_to "Issues", channels_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
-          <% if FeatureFlag.enabled?(:show_action_groups) %>
+          <% if FeatureFlag.enabled?(:show_action_groups) && (current_user&.member? || current_user&.admin?) %>
             <%= link_to "Action Groups", action_groups_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
           <% end %>
           <% if FeatureFlag.enabled?(:show_political_ai) %>

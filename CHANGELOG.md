@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.16.0] - 2026-03-26
+
+### Added
+- **Action Groups value proposition banner** — Dark banner on index page explaining why to join: research, publishing, decision-maker access, and community mobilization.
+- **Admin drag-to-reorder** — Drag-and-drop reordering of action groups in admin panel. Single batched SQL update, replaces manual position number entry.
+
+### Changed
+- **Action Groups navbar link is members-only** — Desktop and mobile nav links hidden from non-members and logged-out users. Only visible to members and admins when feature flag is on.
+
+### Fixed
+- **Duplicate index derivation in image workshop** — Removed dead code block that computed the same index twice in `select_workshop_image`.
+
 ## [1.27.15.0] - 2026-03-26
 
 ### Added

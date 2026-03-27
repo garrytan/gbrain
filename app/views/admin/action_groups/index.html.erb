@@ -28,10 +28,11 @@
             <th></th>
           </tr>
         </thead>
-        <tbody>
+        <tbody data-controller="sortable-list" data-sortable-list-url-value="<%= reorder_admin_action_groups_path %>">
           <% @action_groups.each do |group| %>
-            <tr data-nav-url="<%= admin_action_group_path(group) %>" style="cursor: pointer;" class="hover:bg-gray-50">
+            <tr data-sortable-list-target="item" data-id="<%= group.id %>" data-nav-url="<%= admin_action_group_path(group) %>" style="cursor: pointer;" class="hover:bg-gray-50">
               <td>
+                <span data-drag-handle style="cursor: grab; user-select: none; display: inline-block; padding-right: 8px; color: var(--earth-mid, #4A4840);">⠿</span>
                 <span class="font-medium text-primary"><%= group.emoji %> <%= group.name %></span>
                 <% if group.description.present? %>
                   <p class="text-muted text-xs mt-1"><%= truncate(group.description, length: 80) %></p>
@@ -58,7 +59,7 @@
 <script nonce="<%= content_security_policy_nonce %>">
   document.querySelectorAll('[data-nav-url]').forEach(function(el) {
     el.addEventListener('click', function(e) {
-      if (!e.target.closest('a,button')) window.location = this.dataset.navUrl;
+      if (!e.target.closest('a,button,[data-drag-handle]')) window.location = this.dataset.navUrl;
     });
   });
 </script>

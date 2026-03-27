@@ -99,6 +99,35 @@ class Admin::ActionGroupsControllerTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
   end
 
+  # ── Reorder ──
+
+  test "reorder updates positions" do
+    group_a = action_groups(:fraud_in_california)
+    group_b = action_groups(:housing_reform)
+
+    patch reorder_admin_action_groups_path, params: { ids: [group_b.id, group_a.id] }, as: :json
+    assert_response :ok
+
+    assert_equal 1, group_a.reload.position
+    assert_equal 0, group_b.reload.position
+  end
+
+  test "reorder rejects missing ids" do
+    patch reorder_admin_action_groups_path, params: {}, as: :json
+    assert_response :bad_request
+  end
+
+  test "reorder rejects empty ids" do
+    patch reorder_admin_action_groups_path, params: { ids: [] }, as: :json
+    assert_response :bad_request
+  end
+
+  test "non-admin cannot reorder" do
+    sign_in_as @non_admin
+    patch reorder_admin_action_groups_path, params: { ids: [action_groups(:fraud_in_california).id] }, as: :json
+    assert_redirected_to root_path
+  end
+
   # ── Destroy ──
 
   test "destroy removes group and memberships" do

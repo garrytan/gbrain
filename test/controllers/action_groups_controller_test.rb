@@ -52,6 +52,22 @@ class ActionGroupsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  # ── Navbar link visibility ──
+
+  test "navbar shows action groups link to members when flag is on" do
+    FeatureFlag.find_by(key: "show_action_groups").update!(enabled: true)
+    sign_in_as @member
+    get stories_path
+    assert_match "Action Groups", response.body
+  end
+
+  test "navbar hides action groups link from non-members when flag is on" do
+    FeatureFlag.find_by(key: "show_action_groups").update!(enabled: true)
+    sign_in_as @non_member
+    get stories_path
+    assert_no_match(/Action Groups/, response.body)
+  end
+
   # ── Index ──
 
   test "index shows active groups" do

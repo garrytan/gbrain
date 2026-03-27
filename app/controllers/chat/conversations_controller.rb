@@ -114,8 +114,8 @@ module Chat
 
       # Derive index from media_ids position (don't trust client-supplied index)
       raw_media_ids = workshop["media_ids"] || []
-      derived_index = raw_media_ids.index(media_id)
-      safe_index = derived_index ? derived_index + 1 : index
+      server_index = raw_media_ids.index(media_id)
+      safe_index = server_index ? server_index + 1 : index
 
       # Update working_draft selection state
       workshop["selected_index"] = safe_index

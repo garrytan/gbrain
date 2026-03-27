@@ -553,6 +553,9 @@ Rails.application.routes.draw do
     resources :takedowns, only: [:index, :destroy]
     resources :action_groups do
       resources :topics, controller: "action_group_topics", only: [:destroy]
+      collection do
+        patch :reorder
+      end
     end
     resources :action_group_suggestions, only: [:index] do
       post :approve, on: :member
