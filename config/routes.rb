@@ -153,6 +153,7 @@ Rails.application.routes.draw do
   # Action Groups
   resources :action_groups, only: [:index, :show] do
     post :join, on: :member
+    delete :leave, on: :member
   end
   resources :action_group_suggestions, only: [:create]
   resources :action_group_topics, only: [:create] do

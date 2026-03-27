@@ -206,4 +206,47 @@ class ActionGroupsControllerTest < ActionDispatch::IntegrationTest
     end
     assert_response :success
   end
+
+  # ── Leave ──
+
+  test "member can leave a group they joined" do
+    sign_in_as @member
+    assert_difference "ActionGroupMembership.count", -1 do
+      delete leave_action_group_path(@fraud_group), as: :json
+    end
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert data["success"]
+  end
+
+  test "leave is idempotent when not a member" do
+    sign_in_as @member
+    assert_no_difference "ActionGroupMembership.count" do
+      delete leave_action_group_path(@housing_group), as: :json
+    end
+    assert_response :success
+  end
+
+  test "non-member cannot hit leave endpoint" do
+    sign_in_as @non_member
+    delete leave_action_group_path(@fraud_group), as: :json
+    assert_redirected_to membership_path
+  end
+
+  test "unauthenticated user cannot leave a group" do
+    delete leave_action_group_path(@fraud_group), as: :json
+    assert_response :redirect
+  end
+
+  test "show page displays leave button for members" do
+    sign_in_as @member
+    get action_group_path(@fraud_group)
+    assert_match "Leave", response.body
+  end
+
+  test "show page does not display leave button for non-members" do
+    sign_in_as @member
+    get action_group_path(@housing_group)
+    assert_no_match(/data-action-group-leave/, response.body)
+  end
 end

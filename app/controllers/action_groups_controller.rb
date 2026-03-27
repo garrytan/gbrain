@@ -41,6 +41,13 @@ class ActionGroupsController < ApplicationController
     render json: { success: true }
   end
 
+  def leave
+    @action_group = ActionGroup.active.find(params[:id])
+    membership = current_user.action_group_memberships.find_by(action_group: @action_group)
+    membership&.destroy
+    render json: { success: true }
+  end
+
   private
 
   def require_feature_enabled
