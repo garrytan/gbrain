@@ -73,3 +73,11 @@ kill_timeout = 2760
   cpu_kind = 'performance'
   cpus = 4
   processes = ['worker']
+
+[console]
+  command = '/rails/bin/rails console'
+
+[console.vm]
+  memory = '4gb'
+  cpu_kind = 'performance'
+  cpus = 1
