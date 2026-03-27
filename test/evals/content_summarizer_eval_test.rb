@@ -10,7 +10,7 @@ require_relative "support/eval_cache"
 # They are expensive and slow - only run when actively working on summarization.
 
 class ContentSummarizerEvalTest < ActiveSupport::TestCase
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   def setup
     skip "Set PROMPT_EVAL=1 to run eval tests (uses real API, costs money)" unless ENV["PROMPT_EVAL"]

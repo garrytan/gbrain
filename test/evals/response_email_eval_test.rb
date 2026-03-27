@@ -15,7 +15,7 @@ class ResponseEmailEvalTest < ActiveSupport::TestCase
   $stdout.sync = true
 
   # Response email evals are I/O bound (waiting on Sonnet API), so parallelize aggressively
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   unless ENV["PROMPT_EVAL"] == "1"
     test "response email eval tests skipped without PROMPT_EVAL=1" do

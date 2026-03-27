@@ -12,7 +12,7 @@ require_relative "welcome_email_eval_runner"
 class WelcomeEmailEvalTest < ActiveSupport::TestCase
   $stdout.sync = true
 
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   unless ENV["PROMPT_EVAL"] == "1"
     test "welcome email eval tests skipped without PROMPT_EVAL=1" do

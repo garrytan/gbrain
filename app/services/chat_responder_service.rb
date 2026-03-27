@@ -480,7 +480,7 @@ class ChatResponderService
 
       ## Fact-Check Workflow
       When the admin asks to fact-check (or you detect unchecked claims):
-      1. Call `run_fact_check` — this takes 30-60 seconds and analyzes all claims in the post
+      1. Call `run_fact_check` — this takes 1-2 minutes and analyzes high-priority claims in the post
       2. After completion, iterate through issues one at a time with `review_fact_check_item`:
          - Call with action "next" to show the first/next unreviewed issue
          - Present each item clearly: the claim, evidence, severity, and suggested fix

@@ -8,7 +8,7 @@ require "test_helper"
 class ElectionDedupEvalTest < ActiveSupport::TestCase
   $stdout.sync = true
 
-  parallelize(workers: 1, threshold: 0)
+  parallelize(workers: 1, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   # Fixture groups: pairs/triples of records that ARE duplicates
   DUPLICATE_RACE_FIXTURES = [

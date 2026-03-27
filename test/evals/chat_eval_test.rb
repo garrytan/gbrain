@@ -20,7 +20,7 @@ class ChatEvalTest < ActiveSupport::TestCase
 
   # LLM evals are I/O bound (waiting on API), so parallelize aggressively
   # threshold: 0 means always parallelize, workers: 8 for concurrent API calls
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   # Skip all tests unless PROMPT_EVAL is set
   unless ENV["PROMPT_EVAL"] == "1"

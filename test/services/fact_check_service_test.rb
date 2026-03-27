@@ -139,6 +139,92 @@ class FactCheckServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # TRIAGE (risk tier filtering)
+  # ─────────────────────────────────────────────────────────
+
+  test "triage filters low-risk claims out of blast and auto-verifies them" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+
+    service.stubs(:extract_claims).returns([
+      { id: "claim_1", text: "voted 8-3", category: "statistic", context_sentence: "Board voted 8-3", has_existing_link: false, existing_link_url: "", risk_tier: "high" },
+      { id: "claim_2", text: "$1.4 million", category: "statistic", context_sentence: "Median price $1.4 million", has_existing_link: false, existing_link_url: "", risk_tier: "high" },
+      { id: "claim_3", text: "January 2026", category: "date_timeline", context_sentence: "Passed on January 2026", has_existing_link: false, existing_link_url: "", risk_tier: "medium" },
+      { id: "claim_4", text: "a neighbor called 911", category: "entity", context_sentence: "A neighbor called 911", has_existing_link: false, existing_link_url: "", risk_tier: "low" },
+      { id: "claim_5", text: "San Francisco is in California", category: "entity", context_sentence: "SF is in California", has_existing_link: false, existing_link_url: "", risk_tier: "low" }
+    ])
+    # Only 3 claims (high + medium) should be blasted
+    service.stubs(:parallel_evidence_blast).with { |claims, **_| claims.size == 3 }.returns({
+      "claim_1" => { sources: [], link_status: nil },
+      "claim_2" => { sources: [], link_status: nil },
+      "claim_3" => { sources: [], link_status: nil }
+    })
+    service.stubs(:condense_evidence).returns({})
+    service.stubs(:judge_claims).with { |claims, _, _| claims.size == 3 }.returns([
+      { "id" => "fc_1", "claim_id" => "claim_1", "confidence" => 0.9, "type" => "actionable", "severity" => "red", "category" => "factual_error", "commentary" => "Wrong", "context_sentence" => "Board voted 8-3" },
+      { "id" => "fc_2", "claim_id" => "claim_2", "confidence" => 0.8, "type" => "verified", "severity" => "green", "category" => "unsourced", "commentary" => "OK", "context_sentence" => "Median price" },
+      { "id" => "fc_3", "claim_id" => "claim_3", "confidence" => 0.7, "type" => "advisory", "severity" => "yellow", "category" => "unsourced", "commentary" => "Check date", "context_sentence" => "Passed on January" }
+    ])
+
+    result = service.check
+
+    # Should have 3 judged items + 2 auto-verified
+    assert_equal 5, result["items"].size
+    auto_items = result["items"].select { |i| i["category"] == "auto_verified" }
+    assert_equal 2, auto_items.size
+    auto_items.each do |item|
+      assert_equal "verified", item["type"]
+      assert_equal "green", item["severity"]
+      assert_equal 1.0, item["confidence"]
+    end
+
+    # Tool log should have triage info
+    assert_equal 5, result["tool_log"]["triage"]["total_claims"]
+    assert_equal 3, result["tool_log"]["triage"]["blastable"]
+    assert_equal 2, result["tool_log"]["triage"]["low_risk_auto_verified"]
+  end
+
+  test "triage caps blastable claims at max_claims_per_blast" do
+    @config[:max_claims_per_blast] = 2
+    service = FactCheckService.new(body: @body, mode: :editor)
+
+    claims = (1..5).map do |i|
+      { id: "claim_#{i}", text: "Claim #{i}", category: "statistic", context_sentence: "Context #{i}", has_existing_link: false, existing_link_url: "", risk_tier: "high" }
+    end
+    service.stubs(:extract_claims).returns(claims)
+    # Only 2 claims should be blasted (capped at max_claims_per_blast)
+    service.stubs(:parallel_evidence_blast).with { |c, **_| c.size == 2 }.returns({
+      "claim_1" => { sources: [], link_status: nil },
+      "claim_2" => { sources: [], link_status: nil }
+    })
+    service.stubs(:condense_evidence).returns({})
+    service.stubs(:judge_claims).with { |c, _, _| c.size == 2 }.returns([
+      { "id" => "fc_1", "claim_id" => "claim_1", "confidence" => 0.9, "type" => "verified", "severity" => "green", "category" => "factual_error", "commentary" => "OK", "context_sentence" => "Context 1" }
+    ])
+
+    result = service.check
+    assert result["tool_log"]["triage"]["blastable"] <= 2
+  end
+
+  test "triage defaults missing risk_tier to medium" do
+    service = FactCheckService.new(body: @body, mode: :editor)
+
+    # Simulate LLM not returning risk_tier (defaults to medium)
+    service.stubs(:extract_claims).returns([
+      { id: "claim_1", text: "voted 8-3", category: "statistic", context_sentence: "Board voted 8-3", has_existing_link: false, existing_link_url: "", risk_tier: "medium" }
+    ])
+    service.stubs(:parallel_evidence_blast).returns({ "claim_1" => { sources: [], link_status: nil } })
+    service.stubs(:condense_evidence).returns({})
+    service.stubs(:judge_claims).returns([
+      { "id" => "fc_1", "claim_id" => "claim_1", "confidence" => 0.9, "type" => "verified", "severity" => "green", "category" => "factual_error", "commentary" => "OK", "context_sentence" => "Board voted 8-3" }
+    ])
+
+    result = service.check
+    # Default medium should be blasted (not auto-verified)
+    assert_equal 1, result["tool_log"]["triage"]["blastable"]
+    assert_equal 0, result["tool_log"]["triage"]["low_risk_auto_verified"]
+  end
+
+  # ─────────────────────────────────────────────────────────
   # EXTRACTION (LLM integration)
   # ─────────────────────────────────────────────────────────
 

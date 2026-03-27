@@ -8,7 +8,7 @@ require_relative "support/eval_cache"
 # Run with: PROMPT_EVAL=1 bin/rails test test/evals/media_selection_eval_test.rb
 class MediaSelectionEvalTest < ActiveSupport::TestCase
   # LLM evals are I/O bound (waiting on API), so parallelize aggressively
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   def setup
     skip "PROMPT_EVAL not set" unless ENV["PROMPT_EVAL"]

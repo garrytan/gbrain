@@ -14,7 +14,7 @@ class ScoringEvalTest < ActiveSupport::TestCase
   $stdout.sync = true
 
   # LLM evals are I/O bound (waiting on API), so parallelize aggressively
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   # Skip all tests unless PROMPT_EVAL is set
   unless ENV["PROMPT_EVAL"] == "1"

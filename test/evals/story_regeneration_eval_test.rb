@@ -14,7 +14,7 @@ class StoryRegenerationEvalTest < ActiveSupport::TestCase
   $stdout.sync = true
 
   # Opus regeneration is slow — keep parallelism low
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 3).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 3).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   # Skip all tests unless PROMPT_EVAL is set
   unless ENV["PROMPT_EVAL"] == "1"

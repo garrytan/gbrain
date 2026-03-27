@@ -3,7 +3,7 @@ require "test_helper"
 class ElectionBioEvalTest < ActiveSupport::TestCase
   $stdout.sync = true
 
-  parallelize(workers: 1, threshold: 0)
+  parallelize(workers: 1, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   BALLOTPEDIA_RICH = <<~MD
     ## Jane Rodriguez

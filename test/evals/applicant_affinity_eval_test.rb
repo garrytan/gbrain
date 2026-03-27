@@ -14,7 +14,7 @@ class ApplicantAffinityEvalTest < ActiveSupport::TestCase
   $stdout.sync = true
 
   # LLM evals are I/O bound (waiting on API), so parallelize aggressively
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   unless ENV["PROMPT_EVAL"] == "1"
     test "applicant affinity eval tests skipped without PROMPT_EVAL=1" do

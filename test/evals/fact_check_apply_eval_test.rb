@@ -14,7 +14,7 @@ class FactCheckApplyEvalTest < ActiveSupport::TestCase
   $stdout.sync = true
 
   # Lightweight — 3 cases × ~2 Sonnet calls each. No need for heavy parallelization.
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 3).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 3).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   unless ENV["PROMPT_EVAL"] == "1"
     test "fact check apply eval tests skipped without PROMPT_EVAL=1" do

@@ -20,7 +20,7 @@ class MembershipGateEvalTest < ActiveSupport::TestCase
 
   # Haiku gate calls are fast (~2s). 8 workers keeps the API saturated.
   # Lane system (bin/test-lane) prevents cross-suite DB collisions.
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   unless ENV["PROMPT_EVAL"] == "1"
     test "membership gate eval tests skipped without PROMPT_EVAL=1" do

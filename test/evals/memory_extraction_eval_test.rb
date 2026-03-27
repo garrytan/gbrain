@@ -12,7 +12,7 @@ require_relative "memory_extraction_eval_runner"
 class MemoryExtractionEvalTest < ActiveSupport::TestCase
   $stdout.sync = true
 
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 4).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 4).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   unless ENV["PROMPT_EVAL"] == "1"
     test "memory extraction eval tests skipped without PROMPT_EVAL=1" do

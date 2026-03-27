@@ -8,7 +8,7 @@ require "test_helper"
 class BlockListClassifierEvalTest < ActiveSupport::TestCase
   $stdout.sync = true
 
-  parallelize(workers: 1, threshold: 0)
+  parallelize(workers: 1, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   FIXTURE_ACCOUNTS = [
     { username: "maga_patriot_2024", display_name: "MAGA Mike", bio: "Trump 2024! Stop the steal! America First!", followers: 5200 },

@@ -7,7 +7,7 @@ module PostWriterTools
 
     def self.description
       "Run a comprehensive fact check on the current post. Extracts claims, searches for evidence, " \
-      "and judges each claim's accuracy. Takes 30-60 seconds. After completion, use review_fact_check_item " \
+      "and judges each claim's accuracy. Takes 1-2 minutes. After completion, use review_fact_check_item " \
       "to walk through each issue one at a time with the admin."
     end
 

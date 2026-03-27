@@ -14,7 +14,7 @@ class StoryClusteringEvalTest < ActiveSupport::TestCase
   $stdout.sync = true
 
   # Clustering uses Sonnet (fast, cheap). 5 workers matches 5 cases.
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 5).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 5).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   # Skip all tests unless PROMPT_EVAL is set
   unless ENV["PROMPT_EVAL"] == "1"

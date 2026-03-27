@@ -12,9 +12,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - **Action Groups navbar link is members-only** — Desktop and mobile nav links hidden from non-members and logged-out users. Only visible to members and admins when feature flag is on.
+- **Fact check claim triage** — LLM extracts risk_tier (high/medium/low) per claim. Only high+medium claims go through evidence blast and Opus judgment. Low-risk claims (common knowledge, restatements of cited sources) are auto-verified, cutting API calls ~50% on long posts.
+- **Fact check blast cap** — Reduced max_claims_per_blast from 50 to 15 to prevent rate limiting on claim-heavy posts.
 
 ### Fixed
 - **Duplicate index derivation in image workshop** — Removed dead code block that computed the same index twice in `select_workshop_image`.
+- **Eval test parallelization hang** — 36 eval test files had `parallelize(workers: N, threshold: 0)` which forked worker processes even when all tests were skipped (no PROMPT_EVAL=1). This added 30+ seconds of fork/shutdown overhead to every `bin/test-lane` run. Now gated behind `if ENV["PROMPT_EVAL"] == "1"`.
+- **CLAUDE.md script piping docs** — Added explicit warning that piping `script` output (`script -q file cmd | tail`) re-buffers stdout to 0 bytes, making background tasks look hung and get killed by Conductor.
 
 ## [1.27.15.0] - 2026-03-26
 

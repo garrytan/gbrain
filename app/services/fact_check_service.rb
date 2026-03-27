@@ -2,9 +2,16 @@
 #
 # Pipeline:
 #
-#   Call 1: Opus extracts ALL claims ──────────────── ~15s
+#   Call 1: Opus extracts ALL claims + risk_tier ──── ~15s
 #        │  (extraction prompt includes embedded tweet text if available)
 #        │  Retry once if 0 claims returned (reinforced prompt)
+#        │  Each claim tagged: high/medium/low risk
+#        ▼
+#   Triage gate ─────────────────────────────────── instant
+#   ├─ Keep high + medium risk claims (cap at max_claims_per_blast)
+#   ├─ Auto-verify low risk claims (skip blast/condense/judge)
+#   └─ Prevents 28-claim posts from taking 15+ minutes
+#        │
 #        ▼
 #   Pre-blast tweet fetch ─────────────────────────── ~1-2s
 #   ├─ Scan body for {{tweet:URL}} patterns
@@ -201,21 +208,46 @@ class FactCheckService
     # DEBUG: claims list → @tool_log["claims"], count → @tool_log["claims_extracted"]
     @tool_log["claims_extracted"] = claims.size
     @tool_log["claims"] = claims.map { |c|
-      { "id" => c[:id], "text" => c[:text].truncate(200), "category" => c[:category], "has_link" => c[:has_existing_link] }
+      { "id" => c[:id], "text" => c[:text].truncate(200), "category" => c[:category], "has_link" => c[:has_existing_link], "risk_tier" => c[:risk_tier] }
     }
 
-    # Parallel blast: search for evidence
-    search_count = [claims.size, max_claims_per_blast].min
-    log "[FactCheckService] Parallel blast: searching #{search_count} claims..."
-    emit_progress("Searching evidence for #{search_count} claims...")
-    evidence = parallel_evidence_blast(claims, embedded_tweets: @embedded_tweet_texts)
+    # ─── TRIAGE: prioritize claims by risk tier ───
+    # Only blast high + medium risk claims. Low-risk claims (common knowledge,
+    # restatements of cited sources) are auto-verified without evidence search.
+    # This reduces 28 claims → ~12-15, cutting API calls from 140 → 60-75.
+    blastable = claims.select { |c| c[:risk_tier].in?(%w[high medium]) }
+    low_risk = claims.select { |c| c[:risk_tier] == "low" }
+
+    # Cap blastable claims to prevent Exa rate limiting and excessive API costs
+    if blastable.size > max_claims_per_blast
+      blastable = blastable.first(max_claims_per_blast)
+      log "[FactCheckService] Triage cap: #{claims.size - low_risk.size} high+medium → #{blastable.size} (capped at #{max_claims_per_blast})"
+    end
+
+    # Auto-verify low-risk claims (skip blast/condense/judge)
+    auto_verified = low_risk.map { |c| build_auto_verified_item(c) }
+
+    @tool_log["triage"] = {
+      "total_claims" => claims.size,
+      "blastable" => blastable.size,
+      "low_risk_auto_verified" => low_risk.size,
+      "tiers" => { "high" => claims.count { |c| c[:risk_tier] == "high" },
+                   "medium" => claims.count { |c| c[:risk_tier] == "medium" },
+                   "low" => low_risk.size }
+    }
+    log "[FactCheckService] Triage: #{blastable.size} to blast (#{claims.count { |c| c[:risk_tier] == "high" }} high, #{claims.count { |c| c[:risk_tier] == "medium" }} medium), #{low_risk.size} auto-verified"
+    emit_progress("Checking #{blastable.size} high-priority claims...")
+
+    # Parallel blast: search for evidence (only blastable claims)
+    log "[FactCheckService] Parallel blast: searching #{blastable.size} claims..."
+    evidence = parallel_evidence_blast(blastable, embedded_tweets: @embedded_tweet_texts)
     # DEBUG: per-claim results → @tool_log["evidence_blast"], Exa filtering → diag:{raw,after_blocked,after_dedup,final}
     log "[FactCheckService] Evidence gathered for #{evidence.count { |_, v| v[:sources].present? }} claims"
 
-    # Call 1.5: Haiku condenses evidence
-    log "[FactCheckService] Call 1.5: Haiku condensing evidence..."
+    # Call 1.5: Haiku condenses evidence (only blastable claims)
+    log "[FactCheckService] Call 1.5: Haiku condensing evidence for #{blastable.size} claims..."
     emit_progress("Condensing evidence...")
-    condensed = condense_evidence(claims, evidence)
+    condensed = condense_evidence(blastable, evidence)
     log "[FactCheckService] Condensed #{condensed.size} claim evidence bundles"
 
     # Fallback: if condensation returned empty but blast had evidence, build
@@ -237,15 +269,18 @@ class FactCheckService
         "best_source_title" => v[:best_source_title].presence }
     }
 
-    # Call 2: Opus judges
-    log "[FactCheckService] Call 2: Opus judging #{condensed.size} claims..."
-    emit_progress("Judging #{condensed.size} claims...")
-    items = judge_claims(claims, condensed, evidence)
+    # Call 2: Opus judges (only blastable claims — low-risk already auto-verified)
+    log "[FactCheckService] Call 2: Opus judging #{blastable.size} claims..."
+    emit_progress("Judging #{blastable.size} claims...")
+    items = judge_claims(blastable, condensed, evidence)
     # DEBUG: if 0 items → @tool_log["judgment_empty"], @tool_log["judgment_debug"] (response type + text preview)
     log "[FactCheckService] Produced #{items.size} items"
 
     # Backfill evidence on items where judge left source_url empty
     attach_evidence_to_items(items, evidence, condensed)
+
+    # Merge auto-verified low-risk items into the result
+    items.concat(auto_verified) if auto_verified.any?
 
     # Post-judgment filters: suppress low-quality advisory items
     items = apply_post_judgment_filters(items, claims, condensed)
@@ -305,7 +340,8 @@ class FactCheckService
         category: claim["category"].to_s,
         context_sentence: claim["context_sentence"].to_s,
         has_existing_link: claim["has_existing_link"] == true,
-        existing_link_url: claim["existing_link_url"].to_s
+        existing_link_url: claim["existing_link_url"].to_s,
+        risk_tier: %w[high medium low].include?(claim["risk_tier"]) ? claim["risk_tier"] : "medium"
       }
     end.reject { |c| c[:text].blank? }
   end
@@ -357,7 +393,8 @@ class FactCheckService
         category: claim["category"].to_s,
         context_sentence: claim["context_sentence"].to_s,
         has_existing_link: claim["has_existing_link"] == true,
-        existing_link_url: claim["existing_link_url"].to_s
+        existing_link_url: claim["existing_link_url"].to_s,
+        risk_tier: %w[high medium low].include?(claim["risk_tier"]) ? claim["risk_tier"] : "medium"
       }
     end.reject { |c| c[:text].blank? }
   end
@@ -1073,6 +1110,27 @@ class FactCheckService
   end
 
   # ─────────────────────────────────────────────────────────────
+  # TRIAGE: auto-verified items for low-risk claims
+  # ─────────────────────────────────────────────────────────────
+
+  def build_auto_verified_item(claim)
+    {
+      "id" => "auto_#{claim[:id]}",
+      "claim_id" => claim[:id],
+      "confidence" => 1.0,
+      "type" => "verified",
+      "severity" => "green",
+      "category" => "auto_verified",
+      "commentary" => "Low-risk claim (#{claim[:category]}). Skipped evidence search.",
+      "context_sentence" => claim[:context_sentence],
+      "claim_text" => claim[:text],
+      "current_text" => nil,
+      "proposed_text" => nil,
+      "source_url" => claim[:existing_link_url].presence,
+      "source_title" => nil
+    }
+  end
+
   # RESULT BUILDING
   # ─────────────────────────────────────────────────────────────
 
@@ -1130,6 +1188,14 @@ class FactCheckService
       - The full sentence for context
       - Whether the claim already has a markdown link in the text
       - If it has a link, what URL
+      - A risk_tier assignment:
+        * high: Specific numbers, statistics, dollar amounts, vote tallies, percentages,
+          attributed quotes ("X said Y"), named entities doing specific things.
+          These are claims that could embarrass or create liability if wrong.
+        * medium: Dates, timelines, cause-effect relationships, policy names,
+          general entity references.
+        * low: Common knowledge, restatements of already-cited sources,
+          trivially verifiable facts (e.g., "a neighbor called 911").
       #{tweet_context}
       General opinions ("this policy is bad") do NOT count as claims.
 
@@ -1293,9 +1359,12 @@ class FactCheckService
                 category: { type: "string", enum: %w[statistic date_timeline policy_action attribution entity cause_effect], description: "Claim category" },
                 context_sentence: { type: "string", description: "Full sentence containing the claim" },
                 has_existing_link: { type: "boolean", description: "Whether this claim already has a markdown link" },
-                existing_link_url: { type: "string", description: "URL of existing link, if any" }
+                existing_link_url: { type: "string", description: "URL of existing link, if any" },
+                risk_tier: { type: "string", enum: %w[high medium low],
+                  description: "Risk tier: high = specific numbers/stats/quotes that could be wrong and create liability, " \
+                               "medium = dates/policies/cause-effect, low = common knowledge/restatements of cited sources" }
               },
-              required: %w[text category context_sentence has_existing_link]
+              required: %w[text category context_sentence has_existing_link risk_tier]
             }
           }
         },

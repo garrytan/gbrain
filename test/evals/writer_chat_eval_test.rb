@@ -89,7 +89,7 @@ class WriterChatEvalTest < ActiveSupport::TestCase
 
   # Writer chat tests are faster than post gen (no research phase).
   # 3 workers keeps API utilization high without DB contention.
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 3).to_i, threshold: 0)
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 3).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
   @@results = []
   @@start_time = Time.current
