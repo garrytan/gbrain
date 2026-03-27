@@ -629,8 +629,17 @@ function EventEmailReviewer({
     showActionToast(`Sending ${count} emails...`);
     setLoadingAction('sendQueued');
     try {
-      await apiFetch(sendQueuedUrl, csrfToken, { method: 'POST' });
+      const res = await apiFetch(sendQueuedUrl, csrfToken, { method: 'POST' });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `Server error (${res.status})`);
+      }
       setRun(prev => ({ ...prev, status: 'sending' }));
+    } catch (e) {
+      // Revert optimistic update
+      setEmails(prev => prev.map(em => em.status === 'sending' ? { ...em, status: 'approved' } : em));
+      setRun(prev => ({ ...prev, approved_count: count }));
+      showActionToast(`Error: ${e instanceof Error ? e.message : 'Failed to send'}`);
     } finally {
       setLoadingAction(null);
     }

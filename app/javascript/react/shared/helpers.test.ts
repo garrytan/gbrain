@@ -218,6 +218,7 @@ describe('apiFetch', () => {
     expect(mockFetch).toHaveBeenCalledWith('/api/test', {
       headers: {
         'Content-Type': 'application/json',
+        'Accept': 'application/json',
         'X-CSRF-Token': 'my-csrf-token',
       },
     });
@@ -236,6 +237,7 @@ describe('apiFetch', () => {
       body: '{"a":1}',
       headers: {
         'Content-Type': 'application/json',
+        'Accept': 'application/json',
         'X-CSRF-Token': 'token',
       },
     });

@@ -151,16 +151,7 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Send Queued ───────────────────────────────────────
 
-  test "send_queued enqueues EventEmailRunSendJob" do
-    assert_enqueued_with(job: EventEmailRunSendJob, args: [@run.id]) do
-      post send_queued_admin_event_email_run_path(@event, @run)
-    end
-
-    assert_redirected_to admin_event_email_run_path(@event, @run)
-    assert_match "Sending", flash[:notice]
-  end
-
-  test "send_queued JSON returns status" do
+  test "send_queued marks run as sending and enqueues job" do
     assert_enqueued_with(job: EventEmailRunSendJob, args: [@run.id]) do
       post send_queued_admin_event_email_run_path(@event, @run), as: :json
     end
@@ -168,6 +159,39 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     data = JSON.parse(response.body)
     assert_equal "sending", data["status"]
+
+    @run.reload
+    assert_equal "sending", @run.status
+  end
+
+  test "send_queued HTML redirects after marking sending" do
+    assert_enqueued_with(job: EventEmailRunSendJob, args: [@run.id]) do
+      post send_queued_admin_event_email_run_path(@event, @run)
+    end
+
+    assert_redirected_to admin_event_email_run_path(@event, @run)
+    assert_match "Sending", flash[:notice]
+    @run.reload
+    assert_equal "sending", @run.status
+  end
+
+  test "send_queued returns 422 if run is not ready_for_review" do
+    @run.update!(status: "sent", sent_at: Time.current)
+    post send_queued_admin_event_email_run_path(@event, @run), as: :json
+    assert_response :unprocessable_entity
+    data = JSON.parse(response.body)
+    assert data["error"].present?
+  end
+
+  test "send_queued reverts status if enqueue fails" do
+    EventEmailRunSendJob.stubs(:perform_later).raises(RuntimeError, "queue unavailable")
+
+    assert_raises(RuntimeError) do
+      post send_queued_admin_event_email_run_path(@event, @run), as: :json
+    end
+
+    @run.reload
+    assert_equal "ready_for_review", @run.status
   end
 
   # ─── Retry Failed ──────────────────────────────────────

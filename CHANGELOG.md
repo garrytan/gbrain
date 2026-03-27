@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.17.0] - 2026-03-27
+
+### Fixed
+- **Digest "Send All Queued" silently failing** — Two root causes. First, API calls lacked `Accept: application/json` header and view URLs lacked `format: :json`, so Rails served HTML that the browser's CSP blocked as inline script execution. Second, `send_queued` enqueued the background job without marking the run as "sending" in the DB, so the frontend's immediate status poll saw "ready_for_review" and tore down the progress UI.
+- **SendingProgress premature completion** — The polling component called `onComplete` on the very first non-sending response, with no grace period for slow workers or stale cache. Now requires 3 consecutive non-sending polls before completing. Also fixed `onComplete` clobbering run metadata (frequency, id, etc.) by passing only API response fields instead of merging with existing state.
+- **Silent error swallowing on send failure** — DigestReviewer and EventEmailReviewer now check `res.ok` and show error toasts instead of silently ignoring HTTP errors from the send endpoint.
+
+### Added
+- **1600-email scale test** — DigestSendService test verifies batch sending at production scale (1600 emails) and partial failure handling (150 sent, 50 failed).
+- **Controller guard rails** — `send_queued` now validates run status before sending (returns 422 if not `ready_for_review`), and reverts status to `ready_for_review` if job enqueue fails.
+
 ## [1.27.16.0] - 2026-03-26
 
 ### Added

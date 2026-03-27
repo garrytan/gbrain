@@ -24,10 +24,10 @@
      }.to_json %>"
      data-emails-url="<%= admin_event_email_run_emails_path(@event, @run, format: :json) %>"
      data-status-url="<%= generation_status_admin_event_email_run_path(@event, @run, format: :json) %>"
-     data-send-queued-url="<%= send_queued_admin_event_email_run_path(@event, @run) %>"
-     data-retry-failed-url="<%= retry_failed_admin_event_email_run_path(@event, @run) %>"
-     data-regenerate-url="<%= regenerate_admin_event_email_run_path(@event, @run) %>"
-     data-approve-all-url="<%= approve_all_admin_event_email_run_path(@event, @run) %>"
+     data-send-queued-url="<%= send_queued_admin_event_email_run_path(@event, @run, format: :json) %>"
+     data-retry-failed-url="<%= retry_failed_admin_event_email_run_path(@event, @run, format: :json) %>"
+     data-regenerate-url="<%= regenerate_admin_event_email_run_path(@event, @run, format: :json) %>"
+     data-approve-all-url="<%= approve_all_admin_event_email_run_path(@event, @run, format: :json) %>"
      data-csrf-token="<%= form_authenticity_token %>"
      style="height: 100%;">
 </div>

@@ -39,8 +39,8 @@ async function selectTextAndExpectFlyout(
   await waitForControllerReady(page);
   await expect(async () => {
     await page.evaluate(selectionFn);
-    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 1000 });
-  }).toPass({ timeout: 10000 });
+    await expect(page.locator('[data-draft-review-flyout="true"]')).toBeVisible({ timeout: 2000 });
+  }).toPass({ timeout: 15000 });
 }
 
 test.describe.serial('Draft review', () => {

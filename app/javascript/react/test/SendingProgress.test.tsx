@@ -93,7 +93,7 @@ describe('SendingProgress', () => {
     }, { timeout: 5000 });
   }, 10000);
 
-  it('calls onComplete when status transitions from sending', async () => {
+  it('calls onComplete after grace period when status transitions from sending', async () => {
     const completedStatus = { ...mockRun, status: 'sent', sent_count: 5 };
     apiFetchMock.mockImplementation((url: string) => {
       if (url === '/status.json') {
@@ -113,10 +113,11 @@ describe('SendingProgress', () => {
       />
     );
 
+    // Grace period requires 3 consecutive non-sending polls (3 × 2s = 6s)
     await waitFor(() => {
       expect(onComplete).toHaveBeenCalledWith(expect.objectContaining({ status: 'sent', sent_count: 5 }));
-    }, { timeout: 5000 });
-  }, 10000);
+    }, { timeout: 10000 });
+  }, 15000);
 
   it('shows skipped and failed counts in breakdown', () => {
     const runWithFailures = { ...mockRun, sent_count: 2, skipped_count: 1, failed_count: 1 };

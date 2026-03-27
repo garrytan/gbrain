@@ -103,4 +103,64 @@ class DigestSendServiceTest < ActiveSupport::TestCase
     DigestMailJob.expects(:perform_later).with(email.id).once
     @service.send_single!(email)
   end
+
+  # ─── Scale test: 1600 emails ─────────────────────────────────
+
+  test "sends 1600 emails and marks run as sent" do
+    run = DigestRun.create!(
+      frequency: "daily", status: "ready_for_review", audience: "active",
+      total_count: 1600, generated_count: 1600, approved_count: 1600,
+      sent_count: 0, skipped_count: 0, triggered_by: "manual", post_catalog: []
+    )
+
+    user = users(:verified_user)
+    now = Time.current
+    records = 1600.times.map do
+      {
+        user_id: user.id, digest_run_id: run.id, email_type: "digest",
+        status: "approved", approved_at: now,
+        created_at: now, updated_at: now
+      }
+    end
+    UserEmail.insert_all(records)
+
+    @mock_sender.stubs(:send_batch!).returns({ sent: 1600, failed: 0, skipped: 0, errors: [] })
+
+    service = DigestSendService.new
+    results = service.send_approved!(run)
+
+    run.reload
+    assert_equal "sent", run.status
+    assert_not_nil run.sent_at
+    assert_equal 1600, results[:sent]
+    assert_equal 0, results[:failed]
+  end
+
+  test "handles partial failure in large batch" do
+    run = DigestRun.create!(
+      frequency: "daily", status: "ready_for_review", audience: "active",
+      total_count: 200, generated_count: 200, approved_count: 200,
+      sent_count: 0, skipped_count: 0, triggered_by: "manual", post_catalog: []
+    )
+
+    user = users(:verified_user)
+    now = Time.current
+    records = 200.times.map do
+      {
+        user_id: user.id, digest_run_id: run.id, email_type: "digest",
+        status: "approved", approved_at: now,
+        created_at: now, updated_at: now
+      }
+    end
+    UserEmail.insert_all(records)
+
+    @mock_sender.stubs(:send_batch!).returns({ sent: 150, failed: 50, skipped: 0, errors: [{ chunk: 1, error: "rate limit" }] })
+
+    service = DigestSendService.new
+    results = service.send_approved!(run)
+
+    run.reload
+    assert_equal "failed", run.status
+    assert_equal 50, results[:failed]
+  end
 end

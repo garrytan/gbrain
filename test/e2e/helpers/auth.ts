@@ -9,8 +9,9 @@ export async function signIn(page: Page, email: string, password = 'password') {
   await page.getByLabel('Email').fill(email);
   await page.getByRole('button', { name: 'Continue' }).click();
 
-  // Wait for the password step (Stimulus controller does AJAX check_email)
-  await page.getByLabel('Password').waitFor({ timeout: 5000 });
+  // Wait for the password step (Stimulus controller does AJAX check_email).
+  // 15s timeout: CI servers slow down late in long serial test suites (20+ sign-ins).
+  await page.getByLabel('Password').waitFor({ timeout: 15000 });
   await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
 

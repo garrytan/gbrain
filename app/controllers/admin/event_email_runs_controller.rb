@@ -68,12 +68,20 @@ class Admin::EventEmailRunsController < Admin::BaseController
   end
 
   def send_queued
+    unless @run.status == "ready_for_review"
+      return render json: { error: "Run is not ready to send (status: #{@run.status})" }, status: :unprocessable_entity
+    end
+
+    @run.mark_sending!
     EventEmailRunSendJob.perform_later(@run.id)
 
     respond_to do |format|
       format.json { render json: { status: "sending", sent_count: @run.sent_count } }
       format.html { redirect_to admin_event_email_run_path(@event, @run), notice: "Sending queued emails" }
     end
+  rescue => e
+    @run.update_column(:status, "ready_for_review") if @run.status == "sending"
+    raise
   end
 
   def retry_failed

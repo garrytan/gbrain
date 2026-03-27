@@ -5,6 +5,7 @@ export function apiFetch(url: string, csrfToken: string, options: RequestInit = 
     ...options,
     headers: {
       'Content-Type': 'application/json',
+      'Accept': 'application/json',
       'X-CSRF-Token': csrfToken,
       ...options.headers,
     },

@@ -133,12 +133,57 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
   # Send Queued
   # ============================================
 
-  test "send_queued sends approved emails" do
-    run = digest_runs(:sent_run)
-    post send_queued_admin_digest_path(run), as: :json
+  test "send_queued marks run as sending and enqueues job" do
+    run = digest_runs(:ready_for_review_run)
+    run.digest_emails.where(status: "generated").update_all(status: "approved", approved_at: Time.current)
+
+    assert_enqueued_with(job: DigestSendJob, args: [run.id]) do
+      post send_queued_admin_digest_path(run), as: :json
+    end
+
     assert_response :success
     data = JSON.parse(response.body)
     assert_equal "sending", data["status"]
+
+    # Status is "sending" in DB immediately — no race condition
+    run.reload
+    assert_equal "sending", run.status
+  end
+
+  test "send_queued returns 422 if run is not ready_for_review" do
+    run = digest_runs(:sent_run)
+    post send_queued_admin_digest_path(run), as: :json
+    assert_response :unprocessable_entity
+    data = JSON.parse(response.body)
+    assert data["error"].present?
+  end
+
+  test "send_queued reverts status if enqueue fails" do
+    run = digest_runs(:ready_for_review_run)
+    run.digest_emails.where(status: "generated").update_all(status: "approved", approved_at: Time.current)
+
+    DigestSendJob.stubs(:perform_later).raises(RuntimeError, "queue unavailable")
+
+    assert_raises(RuntimeError) do
+      post send_queued_admin_digest_path(run), as: :json
+    end
+
+    run.reload
+    assert_equal "ready_for_review", run.status
+  end
+
+  test "send_queued then generation_status both return sending" do
+    run = digest_runs(:ready_for_review_run)
+    run.digest_emails.where(status: "generated").update_all(status: "approved", approved_at: Time.current)
+
+    post send_queued_admin_digest_path(run), as: :json
+    assert_response :success
+
+    # The exact sequence the frontend executes — this is what was broken
+    get generation_status_admin_digest_path(run), as: :json
+    assert_response :success
+    status_data = JSON.parse(response.body)
+    assert_equal "sending", status_data["status"]
   end
 
   # ============================================
