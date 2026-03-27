@@ -885,9 +885,17 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     }
   }, [current, loadingAction, reviewUrl, csrfToken]);
 
+  const sendInFlightRef = useRef(false);
+
   const handleSendQueued = useCallback(async () => {
+    if (sendInFlightRef.current) return;
+    sendInFlightRef.current = true;
+
     const count = approvedCount;
-    if (!count || !confirm(`Send ${count} welcome emails?`)) return;
+    if (!count || !confirm(`Send ${count} welcome emails?`)) {
+      sendInFlightRef.current = false;
+      return;
+    }
     // Optimistic: mark approved items as sending in visible list
     setListItems(prev => prev.map(i =>
       i.status === 'approved' ? { ...i, status: 'sending' } : i
@@ -905,6 +913,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
       refreshList();
     } finally {
       setLoadingAction(null);
+      sendInFlightRef.current = false;
     }
   }, [approvedCount, reviewUrl, csrfToken, refreshList]);
 

@@ -55,6 +55,17 @@ class ResendBatchSender
     results = { sent: 0, failed: 0, skipped: email_list.size - sendable.size, errors: [] }
     return results if sendable.empty?
 
+    # Atomically claim emails approved -> sending. UPDATE...RETURNING
+    # guarantees we only get back the IDs THIS caller transitioned.
+    # A concurrent caller gets rows=0 for those same IDs.
+    sendable_ids = sendable.map(&:id)
+    claimed_ids = claim_emails_for_sending!(sendable_ids)
+    unclaimed_count = sendable.size - claimed_ids.size
+    results[:skipped] += unclaimed_count
+    results[:unclaimed] = unclaimed_count
+    sendable = sendable.select { |e| claimed_ids.include?(e.id) }
+    return results if sendable.empty?
+
     # In development, Resend::Batch.send is shimmed by ResendRobot.
     # send_individually! is a fallback for non-Resend delivery methods (e.g. :test).
     unless use_resend_batch?
@@ -72,6 +83,21 @@ class ResendBatchSender
   end
 
   private
+
+  # Atomically transition approved -> sending and return claimed IDs.
+  # Uses UPDATE...RETURNING so only one concurrent caller wins each email.
+  def claim_emails_for_sending!(email_ids)
+    return Set.new if email_ids.empty?
+
+    result = ActiveRecord::Base.connection.execute(
+      UserEmail.sanitize_sql_array([
+        "UPDATE user_emails SET status = 'sending', updated_at = NOW() " \
+        "WHERE id IN (?) AND status = 'approved' RETURNING id",
+        email_ids
+      ])
+    )
+    Set.new(result.map { |row| row["id"] })
+  end
 
   def use_resend_batch?
     ActionMailer::Base.delivery_method == :resend

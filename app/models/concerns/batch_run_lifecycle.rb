@@ -61,6 +61,21 @@ module BatchRunLifecycle
     update!(status: "sending")
   end
 
+  # Atomically transition ready_for_review -> sending.
+  # Returns true if THIS caller won the race, false otherwise.
+  # Uses UPDATE...WHERE so only one concurrent caller succeeds —
+  # PostgreSQL row-level locking guarantees exactly one winner.
+  def claim_for_sending!
+    rows = self.class.where(id: id, status: "ready_for_review")
+                .update_all(status: "sending", updated_at: Time.current)
+    if rows > 0
+      reload
+      true
+    else
+      false
+    end
+  end
+
   def mark_sent!
     update!(status: "sent", sent_at: Time.current)
   end

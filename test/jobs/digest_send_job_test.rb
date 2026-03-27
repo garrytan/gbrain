@@ -92,6 +92,19 @@ class DigestSendJobTest < ActiveSupport::TestCase
     end
   end
 
+  test "with run_id: skips when status is already sent" do
+    run = digest_runs(:sent_run)
+    DigestSendService.any_instance.expects(:send_approved!).never
+    DigestSendJob.perform_now(run.id)
+  end
+
+  test "with run_id: skips when status is failed" do
+    run = digest_runs(:ready_for_review_run)
+    run.update!(status: "failed")
+    DigestSendService.any_instance.expects(:send_approved!).never
+    DigestSendJob.perform_now(run.id)
+  end
+
   # ─── Frequency-scoped cron ─────────────────────────────────────
 
   test "cron with frequency scopes to that frequency" do

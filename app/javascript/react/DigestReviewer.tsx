@@ -968,9 +968,17 @@ function DigestReviewer({
     }
   }, [selectedId, isActionable, currentStatus, csrfToken, emailsUrl]);
 
+  const sendInFlightRef = useRef(false);
+
   const handleSendQueued = async () => {
+    if (sendInFlightRef.current) return;
+    sendInFlightRef.current = true;
+
     const count = approvedCount;
-    if (!count || !confirm(`Send ${count} queued emails?`)) return;
+    if (!count || !confirm(`Send ${count} queued emails?`)) {
+      sendInFlightRef.current = false;
+      return;
+    }
     // Optimistic update FIRST — before the await, so UI updates immediately
     // and no stale detail fetch can overwrite the state
     setEmails(prev => prev.map(e => e.status === 'approved' ? { ...e, status: 'sending' } : e));
@@ -991,6 +999,7 @@ function DigestReviewer({
       showActionToast(`Error: ${e instanceof Error ? e.message : 'Failed to send'}`);
     } finally {
       setLoadingAction(null);
+      sendInFlightRef.current = false;
     }
   };
 

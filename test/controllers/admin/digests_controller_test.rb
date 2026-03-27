@@ -186,6 +186,20 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "sending", status_data["status"]
   end
 
+  test "send_queued twice returns 422 on second call (atomic claim)" do
+    run = digest_runs(:ready_for_review_run)
+    run.digest_emails.where(status: "generated").update_all(status: "approved", approved_at: Time.current)
+
+    post send_queued_admin_digest_path(run), as: :json
+    assert_response :success
+
+    # Second call — run is already "sending"
+    post send_queued_admin_digest_path(run), as: :json
+    assert_response :unprocessable_entity
+    data = JSON.parse(response.body)
+    assert data["error"].include?("not ready to send")
+  end
+
   # ============================================
   # Regenerate
   # ============================================

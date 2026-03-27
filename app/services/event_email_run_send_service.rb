@@ -11,7 +11,14 @@ class EventEmailRunSendService
   def send_approved!(run)
     log "[EventEmailRunSendService].send_approved! - run ##{run.id}"
 
-    run.mark_sending!
+    # If controller already claimed (status=sending), skip re-claim.
+    # If called from another path (status=ready_for_review), claim atomically.
+    if run.status != "sending"
+      unless run.claim_for_sending!
+        log "[EventEmailRunSendService] Run ##{run.id} already claimed (status: #{run.reload.status}), skipping"
+        return { sent: 0, failed: 0, skipped: 0, errors: [] }
+      end
+    end
 
     approved_emails = run.user_emails.where(status: "approved")
     log "[EventEmailRunSendService].send_approved! - #{approved_emails.count} approved emails to send"
@@ -22,6 +29,13 @@ class EventEmailRunSendService
         EventEmailRun.increment_counter(:sent_count, email.event_email_run_id)
       }
     )
+
+    # Skip finalization only when another worker claimed all emails (no-op).
+    # If all emails were filtered (bounced/blocked), that's a completed run.
+    if results[:sent] == 0 && results[:failed] == 0 && results.fetch(:unclaimed, 0) > 0
+      log "[EventEmailRunSendService] All emails claimed by another worker for run ##{run.id}, skipping finalization"
+      return results
+    end
 
     if results[:failed] == 0
       run.mark_sent!

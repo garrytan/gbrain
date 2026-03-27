@@ -11,7 +11,14 @@ class DigestSendService
   def send_approved!(digest_run)
     log "[DigestSendService].send_approved! - run ##{digest_run.id}"
 
-    digest_run.mark_sending!
+    # If controller already claimed (status=sending), skip re-claim.
+    # If called from cron (status=ready_for_review), claim atomically.
+    if digest_run.status != "sending"
+      unless digest_run.claim_for_sending!
+        log "[DigestSendService] Run ##{digest_run.id} already claimed (status: #{digest_run.reload.status}), skipping"
+        return { sent: 0, failed: 0, skipped: 0, errors: [] }
+      end
+    end
 
     approved_emails = digest_run.digest_emails.where(status: "approved")
     log "[DigestSendService].send_approved! - #{approved_emails.count} approved emails to send"
@@ -24,7 +31,13 @@ class DigestSendService
       }
     )
 
-    # Finalize run status based on results
+    # Skip finalization only when another worker claimed all emails (no-op).
+    # If all emails were filtered (bounced/blocked), that's a completed run.
+    if results[:sent] == 0 && results[:failed] == 0 && results.fetch(:unclaimed, 0) > 0
+      log "[DigestSendService] All emails claimed by another worker for run ##{digest_run.id}, skipping finalization"
+      return results
+    end
+
     if results[:failed] == 0
       digest_run.mark_sent!
       log "[DigestSendService].send_approved! - run ##{digest_run.id} marked sent"

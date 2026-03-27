@@ -89,17 +89,32 @@ class Admin::InboxController < Admin::BaseController
   end
 
   # Batch-send all approved responses
+  INBOX_SEND_LOCK_KEY = Zlib.crc32("inbox_send_queued")
+
   def send_queued
-    approved_responses = UserEmail.where(email_type: "response", status: "approved")
-
-    results = ResendBatchSender.new.send_batch!(approved_responses,
-      mailer_method: ->(email) { UserMailer.response(email) },
-      on_sent: ->(email) {
-        email.in_response_to_reply&.update!(inbox_status: "responded")
-      }
+    locked = ActiveRecord::Base.connection.select_value(
+      "SELECT pg_try_advisory_lock(#{INBOX_SEND_LOCK_KEY})"
     )
+    unless locked
+      return render json: { error: "Send already in progress" }, status: :conflict
+    end
 
-    render json: results
+    begin
+      approved_responses = UserEmail.where(email_type: "response", status: "approved")
+
+      results = ResendBatchSender.new.send_batch!(approved_responses,
+        mailer_method: ->(email) { UserMailer.response(email) },
+        on_sent: ->(email) {
+          email.in_response_to_reply&.update!(inbox_status: "responded")
+        }
+      )
+
+      render json: results
+    ensure
+      ActiveRecord::Base.connection.execute(
+        "SELECT pg_advisory_unlock(#{INBOX_SEND_LOCK_KEY})"
+      )
+    end
   end
 
   # Retry all failed responses

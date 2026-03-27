@@ -1220,9 +1220,17 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
     }
   }, [detail, canRegen, responseId, isReminderMode, reminderDraft, csrfToken, detailUrl, selectedId]);
 
+  const sendInFlightRef = useRef(false);
+
   const handleSendQueued = useCallback(async () => {
+    if (sendInFlightRef.current) return;
+    sendInFlightRef.current = true;
+
     const count = approvedCount;
-    if (!count || !confirm(`Send ${count} queued responses?`)) return;
+    if (!count || !confirm(`Send ${count} queued responses?`)) {
+      sendInFlightRef.current = false;
+      return;
+    }
 
     setListItems(prev => prev.map(i =>
       i.status === 'approved' ? { ...i, status: 'sending' } : i
@@ -1247,6 +1255,7 @@ function InboxQueue({ inboxUrl, detailUrl, sendQueuedUrl, retryFailedUrl, articl
       refreshList();
     } finally {
       setLoadingAction(null);
+      sendInFlightRef.current = false;
     }
   }, [approvedCount, sendQueuedUrl, csrfToken, refreshList]);
 

@@ -498,6 +498,46 @@ class ResendBatchSenderTest < ActiveSupport::TestCase
     end
   end
 
+  # ─── Email-level claim (UPDATE...RETURNING) ──────────────────
+
+  test "claim_emails_for_sending! returns claimed IDs" do
+    ids = @emails.map(&:id)
+    claimed = @sender.send(:claim_emails_for_sending!, ids)
+
+    assert_equal Set.new(ids), claimed
+    @emails.each do |email|
+      assert_equal "sending", email.reload.status
+    end
+  end
+
+  test "claim_emails_for_sending! returns empty set for empty list" do
+    claimed = @sender.send(:claim_emails_for_sending!, [])
+    assert_equal Set.new, claimed
+  end
+
+  test "claim_emails_for_sending! skips emails not in approved status" do
+    @emails[0].update!(status: "sent", sent_at: Time.current)
+    @emails[1].update!(status: "sending")
+
+    ids = @emails.map(&:id)
+    claimed = @sender.send(:claim_emails_for_sending!, ids)
+
+    assert_equal 3, claimed.size
+    refute_includes claimed, @emails[0].id
+    refute_includes claimed, @emails[1].id
+  end
+
+  test "send_batch! skips emails already claimed by another process" do
+    # Pre-claim all emails (simulate another process)
+    @emails.each { |e| e.update!(status: "sending") }
+
+    mailer = ->(email) { Mail::Message.new(to: @user.email_address, subject: email.subject) }
+    results = @sender.send_batch!(@emails, mailer_method: mailer)
+
+    assert_equal 0, results[:sent]
+    assert_equal 5, results[:skipped]
+  end
+
   test "retry_failed! with empty scope returns zeros" do
     results = ResendBatchSender.retry_failed!(
       UserEmail.none,

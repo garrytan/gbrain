@@ -88,11 +88,10 @@ class Admin::DigestsController < Admin::BaseController
   end
 
   def send_queued
-    unless @digest_run.status == "ready_for_review"
-      return render json: { error: "Run is not ready to send (status: #{@digest_run.status})" }, status: :unprocessable_entity
+    unless @digest_run.claim_for_sending!
+      return render json: { error: "Run is not ready to send (status: #{@digest_run.reload.status})" }, status: :unprocessable_entity
     end
 
-    @digest_run.mark_sending!
     DigestSendJob.perform_later(@digest_run.id)
 
     respond_to do |format|

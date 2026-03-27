@@ -710,6 +710,18 @@ class Admin::InboxControllerTest < ActionDispatch::IntegrationTest
     assert_equal 0, data["sent"]
   end
 
+  test "send_queued returns 409 when advisory lock is held" do
+    # Simulate another process holding the advisory lock
+    ActiveRecord::Base.connection.stubs(:select_value).with(
+      "SELECT pg_try_advisory_lock(#{Admin::InboxController::INBOX_SEND_LOCK_KEY})"
+    ).returns(false)
+
+    post send_queued_admin_inbox_index_path, as: :json
+    assert_response :conflict
+    data = JSON.parse(response.body)
+    assert_equal "Send already in progress", data["error"]
+  end
+
   # ─── rewrites ──────────────────────────────────────────────────
 
   test "rewrites renders successfully" do

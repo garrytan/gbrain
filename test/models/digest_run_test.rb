@@ -61,6 +61,45 @@ class DigestRunTest < ActiveSupport::TestCase
     assert_includes run.error_message, "Anthropic::APIError: rate_limit"
   end
 
+  # ─── Atomic claim ──────────────────────────────────────────
+
+  test "claim_for_sending! returns true and transitions to sending" do
+    run = digest_runs(:ready_for_review_run)
+    assert run.claim_for_sending!
+    assert_equal "sending", run.status
+  end
+
+  test "claim_for_sending! returns false when status is already sending" do
+    run = digest_runs(:ready_for_review_run)
+    run.update!(status: "sending")
+    refute run.claim_for_sending!
+  end
+
+  test "claim_for_sending! returns false when status is sent" do
+    run = digest_runs(:ready_for_review_run)
+    run.update!(status: "sent", sent_at: Time.current)
+    refute run.claim_for_sending!
+  end
+
+  test "claim_for_sending! returns false when status is pending" do
+    run = digest_runs(:pending_run)
+    refute run.claim_for_sending!
+  end
+
+  test "claim_for_sending! only one of two concurrent callers wins" do
+    run = digest_runs(:ready_for_review_run)
+
+    # Simulate concurrency: both callers load the same record
+    run_copy = DigestRun.find(run.id)
+
+    first = run.claim_for_sending!
+    second = run_copy.claim_for_sending!
+
+    assert first, "First caller should win"
+    refute second, "Second caller should lose"
+    assert_equal "sending", run.reload.status
+  end
+
   # ─── Progress helpers ───────────────────────────────────────
 
   test "generation_progress returns percentage" do

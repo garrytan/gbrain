@@ -105,6 +105,39 @@ class EventEmailRunSendServiceTest < ActiveSupport::TestCase
     assert_equal 0, results[:skipped]
   end
 
+  # ─── Atomic claim: skips when already claimed ─────────────
+
+  test "send_approved! returns empty when run already claimed" do
+    @run.update!(status: "sent", sent_at: Time.current)
+
+    results = @service.send_approved!(@run)
+
+    assert_equal 0, results[:sent]
+    assert_equal 0, results[:failed]
+  end
+
+  # ─── Finalization guard ──────────────────────────────────────
+
+  test "does not finalize when all emails claimed by another worker" do
+    @run.update!(status: "sending")
+    @mock_sender.stubs(:send_batch!).returns({ sent: 0, failed: 0, skipped: 1, unclaimed: 1, errors: [] })
+
+    @service.send_approved!(@run)
+
+    @run.reload
+    assert_equal "sending", @run.status
+  end
+
+  test "finalizes as sent when all emails filtered (bounced)" do
+    @run.update!(status: "sending")
+    @mock_sender.stubs(:send_batch!).returns({ sent: 0, failed: 0, skipped: 1, unclaimed: 0, errors: [] })
+
+    @service.send_approved!(@run)
+
+    @run.reload
+    assert_equal "sent", @run.status
+  end
+
   # ─── send_single! enqueues EventEmailMailJob ──────────────
 
   test "send_single! enqueues EventEmailMailJob" do

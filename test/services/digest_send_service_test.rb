@@ -24,7 +24,7 @@ class DigestSendServiceTest < ActiveSupport::TestCase
   end
 
   test "marks run as sent when all emails are skipped (bounced) with zero failures" do
-    @mock_sender.stubs(:send_batch!).returns({ sent: 0, failed: 0, skipped: 2, errors: [] })
+    @mock_sender.stubs(:send_batch!).returns({ sent: 0, failed: 0, skipped: 2, unclaimed: 0, errors: [] })
 
     @service.send_approved!(@run)
 
@@ -67,19 +67,55 @@ class DigestSendServiceTest < ActiveSupport::TestCase
 
   # ─── Status transition ─────────────────────────────────────────
 
-  test "transitions through sending before finalizing" do
-    statuses = []
-    @run.define_singleton_method(:mark_sending!) do
-      statuses << "mark_sending!"
-      super()
-    end
-
+  test "uses claim_for_sending! when status is ready_for_review" do
     @mock_sender.stubs(:send_batch!).returns({ sent: 2, failed: 0, skipped: 0, errors: [] })
 
     @service.send_approved!(@run)
 
-    assert_includes statuses, "mark_sending!"
     assert_equal "sent", @run.reload.status
+  end
+
+  test "skips claim when already in sending status" do
+    @run.update!(status: "sending")
+    @mock_sender.stubs(:send_batch!).returns({ sent: 2, failed: 0, skipped: 0, errors: [] })
+
+    @service.send_approved!(@run)
+
+    assert_equal "sent", @run.reload.status
+  end
+
+  # ─── Atomic claim: skips when already claimed ─────────────────
+
+  test "returns empty results when run is already claimed by another caller" do
+    @run.update!(status: "sent", sent_at: Time.current)
+
+    results = @service.send_approved!(@run)
+
+    assert_equal 0, results[:sent]
+    assert_equal 0, results[:failed]
+    assert_equal 0, results[:skipped]
+  end
+
+  # ─── Finalization guard: no-op sends don't finalize ───────────
+
+  test "finalizes as sent when all emails are filtered (bounced/blocked)" do
+    @run.update!(status: "sending")
+    @mock_sender.stubs(:send_batch!).returns({ sent: 0, failed: 0, skipped: 2, unclaimed: 0, errors: [] })
+
+    @service.send_approved!(@run)
+
+    @run.reload
+    assert_equal "sent", @run.status, "All-filtered run should finalize as sent"
+  end
+
+  test "does not finalize when all emails claimed by another worker" do
+    @run.update!(status: "sending")
+    @mock_sender.stubs(:send_batch!).returns({ sent: 0, failed: 0, skipped: 2, unclaimed: 2, errors: [] })
+
+    @service.send_approved!(@run)
+
+    @run.reload
+    assert_equal "sending", @run.status, "No-op run should not finalize"
   end
 
   # ─── Returns results ───────────────────────────────────────────

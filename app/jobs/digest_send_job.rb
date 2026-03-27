@@ -24,6 +24,12 @@ class DigestSendJob < ApplicationJob
 
     return unless run
 
+    # Guard: bail if already sent/failed (duplicate job)
+    unless run.status.in?(%w[ready_for_review sending])
+      Rails.logger.info "[DigestSendJob] Run ##{run.id} status is #{run.status}, skipping"
+      return
+    end
+
     Rails.logger.info "[DigestSendJob] Sending run ##{run.id} (#{run.status}), #{run.digest_emails.count} emails"
     DigestSendService.new.send_approved!(run)
   end

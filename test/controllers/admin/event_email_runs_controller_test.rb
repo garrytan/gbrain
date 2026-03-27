@@ -194,6 +194,16 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "ready_for_review", @run.status
   end
 
+  test "send_queued twice returns 422 on second call (atomic claim)" do
+    post send_queued_admin_event_email_run_path(@event, @run), as: :json
+    assert_response :success
+
+    post send_queued_admin_event_email_run_path(@event, @run), as: :json
+    assert_response :unprocessable_entity
+    data = JSON.parse(response.body)
+    assert data["error"].include?("not ready to send")
+  end
+
   # ─── Retry Failed ──────────────────────────────────────
 
   test "retry_failed delegates to ResendBatchSender" do

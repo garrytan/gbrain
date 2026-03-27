@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.18.0] - 2026-03-27
+
+### Fixed
+- **Belt-and-suspenders: prevent email triple-sends** — Production incident sent 4857 emails instead of ~1641 due to TOCTOU race in `send_queued`. Added 5 independent layers of protection: (1) atomic `claim_for_sending!` via `UPDATE...WHERE` so only one concurrent caller wins, (2) status guard in `DigestSendJob` matching existing `EventEmailRunSendJob` pattern, (3) service-level atomic claim + finalization guard preventing no-op workers from prematurely marking runs as sent, (4) per-email `UPDATE...RETURNING` claim in `ResendBatchSender` preventing two batch sends of the same emails, (5) `useRef` guards in all 4 React reviewer components preventing double-clicks before React re-render. Also added `pg_try_advisory_lock` to `InboxController#send_queued` which had zero concurrency protection.
+
 ## [1.27.17.0] - 2026-03-27
 
 ### Fixed
