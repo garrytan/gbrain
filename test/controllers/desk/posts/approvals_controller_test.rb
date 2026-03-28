@@ -14,6 +14,26 @@ class Desk::Posts::ApprovalsControllerTest < ActionDispatch::IntegrationTest
     assert @post.approved_at.present?
   end
 
+  test "create with publish_mode now publishes immediately" do
+    post newsroom_post_approval_path(@newsroom, @post), params: { publish_mode: "now" }
+    assert_response :redirect
+    assert_equal "published", @post.reload.status
+    assert_in_delta Time.current, @post.published_at, 5.seconds
+  end
+
+  test "create with publish_mode schedule sets scheduled status and publish_at" do
+    future_time = 1.week.from_now.beginning_of_hour
+    post newsroom_post_approval_path(@newsroom, @post), params: {
+      publish_mode: "schedule",
+      published_at: future_time.strftime("%Y-%m-%dT%H:%M")
+    }
+    assert_response :redirect
+    @post.reload
+    assert_equal "scheduled", @post.status
+    assert_in_delta future_time, @post.publish_at, 1.minute
+    assert_nil @post.published_at
+  end
+
   test "destroy unapproves the post" do
     @post.update!(status: "published", published_at: Time.current, approved_at: Time.current)
     delete newsroom_post_approval_path(@post)

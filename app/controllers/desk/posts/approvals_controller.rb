@@ -3,19 +3,51 @@ module Desk
     class ApprovalsController < Desk::BaseController
       permit roles: [:editor, :admin]
       before_action :set_post
-      after_action :bust_nav_cache
+      after_action :bust_nav_cache, only: [:create, :destroy]
+
+      def show
+        # Success confirmation after publishing
+        @is_scheduled = params[:scheduled].present?
+        @publish_time = if @is_scheduled
+          Time.zone.parse(params[:scheduled])
+        elsif params[:published].present?
+          Time.zone.parse(params[:published])
+        else
+          @post.published_at || Time.current
+        end
+      end
+
+      def new
+        # Confirmation page before publishing
+      end
+
+      def edit
+        # Confirmation page before unpublishing
+      end
 
       def create
-        @post.update!(
-          status: "published",
-          published_at: Time.current,
-          approved_at: Time.current,
-          approved_by: current_user
-        )
+        # If publish_mode is "now" or not set, publish immediately
+        # If publish_mode is "schedule", use the provided datetime
+        is_scheduled = params[:publish_mode] == "schedule" && params[:published_at].present?
 
-        respond_to do |format|
-          format.turbo_stream { render turbo_stream: turbo_stream.remove("post_row_#{@post.id}") }
-          format.html { redirect_back fallback_location: pending_newsroom_posts_path, notice: "Post published!" }
+        if is_scheduled
+          schedule_time = Time.zone.parse(params[:published_at])
+          @post.update!(
+            status: "scheduled",
+            publish_at: schedule_time,
+            approved_at: Time.current,
+            approved_by: current_user
+          )
+          redirect_to newsroom_post_approval_path(@newsroom, @post, scheduled: schedule_time.iso8601), status: :see_other
+        else
+          publish_time = Time.current
+          @post.update!(
+            status: "published",
+            published_at: publish_time,
+            approved_at: Time.current,
+            approved_by: current_user
+          )
+          redirect_to newsroom_post_approval_path(@newsroom, @post, published: publish_time.iso8601), status: :see_other
         end
       end
 
@@ -29,7 +61,7 @@ module Desk
 
         respond_to do |format|
           format.turbo_stream
-          format.html { redirect_back fallback_location: newsroom_post_path(@post), notice: "Post unapproved" }
+          format.html { redirect_back fallback_location: edit_newsroom_post_path(@newsroom, @post), notice: "Post unpublished", status: :see_other }
         end
       end
     end

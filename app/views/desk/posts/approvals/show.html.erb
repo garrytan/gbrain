@@ -8,9 +8,9 @@
 
     <h1 class="text-2xl font-semibold text-earth-dark mb-2">
       <% if @is_scheduled %>
-        Scheduled for <%= @publish_at.strftime("%B %d at %l:%M %p") %>
+        Scheduled for <%= @publish_time.strftime("%B %d at %l:%M %p") %>
       <% else %>
-        Published at <%= @post.published_at.strftime("%l:%M %p") %>
+        Published at <%= @publish_time.strftime("%l:%M %p") %>
       <% end %>
     </h1>
 

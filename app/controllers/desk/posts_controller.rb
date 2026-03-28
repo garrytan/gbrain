@@ -206,7 +206,7 @@ class Desk::PostsController < Desk::BaseController
   end
 
   def pending_filtered_posts
-    posts = posts_scope.pending_review.newest_first.includes(:author, :content_bundle, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.pending_review.or(posts_scope.scheduled).newest_first.includes(:author, :content_bundle, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
 
     if params[:author_id].present?
       @author_filter = User.find_by(id: params[:author_id])
@@ -226,7 +226,7 @@ class Desk::PostsController < Desk::BaseController
       end
     end
 
-    base = posts_scope.pending_review
+    base = posts_scope.pending_review.or(posts_scope.scheduled)
     base = base.where(author_id: @author_filter.id) if @author_filter
     @filter_counts = base.group(:generation_tier).count
     @filter_counts["all"] = base.count
