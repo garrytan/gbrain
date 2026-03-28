@@ -249,6 +249,35 @@ class AccountMergeServiceTest < ActiveSupport::TestCase
     assert_equal "target.png", @target.avatar.filename.to_s
   end
 
+  # ─── Phase 2: Phone number resolution ─────────────────────
+
+  test "transfers phone number from source when target has none" do
+    @source.update_columns(phone_number: "5551234567")
+    @target.update_columns(phone_number: nil)
+
+    build_service.execute!
+
+    assert_equal "5551234567", @target.reload.phone_number
+  end
+
+  test "keeps target phone number when both exist" do
+    @source.update_columns(phone_number: "5551234567")
+    @target.update_columns(phone_number: "9998887777")
+
+    build_service.execute!
+
+    assert_equal "9998887777", @target.reload.phone_number
+  end
+
+  test "handles merge when neither user has phone number" do
+    @source.update_columns(phone_number: nil)
+    @target.update_columns(phone_number: nil)
+
+    build_service.execute!
+
+    assert_nil @target.reload.phone_number
+  end
+
   # ─── Phase 3: Dedup transfer ───────────────────────────────
 
   test "dedup transfer removes duplicates and transfers remaining" do

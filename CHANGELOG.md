@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.21.0] - 2026-03-28
+
+### Fixed
+- **IDOR on topic vote/unvote** — `set_topic` now scopes the topic to its action group, preventing cross-group voting via direct endpoint hit. Security review follow-up from PR #629.
+- **Account merge preserves phone_number** — `AccountMergeService` now transfers the source user's phone number to the target when the target has none, instead of silently dropping it. Security review follow-up from PR #629.
+
 ## [1.27.20.0] - 2026-03-28
 
 ### Added

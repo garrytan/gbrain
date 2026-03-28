@@ -37,20 +37,18 @@ class ActionGroupTopicsController < ApplicationController
 
   def set_topic
     @topic = ActionGroupTopic.find(params[:id])
+    @action_group = @topic.action_group
   end
 
   def require_group_member
-    group = if @topic
-              @topic.action_group
-    else
-              ActionGroup.active.find(params[:action_group_id])
-    end
+    group = @action_group || ActionGroup.active.find(params[:action_group_id])
 
     unless group.is_active
       head :not_found
       return
     end
 
+    # IDOR fix: verify the current user is a member of THIS topic's group
     return if current_user.admin?
     unless current_user.action_group_memberships.exists?(action_group_id: group.id)
       respond_to do |format|

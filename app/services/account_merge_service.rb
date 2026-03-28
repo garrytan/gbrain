@@ -180,6 +180,7 @@ class AccountMergeService
       resolve_applicant_screening!(effective_keeper)
       resolve_political_profile!
       resolve_avatar!
+      resolve_phone_number!
       log_phase(2, "Resolved has_one conflicts")
 
       # Phase 3: Dedup + transfer (simple unique constraints)
@@ -360,6 +361,11 @@ class AccountMergeService
     else
       source_attachment.update!(record_id: target_user.id)
     end
+  end
+
+  def resolve_phone_number!
+    return unless source_user.phone_number.present? && target_user.phone_number.blank?
+    target_user.update_columns(phone_number: source_user.phone_number)
   end
 
   # ─── Phase 3: Dedup + transfer ─────────────────────────────────────

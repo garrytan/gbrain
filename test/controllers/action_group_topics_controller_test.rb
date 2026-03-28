@@ -88,6 +88,24 @@ class ActionGroupTopicsControllerTest < ActionDispatch::IntegrationTest
     assert_response :forbidden
   end
 
+  # ── IDOR prevention (security) ──
+
+  test "member of one group cannot vote on another group's topic" do
+    # @other_member is a GL member but not in fraud_in_california
+    # This is the IDOR scenario: cross-group voting via direct endpoint hit
+    sign_in_as @other_member
+    assert_no_difference "ActionGroupTopicVote.count" do
+      post vote_action_group_topic_path(@calpers_topic), as: :json
+    end
+    assert_response :forbidden
+  end
+
+  test "member of one group cannot unvote on another group's topic" do
+    sign_in_as @other_member
+    delete unvote_action_group_topic_path(@calpers_topic), as: :json
+    assert_response :forbidden
+  end
+
   # ── Unvote ──
 
   test "group member can unvote" do
