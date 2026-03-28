@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.22.0] - 2026-03-28
+
+### Changed
+- **Extract block cascade logic to UserBlockCascade service** — Moved ~70 lines of device/IP cascade logic from `Admin::UsersController#block` and `#unblock` into `UserBlockCascade` service class. Controller now delegates to `UserBlockCascade.new(user, blocked_by: admin).block` / `.unblock`. 16 new service-level unit tests (including audit event coverage). Controller tests thinned to HTTP-level concerns. No behavior change.
+
 ## [1.27.21.0] - 2026-03-28
 
 ### Fixed

@@ -291,90 +291,21 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────
-  # Block / Unblock — Device + IP cascade
+  # Block / Unblock — controller wiring + HTTP concerns
+  # Edge cases tested in UserBlockCascadeTest
   # ─────────────────────────────────────────────────
 
-  test "block action creates device blocks for user's devices" do
+  test "block action cascades device and IP blocks via service" do
     user = users(:regular_user)
-    # regular_user has device sighting on device_one via fixture
-    device = device_fingerprints(:device_one)
+    user.update_columns(registration_ip: "198.51.100.1")
 
     assert_difference "DeviceBlock.count", 1 do
       post block_admin_user_path(user)
     end
 
-    db = DeviceBlock.find_by(device_id: device.device_id, blocked_user_id: user.id)
-    assert db, "Should create a DeviceBlock linked to the blocked user"
-    assert_equal "block", db.block_type
-    assert_equal @admin, db.blocked_by
-    assert_includes db.reason, user.email_address
-  end
-
-  test "block action skips already-blocked devices" do
-    user = users(:regular_user)
-    device = device_fingerprints(:device_one)
-    DeviceBlock.create!(device_id: device.device_id, block_type: :block, reason: "pre-existing", blocked_by: @admin)
-
-    assert_no_difference "DeviceBlock.count" do
-      post block_admin_user_path(user)
-    end
-
-    assert user.reload.blocked?, "User should still be blocked even if device was already blocked"
-  end
-
-  test "block action handles user with no devices" do
-    user = users(:applicant_user)
-    assert user.device_fingerprints.empty?
-
-    assert_no_difference "DeviceBlock.count" do
-      post block_admin_user_path(user)
-    end
-
     assert user.reload.blocked?
-  end
-
-  test "block action creates IP blocks for user's known IPs" do
-    user = users(:regular_user)
-    user.update_columns(registration_ip: "198.51.100.1", last_sign_in_ip: "198.51.100.2")
-
-    assert_difference "IpBlock.count", 2 do
-      post block_admin_user_path(user)
-    end
-
     assert IpBlock.find_by(ip_cidr: "198.51.100.1", blocked_user_id: user.id)
-    assert IpBlock.find_by(ip_cidr: "198.51.100.2", blocked_user_id: user.id)
-  end
-
-  test "block action skips already-blocked IPs" do
-    user = users(:regular_user)
-    user.update_columns(registration_ip: "198.51.100.1")
-    IpBlock.create!(ip_cidr: "198.51.100.1", block_type: :block, reason: "pre-existing", blocked_by: @admin)
-
-    assert_no_difference "IpBlock.count" do
-      post block_admin_user_path(user)
-    end
-
-    assert user.reload.blocked?
-  end
-
-  test "block action deduplicates IPs" do
-    user = users(:regular_user)
-    user.update_columns(registration_ip: "198.51.100.1", last_sign_in_ip: "198.51.100.1")
-
-    assert_difference "IpBlock.count", 1 do
-      post block_admin_user_path(user)
-    end
-  end
-
-  test "block action handles private IP gracefully" do
-    user = users(:regular_user)
-    user.update_columns(registration_ip: "192.168.1.1", last_sign_in_ip: nil)
-
-    assert_no_difference "IpBlock.count" do
-      post block_admin_user_path(user)
-    end
-
-    assert user.reload.blocked?, "User should still be blocked even with private IP"
+    assert_redirected_to admin_user_path(user)
   end
 
   test "block flash message includes cascade counts" do
@@ -387,92 +318,16 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
     assert_match(/1 IP\(s\) blocked/, flash[:notice])
   end
 
-  test "unblock action removes device blocks created by user block" do
+  test "unblock action cleans up cascade blocks via service" do
     user = users(:regular_user)
     post block_admin_user_path(user)
     assert DeviceBlock.where(blocked_user_id: user.id).exists?
 
     post unblock_admin_user_path(user)
+
     assert_not DeviceBlock.where(blocked_user_id: user.id).exists?
-  end
-
-  test "unblock action removes IP blocks created by user block" do
-    user = users(:regular_user)
-    user.update_columns(registration_ip: "198.51.100.1")
-    post block_admin_user_path(user)
-    assert IpBlock.where(blocked_user_id: user.id).exists?
-
-    post unblock_admin_user_path(user)
-    assert_not IpBlock.where(blocked_user_id: user.id).exists?
-  end
-
-  test "unblock action preserves manually created device blocks" do
-    user = users(:regular_user)
-    device = device_fingerprints(:device_one)
-    manual_block = DeviceBlock.create!(device_id: device.device_id, block_type: :block, reason: "manual", blocked_by: @admin)
-
-    # Block and unblock user — manual block should survive
-    post block_admin_user_path(user)
-    post unblock_admin_user_path(user)
-
-    assert DeviceBlock.exists?(manual_block.id), "Manual device block should not be removed by unblock"
-  end
-
-  test "unblock action preserves manually created IP blocks" do
-    user = users(:regular_user)
-    user.update_columns(registration_ip: "198.51.100.1")
-    manual_block = IpBlock.create!(ip_cidr: "198.51.100.1", block_type: :block, reason: "manual", blocked_by: @admin)
-
-    # Block will skip this IP (already blocked), unblock should not remove it
-    post block_admin_user_path(user)
-    post unblock_admin_user_path(user)
-
-    assert IpBlock.exists?(manual_block.id), "Manual IP block should not be removed by unblock"
-  end
-
-  test "unblock re-attributes shared device block to other blocked user" do
-    user_a = users(:regular_user)
-    user_b = users(:applicant_user)
-
-    # Both users share device_one (user_a already has sighting via fixture)
-    DeviceSighting.create!(device_fingerprint: device_fingerprints(:device_one), user: user_b, ip_address: "203.0.113.50")
-
-    # Block user A — creates device block pointing to A
-    post block_admin_user_path(user_a)
-    db = DeviceBlock.find_by(blocked_user_id: user_a.id)
-    assert db
-
-    # Block user B — device already blocked (RecordNotUnique), so B has no device block
-    post block_admin_user_path(user_b)
-
-    # Unblock user A — device block should be re-attributed to B (who is still blocked)
-    post unblock_admin_user_path(user_a)
-
-    db.reload
-    assert_equal user_b.id, db.blocked_user_id, "Device block should be re-attributed to other blocked user"
-  end
-
-  test "unblock re-attributes shared IP block to other blocked user" do
-    user_a = users(:regular_user)
-    user_b = users(:applicant_user)
-
-    # Both users share the same IP
-    user_a.update_columns(registration_ip: "198.51.100.50")
-    user_b.update_columns(registration_ip: "198.51.100.50")
-
-    # Block user A — creates IP block pointing to A
-    post block_admin_user_path(user_a)
-    ib = IpBlock.find_by(blocked_user_id: user_a.id, ip_cidr: "198.51.100.50")
-    assert ib
-
-    # Block user B — IP already blocked (RecordNotUnique), so B has no IP block
-    post block_admin_user_path(user_b)
-
-    # Unblock user A — IP block should be re-attributed to B
-    post unblock_admin_user_path(user_a)
-
-    ib.reload
-    assert_equal user_b.id, ib.blocked_user_id, "IP block should be re-attributed to other blocked user"
+    assert_not user.reload.blocked?
+    assert_redirected_to admin_user_path(user)
   end
 
   test "show page renders UserNotesWidget mount div" do
