@@ -29,6 +29,8 @@ Prompt changes that skip evals break production writing quality. This has happen
 
 **After running evals — read the "MANDATORY: Eval Analysis Workflow" section in [docs/EVALS.md](docs/EVALS.md).** Every eval run requires a fulsome analysis: input/output diff, per-case score comparison, rating, and next steps. Never just report pass/fail counts.
 
+**NEVER upload images, screenshots, code, or any data to third-party services** (imgur, freeimage.host, pastebin, gist.github.com, etc.). This repo is private. Screenshots may contain user data, internal URLs, or proprietary UI. If images need to be shared in a PR, tell the user to drag-drop them via the GitHub web interface — that's the only approved method.
+
 ## Reference Docs — MANDATORY
 
 **STOP. Before writing code, read the relevant doc below using the Read tool.** These docs contain rules that prevent production bugs. You MUST NOT skip this step — the docs contain mandatory checklists, stubbing patterns, and safety rules that are NOT in this file. Reading the code alone is not enough.
