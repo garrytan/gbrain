@@ -1,0 +1,17 @@
+<%# Posts scope tabs - YouTube style filter pills %>
+<% tabs = [
+  { name: "Pending", path: pending_newsrooms_posts_path(@newsroom), scope: "pending" },
+  { name: "Published", path: published_newsrooms_posts_path(@newsroom), scope: "published" },
+  { name: "All", path: newsrooms_posts_path(@newsroom), scope: "index" },
+  { name: "Rejected", path: rejected_newsrooms_posts_path(@newsroom), scope: "rejected" },
+  { name: "Archived", path: archived_newsrooms_posts_path(@newsroom), scope: "archived" },
+  { name: "Failed", path: generating_failed_newsrooms_posts_path(@newsroom), scope: "generating_failed" }
+] %>
+<nav class="flex flex-wrap gap-2 mb-4">
+  <% tabs.each do |tab| %>
+    <% active = (action_name == tab[:scope]) %>
+    <%= link_to tab[:name], tab[:path],
+        class: "px-3 py-1.5 text-sm rounded-full transition-colors #{active ? 'bg-bridge text-white' : 'bg-fog hover:bg-fog-dark text-earth'}",
+        data: { turbo_frame: "main_content" } %>
+  <% end %>
+</nav>

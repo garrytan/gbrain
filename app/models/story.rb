@@ -51,7 +51,15 @@ class Story < ApplicationRecord
 
   STATUSES = %w[draft published archived on_deck].freeze
 
+  belongs_to :newsroom
   belongs_to :representative_post, class_name: "Post", optional: true
+
+  # Default newsroom for backwards compatibility during multi-tenancy migration
+  before_validation :set_default_newsroom, on: :create
+
+  def set_default_newsroom
+    self.newsroom ||= Newsroom.first
+  end
   has_many :story_posts, dependent: :destroy
   has_many :posts, through: :story_posts
   has_many :story_channels, dependent: :destroy

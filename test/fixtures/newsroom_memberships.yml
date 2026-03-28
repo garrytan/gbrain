@@ -18,3 +18,8 @@ garry_ra_owner:
   user: garry_tan
   newsroom: root_access
   role: admin
+
+editor_gl:
+  user: verified_user
+  newsroom: garrys_list
+  role: editor

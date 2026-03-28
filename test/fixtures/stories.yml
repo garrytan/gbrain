@@ -1,4 +1,5 @@
 wealth_tax:
+  newsroom: garrys_list
   title: "California Wealth Tax Will Destroy the Golden Goose"
   tldr: "Sacramento proposed wealth tax would be the first of its kind in the nation."
   status: published
@@ -6,6 +7,7 @@ wealth_tax:
   latest_post_at: <%= 1.day.ago.to_fs(:db) %>
 
 mahan_governor:
+  newsroom: garrys_list
   title: "Matt Mahan: The Governor California Needs"
   tldr: "San Jose's mayor is building a record that could reshape California politics."
   status: draft
@@ -13,6 +15,7 @@ mahan_governor:
   latest_post_at: <%= 2.days.ago.to_fs(:db) %>
 
 archived_story:
+  newsroom: garrys_list
   title: "SFUSD Budget Crisis"
   tldr: "San Francisco Unified is hemorrhaging cash while students suffer."
   status: archived

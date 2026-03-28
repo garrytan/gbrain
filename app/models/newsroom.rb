@@ -17,12 +17,21 @@ class Newsroom < ApplicationRecord
   # outlet_module: string.
 
   has_many :newsroom_memberships, dependent: :destroy
+  has_many :newsroom_invitations, dependent: :destroy
   has_many :members, through: :newsroom_memberships, source: :user
   has_many :posts
+  has_many :channels
+  has_many :content_bundles
+  has_many :stories
 
   validates :name, presence: true
   validates :slug, presence: true, uniqueness: true
   validates :outlet_module, presence: true, uniqueness: true
+
+  # URL param uses slug for friendly URLs like /newsroom/garrys-list/posts
+  def to_param
+    slug
+  end
 
   def outlet
     Outlets::Hosted.for_outlet(outlet_module)

@@ -16,6 +16,8 @@ class Channel < ApplicationRecord
   # summary_generation_status: string (nullable).
   # summary_generation_started_at: datetime (nullable).
 
+  belongs_to :newsroom, optional: true
+
   has_many :post_classifications, dependent: :destroy
   has_many :posts, through: :post_classifications
   has_many :user_channel_preferences, dependent: :destroy

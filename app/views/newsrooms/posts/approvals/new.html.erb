@@ -1,0 +1,54 @@
+<%= turbo_frame_tag "main_content" do %>
+  <div class="max-w-lg mx-auto mt-12 p-6">
+    <h1 class="text-xl font-semibold text-earth-dark mb-2">Publish Post</h1>
+    <p class="text-earth mb-6">"<%= @post.title %>"</p>
+
+    <%= form_with url: newsrooms_post_approval_path(@newsroom, @post), method: :post, data: { controller: "publish-mode" } do |form| %>
+      <div class="space-y-3 mb-6">
+        <%# Option 1: Publish Now %>
+        <label class="block cursor-pointer">
+          <div class="flex items-start gap-3 p-4 rounded border transition-colors"
+               style="border-color: var(--fog-dark);"
+               data-publish-mode-target="option"
+               data-mode="now">
+            <%= form.radio_button :publish_mode, "now", checked: true, class: "mt-1", data: { action: "change->publish-mode#toggle", publish_mode_target: "radio" } %>
+            <div>
+              <div class="font-medium" style="color: var(--earth-dark);">Publish now</div>
+              <div class="text-sm" style="color: var(--hills);">Post goes live immediately</div>
+            </div>
+          </div>
+        </label>
+
+        <%# Option 2: Schedule %>
+        <label class="block cursor-pointer">
+          <div class="flex items-start gap-3 p-4 rounded border transition-colors"
+               style="border-color: var(--fog-dark);"
+               data-publish-mode-target="option"
+               data-mode="schedule">
+            <%= form.radio_button :publish_mode, "schedule", class: "mt-1", data: { action: "change->publish-mode#toggle", publish_mode_target: "radio" } %>
+            <div class="flex-1">
+              <div class="font-medium" style="color: var(--earth-dark);">Schedule for later</div>
+              <div class="text-sm mb-2" style="color: var(--hills);">Choose when to publish</div>
+              <%= form.datetime_local_field :published_at,
+                  value: (Time.current + 1.hour).strftime("%Y-%m-%dT%H:%M"),
+                  class: "w-full px-3 py-2 text-sm rounded border bg-white",
+                  style: "border-color: var(--fog-dark); color: var(--earth-dark);",
+                  disabled: true,
+                  data: { publish_mode_target: "scheduler" } %>
+            </div>
+          </div>
+        </label>
+      </div>
+
+      <div class="flex gap-3">
+        <%= form.submit "Publish",
+            class: "px-4 py-2 bg-bridge text-white rounded hover:bg-bridge-dark transition-colors cursor-pointer",
+            data: { publish_mode_target: "button" } %>
+
+        <%= link_to "Cancel",
+            edit_newsrooms_post_path(@newsroom, @post),
+            class: "px-4 py-2 bg-fog text-earth rounded hover:bg-fog-dark transition-colors" %>
+      </div>
+    <% end %>
+  </div>
+<% end %>

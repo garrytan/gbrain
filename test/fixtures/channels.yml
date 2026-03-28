@@ -1,6 +1,7 @@
 # Channel fixtures
 
 housing:
+  newsroom: garrys_list
   channel_type: issue
   name: housing
   display_name: "Housing & YIMBY"
@@ -11,6 +12,7 @@ housing:
   position: 1
 
 public_safety:
+  newsroom: garrys_list
   channel_type: issue
   name: public_safety
   display_name: "Public Safety & Policing"
@@ -21,6 +23,7 @@ public_safety:
   position: 2
 
 criminal_justice:
+  newsroom: garrys_list
   channel_type: issue
   name: criminal_justice
   display_name: "Criminal Justice"
@@ -31,6 +34,7 @@ criminal_justice:
   position: 3
 
 merit_excellence:
+  newsroom: garrys_list
   channel_type: issue
   name: merit_excellence
   display_name: "Merit & Excellence"
@@ -41,6 +45,7 @@ merit_excellence:
   position: 4
 
 techno_optimism:
+  newsroom: garrys_list
   channel_type: issue
   name: techno_optimism
   display_name: "Techno-Optimism & Innovation"
@@ -51,6 +56,7 @@ techno_optimism:
   position: 5
 
 uncategorized:
+  newsroom: garrys_list
   channel_type: issue
   name: uncategorized
   display_name: "Uncategorized"
@@ -61,6 +67,7 @@ uncategorized:
   position: 100
 
 inactive_channel:
+  newsroom: garrys_list
   channel_type: issue
   name: inactive_channel
   display_name: "Inactive Channel"
@@ -71,6 +78,7 @@ inactive_channel:
   position: 99
 
 sf_mayor_2024:
+  newsroom: garrys_list
   channel_type: race
   name: sf_mayor_2024
   display_name: "SF Mayor 2024"
@@ -81,6 +89,7 @@ sf_mayor_2024:
   position: 1
 
 sf_prop_m_2024:
+  newsroom: garrys_list
   channel_type: proposition
   name: sf_prop_m_2024
   display_name: "SF Prop M (2024)"
@@ -91,6 +100,7 @@ sf_prop_m_2024:
   position: 1
 
 sf_bay_area:
+  newsroom: garrys_list
   channel_type: region
   name: sf_bay_area
   display_name: "SF Bay Area"
@@ -101,6 +111,7 @@ sf_bay_area:
   position: 1
 
 ignored:
+  newsroom: garrys_list
   channel_type: system
   name: ignored
   display_name: "Ignored"

@@ -188,9 +188,11 @@ class Post < ApplicationRecord
   scope :rejected, -> { where(status: "rejected") }
   scope :hidden, -> { where(status: "hidden") }
   # publicly_listed: appears in feeds (homepage, channel pages, RSS)
-  scope :publicly_listed, -> { published }
+  # Excludes scheduled posts (published_at in the future)
+  scope :publicly_listed, -> { published.where("published_at IS NULL OR published_at <= ?", Time.current) }
   # publicly_accessible: can view by direct URL (published or hidden)
-  scope :publicly_accessible, -> { where(status: %w[published hidden]) }
+  # Excludes scheduled posts (published_at in the future)
+  scope :publicly_accessible, -> { where(status: %w[published hidden]).where("published_at IS NULL OR published_at <= ?", Time.current) }
   scope :public_posts, -> { where(visibility: "public") }
   scope :pending_review, -> { where(generation_status: %w[generated edited], status: "draft") }
   scope :generating_or_failed, -> {
@@ -607,8 +609,21 @@ class Post < ApplicationRecord
   end
 
   # Admin bookmark helpers
-  def bookmarked_by?(user) = post_notes.exists?(author: user)
-  def bookmark_for(user) = post_notes.find_by(author: user)
+  def bookmarked_by?(user)
+    if post_notes.loaded?
+      post_notes.any? { |note| note.author_id == user.id }
+    else
+      post_notes.exists?(author: user)
+    end
+  end
+
+  def bookmark_for(user)
+    if post_notes.loaded?
+      post_notes.find { |note| note.author_id == user.id }
+    else
+      post_notes.find_by(author: user)
+    end
+  end
 
   # Find the root XPost for this post's bundle (if any)
   def root_xpost
