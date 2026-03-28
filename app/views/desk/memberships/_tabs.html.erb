@@ -1,0 +1,13 @@
+<%# Team scope tabs - matches posts tab style %>
+<% tabs = [
+  { name: "Active", path: newsroom_memberships_path(@newsroom), controller: "memberships" },
+  { name: "Invited", path: newsroom_invitations_path(@newsroom), controller: "invitations" }
+] %>
+<nav class="flex flex-wrap gap-2 mb-4">
+  <% tabs.each do |tab| %>
+    <% active = (controller_name == tab[:controller]) %>
+    <%= link_to tab[:name], tab[:path],
+        class: "px-3 py-1.5 text-sm rounded-full transition-colors #{active ? 'bg-bridge text-white' : 'bg-fog hover:bg-fog-dark text-earth'}",
+        data: { turbo_frame: "main_content" } %>
+  <% end %>
+</nav>
