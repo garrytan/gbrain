@@ -3,19 +3,20 @@ require "test_helper"
 class Desk::Posts::ArchivesControllerTest < ActionDispatch::IntegrationTest
   setup do
     @admin = users(:admin_user)
+    @newsroom = newsrooms(:garrys_list)
     sign_in_as(@admin)
-    @post = Post.create!(title: "Archive Test", status: "published", visibility: "public", author: @admin, newsroom: newsrooms(:garrys_list), display_date: Time.current, published_at: Time.current)
+    @post = Post.create!(title: "Archive Test", status: "published", visibility: "public", author: @admin, newsroom: @newsroom, display_date: Time.current, published_at: Time.current)
   end
 
   test "create archives the post" do
-    post newsroom_post_archive_path(@post)
+    post newsroom_post_archive_path(@newsroom, @post)
     assert_response :redirect
     assert_equal "archived", @post.reload.status
   end
 
   test "requires auth" do
     delete session_path
-    post newsroom_post_archive_path(@post)
+    post newsroom_post_archive_path(@newsroom, @post)
     assert_redirected_to new_session_path
   end
 

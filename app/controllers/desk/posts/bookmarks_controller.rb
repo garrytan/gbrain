@@ -12,12 +12,12 @@ module Desk
 
         respond_to do |format|
           format.turbo_stream
-          format.html { redirect_back fallback_location: newsroom_post_path(@post), notice: "Bookmarked" }
+          format.html { redirect_back fallback_location: newsroom_post_path(@newsroom, @post), notice: "Bookmarked" }
         end
       rescue ActiveRecord::RecordInvalid => e
         respond_to do |format|
           format.turbo_stream { render turbo_stream: turbo_stream.update("flash", html: e.record.errors.full_messages.join(", ")) }
-          format.html { redirect_back fallback_location: newsroom_post_path(@post), alert: e.record.errors.full_messages.join(", ") }
+          format.html { redirect_back fallback_location: newsroom_post_path(@newsroom, @post), alert: e.record.errors.full_messages.join(", ") }
         end
       end
 
@@ -26,7 +26,7 @@ module Desk
         unless note
           respond_to do |format|
             format.turbo_stream { head :not_found }
-            format.html { redirect_back fallback_location: newsroom_post_path(@post), alert: "No bookmark found" }
+            format.html { redirect_back fallback_location: newsroom_post_path(@newsroom, @post), alert: "No bookmark found" }
           end
           return
         end
@@ -42,12 +42,12 @@ module Desk
 
         respond_to do |format|
           format.turbo_stream
-          format.html { redirect_back fallback_location: newsroom_post_path(@post), notice: "Bookmark updated" }
+          format.html { redirect_back fallback_location: newsroom_post_path(@newsroom, @post), notice: "Bookmark updated" }
         end
       rescue ActiveRecord::RecordInvalid => e
         respond_to do |format|
           format.turbo_stream { render turbo_stream: turbo_stream.update("flash", html: e.record.errors.full_messages.join(", ")) }
-          format.html { redirect_back fallback_location: newsroom_post_path(@post), alert: e.record.errors.full_messages.join(", ") }
+          format.html { redirect_back fallback_location: newsroom_post_path(@newsroom, @post), alert: e.record.errors.full_messages.join(", ") }
         end
       end
 
@@ -56,7 +56,7 @@ module Desk
 
         respond_to do |format|
           format.turbo_stream
-          format.html { redirect_back fallback_location: newsroom_post_path(@post), notice: "Unbookmarked" }
+          format.html { redirect_back fallback_location: newsroom_post_path(@newsroom, @post), notice: "Unbookmarked" }
         end
       end
 

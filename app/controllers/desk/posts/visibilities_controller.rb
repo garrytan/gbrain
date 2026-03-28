@@ -15,7 +15,7 @@ module Desk
 
         respond_to do |format|
           format.turbo_stream
-          format.html { redirect_back fallback_location: published_newsroom_posts_path, notice: notice }
+          format.html { redirect_back fallback_location: edit_newsroom_post_path(@newsroom, @post), notice: notice, status: :see_other }
         end
       end
     end

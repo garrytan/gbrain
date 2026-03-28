@@ -13,7 +13,7 @@ module Desk
 
         respond_to do |format|
           format.turbo_stream
-          format.html { redirect_back fallback_location: newsroom_posts_path, notice: notice }
+          format.html { redirect_back fallback_location: newsroom_posts_path(@newsroom), notice: notice }
         end
       end
 
@@ -23,7 +23,7 @@ module Desk
 
         respond_to do |format|
           format.turbo_stream
-          format.html { redirect_back fallback_location: newsroom_posts_path, notice: notice }
+          format.html { redirect_back fallback_location: newsroom_posts_path(@newsroom), notice: notice }
         end
       end
 

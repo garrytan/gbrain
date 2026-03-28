@@ -226,13 +226,28 @@ Rails.application.routes.draw do
 
   # Dev email UI provided by resend_robot gem (auto-injected routes at /dev/email)
 
+  # Public invitation acceptance
+  get  "invitations/:token", to: "invitation_acceptances#show", as: :accept_invitation
+  post "invitations/:token", to: "invitation_acceptances#create"
+
   # Newsroom (new RESTful admin controllers — Desk:: module, /newsroom URL, newsroom_* helpers)
   namespace :desk, path: "newsroom", as: "newsroom" do
-    resources :posts do
+    scope ":newsroom_slug" do
+      root "dashboard#show"
+
+      # Team management
+      resources :memberships, only: [:index, :edit, :update, :destroy]
+      resources :invitations, only: [:index, :new, :create, :show, :destroy]
+
+      resources :posts do
+        member do
+          get :generation_status
+        end
+
       # Status transitions
-      resource :approval,       only: [:create, :destroy], controller: "posts/approvals"
-      resource :rejection,      only: [:create, :destroy], controller: "posts/rejections"
-      resource :archive,        only: [:create], controller: "posts/archives"
+      resource :approval,       only: [:show, :new, :create, :edit, :destroy], controller: "posts/approvals"
+      resource :rejection,      only: [:new, :create, :destroy], controller: "posts/rejections"
+      resource :archive,        only: [:new, :create], controller: "posts/archives"
       resource :visibility,     only: [:update], controller: "posts/visibilities"
       resource :classification, only: [:create], controller: "posts/classifications"
 
@@ -302,8 +317,10 @@ Rails.application.routes.draw do
     namespace :posts do
       resources :syncs,         only: [:create]
       resource  :bulk_reingest, only: [:create]
-      resource  :generation,    only: [:create]
+      resource  :generation,    only: [:new, :create]
+      resource  :manual,        only: [:new, :create]
     end
+    end # scope :newsroom_slug
   end
 
   # Admin panel

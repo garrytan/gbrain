@@ -9,7 +9,7 @@ module Desk
 
         respond_to do |format|
           format.turbo_stream
-          format.html { redirect_back fallback_location: newsroom_post_path(@post), notice: "Reclassification started" }
+          format.html { redirect_back fallback_location: newsroom_post_path(@newsroom, @post), notice: "Reclassification started" }
         end
       end
     end

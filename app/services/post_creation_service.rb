@@ -52,6 +52,7 @@ class PostCreationService
       # 2. Create a ContentBundle
       bundle = ContentBundle.create!(
         root_content_source: root_source,
+        newsroom: @newsroom,
         bundle_type: :single,
         completeness_status: :completeness_pending,
         post_worthy: true,
@@ -71,6 +72,7 @@ class PostCreationService
         title: "Generating...",
         status: "draft",
         generation_status: "generating",
+        generation_tier: @tier,
         visibility: "public",
         user_prompt: @prompt,
         display_date: Time.current,

@@ -1,14 +1,23 @@
-<div class="admin-panel min-h-screen p-4 md:p-6">
-  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
-    <h1 class="text-xl font-semibold">Archived</h1>
-    <%= link_to "All Posts", newsroom_posts_path, class: "btn btn-secondary" %>
-  </div>
+<%= turbo_frame_tag "main_content" do %>
+  <div class="p-4 md:p-6">
+    <div class="flex items-center justify-between mb-6">
+      <div>
+        <h1 class="text-2xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+          Posts
+        </h1>
+        <p class="text-sm mt-1" style="color: var(--hills);"><%= @pagy.count %> archived</p>
+      </div>
+      <%= link_to new_newsroom_post_path(@newsroom), class: "px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: var(--bridge);" do %>
+        New Post
+      <% end %>
+    </div>
 
-  <div class="card">
+    <%= render "desk/posts/tabs" %>
+
     <%= render "desk/posts/post_table", posts: @posts, context: "archived" %>
-  </div>
 
-  <% if @pagy.last > 1 %>
-    <div class="mt-6"><%== @pagy.series_nav %></div>
-  <% end %>
-</div>
+    <% if @pagy.last > 1 %>
+      <div class="mt-6"><%== @pagy.series_nav %></div>
+    <% end %>
+  </div>
+<% end %>

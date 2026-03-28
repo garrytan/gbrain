@@ -1,0 +1,115 @@
+<%# Processing state — shows shimmer skeletons + status during AI generation.
+    Uses poll-generation Stimulus controller for elapsed time + page reload on completion. %>
+
+<div class="p-4 md:p-6 max-w-4xl"
+     data-controller="poll-generation"
+     data-poll-generation-url-value="<%= generation_status_newsroom_post_path(@newsroom, post) %>"
+     data-poll-generation-post-url-value="<%= edit_newsroom_post_path(@newsroom, post) %>">
+
+  <%# Header %>
+  <div class="flex items-center justify-between mb-6">
+    <div>
+      <h1 class="text-xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+        <%= post.title.present? ? post.title : "New Post" %>
+      </h1>
+      <p class="text-sm mt-1" style="color: var(--hills);">
+        <%= generation_status_label(post.generation_status) %>
+      </p>
+    </div>
+    <%= link_to pending_newsroom_posts_path(@newsroom), class: "px-3 py-1.5 text-sm rounded border transition-colors", style: "border-color: var(--fog-dark); color: var(--earth-dark);" do %>
+      Back to Posts
+    <% end %>
+  </div>
+
+  <%# Status indicator %>
+  <div class="mb-8 flex items-center gap-3">
+    <div class="inline-block text-bridge opacity-70 animate-pulse">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>
+        <path d="m15 5 4 4"/>
+      </svg>
+    </div>
+    <div>
+      <div class="font-medium" style="color: var(--earth-dark);">
+        <%= generation_status_message(post.generation_status) %>
+      </div>
+      <div class="text-sm" style="color: var(--water);">
+        <span data-elapsed>0s</span> elapsed
+      </div>
+    </div>
+  </div>
+
+  <%# Progressive content - show what we have %>
+  <div class="space-y-6">
+    <%# Title - show real or shimmer %>
+    <div>
+      <label class="block text-sm font-medium mb-1" style="color: var(--hills);">Title</label>
+      <% if post.title.present? %>
+        <div class="px-3 py-2 text-sm rounded border bg-white" style="border-color: var(--fog-dark); color: var(--earth-dark);">
+          <%= post.title %>
+        </div>
+      <% else %>
+        <div class="h-10 rounded bg-gradient-to-r from-fog via-fog-dark to-fog bg-[length:200%_100%] animate-shimmer"></div>
+      <% end %>
+    </div>
+
+    <%# Subtitle - show real or shimmer %>
+    <div>
+      <label class="block text-sm font-medium mb-1" style="color: var(--hills);">Subtitle</label>
+      <% if post.subtitle.present? %>
+        <div class="px-3 py-2 text-sm rounded border bg-white" style="border-color: var(--fog-dark); color: var(--earth-dark);">
+          <%= post.subtitle %>
+        </div>
+      <% else %>
+        <div class="space-y-2">
+          <div class="h-4 rounded bg-gradient-to-r from-fog via-fog-dark to-fog bg-[length:200%_100%] animate-shimmer" style="width: 72%;"></div>
+          <div class="h-4 rounded bg-gradient-to-r from-fog via-fog-dark to-fog bg-[length:200%_100%] animate-shimmer" style="width: 55%; animation-delay: 0.15s;"></div>
+        </div>
+      <% end %>
+    </div>
+
+    <%# TLDR - show real or shimmer %>
+    <div>
+      <label class="block text-sm font-medium mb-1" style="color: var(--hills);">TLDR</label>
+      <% if post.tldr.present? %>
+        <div class="px-3 py-2 text-sm rounded border bg-white" style="border-color: var(--fog-dark); color: var(--earth-dark);">
+          <%= post.tldr %>
+        </div>
+      <% else %>
+        <div class="space-y-2">
+          <div class="h-4 rounded bg-gradient-to-r from-fog via-fog-dark to-fog bg-[length:200%_100%] animate-shimmer" style="width: 90%;"></div>
+          <div class="h-4 rounded bg-gradient-to-r from-fog via-fog-dark to-fog bg-[length:200%_100%] animate-shimmer" style="width: 60%; animation-delay: 0.1s;"></div>
+        </div>
+      <% end %>
+    </div>
+
+    <%# Body - show real or shimmer %>
+    <div>
+      <label class="block text-sm font-medium mb-1" style="color: var(--hills);">Body</label>
+      <% if post.body.present? %>
+        <div class="px-3 py-2 text-sm rounded border bg-white font-mono" style="border-color: var(--fog-dark); color: var(--earth-dark); min-height: 200px; white-space: pre-wrap;">
+          <%= post.body %>
+        </div>
+      <% else %>
+        <div class="space-y-2.5">
+          <div class="h-4 rounded bg-gradient-to-r from-fog via-fog-dark to-fog bg-[length:200%_100%] animate-shimmer" style="width: 95%;"></div>
+          <div class="h-4 rounded bg-gradient-to-r from-fog via-fog-dark to-fog bg-[length:200%_100%] animate-shimmer" style="width: 85%; animation-delay: 0.1s;"></div>
+          <div class="h-4 rounded bg-gradient-to-r from-fog via-fog-dark to-fog bg-[length:200%_100%] animate-shimmer" style="width: 92%; animation-delay: 0.2s;"></div>
+          <div class="h-4 rounded bg-gradient-to-r from-fog via-fog-dark to-fog bg-[length:200%_100%] animate-shimmer" style="width: 75%; animation-delay: 0.3s;"></div>
+          <div class="h-4 rounded bg-gradient-to-r from-fog via-fog-dark to-fog bg-[length:200%_100%] animate-shimmer" style="width: 88%; animation-delay: 0.4s;"></div>
+          <div class="h-4 rounded bg-gradient-to-r from-fog via-fog-dark to-fog bg-[length:200%_100%] animate-shimmer" style="width: 65%; animation-delay: 0.5s;"></div>
+        </div>
+      <% end %>
+    </div>
+  </div>
+</div>
+
+<style>
+  @keyframes shimmer {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
+  }
+  .animate-shimmer {
+    animation: shimmer 1.8s ease infinite;
+  }
+</style>

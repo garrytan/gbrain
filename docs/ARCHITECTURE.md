@@ -151,6 +151,135 @@ Split-view editor where admins collaborate with a Sonnet agent to improve posts.
 **Dev workflow:** `bin/dev` runs `npm run watch` alongside Rails server.
 **Build:** `npm run build` (runs automatically in Dockerfile for production).
 
+### Hotwire/Turbo Patterns
+
+**POST redirects must use `status: :see_other`:**
+Turbo intercepts form submissions. After a POST, Turbo expects a 303 See Other to follow the redirect. Without it, the browser stays on the form page.
+
+```ruby
+# WRONG — Turbo won't follow the redirect
+redirect_to edit_post_path(@post), notice: "Saved"
+
+# CORRECT — Turbo follows the redirect
+redirect_to edit_post_path(@post), notice: "Saved", status: :see_other
+```
+
+**Forms inside Turbo frames need `turbo_frame: "_top"` for full-page navigation:**
+By default, forms inside a `<turbo-frame>` render responses within that frame. To break out and navigate the whole page:
+
+```erb
+<%= form_with url: some_path, data: { turbo_frame: "_top" } do |f| %>
+```
+
+**Both patterns together for forms in frames that redirect after POST:**
+When a form is inside a Turbo frame AND redirects after POST, you need BOTH:
+
+```erb
+<%# View — break out of the frame %>
+<%= form_with url: create_path, method: :post, data: { turbo_frame: "_top" } do |f| %>
+  ...
+<% end %>
+```
+
+```ruby
+# Controller — tell Turbo to follow the redirect
+def create
+  @thing = Thing.create!(params)
+  redirect_to edit_thing_path(@thing), notice: "Created", status: :see_other
+end
+```
+
+Missing either one causes the form to appear stuck on the same URL after submission.
+
+### View State Partials
+
+For pages with multiple states (e.g., generating → failed → ready), use a dispatcher pattern with state-specific partials:
+
+```
+app/views/desk/posts/
+├── edit.html.erb           # Dispatcher — picks partial based on state
+├── _edit_processing.html.erb  # "generating" state
+├── _edit_failed.html.erb      # "failed" state
+└── _edit_form.html.erb        # Normal edit form
+```
+
+**Dispatcher pattern:**
+```erb
+<%# edit.html.erb %>
+<%= turbo_frame_tag "main_content" do %>
+  <% if @post.generation_processing? %>
+    <%= render "edit_processing", post: @post %>
+  <% elsif @post.generation_status_failed? %>
+    <%= render "edit_failed", post: @post %>
+  <% else %>
+    <%= render "edit_form", post: @post %>
+  <% end %>
+<% end %>
+```
+
+**Why this pattern:**
+- **Server-side testable** — render each partial directly in controller tests with fixture data
+- **No E2E/JS needed** — assert HTML content without browser automation
+- **Turbo refresh** — meta refresh or Turbo Stream can re-render the page, picking up state changes
+- **Progressive enhancement** — works without JS; Turbo just makes it smoother
+
+**Testing example:**
+```ruby
+test "edit shows processing state during generation" do
+  post = posts(:generating_post)  # fixture with generation_status: "generating"
+  get edit_newsroom_post_path(newsroom, post)
+  assert_select ".generation-progress"  # from _edit_processing.html.erb
+end
+
+test "edit shows failed state with retry button" do
+  post = posts(:failed_post)  # fixture with generation_status: "failed"
+  get edit_newsroom_post_path(newsroom, post)
+  assert_select "button", text: /Retry/
+end
+```
+
+### Avoid Split View State
+
+**Strongly discourage** mixing server-rendered state with React components that fetch their own data. This is an admin CRUD app — split state is almost never necessary:
+
+```erb
+<%# BAD — server renders shell, React fetches data via API %>
+<div data-react="PostEditor" data-post-id="<%= @post.id %>"></div>
+```
+
+```tsx
+// BAD — component mounts, then fetches, then renders "real" UI
+useEffect(() => {
+  fetch(`/api/posts/${postId}`).then(setPost);
+}, []);
+```
+
+**Problems:**
+- Two sources of truth (server state vs client state)
+- Loading spinner dance on every page load
+- Stale data bugs when server and client diverge
+- Harder to test (need both controller tests AND JS tests)
+- SEO/accessibility issues with empty initial render
+
+**Instead, choose ONE approach:**
+
+1. **Server-rendered + Turbo** (preferred for most cases):
+   - Render full HTML on server
+   - Use Turbo Frames/Streams for updates
+   - Stimulus for simple JS interactivity
+   - For "real-time" updates: LLM writes to PG/Redis → Turbo Stream broadcasts HTML, or meta refresh polls
+
+2. **React with server-provided props** (only for complex interactive UIs like drag-and-drop, rich text):
+   ```erb
+   <%# GOOD — server provides ALL data, React just renders %>
+   <%= react_component "PostEditor", post: @post.as_json(include: :authors) %>
+   ```
+   - No client-side fetch needed
+   - Single source of truth (server)
+   - Component is immediately interactive
+
+The only valid reason for client-side fetch is **user-initiated actions** (search, load more, etc.) — not initial page hydration or streaming updates.
+
 ## File Locations
 
 | Path | Content |

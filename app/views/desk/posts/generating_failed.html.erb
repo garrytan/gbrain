@@ -1,19 +1,25 @@
-<div class="admin-panel min-h-screen p-4 md:p-6">
-  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
-    <div>
-      <h1 class="text-xl font-semibold">Generating / Failed</h1>
-      <p class="text-muted text-sm"><%= @pagy.count %> posts stuck or failed</p>
+<%= turbo_frame_tag "main_content" do %>
+  <div class="p-4 md:p-6">
+    <div class="flex items-center justify-between mb-6">
+      <div>
+        <h1 class="text-2xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+          Posts
+        </h1>
+        <p class="text-sm mt-1" style="color: var(--hills);"><%= @pagy.count %> stuck or failed</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <%= button_to "Reingest All Failed", newsroom_posts_bulk_reingest_path(@newsroom), method: :post, class: "px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: #ea580c;", data: { turbo_confirm: "Reingest all stuck/failed posts?", turbo_submits_with: "Reingesting..." } %>
+        <%= link_to new_newsroom_post_path(@newsroom), class: "px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: var(--bridge);" do %>
+          New Post
+        <% end %>
+      </div>
     </div>
-    <div class="flex items-center gap-2">
-      <%= button_to "Reingest All Failed", newsroom_posts_bulk_reingest_path, method: :post, class: "btn btn-warning", data: { turbo_confirm: "Reingest all stuck/failed posts?", turbo_submits_with: "Reingesting..." } %>
-      <%= link_to "All Posts", newsroom_posts_path, class: "btn btn-secondary" %>
-    </div>
-  </div>
 
-  <div class="card">
+    <%= render "desk/posts/tabs" %>
+
     <table class="w-full text-sm">
       <thead>
-        <tr class="text-xs text-hills uppercase tracking-wide">
+        <tr class="text-xs text-hills uppercase tracking-wide font-semibold">
           <th class="text-left px-3 py-2 border-b border-fog">Title</th>
           <th class="text-left px-3 py-2 border-b border-fog">Status</th>
           <th class="text-left px-3 py-2 border-b border-fog">Error</th>
@@ -25,7 +31,7 @@
         <% @posts.each do |post| %>
           <tr id="post_row_<%= post.id %>">
             <td class="px-3 py-2.5 border-b border-fog align-top">
-              <%= link_to post.title || "Untitled", edit_admin_post_path(post), class: "text-bridge hover:underline font-medium" %>
+              <%= link_to post.title || "Untitled", edit_newsroom_post_path(@newsroom, post), class: "text-bridge hover:underline font-medium" %>
             </td>
             <td class="px-3 py-2.5 border-b border-fog align-top">
               <span class="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded"><%= post.generation_status %></span>
@@ -40,8 +46,8 @@
             </td>
             <td class="px-3 py-2.5 border-b border-fog align-top text-right">
               <div class="flex items-center justify-end gap-2">
-                <%= link_to "Edit", edit_admin_post_path(post), class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-fog text-earth-mid border border-fog-dark rounded hover:bg-fog-dark transition-colors" %>
-                <%= button_to "Reingest", newsroom_post_reingest_path(post), method: :post, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-orange-500 text-white rounded hover:bg-orange-600 transition-colors", data: { turbo_confirm: "Reingest this post?", turbo_submits_with: "Reingesting..." } %>
+                <%= link_to "Edit", edit_newsroom_post_path(@newsroom, post), class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-fog text-earth-mid border border-fog-dark rounded hover:bg-fog-dark transition-colors" %>
+                <%= button_to "Reingest", newsroom_post_reingest_path(@newsroom, post), method: :post, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-orange-500 text-white rounded hover:bg-orange-600 transition-colors", data: { turbo_confirm: "Reingest this post?", turbo_submits_with: "Reingesting..." } %>
               </div>
             </td>
           </tr>
@@ -51,9 +57,9 @@
         <% end %>
       </tbody>
     </table>
-  </div>
 
-  <% if @pagy.last > 1 %>
-    <div class="mt-6"><%== @pagy.series_nav %></div>
-  <% end %>
-</div>
+    <% if @pagy.last > 1 %>
+      <div class="mt-6"><%== @pagy.series_nav %></div>
+    <% end %>
+  </div>
+<% end %>

@@ -3,6 +3,7 @@ require "test_helper"
 class Desk::PostsControllerTest < ActionDispatch::IntegrationTest
   setup do
     @admin = users(:admin_user)
+    @newsroom = newsrooms(:garrys_list)
     sign_in_as(@admin)
 
     @old_post = Post.create!(
@@ -10,7 +11,7 @@ class Desk::PostsControllerTest < ActionDispatch::IntegrationTest
       status: "draft",
       visibility: "public",
       display_date: 3.days.ago,
-      author: @admin, newsroom: newsrooms(:garrys_list)
+      author: @admin, newsroom: @newsroom
     )
 
     @new_post = Post.create!(
@@ -18,14 +19,14 @@ class Desk::PostsControllerTest < ActionDispatch::IntegrationTest
       status: "draft",
       visibility: "public",
       display_date: 1.day.ago,
-      author: @admin, newsroom: newsrooms(:garrys_list)
+      author: @admin, newsroom: @newsroom
     )
   end
 
   # ─── Index ───────────────────────────────────────────────
 
   test "index returns posts in newest_first order" do
-    get newsroom_posts_path
+    get newsroom_posts_path(@newsroom)
     assert_response :success
     assert_match @new_post.title, response.body
     assert_match @old_post.title, response.body
@@ -33,7 +34,7 @@ class Desk::PostsControllerTest < ActionDispatch::IntegrationTest
 
   test "index requires auth" do
     delete session_path
-    get newsroom_posts_path
+    get newsroom_posts_path(@newsroom)
     assert_redirected_to new_session_path
   end
 
@@ -43,7 +44,7 @@ class Desk::PostsControllerTest < ActionDispatch::IntegrationTest
     @old_post.update!(generation_status: "generated")
     @new_post.update!(generation_status: "generated")
 
-    get pending_newsroom_posts_path
+    get pending_newsroom_posts_path(@newsroom)
     assert_response :success
     assert_match @new_post.title, response.body
     assert_match @old_post.title, response.body
@@ -53,7 +54,7 @@ class Desk::PostsControllerTest < ActionDispatch::IntegrationTest
     @old_post.update!(generation_status: "generated", generation_tier: "lfg")
     @new_post.update!(generation_status: "generated", generation_tier: "quick")
 
-    get pending_newsroom_posts_path(tier: "lfg")
+    get pending_newsroom_posts_path(@newsroom, tier: "lfg")
     assert_response :success
     assert_match @old_post.title, response.body
     assert_no_match @new_post.title, response.body
@@ -64,7 +65,7 @@ class Desk::PostsControllerTest < ActionDispatch::IntegrationTest
     @new_post.update!(generation_status: "generated")
     PostNote.create!(post: @old_post, author: @admin, body: "review this")
 
-    get pending_newsroom_posts_path(bookmarked: "1")
+    get pending_newsroom_posts_path(@newsroom, bookmarked: "1")
     assert_response :success
     assert_match @old_post.title, response.body
     assert_no_match @new_post.title, response.body
@@ -75,7 +76,7 @@ class Desk::PostsControllerTest < ActionDispatch::IntegrationTest
   test "published returns published posts" do
     @new_post.update!(status: "published", visibility: "public", published_at: Time.current)
 
-    get published_newsroom_posts_path
+    get published_newsroom_posts_path(@newsroom)
     assert_response :success
     assert_match @new_post.title, response.body
   end
@@ -85,7 +86,7 @@ class Desk::PostsControllerTest < ActionDispatch::IntegrationTest
   test "archived returns archived posts" do
     @old_post.update!(status: "archived")
 
-    get archived_newsroom_posts_path
+    get archived_newsroom_posts_path(@newsroom)
     assert_response :success
     assert_match @old_post.title, response.body
   end
@@ -95,7 +96,7 @@ class Desk::PostsControllerTest < ActionDispatch::IntegrationTest
   test "rejected returns rejected posts" do
     @old_post.update!(status: "rejected")
 
-    get rejected_newsroom_posts_path
+    get rejected_newsroom_posts_path(@newsroom)
     assert_response :success
     assert_match @old_post.title, response.body
   end
@@ -105,21 +106,20 @@ class Desk::PostsControllerTest < ActionDispatch::IntegrationTest
   test "generating_failed returns generating or failed posts" do
     @old_post.update!(generation_status: "failed")
 
-    get generating_failed_newsroom_posts_path
+    get generating_failed_newsroom_posts_path(@newsroom)
     assert_response :success
     assert_match @old_post.title, response.body
   end
 
   # ─── Show ────────────────────────────────────────────────
 
-  test "show renders post" do
-    get newsroom_post_path(@new_post)
-    assert_response :success
-    assert_match @new_post.title, response.body
+  test "show redirects to edit" do
+    get newsroom_post_path(@newsroom, @new_post)
+    assert_redirected_to edit_newsroom_post_path(@newsroom, @new_post)
   end
 
   test "show returns JSON" do
-    get newsroom_post_path(@new_post), as: :json
+    get newsroom_post_path(@newsroom, @new_post), as: :json
     assert_response :success
     json = JSON.parse(response.body)
     assert_equal @new_post.id, json["post"]["id"]
@@ -129,9 +129,9 @@ class Desk::PostsControllerTest < ActionDispatch::IntegrationTest
 
   test "destroy deletes the post" do
     assert_difference("Post.count", -1) do
-      delete newsroom_post_path(@new_post)
+      delete newsroom_post_path(@newsroom, @new_post)
     end
-    assert_redirected_to newsroom_posts_path
+    assert_redirected_to newsroom_posts_path(@newsroom)
   end
 
   # ─── Auth ────────────────────────────────────────────────
@@ -139,25 +139,42 @@ class Desk::PostsControllerTest < ActionDispatch::IntegrationTest
   test "all actions require authentication" do
     delete session_path
 
-    get newsroom_posts_path
+    get newsroom_posts_path(@newsroom)
     assert_redirected_to new_session_path
 
-    get newsroom_post_path(@new_post)
+    get newsroom_post_path(@newsroom, @new_post)
     assert_redirected_to new_session_path
 
-    get pending_newsroom_posts_path
+    get pending_newsroom_posts_path(@newsroom)
     assert_redirected_to new_session_path
 
-    get published_newsroom_posts_path
+    get published_newsroom_posts_path(@newsroom)
     assert_redirected_to new_session_path
 
-    get archived_newsroom_posts_path
+    get archived_newsroom_posts_path(@newsroom)
     assert_redirected_to new_session_path
 
-    get rejected_newsroom_posts_path
+    get rejected_newsroom_posts_path(@newsroom)
     assert_redirected_to new_session_path
 
-    get generating_failed_newsroom_posts_path
+    get generating_failed_newsroom_posts_path(@newsroom)
+    assert_redirected_to new_session_path
+  end
+
+  # ─── New (Hub Page) ─────────────────────────────────────
+
+  test "new renders hub with links to generation and manual" do
+    get new_newsroom_post_path(@newsroom)
+    assert_response :success
+    assert_match "Generate with AI", response.body
+    assert_match "Write manually", response.body
+    assert_select "a[href=?]", new_newsroom_posts_generation_path(@newsroom)
+    assert_select "a[href=?]", new_newsroom_posts_manual_path(@newsroom)
+  end
+
+  test "new requires authentication" do
+    delete session_path
+    get new_newsroom_post_path(@newsroom)
     assert_redirected_to new_session_path
   end
 

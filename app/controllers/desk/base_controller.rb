@@ -1,5 +1,13 @@
 class Desk::BaseController < Admin::BaseController
+  layout "newsroom"
+  before_action :set_newsroom_from_slug
+
   private
+
+  def set_newsroom_from_slug
+    @newsroom = Newsroom.find_by!(slug: params[:newsroom_slug])
+    Current.newsroom = @newsroom
+  end
 
   def posts_scope
     scope = Post.where(newsroom: Current.newsroom)

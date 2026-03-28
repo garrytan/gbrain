@@ -1,0 +1,98 @@
+<%# Failed state — shows error message and retry options. %>
+
+<div class="p-4 md:p-6 max-w-4xl">
+  <%# Header %>
+  <div class="flex items-center justify-between mb-6">
+    <div>
+      <h1 class="text-xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+        <%= post.title.present? ? post.title : "Generation Failed" %>
+      </h1>
+      <p class="text-sm mt-1" style="color: #991b1b;">
+        Generation failed
+      </p>
+    </div>
+    <%= link_to pending_newsroom_posts_path(@newsroom), class: "px-3 py-1.5 text-sm rounded border transition-colors", style: "border-color: var(--fog-dark); color: var(--earth-dark);" do %>
+      Back to Posts
+    <% end %>
+  </div>
+
+  <%# Error message %>
+  <div class="mb-8 p-4 rounded" style="background: #fef2f2; border: 1px solid #fecaca;">
+    <div class="flex items-start gap-3">
+      <div class="flex-shrink-0 mt-0.5" style="color: #dc2626;">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="12" y1="8" x2="12" y2="12"/>
+          <line x1="12" y1="16" x2="12.01" y2="16"/>
+        </svg>
+      </div>
+      <div>
+        <div class="font-medium mb-1" style="color: #991b1b;">Generation failed</div>
+        <% error = post.processing_runs.where(status: %w[failed timeout]).order(created_at: :desc).first %>
+        <% if error %>
+          <p class="text-sm mb-2" style="color: #7f1d1d;">
+            <%= error.error_class %>: <%= error.error_message.to_s.truncate(200) %>
+          </p>
+          <p class="text-xs" style="color: #991b1b;">
+            Failed <%= time_ago_in_words(error.created_at) %> ago
+          </p>
+        <% else %>
+          <p class="text-sm" style="color: #7f1d1d;">
+            The generation process encountered an error. You can try again or edit the post manually.
+          </p>
+        <% end %>
+      </div>
+    </div>
+  </div>
+
+  <%# Actions %>
+  <div class="flex flex-col sm:flex-row gap-3 mb-8">
+    <%= button_to "Retry Generation", newsroom_post_reingest_path(@newsroom, post),
+        method: :post,
+        class: "px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90",
+        style: "background: var(--bridge);",
+        data: { disable_with: "Retrying...", turbo_frame: "_top" } %>
+
+    <%= link_to "Edit Manually",
+        edit_newsroom_post_path(@newsroom, post, force_edit: true),
+        class: "px-4 py-2 text-sm font-medium rounded border transition-colors text-center",
+        style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
+  </div>
+
+  <%# Show whatever content we have so far %>
+  <% if post.title.present? || post.subtitle.present? || post.tldr.present? || post.body.present? %>
+    <div class="pt-6" style="border-top: 1px solid var(--fog-dark);">
+      <h2 class="text-sm font-medium mb-4" style="color: var(--hills);">Content generated before failure</h2>
+
+      <div class="space-y-4">
+        <% if post.title.present? %>
+          <div>
+            <label class="block text-xs font-medium mb-1" style="color: var(--water);">Title</label>
+            <div class="text-sm" style="color: var(--earth-dark);"><%= post.title %></div>
+          </div>
+        <% end %>
+
+        <% if post.subtitle.present? %>
+          <div>
+            <label class="block text-xs font-medium mb-1" style="color: var(--water);">Subtitle</label>
+            <div class="text-sm" style="color: var(--earth-dark);"><%= post.subtitle %></div>
+          </div>
+        <% end %>
+
+        <% if post.tldr.present? %>
+          <div>
+            <label class="block text-xs font-medium mb-1" style="color: var(--water);">TLDR</label>
+            <div class="text-sm" style="color: var(--earth-dark);"><%= post.tldr %></div>
+          </div>
+        <% end %>
+
+        <% if post.body.present? %>
+          <div>
+            <label class="block text-xs font-medium mb-1" style="color: var(--water);">Body</label>
+            <div class="text-sm font-mono whitespace-pre-wrap p-3 rounded" style="color: var(--earth-dark); background: var(--fog); max-height: 300px; overflow-y: auto;"><%= post.body %></div>
+          </div>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+</div>

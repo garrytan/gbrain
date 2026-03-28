@@ -20,6 +20,6 @@ garry_ra_owner:
   role: admin
 
 editor_gl:
-  user: verified_user
+  user: regular_user
   newsroom: garrys_list
   role: editor

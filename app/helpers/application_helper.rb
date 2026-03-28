@@ -705,6 +705,49 @@ module ApplicationHelper
     end
   end
 
+  # Generation status helpers for desk/posts editing
+  GENERATION_STATUS_LABELS = {
+    "generating" => "Generating",
+    "reingesting" => "Reingesting",
+    "comparing_versions" => "Comparing Versions",
+    "step_1_urls" => "Step 1: URLs",
+    "step_2_discovery" => "Step 2: Discovery",
+    "step_3_parallel_io" => "Step 3: Loading",
+    "step_4_generation" => "Step 4: Generating",
+    "phase_1_research" => "Phase 1: Research",
+    "phase_2_write" => "Phase 2: Writing",
+    "phase_3_source_audit" => "Phase 3: Source Audit",
+    "phase_3_fact_check" => "Phase 3: Fact Check",
+    "fact_checking" => "Fact Checking",
+    "generated" => "Generated",
+    "edited" => "Edited",
+    "manual" => "Manual",
+    "failed" => "Failed"
+  }.freeze
+
+  GENERATION_STATUS_MESSAGES = {
+    "generating" => "Generating your post...",
+    "reingesting" => "Re-processing source content...",
+    "comparing_versions" => "Comparing versions...",
+    "step_1_urls" => "Collecting URLs from sources...",
+    "step_2_discovery" => "Discovering related content...",
+    "step_3_parallel_io" => "Loading source materials...",
+    "step_4_generation" => "Writing the post...",
+    "phase_1_research" => "Researching the topic...",
+    "phase_2_write" => "Writing the article...",
+    "phase_3_source_audit" => "Verifying sources...",
+    "phase_3_fact_check" => "Checking facts...",
+    "failed" => "Generation failed"
+  }.freeze
+
+  def generation_status_label(status)
+    GENERATION_STATUS_LABELS[status] || status.to_s.titleize
+  end
+
+  def generation_status_message(status)
+    GENERATION_STATUS_MESSAGES[status] || "Processing..."
+  end
+
   private
 
   def post_featured_image_url(post, variant: :card)

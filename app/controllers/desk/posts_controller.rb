@@ -9,14 +9,14 @@ class Desk::PostsController < Desk::BaseController
     :new, :create, :edit, :update
   ]
 
-  layout -> { action_name.in?(%w[edit update]) ? "post_editor" : "admin" }
+  layout "newsroom"
   after_action :bust_nav_cache, only: %i[destroy]
 
-  before_action :set_post, only: [:show, :edit, :update, :destroy]
+  before_action :set_post, only: [:show, :edit, :update, :destroy, :generation_status]
   before_action :load_bookmark_metadata, only: [:index, :pending, :archived, :rejected, :published, :show, :edit]
 
   def index
-    posts = posts_scope.newest_first.includes(:author, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.newest_first.includes(:author, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
@@ -34,12 +34,12 @@ class Desk::PostsController < Desk::BaseController
   end
 
   def archived
-    posts = posts_scope.archived.newest_first.includes(:author, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.archived.newest_first.includes(:author, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def rejected
-    posts = posts_scope.rejected.newest_first.includes(:author, :content_bundle, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.rejected.newest_first.includes(:author, :channels, :content_bundle, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     if params[:author_id].present?
       @author_filter = User.find_by(id: params[:author_id].to_i)
       posts = posts.where(author_id: @author_filter.id) if @author_filter
@@ -48,7 +48,7 @@ class Desk::PostsController < Desk::BaseController
   end
 
   def generating_failed
-    posts = posts_scope.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels, :post_notes, post_authors: :user)
+    posts = posts_scope.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
 
     # Auto-clear stale jobs so they show as "failed" with a Reingest button
@@ -70,13 +70,13 @@ class Desk::PostsController < Desk::BaseController
 
   def show
     respond_to do |format|
-      format.html
+      format.html { redirect_to edit_newsroom_post_path(@newsroom, @post) }
       format.json { render json: { post: post_json(@post) } }
     end
   end
 
   def new
-    redirect_to new_admin_post_path
+    # Hub page - just render links to /generation/new and /manual/new
   end
 
   def create
@@ -89,14 +89,15 @@ class Desk::PostsController < Desk::BaseController
 
     if @post.save
       sync_post_authors(ordered_author_ids.presence || [current_user.id.to_s])
-      redirect_to edit_newsroom_post_path(@post), notice: "Post created as draft."
+      redirect_to edit_newsroom_post_path(@newsroom, @post), notice: "Post created as draft."
     else
+      load_new_post_data
       render :new, status: :unprocessable_entity
     end
   end
 
   def edit
-    redirect_to edit_admin_post_path(@post)
+    # Renders desk/posts/edit.html.erb with Hotwire
   end
 
   def update
@@ -110,7 +111,7 @@ class Desk::PostsController < Desk::BaseController
     if @post.content_locked? && update_params[:structured_content].present?
       respond_to do |format|
         format.json { render json: { error: "Cannot edit content while the writer job is running." }, status: :conflict }
-        format.html { redirect_to edit_newsroom_post_path(@post), alert: "Cannot edit content while the writer job is running." }
+        format.html { redirect_to edit_newsroom_post_path(@newsroom, @post), alert: "Cannot edit content while the writer job is running." }
       end
       return
     end
@@ -133,7 +134,7 @@ class Desk::PostsController < Desk::BaseController
       if request.xhr?
         render json: { lock_version: @post.lock_version }, status: :ok
       else
-        redirect_to edit_newsroom_post_path(@post), notice: "Post updated."
+        redirect_to edit_newsroom_post_path(@newsroom, @post), notice: "Post updated."
       end
     else
       if request.xhr?
@@ -147,13 +148,21 @@ class Desk::PostsController < Desk::BaseController
     if request.xhr?
       render json: { error: "This post was modified since you loaded it. Please refresh and try again." }, status: :conflict
     else
-      redirect_to edit_newsroom_post_path(@post), alert: "This post was modified since you loaded it. Your changes were not saved."
+      redirect_to edit_newsroom_post_path(@newsroom, @post), alert: "This post was modified since you loaded it. Your changes were not saved."
     end
   end
 
   def destroy
     @post.destroy
     redirect_to newsroom_posts_path(page: params[:page]), notice: "Post deleted successfully."
+  end
+
+  def generation_status
+    render json: {
+      status: @post.generation_status,
+      title: @post.title,
+      async_job_started_at: @post.async_job_started_at&.iso8601
+    }
   end
 
   private
@@ -187,6 +196,13 @@ class Desk::PostsController < Desk::BaseController
   def load_bookmark_metadata
     @bookmark_folders = BookmarkFolder.order(:id).map { |f| { id: f.id, name: f.name } }
     @admin_users = User.admins.order(:name).map { |u| { id: u.id, name: u.name } }
+  end
+
+  def load_new_post_data
+    @writing_voices = WritingVoice.where(status: :active).order(:name)
+    @writing_contexts = WritingContext.order(:position)
+    @eligible_users = User.eligible_for_byline
+    @channels_by_type = Channel.active.ordered.group_by(&:channel_type)
   end
 
   def pending_filtered_posts

@@ -3,26 +3,27 @@ require "test_helper"
 class Desk::Posts::VisibilitiesControllerTest < ActionDispatch::IntegrationTest
   setup do
     @admin = users(:admin_user)
+    @newsroom = newsrooms(:garrys_list)
     sign_in_as(@admin)
-    @post = Post.create!(title: "Visibility Test", status: "published", visibility: "public", author: @admin, newsroom: newsrooms(:garrys_list), display_date: Time.current, published_at: Time.current)
+    @post = Post.create!(title: "Visibility Test", status: "published", visibility: "public", author: @admin, newsroom: @newsroom, display_date: Time.current, published_at: Time.current)
   end
 
   test "update hides the post" do
-    patch newsroom_post_visibility_path(@post), params: { visible: "false" }
+    patch newsroom_post_visibility_path(@newsroom, @post), params: { visible: "false" }
     assert_response :redirect
     assert_equal "hidden", @post.reload.status
   end
 
   test "update unhides the post" do
     @post.hide!
-    patch newsroom_post_visibility_path(@post), params: { visible: "true" }
+    patch newsroom_post_visibility_path(@newsroom, @post), params: { visible: "true" }
     assert_response :redirect
     assert_equal "published", @post.reload.status
   end
 
   test "requires auth" do
     delete session_path
-    patch newsroom_post_visibility_path(@post), params: { visible: "false" }
+    patch newsroom_post_visibility_path(@newsroom, @post), params: { visible: "false" }
     assert_redirected_to new_session_path
   end
 

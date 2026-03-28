@@ -19,16 +19,16 @@ module Desk
         respond_to do |format|
           if error
             format.turbo_stream { render turbo_stream: turbo_stream.update("permaslug-flash", html: error) }
-            format.html { redirect_to edit_newsroom_post_path(@post), alert: error }
+            format.html { redirect_to edit_newsroom_post_path(@newsroom, @post), alert: error }
           else
             format.turbo_stream
-            format.html { redirect_to edit_newsroom_post_path(@post), notice: "Slug '#{slug}' added" }
+            format.html { redirect_to edit_newsroom_post_path(@newsroom, @post), notice: "Slug '#{slug}' added" }
           end
         end
       rescue => e
         respond_to do |format|
           format.turbo_stream { render turbo_stream: turbo_stream.update("permaslug-flash", html: "Failed to add slug: #{e.message}") }
-          format.html { redirect_to edit_newsroom_post_path(@post), alert: "Failed to add slug: #{e.message}" }
+          format.html { redirect_to edit_newsroom_post_path(@newsroom, @post), alert: "Failed to add slug: #{e.message}" }
         end
       end
 
@@ -38,7 +38,7 @@ module Desk
         if permaslug.primary?
           respond_to do |format|
             format.turbo_stream { render turbo_stream: turbo_stream.update("permaslug-flash", html: "Cannot delete the primary slug") }
-            format.html { redirect_to edit_newsroom_post_path(@post), alert: "Cannot delete the primary slug" }
+            format.html { redirect_to edit_newsroom_post_path(@newsroom, @post), alert: "Cannot delete the primary slug" }
           end
           return
         end
@@ -47,12 +47,12 @@ module Desk
 
         respond_to do |format|
           format.turbo_stream { render turbo_stream: turbo_stream.remove(ActionView::RecordIdentifier.dom_id(permaslug)) }
-          format.html { redirect_to edit_newsroom_post_path(@post), notice: "Slug deleted" }
+          format.html { redirect_to edit_newsroom_post_path(@newsroom, @post), notice: "Slug deleted" }
         end
       rescue ActiveRecord::RecordNotFound
         respond_to do |format|
           format.turbo_stream { render turbo_stream: turbo_stream.update("permaslug-flash", html: "Slug not found") }
-          format.html { redirect_to edit_newsroom_post_path(@post), alert: "Slug not found" }
+          format.html { redirect_to edit_newsroom_post_path(@newsroom, @post), alert: "Slug not found" }
         end
       end
 
@@ -62,12 +62,12 @@ module Desk
 
         respond_to do |format|
           format.turbo_stream
-          format.html { redirect_to edit_newsroom_post_path(@post), notice: "Primary slug set to '#{permaslug.slug}'" }
+          format.html { redirect_to edit_newsroom_post_path(@newsroom, @post), notice: "Primary slug set to '#{permaslug.slug}'" }
         end
       rescue ActiveRecord::RecordNotFound
         respond_to do |format|
           format.turbo_stream { render turbo_stream: turbo_stream.update("permaslug-flash", html: "Slug not found") }
-          format.html { redirect_to edit_newsroom_post_path(@post), alert: "Slug not found" }
+          format.html { redirect_to edit_newsroom_post_path(@newsroom, @post), alert: "Slug not found" }
         end
       end
     end
