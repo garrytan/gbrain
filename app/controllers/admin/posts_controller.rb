@@ -1188,6 +1188,13 @@ class Admin::PostsController < Admin::BaseController
       posts = posts.where(author_id: @author_filter.id) if @author_filter
     end
 
+    if params[:x_account_id].present?
+      @x_account_filter = XAccount.find_by(id: params[:x_account_id])
+      posts = posts.from_x_account(@x_account_filter.id) if @x_account_filter
+    end
+
+    @article_source_accounts = XAccount.article_sources.order(:username)
+
     @tier_filter = params[:tier] if params[:tier].in?(%w[quick lfg mega lfg_mega revise])
     posts = posts.where(generation_tier: @tier_filter) if @tier_filter
 
@@ -1201,9 +1208,10 @@ class Admin::PostsController < Admin::BaseController
       end
     end
 
-    # Counts for filter pills (from base set before tier/bookmarked filter, after author filter)
+    # Counts for filter pills (from base set before tier/bookmarked filter, after author/account filter)
     base = Post.pending_review
     base = base.where(author_id: @author_filter.id) if @author_filter
+    base = base.from_x_account(@x_account_filter.id) if @x_account_filter
     @filter_counts = base.group(:generation_tier).count
     @filter_counts["all"] = base.count
     @bookmarked_count = PostNote.where(post_id: base.select(:id)).select(:post_id).distinct.count
@@ -1547,7 +1555,7 @@ class Admin::PostsController < Admin::BaseController
     params.require(:post).permit(
       :title, :subtitle, :content, :visibility, :status,
       :image_caption, :featured_image_source_url, :display_date, :published_at,
-      :lock_version,
+      :lock_version, :byline_override,
       channel_ids: [],
       ordered_author_ids: [],
       draft_reviewer_ids: [],

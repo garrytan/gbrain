@@ -181,7 +181,7 @@ class ThreadIngestionService
     # Determine tweet characteristics
     is_reply = reply_to_other?(tweet_data)
     is_repost = is_repost?(tweet_data)
-    is_by_garry = by_garrytan?(tweet_data)
+    is_by_garry = can_create_bundle?(tweet_data)
 
     # Create ContentSource for this tweet
     source = create_content_source(tweet_data, role: role_for(tweet_data, depth), parent: nil)
@@ -197,7 +197,7 @@ class ThreadIngestionService
         # REPOST: Create bundle with REPOSTED tweet as root (not Garry's repost)
         reposted_tweet = get_reposted_tweet(tweet_data)
         if reposted_tweet
-          log "  Garry reposted: creating bundle with reposted content as root"
+          log "  Repost by @#{x_account.username}: creating bundle with reposted content as root"
 
           # Create ContentSource for reposted tweet
           reposted_source = create_content_source(reposted_tweet, role: :root, parent: nil)
@@ -224,19 +224,19 @@ class ThreadIngestionService
       elsif !is_reply
         # Check if tweet is just sharing an existing garryslist.org post
         if shares_own_post?(tweet_data)
-          log "  Garry's tweet shares existing garryslist.org post: skipping bundle creation"
+          log "  @#{x_account.username}'s tweet shares existing garryslist.org post: skipping bundle creation"
           # Still process URLs to create TweetLink, but no bundle
           ingest_tasks(tweet_data, source, nil, depth)
           return source
         end
 
-        # Garry's own non-reply tweet → create bundle with this as root
-        log "  Garry's original tweet: creating bundle"
+        # Original non-reply tweet from root-eligible account → create bundle
+        log "  @#{x_account.username}'s original tweet: creating bundle"
         bundle = create_bundle(source, bundle_type: determine_bundle_type(tweet_data))
         add_to_bundle(bundle, source, :root)
       else
-        # Garry's own reply to someone else → NO bundle created
-        log "  Garry's reply: no bundle created"
+        # Reply to someone else → NO bundle created
+        log "  @#{x_account.username}'s reply: no bundle created"
       end
     end
 
@@ -816,7 +816,8 @@ class ThreadIngestionService
       feed_eligible: true,
       display_headline: root_source.title,
       primary_author: root_source.metadata&.dig("author_username"),
-      published_at: root_source.published_at
+      published_at: root_source.published_at,
+      ingesting_x_account: x_account
     )
 
     log "  [ContentBundle:#{@created_bundle.id}] Created (#{bundle_type})"
@@ -866,9 +867,10 @@ class ThreadIngestionService
   # Helper methods
   # ═══════════════════════════════════════════════════════════════════════════
 
-  def by_garrytan?(tweet_data)
+  # Can tweets from this account's sync create content bundles (become root content sources)?
+  def can_create_bundle?(tweet_data)
     author = tweet_data.dig("author", "username")
-    author == "garrytan" || author == x_account.username
+    author == x_account.username && x_account.can_become_root_content_source?
   end
 
   def is_repost?(tweet_data)

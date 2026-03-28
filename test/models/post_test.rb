@@ -1648,6 +1648,101 @@ class PostTest < ActiveSupport::TestCase
     assert_equal "one@example.com", post.byline_text
   end
 
+  test "byline_text returns byline_override when set" do
+    post = posts(:published_post)
+    post.byline_override = "Kane Sutter"
+    assert_equal "Kane Sutter", post.byline_text
+  end
+
+  test "byline_text ignores blank byline_override" do
+    post = posts(:published_post)
+    post.byline_override = ""
+    assert_equal "Admin User", post.byline_text
+  end
+
+  test "byline_override takes priority over post_authors" do
+    post = posts(:published_post)
+    garry = users(:garry_tan)
+    post.post_authors.create!(user_id: garry.id, position: 1)
+    post.byline_override = "External Writer"
+    assert_equal "External Writer", post.byline_text
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # Source Account Scope
+  # ─────────────────────────────────────────────────────────
+
+  test "from_x_account scope filters posts by source X account" do
+    x_account = x_accounts(:garrytan)
+    source = content_sources(:garry_tweet)
+    # Ensure XPost links the content source to the X account
+    x_post = XPost.create!(
+      tweet_id: "scope_test_#{SecureRandom.hex(4)}",
+      x_account: x_account,
+      content_source: source,
+      text: "test tweet",
+      author_username: x_account.username,
+      tweeted_at: 1.day.ago,
+      processing_step: :complete
+    )
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single, completeness_status: :bundle_complete, post_worthy: true)
+    post = Post.create!(
+      title: "From X Account Test",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    results = Post.from_x_account(x_account.id)
+    assert_includes results, post
+  end
+
+  test "from_x_account works with contributor accounts that have can_become_root_content_source" do
+    contributor = XAccount.create!(
+      username: "contributor_scope_test",
+      user_id: "99999",
+      display_name: "Contributor Scope Test",
+      active: true,
+      can_become_root_content_source: true
+    )
+
+    source = ContentSource.create!(
+      source_url: "https://x.com/contributor_scope_test/status/scope_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      raw_content: "Contributor tweet content",
+      title: "Contributor tweet"
+    )
+
+    x_post = XPost.create!(
+      tweet_id: "scope_contrib_#{SecureRandom.hex(4)}",
+      x_account: contributor,
+      content_source: source,
+      text: "contributor test tweet",
+      author_username: contributor.username,
+      tweeted_at: 1.day.ago,
+      processing_step: :complete
+    )
+
+    bundle = ContentBundle.create!(
+      root_content_source: source,
+      bundle_type: :single,
+      completeness_status: :bundle_complete,
+      post_worthy: true
+    )
+
+    post = Post.create!(
+      title: "From Contributor Account Test",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    results = Post.from_x_account(contributor.id)
+    assert_includes results, post, "from_x_account should find posts from contributor accounts"
+  end
+
   # ─────────────────────────────────────────────────────────
   # FACT-CHECK HELPERS
   # ─────────────────────────────────────────────────────────

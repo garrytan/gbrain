@@ -48,8 +48,15 @@ class Admin::XAccountsController < Admin::BaseController
   end
 
   def sync
-    XIngestionJob.perform_later(@x_account.id)
-    redirect_to admin_x_account_path(@x_account), notice: "Sync started in background."
+    if params[:since_date].present?
+      since = Date.parse(params[:since_date])
+      until_date = params[:until_date].present? ? Date.parse(params[:until_date]) : Date.current
+      XIngestionJob.perform_later(@x_account.id, since_date: since.to_s, until_date: until_date.to_s)
+      redirect_to admin_x_account_path(@x_account), notice: "Backfill started for #{since.strftime('%b %d')} to #{until_date.strftime('%b %d')}."
+    else
+      XIngestionJob.perform_later(@x_account.id)
+      redirect_to admin_x_account_path(@x_account), notice: "Sync started in background."
+    end
   end
 
   def sync_all
@@ -64,7 +71,7 @@ class Admin::XAccountsController < Admin::BaseController
   end
 
   def x_account_params
-    params.require(:x_account).permit(:username, :display_name, :organization_id, :is_garry, :active)
+    params.require(:x_account).permit(:username, :display_name, :organization_id, :is_garry, :active, :can_become_root_content_source)
   end
 
   def lookup_user_info

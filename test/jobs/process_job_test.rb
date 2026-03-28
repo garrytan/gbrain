@@ -1247,4 +1247,101 @@ class ProcessJobTest < ActiveSupport::TestCase
     # Job completes (ingestion creates the bundle via mock)
     assert_not_equal "failed", xpost.processing_step
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # CAN_BECOME_ROOT_CONTENT_SOURCE TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "can_generate_post allows contributor account with can_become_root_content_source" do
+    contributor = XAccount.create!(
+      username: "kane_contributor",
+      user_id: "99999",
+      display_name: "Kane Contributor",
+      active: true,
+      can_become_root_content_source: true
+    )
+
+    xpost = XPost.create!(
+      tweet_id: "test_contributor_#{SecureRandom.hex(4)}",
+      author_username: "kane_contributor",
+      text: "A worthy 2026 tweet from a contributor",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_contributor",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_contributor", "text" => "Contributor tweet" },
+      x_account: contributor,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    xpost.reload
+    assert_not_equal "skipped", xpost.processing_step,
+      "Contributor with can_become_root_content_source should NOT be skipped"
+  end
+
+  test "can_generate_post rejects non-contributor account without can_become_root_content_source" do
+    non_contributor = XAccount.create!(
+      username: "random_account",
+      user_id: "88888",
+      display_name: "Random Account",
+      active: true,
+      can_become_root_content_source: false
+    )
+
+    xpost = XPost.create!(
+      tweet_id: "test_noncontributor_#{SecureRandom.hex(4)}",
+      author_username: "random_account",
+      text: "A 2026 tweet from a non-contributor",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_noncontributor",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_noncontributor", "text" => "Non-contributor tweet" },
+      x_account: non_contributor,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    PostWorthinessEvaluator.any_instance.expects(:evaluate!).never
+    PostGenerationService.any_instance.expects(:generate!).never
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id)
+
+    xpost.reload
+    assert_equal "skipped", xpost.processing_step,
+      "Non-contributor account should be skipped"
+  end
+
+  test "can_generate_post allows any account when force is true" do
+    non_contributor = XAccount.create!(
+      username: "forced_account",
+      user_id: "77777",
+      display_name: "Forced Account",
+      active: true,
+      can_become_root_content_source: false
+    )
+
+    xpost = XPost.create!(
+      tweet_id: "test_forced_#{SecureRandom.hex(4)}",
+      author_username: "forced_account",
+      text: "A 2026 tweet forced by admin",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_forced",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_forced", "text" => "Forced tweet" },
+      x_account: non_contributor,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    ProcessJob.perform_now(xpost.id, xpost.conversation_id, { force: true })
+
+    xpost.reload
+    assert_not_equal "skipped", xpost.processing_step,
+      "Force=true should override can_become_root_content_source check"
+  end
 end

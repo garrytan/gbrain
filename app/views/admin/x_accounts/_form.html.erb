@@ -43,16 +43,24 @@
         <div class="hint">Link to an organization to inherit its affinity score</div>
       </div>
 
-      <div class="mt-4 flex gap-6">
-        <label class="flex items-center gap-2 cursor-pointer">
-          <%= f.check_box :active %>
-          <span style="font-size: 13px; color: var(--earth-mid);">Active</span>
-        </label>
+      <div class="mt-4 flex flex-col gap-3">
+        <div class="flex gap-6">
+          <label class="flex items-center gap-2 cursor-pointer">
+            <%= f.check_box :active %>
+            <span style="font-size: 13px; color: var(--earth-mid);">Active</span>
+          </label>
+
+          <label class="flex items-center gap-2 cursor-pointer">
+            <%= f.check_box :is_garry %>
+            <span style="font-size: 13px; color: var(--earth-mid);">★ Is Garry Tan (reference account)</span>
+          </label>
+        </div>
 
         <label class="flex items-center gap-2 cursor-pointer">
-          <%= f.check_box :is_garry %>
-          <span style="font-size: 13px; color: var(--earth-mid);">★ Is Garry Tan (reference account)</span>
+          <%= f.check_box :can_become_root_content_source %>
+          <span style="font-size: 13px; color: var(--earth-mid);">Generate articles from this account's tweets</span>
         </label>
+        <div class="hint" style="margin-top: -4px; margin-left: 24px;">When enabled, this account's tweets can independently trigger article generation (same as Garry's).</div>
       </div>
     </div>
 

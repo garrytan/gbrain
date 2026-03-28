@@ -22,5 +22,14 @@
     </div>
 
     <div style="font-size: 10px; color: var(--water, #9E9A94); margin-top: 4px;">Drag to reorder. First author is primary byline.</div>
+
+    <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--fog-dark, #C9C5C0);">
+      <label for="post_byline_override" style="display: block; font-size: 11px; font-weight: 500; color: var(--hills, #7A7570); margin-bottom: 4px;">Byline Override</label>
+      <input type="text" name="post[byline_override]" id="post_byline_override" form="post-form"
+             value="<%= post.byline_override %>"
+             placeholder="e.g. Kane Sutter"
+             style="width: 100%; padding: 8px 10px; font-size: 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px; background: white; font-family: 'Source Sans 3', -apple-system, sans-serif;">
+      <div style="font-size: 10px; color: var(--water, #9E9A94); margin-top: 3px;">If set, replaces the author byline on the published post. Use for external contributors.</div>
+    </div>
   </div>
 </div>

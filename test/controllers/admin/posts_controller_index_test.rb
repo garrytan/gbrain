@@ -62,6 +62,32 @@ class Admin::PostsControllerIndexTest < ActionDispatch::IntegrationTest
     assert_no_match @new_post.title, response.body
   end
 
+  test "pending filters by x_account_id param" do
+    x_account = x_accounts(:garrytan)
+    x_post = XPost.create!(
+      tweet_id: "ctrl_filter_test_#{SecureRandom.hex(4)}",
+      x_account: x_account,
+      text: "test tweet",
+      author_username: x_account.username,
+      tweeted_at: 1.day.ago,
+      processing_step: :complete
+    )
+    source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/#{x_post.tweet_id}",
+      source_type: :tweet,
+      x_post: x_post,
+      crawl_status: :crawl_complete
+    )
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single, completeness_status: :bundle_complete, post_worthy: true)
+    @old_post.update!(generation_status: "generated", content_bundle: bundle)
+    @new_post.update!(generation_status: "generated")
+
+    get pending_admin_posts_path(x_account_id: x_account.id)
+    assert_response :success
+    assert_match @old_post.title, response.body
+    assert_no_match @new_post.title, response.body
+  end
+
   test "pending filters by bookmarked param" do
     @old_post.update!(generation_status: "generated")
     @new_post.update!(generation_status: "generated")

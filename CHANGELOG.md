@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.20.0] - 2026-03-28
+
+### Added
+- **Third-party contributor pipeline** — X accounts can now independently generate articles via `can_become_root_content_source` flag. When enabled, the account's tweets enter the same pipeline as Garry's: classify, bundle, evaluate worthiness, generate article. Three hardcoded Garry-only gates opened with a per-account toggle.
+- **Byline override for contributors** — Posts from external accounts display the contributor's name (e.g., "By Kane Hsieh") instead of defaulting to Garry. Auto-populated from XAccount display_name, editable in admin.
+- **Admin toggle for article generation** — "Generate articles from this account's tweets" checkbox on X Accounts edit page. `XAccount.article_sources` scope for querying enabled accounts.
+- **Source account filter on pending review** — Filter pills on pending page show only root-eligible accounts, scoped to `can_become_root_content_source`.
+- **OG meta tag support** — Social shares correctly show the contributor's name in article:author metadata.
+- **Content pipeline documentation** — Interactive HTML explainer (`docs/human/content-pipeline.html`) covering the full pipeline from tweet to published article, with production data, real examples, and the knowledge base/RAG system.
+- **Article source column on X Accounts index** — "Initial Source of Generated Articles" column shows TRUE for enabled accounts.
+
+### Fixed
+- **OG article:author meta tags** — Were using internal User records instead of byline_override for social shares.
+- **Contributor retweet byline** — When a contributor retweets someone not tracked, byline now correctly falls back to the ingesting account via `ingesting_x_account` on ContentBundle.
+
 ## [1.27.19.0] - 2026-03-27
 
 ### Added

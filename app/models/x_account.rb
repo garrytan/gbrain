@@ -8,6 +8,7 @@ class XAccount < ApplicationRecord
 
   scope :active, -> { where(active: true) }
   scope :garry, -> { where(is_garry: true) }
+  scope :article_sources, -> { where(can_become_root_content_source: true) }
 
   def self.garry_account
     garry.first

@@ -95,4 +95,40 @@ class Admin::XAccountsControllerTest < ActionDispatch::IntegrationTest
     end
     assert_redirected_to admin_x_accounts_path
   end
+
+  test "index shows article source column for enabled accounts" do
+    get admin_x_accounts_path
+    assert_response :success
+    assert_match "Initial Source of Generated Articles", response.body
+    # Garry's fixture has can_become_root_content_source: true
+    assert_select "td .badge-success", text: "TRUE"
+  end
+
+  test "update can toggle can_become_root_content_source" do
+    account = x_accounts(:growsf)
+    refute account.can_become_root_content_source?
+
+    patch admin_x_account_path(account), params: {
+      x_account: { can_become_root_content_source: true }
+    }
+    assert_redirected_to admin_x_account_path(account)
+    assert account.reload.can_become_root_content_source?
+  end
+
+  test "sync without date range queues normal sync" do
+    assert_enqueued_with(job: XIngestionJob, args: [@account.id]) do
+      post sync_admin_x_account_path(@account)
+    end
+    assert_redirected_to admin_x_account_path(@account)
+    assert_match "Sync started", flash[:notice]
+  end
+
+  test "sync with since_date queues backfill" do
+    assert_enqueued_with(job: XIngestionJob) do
+      post sync_admin_x_account_path(@account), params: { since_date: "2026-03-14" }
+    end
+    assert_redirected_to admin_x_account_path(@account)
+    assert_match "Backfill started", flash[:notice]
+    assert_match "Mar 14", flash[:notice]
+  end
 end

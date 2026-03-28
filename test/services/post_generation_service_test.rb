@@ -1390,4 +1390,59 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
     run.reload
     assert_equal existing_post.id, run.post_id, "ProcessingRun.post_id should be linked to the reused post"
   end
+
+  # ─────────────────────────────────────────────────────────
+  # Byline Override for External X Accounts
+  # ─────────────────────────────────────────────────────────
+
+  test "derive_byline_override returns display_name when x_account has no writer" do
+    x_account = XAccount.create!(username: "kane_test", display_name: "Kane Sutter", active: true)
+    x_post = XPost.create!(tweet_id: "byline_test_1", x_account: x_account, text: "test", author_username: "kane_test", tweeted_at: 1.hour.ago, processing_step: :complete)
+    source = ContentSource.create!(source_url: "https://x.com/kane_test/status/byline_test_1", source_type: :tweet, x_post: x_post, crawl_status: :crawl_complete)
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single, completeness_status: :bundle_complete, post_worthy: true)
+
+    service = PostGenerationService.new(bundle)
+    assert_equal "Kane Sutter", service.send(:derive_byline_override)
+  end
+
+  test "derive_byline_override returns nil when x_account has a writer" do
+    writer_user = users(:admin_user)
+    x_account = XAccount.create!(username: "linked_writer_test", display_name: "Linked Writer", writer: writer_user, active: true)
+    x_post = XPost.create!(tweet_id: "byline_test_2", x_account: x_account, text: "test", author_username: "linked_writer_test", tweeted_at: 1.hour.ago, processing_step: :complete)
+    source = ContentSource.create!(source_url: "https://x.com/linked_writer_test/status/byline_test_2", source_type: :tweet, x_post: x_post, crawl_status: :crawl_complete)
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single, completeness_status: :bundle_complete, post_worthy: true)
+
+    service = PostGenerationService.new(bundle)
+    assert_nil service.send(:derive_byline_override)
+  end
+
+  test "derive_byline_override falls back to @username when display_name is blank" do
+    x_account = XAccount.create!(username: "noname_test", display_name: nil, active: true)
+    x_post = XPost.create!(tweet_id: "byline_test_3", x_account: x_account, text: "test", author_username: "noname_test", tweeted_at: 1.hour.ago, processing_step: :complete)
+    source = ContentSource.create!(source_url: "https://x.com/noname_test/status/byline_test_3", source_type: :tweet, x_post: x_post, crawl_status: :crawl_complete)
+    bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single, completeness_status: :bundle_complete, post_worthy: true)
+
+    service = PostGenerationService.new(bundle)
+    assert_equal "@noname_test", service.send(:derive_byline_override)
+  end
+
+  test "derive_byline_override falls back to ingesting account for contributor retweets" do
+    # Kane (contributor) retweets @pmarca (not tracked). The root is pmarca's tweet
+    # with no XPost/XAccount. Byline should still show Kane's name via ingesting_x_account.
+    contributor = XAccount.create!(username: "kane_rt_test", display_name: "Kane Sutter", active: true, can_become_root_content_source: true)
+
+    # Root = pmarca's tweet (no XPost, not tracked)
+    pmarca_source = ContentSource.create!(
+      source_url: "https://x.com/pmarca/status/rt_byline_test_#{SecureRandom.hex(4)}",
+      source_type: :tweet, crawl_status: :crawl_complete
+    )
+    bundle = ContentBundle.create!(
+      root_content_source: pmarca_source, bundle_type: :repost,
+      completeness_status: :bundle_complete, post_worthy: true,
+      ingesting_x_account: contributor
+    )
+
+    service = PostGenerationService.new(bundle)
+    assert_equal "Kane Sutter", service.send(:derive_byline_override)
+  end
 end

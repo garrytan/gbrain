@@ -38,8 +38,12 @@
   <% end %>
 
   <%# Article-specific metadata %>
-  <% @post.byline_authors.each do |byline_author| %>
-    <meta property="article:author" content="<%= byline_author.name.presence || byline_author.email_address %>">
+  <% if @post.byline_override.present? %>
+    <meta property="article:author" content="<%= @post.byline_override %>">
+  <% else %>
+    <% @post.byline_authors.each do |byline_author| %>
+      <meta property="article:author" content="<%= byline_author.name.presence || byline_author.email_address %>">
+    <% end %>
   <% end %>
   <% if @post.published_at.present? %>
     <meta property="article:published_time" content="<%= @post.published_at.iso8601 %>">

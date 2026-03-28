@@ -649,6 +649,104 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
     assert_empty meta
   end
 
+  # ═══════════════════════════════════════════════════════════════════════════
+  # CAN_BECOME_ROOT_CONTENT_SOURCE TESTS
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "contributor original tweet creates bundle when can_become_root_content_source is true" do
+    contributor = XAccount.create!(
+      username: "kane_test",
+      user_id: "99999",
+      display_name: "Kane",
+      active: true,
+      can_become_root_content_source: true
+    )
+    service = ThreadIngestionService.new(contributor)
+    service.define_singleton_method(:fetch_thread) { |*| [] }
+
+    tweet = load_fixture("simple_tweet.json")
+    tweet["author"]["username"] = "kane_test"
+    tweet["author"]["id"] = "99999"
+    tweet["author_id"] = "99999"
+    tweet["id"] = "contributor_#{SecureRandom.hex(4)}"
+    tweet["conversation_id"] = tweet["id"]
+
+    source = service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil source, "Should create ContentSource for contributor tweet"
+    assert_not_nil bundle, "Should create bundle for contributor with can_become_root_content_source"
+    assert_equal "kane_test", bundle.root_content_source.metadata["author_username"]
+  end
+
+  test "non-contributor tweet does NOT create bundle when can_become_root_content_source is false" do
+    non_contributor = XAccount.create!(
+      username: "random_user",
+      user_id: "88888",
+      display_name: "Random User",
+      active: true,
+      can_become_root_content_source: false
+    )
+    service = ThreadIngestionService.new(non_contributor)
+    service.define_singleton_method(:fetch_thread) { |*| [] }
+
+    tweet = load_fixture("simple_tweet.json")
+    tweet["author"]["username"] = "random_user"
+    tweet["author"]["id"] = "88888"
+    tweet["author_id"] = "88888"
+    tweet["id"] = "noncontrib_#{SecureRandom.hex(4)}"
+    tweet["conversation_id"] = tweet["id"]
+
+    source = service.ingest_tweet_with_context(tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil source, "Should still create ContentSource"
+    assert_nil bundle, "Should NOT create bundle for non-contributor account"
+  end
+
+  test "contributor retweet makes reposted tweet the root" do
+    contributor = XAccount.create!(
+      username: "kane_repost",
+      user_id: "77777",
+      display_name: "Kane Repost",
+      active: true,
+      can_become_root_content_source: true
+    )
+    service = ThreadIngestionService.new(contributor)
+    service.define_singleton_method(:fetch_thread) { |*| [] }
+
+    repost_tweet = {
+      "id" => "contrib_repost_001",
+      "text" => "RT @pmarca: The future of tech is being built everywhere.",
+      "author_id" => "77777",
+      "conversation_id" => "contrib_repost_001",
+      "created_at" => "2026-01-20T13:00:00.000Z",
+      "author" => { "id" => "77777", "username" => "kane_repost", "name" => "Kane Repost" },
+      "referenced_tweets" => [{
+        "type" => "retweeted",
+        "id" => "reposted_original_001",
+        "tweet" => {
+          "id" => "reposted_original_001",
+          "text" => "The future of tech is being built everywhere.",
+          "author_id" => "999888777",
+          "conversation_id" => "reposted_original_001",
+          "created_at" => "2026-01-20T12:00:00.000Z",
+          "author" => { "id" => "999888777", "username" => "pmarca", "name" => "Marc Andreessen" },
+          "public_metrics" => { "like_count" => 5000, "retweet_count" => 1000, "reply_count" => 300 }
+        }
+      }],
+      "public_metrics" => { "like_count" => 0, "retweet_count" => 0, "reply_count" => 0 }
+    }
+
+    source = service.ingest_tweet_with_context(repost_tweet)
+    bundle = service.created_bundle
+
+    assert_not_nil bundle, "Should create bundle for contributor repost"
+    assert_equal "pmarca", bundle.root_content_source.metadata["author_username"],
+      "Root should be the reposted tweet, not the contributor's repost"
+    assert_equal "reposted_original_001", bundle.root_content_source.metadata["tweet_id"]
+  end
+
   private
 
   def load_fixture(filename)

@@ -7,6 +7,7 @@ class ContentBundle < ApplicationRecord
   belongs_to :root_content_source, class_name: "ContentSource", optional: true
   validates :root_content_source, presence: true, unless: :voice_extraction?
   belongs_to :promoted_by, class_name: "ContentBundle", optional: true
+  belongs_to :ingesting_x_account, class_name: "XAccount", optional: true
   belongs_to :merged_into, class_name: "ContentBundle", optional: true
   belongs_to :merge_candidate_target, class_name: "ContentBundle",
              foreign_key: :merge_candidate_bundle_id, optional: true

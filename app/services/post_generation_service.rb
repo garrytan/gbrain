@@ -22,6 +22,7 @@ class PostGenerationService
     draft_title = "Draft: #{@bundle.display_headline || @bundle.root_content_source.raw_content.to_s.truncate(50)}"
     post = nil
     author = derive_author
+    byline = derive_byline_override
     begin
       Post.transaction(requires_new: true) do
         post = Post.create!(
@@ -31,7 +32,8 @@ class PostGenerationService
           status: :draft,
           generation_status: :generating,
           visibility: :public,
-          display_date: @bundle.root_content_source&.published_at
+          display_date: @bundle.root_content_source&.published_at,
+          byline_override: byline
         )
         post.post_authors.create!(user_id: author.id, position: 0)
       end
@@ -152,5 +154,20 @@ class PostGenerationService
     end
     raise "Cannot determine post author for bundle #{@bundle.id}" unless author
     author
+  end
+
+  # For external X accounts without a linked User, use the account's display_name
+  # as the byline so the post shows "By Kane Sutter" instead of "By Garry Tan".
+  #
+  # Checks the root content source's x_account first. If nil (e.g., Kane retweeted
+  # @pmarca whose tweet is the root but pmarca isn't tracked), falls back to the
+  # ingesting_x_account stored on the bundle (the account whose sync created it).
+  def derive_byline_override
+    x_account = @bundle.root_content_source&.x_post&.x_account
+    x_account ||= @bundle.ingesting_x_account
+    return nil unless x_account
+    return nil if x_account.writer.present? # has a linked User — use normal byline
+
+    x_account.display_name.presence || "@#{x_account.username}"
   end
 end

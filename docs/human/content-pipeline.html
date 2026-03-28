@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Garry's List Content Pipeline</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Source Sans 3', -apple-system, sans-serif; background: #FAF8F5; color: #2F2C27; line-height: 1.6; }
+  .container { max-width: 900px; margin: 0 auto; padding: 40px 24px; }
+  h1 { font-family: 'Fraunces', Georgia, serif; font-size: 36px; margin-bottom: 8px; color: #2F2C27; }
+  h2 { font-family: 'Fraunces', Georgia, serif; font-size: 26px; margin: 48px 0 16px; color: #2F2C27; border-bottom: 2px solid #E2DFDA; padding-bottom: 8px; }
+  h3 { font-size: 18px; font-weight: 600; margin: 32px 0 12px; color: #6B6355; }
+  p { margin: 12px 0; font-size: 16px; }
+  .subtitle { font-size: 18px; color: #6B6355; margin-bottom: 32px; }
+  .tab-bar { display: flex; gap: 0; border-bottom: 2px solid #E2DFDA; margin-bottom: 32px; }
+  .tab { padding: 12px 24px; font-size: 15px; font-weight: 600; cursor: pointer; border-bottom: 3px solid transparent; margin-bottom: -2px; color: #6B6355; transition: all 0.15s; }
+  .tab:hover { color: #2F2C27; }
+  .tab.active { color: #B04A32; border-bottom-color: #B04A32; }
+  .tab-content { display: none; }
+  .tab-content.active { display: block; }
+
+  /* Pipeline diagram */
+  .pipeline { display: flex; flex-direction: column; gap: 0; margin: 24px 0; }
+  .stage { position: relative; padding: 20px 24px; border-left: 3px solid #E2DFDA; margin-left: 20px; }
+  .stage:last-child { border-left-color: transparent; }
+  .stage::before { content: ''; position: absolute; left: -9px; top: 24px; width: 15px; height: 15px; border-radius: 50%; background: #E2DFDA; border: 3px solid #FAF8F5; }
+  .stage.active::before { background: #B04A32; }
+  .stage.blocked::before { background: #C9C5C0; }
+  .stage-title { font-weight: 700; font-size: 16px; margin-bottom: 6px; }
+  .stage-desc { font-size: 14px; color: #6B6355; }
+  .stage-stats { font-size: 13px; color: #9E9A94; margin-top: 6px; font-style: italic; }
+  .gate { display: inline-block; background: #FEF3F2; border: 1px solid #FECDCA; border-radius: 4px; padding: 2px 8px; font-size: 12px; font-weight: 600; color: #B04A32; margin-top: 6px; }
+  .gate.open { background: #ECFDF5; border-color: #A7F3D0; color: #065F46; }
+
+  /* Data boxes */
+  .data-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin: 20px 0; }
+  .data-card { background: white; border: 1px solid #E2DFDA; border-radius: 8px; padding: 16px; }
+  .data-card .label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: #9E9A94; margin-bottom: 4px; }
+  .data-card .value { font-size: 28px; font-weight: 700; color: #2F2C27; }
+  .data-card .detail { font-size: 13px; color: #6B6355; margin-top: 4px; }
+
+  /* Flow diagram */
+  .flow { background: white; border: 1px solid #E2DFDA; border-radius: 8px; padding: 24px; margin: 20px 0; font-family: 'SF Mono', 'Fira Code', monospace; font-size: 13px; line-height: 1.8; white-space: pre; overflow-x: auto; }
+  .flow .comment { color: #9E9A94; }
+  .flow .yes { color: #065F46; font-weight: 600; }
+  .flow .no { color: #B04A32; font-weight: 600; }
+  .flow .highlight { background: #FEF3F2; padding: 2px 4px; border-radius: 3px; }
+
+  /* Callout */
+  .callout { background: #FEF3F2; border-left: 4px solid #B04A32; padding: 16px 20px; margin: 20px 0; border-radius: 0 8px 8px 0; }
+  .callout.info { background: #F0F9FF; border-left-color: #3B82F6; }
+  .callout.success { background: #ECFDF5; border-left-color: #10B981; }
+  .callout p { margin: 4px 0; }
+  .callout strong { color: #2F2C27; }
+
+  /* Table */
+  table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px; }
+  th { text-align: left; padding: 8px 12px; background: #F5F3F0; border-bottom: 2px solid #E2DFDA; font-weight: 600; color: #6B6355; }
+  td { padding: 8px 12px; border-bottom: 1px solid #E2DFDA; }
+  tr:hover td { background: #FAFAF8; }
+
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; }
+  .badge-auto { background: #ECFDF5; color: #065F46; }
+  .badge-manual { background: #FEF3F2; color: #B04A32; }
+  .badge-blocked { background: #F5F3F0; color: #9E9A94; }
+
+  @import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,700&family=Source+Sans+3:wght@400;600;700&display=swap');
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>How Garry's List Creates Articles</h1>
+<p class="subtitle">From tweets and news to published stories, with real production numbers.</p>
+
+<div class="tab-bar">
+  <div class="tab active" onclick="switchTab('simple')">For Everyone</div>
+  <div class="tab" onclick="switchTab('technical')">Technical Deep Dive</div>
+</div>
+
+<!-- ============================================ -->
+<!-- TAB 1: SIMPLE EXPLANATION                    -->
+<!-- ============================================ -->
+<div id="tab-simple" class="tab-content active">
+
+<h2>The Big Picture</h2>
+
+<p>Garry's List generates articles from tweets. Every hour, the system watches X accounts that have been marked as <strong>article sources</strong> — accounts whose tweets can trigger article generation. When someone on that list tweets, retweets, or quotes someone, the AI evaluates whether it's worth writing about. If yes, it writes a full article, and an editor reviews it before publication.</p>
+
+<p>Any X account can be added as an article source from the admin panel (X Accounts → Edit → "Generate articles from this account's tweets"). This is separate from the regular X account list — all tracked accounts feed the knowledge base, but only accounts marked as article sources can trigger article generation. You can see which accounts are article sources on the X Accounts index page (the "Initial Source of Generated Articles" column shows TRUE for enabled accounts). Currently Garry's account is the primary source, but contributors like Kane can be enabled too. Their articles automatically get their name as the byline.</p>
+
+<div class="data-grid">
+  <div class="data-card">
+    <div class="label">Published Articles</div>
+    <div class="value">149</div>
+    <div class="detail">Live on garryslist.org</div>
+  </div>
+  <div class="data-card">
+    <div class="label">Drafts Pending Review</div>
+    <div class="value">1,010</div>
+    <div class="detail">Generated, awaiting approval</div>
+  </div>
+  <div class="data-card">
+    <div class="label">Articles Generated Total</div>
+    <div class="value">~1,300</div>
+    <div class="detail">96% automatic from Garry's tweets</div>
+  </div>
+</div>
+
+<h2>How Articles Get Created</h2>
+
+<p>Not every tweet becomes an article. About <strong>1 in 100</strong> of Garry's tweets makes it through. The funnel numbers on the right show how it narrows at each step.</p>
+
+<div style="display: grid; grid-template-columns: 1fr 180px; gap: 0; margin: 24px 0;">
+
+  <!-- LEFT: Steps -->
+  <div>
+    <h3 style="margin-top: 0;">1. Scraping Tweets from Article Sources</h3>
+    <p>Every hour, the system fetches the latest tweets from each article source account. This includes original tweets, threads, retweets, and quote tweets. Garry is the primary source, but any enabled account's tweets enter the same pipeline.</p>
+  </div>
+  <!-- RIGHT: Funnel number -->
+  <div style="display: flex; align-items: center; justify-content: center; border-left: 2px solid #E2DFDA; padding-left: 24px;">
+    <div style="text-align: center;">
+      <div style="font-size: 11px; color: #9E9A94; text-transform: uppercase; letter-spacing: 0.05em;">Scraped</div>
+      <div style="font-size: 32px; font-weight: 700;">33,485</div>
+    </div>
+  </div>
+
+  <!-- Divider -->
+  <div style="grid-column: 1 / -1; border-bottom: 1px solid #E2DFDA; margin: 8px 0;"></div>
+
+  <div>
+    <h3 style="margin-top: 8px;">2. Classifying: "Is this about something we cover?"</h3>
+    <p>An AI classifier sorts each tweet into channels: housing, public safety, tech regulation, elections, etc. Tweets about irrelevant topics (vacation photos, memes, personal stuff) get filtered out. Only politically relevant tweets continue.</p>
+  </div>
+  <div style="display: flex; align-items: center; justify-content: center; border-left: 2px solid #E2DFDA; padding-left: 24px;">
+    <div style="text-align: center;">
+      <div style="font-size: 11px; color: #9E9A94; text-transform: uppercase; letter-spacing: 0.05em;">Classified</div>
+      <div style="font-size: 32px; font-weight: 700;">4,867</div>
+      <div style="font-size: 11px; color: #6B6355;">14.5%</div>
+      <div style="color: #C9C5C0; font-size: 10px; margin-top: 2px;">85.5% filtered</div>
+    </div>
+  </div>
+
+  <div style="grid-column: 1 / -1; border-bottom: 1px solid #E2DFDA; margin: 8px 0;"></div>
+
+  <div>
+    <h3 style="margin-top: 8px;">3. Root Selection: "Can this tweet trigger an article?"</h3>
+    <p>A tweet that passes classification gets promoted to a <strong>"root content source"</strong> — the seed that an article will grow from. Each article has exactly one root: the tweet the article is about.</p>
+    <p>Today, only Garry's tweet activity can create roots:</p>
+    <table>
+      <tr><th>Source</th><th>How It Becomes a Root</th><th>Articles</th></tr>
+      <tr>
+        <td><strong>Garry's own tweets</strong></td>
+        <td>His tweet is the root</td>
+        <td>~370</td>
+      </tr>
+      <tr>
+        <td><strong>Garry quotes/reposts</strong></td>
+        <td><em>Their</em> tweet becomes the root, Garry is the trigger</td>
+        <td>~930</td>
+      </tr>
+      <tr>
+        <td><strong>Admin pastes URL</strong></td>
+        <td>Manual paste in admin</td>
+        <td>~42</td>
+      </tr>
+    </table>
+    <p style="font-size: 14px; color: #6B6355;">The root is someone else's tweet in <strong>~70% of articles</strong>. The pipeline already works great with third-party content — it just requires Garry to touch it first.</p>
+  </div>
+  <div style="display: flex; align-items: center; justify-content: center; border-left: 2px solid #E2DFDA; padding-left: 24px;">
+    <div style="text-align: center;">
+      <div style="font-size: 11px; color: #9E9A94; text-transform: uppercase; letter-spacing: 0.05em;">Roots Created</div>
+      <div style="font-size: 32px; font-weight: 700;">4,867</div>
+      <div style="font-size: 11px; color: #6B6355;">same as classified<br>(Garry-only gate)</div>
+    </div>
+  </div>
+
+  <div style="grid-column: 1 / -1; border-bottom: 1px solid #E2DFDA; margin: 8px 0;"></div>
+
+  <div>
+    <h3 style="margin-top: 8px;">4. Bundling: Gathering All the Source Material</h3>
+    <p>Once a tweet becomes a root, the system gathers everything related to it into a "Content Bundle":</p>
+    <ul style="margin: 8px 0 8px 24px; font-size: 16px;">
+      <li>The full tweet thread (if it's a thread)</li>
+      <li>Quoted or retweeted tweets</li>
+      <li>URLs in the tweet, crawled into full articles</li>
+      <li>YouTube videos, fully transcribed</li>
+      <li>PDFs, extracted via OCR</li>
+    </ul>
+    <p>If a linked article references other articles, those get crawled too. This is how a single retweet of a Stanford talk becomes a bundle with a full lecture transcript.</p>
+  </div>
+  <div style="display: flex; align-items: center; justify-content: center; border-left: 2px solid #E2DFDA; padding-left: 24px;">
+    <div style="text-align: center;">
+      <div style="font-size: 11px; color: #9E9A94; text-transform: uppercase; letter-spacing: 0.05em;">Bundles</div>
+      <div style="font-size: 32px; font-weight: 700;">4,867</div>
+      <div style="font-size: 11px; color: #6B6355;">1 bundle per root</div>
+    </div>
+  </div>
+
+  <div style="grid-column: 1 / -1; border-bottom: 1px solid #E2DFDA; margin: 8px 0;"></div>
+
+  <div>
+    <h3 style="margin-top: 8px;">5. Evaluating: "Is this substantial enough?"</h3>
+    <p>A deeper AI evaluation looks at the full bundle and asks: "Is there enough substance here for a real article?" A tweet linking to a detailed news story? Yes. A one-liner opinion with no supporting material? No.</p>
+    <div class="callout" style="margin-top: 12px;">
+      <p><strong>Steps 3 and 5 are both Garry-only today.</strong> Only Garry's tweets can become roots, and only his bundles get evaluated. That's the gate we're opening for contributors.</p>
+    </div>
+  </div>
+  <div style="display: flex; align-items: center; justify-content: center; border-left: 2px solid #E2DFDA; padding-left: 24px;">
+    <div style="text-align: center;">
+      <div style="font-size: 11px; color: #9E9A94; text-transform: uppercase; letter-spacing: 0.05em;">Deemed Worthy</div>
+      <div style="font-size: 32px; font-weight: 700;">1,688</div>
+      <div style="font-size: 11px; color: #6B6355;">58% of evaluated</div>
+      <div style="color: #C9C5C0; font-size: 10px; margin-top: 2px;">42% rejected</div>
+    </div>
+  </div>
+
+  <div style="grid-column: 1 / -1; border-bottom: 1px solid #E2DFDA; margin: 8px 0;"></div>
+
+  <div>
+    <h3 style="margin-top: 8px;">6. Generating: AI Writes the Article</h3>
+    <p>AI (Claude Opus) writes a full article using everything in the bundle. It also searches a <strong>knowledge base</strong> of 45,000+ content chunks (<a href="#knowledge-base" style="color: #B04A32;">details below</a>) for related research material. It generates a headline, subtitle, TL;DR, body, call to action, related links, and picks a featured image.</p>
+  </div>
+  <div style="display: flex; align-items: center; justify-content: center; border-left: 2px solid #B04A32; padding-left: 24px;">
+    <div style="text-align: center;">
+      <div style="font-size: 11px; color: #B04A32; text-transform: uppercase; letter-spacing: 0.05em;">Articles</div>
+      <div style="font-size: 32px; font-weight: 700; color: #B04A32;">~1,300</div>
+      <div style="font-size: 11px; color: #6B6355;">drafts created</div>
+    </div>
+  </div>
+
+  <div style="grid-column: 1 / -1; border-bottom: 1px solid #E2DFDA; margin: 8px 0;"></div>
+
+  <div>
+    <h3 style="margin-top: 8px;">7. Reviewing: Human Editor Approves</h3>
+    <p>The article lands in the "Pending Review" queue. An editor (Sanjana) reviews it, can edit with AI assistance via Writer Chat, and either approves, rejects, or archives it.</p>
+  </div>
+  <div style="display: flex; align-items: center; justify-content: center; border-left: 2px solid #E2DFDA; padding-left: 24px;">
+    <div style="text-align: center;">
+      <div style="font-size: 11px; color: #065F46; text-transform: uppercase; letter-spacing: 0.05em;">Published</div>
+      <div style="font-size: 32px; font-weight: 700; color: #065F46;">149</div>
+      <div style="font-size: 11px; color: #6B6355;">live on site</div>
+    </div>
+  </div>
+
+</div>
+
+<h2>Real Example: "Altman: Grad Into AGI or Get Replaced"</h2>
+
+<p>Here's exactly how one article was created, step by step. You can follow along at <a href="http://localhost:3000/posts/altman-grad-into-agi-or-get-replaced" style="color: #B04A32;">the published article</a>.</p>
+
+<div style="background: white; border: 1px solid #E2DFDA; border-radius: 8px; overflow: hidden; margin: 20px 0;">
+
+  <div style="padding: 20px 24px; border-bottom: 1px solid #E2DFDA;">
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 12px;">
+      <div style="background: #F0F9FF; border: 1px solid #BAE6FD; border-radius: 50%; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; color: #0369A1;">1</div>
+      <div>
+        <div style="font-weight: 700; font-size: 15px;">Scrape</div>
+        <div style="font-size: 12px; color: #9E9A94;">March 20, 6:00 AM</div>
+      </div>
+    </div>
+    <p style="font-size: 14px; margin: 0;">The hourly sync picks up <strong>Garry's retweet</strong> of a @vitrupo tweet. Garry didn't add any commentary, he just hit retweet. The AI classifier tags it as "Techno-Optimism" and marks it as relevant.</p>
+    <div style="background: #F5F3F0; border-radius: 6px; padding: 12px 16px; margin-top: 12px; font-size: 13px;">
+      <div style="color: #9E9A94; font-size: 11px; margin-bottom: 4px;">Garry's tweet (RT)</div>
+      <strong>@garrytan:</strong> RT @vitrupo: Sam Altman says AI agents capable of all knowledge work may not be far away. Which is why precaution with each new level of AI capability makes sense...
+      <div style="margin-top: 8px;"><a href="https://x.com/garrytan/status/2034862070446108829" style="color: #B04A32; font-size: 12px;">View on X &rarr;</a></div>
+    </div>
+  </div>
+
+  <div style="padding: 20px 24px; border-bottom: 1px solid #E2DFDA;">
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 12px;">
+      <div style="background: #F0F9FF; border: 1px solid #BAE6FD; border-radius: 50%; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; color: #0369A1;">2</div>
+      <div>
+        <div style="font-weight: 700; font-size: 15px;">Bundle</div>
+        <div style="font-size: 12px; color: #9E9A94;">6:00:07 AM (3 seconds later)</div>
+      </div>
+    </div>
+    <p style="font-size: 14px; margin: 0;">The pipeline sees this is a retweet of @vitrupo's tweet. It makes @vitrupo's tweet the <strong>bundle root</strong> (since Garry's RT is just a pass-through with no added commentary). It then discovers:</p>
+    <ul style="font-size: 14px; margin: 8px 0 0 20px;">
+      <li>@vitrupo's tweet is part of a <strong>2-tweet thread</strong></li>
+      <li>The second tweet links to a <strong>YouTube video</strong> of Sam Altman speaking at Stanford's TreeHacks 2026</li>
+    </ul>
+    <p style="font-size: 14px;">All three get bundled together as source material:</p>
+    <div style="background: #F5F3F0; border-radius: 6px; padding: 12px 16px; margin-top: 8px; font-size: 13px; font-family: 'SF Mono', monospace;">
+      <div style="color: #065F46;">Bundle #16450 (type: thread)</div>
+      <div style="margin-top: 8px;">
+        <span style="color: #B04A32; font-weight: 600;">[root]</span> @vitrupo: "Sam Altman says AI agents capable of all knowledge work..."<br>
+        <span style="color: #6B6355; font-weight: 600;">[thread_context]</span> @vitrupo: "Source: OpenAI CEO Sam Altman at TreeHacks 2026"<br>
+        <span style="color: #6B6355; font-weight: 600;">[linked_article]</span> YouTube video — full transcript of Altman's Stanford talk
+      </div>
+    </div>
+  </div>
+
+  <div style="padding: 20px 24px; border-bottom: 1px solid #E2DFDA;">
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 12px;">
+      <div style="background: #F0F9FF; border: 1px solid #BAE6FD; border-radius: 50%; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; color: #0369A1;">3</div>
+      <div>
+        <div style="font-weight: 700; font-size: 15px;">Evaluate</div>
+      </div>
+    </div>
+    <p style="font-size: 14px; margin: 0;">The AI evaluator reviews the bundle and sees: Sam Altman making major statements about AGI and the future of knowledge work, with a full video transcript as primary source material from a Stanford event. <strong>Verdict: post-worthy.</strong></p>
+    <p style="font-size: 14px;">This is not just a hot take — there's a full Stanford talk transcript to draw from, making it substantial enough for an article.</p>
+  </div>
+
+  <div style="padding: 20px 24px; border-bottom: 1px solid #E2DFDA;">
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 12px;">
+      <div style="background: #F0F9FF; border: 1px solid #BAE6FD; border-radius: 50%; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; color: #0369A1;">4</div>
+      <div>
+        <div style="font-weight: 700; font-size: 15px;">Generate</div>
+      </div>
+    </div>
+    <p style="font-size: 14px; margin: 0;">Claude Opus reads all the bundle content — the tweets, the full YouTube transcript — and writes the complete article: <strong>"Altman: Grad Into AGI or Get Replaced."</strong></p>
+    <p style="font-size: 14px;">It generates a headline, subtitle, TL;DR, full body text, call to action, related links, and 3 AI image concepts for the featured image. The article lands in the Pending Review queue.</p>
+  </div>
+
+  <div style="padding: 20px 24px;">
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 12px;">
+      <div style="background: #ECFDF5; border: 1px solid #A7F3D0; border-radius: 50%; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 14px; color: #065F46;">5</div>
+      <div>
+        <div style="font-weight: 700; font-size: 15px;">Review &amp; Publish</div>
+      </div>
+    </div>
+    <p style="font-size: 14px; margin: 0;">An editor reviews the draft, optionally edits it with AI assistance via Writer Chat, and approves it for publication. The article goes live on the site.</p>
+  </div>
+
+</div>
+
+<div class="callout info">
+  <p><strong>Notice what happened:</strong> Garry didn't write anything. He just retweeted someone. But the pipeline followed the chain: Garry's RT → @vitrupo's tweet → YouTube video → full transcript → generated article. A single retweet turned into a full article because the source material (a Stanford talk) was substantial.</p>
+</div>
+
+<h2 id="knowledge-base">The Knowledge Base: How Articles Get Enriched</h2>
+
+<p>Beyond the direct content in a bundle, the system maintains a large <strong>knowledge base</strong> of 45,000+ embedded content chunks. This is separate from article generation — it's the research library the AI draws from when writing.</p>
+
+<h3>What feeds the knowledge base</h3>
+<p>Every hour, the system scrapes tweets from <strong>10 tracked X accounts</strong> (Garry, Kane, GrowSF, CAYIMBY, SF Parents, etc.). Every 6 hours, it crawls <strong>10 news publications</strong> (Mission Local, SF Examiner, GrowSF Research, etc.). All of this goes into the knowledge base — regardless of whether those accounts can trigger articles.</p>
+
+<div class="data-grid" style="margin: 12px 0;">
+  <div class="data-card">
+    <div class="label">Tweets</div>
+    <div class="value" style="font-size: 22px;">40,222</div>
+    <div class="detail">from 10 X accounts</div>
+  </div>
+  <div class="data-card">
+    <div class="label">News Articles</div>
+    <div class="value" style="font-size: 22px;">17,211</div>
+    <div class="detail">from 10 publications</div>
+  </div>
+  <div class="data-card">
+    <div class="label">Other</div>
+    <div class="value" style="font-size: 22px;">843</div>
+    <div class="detail">YouTube, PDFs, blog posts, images</div>
+  </div>
+  <div class="data-card">
+    <div class="label">Embedded Chunks</div>
+    <div class="value" style="font-size: 22px;">45,069</div>
+    <div class="detail">searchable by AI during writing</div>
+  </div>
+</div>
+
+<h3>How it's used during article generation</h3>
+<p>When the AI writes an article, it doesn't just use the bundle content. It searches the knowledge base for related material and pulls in the best matches. About <strong>1/3 of all articles</strong> get enriched this way, with an average of 5 extra sources per article.</p>
+
+<h3>Real example of knowledge base enrichment</h3>
+<p>A bundle about government spending started with a tweet and its linked content. During writing, the AI searched the knowledge base and added:</p>
+<div style="background: #F5F3F0; border-radius: 6px; padding: 12px 16px; margin: 8px 0; font-size: 13px; font-family: 'SF Mono', monospace;">
+  <span style="color: #B04A32;">[rag_discovered]</span> PDF: Court document from CourtListener (federal case filing)<br>
+  <span style="color: #B04A32;">[rag_discovered]</span> Article: "Competition Is for Losers" — Peter Thiel, WSJ<br>
+  <span style="color: #B04A32;">[rag_discovered]</span> Article: Niskanen Center policy paper<br>
+  <span style="color: #B04A32;">[rag_discovered]</span> Tweet: Older @garrytan tweet on the same topic<br>
+  <span style="color: #B04A32;">[rag_discovered]</span> Tweet: Another @garrytan tweet with related context
+</div>
+<p style="font-size: 14px; color: #6B6355;">None of this was in the original tweet. The AI found it by searching the knowledge base. The article came out more substantive and better-sourced because of it.</p>
+
+<div class="callout info">
+  <p><strong>This is where all the scraped content matters.</strong> The 17,000 news articles from Mission Local and SF Examiner. The tweets from GrowSF and CAYIMBY. The YouTube transcripts. None of this directly triggers article creation — but it all feeds the knowledge base. When an article is being written about housing policy, the AI can pull in a GrowSF research article, a Mission Local investigation, and a relevant court document to write a richer, better-sourced piece.</p>
+</div>
+
+
+</div>
+
+<!-- ============================================ -->
+<!-- TAB 2: TECHNICAL DEEP DIVE                   -->
+<!-- ============================================ -->
+<div id="tab-technical" class="tab-content">
+
+<h2>Architecture Overview</h2>
+
+<p>The content pipeline is a 5-stage background job system built on Solid Queue with three priority levels (high/low/bulk). Content flows through: <strong>ContentSource</strong> (raw material) → <strong>ContentBundle</strong> (grouped context) → <strong>Post</strong> (generated article) → <strong>Story</strong> (homepage grouping).</p>
+
+<div class="data-grid">
+  <div class="data-card">
+    <div class="label">Tweets (ContentSource)</div>
+    <div class="value">40,222</div>
+    <div class="detail">From 10 active XAccounts</div>
+  </div>
+  <div class="data-card">
+    <div class="label">Articles (ContentSource)</div>
+    <div class="value">17,211</div>
+    <div class="detail">From 10 Publications via Firecrawl</div>
+  </div>
+  <div class="data-card">
+    <div class="label">Bundles</div>
+    <div class="value">16,570</div>
+    <div class="detail">3,007 worthy / 1,417 not / 12,146 unevaluated</div>
+  </div>
+  <div class="data-card">
+    <div class="label">Posts</div>
+    <div class="value">1,341</div>
+    <div class="detail">149 published / 1,010 draft / 177 rejected</div>
+  </div>
+</div>
+
+<h2>Entry Points</h2>
+
+<table>
+  <tr><th>Trigger</th><th>Job</th><th>Schedule</th><th>Creates Bundles?</th><th>Creates Posts?</th></tr>
+  <tr>
+    <td>X account sync</td>
+    <td><code>XSyncAllJob</code> → <code>XIngestionJob</code> → <code>ProcessJob</code></td>
+    <td>Every hour</td>
+    <td>Yes (Garry only)</td>
+    <td>Yes (Garry only)</td>
+  </tr>
+  <tr>
+    <td>News publication crawl</td>
+    <td><code>NewsCrawlJob</code></td>
+    <td>Every 6 hours</td>
+    <td>No (creates ContentSources only)</td>
+    <td>No</td>
+  </tr>
+  <tr>
+    <td>Story-targeted news scan</td>
+    <td><code>NewsScanJob</code> / <code>StoryNewsScanJob</code></td>
+    <td>Daily 6am/9am</td>
+    <td>No (admin digest email only)</td>
+    <td>No</td>
+  </tr>
+  <tr>
+    <td>Admin URL paste</td>
+    <td><code>Admin::PostsController#generate_from_urls</code></td>
+    <td>Manual</td>
+    <td>Yes (any URL)</td>
+    <td>Yes (any URL)</td>
+  </tr>
+  <tr>
+    <td>Stale job cleanup</td>
+    <td><code>StaleRunCleanupJob</code></td>
+    <td>Every 15 min</td>
+    <td>No (retries stuck jobs)</td>
+    <td>Indirectly</td>
+  </tr>
+</table>
+
+<h2>The Automated Pipeline (ProcessJob)</h2>
+
+<div class="flow"><span class="comment">// Triggered by XIngestionJob for each qualifying tweet</span>
+<span class="comment">// File: app/jobs/process_job.rb</span>
+
+<strong>Step 1: Ingest</strong> (ThreadIngestionService)
+  ├── Create ContentSource for the tweet
+  ├── Detect thread/quote/repost relationships
+  ├── <span class="highlight">if author == "garrytan" → Create ContentBundle</span>
+  │   ├── Repost? → reposted tweet becomes bundle root
+  │   ├── Quote?  → quoted tweet becomes bundle root (quote_thread type)
+  │   └── Original → garry's tweet is bundle root
+  └── <span class="no">if author != "garrytan" → ContentSource only, no bundle</span>
+
+<strong>Step 2: Parallel I/O</strong>
+  ├── Crawl linked URLs (Firecrawl)
+  ├── Download tweet media (images, videos)
+  ├── Extract text from PDFs (Mistral OCR)
+  ├── Transcribe videos (OpenAI Whisper)
+  └── Run OCR on images
+
+<strong>Step 3: Completeness Check</strong>
+  └── Verify all URLs crawled, all media processed → mark bundle complete/incomplete
+
+<strong>Step 4: Evaluate Worthiness</strong>
+  ├── <span class="highlight">if author != "garrytan" AND not forced → SKIP, STOP</span>  <span class="no">← Gate #2</span>
+  ├── Fast-reject low-engagement replies (&lt;1000 likes, &lt;500 RTs, &lt;100 quotes)
+  └── PostWorthinessEvaluator (Haiku LLM tool-use)
+      ├── <span class="yes">worthy → continue</span>
+      └── <span class="no">not worthy → stop</span>
+
+<strong>Step 5: Generate Post</strong>
+  ├── PostGenerationService (Opus LLM)
+  │   ├── Phase 1: Research + Planning (outline, featured media)
+  │   ├── Phase 2: Write (title, subtitle, TL;DR, body, CTA, links)
+  │   └── Phase 3: Source Audit / Fact Check
+  ├── Attach featured image + caption
+  ├── Classify into channels
+  ├── Auto-design X thread (XThreadAutoDesignJob)
+  └── Notify author: "Draft ready for review"</div>
+
+<h2>The Two Garry-Only Gates</h2>
+
+<h3>Gate 1: Bundle Creation</h3>
+<p><code>app/services/thread_ingestion_service.rb</code>, line ~224:</p>
+<div class="flow">def process_post(tweet_data, is_root: true, ...)
+  is_by_garry = by_garrytan?(tweet_data)
+
+  if bundle.nil? && <span class="highlight">is_by_garry</span>
+    bundle = ContentBundle.create!(...)  <span class="comment">// Only Garry's tweets get bundles</span>
+  end
+end</div>
+
+<p><strong>Effect:</strong> Non-Garry tweets create ContentSource records (raw material for RAG/research) but never get bundled. 560 tweets from org accounts sit in <code>processing_step: pending</code> with no ContentBundle.</p>
+
+<h3>Gate 2: Worthiness Evaluation</h3>
+<p><code>app/jobs/process_job.rb</code>, line ~301:</p>
+<div class="flow">def step_4_evaluate
+  unless @force || <span class="highlight">@xpost.author_username == "garrytan"</span>
+    @xpost.step_skipped!
+    return  <span class="comment">// Non-Garry bundles are never evaluated for worthiness</span>
+  end
+
+  result = PostWorthinessEvaluator.new(@xpost.content_bundle).evaluate!
+end</div>
+
+<p><strong>Effect:</strong> Even when Garry quotes someone (creating a bundle with a non-Garry root), the evaluation passes because the <em>XPost being processed</em> is Garry's quote tweet, not the quoted person's tweet.</p>
+
+<h2>Quote Thread Flow (How Non-Garry Authors Appear)</h2>
+<p>829 content bundles have non-Garry roots but were created by the automated pipeline. Here's how:</p>
+<div class="flow"><span class="comment">// Garry quotes @kane's tweet about housing</span>
+
+1. XIngestionJob picks up Garry's quote tweet
+2. ThreadIngestionService sees it's a quote
+3. Kane's original tweet becomes the bundle ROOT (type: quote_thread)
+4. Garry's commentary is added as a bundle ITEM (role: quoted)
+5. ProcessJob evaluates — passes Gate #2 because the XPost is Garry's
+6. PostGenerationService creates a Post
+7. Root author in the Post chain = @kane (but byline = "Garry Tan")
+
+<span class="comment">// This is how 10 @kane posts, 16 @cayimby posts, etc. exist</span>
+<span class="comment">// despite the Garry-only gates</span></div>
+
+<h2>XAccount Data (Production)</h2>
+<table>
+  <tr><th>Account</th><th>Tweets Scraped</th><th>With ContentSource</th><th>Writer (User)</th><th>Bundles as Root</th></tr>
+  <tr><td>@garrytan</td><td>33,485</td><td>18,057</td><td>Garry Tan</td><td>~15,000+</td></tr>
+  <tr><td>@kane</td><td>108</td><td>0</td><td>none</td><td>10 (via Garry RTs)</td></tr>
+  <tr><td>@cayimby</td><td>137</td><td>0</td><td>none</td><td>16 (via Garry RTs)</td></tr>
+  <tr><td>@sfblueprint_</td><td>158</td><td>0</td><td>none</td><td>0</td></tr>
+  <tr><td>@hacdotorg</td><td>63</td><td>0</td><td>none</td><td>0</td></tr>
+  <tr><td>@sfparents</td><td>40</td><td>0</td><td>none</td><td>0</td></tr>
+  <tr><td>@growsf</td><td>30</td><td>0</td><td>none</td><td>0</td></tr>
+  <tr><td>@abundantsf</td><td>20</td><td>0</td><td>none</td><td>0</td></tr>
+  <tr><td>@stopcrimesfnews</td><td>4</td><td>0</td><td>none</td><td>0</td></tr>
+</table>
+
+<p><strong>Key observation:</strong> Non-Garry accounts have tweets scraped (<code>XPost</code> records) but <code>content_source_id</code> is always null — their tweets never independently enter the pipeline. However, when Garry retweets or quotes one of these accounts, the pipeline creates a bundle with the other person's tweet as root. That's how Kane has 10 posts and CAYIMBY has 16 — all triggered by Garry RTs, not by independent ingestion.</p>
+
+<h2>How Third-Party Contributors Work</h2>
+
+<p>The pipeline is controlled by a per-account flag: <code>can_become_root_content_source</code> on XAccount. When enabled, that account's tweets enter the same pipeline as Garry's.</p>
+
+<table>
+  <tr><th>Gate</th><th>Code</th><th>What it checks</th></tr>
+  <tr>
+    <td>Root selection (bundle creation)<br><code>thread_ingestion_service.rb</code></td>
+    <td><code>can_create_bundle?</code></td>
+    <td><code>x_account.can_become_root_content_source?</code></td>
+  </tr>
+  <tr>
+    <td>Worthiness evaluation<br><code>process_job.rb</code></td>
+    <td><code>can_generate_post?</code></td>
+    <td><code>@force || x_account.can_become_root_content_source?</code></td>
+  </tr>
+  <tr>
+    <td>Byline derivation<br><code>post_generation_service.rb</code></td>
+    <td><code>derive_byline_override</code></td>
+    <td>Uses root x_account display_name, falls back to <code>bundle.ingesting_x_account</code></td>
+  </tr>
+</table>
+
+<p>Admin toggle: X Accounts → Edit → "Generate articles from this account's tweets."<br>
+Scope: <code>XAccount.article_sources</code> returns all enabled accounts.</p>
+
+</div>
+
+<script>
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.tab-content').forEach(t => t.classList.remove('active'));
+  document.querySelector(`#tab-${name}`).classList.add('active');
+  event.target.classList.add('active');
+}
+</script>
+
+</div>
+</body>
+</html>

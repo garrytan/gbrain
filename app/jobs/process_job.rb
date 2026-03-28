@@ -164,6 +164,12 @@ class ProcessJob < ApplicationJob
 
   private
 
+  # Can this tweet's account generate posts? True if forced by admin,
+  # or if the account has can_become_root_content_source enabled.
+  def can_generate_post?
+    @force || @xpost.x_account&.can_become_root_content_source?
+  end
+
   # Safety net: if the job exits with the post still in a processing status,
   # reset it so the post doesn't stay stuck forever. Handles cases where the
   # normal rescue handlers didn't run (e.g., Timeout::Error swallowed by inner
@@ -296,11 +302,11 @@ class ProcessJob < ApplicationJob
       return
     end
 
-    # Skip if not from Garry (only Garry's tweets become posts automatically)
+    # Skip if not from a root-eligible account (only their tweets become posts automatically)
     # BUT allow if force=true (admin override via "Process" button)
-    unless @force || @xpost.author_username == "garrytan"
+    unless can_generate_post?
       @xpost.update!(processing_step: :skipped)
-      ilog "Non-Garry tweet - skipping (use force=true to override)"
+      ilog "Non-root-eligible tweet - skipping (use force=true to override)"
       return
     end
 
@@ -455,7 +461,8 @@ class ProcessJob < ApplicationJob
         post_id: post.id,
         post_generated_at: Time.current
       )
-      ilog "Generated Post##{post.id}: #{post.title.truncate(50)}"
+      account_name = @xpost.x_account&.username || "unknown"
+      ilog "Generated Post##{post.id}: #{post.title.truncate(50)} (source: @#{account_name}, cost: $#{post.cached_cost_cents.to_f / 100})"
       bundle.embed_from_post!
 
       post.enqueue_featured_image_generation
@@ -580,10 +587,10 @@ class ProcessJob < ApplicationJob
       return
     end
 
-    # Skip non-Garry (unless force=true)
-    unless @force || @xpost.author_username == "garrytan"
+    # Skip non-root-eligible accounts (unless force=true)
+    unless can_generate_post?
       @xpost.update!(processing_step: :skipped)
-      ilog "Non-Garry tweet - skipping (degraded)"
+      ilog "Non-root-eligible tweet - skipping (degraded)"
       return
     end
 

@@ -128,6 +128,10 @@ class Post < ApplicationRecord
     where(id: PagePosition.where(page: "homepage", positionable_type: "Post").select(:positionable_id))
   }
   scope :most_viewed_7d, -> { order(view_count_7d: :desc) }
+  scope :from_x_account, ->(x_account_id) {
+    joins(content_bundle: { root_content_source: :x_post })
+      .where(x_posts: { x_account_id: x_account_id })
+  }
   scope :except_ids, ->(ids) { ids.present? ? where.not(id: ids) : all }
   scope :with_featured_image, -> {
     where.not(featured_content_media_id: nil)
@@ -213,7 +217,10 @@ class Post < ApplicationRecord
   end
 
   # Formatted byline string: "A" / "A and B" / "A, B, and C"
+  # Returns byline_override if set (for external contributors without User accounts).
   def byline_text
+    return byline_override if byline_override.present?
+
     names = byline_authors.map { |u| u.name.presence || u.email_address }
     case names.length
     when 0 then nil

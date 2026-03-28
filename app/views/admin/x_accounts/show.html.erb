@@ -18,11 +18,30 @@
       </div>
     </div>
     <div class="flex gap-2">
-      <%= button_to "Sync Now", sync_admin_x_account_path(@x_account), method: :post, class: "btn btn-secondary" %>
+      <%= button_to "Sync Latest", sync_admin_x_account_path(@x_account), method: :post, class: "btn btn-secondary" %>
       <%= link_to "Edit", edit_admin_x_account_path(@x_account), class: "btn btn-secondary" %>
       <%= button_to "Delete", admin_x_account_path(@x_account), method: :delete, data: { turbo_confirm: "Are you sure?" }, class: "btn btn-danger" %>
     </div>
   </div>
+
+  <details style="margin-bottom: 16px;">
+    <summary class="btn btn-secondary" style="display: inline-block; cursor: pointer; font-size: 13px;">Backfill Date Range...</summary>
+    <div class="flex items-end gap-3" style="margin-top: 12px;">
+      <%= form_tag sync_admin_x_account_path(@x_account), method: :post, class: "flex items-end gap-3" do %>
+        <div>
+          <label style="display: block; font-size: 11px; font-weight: 500; color: var(--hills); margin-bottom: 4px;">Since</label>
+          <input type="date" name="since_date" value="<%= 2.weeks.ago.to_date %>"
+                 style="padding: 6px 10px; font-size: 13px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white;">
+        </div>
+        <div>
+          <label style="display: block; font-size: 11px; font-weight: 500; color: var(--hills); margin-bottom: 4px;">Until</label>
+          <input type="date" name="until_date" value="<%= Date.current %>"
+                 style="padding: 6px 10px; font-size: 13px; border: 1px solid var(--fog-dark); border-radius: 4px; background: white;">
+        </div>
+        <button type="submit" class="btn btn-primary" style="padding: 6px 16px;">Start Backfill</button>
+      <% end %>
+    </div>
+  </details>
 
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
     <div class="card p-4">

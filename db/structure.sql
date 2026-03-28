@@ -124,6 +124,7 @@ CREATE TABLE public.posts (
     async_job_started_at timestamp(6) without time zone,
     async_job_type character varying,
     author_id bigint NOT NULL,
+    byline_override character varying,
     cached_cost_cents numeric(10,4) DEFAULT 0.0,
     category character varying,
     content_bundle_id bigint,
@@ -794,6 +795,7 @@ CREATE TABLE public.content_bundles (
     formatted_context text,
     id BIGSERIAL PRIMARY KEY,
     incomplete_reason text,
+    ingesting_x_account_id bigint,
     merge_candidate_at timestamp(6) without time zone,
     merge_candidate_bundle_id bigint,
     merge_candidate_reason text,
@@ -2186,7 +2188,7 @@ CREATE TABLE public.user_deletions (
     deleted_by_id bigint,
     email_hash character varying NOT NULL,
     id BIGSERIAL PRIMARY KEY,
-    reason character varying NOT NULL,
+    reason character varying,
     updated_at timestamp(6) without time zone NOT NULL
 );
 
@@ -2537,6 +2539,7 @@ CREATE TABLE public.writing_voices (
 
 CREATE TABLE public.x_accounts (
     active boolean DEFAULT true,
+    can_become_root_content_source boolean DEFAULT false NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
     display_name character varying,
     id BIGSERIAL PRIMARY KEY,
@@ -3193,6 +3196,10 @@ CREATE INDEX index_content_bundles_on_completeness_status ON public.content_bund
 -- Name: index_content_bundles_on_feed_eligible_and_published_at; Type: INDEX
 
 CREATE INDEX index_content_bundles_on_feed_eligible_and_published_at ON public.content_bundles USING btree (feed_eligible, published_at);
+
+-- Name: index_content_bundles_on_ingesting_x_account_id; Type: INDEX
+
+CREATE INDEX index_content_bundles_on_ingesting_x_account_id ON public.content_bundles USING btree (ingesting_x_account_id);
 
 -- Name: index_content_bundles_on_merged_into_id; Type: INDEX
 
@@ -4895,6 +4902,11 @@ ALTER TABLE ONLY public.meetings
 ALTER TABLE ONLY public.posts
     ADD CONSTRAINT fk_rails_0bef75fa87 FOREIGN KEY (article_idea_id) REFERENCES public.article_ideas(id);
 
+-- Name: content_bundles fk_rails_0d8374604f; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.content_bundles
+    ADD CONSTRAINT fk_rails_0d8374604f FOREIGN KEY (ingesting_x_account_id) REFERENCES public.x_accounts(id);
+
 -- Name: device_sightings fk_rails_0e68d08151; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.device_sightings
@@ -6417,8 +6429,11 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260323181645')
 ,('20260324045522')
 ,('20260325043144')
+,('20260326193352')
 ,('20260327051040')
 ,('20260327201756')
+,('20260328011824')
 ,('20260328020459')
+,('20260328021854')
 ;
 

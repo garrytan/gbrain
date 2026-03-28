@@ -19,6 +19,7 @@
           <th class="text-left py-2 px-3 text-xs font-medium" style="color: var(--hills);">Account</th>
           <th class="text-left py-2 px-3 text-xs font-medium" style="color: var(--hills);">Organization</th>
           <th class="text-center py-2 px-3 text-xs font-medium" style="color: var(--hills);">Affinity</th>
+          <th class="text-center py-2 px-3 text-xs font-medium" style="color: var(--hills);">Initial Source of Generated Articles</th>
           <th class="text-left py-2 px-3 text-xs font-medium" style="color: var(--hills);">Status</th>
           <th class="text-left py-2 px-3 text-xs font-medium" style="color: var(--hills);">Last Synced</th>
           <th class="text-right py-2 px-3 text-xs font-medium" style="color: var(--hills);">Actions</th>
@@ -54,6 +55,11 @@
               <span class="badge" style="background: <%= bg %>; color: <%= color %>;">
                 <%= score > 0 ? "+#{score}" : score %>
               </span>
+            </td>
+            <td class="py-3 px-3 text-center">
+              <% if account.can_become_root_content_source? %>
+                <span class="badge badge-success" style="font-weight: 700;">TRUE</span>
+              <% end %>
             </td>
             <td class="py-3 px-3">
               <% if account.active? %>

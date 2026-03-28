@@ -19,6 +19,19 @@
     </div>
   </div>
 
+  <%# Source account filter — only show accounts that can generate articles %>
+  <% if @article_source_accounts.size > 1 %>
+    <div class="flex items-center gap-2 mb-4">
+      <span class="text-sm text-muted">Source:</span>
+      <%= link_to "All", pending_admin_posts_path(params.permit(:tier, :bookmarked, :bookmark_folder_id, :merged, :author_id)),
+            class: "btn btn-xs #{@x_account_filter.blank? ? 'btn-primary' : 'btn-secondary'}" %>
+      <% @article_source_accounts.each do |xa| %>
+        <%= link_to "@#{xa.username}", pending_admin_posts_path(params.permit(:tier, :bookmarked, :bookmark_folder_id, :merged, :author_id).merge(x_account_id: xa.id)),
+              class: "btn btn-xs #{@x_account_filter&.id == xa.id ? 'btn-primary' : 'btn-secondary'}" %>
+      <% end %>
+    </div>
+  <% end %>
+
   <%# React-powered table (always render so filter pills are visible even with 0 results) %>
   <div class="card">
     <div
