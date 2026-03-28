@@ -54,6 +54,8 @@ class User < ApplicationRecord
   has_many :writing_voices, dependent: :destroy
   has_many :writing_contexts, dependent: :destroy
   has_many :voice_lab_runs, dependent: :destroy
+  has_many :caused_device_blocks, class_name: "DeviceBlock", foreign_key: :blocked_user_id, dependent: :nullify
+  has_many :caused_ip_blocks, class_name: "IpBlock", foreign_key: :blocked_user_id, dependent: :nullify
 
   generates_token_for :magic_link, expires_in: 15.minutes
   generates_token_for :digest_auth, expires_in: 7.days

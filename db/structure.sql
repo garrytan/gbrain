@@ -620,7 +620,7 @@ CREATE TABLE public.bundle_merge_groups (
 -- Name: candidacies; Type: TABLE
 
 CREATE TABLE public.candidacies (
-    CONSTRAINT candidacies_bio_status_check CHECK (((bio_status IS NULL) OR ((bio_status)::text = ANY ((ARRAY['pending'::character varying, 'generating'::character varying, 'generated'::character varying, 'failed'::character varying, 'approved'::character varying])::text[])))),
+    CONSTRAINT candidacies_bio_status_check CHECK (((bio_status IS NULL) OR ((bio_status)::text = ANY (ARRAY['pending'::character varying, 'generating'::character varying, 'generated'::character varying, 'failed'::character varying, 'approved'::character varying])))),
     ballotpedia_url character varying,
     bio text,
     bio_status character varying,
@@ -916,6 +916,7 @@ CREATE TABLE public.dedup_merge_logs (
 CREATE TABLE public.device_blocks (
     block_type integer DEFAULT 0 NOT NULL,
     blocked_by_id bigint NOT NULL,
+    blocked_user_id bigint,
     created_at timestamp(6) without time zone NOT NULL,
     device_id uuid NOT NULL,
     expires_at timestamp(6) without time zone,
@@ -979,8 +980,8 @@ CREATE TABLE public.digest_runs (
 -- Name: discovery_sources; Type: TABLE
 
 CREATE TABLE public.discovery_sources (
-    CONSTRAINT chk_discovery_sources_status CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'inactive'::character varying, 'error'::character varying])::text[]))),
-    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY ((ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying])::text[]))),
+    CONSTRAINT chk_discovery_sources_status CHECK (((status)::text = ANY (ARRAY['active'::character varying, 'inactive'::character varying, 'error'::character varying]))),
+    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY (ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying]))),
     created_at timestamp(6) without time zone NOT NULL,
     id BIGSERIAL PRIMARY KEY,
     last_checked_at timestamp(6) without time zone,
@@ -1087,7 +1088,7 @@ CREATE TABLE public.enrichment_runs (
     CONSTRAINT enrichment_runs_sent_count_non_negative CHECK ((sent_count >= 0)),
     CONSTRAINT enrichment_runs_approved_count_non_negative CHECK ((approved_count >= 0)),
     CONSTRAINT enrichment_runs_total_count_non_negative CHECK ((total_count >= 0)),
-    CONSTRAINT enrichment_runs_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'generating'::character varying, 'ready_for_review'::character varying, 'failed'::character varying])::text[]))),
+    CONSTRAINT enrichment_runs_status_check CHECK (((status)::text = ANY (ARRAY['pending'::character varying, 'generating'::character varying, 'ready_for_review'::character varying, 'failed'::character varying]))),
     CONSTRAINT enrichment_runs_generated_count_non_negative CHECK ((generated_count >= 0)),
     CONSTRAINT enrichment_runs_skipped_count_non_negative CHECK ((skipped_count >= 0)),
     approved_count integer DEFAULT 0 NOT NULL,
@@ -1337,6 +1338,7 @@ CREATE TABLE public.ingest_logs (
 CREATE TABLE public.ip_blocks (
     block_type integer DEFAULT 0 NOT NULL,
     blocked_by_id bigint NOT NULL,
+    blocked_user_id bigint,
     created_at timestamp(6) without time zone NOT NULL,
     expires_at timestamp(6) without time zone,
     id BIGSERIAL PRIMARY KEY,
@@ -1928,9 +1930,9 @@ CREATE TABLE public.publications (
 -- Name: race_change_alerts; Type: TABLE
 
 CREATE TABLE public.race_change_alerts (
-    CONSTRAINT chk_race_change_alerts_change_type CHECK (((change_type)::text = ANY ((ARRAY['withdrawal'::character varying, 'new_entry'::character varying])::text[]))),
-    CONSTRAINT chk_race_change_alerts_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'dismissed'::character varying])::text[]))),
-    CONSTRAINT chk_race_change_alerts_confidence CHECK (((confidence IS NULL) OR ((confidence)::text = ANY ((ARRAY['high'::character varying, 'medium'::character varying, 'low'::character varying])::text[])))),
+    CONSTRAINT chk_race_change_alerts_change_type CHECK (((change_type)::text = ANY (ARRAY['withdrawal'::character varying, 'new_entry'::character varying]))),
+    CONSTRAINT chk_race_change_alerts_status CHECK (((status)::text = ANY (ARRAY['pending'::character varying, 'approved'::character varying, 'dismissed'::character varying]))),
+    CONSTRAINT chk_race_change_alerts_confidence CHECK (((confidence IS NULL) OR ((confidence)::text = ANY (ARRAY['high'::character varying, 'medium'::character varying, 'low'::character varying])))),
     candidacy_id bigint,
     change_type character varying NOT NULL,
     confidence character varying,
@@ -2184,7 +2186,7 @@ CREATE TABLE public.user_deletions (
     deleted_by_id bigint,
     email_hash character varying NOT NULL,
     id BIGSERIAL PRIMARY KEY,
-    reason character varying,
+    reason character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL
 );
 
@@ -3352,6 +3354,10 @@ CREATE INDEX index_dedup_merge_logs_on_source_bundle_id ON public.dedup_merge_lo
 
 CREATE INDEX index_dedup_merge_logs_on_target_bundle_id ON public.dedup_merge_logs USING btree (target_bundle_id);
 
+-- Name: index_device_blocks_on_blocked_user_id; Type: INDEX
+
+CREATE INDEX index_device_blocks_on_blocked_user_id ON public.device_blocks USING btree (blocked_user_id);
+
 -- Name: index_device_blocks_on_device_id_and_block_type; Type: INDEX
 
 CREATE UNIQUE INDEX index_device_blocks_on_device_id_and_block_type ON public.device_blocks USING btree (device_id, block_type);
@@ -3627,6 +3633,10 @@ CREATE INDEX index_ingest_logs_on_x_post_id_and_created_at ON public.ingest_logs
 -- Name: index_ip_blocks_on_blocked_by_id; Type: INDEX
 
 CREATE INDEX index_ip_blocks_on_blocked_by_id ON public.ip_blocks USING btree (blocked_by_id);
+
+-- Name: index_ip_blocks_on_blocked_user_id; Type: INDEX
+
+CREATE INDEX index_ip_blocks_on_blocked_user_id ON public.ip_blocks USING btree (blocked_user_id);
 
 -- Name: index_ip_blocks_on_ip_cidr; Type: INDEX
 
@@ -4426,11 +4436,11 @@ CREATE INDEX index_user_emails_on_user_status_sent ON public.user_emails USING b
 
 -- Name: index_user_emails_unique_active_draft_per_reply; Type: INDEX
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY['sent'::character varying, 'bounced'::character varying])));
 
 -- Name: index_user_emails_unique_active_reminder_per_email; Type: INDEX
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY['sent'::character varying, 'bounced'::character varying])));
 
 -- Name: index_user_memories_on_channel_id; Type: INDEX
 
@@ -5741,6 +5751,11 @@ ALTER TABLE ONLY public.admin_audit_events
 ALTER TABLE ONLY public.event_email_runs
     ADD CONSTRAINT fk_rails_c80b7e30bb FOREIGN KEY (event_id) REFERENCES public.events(id);
 
+-- Name: device_blocks fk_rails_cb90ad15ea; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.device_blocks
+    ADD CONSTRAINT fk_rails_cb90ad15ea FOREIGN KEY (blocked_user_id) REFERENCES public.users(id);
+
 -- Name: post_classifications fk_rails_cbb7271ac4; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.post_classifications
@@ -5840,6 +5855,11 @@ ALTER TABLE ONLY public.post_notes
 
 ALTER TABLE ONLY public.bundle_merge_groups
     ADD CONSTRAINT fk_rails_e16e542c3e FOREIGN KEY (anchor_post_id) REFERENCES public.posts(id);
+
+-- Name: ip_blocks fk_rails_e2d3e3f0b5; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.ip_blocks
+    ADD CONSTRAINT fk_rails_e2d3e3f0b5 FOREIGN KEY (blocked_user_id) REFERENCES public.users(id);
 
 -- Name: post_authors fk_rails_e41308ddb1; Type: FK CONSTRAINT
 
@@ -6394,5 +6414,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260324045522')
 ,('20260325043144')
 ,('20260327051040')
+,('20260328020459')
 ;
 

@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.19.0] - 2026-03-27
+
+### Added
+- **Cascade device + IP blocks on user block/unblock** — When an admin blocks a user, all their known devices (via device fingerprints) and IPs (registration + last sign-in) are automatically blocked. Flash message reports cascade counts. On unblock, cascaded blocks are removed. Shared-device safety: if another blocked user shares a device/IP, the block is re-attributed instead of deleted. Manual and identity-enforcement blocks are never touched. `blocked_user_id` column on `device_blocks` and `ip_blocks` tracks provenance for clean reversibility. 14 new controller tests.
+
+### Fixed
+- **Expired AWS SSO token no longer blocks Rails boot** — The AWS Ruby SDK reads `~/.aws/config` on startup. If the default profile has an SSO session, an expired token prevented Rails from booting entirely, even with explicit credentials in `storage.yml`. Dev/test environments now bypass `~/.aws/config`.
+- **Flaky ChannelsControllerTest** — `Post.destroy_all` cascaded through all associations creating heavy transactions that starved the DB connection pool in parallel tests. Replaced with scoped `.clear` on channel-post join table.
+- **AccountMergeService FK drift** — Registered new `blocked_user_id` foreign keys on `device_blocks` and `ip_blocks` in the merge service's `INDIRECT_KEEP` list.
+
 ## [1.27.18.0] - 2026-03-27
 
 ### Fixed

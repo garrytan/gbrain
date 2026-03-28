@@ -41,8 +41,9 @@ class ChannelsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "index shows channels ordered by post count" do
-    # Clear existing posts
-    Post.destroy_all
+    # Clear channel-post associations (not Post.destroy_all which cascades heavily)
+    @housing.posts.clear
+    @public_safety.posts.clear
 
     # Create 3 posts for housing
     3.times do |i|

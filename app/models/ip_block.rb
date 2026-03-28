@@ -40,6 +40,7 @@ class IpBlock < ApplicationRecord
   ].freeze
 
   belongs_to :blocked_by, class_name: "User"
+  belongs_to :blocked_user, class_name: "User", optional: true
 
   enum :block_type, { block: 0, allow: 1 }
 

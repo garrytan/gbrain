@@ -176,14 +176,84 @@ class Admin::UsersController < Admin::BaseController
       return
     end
     @user.block!(by: current_user)
+
+    # Block all known devices (best-effort, count successes)
+    device_count = 0
+    @user.device_fingerprints.distinct.pluck(:device_id).each do |device_id|
+      DeviceBlock.create!(
+        device_id: device_id,
+        block_type: :block,
+        reason: "User #{@user.email_address} blocked by admin",
+        blocked_by: current_user,
+        blocked_user_id: @user.id
+      )
+      device_count += 1
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
+      # Device already blocked — no-op
+    rescue => e
+      Rails.logger.error("[Admin::UsersController] Device block failed: #{e.class}: #{e.message}")
+    end
+
+    # Block known IPs (best-effort, count successes)
+    ip_count = 0
+    [@user.registration_ip, @user.last_sign_in_ip].compact.uniq.each do |ip|
+      IpBlock.create!(
+        ip_cidr: ip,
+        block_type: :block,
+        reason: "User #{@user.email_address} blocked by admin",
+        blocked_by: current_user,
+        blocked_user_id: @user.id
+      )
+      ip_count += 1
+    rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
+      # IP already blocked — no-op
+    rescue => e
+      Rails.logger.error("[Admin::UsersController] IP block failed: #{e.class}: #{e.message}")
+    end
+
     AdminAuditEvent.log!(action: "block_user", target: @user)
     bust_nav_cache
-    redirect_to admin_user_path(@user), notice: "#{@user.name || @user.email_address} has been blocked."
+
+    parts = ["#{@user.name || @user.email_address} has been blocked"]
+    parts << "#{device_count} device(s) blocked" if device_count > 0
+    parts << "#{ip_count} IP(s) blocked" if ip_count > 0
+    redirect_to admin_user_path(@user), notice: parts.join(". ") + "."
   end
 
   def unblock
     @user = User.find(params[:id])
     @user.unblock!
+
+    # Remove device blocks created when this user was blocked.
+    # Safety: if another blocked user shares the device, re-attribute instead of deleting.
+    DeviceBlock.where(blocked_user_id: @user.id).find_each do |db|
+      other_blocked = DeviceSighting.joins(:device_fingerprint, :user)
+        .where(device_fingerprints: { device_id: db.device_id })
+        .where.not(user_id: @user.id)
+        .merge(User.blocked)
+        .select(:user_id).first
+
+      if other_blocked
+        db.update!(blocked_user_id: other_blocked.user_id)
+      else
+        db.destroy!
+      end
+    end
+
+    # Same for IP blocks
+    IpBlock.where(blocked_user_id: @user.id).find_each do |ib|
+      other_blocked = User.blocked
+        .where.not(id: @user.id)
+        .where("registration_ip = :ip OR last_sign_in_ip = :ip", ip: ib.ip_cidr.to_s)
+        .select(:id).first
+
+      if other_blocked
+        ib.update!(blocked_user_id: other_blocked.id)
+      else
+        ib.destroy!
+      end
+    end
+
     AdminAuditEvent.log!(action: "unblock_user", target: @user)
     bust_nav_cache
     redirect_to admin_user_path(@user), notice: "#{@user.name || @user.email_address} has been unblocked."
