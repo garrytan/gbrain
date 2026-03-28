@@ -334,16 +334,23 @@ class Admin::PostsController < Admin::BaseController
   end
 
   def approve
+    scheduled_time = params[:publish_at].present? ? Time.zone.parse(params[:publish_at]) : nil
+    is_scheduled = scheduled_time && scheduled_time > Time.current + 1.minute
+
     @post.update!(
-      status: "published",
-      published_at: Time.current,
+      status: is_scheduled ? "scheduled" : "published",
+      publish_at: scheduled_time,
+      published_at: is_scheduled ? nil : Time.current,
       approved_at: Time.current,
       approved_by: current_user
     )
+
+    notice = is_scheduled ? "Scheduled for #{scheduled_time.strftime('%b %d at %l:%M %p')}" : "Post published!"
+
     respond_to do |format|
-      format.json { render json: { removed: true, post: post_json(@post) } }
+      format.json { render json: { removed: true, post: post_json(@post), scheduled: is_scheduled } }
       format.turbo_stream { render turbo_stream: turbo_stream.remove("post_row_#{@post.id}") }
-      format.html { redirect_back fallback_location: pending_admin_posts_path, notice: "Post published!" }
+      format.html { redirect_back fallback_location: pending_admin_posts_path, notice: notice }
     end
   end
 
@@ -1570,6 +1577,7 @@ class Admin::PostsController < Admin::BaseController
       status: post.status,
       tldr: post.tldr,
       published_at: post.published_at&.iso8601,
+      publish_at: post.publish_at&.iso8601,
       channels: post.channels.map { |c| { id: c.id, name: c.name } },
       pinned: post.pinned?,
       pinned_position: post.pinned_position,
@@ -1600,6 +1608,7 @@ class Admin::PostsController < Admin::BaseController
       # Fields required by AdminPostActions React component
       tldr: post.tldr,
       published_at: (post.display_date || post.created_at)&.iso8601,
+      publish_at: post.publish_at&.iso8601,
       channels: post.channels.map { |c| { id: c.id, name: c.name } },
       # Extended fields
       can_regenerate: post.can_regenerate?,

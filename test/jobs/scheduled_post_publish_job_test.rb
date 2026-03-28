@@ -9,46 +9,52 @@ class ScheduledPostPublishJobTest < ActiveSupport::TestCase
     assert_equal "low", ScheduledPostPublishJob.new.queue_name
   end
 
-  test "publishes posts that are ready" do
-    @post.update!(publish_at: 1.minute.ago)
+  test "exposes PUBLISH_LATENCY_MINUTES constant" do
+    assert_equal 5, ScheduledPostPublishJob::PUBLISH_LATENCY_MINUTES
+  end
+
+  test "publishes scheduled posts that are ready" do
+    @post.update_columns(status: "scheduled", publish_at: 1.minute.ago)
 
     ScheduledPostPublishJob.perform_now
 
     @post.reload
     assert_equal "published", @post.status
+    assert_not_nil @post.published_at
   end
 
-  test "does nothing when no posts are ready" do
-    # draft_post has no publish_at set, so not ready
+  test "does nothing when no scheduled posts are ready" do
+    # draft_post is draft status, not scheduled - so not ready
     ScheduledPostPublishJob.perform_now
 
     @post.reload
     assert_equal "draft", @post.status
   end
 
-  test "does not publish posts scheduled in the future" do
-    @post.update!(publish_at: 1.hour.from_now)
+  test "does not publish scheduled posts in the future" do
+    @post.update_columns(status: "scheduled", publish_at: 1.hour.from_now)
 
     ScheduledPostPublishJob.perform_now
 
     @post.reload
-    assert_equal "draft", @post.status
+    assert_equal "scheduled", @post.status
   end
 
   test "continues publishing other posts when one fails" do
-    # Create two posts ready to publish
+    # Create two scheduled posts ready to publish (use update_columns to bypass validation)
     post_a = Post.create!(
       title: "Post A #{SecureRandom.hex(4)}",
       status: "draft",
-      publish_at: 1.minute.ago,
       author: users(:admin_user)
     )
+    post_a.update_columns(status: "scheduled", publish_at: 1.minute.ago)
+
     post_b = Post.create!(
       title: "Post B #{SecureRandom.hex(4)}",
       status: "draft",
-      publish_at: 1.minute.ago,
       author: users(:admin_user)
     )
+    post_b.update_columns(status: "scheduled", publish_at: 1.minute.ago)
 
     # Yield our specific instances so instance-level stubs apply
     fake_scope = [post_a, post_b]
@@ -65,7 +71,7 @@ class ScheduledPostPublishJobTest < ActiveSupport::TestCase
   end
 
   test "captures exception in Sentry when post fails" do
-    @post.update!(publish_at: 1.minute.ago)
+    @post.update_columns(status: "scheduled", publish_at: 1.minute.ago)
     Post.any_instance.stubs(:publish!).raises(StandardError, "publish error")
 
     Sentry.expects(:capture_exception).with(
@@ -76,6 +82,6 @@ class ScheduledPostPublishJobTest < ActiveSupport::TestCase
     ScheduledPostPublishJob.perform_now
 
     @post.reload
-    assert_equal "draft", @post.status, "Failed post should remain draft"
+    assert_equal "scheduled", @post.status, "Failed post should remain scheduled"
   end
 end

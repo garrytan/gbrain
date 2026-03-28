@@ -91,16 +91,18 @@ class Post < ApplicationRecord
   end
 
   VISIBILITIES = %w[public].freeze
-  STATUSES = %w[draft published archived rejected hidden].freeze
+  STATUSES = %w[draft scheduled published archived rejected hidden].freeze
   GENERATION_STATUSES = %w[manual generating reingesting comparing_versions step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write phase_3_source_audit phase_3_fact_check fact_checking generated edited failed].freeze
 
   validates :title, presence: true
   validates :visibility, inclusion: { in: VISIBILITIES }
   validates :status, inclusion: { in: STATUSES }
   validates :generation_status, inclusion: { in: GENERATION_STATUSES }, unless: :writer_editing?
+  validate :scheduled_requires_future_date, if: :becoming_scheduled?
 
   scope :published, -> { where(status: "published") }
   scope :drafts, -> { where(status: "draft") }
+  scope :scheduled, -> { where(status: "scheduled") }
   scope :archived, -> { where(status: "archived") }
   scope :rejected, -> { where(status: "rejected") }
   scope :hidden, -> { where(status: "hidden") }
@@ -114,7 +116,7 @@ class Post < ApplicationRecord
     where(generation_status: %w[generating reingesting step_1_urls step_2_discovery step_3_parallel_io step_4_generation phase_1_research phase_2_write phase_3_source_audit phase_3_fact_check fact_checking failed])
   }
   scope :newest_first, -> { order(Arel.sql("COALESCE(posts.display_date, posts.created_at) DESC")) }
-  scope :ready_to_publish, -> { drafts.where("publish_at IS NOT NULL AND publish_at <= ?", Time.current) }
+  scope :ready_to_publish, -> { scheduled.where("publish_at <= ?", Time.current) }
   # Feed-eligible: only published posts (not archived, rejected, or hidden)
   scope :feed_eligible, -> { publicly_listed }
 
@@ -169,6 +171,15 @@ class Post < ApplicationRecord
 
   def archived?
     status == "archived"
+  end
+
+  def scheduled?
+    status == "scheduled"
+  end
+
+  # Returns true only when transitioning TO scheduled status (not FROM it)
+  def becoming_scheduled?
+    status == "scheduled" && status_changed?
   end
 
   def rejected?
@@ -591,6 +602,14 @@ class Post < ApplicationRecord
   end
 
   private
+
+  def scheduled_requires_future_date
+    if publish_at.blank?
+      errors.add(:publish_at, "is required when scheduling a post")
+    elsif publish_at <= Time.current
+      errors.add(:publish_at, "must be in the future for scheduled posts")
+    end
+  end
 
   def set_default_newsroom
     self.newsroom ||= Current.newsroom || Newsroom.find_by(slug: "garrys-list")

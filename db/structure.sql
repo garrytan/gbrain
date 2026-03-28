@@ -4078,6 +4078,10 @@ CREATE INDEX index_posts_on_newsroom_id ON public.posts USING btree (newsroom_id
 
 CREATE INDEX index_posts_on_publish_at_drafts ON public.posts USING btree (publish_at) WHERE ((publish_at IS NOT NULL) AND ((status)::text = 'draft'::text));
 
+-- Name: index_posts_on_publish_at_scheduled; Type: INDEX
+
+CREATE INDEX index_posts_on_publish_at_scheduled ON public.posts USING btree (publish_at) WHERE ((publish_at IS NOT NULL) AND ((status)::text = 'scheduled'::text));
+
 -- Name: index_posts_on_search_vector; Type: INDEX
 
 CREATE INDEX index_posts_on_search_vector ON public.posts USING gin (search_vector);
@@ -6414,6 +6418,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260324045522')
 ,('20260325043144')
 ,('20260327051040')
+,('20260327201756')
 ,('20260328020459')
 ;
 

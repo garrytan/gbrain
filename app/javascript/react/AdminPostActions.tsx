@@ -86,6 +86,7 @@ interface Post {
   generation_status?: GenerationStatus;
   tldr?: string;
   published_at?: string;
+  publish_at?: string;
   channels?: { id: number; name: string }[];
   pinned?: boolean;
   view_count?: number;
@@ -154,10 +155,14 @@ function getGenerationLabel(status: GenerationStatus): string {
 }
 
 // Get success message for an action
-function getSuccessMessage(action: string, title: string): string {
+function getSuccessMessage(action: string, title: string, scheduled?: boolean, scheduledTime?: string): string {
   const truncatedTitle = title.length > 40 ? title.slice(0, 40) + '...' : title;
   switch (action) {
     case 'approve':
+      if (scheduled && scheduledTime) {
+        const date = new Date(scheduledTime);
+        return `"${truncatedTitle}" scheduled for ${date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} at ${date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`;
+      }
       return `"${truncatedTitle}" was approved`;
     case 'reject':
       return `"${truncatedTitle}" was rejected`;
@@ -184,7 +189,7 @@ function getSuccessMessage(action: string, title: string): string {
 function shouldRemoveFromView(context: string, newStatus: PostStatus): boolean {
   switch (context) {
     case 'pending':
-      // Pending shows only drafts - approve or reject removes from this view
+      // Pending shows only drafts - approve, reject, or schedule removes from this view
       return newStatus !== 'draft';
     case 'published':
       // Published shows published AND hidden posts - only archive removes
@@ -195,6 +200,9 @@ function shouldRemoveFromView(context: string, newStatus: PostStatus): boolean {
     case 'archived':
       // Archived shows only archived posts - republish moves to published
       return newStatus !== 'archived';
+    case 'scheduled':
+      // Scheduled shows only scheduled posts - publishing removes
+      return newStatus !== 'scheduled';
     case 'all':
       // All posts view - never remove, just update status
       return false;
@@ -205,7 +213,7 @@ function shouldRemoveFromView(context: string, newStatus: PostStatus): boolean {
 
 interface AdminPostRowProps {
   post: Post;
-  context: 'all' | 'published' | 'pending' | 'rejected' | 'archived';
+  context: 'all' | 'published' | 'pending' | 'rejected' | 'archived' | 'scheduled';
   csrfToken: string;
   bookmarkFolders?: BookmarkFolder[];
   adminUsers?: AdminUser[];
@@ -223,6 +231,8 @@ function AdminPostRow({ post, context, csrfToken, bookmarkFolders, adminUsers, w
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [showFolderMenu, setShowFolderMenu] = useState(false);
   const [showNewFolderForm, setShowNewFolderForm] = useState(false);
+  const [showSchedulePicker, setShowSchedulePicker] = useState(false);
+  const [scheduleDateTime, setScheduleDateTime] = useState('');
 
   const performBookmark = useCallback(async (folderId?: number) => {
     setLoading('bookmark');
@@ -259,7 +269,7 @@ function AdminPostRow({ post, context, csrfToken, bookmarkFolders, adminUsers, w
     performAction('approve');
   }, [currentPost]);
 
-  const performAction = useCallback(async (action: string, method: string = 'PATCH') => {
+  const performAction = useCallback(async (action: string, method: string = 'PATCH', body?: Record<string, unknown>) => {
     setLoading(action);
     setError(null);
 
@@ -271,6 +281,7 @@ function AdminPostRow({ post, context, csrfToken, bookmarkFolders, adminUsers, w
           'X-CSRF-Token': csrfToken,
           'Accept': 'application/json',
         },
+        body: body ? JSON.stringify(body) : undefined,
       });
 
       if (!response.ok) {
@@ -281,7 +292,7 @@ function AdminPostRow({ post, context, csrfToken, bookmarkFolders, adminUsers, w
 
       if (data.removed || (data.post && shouldRemoveFromView(context, data.post.status as PostStatus))) {
         // Show success message, then animate out after delay
-        const message = getSuccessMessage(action, currentPost.title);
+        const message = getSuccessMessage(action, currentPost.title, data.scheduled, body?.publish_at as string);
         setSuccessMessage(message);
         setTimeout(() => {
           setRemoving(true);
@@ -297,8 +308,10 @@ function AdminPostRow({ post, context, csrfToken, bookmarkFolders, adminUsers, w
       setError(err instanceof Error ? err.message : 'Action failed');
     } finally {
       setLoading(null);
+      setShowSchedulePicker(false);
+      setScheduleDateTime('');
     }
-  }, [currentPost.id, csrfToken, onRemove, onUpdate]);
+  }, [currentPost.id, csrfToken, context, onRemove, onUpdate]);
 
   const btnSecondary = "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-fog text-earth-mid border border-fog-dark rounded hover:bg-fog-dark transition-colors";
   const btnSuccess = "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-emerald-600 text-white rounded hover:bg-emerald-700 transition-colors";
@@ -389,6 +402,14 @@ function AdminPostRow({ post, context, csrfToken, bookmarkFolders, adminUsers, w
             )}
             {currentPost.status === 'published' && (
               <span className="inline-block px-2 py-0.5 text-xs font-medium bg-emerald-100 text-emerald-700 rounded">Published</span>
+            )}
+            {currentPost.status === 'scheduled' && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-blue-100 text-blue-700 rounded" title={currentPost.publish_at ? `Scheduled for ${new Date(currentPost.publish_at).toLocaleString()}` : 'Scheduled'}>
+                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
+                {currentPost.publish_at ? new Date(currentPost.publish_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Scheduled'}
+              </span>
             )}
             {currentPost.status === 'draft' && (
               <span className="inline-block px-2 py-0.5 text-xs font-medium bg-amber-100 text-amber-700 rounded">Draft</span>
@@ -547,12 +568,57 @@ function AdminPostRow({ post, context, csrfToken, bookmarkFolders, adminUsers, w
             <>
               <ActionButton
                 onClick={handleApprove}
-                loading={loading === 'approve'}
+                loading={loading === 'approve' && !showSchedulePicker}
                 loadingText="Approving..."
                 className={btnSuccess}
               >
                 Approve
               </ActionButton>
+              <div className="relative">
+                <ActionButton
+                  onClick={() => setShowSchedulePicker(!showSchedulePicker)}
+                  loading={loading === 'approve' && showSchedulePicker}
+                  loadingText="Scheduling..."
+                  className={btnSecondary}
+                >
+                  <svg className="w-3.5 h-3.5 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                  Schedule
+                </ActionButton>
+                {showSchedulePicker && (
+                  <div className="absolute right-0 top-full mt-1 bg-white border border-fog-dark rounded shadow-lg z-50 p-3 min-w-[260px]">
+                    <div className="text-xs font-medium text-earth-dark mb-2">Schedule publish time</div>
+                    <input
+                      type="datetime-local"
+                      value={scheduleDateTime}
+                      onChange={(e) => setScheduleDateTime(e.target.value)}
+                      min={new Date(Date.now() + 60000).toISOString().slice(0, 16)}
+                      className="w-full px-2 py-1.5 text-sm border border-fog-dark rounded mb-2"
+                    />
+                    <div className="text-xs text-hills mb-2">Posts go live within 5 minutes of scheduled time</div>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => {
+                          if (scheduleDateTime) {
+                            performAction('approve', 'PATCH', { publish_at: scheduleDateTime });
+                          }
+                        }}
+                        disabled={!scheduleDateTime || loading === 'approve'}
+                        className="flex-1 px-3 py-1.5 text-xs font-medium bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {loading === 'approve' ? 'Scheduling...' : 'Schedule'}
+                      </button>
+                      <button
+                        onClick={() => { setShowSchedulePicker(false); setScheduleDateTime(''); }}
+                        className="px-3 py-1.5 text-xs font-medium bg-fog text-earth-mid rounded hover:bg-fog-dark"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
               <ActionButton
                 onClick={() => performAction('reject')}
                 loading={loading === 'reject'}
@@ -690,6 +756,14 @@ function StatusBadge({ post }: { post: Post }) {
     <span className="flex items-center gap-1 flex-wrap">
       {post.status === 'hidden' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-orange-100 text-orange-700 rounded">Hidden</span>}
       {post.status === 'published' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-emerald-100 text-emerald-700 rounded">Published</span>}
+      {post.status === 'scheduled' && (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium bg-blue-100 text-blue-700 rounded" title={post.publish_at ? `Scheduled for ${new Date(post.publish_at).toLocaleString()}` : 'Scheduled'}>
+          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+          {post.publish_at ? new Date(post.publish_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Scheduled'}
+        </span>
+      )}
       {post.status === 'draft' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-amber-100 text-amber-700 rounded">Draft</span>}
       {post.status === 'rejected' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded">Rejected</span>}
       {post.status === 'archived' && <span className="inline-block px-2 py-0.5 text-xs font-medium bg-gray-100 text-gray-700 rounded">Archived</span>}
@@ -894,7 +968,7 @@ function AdminPostCard({ post, context, csrfToken, writerChatMode, onRemove, onU
 
 interface AdminPostTableProps {
   initialPosts: Post[];
-  context: 'all' | 'published' | 'pending' | 'rejected' | 'archived';
+  context: 'all' | 'published' | 'pending' | 'rejected' | 'archived' | 'scheduled';
   csrfToken: string;
   bookmarkFolders?: BookmarkFolder[];
   adminUsers?: AdminUser[];
@@ -1137,7 +1211,7 @@ function mountAdminPostTable(elementId: string) {
   if (!container) return;
 
   const postsData = container.dataset.posts;
-  const context = container.dataset.context as 'all' | 'published' | 'pending' | 'rejected' | 'archived';
+  const context = container.dataset.context as 'all' | 'published' | 'pending' | 'rejected' | 'archived' | 'scheduled';
   const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
 
   if (!postsData) {

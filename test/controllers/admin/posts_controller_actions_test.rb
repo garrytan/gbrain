@@ -23,6 +23,55 @@ class Admin::PostsControllerActionsTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Approve/Schedule tests
+  # ─────────────────────────────────────────────────────────
+
+  test "approve immediately publishes post when no publish_at given" do
+    patch approve_admin_post_path(@new_post)
+
+    assert_redirected_to pending_admin_posts_path
+    @new_post.reload
+    assert_equal "published", @new_post.status
+    assert_not_nil @new_post.published_at
+    assert_equal @admin, @new_post.approved_by
+  end
+
+  test "approve schedules post when future publish_at given" do
+    future_time = 2.hours.from_now.strftime("%Y-%m-%dT%H:%M")
+
+    patch approve_admin_post_path(@new_post), params: { publish_at: future_time }
+
+    assert_redirected_to pending_admin_posts_path
+    @new_post.reload
+    assert_equal "scheduled", @new_post.status
+    assert_not_nil @new_post.publish_at
+    assert_nil @new_post.published_at
+    assert_equal @admin, @new_post.approved_by
+  end
+
+  test "approve returns JSON with scheduled flag when scheduling" do
+    future_time = 2.hours.from_now.strftime("%Y-%m-%dT%H:%M")
+
+    patch approve_admin_post_path(@new_post), params: { publish_at: future_time }, as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert json["scheduled"]
+    assert_equal "scheduled", json["post"]["status"]
+    assert_not_nil json["post"]["publish_at"]
+  end
+
+  test "approve publishes immediately when publish_at is in the past or very soon" do
+    past_time = 30.seconds.ago.strftime("%Y-%m-%dT%H:%M")
+
+    patch approve_admin_post_path(@new_post), params: { publish_at: past_time }
+
+    @new_post.reload
+    assert_equal "published", @new_post.status
+    assert_not_nil @new_post.published_at
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Hide/Unhide tests
   # ─────────────────────────────────────────────────────────
 

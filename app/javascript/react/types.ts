@@ -1,7 +1,7 @@
 // Shared types for admin React components (AdminBar, AdminPostActions)
 // Single source of truth — do not duplicate these definitions elsewhere.
 
-export type PostStatus = 'draft' | 'published' | 'archived' | 'rejected' | 'hidden';
+export type PostStatus = 'draft' | 'scheduled' | 'published' | 'archived' | 'rejected' | 'hidden';
 
 export type GenerationStatus =
   | 'pending' | 'manual'

@@ -6,6 +6,9 @@ class ScheduledPostPublishJob < ApplicationJob
 
   queue_as :low
 
+  # Cron interval in minutes - used in UI hints for scheduling latency
+  PUBLISH_LATENCY_MINUTES = 5
+
   CRON_KEY = "scheduled-post-publish"
   CRON_MONITOR_INTERVAL = 10  # every 5 minutes
 
