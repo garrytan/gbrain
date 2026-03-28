@@ -1,0 +1,27 @@
+<div class="min-h-screen flex items-center justify-center p-4" style="background: var(--fog);">
+  <div class="w-full max-w-md">
+    <div class="rounded-lg border p-6" style="border-color: var(--fog-dark); background: white;">
+      <div class="text-center mb-6">
+        <div class="w-12 h-12 mx-auto mb-4 rounded-full flex items-center justify-center" style="background: #fee2e2;">
+          <svg class="w-6 h-6 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+          </svg>
+        </div>
+        <h1 class="text-xl font-semibold mb-2" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+          Invitation Expired
+        </h1>
+        <p style="color: var(--hills);">
+          This invitation to join <strong><%= @invitation.newsroom.name %></strong> has expired.
+        </p>
+      </div>
+
+      <div class="rounded p-4 mb-6" style="background: var(--fog);">
+        <div class="text-sm" style="color: var(--hills);">
+          Please contact <%= @invitation.invited_by.display_name %> to request a new invitation.
+        </div>
+      </div>
+
+      <%= link_to "Go to Homepage", root_path, class: "block w-full px-4 py-2 text-sm text-center rounded border transition-colors hover:bg-fog", style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
+    </div>
+  </div>
+</div>
