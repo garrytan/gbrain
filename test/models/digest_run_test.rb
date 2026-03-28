@@ -17,12 +17,6 @@ class DigestRunTest < ActiveSupport::TestCase
     assert_not_nil run.generation_completed_at
   end
 
-  test "mark_sending! sets status" do
-    run = digest_runs(:ready_for_review_run)
-    run.mark_sending!
-    assert_equal "sending", run.status
-  end
-
   test "mark_sent! sets status and timestamp" do
     run = digest_runs(:ready_for_review_run)
     run.mark_sent!

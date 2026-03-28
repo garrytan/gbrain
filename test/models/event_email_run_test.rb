@@ -77,16 +77,9 @@ class EventEmailRunTest < ActiveSupport::TestCase
     assert_equal original_status, run.status
   end
 
-  test "mark_sending! sets status" do
-    run = event_email_runs(:ready_event_run)
-    run.mark_sending!
-
-    assert_equal "sending", run.status
-  end
-
   test "mark_sent! sets status and sent_at" do
     run = event_email_runs(:ready_event_run)
-    run.mark_sending!
+    run.update!(status: "sending")
     run.mark_sent!
 
     assert_equal "sent", run.status

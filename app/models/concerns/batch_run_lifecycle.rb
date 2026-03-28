@@ -57,10 +57,6 @@ module BatchRunLifecycle
     update!(status: "ready_for_review", generation_completed_at: Time.current)
   end
 
-  def mark_sending!
-    update!(status: "sending")
-  end
-
   # Atomically transition ready_for_review -> sending.
   # Returns true if THIS caller won the race, false otherwise.
   # Uses UPDATE...WHERE so only one concurrent caller succeeds —

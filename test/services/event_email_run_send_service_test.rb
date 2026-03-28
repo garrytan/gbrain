@@ -10,7 +10,7 @@ class EventEmailRunSendServiceTest < ActiveSupport::TestCase
     # Create a dedicated run for this test to avoid row lock contention
     # with the 24+ other test files that use the shared ready_event_run fixture.
     # The shared fixture caused deadlocks when parallel workers all tried to
-    # UPDATE the same row via mark_sending!/mark_sent!.
+    # UPDATE the same row via claim_for_sending!/mark_sent!.
     @run = EventEmailRun.create!(
       event: @event,
       email_type: "initial_invite",
