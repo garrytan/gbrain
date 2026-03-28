@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>Newsroom - <%= @newsroom&.name || "Garry's List" %></title>
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+    <%= csrf_meta_tags %>
+    <%= csp_meta_tag %>
+    <%= action_cable_meta_tag %>
+
+    <link rel="icon" href="/icon.png" type="image/png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;1,9..144,400&family=Source+Sans+3:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+    <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
+    <%= javascript_importmap_tags %>
+
+    <style>
+      <% if @newsroom&.theme %>
+        <%= @newsroom.theme.to_admin_css.html_safe %>
+      <% end %>
+      :root {
+        /* Map legacy variables to theme — views use these, theme provides values */
+        --bridge: var(--admin-accent, #B04A32);
+        --bridge-dark: color-mix(in srgb, var(--admin-accent, #B04A32) 80%, black);
+        --fog: var(--admin-neutral-bg, #E2DFDA);
+        --fog-dark: var(--admin-border, #C9C5C0);
+        --water: var(--admin-text-muted, #9E9A94);
+        --earth-dark: var(--admin-text-primary, #2F2C27);
+        --earth-mid: var(--admin-text-secondary, #4A4840);
+        --hills: var(--admin-text-muted, #7A7570);
+      }
+
+      .newsroom-sidebar {
+        background: var(--admin-sidebar-bg, #2F2C27);
+        font-family: 'Source Sans 3', -apple-system, sans-serif;
+      }
+      .newsroom-sidebar .nav-item {
+        display: flex; align-items: center; padding: 8px 16px;
+        color: rgba(255,255,255,0.7); font-size: 14px; font-weight: 500;
+        transition: all 0.15s; border-left: 3px solid transparent;
+        text-decoration: none;
+      }
+      .newsroom-sidebar .nav-item:hover { background: rgba(255,255,255,0.05); color: white; }
+      .newsroom-sidebar .nav-item.active { background: var(--admin-accent-subtle, rgba(176,74,50,0.15)); color: white; border-left-color: var(--admin-accent, #B04A32); }
+      .newsroom-sidebar .nav-item svg { width: 18px; height: 18px; margin-right: 10px; opacity: 0.8; }
+      .newsroom-sidebar .nav-item:hover svg, .newsroom-sidebar .nav-item.active svg { opacity: 1; }
+      .newsroom-sidebar .nav-separator { height: 1px; background: var(--admin-border, #4A4840); margin: 12px 16px; opacity: 0.5; }
+
+      .newsroom-main { background: var(--admin-content-bg, #f5f3f0); min-height: 100vh; }
+
+      /* Flash messages */
+      .newsroom-flash {
+        position: fixed; top: 16px; right: 16px; z-index: 1000;
+        max-width: 400px; padding: 12px 16px; border-radius: 6px;
+        font-size: 14px; animation: slideIn 0.3s ease;
+      }
+      .newsroom-flash.notice { background: #d1fae5; color: #065f46; border: 1px solid #a7f3d0; }
+      .newsroom-flash.alert { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
+      @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+    </style>
+  </head>
+
+  <body class="min-h-screen" style="background: var(--admin-content-bg, #f5f3f0);" data-controller="sidebar">
+    <% if flash[:notice] || flash[:alert] %>
+      <div class="newsroom-flash <%= flash[:notice] ? 'notice' : 'alert' %>" data-controller="auto-dismiss">
+        <%= flash[:notice] || flash[:alert] %>
+      </div>
+    <% end %>
+
+    <div class="md:grid md:grid-cols-[220px_1fr]">
+      <!-- Mobile header -->
+      <div class="md:hidden flex items-center justify-between p-3" style="background: var(--admin-sidebar-bg, #2F2C27);">
+        <% if @newsroom&.theme&.logo_dark.present? %>
+          <%= image_tag @newsroom.theme.logo_dark, alt: @newsroom.name, class: "h-6 w-auto" %>
+        <% else %>
+          <span class="text-white font-semibold"><%= @newsroom&.name || "Newsroom" %></span>
+        <% end %>
+        <button type="button" data-action="click->sidebar#toggle" class="p-1 text-fog-dark hover:text-white" aria-label="Open menu">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
+        </button>
+      </div>
+
+      <!-- Mobile sidebar overlay -->
+      <div data-sidebar-target="overlay" data-action="click->sidebar#close" class="hidden fixed inset-0 bg-black/50 z-40 md:hidden"></div>
+
+      <!-- Sidebar -->
+      <aside data-sidebar-target="menu" class="newsroom-sidebar h-screen hidden md:flex md:flex-col fixed md:sticky top-0 left-0 w-[220px] z-50">
+        <!-- Mobile close button -->
+        <div class="md:hidden flex justify-end p-2">
+          <button type="button" data-action="click->sidebar#close" class="p-2 text-fog-dark hover:text-white">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <!-- Newsroom branding -->
+        <div class="p-4 pt-0 md:pt-4">
+          <% if @newsroom&.theme&.logo_dark.present? %>
+            <%= image_tag @newsroom.theme.logo_dark, alt: @newsroom.name, class: "w-full h-auto" %>
+          <% else %>
+            <div class="text-white font-semibold text-lg"><%= @newsroom&.name || "Newsroom" %></div>
+          <% end %>
+        </div>
+
+        <nav class="mt-2 flex-1 overflow-y-auto">
+          <!-- Dashboard -->
+          <%= link_to newsroom_root_path(@newsroom), class: "nav-item #{controller_name == 'dashboard' ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>
+            Dashboard
+          <% end %>
+
+          <div class="nav-separator"></div>
+
+          <!-- Posts -->
+          <%= link_to pending_newsroom_posts_path(@newsroom), class: "nav-item #{controller_path.start_with?('desk/posts') ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z"/></svg>
+            Posts
+          <% end %>
+
+          <!-- Team -->
+          <%= link_to newsroom_memberships_path(@newsroom), class: "nav-item #{%w[memberships invitations].include?(controller_name) ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>
+            Team
+          <% end %>
+        </nav>
+
+        <!-- Footer -->
+        <div class="p-4" style="border-top: 1px solid var(--admin-border, #4A4840);">
+          <% if current_user&.admin? %>
+            <%= link_to admin_root_path, class: "text-water text-xs hover:text-white transition-colors" do %>
+              &larr; Back to Admin
+            <% end %>
+          <% end %>
+          <div class="text-water text-xs mt-2"><%= current_user&.display_name %></div>
+        </div>
+      </aside>
+
+      <!-- Main content -->
+      <main class="newsroom-main">
+        <%= turbo_frame_tag "main_content", data: { turbo_action: "advance" } do %>
+          <%= yield %>
+        <% end %>
+      </main>
+    </div>
+  </body>
+</html>

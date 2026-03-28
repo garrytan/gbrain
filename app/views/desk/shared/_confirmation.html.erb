@@ -1,0 +1,19 @@
+<%# Confirmation dialog for destructive/important actions %>
+<%# Usage: render "desk/shared/confirmation", title:, message:, confirm_path:, confirm_method:, confirm_text:, cancel_path: %>
+
+<div class="max-w-lg mx-auto mt-12 p-6">
+  <h1 class="text-xl font-semibold text-earth-dark mb-4"><%= title %></h1>
+
+  <p class="text-earth mb-6"><%= message %></p>
+
+  <div class="flex gap-3">
+    <%= button_to confirm_text,
+        confirm_path,
+        method: confirm_method,
+        class: "px-4 py-2 bg-bridge text-white rounded hover:bg-bridge-dark transition-colors" %>
+
+    <%= link_to "Cancel",
+        cancel_path,
+        class: "px-4 py-2 bg-fog text-earth rounded hover:bg-fog-dark transition-colors" %>
+  </div>
+</div>
