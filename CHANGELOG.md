@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.23.3] - 2026-03-29
+
+### Added
+- **Captain API author param unit tests** — Verifies `search()` passes `author` as GET param, `search_all()` includes it in POST body, and cache keys differentiate between author-filtered and unfiltered queries. Previously only covered by smoke tests.
+
 ## [1.27.23.2] - 2026-03-29
 
 ### Changed

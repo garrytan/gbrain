@@ -301,6 +301,20 @@ class CaptainServiceTest < ActiveSupport::TestCase
     assert_equal "washpost", log.dataset
   end
 
+  test "search passes author param to API" do
+    response = stub(status: 200, body: {
+      "dataset" => "washpost", "query" => "housing",
+      "results" => [{ "title" => "Article", "url" => "https://example.com", "author" => "Jane Doe" }],
+      "total_results" => 1
+    }, headers: {})
+    connection = stub
+    connection.expects(:get).with("v2/datasets/washpost/search", has_entries(q: "housing", author: "Jane Doe")).returns(response)
+    CaptainService.stubs(:connection).returns(connection)
+
+    result = CaptainService.search("washpost", "housing", author: "Jane Doe", caller_name: "test")
+    assert_equal "Jane Doe", result[:results][0][:author]
+  end
+
   # --- search_all (batch) ---
 
   test "search_all combines results via batch search" do
@@ -410,6 +424,37 @@ class CaptainServiceTest < ActiveSupport::TestCase
     CaptainService.search_all("test", limit_per_dataset: 20, caller_name: "test")
 
     assert_equal 100, posted_body["limit"]
+  end
+
+  test "search_all passes author param in POST body" do
+    batch_response = {
+      "query" => "housing",
+      "results" => [{ "title" => "Article", "url" => "https://example.com/1", "source" => "washpost", "author" => "Jane Doe" }],
+      "total_results" => 1,
+      "errors" => {}
+    }
+
+    posted_body = nil
+    stub_faraday_post(200, batch_response) { |_url, body|
+      posted_body = JSON.parse(body) rescue nil
+      true
+    }
+
+    CaptainService.search_all("housing", author: "Jane Doe", caller_name: "test")
+
+    assert_equal "Jane Doe", posted_body["author"]
+  end
+
+  # --- cache keys ---
+
+  test "cache keys differ when author is present vs nil" do
+    key_without = CaptainService.send(:search_cache_key, "washpost", "housing", 10)
+    key_with = CaptainService.send(:search_cache_key, "washpost", "housing", 10, "Jane Doe")
+    refute_equal key_without, key_with
+
+    batch_without = CaptainService.send(:batch_search_cache_key, "housing", %w[washpost nytimes], 10)
+    batch_with = CaptainService.send(:batch_search_cache_key, "housing", %w[washpost nytimes], 10, "Jane Doe")
+    refute_equal batch_without, batch_with
   end
 
   # --- within_daily_limit? ---
