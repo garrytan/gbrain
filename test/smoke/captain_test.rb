@@ -128,6 +128,40 @@ class CaptainSmokeTest < ActiveSupport::TestCase
   end
 
   # ============================================
+  # Search with Author Filter
+  # ============================================
+
+  test "search with author filter returns author field" do
+    skip_unless_captain_configured
+
+    result = CaptainService.search("sfchronicle", "Jill Tucker", limit: 5,
+      author: "Jill Tucker", caller_name: "smoke_test")
+
+    assert result[:results].is_a?(Array), "Expected results array"
+    assert result[:results].length > 0, "Expected results for known SF Chronicle writer"
+
+    puts "  [PASS] Author-filtered search 'Jill Tucker': #{result[:results].length} results"
+    result[:results].each_with_index do |r, i|
+      assert r[:author].present?, "Expected author field in search result: #{r[:title]}"
+      puts "    #{i + 1}. #{r[:title]&.truncate(60)} (author: #{r[:author]})"
+    end
+  end
+
+  test "search_all with author filter" do
+    skip_unless_captain_configured
+
+    result = CaptainService.search_all("Jill Tucker", limit_per_dataset: 3,
+      author: "Jill Tucker", caller_name: "smoke_test")
+
+    assert result[:results].is_a?(Array), "Expected results array"
+
+    puts "  [PASS] Batch author-filtered search: #{result[:results].length} results"
+    result[:results].first(5).each_with_index do |r, i|
+      puts "    #{i + 1}. [#{r[:source]}] #{r[:title]&.truncate(50)} (author: #{r[:author]})"
+    end
+  end
+
+  # ============================================
   # Search All (cross-publisher)
   # ============================================
 

@@ -72,59 +72,77 @@ class ChatTools::CorpusSearchToolTest < ActiveSupport::TestCase
     refute @tool.send(:author_matches?, "Tucker Carlson", "Jill Tucker")
   end
 
-  # --- Author verification ---
+  # --- Author classification from search results (no fetch needed) ---
 
-  test "verify_authorship categorizes results correctly" do
-    results = [
-      { url: "https://sfchronicle.com/article-1", title: "Article 1", dataset: "sfchronicle" },
-      { url: "https://sfchronicle.com/article-2", title: "Article 2", dataset: "sfchronicle" },
-      { url: "https://mercurynews.com/article-3", title: "Article 3", dataset: "sjmercury" }
-    ]
+  test "classifies captain results by author from search results" do
+    CaptainService.stubs(:available?).returns(true)
+    WebSearchService.stubs(:available?).returns(false)
 
-    CaptainService.stubs(:fetch_article)
-      .with("https://sfchronicle.com/article-1", caller_name: "corpus_search", caller_context: "author_verify")
-      .returns({ author: "Jill Tucker", title: "Article 1" })
-    CaptainService.stubs(:fetch_article)
-      .with("https://sfchronicle.com/article-2", caller_name: "corpus_search", caller_context: "author_verify")
-      .returns({ author: nil, title: "Article 2" })
-    CaptainService.stubs(:fetch_article)
-      .with("https://mercurynews.com/article-3", caller_name: "corpus_search", caller_context: "author_verify")
-      .returns({ author: "AP Wire", title: "Article 3" })
+    CaptainService.stubs(:search).returns({
+      results: [
+        { title: "Article 1", url: "https://sfchronicle.com/article-1", date: "2024-01-01", author: "Jill Tucker" },
+        { title: "Article 2", url: "https://sfchronicle.com/article-2", date: "2024-01-02", author: nil },
+        { title: "Article 3", url: "https://sfchronicle.com/article-3", date: "2024-01-03", author: "AP Wire" }
+      ]
+    })
 
-    authorship = @tool.send(:verify_authorship, results, "Jill Tucker")
+    # No fetch_article calls should be made
+    CaptainService.expects(:fetch_article).never
 
-    assert_equal 1, authorship[:verified].size
-    assert_equal "Article 1", authorship[:verified].first[:title]
-    assert_equal 1, authorship[:unverified].size
-    assert_equal "Article 2", authorship[:unverified].first[:title]
-    assert_equal 1, authorship[:rejected]
+    result = @tool.call({ "writer_name" => "Jill Tucker", "datasets" => "sfchronicle", "include_exa" => false })
+
+    # Captain's author filter already screened all results, so non-matching
+    # author formats (like "AP Wire") go to unverified, not rejected
+    assert_includes result, "1 verified"
+    assert_includes result, "2 unverified"
   end
 
-  test "verify_authorship deduplicates URLs before fetching" do
-    results = [
-      { url: "https://sfchronicle.com/same-article", title: "Same", dataset: "sfchronicle" },
-      { url: "https://sfchronicle.com/same-article", title: "Same", dataset: "sfchronicle" }
-    ]
+  test "abbreviated author names from Captain go to unverified not rejected" do
+    CaptainService.stubs(:available?).returns(true)
+    WebSearchService.stubs(:available?).returns(false)
 
-    CaptainService.expects(:fetch_article)
-      .with("https://sfchronicle.com/same-article", caller_name: "corpus_search", caller_context: "author_verify")
-      .once
-      .returns({ author: "Jill Tucker", title: "Same" })
+    CaptainService.stubs(:search).returns({
+      results: [
+        { title: "Article 1", url: "https://sfchronicle.com/article-1", date: "2024-01-01", author: "Jill Tucker" },
+        { title: "Article 2", url: "https://sfchronicle.com/article-2", date: "2024-01-02", author: "J. Tucker" }
+      ]
+    })
 
-    authorship = @tool.send(:verify_authorship, results, "Jill Tucker")
-    assert_equal 1, authorship[:verified].size
+    result = @tool.call({ "writer_name" => "Jill Tucker", "datasets" => "sfchronicle", "include_exa" => false })
+
+    # "Jill Tucker" matches -> verified. "J. Tucker" doesn't match author_matches?
+    # but Captain already confirmed authorship, so it goes to unverified not rejected.
+    assert_includes result, "1 verified"
+    assert_includes result, "1 unverified"
+    refute_includes result, "rejected"
   end
 
-  test "verify_authorship handles CaptainService errors gracefully" do
-    results = [
-      { url: "https://sfchronicle.com/broken", title: "Broken", dataset: "sfchronicle" }
-    ]
+  test "passes author param to CaptainService.search" do
+    CaptainService.stubs(:available?).returns(true)
+    WebSearchService.stubs(:available?).returns(false)
 
-    CaptainService.stubs(:fetch_article).raises(CaptainService::Error.new("timeout"))
+    CaptainService.expects(:search)
+      .with("sfchronicle", "Jill Tucker", limit: 20, author: "Jill Tucker",
+            caller_name: "corpus_search", caller_context: "investigation")
+      .returns({ results: [] })
 
-    authorship = @tool.send(:verify_authorship, results, "Jill Tucker")
-    assert_equal 0, authorship[:verified].size
-    assert_equal 1, authorship[:unverified].size
-    assert_equal 0, authorship[:rejected]
+    @tool.call({ "writer_name" => "Jill Tucker", "datasets" => "sfchronicle", "include_exa" => false })
+  end
+
+  test "deduplicates captain results by URL before classifying" do
+    CaptainService.stubs(:available?).returns(true)
+    WebSearchService.stubs(:available?).returns(false)
+
+    CaptainService.stubs(:search).returns({
+      results: [
+        { title: "Same Article", url: "https://sfchronicle.com/same", date: "2024-01-01", author: "Jill Tucker" },
+        { title: "Same Article", url: "https://sfchronicle.com/same", date: "2024-01-01", author: "Jill Tucker" }
+      ]
+    })
+
+    result = @tool.call({ "writer_name" => "Jill Tucker", "datasets" => "sfchronicle", "include_exa" => false })
+
+    # Should deduplicate: 1 verified, not 2
+    assert_includes result, "1 verified"
   end
 end

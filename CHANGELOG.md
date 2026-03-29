@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.23.2] - 2026-03-29
+
+### Changed
+- **Captain search now filters by author/byline** — `CaptainService.search()` and `search_all()` accept optional `author:` param for server-side byline filtering. Search results now include the `author` field (previously dropped during parsing).
+- **Corpus search skips per-article fetch verification** — `CorpusSearchTool` passes `author: writer_name` to Captain and classifies results from the search response's `author` field instead of fetching each article individually. Eliminates N+1 `fetch_article` API calls during journalist corpus building.
+
 ## [1.27.23.1] - 2026-03-28
 
 ### Added

@@ -154,14 +154,14 @@ class CaptainService
     end
 
     # Search a dataset by query.
-    # Returns: { results: [{ title:, url:, snippet:, date:, source: }], total_results:, query: }
-    def search(dataset, query, limit: 10, caller_name:, caller_context: nil, metadata: {})
+    # Returns: { results: [{ title:, url:, snippet:, date:, source:, author: }], total_results:, query: }
+    def search(dataset, query, limit: 10, author: nil, caller_name:, caller_context: nil, metadata: {})
       unless DATASETS.values.include?(dataset)
         raise ClientError.new("Unknown dataset: #{dataset}", status_code: 400)
       end
 
       # Check cache first
-      cache_key = search_cache_key(dataset, query, limit)
+      cache_key = search_cache_key(dataset, query, limit, author)
       cached = Rails.cache.read(cache_key)
       if cached
         log_api_call(endpoint: "search", dataset: dataset, query: query,
@@ -172,7 +172,8 @@ class CaptainService
       end
 
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      response = with_retry { connection.get("v2/datasets/#{dataset}/search", { q: query, limit: limit }) }
+      params = { q: query, limit: limit, author: author }.compact
+      response = with_retry { connection.get("v2/datasets/#{dataset}/search", params) }
       handle_errors(response)
       elapsed_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start_time) * 1000).round
 
@@ -183,7 +184,8 @@ class CaptainService
           url: r["url"],
           snippet: r["snippet"],
           date: r["date"],
-          source: r["source"]
+          source: r["source"],
+          author: r["author"]
         }
       end
       result = {
@@ -213,11 +215,11 @@ class CaptainService
     # Search specified datasets (or all) via batch API.
     # datasets: Array of dataset names, defaults to all DATASETS.values
     # Returns combined results across all publishers.
-    def search_all(query, limit_per_dataset: 5, datasets: nil, caller_name:, caller_context: nil, metadata: {})
+    def search_all(query, limit_per_dataset: 5, datasets: nil, author: nil, caller_name:, caller_context: nil, metadata: {})
       target_datasets = datasets || DATASETS.values
       total_limit = [limit_per_dataset * target_datasets.size, 100].min
 
-      cache_key = batch_search_cache_key(query, target_datasets, total_limit)
+      cache_key = batch_search_cache_key(query, target_datasets, total_limit, author)
       cached = Rails.cache.read(cache_key)
       if cached
         log_api_call(endpoint: "batch_search", dataset: "batch",
@@ -228,7 +230,7 @@ class CaptainService
       end
 
       start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      body = { q: query, datasets: target_datasets, limit: total_limit }
+      body = { q: query, datasets: target_datasets, limit: total_limit, author: author }.compact
       response = with_retry do
         connection.post("v2/datasets/batch-search", body.to_json) do |req|
           req.headers["Content-Type"] = "application/json"
@@ -239,7 +241,7 @@ class CaptainService
 
       data = response.body
       results = (data["results"] || []).map do |r|
-        { title: r["title"], url: r["url"], snippet: r["snippet"], date: r["date"], source: r["source"] }
+        { title: r["title"], url: r["url"], snippet: r["snippet"], date: r["date"], source: r["source"], author: r["author"] }
       end
       errors = (data["errors"] || {}).map { |ds, msg| "#{ds}: #{msg}" }
 
@@ -354,8 +356,9 @@ class CaptainService
       Rails.logger.error("[CaptainService] Failed to log API call: #{e.message}")
     end
 
-    def search_cache_key(dataset, query, limit)
-      digest = Digest::SHA256.hexdigest("#{query}|#{limit}")
+    def search_cache_key(dataset, query, limit, author = nil)
+      key_input = author ? "#{query}|#{limit}|author:#{author}" : "#{query}|#{limit}"
+      digest = Digest::SHA256.hexdigest(key_input)
       "captain/search/#{dataset}/#{digest}"
     end
 
@@ -364,8 +367,10 @@ class CaptainService
       "captain/fetch/#{Digest::SHA256.hexdigest(normalized)}"
     end
 
-    def batch_search_cache_key(query, datasets, limit)
-      digest = Digest::SHA256.hexdigest("#{query}|#{datasets.sort.join(',')}|#{limit}")
+    def batch_search_cache_key(query, datasets, limit, author = nil)
+      key_input = "#{query}|#{datasets.sort.join(',')}|#{limit}"
+      key_input += "|author:#{author}" if author
+      digest = Digest::SHA256.hexdigest(key_input)
       "captain/batch_search/#{digest}"
     end
   end

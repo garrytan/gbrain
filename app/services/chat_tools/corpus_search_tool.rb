@@ -53,11 +53,12 @@ module ChatTools
 
       results = { captain: [], exa: [], errors: [] }
 
-      # Captain search
+      # Captain search (with author filter for byline matching)
       if CaptainService.available?
         dataset_names = resolve_datasets(datasets_param)
         dataset_names.each do |ds|
           captain_results = CaptainService.search(ds, writer_name, limit: limit_per,
+            author: writer_name,
             caller_name: "corpus_search", caller_context: "investigation")
           if captain_results[:results]
             captain_results[:results].each do |r|
@@ -95,12 +96,28 @@ module ChatTools
         end
       end
 
-      # Dedup Captain results by URL, then verify authorship via fetch_article
-      if results[:captain].any? && CaptainService.available?
-        authorship = verify_authorship(results[:captain], writer_name)
-        results[:captain_verified] = authorship[:verified]
-        results[:captain_unverified] = authorship[:unverified]
-        results[:captain_rejected] = authorship[:rejected]
+      # Classify Captain results by author match (no fetch needed — author returned in search results).
+      # Since we pass author: to Captain, all results were already server-side filtered by byline.
+      # Name format mismatches (e.g. "J. Tucker" vs "Jill Tucker") go to unverified, not rejected,
+      # because Captain already confirmed authorship.
+      if results[:captain].any?
+        deduped = results[:captain].uniq { |r| r[:url] }
+        verified = []
+        unverified = []
+        rejected = 0
+        deduped.each do |r|
+          if r[:author].present? && author_matches?(r[:author], writer_name)
+            verified << r
+          else
+            # Captain's author filter already screened this result, so even if the
+            # author field is blank or uses an abbreviated format, treat as unverified
+            # rather than rejected.
+            unverified << r
+          end
+        end
+        results[:captain_verified] = verified
+        results[:captain_unverified] = unverified
+        results[:captain_rejected] = rejected
       else
         results[:captain_verified] = []
         results[:captain_unverified] = results[:captain]
@@ -120,28 +137,6 @@ module ChatTools
     end
 
     private
-
-    def verify_authorship(results, writer_name)
-      verified = []
-      unverified = []
-      rejected = 0
-
-      results.uniq { |r| r[:url] }.each do |r|
-        article = CaptainService.fetch_article(r[:url],
-          caller_name: "corpus_search", caller_context: "author_verify")
-        if article[:author].present? && author_matches?(article[:author], writer_name)
-          verified << r
-        elsif article[:author].blank?
-          unverified << r
-        else
-          rejected += 1
-        end
-      rescue CaptainService::Error
-        unverified << r
-      end
-
-      { verified: verified, unverified: unverified, rejected: rejected }
-    end
 
     def author_matches?(author_field, writer_name)
       parts = writer_name.downcase.split

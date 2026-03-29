@@ -220,8 +220,8 @@ class CaptainServiceTest < ActiveSupport::TestCase
       "dataset" => "washpost",
       "query" => "housing california",
       "results" => [
-        { "title" => "Housing Crisis", "url" => "https://washingtonpost.com/housing", "snippet" => "A look at...", "date" => "2026-02-01", "source" => "washpost" },
-        { "title" => "CA Zoning", "url" => "https://washingtonpost.com/zoning", "snippet" => "New laws...", "date" => "2026-01-15", "source" => "washpost" }
+        { "title" => "Housing Crisis", "url" => "https://washingtonpost.com/housing", "snippet" => "A look at...", "date" => "2026-02-01", "source" => "washpost", "author" => "Jane Doe" },
+        { "title" => "CA Zoning", "url" => "https://washingtonpost.com/zoning", "snippet" => "New laws...", "date" => "2026-01-15", "source" => "washpost", "author" => "John Smith" }
       ],
       "total_results" => 2,
       "limit" => 10
@@ -234,6 +234,8 @@ class CaptainServiceTest < ActiveSupport::TestCase
     assert_equal 2, result[:results].size
     assert_equal "Housing Crisis", result[:results][0][:title]
     assert_equal "CA Zoning", result[:results][1][:title]
+    assert_equal "Jane Doe", result[:results][0][:author]
+    assert_equal "John Smith", result[:results][1][:author]
     assert_equal 2, result[:total_results]
   end
 
