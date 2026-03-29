@@ -8,6 +8,23 @@
 #   article_ids (JSONB)      — array of NewsScanArticle IDs in this cluster
 #   evidence_preview (JSONB) — [{title, url, date, key_quote}] for quick scanning
 class NewsScanCluster < ApplicationRecord
+  # == Data Documentation ==
+  # NewsScanCluster.
+  #
+  # == Key Columns ==
+  # news_scan_id: integer.
+  # channel_id: integer (nullable).
+  # headline: string.
+  # angle: string (nullable).
+  # why_interesting: text (nullable).
+  # worthiness_score: integer (nullable).
+  # article_ids: jsonb (nullable).
+  # evidence_preview: jsonb (nullable).
+  # editorial_brief: text (nullable).
+  # post_id: integer (nullable).
+  # dismissed: boolean.
+  # story_id: integer (nullable).
+
   belongs_to :news_scan
   belongs_to :channel, optional: true  # nil for story-targeted (cross-channel) clusters
   belongs_to :story, optional: true    # set for story-targeted clusters

@@ -1,4 +1,14 @@
 class BlockListMatch < ApplicationRecord
+  # == Data Documentation ==
+  # Match between a GL member and a BlockedAccount from X block/mute lists.
+  #
+  # == Key Columns ==
+  # user_id: integer.
+  # blocked_account_id: integer.
+  # confidence: string.
+  # match_type: string.
+  # scanned_at: datetime.
+
   belongs_to :user
   belongs_to :blocked_account
 

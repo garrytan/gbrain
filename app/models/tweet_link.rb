@@ -1,4 +1,15 @@
 class TweetLink < ApplicationRecord
+  # == Data Documentation ==
+  # Relationship between a tweet (XPost) and an article URL with sentiment.
+  #
+  # == Key Columns ==
+  # commentary: text (nullable).
+  # linked_content_id: integer.
+  # sentiment: integer (nullable).
+  # sentiment_confidence: float (nullable).
+  # tweet_id: integer.
+  # x_account_id: integer.
+
   belongs_to :tweet, class_name: "ContentSource"
   belongs_to :linked_content, class_name: "ContentSource"
   belongs_to :x_account

@@ -1,4 +1,16 @@
 class PostNote < ApplicationRecord
+  # == Data Documentation ==
+  # PostNote.
+  #
+  # == Key Columns ==
+  # post_id: integer.
+  # author_id: integer.
+  # body: text (nullable).
+  # priority: integer (nullable).
+  # resolved_at: datetime (nullable).
+  # resolved_by_id: integer (nullable).
+  # bookmark_folder_id: integer (nullable).
+
   belongs_to :post
   belongs_to :author, class_name: "User"
   belongs_to :resolved_by, class_name: "User", optional: true

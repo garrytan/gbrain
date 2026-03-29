@@ -1,4 +1,69 @@
 class UserEmail < ApplicationRecord
+  # == Data Documentation ==
+  # Individual email sent to a user. Covers digests, welcome emails, outreach responses,
+  # event invitations, and reminders. LLM-generated content with admin review workflow.
+  # email_type determines which associations are required (conditional validations).
+  #
+  # == Status Lifecycle ==
+  # pending → generating → generated → approved → sending → sent
+  #                      ↘ failed                           ↘ bounced
+  # Also: skipped (user opted out), cancelled (admin cancelled)
+  #
+  # == Key Columns ==
+  # user_id: FK → User. The recipient.
+  # email_type: String. Determines behavior and required associations.
+  #   Values: digest, welcome, response, outreach, reminder,
+  #   event_invitation, event_initial_invite, event_follow_up,
+  #   event_you_should_meet, event_save_the_date.
+  # status: String. See lifecycle above. Values: pending, generating, generated,
+  #   approved, sending, sent, skipped, failed, bounced, cancelled.
+  # digest_run_id: FK → DigestRun. REQUIRED when email_type == "digest".
+  # event_email_run_id: FK → EventEmailRun. REQUIRED when email_type in EVENT_EMAIL_TYPES.
+  # event_invitation_id: FK → EventInvitation, nullable.
+  # conversation_id: FK → ChatConversation, nullable. For outreach/response threading.
+  # in_response_to_reply_id: FK → UserReply, nullable. The reply this email responds to.
+  # reminder_for_email_id: FK → UserEmail (self-ref), nullable. The email this reminds about.
+  # edited_by_id: FK → User (non-standard). Admin who last edited.
+  # generated_subject: String. LLM-generated subject line.
+  # generated_body: Text. LLM-generated email body.
+  # final_subject: String. Subject after admin edits (or copy of generated).
+  # final_body: Text. Body after admin edits (or copy of generated).
+  # diff: Text. Diff between generated and final (tracks admin edits).
+  # user_context: JSONB. User profile data snapshot at generation time
+  #   {name, membership_status, expertise_level, ...}.
+  # post_data: JSONB. Post/article data included in the email.
+  # personal_references: JSONB. Personalization data used by LLM.
+  # metadata: JSONB. Additional email metadata {delivery_id, ...}.
+  # final_to: JSONB Array of recipient email addresses.
+  # final_cc: JSONB Array of CC addresses.
+  # final_bcc: JSONB Array of BCC addresses.
+  # membership_status: String. Snapshot of user's membership status at send time.
+  # llm_prompt: Text. Full prompt sent to LLM (debugging).
+  # llm_response: Text. Raw LLM response (debugging).
+  # llm_model: String. Which LLM model was used.
+  # input_tokens: Integer. Token count for LLM input.
+  # output_tokens: Integer. Token count for LLM output.
+  # llm_duration_ms: Integer. LLM call duration in milliseconds.
+  # error_message: String. Error details if status == "failed".
+  # outreach_step: String, nullable. Current step in outreach conversation.
+  # reply_token: String. Unique token for tracking replies.
+  # retry_count: Integer. Number of send retries.
+  # sent_message_id: String. Resend API message ID after successful send.
+  # generated_at: Timestamp. When LLM generation completed.
+  # approved_at: Timestamp. When admin approved.
+  # sent_at: Timestamp. When email was sent.
+  #
+  # == Quirks ==
+  # - email_type determines REQUIRED associations: "digest" requires digest_run_id,
+  #   EVENT_EMAIL_TYPES require event_email_run_id (conditional validations)
+  # - final_to/final_cc/final_bcc are JSONB Arrays, not strings
+  # - membership_status is a SNAPSHOT at send time, not a live lookup
+  # - user_context is a SNAPSHOT of user profile data at generation time
+  #
+  # == Non-Standard FKs ==
+  # edited_by_id → User (the admin who last edited this email)
+  # reminder_for_email_id → UserEmail (self-ref, the email this is a reminder for)
+
   self.table_name = "user_emails"
 
   STATUSES = %w[pending generating generated approved sending sent skipped failed bounced cancelled].freeze

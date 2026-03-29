@@ -1,4 +1,16 @@
 class ActionGroupSuggestion < ApplicationRecord
+  # == Data Documentation ==
+  # ActionGroupSuggestion.
+  #
+  # == Status Lifecycle ==
+  # pending | approved | rejected
+  #
+  # == Key Columns ==
+  # user_id: integer.
+  # name: string.
+  # description: text (nullable).
+  # status: string.
+
   STATUSES = %w[pending approved rejected].freeze
 
   belongs_to :user

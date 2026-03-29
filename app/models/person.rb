@@ -1,4 +1,21 @@
 class Person < ApplicationRecord
+  # == Data Documentation ==
+  # Real person (politician, official). Can have multiple Candidacies across elections.
+  #
+  # == Key Columns ==
+  # bio: text (nullable).
+  # name: string.
+  # party: string (nullable).
+  # photo_url: string (nullable).
+  # previous_offices: jsonb (nullable).
+  # slug: string.
+  # social_links: jsonb (nullable).
+  # website: string (nullable).
+  # vote_smart_id: integer (nullable).
+  # interest_group_ratings: jsonb (nullable).
+  # ballotpedia_url: string (nullable).
+  # data_sources: jsonb (nullable).
+
   include MultiSourceEnrichable
   include Deduplicatable
 

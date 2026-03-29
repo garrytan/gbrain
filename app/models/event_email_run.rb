@@ -4,6 +4,29 @@
 # All email types are manually generated → reviewed → sent.
 #
 class EventEmailRun < ApplicationRecord
+  # == Data Documentation ==
+  # Batch event email generation run. Uses BatchRunLifecycle concern.
+  #
+  # == Status Lifecycle ==
+  # pending | generating | ready_for_review | sending | sent | failed
+  #
+  # == Key Columns ==
+  # event_id: integer.
+  # email_type: string.
+  # status: string.
+  # special_instructions: text (nullable).
+  # total_count: integer.
+  # generated_count: integer.
+  # approved_count: integer.
+  # sent_count: integer.
+  # skipped_count: integer.
+  # triggered_by: string (nullable).
+  # generation_started_at: datetime (nullable).
+  # generation_completed_at: datetime (nullable).
+  # sent_at: datetime (nullable).
+  # deleted_at: datetime (nullable).
+  # audience: string.
+
   include BatchRunLifecycle
 
   STATUSES = %w[pending generating ready_for_review sending sent failed].freeze

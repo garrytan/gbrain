@@ -1,4 +1,15 @@
 class UserChannelPreference < ApplicationRecord
+  # == Data Documentation ==
+  # User preference for a specific content channel (follow/mute).
+  #
+  # == Key Columns ==
+  # channel_id: integer.
+  # confidence: integer (nullable).
+  # reasoning: text (nullable).
+  # source: string (nullable).
+  # stance: string (nullable).
+  # user_id: integer.
+
   belongs_to :user
   belongs_to :channel
 

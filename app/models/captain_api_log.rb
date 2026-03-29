@@ -1,4 +1,21 @@
 class CaptainApiLog < ApplicationRecord
+  # == Data Documentation ==
+  # Captain API call log. Tracks queries, results, and timing for RAG performance analysis.
+  #
+  # == Key Columns ==
+  # endpoint: string.
+  # dataset: string.
+  # query: text (nullable).
+  # url: string (nullable).
+  # caller_name: string.
+  # caller_context: string (nullable).
+  # result_count: integer (nullable).
+  # response_time_ms: integer (nullable).
+  # cache_hit: boolean.
+  # error: boolean.
+  # error_message: string (nullable).
+  # metadata: jsonb (nullable).
+
   # Scopes — time ranges
   scope :this_month, -> { where(created_at: Time.current.beginning_of_month..) }
   scope :this_week, -> { where(created_at: Time.current.beginning_of_week..) }

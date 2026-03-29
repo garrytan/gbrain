@@ -1,4 +1,24 @@
 class Event < ApplicationRecord
+  # == Data Documentation ==
+  # Event.
+  #
+  # == Key Columns ==
+  # name: string.
+  # description: text (nullable).
+  # event_date: datetime (nullable).
+  # capacity: integer (nullable).
+  # score_threshold: integer (nullable).
+  # auto_invite_enabled: boolean.
+  # location: string (nullable).
+  # you_should_meet_generated_at: datetime (nullable).
+  # you_should_meet_status: string (nullable).
+  # you_should_meet_progress: string (nullable).
+  # ysm_group_size: integer (nullable).
+  # ysm_custom_instructions: text (nullable).
+  # generation_started_at: datetime (nullable).
+  # time_tbd: boolean.
+  # location_confirmed: boolean.
+
   has_many :event_invitations, dependent: :destroy
   has_many :users, through: :event_invitations
   has_many :event_meeting_groups, dependent: :destroy

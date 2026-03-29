@@ -3,6 +3,18 @@
 # Sentiment columns denormalized from ArticleAnalysis.entity_sentiments JSONB.
 
 class ArticleEntityMention < ApplicationRecord
+  # == Data Documentation ==
+  # ArticleEntityMention.
+  #
+  # == Key Columns ==
+  # article_analysis_id: integer.
+  # entity_id: integer.
+  # role: string (nullable).
+  # sentiment: string (nullable).
+  # intensity: integer (nullable).
+  # evidence: text (nullable).
+  # framing: string (nullable).
+
   belongs_to :article_analysis
   belongs_to :entity
 

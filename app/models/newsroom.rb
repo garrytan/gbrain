@@ -8,6 +8,14 @@
 # │ has_many :posts                │          │ host, features, etc. │
 # └────────────────────────────────┘          └─────────────────────┘
 class Newsroom < ApplicationRecord
+  # == Data Documentation ==
+  # Multi-tenant newsroom. Maps to an Outlet module for branding/features.
+  #
+  # == Key Columns ==
+  # name: string.
+  # slug: string.
+  # outlet_module: string.
+
   has_many :newsroom_memberships, dependent: :destroy
   has_many :members, through: :newsroom_memberships, source: :user
   has_many :posts

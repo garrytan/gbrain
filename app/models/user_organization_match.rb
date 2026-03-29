@@ -1,4 +1,18 @@
 class UserOrganizationMatch < ApplicationRecord
+  # == Data Documentation ==
+  # UserOrganizationMatch.
+  #
+  # == Status Lifecycle ==
+  # suggested | interested | dismissed | joined
+  #
+  # == Key Columns ==
+  # match_reasoning: text (nullable).
+  # match_score: decimal (nullable).
+  # matching_issues: jsonb (nullable).
+  # organization_id: integer.
+  # status: string (nullable).
+  # user_id: integer.
+
   belongs_to :user
   belongs_to :organization
 

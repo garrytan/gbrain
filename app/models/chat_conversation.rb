@@ -1,4 +1,17 @@
 class ChatConversation < ApplicationRecord
+  # == Data Documentation ==
+  # Chat thread. Mode: member (user-facing) or admin (internal). Tracks message count.
+  #
+  # == Key Columns ==
+  # message_count: integer (nullable).
+  # title: string (nullable).
+  # user_deleted_at: datetime (nullable).
+  # user_id: integer.
+  # context_type: string (nullable).
+  # context_id: integer (nullable).
+  # working_draft: jsonb (nullable).
+  # metadata: jsonb (nullable).
+
   belongs_to :user
   belongs_to :context, polymorphic: true, optional: true
   has_many :chat_messages, dependent: :destroy

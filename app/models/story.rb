@@ -1,4 +1,26 @@
 class Story < ApplicationRecord
+  # == Data Documentation ==
+  # Editorial story grouping related posts under a narrative arc.
+  #
+  # == Status Lifecycle ==
+  # draft → published | archived | on_deck
+  # on_deck → published | archived
+  #
+  # == Key Columns ==
+  # title: string.
+  # tldr: text (nullable).
+  # status: string.
+  # position: integer (nullable).
+  # generated_at: datetime (nullable).
+  # post_count: integer (nullable).
+  # latest_post_at: datetime (nullable).
+  # revision_instructions: text (nullable).
+  # representative_post_id: integer (nullable).
+  # admin_edited_at: datetime (nullable).
+  # excluded_post_ids: integer (nullable).
+  # generation_status: string (nullable).
+  # generation_started_at: datetime (nullable).
+
   # ═══ State Machine ═══
   #
   #                  publish

@@ -1,4 +1,22 @@
 class Office < ApplicationRecord
+  # == Data Documentation ==
+  # Office.
+  #
+  # == Key Columns ==
+  # district_count: integer (nullable).
+  # is_districted: boolean (nullable).
+  # jurisdiction_id: integer.
+  # level: string (nullable).
+  # metadata: jsonb (nullable).
+  # nonpartisan: boolean (nullable).
+  # term_limit: integer (nullable).
+  # term_years: integer (nullable).
+  # title: string.
+  # voting_method: string (nullable).
+  # slug: string (nullable).
+  # district_type: string (nullable).
+  # needs_classification: boolean.
+
   belongs_to :jurisdiction
   has_many :races, dependent: :destroy
   has_many :incumbents, dependent: :destroy

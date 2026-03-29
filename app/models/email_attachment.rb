@@ -6,6 +6,22 @@
 #      └──────────┴─────────────┴──→ error (error_count++, max 3)
 #
 class EmailAttachment < ApplicationRecord
+  # == Data Documentation ==
+  # EmailAttachment.
+  #
+  # == Key Columns ==
+  # user_reply_id: integer.
+  # resend_attachment_id: string.
+  # filename: string.
+  # content_type: string.
+  # byte_size: integer (nullable).
+  # extracted_text: text (nullable).
+  # visual_description: text (nullable).
+  # processing_status: string.
+  # last_error: string (nullable).
+  # error_count: integer.
+  # processed_at: datetime (nullable).
+
   MAX_RETRIES = 3
 
   PROCESSING_STATUSES = %w[pending downloading processing complete error].freeze

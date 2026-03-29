@@ -1,4 +1,24 @@
 class MeetingEvent < ApplicationRecord
+  # == Data Documentation ==
+  # MeetingEvent.
+  #
+  # == Key Columns ==
+  # meeting_id: integer.
+  # person_id: integer (nullable).
+  # meeting_agenda_item_id: integer (nullable).
+  # entry_type: string.
+  # body: text.
+  # speaker_role: string (nullable).
+  # motion_result: string (nullable).
+  # motion_result_summary: string (nullable).
+  # motion_text: text (nullable).
+  # moved_by_id: integer (nullable).
+  # seconded_by_id: integer (nullable).
+  # off_camera: boolean (nullable).
+  # related_url: string (nullable).
+  # occurred_at: datetime (nullable).
+  # metadata: jsonb (nullable).
+
   belongs_to :meeting
   belongs_to :person, optional: true
   belongs_to :meeting_agenda_item, optional: true

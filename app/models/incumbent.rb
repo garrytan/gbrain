@@ -1,4 +1,20 @@
 class Incumbent < ApplicationRecord
+  # == Data Documentation ==
+  # Incumbent.
+  #
+  # == Status Lifecycle ==
+  # active | resigned | recalled | term_ended
+  #
+  # == Key Columns ==
+  # appointed: boolean (nullable).
+  # departure_reason: text (nullable).
+  # district_id: integer (nullable).
+  # office_id: integer.
+  # person_id: integer.
+  # status: string (nullable).
+  # term_end: date (nullable).
+  # term_start: date (nullable).
+
   belongs_to :office
   belongs_to :district, optional: true
   belongs_to :person

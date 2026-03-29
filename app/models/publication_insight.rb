@@ -12,6 +12,18 @@
 # Staleness: insights older than 30 days are flagged as stale in the UI.
 # Regeneration: via admin button or monthly rake task, both async via BulkJob.
 class PublicationInsight < ApplicationRecord
+  # == Data Documentation ==
+  # PublicationInsight.
+  #
+  # == Key Columns ==
+  # publication_id: integer.
+  # status: string.
+  # observations: jsonb (nullable).
+  # stats_snapshot: jsonb (nullable).
+  # model_used: string (nullable).
+  # last_error: string (nullable).
+  # generated_at: datetime (nullable).
+
   belongs_to :publication
 
   validates :publication_id, uniqueness: true

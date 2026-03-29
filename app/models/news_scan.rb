@@ -14,6 +14,26 @@
 # "failed" means the entire pipeline crashed.
 # Per-channel/story errors are logged in error_message but don't fail the scan.
 class NewsScan < ApplicationRecord
+  # == Data Documentation ==
+  # NewsScan.
+  #
+  # == Status Lifecycle ==
+  # pending | searching | clustering | complete | failed
+  #
+  # == Key Columns ==
+  # status: string.
+  # started_at: datetime (nullable).
+  # completed_at: datetime (nullable).
+  # search_completed_at: datetime (nullable).
+  # cluster_completed_at: datetime (nullable).
+  # duration_ms: integer (nullable).
+  # error_message: text (nullable).
+  # channel_count: integer (nullable).
+  # article_count: integer (nullable).
+  # cluster_count: integer (nullable).
+  # channel_id: integer (nullable).
+  # story_id: integer (nullable).
+
   belongs_to :channel, optional: true  # set = single-channel admin scan
   belongs_to :story, optional: true    # set = story-targeted scan
 

@@ -16,6 +16,36 @@
 # │                mega (~40min)                         │
 # └─────────────────────────────────────────────────────┘
 class VoiceLabRun < ApplicationRecord
+  # == Data Documentation ==
+  # VoiceLabRun.
+  #
+  # == Key Columns ==
+  # user_id: integer.
+  # writing_voice_id: integer.
+  # writing_context_id: integer (nullable).
+  # content_bundle_id: integer (nullable).
+  # concept: text (nullable).
+  # model_tier: string.
+  # output_title: string (nullable).
+  # output_body: text (nullable).
+  # scores: jsonb (nullable).
+  # generation_time_ms: integer (nullable).
+  # token_count: integer (nullable).
+  # estimated_cost: decimal (nullable).
+  # model_id: string (nullable).
+  # status: string.
+  # run_type: string.
+  # channel: string.
+  # target_user_id: integer (nullable).
+  # eval_suite: string (nullable).
+  # eval_tier: string (nullable).
+  # eval_label: string (nullable).
+  # generation_prompt: text (nullable).
+  # generation_response: text (nullable).
+  # error_message: text (nullable).
+  # started_at: datetime (nullable).
+  # completed_at: datetime (nullable).
+
   belongs_to :user
   belongs_to :writing_voice
   belongs_to :writing_context, optional: true

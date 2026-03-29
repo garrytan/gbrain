@@ -1,0 +1,163 @@
+# Schema domain mapping — groups AR models into documentation domains.
+# Used by SchemaScaffoldGenerator to produce docs/schema/*.md files.
+# Used by schema_annotation_test.rb to verify every model is categorized.
+#
+# Rules:
+# - Every ApplicationRecord subclass MUST appear in exactly one domain
+# - Non-AR classes (Current, AdminSession, Newsroom::Theme, concerns, HitCounters) are excluded
+# - When a model could belong to multiple domains, pick the one where it's most queried
+
+users_and_auth:
+  - User
+  - Membership
+  - Session
+  - LoginEvent
+  - DeviceBlock
+  - DeviceFingerprint
+  - DeviceSighting
+  - IpBlock
+  - IdentityBlock
+  - SocialConnection
+  - LinkedEmail
+  - UserDeletion
+  - BlockListMatch
+  - BlockedAccount
+  - SpamTest
+  - UserNote
+  - UserChannelPreference
+
+content_and_publishing:
+  - Post
+  - PostAuthor
+  - PostVersion
+  - PostNote
+  - PostClassification
+  - PostBundleAssociation
+  - Channel
+  - Story
+  - StoryChannel
+  - StoryPost
+  - Comment
+  - DraftComment
+  - CommentSubscription
+  - Newsroom
+  - NewsroomMembership
+  - PagePosition
+  - Permaslug
+  - Publication
+  - PublicationInsight
+  - WritingVoice
+  - WritingContext
+  - Writer
+  - VoiceLabRun
+  - TakedownHash
+  - VideoGen
+  - VideoGenSource
+  - DiscoverySource
+  - HighlightSet
+
+rag_and_ingestion:
+  - ContentSource
+  - ContentBundle
+  - ContentBundleItem
+  - ContentChunk
+  - ContentMedia
+  - CrawlRun
+  - XPost
+  - XAccount
+  - XThread
+  - TweetLink
+  - IngestLog
+  - ArticleCrawl
+  - ArticleAnalysis
+  - ArticleEntityMention
+  - ArticleFigureMention
+  - ArticleIdea
+  - ArticleView
+  - EnrichmentRun
+  - NewsScan
+  - NewsScanArticle
+  - NewsScanCluster
+  - BundleMergeCandidate
+  - BundleMergeGroup
+  - DedupMergeLog
+  - PdfHostedFile
+
+election_and_political:
+  - Election
+  - Race
+  - Candidate
+  - Candidacy
+  - BallotMeasure
+  - BallotpediaImport
+  - Person
+  - Jurisdiction
+  - Office
+  - District
+  - Incumbent
+  - RaceChangeAlert
+  - UserPoliticalProfile
+  - Entity
+  - Figure
+
+engagement_and_email:
+  - DigestRun
+  - UserEmail
+  - UserReply
+  - EmailEvent
+  - EmailAttachment
+  - ShortLink
+  - LinkClick
+  - EventEmailRun
+  - EventMeetingEmail
+  - EventInvitation
+  - FollowUp
+  - ApplicantScreening
+  - BookmarkFolder
+  - BookmarkFolderNotifier
+  - FunnelSnapshot
+  - RetentionSnapshot
+
+chat_and_ai:
+  - ChatConversation
+  - ChatMessage
+  - UserMemory
+  - ApiUsageLog
+  - CaptainApiLog
+
+organizations_and_action:
+  - ActionGroup
+  - ActionGroupMembership
+  - ActionGroupTopic
+  - ActionGroupTopicVote
+  - ActionGroupSuggestion
+  - Organization
+  - UserOrganizationMatch
+  - Event
+  - EventMeetingGroup
+  - Meeting
+  - MeetingAgendaItem
+  - MeetingAgendaItemInterest
+  - MeetingBroadcast
+  - MeetingChatMessage
+  - MeetingEvent
+  - MeetingParticipant
+  - MeetingVoteTally
+  - TeamMember
+
+infrastructure:
+  - Investigation
+  - FeatureFlag
+  - CronLog
+  - StripePayment
+  - ProcessingRun
+  - ProcessingOutcome
+  - AdminAuditEvent
+
+# Non-AR classes (excluded from annotation requirements):
+# - Current (ActiveSupport::CurrentAttributes)
+# - AdminSession (plain Ruby class)
+# - Newsroom::Theme (presentation PORO)
+# - DeviceBlock::HitCounter (Redis module)
+# - IpBlock::HitCounter (Redis module)
+# - All files in app/models/concerns/ (modules, not models)

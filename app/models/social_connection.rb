@@ -1,4 +1,23 @@
 class SocialConnection < ApplicationRecord
+  # == Data Documentation ==
+  # Links a User to an external social account (X, Google, LinkedIn).
+  #
+  # == Key Columns ==
+  # user_id: integer.
+  # provider: string.
+  # uid: string.
+  # username: string (nullable).
+  # display_name: string (nullable).
+  # profile_url: string (nullable).
+  # profile_image_url: string (nullable).
+  # raw_data: jsonb (nullable).
+  # verified_at: datetime.
+  # disconnected_at: datetime (nullable).
+  # access_token: text (nullable).
+  # refresh_token: text (nullable).
+  # token_expires_at: datetime (nullable).
+  # organization_id: integer (nullable).
+
   belongs_to :user
   belongs_to :organization, optional: true
 

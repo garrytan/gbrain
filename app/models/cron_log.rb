@@ -1,4 +1,15 @@
 class CronLog < ApplicationRecord
+  # == Data Documentation ==
+  # Log entry for cron job execution. Tracks duration and success/failure.
+  #
+  # == Key Columns ==
+  # task_key: string.
+  # started_at: datetime.
+  # completed_at: datetime (nullable).
+  # status: string.
+  # error_message: text (nullable).
+  # duration_ms: integer (nullable).
+
   validates :task_key, presence: true
   validates :started_at, presence: true
   validates :status, presence: true, inclusion: { in: %w[running success error] }

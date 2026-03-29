@@ -1,4 +1,16 @@
 class District < ApplicationRecord
+  # == Data Documentation ==
+  # District.
+  #
+  # == Key Columns ==
+  # boundary: geography (nullable).
+  # code: string.
+  # district_type: string.
+  # jurisdiction_id: integer.
+  # metadata: jsonb (nullable).
+  # name: string (nullable).
+  # number: integer (nullable).
+
   belongs_to :jurisdiction
   has_many :races, dependent: :nullify
   has_many :incumbents, dependent: :nullify

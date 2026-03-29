@@ -1,6 +1,34 @@
 # Tracks individual work items within a ProcessJob/PostReingestJob run
 # Used for debugging specific failures and gathering timing statistics
 class ProcessingOutcome < ApplicationRecord
+  # == Data Documentation ==
+  # Result of a processing step within a ProcessingRun.
+  #
+  # == Status Lifecycle ==
+  # running | success | failed
+  #
+  # == Key Columns ==
+  # processing_run_id: integer.
+  # operation_type: string.
+  # service_name: string (nullable).
+  # content_source_id: integer (nullable).
+  # content_media_id: integer (nullable).
+  # thread_id: string (nullable).
+  # batch_number: integer (nullable).
+  # pass_number: integer (nullable).
+  # outcome: string.
+  # duration_ms: float (nullable).
+  # error_class: string (nullable).
+  # error_message: text (nullable).
+  # error_backtrace: text (nullable).
+  # error_context: jsonb (nullable).
+  # attempt_number: integer (nullable).
+  # will_retry: boolean (nullable).
+  # started_at: datetime (nullable).
+  # completed_at: datetime (nullable).
+  # status: string (nullable).
+  # target_url: string (nullable).
+
   belongs_to :processing_run
   belongs_to :content_source, optional: true
   belongs_to :content_media, optional: true

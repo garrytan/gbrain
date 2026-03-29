@@ -1,4 +1,20 @@
 class UserPoliticalProfile < ApplicationRecord
+  # == Data Documentation ==
+  # User political engagement profile. Stores issue_positions JSONB Array and expertise_level.
+  #
+  # == Key Columns ==
+  # admired_politicians: jsonb (nullable).
+  # completeness_score: integer (nullable).
+  # disliked_politicians: jsonb (nullable).
+  # garrys_list_motivation: text (nullable).
+  # issue_positions: jsonb (nullable).
+  # political_goals: text (nullable).
+  # political_origin_story: text (nullable).
+  # profile_summary: text (nullable).
+  # questions_asked: jsonb (nullable).
+  # summary_updated_at: datetime (nullable).
+  # user_id: integer.
+
   belongs_to :user
 
   # Completeness scoring weights

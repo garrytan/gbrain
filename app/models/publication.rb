@@ -1,4 +1,38 @@
 class Publication < ApplicationRecord
+  # == Data Documentation ==
+  # External publication/outlet (e.g., SF Chronicle, Mission Local).
+  #
+  # == Status Lifecycle ==
+  # See enum :status values
+  #
+  # == Key Columns ==
+  # active: boolean (nullable).
+  # article_count: integer (nullable).
+  # article_link_selector: string (nullable).
+  # author_selector: string (nullable).
+  # content_selector: string (nullable).
+  # crawl_delay_ms: integer (nullable).
+  # crawl_notes: jsonb (nullable).
+  # date_format: string (nullable).
+  # date_selector: string (nullable).
+  # last_analyzed_at: datetime (nullable).
+  # last_crawled_at: datetime (nullable).
+  # last_error: text (nullable).
+  # name: string.
+  # organization_id: integer (nullable).
+  # pagination_pattern: string (nullable).
+  # requires_js: boolean (nullable).
+  # root_url: string.
+  # slug: string.
+  # source_type: string.
+  # status: integer (nullable).
+  # title_selector: string (nullable).
+  # rss_url: string (nullable).
+  # scraper_type: string (nullable).
+  # max_articles_per_sync: integer (nullable).
+  # outlet_mode: string (nullable).
+  # affinity_score: integer (nullable).
+
   belongs_to :organization, optional: true
   has_many :content_sources, dependent: :nullify
   has_many :crawl_runs, dependent: :destroy

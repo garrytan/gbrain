@@ -32,6 +32,75 @@
 require "twitter-text"
 
 class XThread < ApplicationRecord
+  # == Data Documentation ==
+  # Thread of tweets promoting a Post on X/Twitter. Designed by LLM (Opus),
+  # reviewed in admin UI, posted via XThreadPostingService. One Post can have
+  # multiple XThreads (personal + org accounts).
+  #
+  # == Status Lifecycle: status ==
+  # draft → scheduled (schedule!) → posting (cron or post_now!) → posted (success)
+  #       ↘ posting (post_now!)                                  ↘ failed (error)
+  # scheduled → draft (unschedule!)
+  # failed → posting (retry! — resumes from first un-posted tweet)
+  # posted → draft (reset_to_draft! — debug only, clears x_tweet_ids)
+  #
+  # == Status Lifecycle: generation_status ==
+  # nil → generating → generated
+  #                   ↘ failed
+  #
+  # == Status Lifecycle ==
+  # draft | scheduled | posting | posted | failed | cancelled
+  #
+  # == Key Columns ==
+  # post_id: FK → Post. The article this thread promotes.
+  # created_by_id: FK → User (non-standard name). The admin who created it.
+  # posted_by_id: FK → User (non-standard name). The admin who triggered posting. Optional.
+  # writing_voice_id: FK → WritingVoice. Optional voice profile for LLM generation.
+  # tweets: JSONB Array of tweet objects [{text: String, x_tweet_id: String?, media_ids: [String]?}].
+  #   NOT an object — jsonb_object_keys() won't work. Each element is a tweet in thread order.
+  #   Tweets with x_tweet_id set are "locked" (already posted to X, cannot edit/re-post).
+  # alt_tweets: JSONB Array. Alternative tweet set (unused, legacy). Same format as tweets.
+  # atoms: JSONB Array. Content atoms extracted from source material for thread design.
+  # tool_call_log: JSONB Object {tool_name: [{input: {}, output: {}, timestamp: String}]}.
+  #   Records LLM tool calls during agentic thread design.
+  # status: String. See lifecycle above. Values: draft, scheduled, posting, posted, failed, cancelled.
+  # generation_status: String, nullable. See lifecycle above. Values: generating, generated, failed. nil = not yet generated.
+  # posting_mode: String. Values: auto (cron posts when scheduled_at passes), manual (admin clicks post), single (one tweet only).
+  # target_account: String. Values: personal (@garrytan), org (@garryslist).
+  # scheduled_at: Timestamp. When to auto-post. nil = not scheduled.
+  # posted_at: Timestamp. When successfully posted to X.
+  # generated_at: Timestamp. When LLM generation completed.
+  # generation_started_at: Timestamp. When LLM generation began (for duration tracking).
+  # direction: Text. Admin instructions for LLM thread designer.
+  # generation_prompt: Text. Full prompt sent to LLM (stored for debugging).
+  # generation_response: Text. Raw LLM response (stored for debugging).
+  # root_tweet_id: String. X API tweet ID of the first tweet in posted thread. nil = not yet posted.
+  # last_error: Text. Error message from most recent posting failure.
+  # error_count: Integer. Cumulative posting failure count (default: 0).
+  # last_attempted_at: Timestamp. When posting was last attempted.
+  # post_to_org: Boolean. Whether to cross-post to org account. DEPRECATED — use target_account instead.
+  # org_root_tweet_id: String. DEPRECATED — org cross-post root tweet ID.
+  # org_posted_at: Timestamp. DEPRECATED — org cross-post timestamp.
+  # org_status: String. DEPRECATED — org cross-post status.
+  # org_last_error: Text. DEPRECATED — org cross-post error.
+  # auto_approve_post: Boolean. If true, auto-publish the Post when this thread is posted.
+  # source_content_hash: String. Hash of source content at generation time. Detects if post changed since thread was designed.
+  # max_tweet_chars: Integer. Override max chars per tweet (default: 280).
+  # target_tweet_count: Integer. Target number of tweets in thread.
+  #
+  # == Quirks ==
+  # - tweets is a JSONB Array, NOT an object. jsonb_object_keys() will fail.
+  # - created_by_id and posted_by_id both point to User (non-standard FK names)
+  # - Tweets with x_tweet_id set are "locked" — already live on X, cannot be edited
+  # - retry! resumes from first tweet WITHOUT x_tweet_id (partial recovery)
+  # - post_to_org, org_* columns are DEPRECATED (legacy single-account model). Use target_account.
+  # - generation_status can be nil (not yet generated) — three-state: nil/generating/generated/failed
+  # - VOICE_RULES constant is the single source of truth for X writing style
+  #
+  # == Non-Standard FKs ==
+  # created_by_id → User (the admin who created this thread)
+  # posted_by_id → User (the admin who triggered posting)
+
   belongs_to :post
   belongs_to :created_by, class_name: "User"
   belongs_to :posted_by, class_name: "User", optional: true

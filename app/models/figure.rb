@@ -5,6 +5,16 @@
 # Optional person_id FK for future linking to Person (political candidates).
 
 class Figure < ApplicationRecord
+  # == Data Documentation ==
+  # Figure.
+  #
+  # == Key Columns ==
+  # name: string.
+  # canonical_name: string.
+  # slug: string.
+  # affiliation: string (nullable).
+  # person_id: integer (nullable).
+
   belongs_to :person, optional: true
   has_many :article_figure_mentions, dependent: :destroy
   has_many :article_analyses, through: :article_figure_mentions

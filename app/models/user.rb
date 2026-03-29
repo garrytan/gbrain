@@ -1,4 +1,72 @@
 class User < ApplicationRecord
+  # == Data Documentation ==
+  # Core user record. Every signup creates a User + Membership pair. No status
+  # column — verification is delegated to membership.active? via User#verified?.
+  #
+  # == Key Columns ==
+  # email_address: Primary login email, unique. Used for magic link auth.
+  # name: Display name. Nullable (set on update, not creation).
+  # first_name_extracted: LLM-extracted first name for personalization.
+  # admin: Boolean (default: false). Admin panel access. NOT the same as membership status.
+  # password_digest: bcrypt hash. Nullable (magic link users have no password).
+  # email_frequency: "off" | "daily" | "weekly". Digest delivery preference. Default: "daily".
+  # email_verified_at: Timestamp. Set when user clicks magic link or verifies email.
+  # accepted_tos_at: Timestamp. Terms of service acceptance.
+  # signup_metadata: JSONB {signup_source: String, referrer: String?, utm_campaign: String?,
+  #   utm_source: String?, utm_medium: String?, utm_term: String?}.
+  # districts: JSONB {district_type: district_number}. Legacy district matching. See ocd_ids.
+  # location_history: JSONB Array of past address snapshots [{address, city, state, zip, timestamp}].
+  # ocd_ids: Text (serialized JSONB). Open Civic Data division IDs for ballot matching.
+  #   Format: {"ocd-division/country:us/state:ca": true, ...}. Used by election data matching.
+  # profile_embedding: Vector (1536-dim OpenAI embedding). For neighbor/similarity search.
+  # address_1, address_2, city, state, zip_code, county, country: Mailing address fields.
+  #   country defaults to "US". Used for geocoding → latitude/longitude.
+  # latitude, longitude: Geocoded from address. Powers the members map.
+  # primary_district_type, primary_district_code: Legacy district matching. See ocd_ids.
+  # supervisor_district: Integer. SF supervisor district number (legacy).
+  # x_handle, instagram_handle, threads_handle: Social media handles (no @ prefix).
+  # provider, uid: OAuth provider info (google, x, linkedin). Nullable for email-only signups.
+  # public_profile: Boolean (default: true). Whether profile is visible to other members.
+  # blocked_at: Timestamp. When this user was blocked. Independent of membership.status.
+  # blocked_by_id: FK → User (self-ref). The admin who blocked this user.
+  # discovered_via: String, nullable. nil = real signup. Present = API-discovered user (not real).
+  # discovered_at: Timestamp. When API discovery happened.
+  # force_password_reset: Boolean (default: false). Forces password change on next login.
+  # comment_notifications: Boolean (default: true). Email on comment replies.
+  # event_notifications: Boolean (default: true). Email for events.
+  # comments_require_approval: Boolean (default: false). Manual comment approval gate.
+  # date_of_birth: Date. Optional, for age verification.
+  # registration_ip: String. IP at signup. Used for IP neighborhood matching.
+  # last_sign_in_ip: String. Most recent login IP.
+  # sign_in_count: Integer (default: 0). Total login count.
+  # last_sign_in_at: Timestamp. Most recent login.
+  # last_digest_sent_at: Timestamp. When last digest email was sent to this user.
+  # contributing_writer: Boolean (default: false). Can author posts directly.
+  # name_flagged: Boolean (default: false). Name flagged for review (fake/inappropriate).
+  # name_flag_reason: String. Why the name was flagged.
+  # name_flagged_at: Timestamp. When name was flagged.
+  # merged_into_id: FK → User (self-ref). Account this user was merged into.
+  # merged_at: Timestamp. When the merge happened.
+  # elected_official: Boolean (default: false). User is a known elected official.
+  # elected_official_description: Text. Description of their office/role.
+  # phone_number: String. Write-once (setter silently ignores if already set).
+  #
+  # == Quirks ==
+  # - verified? delegates to membership&.active? — there is NO boolean on users
+  # - blocked_at/blocked_by_id are INDEPENDENT of membership.status = "blocked"
+  # - discovered_via: nil = real signup, present = API-discovered (scope :real vs :discovered)
+  # - phone_number: write-once (setter silently ignores if value already present)
+  # - avatar: ActiveStorage (stored in active_storage_blobs/attachments, NOT this table)
+  # - profile_embedding: 1536-dim vector, query via has_neighbors gem
+  # - ocd_ids: stored as Text but is actually serialized JSON hash
+  # - admin_rating: computed weighted average from user_notes (Garry 3x weight), NOT a column
+  #
+  # == Non-Standard FKs ==
+  # blocked_by_id → User (self-ref, the admin who blocked this user)
+  # merged_into_id → User (self-ref, account this user merged into)
+  # On other models: posts.author_id, memberships.approved_by_id,
+  #   content_sources.writer_id, x_threads.created_by_id, x_threads.posted_by_id
+
   GARRY_TAN_EMAIL = "garry@garryslist.org".freeze
   EMAIL_FREQUENCIES = %w[off daily weekly].freeze
   DEFAULT_EMAIL_FREQUENCY = "daily".freeze

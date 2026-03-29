@@ -10,6 +10,35 @@
 # Runs can be soft-deleted (deleted_at) orthogonal to status.
 #
 class DigestRun < ApplicationRecord
+  # == Data Documentation ==
+  # Batch email generation run. Creates UserEmails for all eligible members.
+  #
+  # == Status Lifecycle ==
+  # pending | generating | ready_for_review | sending | sent | failed
+  #
+  # == Key Columns ==
+  # frequency: string.
+  # status: string.
+  # audience: string (nullable).
+  # special_instructions: text (nullable).
+  # total_count: integer (nullable).
+  # generated_count: integer (nullable).
+  # approved_count: integer (nullable).
+  # sent_count: integer (nullable).
+  # skipped_count: integer (nullable).
+  # triggered_by: string (nullable).
+  # post_catalog: jsonb (nullable).
+  # generation_started_at: datetime (nullable).
+  # generation_completed_at: datetime (nullable).
+  # approved_at: datetime (nullable).
+  # sent_at: datetime (nullable).
+  # period_start: datetime (nullable).
+  # period_end: datetime (nullable).
+  # deleted_at: datetime (nullable).
+  # writing_voice_id: integer (nullable).
+  # error_message: text (nullable).
+  # failed_count: integer.
+
   include BatchRunLifecycle
 
   STATUSES = %w[pending generating ready_for_review sending sent failed].freeze

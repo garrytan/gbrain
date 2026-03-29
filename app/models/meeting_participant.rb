@@ -1,4 +1,14 @@
 class MeetingParticipant < ApplicationRecord
+  # == Data Documentation ==
+  # MeetingParticipant.
+  #
+  # == Key Columns ==
+  # meeting_id: integer.
+  # person_id: integer.
+  # role: string.
+  # title: string (nullable).
+  # present: boolean (nullable).
+
   belongs_to :meeting
   belongs_to :person
 

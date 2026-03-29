@@ -1,4 +1,16 @@
 class ContentChunk < ApplicationRecord
+  # == Data Documentation ==
+  # Text fragment with pgvector embedding for RAG retrieval. Created by TextChunker.
+  #
+  # == Key Columns ==
+  # chunk_position: integer (nullable).
+  # chunk_text: text.
+  # content_source_id: integer.
+  # embedded_at: datetime (nullable).
+  # embedding: vector (nullable).
+  # token_count: integer (nullable).
+  # content_media_id: integer (nullable).
+
   belongs_to :content_source
   belongs_to :content_media, optional: true
   has_neighbors :embedding

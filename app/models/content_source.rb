@@ -1,4 +1,75 @@
 class ContentSource < ApplicationRecord
+  # == Data Documentation ==
+  # Articles, tweets, PDFs, videos, and other content ingested for RAG. Central to the
+  # content pipeline. Gets crawled, chunked into ContentChunks with embeddings, and
+  # bundled into ContentBundles for post generation.
+  #
+  # == Status Lifecycle: crawl_status ==
+  # pending → crawling → crawled → processing → complete
+  #                    ↘ error (retries up to max_retry_count, then permanent failure)
+  # Stuck detection: crawling/processing for > stuck_threshold_hours → crawl_stuck scope
+  #
+  # == Status Lifecycle: extraction_status ==
+  # pending → complete (all OK)
+  #         ↘ text_only (text OK, images failed)
+  #         ↘ images_only (images OK, text failed — rare)
+  #         ↘ failed (nothing worked)
+  #
+  # == Key Columns ==
+  # source_type: Enum (Rails 7+). Values: tweet, article, blog_post, pdf_document,
+  #   youtube_video, uploaded_image, ai_generated_image, writing_sample,
+  #   instagram_post, tiktok_video, threads_post. ARTICLE_TYPES = [article, blog_post].
+  # crawl_status: Enum. Values: pending, crawling, crawled, processing, complete, error.
+  # extraction_status: Enum. PDF-specific. Values: pending, text_only, images_only, complete, failed.
+  # source_url: String. Original URL of the content.
+  # title: String. Content title (extracted during crawl).
+  # author: String. Author name (extracted during crawl).
+  # raw_content: Text. Original content as fetched.
+  # clean_content: Text. Processed/cleaned content for RAG.
+  # generated_summary: Text. LLM-generated summary for long documents (>20k words).
+  # word_count: Integer. Set during crawl, not recalculated.
+  # content_hash: String. SHA hash of content for dedup.
+  # metadata: JSONB {og_image: String?, og_title: String?, paywall_blocked: Boolean?, ...}.
+  #   Stores scraped metadata from crawl.
+  # error_metadata: JSONB {error_class: String, error_message: String, backtrace: [String]}.
+  # garrylist_worthy: Boolean, nullable. THREE-STATE: true=worthy, false=not worthy, nil=unevaluated.
+  # affinity_score: Integer (-100..100). Relevance/quality score.
+  # affinity_reasoning: Text. LLM reasoning for the affinity score.
+  # author_expertise: String. LLM-assessed expertise level of the author.
+  # publication_type: String. Type of publication (news, opinion, etc.).
+  # conversation_id: String. X thread conversation ID (groups tweet threads).
+  # parent_content_source_id: FK → ContentSource (self-ref). Parent in thread/reply chain.
+  # thread_position: Integer. Position in tweet thread (0-based).
+  # in_reply_to_tweet_id: String. X API tweet ID this is replying to.
+  # relationship_type: String. How this relates to parent (reply, quote, etc.).
+  # organization_id: FK → Organization, nullable.
+  # publication_id: FK → Publication, nullable.
+  # writer_id: FK → User (non-standard). Denormalized from X account chain. The writer/author.
+  # pdf_hosted_file_id: FK → PdfHostedFile, nullable. S3-hosted PDF.
+  # pdf_page_count: Integer. Number of pages (PDF only).
+  # pdf_extraction_method: String. Method used (mistral_ocr, etc.).
+  # search_vector: tsvector. Full-text search index (auto-maintained by Postgres trigger).
+  # scored_at: Timestamp. When affinity scoring ran.
+  # classified_at: Timestamp. When channel classification ran.
+  # last_fetched_at: Timestamp. When content was last crawled.
+  # last_embedded_at: Timestamp. When chunks were last embedded.
+  # last_attempted_at: Timestamp. When crawl was last attempted (for stuck detection).
+  # body_images_processed_at: Timestamp. When inline images were processed via OCR.
+  # error_count: Integer. Cumulative crawl failure count.
+  # last_error: Text. Most recent error message.
+  #
+  # == Quirks ==
+  # - garrylist_worthy is THREE-STATE: true/false/nil where nil = unevaluated
+  # - writer_id → User is denormalized from X account chain, not a direct author FK
+  # - search_vector is auto-maintained by a Postgres trigger, don't set manually
+  # - ARTICLE_TYPES constant groups article + blog_post for shared behavior
+  # - enum :crawl_status uses prefix: :crawl (methods are crawl_pending?, crawl_crawling?, etc.)
+  # - enum :extraction_status uses prefix: :extraction
+  #
+  # == Non-Standard FKs ==
+  # writer_id → User (denormalized from X account → SocialConnection → User)
+  # parent_content_source_id → ContentSource (self-ref, tweet thread parent)
+
   include Chunkable
 
   # All source types that are articles (crawled via Firecrawl, processed for media/OCR)

@@ -1,4 +1,19 @@
 class EventInvitation < ApplicationRecord
+  # == Data Documentation ==
+  # EventInvitation.
+  #
+  # == Status Lifecycle ==
+  # awaiting_reply | confirmed | declined
+  #
+  # == Key Columns ==
+  # event_id: integer.
+  # user_id: integer.
+  # status: string.
+  # invited_at: datetime (nullable).
+  # responded_at: datetime (nullable).
+  # confirmed_at: datetime (nullable).
+  # declined_at: datetime (nullable).
+
   STATUSES = %w[awaiting_reply confirmed declined].freeze
   RSVP_TOKEN_EXPIRY = 30.days
 

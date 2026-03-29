@@ -36,6 +36,40 @@
 #   quality_sub_scores: 8-axis quality spider (derived from violation_scores by SpiderScoring)
 
 class ArticleAnalysis < ApplicationRecord
+  # == Data Documentation ==
+  # ArticleAnalysis.
+  #
+  # == Key Columns ==
+  # content_source_id: integer.
+  # publication_id: integer (nullable).
+  # article_type: string (nullable).
+  # bias_score: integer (nullable).
+  # quality_score: integer (nullable).
+  # bias_reasoning: text (nullable).
+  # logical_fallacies: jsonb (nullable).
+  # loaded_language: jsonb (nullable).
+  # sourcing_analysis: jsonb (nullable).
+  # unsubstantiated_claims: jsonb (nullable).
+  # framing_analysis: jsonb (nullable).
+  # key_concerns: jsonb (nullable).
+  # model_used: string (nullable).
+  # status: string.
+  # last_error: text (nullable).
+  # input_token_count: integer (nullable).
+  # output_token_count: integer (nullable).
+  # violation_scores: jsonb (nullable).
+  # figure_sentiments: jsonb (nullable).
+  # topic_tags: jsonb (nullable).
+  # implied_beliefs: jsonb (nullable).
+  # bias_sub_scores: jsonb (nullable).
+  # quality_sub_scores: jsonb (nullable).
+  # writer_id: integer (nullable).
+  # analysis_mode: string (nullable).
+  # commentary_violation_scores: jsonb (nullable).
+  # commentary_quality_sub_scores: jsonb (nullable).
+  # commentary_quality_score: integer (nullable).
+  # entity_sentiments: jsonb (nullable).
+
   include SpiderScoring
 
   belongs_to :content_source

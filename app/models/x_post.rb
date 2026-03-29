@@ -1,4 +1,38 @@
 class XPost < ApplicationRecord
+  # == Data Documentation ==
+  # Cached tweet from X/Twitter. Has processing pipeline status and worthiness evaluation.
+  #
+  # == Key Columns ==
+  # author_id: string (nullable).
+  # author_username: string.
+  # bundle_created_at: datetime (nullable).
+  # classification_category: string (nullable).
+  # classification_confidence: string (nullable).
+  # classification_reasoning: text (nullable).
+  # classified_at: datetime (nullable).
+  # content_bundle_id: integer (nullable).
+  # content_source_id: integer (nullable).
+  # conversation_id: string (nullable).
+  # garrylist_worthy: boolean (nullable).
+  # in_reply_to_id: integer (nullable).
+  # post_generated_at: datetime (nullable).
+  # post_id: integer (nullable).
+  # quoted_id: integer (nullable).
+  # raw_api_response: jsonb.
+  # reposted_id: integer (nullable).
+  # text: text.
+  # tweet_id: string.
+  # tweeted_at: datetime.
+  # x_account_id: integer (nullable).
+  # channel_id: integer (nullable).
+  # processing_step: string (nullable).
+  # processing_error: text (nullable).
+  # processing_attempted_at: datetime (nullable).
+  # degraded_reason: string (nullable).
+  # degraded_details: jsonb (nullable).
+  # can_retry: boolean (nullable).
+  # metrics: jsonb.
+
   belongs_to :x_account, optional: true  # null for discovered tweets
   belongs_to :content_source, optional: true
   belongs_to :content_bundle, optional: true

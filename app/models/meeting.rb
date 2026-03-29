@@ -1,4 +1,19 @@
 class Meeting < ApplicationRecord
+  # == Data Documentation ==
+  # Scheduled meeting for an ActionGroup or Event.
+  #
+  # == Key Columns ==
+  # title: string.
+  # body_name: string (nullable).
+  # status: string.
+  # starts_at: datetime (nullable).
+  # ends_at: datetime (nullable).
+  # agenda_url: string (nullable).
+  # metadata: jsonb (nullable).
+  # office_id: integer (nullable).
+  # content_source_id: integer (nullable).
+  # recap: text (nullable).
+
   belongs_to :office, optional: true
   belongs_to :content_source, optional: true
 

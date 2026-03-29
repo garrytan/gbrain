@@ -1,4 +1,16 @@
 class Jurisdiction < ApplicationRecord
+  # == Data Documentation ==
+  # Jurisdiction.
+  #
+  # == Key Columns ==
+  # code: string.
+  # is_consolidated_city_county: boolean (nullable).
+  # jurisdiction_type: string (nullable).
+  # metadata: jsonb (nullable).
+  # name: string.
+  # parent_id: integer (nullable).
+  # voting_methods: jsonb (nullable).
+
   belongs_to :parent, class_name: "Jurisdiction", optional: true
   has_many :children, class_name: "Jurisdiction", foreign_key: :parent_id, dependent: :destroy
   has_many :offices, dependent: :destroy

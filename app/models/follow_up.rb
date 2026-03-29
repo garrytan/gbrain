@@ -9,6 +9,26 @@
 #                                 └──────────────→ expired
 #
 class FollowUp < ApplicationRecord
+  # == Data Documentation ==
+  # FollowUp.
+  #
+  # == Status Lifecycle ==
+  # pending | surfaced_in_chat | surfaced_in_digest | resolved | expired
+  #
+  # == Key Columns ==
+  # user_id: integer.
+  # chat_conversation_id: integer (nullable).
+  # user_reply_id: integer (nullable).
+  # status: string.
+  # prompt: text.
+  # context: text (nullable).
+  # topic_category: string (nullable).
+  # priority: integer (nullable).
+  # surfaced_at: datetime (nullable).
+  # resolved_at: datetime (nullable).
+  # expires_at: datetime (nullable).
+  # resolved_by_memory_id: integer (nullable).
+
   STATUSES = %w[pending surfaced_in_chat surfaced_in_digest resolved expired].freeze
   TOPIC_CATEGORIES = %w[issue politician commitment relationship personal civic product].freeze
 

@@ -1,4 +1,23 @@
 class Election < ApplicationRecord
+  # == Data Documentation ==
+  # Election event (e.g., 2024 General). Groups Races and BallotMeasures.
+  #
+  # == Key Columns ==
+  # date: date (nullable).
+  # early_voting_end: date (nullable).
+  # early_voting_start: date (nullable).
+  # metadata: jsonb (nullable).
+  # name: string (nullable).
+  # registration_deadline: date (nullable).
+  # ca_sos_race_ids: jsonb (nullable).
+  # reporting_pct: decimal (nullable).
+  # last_synced_at: datetime (nullable).
+  # enrichment_status: string (nullable).
+  # enrichment_progress: string (nullable).
+  # enrichment_started_at: datetime (nullable).
+  # candidates_enrichment_total: integer (nullable).
+  # candidates_enriched: integer (nullable).
+
   include ElectionPromptable
 
   has_many :races, dependent: :destroy

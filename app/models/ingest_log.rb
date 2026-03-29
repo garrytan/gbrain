@@ -1,4 +1,20 @@
 class IngestLog < ApplicationRecord
+  # == Data Documentation ==
+  # IngestLog.
+  #
+  # == Key Columns ==
+  # x_post_id: integer (nullable).
+  # content_source_id: integer (nullable).
+  # content_bundle_id: integer (nullable).
+  # content_media_id: integer (nullable).
+  # job_id: string (nullable).
+  # thread_id: string (nullable).
+  # step: string (nullable).
+  # level: string (nullable).
+  # message: text (nullable).
+  # duration_ms: float (nullable).
+  # metadata: jsonb (nullable).
+
   belongs_to :x_post, optional: true
   belongs_to :content_source, optional: true
   belongs_to :content_bundle, optional: true

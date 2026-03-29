@@ -1,4 +1,14 @@
 class MeetingBroadcast < ApplicationRecord
+  # == Data Documentation ==
+  # MeetingBroadcast.
+  #
+  # == Key Columns ==
+  # meeting_id: integer.
+  # stream_url: string (nullable).
+  # recording_url: string (nullable).
+  # live_at: datetime (nullable).
+  # ended_live_at: datetime (nullable).
+
   belongs_to :meeting
   has_many :meeting_chat_messages, dependent: :destroy
 

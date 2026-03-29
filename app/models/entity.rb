@@ -7,6 +7,16 @@
 # Optional organization_id FK for future linking to Organization (advocacy groups/PACs).
 
 class Entity < ApplicationRecord
+  # == Data Documentation ==
+  # Entity.
+  #
+  # == Key Columns ==
+  # name: string.
+  # canonical_name: string.
+  # slug: string.
+  # entity_type: string (nullable).
+  # organization_id: integer (nullable).
+
   belongs_to :organization, optional: true
   has_many :article_entity_mentions, dependent: :destroy
   has_many :article_analyses, through: :article_entity_mentions

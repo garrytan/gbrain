@@ -1,4 +1,28 @@
 class BlockedAccount < ApplicationRecord
+  # == Data Documentation ==
+  # X/Twitter account that appears on a block or mute list.
+  #
+  # == Key Columns ==
+  # x_user_id: string.
+  # username: string (nullable).
+  # display_name: string (nullable).
+  # bio: text (nullable).
+  # profile_image_url: string (nullable).
+  # public_metrics: jsonb (nullable).
+  # blocked_by_garrytan: boolean.
+  # hydration_status: string.
+  # hydrated_at: datetime (nullable).
+  # metadata: jsonb (nullable).
+  # notes: text (nullable).
+  # tags: jsonb.
+  # tag_source: string (nullable).
+  # classified_at: datetime (nullable).
+  # recent_tweets: jsonb (nullable).
+  # diarized_summary: text (nullable).
+  # enriched_at: datetime (nullable).
+  # classification_reasoning: text (nullable).
+  # muted_by_garrytan: boolean.
+
   HYDRATION_STATUSES = %w[pending hydrated suspended not_found].freeze
   TAGS = %w[political_opposition troll spam_bot hostile_media personal_harassment uncategorized].freeze
 

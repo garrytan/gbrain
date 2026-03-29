@@ -1,4 +1,18 @@
 class DiscoverySource < ApplicationRecord
+  # == Data Documentation ==
+  # DiscoverySource.
+  #
+  # == Status Lifecycle ==
+  # active | inactive | error
+  #
+  # == Key Columns ==
+  # url: string.
+  # source_type: string.
+  # state: string (nullable).
+  # last_checked_at: datetime (nullable).
+  # status: string (nullable).
+  # metadata: jsonb (nullable).
+
   RECHECK_INTERVAL = 3.days
 
   SOURCE_TYPES = %w[ballotpedia vote_smart sf_soda ca_sos].freeze

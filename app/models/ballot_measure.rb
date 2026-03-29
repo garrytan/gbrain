@@ -1,4 +1,40 @@
 class BallotMeasure < ApplicationRecord
+  # == Data Documentation ==
+  # Ballot proposition/measure within an election. Uses OCD ID for ballot matching.
+  #
+  # == Status Lifecycle ==
+  # gathering_signatures | qualified | on_ballot | withdrawn | failed_to_qualify
+  #
+  # == Key Columns ==
+  # election_id: integer.
+  # fiscal_impact: text (nullable).
+  # full_text_url: text (nullable).
+  # gl_position: integer (nullable).
+  # gl_reasoning: text (nullable).
+  # identifier: string (nullable).
+  # jurisdiction_id: integer (nullable).
+  # measure_type: string (nullable).
+  # no_pct: decimal (nullable).
+  # no_votes: integer (nullable).
+  # official_summary: text (nullable).
+  # opponents: jsonb (nullable).
+  # placed_by: string (nullable).
+  # plain_english_summary: text (nullable).
+  # result: string (nullable).
+  # sources: jsonb (nullable).
+  # supporters: jsonb (nullable).
+  # threshold: string (nullable).
+  # title: string (nullable).
+  # verified: boolean (nullable).
+  # yes_pct: decimal (nullable).
+  # yes_votes: integer (nullable).
+  # status: string (nullable).
+  # ballotpedia_url: text (nullable).
+  # scope_key: string (nullable).
+  # scope_value: string (nullable).
+  # data_sources: jsonb (nullable).
+  # ocd_id: string (nullable).
+
   include MultiSourceEnrichable
   include Deduplicatable
 

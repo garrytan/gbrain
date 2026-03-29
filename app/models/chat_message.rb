@@ -1,4 +1,16 @@
 class ChatMessage < ApplicationRecord
+  # == Data Documentation ==
+  # Individual message in a chat conversation. Role: user, assistant, system, tool_call, tool_result.
+  #
+  # == Key Columns ==
+  # chat_conversation_id: integer.
+  # cited_source_ids: jsonb (nullable).
+  # content: text (nullable).
+  # metadata: jsonb (nullable).
+  # role: string (nullable).
+  # channel_id: integer (nullable).
+  # classified_at: datetime (nullable).
+
   belongs_to :chat_conversation, touch: true, counter_cache: :message_count
   belongs_to :channel, optional: true
 

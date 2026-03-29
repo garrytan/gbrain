@@ -26,6 +26,25 @@
 # rate_limit_remaining, result_count, account, requests.
 #
 class ApiUsageLog < ApplicationRecord
+  # == Data Documentation ==
+  # Tracks LLM API usage (model, tokens, cost, duration) per request.
+  #
+  # == Key Columns ==
+  # service: string.
+  # operation: string.
+  # model: string (nullable).
+  # input_tokens: integer (nullable).
+  # output_tokens: integer (nullable).
+  # estimated_cost_cents: decimal (nullable).
+  # duration_ms: integer (nullable).
+  # status: string (nullable).
+  # error_class: string (nullable).
+  # caller_class: string (nullable).
+  # correlation_id: string (nullable).
+  # user_id: integer (nullable).
+  # metadata: jsonb (nullable).
+  # recorded_at: datetime.
+
   BUFFER_KEY = "api_usage_logs:buffer"
   FLUSHING_KEY = "api_usage_logs:flushing"
   LOCK_KEY = "api_usage_logs:lock"

@@ -113,14 +113,17 @@ class Admin::StoryFinderControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "day-grouped pills show one pill per day" do
-    # Create 2 scans today and 1 yesterday — should show 2 day pills, not 3
+    # Create 2 scans today and 1 yesterday — should show 2 day pills, not 3.
+    # Pin to noon to avoid midnight-crossing in CI (UTC) or local (PDT).
+    noon_today = Time.current.beginning_of_day + 12.hours
     old_today = create_cron_scan("Today Story 1", @channel, worthiness: 60)
-    old_today.update_columns(created_at: Time.current.beginning_of_day + 1.hour)
+    old_today.update_columns(created_at: noon_today)
 
     latest_today = create_cron_scan("Today Story 2", @channel, worthiness: 80)
+    latest_today.update_columns(created_at: noon_today + 1.hour)
 
     yesterday = create_cron_scan("Yesterday Story", @channel, worthiness: 70)
-    yesterday.update_columns(created_at: 1.day.ago)
+    yesterday.update_columns(created_at: noon_today - 1.day)
 
     get admin_story_finder_path
     assert_response :success

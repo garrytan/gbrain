@@ -1,0 +1,177 @@
+# Executes ChatTools by name, normalizes output, handles session logging.
+#
+# ─── Data Flow ─────────────────────────────────────────────────
+#
+#   ToolRunner.call("query_database", { sql: "SELECT 1" }, user: admin)
+#     │
+#     ├── Find: REGISTRY.find { |t| t.name == "query_database" }
+#     ├── Instantiate: ChatTools::QueryDatabaseTool.new(user: admin)
+#     ├── Execute: tool.call({ "sql" => "SELECT 1" })
+#     ├── Normalize: String → pass, Array[Hash] → extract text, "Error:" → stderr
+#     ├── Session log: append JSONL to tmp/gl_sessions/<id>.jsonl
+#     └── Return: normalized string
+#
+module Gl
+  class ToolRunner
+    # Write tools excluded by default — opt-in with --allow-writes
+    WRITE_TOOLS = %w[
+      set_address set_user_name set_user_district
+      update_user_profile save_memory
+      ingest_url
+    ].freeze
+
+    # Workflow-internal tools excluded entirely (consumed by higher-level services)
+    EXCLUDED_TOOLS = %w[write_reply score_applicant].freeze
+
+    def initialize(user:, allow_writes: false, session_id: nil)
+      @user = user
+      @allow_writes = allow_writes
+      @session_id = session_id
+    end
+
+    def tool_classes
+      @tool_classes ||= build_registry
+    end
+
+    def find_tool(name)
+      tool_classes.find { |t| t.name == name }
+    end
+
+    def call(tool_name, input)
+      tool_class = find_tool(tool_name)
+      unless tool_class
+        $stderr.puts "Unknown tool: #{tool_name}. Run 'bin/gl help' to list available tools."
+        return nil
+      end
+
+      if !@allow_writes && WRITE_TOOLS.include?(tool_name)
+        $stderr.puts "Write tools disabled by default. Use --allow-writes to enable."
+        return nil
+      end
+
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      result = tool_class.new(user: @user).call(input)
+      duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000).round
+
+      normalized = normalize_result(result)
+      log_session(tool_name, input, duration_ms, normalized)
+      normalized
+    rescue => e
+      $stderr.puts "Tool error (#{e.class}): #{e.message}"
+      Rails.logger.error("[GL_CLI] tool=#{tool_name} error=#{e.class}: #{e.message}")
+      nil
+    end
+
+    def tool_definitions
+      tool_classes.map do |tc|
+        defn = tc.to_tool_definition
+        defn[:examples] = tc.examples if tc.respond_to?(:examples)
+        defn
+      end
+    end
+
+    # Handles three return types from ChatTools:
+    # 1. String (most common) — pass through
+    # 2. Array[Hash] — CitableResult document blocks, extract text content
+    # 3. Anything else — stringify
+    def normalize_result(result)
+      case result
+      when Array
+        result.map do |block|
+          if block.is_a?(Hash)
+            # CitableResult document blocks have source.data or text field
+            block[:text] || block["text"] ||
+              block.dig(:source, :data) || block.dig("source", "data") ||
+              block.to_s
+          else
+            block.to_s
+          end
+        end.join("\n\n")
+      when String then result
+      else result.to_s
+      end
+    end
+
+    private
+
+    def build_registry
+      tools = []
+
+      # Admin tools
+      tools.concat([
+        ChatTools::QueryDatabaseTool,
+        ChatTools::ReadModelSchemaTool,
+        ChatTools::LookupUserTool,
+        ChatTools::AdminStatsTool,
+        ChatTools::ExportCsvTool,
+        ChatTools::ApplicationQueueTool,
+        ChatTools::ElectionDiscoveryTool,
+      ])
+
+      # Public tools (always available)
+      tools.concat([
+        ChatTools::CandidateLookupTool,
+        ChatTools::MeasureLookupTool,
+        ChatTools::EndorsementsLookupTool,
+        ChatTools::MyBallotTool,
+        ChatTools::SetUserDistrictTool,
+        ChatTools::SetAddressTool,
+        ChatTools::SetNameTool,
+        ChatTools::SearchKnowledgeTool,
+        ChatTools::NewsExplorerTool,
+        ChatTools::ElectionResultsTool,
+        ChatTools::UpdateProfileTool,
+        ChatTools::SaveMemoryTool,
+        ChatTools::RecallMemoriesTool,
+        ChatTools::OrganizationRecommendationsTool,
+        ChatTools::GetProfileContextTool,
+        ChatTools::ReadDocumentTool,
+      ])
+
+      # Conditionally available
+      tools << ChatTools::WebSearchTool if defined?(WebSearchService) && WebSearchService.available?
+      tools << ChatTools::NewsArticleTool if defined?(CaptainService) && CaptainService.available?
+      if defined?(AppConstants) && AppConstants.fact_check&.dig(:enabled)
+        tools << ChatTools::FactCheckTool
+        tools << ChatTools::AnalyzeArticleTool
+      end
+
+      # New CLI tools (operations + media analysis + infrastructure)
+      tools << ChatTools::SearchArticlesTool if defined?(ChatTools::SearchArticlesTool)
+      tools << ChatTools::WriterProfileTool if defined?(ChatTools::WriterProfileTool)
+      tools << ChatTools::OutletProfileTool if defined?(ChatTools::OutletProfileTool)
+      tools << ChatTools::JobInspectorTool if defined?(ChatTools::JobInspectorTool)
+      tools << ChatTools::CronStatusTool if defined?(ChatTools::CronStatusTool)
+      tools << ChatTools::LogReaderTool if defined?(ChatTools::LogReaderTool)
+      tools << ChatTools::DeploymentStatusTool if defined?(ChatTools::DeploymentStatusTool)
+      tools << ChatTools::SessionLogTool if defined?(ChatTools::SessionLogTool)
+      tools << ChatTools::ListInvestigationsTool if defined?(ChatTools::ListInvestigationsTool)
+      tools << ChatTools::CorpusSearchTool if defined?(ChatTools::CorpusSearchTool)
+      tools << ChatTools::IngestUrlTool if defined?(ChatTools::IngestUrlTool)
+      tools << ChatTools::ReadArticleTool if defined?(ChatTools::ReadArticleTool)
+
+      # Exclude workflow internals
+      tools.reject { |t| EXCLUDED_TOOLS.include?(t.name) }
+    end
+
+    def log_session(tool_name, input, duration_ms, result)
+      return unless @session_id
+
+      dir = Rails.root.join("tmp", "gl_sessions")
+      FileUtils.mkdir_p(dir)
+      path = dir.join("#{@session_id}.jsonl")
+
+      entry = {
+        ts: Time.current.iso8601,
+        tool: tool_name,
+        input: input,
+        duration_ms: duration_ms,
+        result_length: result&.length || 0
+      }
+
+      File.open(path, "a") { |f| f.puts(entry.to_json) }
+    rescue Errno::EACCES, Errno::ENOSPC => e
+      $stderr.puts "Warning: session log write failed: #{e.message}"
+    end
+  end
+end

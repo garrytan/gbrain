@@ -24,6 +24,15 @@
 # During screening: affinity score set to 0, LLM call skipped.
 #
 class IdentityBlock < ApplicationRecord
+  # == Data Documentation ==
+  # Blocks a specific identity (email, phone, etc.) from the platform.
+  #
+  # == Key Columns ==
+  # value: string.
+  # block_type: integer.
+  # reason: text (nullable).
+  # blocked_by_id: integer.
+
   CACHE_KEY = "identity_blocks/cached_lists".freeze
   CACHE_TTL = 1.minute
 

@@ -1,4 +1,15 @@
 class LinkedEmail < ApplicationRecord
+  # == Data Documentation ==
+  # Additional email addresses linked to a user account.
+  #
+  # == Key Columns ==
+  # user_id: integer.
+  # email: string.
+  # provider: string (nullable).
+  # uid: string (nullable).
+  # verified_at: datetime (nullable).
+  # source: string.
+
   SOURCES = %w[manual google_oauth admin_merge primary_swap].freeze
 
   belongs_to :user

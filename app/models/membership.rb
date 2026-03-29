@@ -1,4 +1,67 @@
 class Membership < ApplicationRecord
+  # == Data Documentation ==
+  # Membership lifecycle. One per user. Status drives User#verified? delegation.
+  # Application includes 4 essay questions (grew_up, civic_anger_story, most_broken,
+  # influential_leader). Admins approve/reject. Stripe payment activates.
+  #
+  # == Status Lifecycle ==
+  # draft → applied (user submits application)
+  # applied → approved (admin approves) | rejected | draft (edit) | archived | blocked
+  # approved → active (Stripe payment completes) | applied (admin reverts)
+  # active → expired (Stripe lapses)
+  # rejected → applied (user re-applies) | blocked
+  # expired → active (user re-pays)
+  # archived → applied (user re-applies)
+  # blocked → (terminal, no transitions out)
+  #
+  # == Key Columns ==
+  # user_id: FK → User. One membership per user.
+  # status: String (NOT enum). See lifecycle above. Enforced by ALLOWED_TRANSITIONS.
+  # membership_type: String. "standard" | "lifetime". Default: "standard".
+  # membership_version: Integer. 1=welcome email flow, 2=conversational onboarding. Immutable after creation.
+  #   Set by FeatureFlag.enabled?(:conversational_onboarding) at creation time.
+  # activation_source: String, nullable. How this membership was activated (e.g., "stripe", "admin", "import").
+  #   Present = skip essay validation.
+  # current_step: Integer, nullable. Multi-step application progress tracker.
+  # location: String. Self-reported location during application.
+  # grew_up: Text. Essay: "Where did you grow up?"
+  # civic_anger_story: Text. Essay: "What makes you angry about your city?"
+  # most_broken: Text. Essay: "What's the most broken thing?"
+  # influential_leader: Text. Essay: "Most influential leader?"
+  # civic_issues: Text. Free-text civic issues (legacy, see civic_issues_selected).
+  # civic_engagement: Text. Free-text civic engagement (legacy, see civic_engagement_selected).
+  # civic_issues_selected: JSONB Array of selected issue strings ["housing", "transit", ...].
+  # civic_engagement_selected: JSONB Array of selected engagement strings ["volunteered", "donated", ...].
+  # referral_source: String. How applicant heard about GL.
+  # evaluation_data: JSONB {score: Float, reasoning: String, ...}. LLM application evaluation results.
+  # extracted_profile_data: JSONB. TWO formats!
+  #   Legacy: {"name": "John", "issues": ["housing"]}
+  #   New: {"name": {"value": "John", "confidence": "high"}, ...}
+  #   Always use safe_extracted_profile_data to handle both formats.
+  # shared_personal_example: Boolean (default: false). Whether applicant shared a personal civic story.
+  # approved_by_id: FK → User (non-standard). The admin who approved this application.
+  # applied_at: Timestamp. When application was submitted.
+  # approved_at: Timestamp. When admin approved.
+  # activated_at: Timestamp. When Stripe payment completed.
+  # rejected_at: Timestamp. When admin rejected.
+  # expires_at: Timestamp. When membership expires (Stripe subscription end).
+  # skipped_at: Timestamp. When applicant skipped a step.
+  # outreach_step: String, nullable. Current step in outreach conversation flow.
+  # outreach_conversation_id: FK → ChatConversation, nullable. The outreach chat thread.
+  # ping_sent_at: Timestamp. When last outreach ping was sent.
+  # last_activity_at: Timestamp. Most recent activity by this member.
+  #
+  # == Quirks ==
+  # - User.verified? delegates to membership.active? — no boolean on users
+  # - Status transitions are one-way, enforced by status_cannot_regress callback
+  # - membership_version is set at creation, cannot change mid-stream
+  # - Essay validations (80 char min) are CONDITIONAL: skip if draft?, activation_source present, or conversational_onboarding?
+  # - extracted_profile_data has TWO formats — always use safe_extracted_profile_data
+  # - blocked is terminal — no transitions out of blocked
+  #
+  # == Non-Standard FKs ==
+  # approved_by_id → User (the admin who approved this application)
+
   belongs_to :user
   belongs_to :approved_by, class_name: "User", optional: true
 

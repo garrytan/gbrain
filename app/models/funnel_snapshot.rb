@@ -5,6 +5,15 @@
 #   # => { visitors: 12345, signups: 200, applications: 50 }
 #
 class FunnelSnapshot < ApplicationRecord
+  # == Data Documentation ==
+  # FunnelSnapshot.
+  #
+  # == Key Columns ==
+  # date: date.
+  # visitors: integer (nullable).
+  # signups: integer.
+  # applications: integer.
+
   validates :date, presence: true, uniqueness: true
   validates :signups, :applications, numericality: { greater_than_or_equal_to: 0 }
 

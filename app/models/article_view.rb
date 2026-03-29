@@ -1,4 +1,13 @@
 class ArticleView < ApplicationRecord
+  # == Data Documentation ==
+  # ArticleView.
+  #
+  # == Key Columns ==
+  # user_id: integer.
+  # post_id: integer.
+  # duration_seconds: integer (nullable).
+  # visited_at: datetime.
+
   belongs_to :user
   belongs_to :post
 

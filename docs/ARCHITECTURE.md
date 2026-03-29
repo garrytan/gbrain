@@ -27,6 +27,8 @@
 - `Channel` - Classification ontology (issue, race, proposition, politician, region, system). "ignored" = non-political
 - `XPost` - Cached tweets with `channel_id` FK
 - `XThread` - X thread posts designed by LLM from blog posts. JSONB `tweets` array (3-8 tweets). Status: draft/scheduled/posting/posted/failed/cancelled. `belongs_to :post`, `belongs_to :created_by`
+- `Writer` - Journalist/author tracked for coverage analysis and bias detection
+- `Investigation` - Saved data investigation with findings and session transcript
 
 ## Key Services
 
@@ -68,6 +70,9 @@
 | `InstagramUrlDetector` | Instagram URL detection + post ID extraction |
 | `TiktokUrlDetector` | TikTok URL detection + video ID extraction |
 | `ThreadsUrlDetector` | Threads URL detection + post ID extraction |
+| `UserBlockCascade` | Cascades device + IP blocks when a user is blocked/unblocked |
+| `SourceNetworkService` | Maps journalist source networks from article citations |
+| `WriterFingerprintService` | Generates ideological fingerprint for a journalist from article corpus |
 
 ## Chat Tools (User-Facing)
 
@@ -77,6 +82,31 @@
 - `WebSearchTool` - Public web search via Exa API (rate limited per user)
 - `FactCheckTool` - Admin-only: fact-check article by URL via FactCheckService (:editor mode)
 - `AnalyzeArticleTool` - All users: analyze/critique article by URL via FactCheckService (:critic mode)
+
+## Admin Chat Tools (CLI via `bin/gl`)
+
+- `ReadModelSchemaTool` - Model introspection with annotations (columns, associations, status lifecycles, quirks, JSONB schemas)
+- `CronStatusTool` - View cron job status and recent runs
+- `DeploymentStatusTool` - Check Fly.io deployment status
+- `JobInspectorTool` - Inspect SolidQueue jobs (running, failed, pending)
+- `LogReaderTool` - Read application logs
+- `OutletProfileTool` - Outlet/newsroom configuration and stats
+- `SearchArticlesTool` - Search articles in the content pipeline
+- `WriterProfileTool` - Writer/journalist profile and coverage stats
+- `SessionLogTool` - Read CLI investigation session logs
+- `ListInvestigationsTool` - List saved investigations
+- `CorpusSearchTool` - Search journalist article corpus (Captain + RAG)
+- `IngestUrlTool` - Ingest a URL into the content pipeline
+- `ReadArticleTool` - Read and analyze an article by URL
+
+## Schema Documentation Infrastructure
+
+All 130 AR models have structured `== Data Documentation ==` annotations. See [docs/schema/index.md](schema/index.md).
+
+- `ModelAnnotationParser` - Extracts annotations from model files (status lifecycles, key columns, quirks, JSONB schemas, non-standard FKs)
+- `SchemaScaffoldGenerator` - Generates `docs/schema/*.md` from annotations + Rails introspection. Run via `bin/rails schema:scaffold`
+- `SchemaAnnotationTest` - CI test enforcing annotation coverage (every AR model, every JSONB/status column)
+- Skills: `/data` (query workflow), `/schema-update` (annotation maintenance)
 
 ## Writer Chat (Post Gen 2.0)
 

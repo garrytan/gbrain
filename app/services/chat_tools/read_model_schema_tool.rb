@@ -1,5 +1,6 @@
 module ChatTools
   class ReadModelSchemaTool < BaseTool
+    include ModelAnnotationParser
     def self.name
       "read_model_schema"
     end
@@ -65,12 +66,38 @@ module ChatTools
       output << "# #{klass.name}\n\n"
       output << "**Table:** `#{klass.table_name}`\n\n"
 
+      # Model annotations (== Data Documentation ==)
+      annotation = parse_annotation(klass)
+      if annotation
+        output << "#{annotation.description}\n\n" if annotation.description.present?
+
+        if annotation.status_lifecycles.any?
+          annotation.status_lifecycles.each do |name, diagram|
+            label = name == "status" && annotation.status_lifecycles.size == 1 ? "Status Lifecycle" : "Status Lifecycle: #{name}"
+            output << "## #{label}\n\n```\n#{diagram}\n```\n\n"
+          end
+        end
+
+        if annotation.quirks.any?
+          output << "## Quirks\n\n"
+          annotation.quirks.each { |q| output << "- #{q}\n" }
+          output << "\n"
+        end
+
+        if annotation.non_standard_fks.any?
+          output << "## Non-Standard FKs\n\n"
+          annotation.non_standard_fks.each { |fk| output << "- #{fk}\n" }
+          output << "\n"
+        end
+      end
+
       # Columns
       output << "## Columns\n\n"
-      output << "| Column | Type | Null | Default |\n"
-      output << "| --- | --- | --- | --- |\n"
+      output << "| Column | Type | Null | Default | Annotation |\n"
+      output << "| --- | --- | --- | --- | --- |\n"
       klass.columns.each do |col|
-        output << "| #{col.name} | #{col.type} | #{col.null} | #{col.default || 'nil'} |\n"
+        col_annotation = annotation&.key_columns&.[](col.name) || ""
+        output << "| #{col.name} | #{col.type} | #{col.null} | #{col.default || 'nil'} | #{col_annotation.truncate(100)} |\n"
       end
 
       # Associations
@@ -92,6 +119,12 @@ module ChatTools
       end
 
       output
+    end
+
+    def parse_annotation(klass)
+      file = read_model_file(klass)
+      return nil unless file
+      ModelAnnotationParser.parse(file)
     end
 
     def read_model_file(klass)

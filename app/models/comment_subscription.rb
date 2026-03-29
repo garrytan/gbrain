@@ -1,4 +1,11 @@
 class CommentSubscription < ApplicationRecord
+  # == Data Documentation ==
+  # CommentSubscription.
+  #
+  # == Key Columns ==
+  # user_id: integer.
+  # post_id: integer.
+
   belongs_to :user
   belongs_to :post
 

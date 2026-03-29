@@ -1,4 +1,13 @@
 class ActionGroupMembership < ApplicationRecord
+  # == Data Documentation ==
+  # ActionGroupMembership.
+  #
+  # == Key Columns ==
+  # action_group_id: integer.
+  # user_id: integer.
+  # reason: text (nullable).
+  # status: string.
+
   belongs_to :action_group
   belongs_to :user
 

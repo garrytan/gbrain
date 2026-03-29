@@ -1,4 +1,16 @@
 class EventMeetingGroup < ApplicationRecord
+  # == Data Documentation ==
+  # EventMeetingGroup.
+  #
+  # == Key Columns ==
+  # event_id: integer.
+  # name: string.
+  # connection_theme: text (nullable).
+  # talking_points: jsonb (nullable).
+  # member_profiles: jsonb (nullable).
+  # position: integer (nullable).
+  # meeting_area: integer (nullable).
+
   belongs_to :event
   has_many :event_meeting_emails, dependent: :destroy
 

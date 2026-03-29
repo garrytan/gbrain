@@ -1,4 +1,27 @@
 class UserReply < ApplicationRecord
+  # == Data Documentation ==
+  # UserReply.
+  #
+  # == Key Columns ==
+  # user_email_id: integer (nullable).
+  # user_id: integer (nullable).
+  # raw_body: text.
+  # extracted_body: text (nullable).
+  # from_email: string (nullable).
+  # subject: string (nullable).
+  # message_id: string (nullable).
+  # in_reply_to: string (nullable).
+  # extracted_memories: jsonb (nullable).
+  # processing_status: string (nullable).
+  # received_at: datetime (nullable).
+  # admin_read_at: datetime (nullable).
+  # conversation_id: integer (nullable).
+  # inbox_status: string (nullable).
+  # to_addresses: jsonb (nullable).
+  # cc_addresses: jsonb (nullable).
+  # html_body: text (nullable).
+  # resend_email_id: string (nullable).
+
   self.table_name = "user_replies"
 
   PROCESSING_STATUSES = %w[pending processed failed].freeze

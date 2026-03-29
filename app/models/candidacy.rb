@@ -1,4 +1,37 @@
 class Candidacy < ApplicationRecord
+  # == Data Documentation ==
+  # Candidacy.
+  #
+  # == Key Columns ==
+  # campaign_website: string (nullable).
+  # endorsements: jsonb (nullable).
+  # final_pct: decimal (nullable).
+  # final_votes: integer (nullable).
+  # first_round_pct: decimal (nullable).
+  # first_round_votes: integer (nullable).
+  # funding_raised_cents: integer (nullable).
+  # funding_spent_cents: integer (nullable).
+  # gl_endorsement: integer (nullable).
+  # gl_reasoning: text (nullable).
+  # is_incumbent: boolean (nullable).
+  # is_write_in: boolean (nullable).
+  # person_id: integer.
+  # policy_positions: jsonb (nullable).
+  # race_id: integer.
+  # withdrew: boolean (nullable).
+  # withdrew_date: date (nullable).
+  # bio: text (nullable).
+  # photo_url: string (nullable).
+  # social_links: jsonb (nullable).
+  # education: jsonb (nullable).
+  # previous_offices: jsonb (nullable).
+  # ballotpedia_url: string (nullable).
+  # vote_smart_id: integer (nullable).
+  # vote_smart_data: jsonb (nullable).
+  # data_sources: jsonb (nullable).
+  # bio_status: string (nullable).
+  # enrichment_run_id: integer (nullable).
+
   belongs_to :race
   belongs_to :person
   belongs_to :enrichment_run, optional: true

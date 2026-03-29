@@ -1,4 +1,13 @@
 class PostClassification < ApplicationRecord
+  # == Data Documentation ==
+  # PostClassification.
+  #
+  # == Key Columns ==
+  # channel_id: integer.
+  # confidence: float.
+  # inherited: boolean (nullable).
+  # post_id: integer.
+
   belongs_to :post
   belongs_to :channel
 

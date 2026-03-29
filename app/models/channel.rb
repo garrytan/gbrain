@@ -1,4 +1,21 @@
 class Channel < ApplicationRecord
+  # == Data Documentation ==
+  # Classification tag for content. Types: issue, race, proposition, politician, region, system. ignored = non-political.
+  #
+  # == Key Columns ==
+  # channel_type: string.
+  # description: text (nullable).
+  # display_name: string.
+  # embedding: vector (nullable).
+  # is_active: boolean (nullable).
+  # keywords: jsonb (nullable).
+  # metadata: jsonb (nullable).
+  # name: string.
+  # position: integer (nullable).
+  # summary: text (nullable).
+  # summary_generation_status: string (nullable).
+  # summary_generation_started_at: datetime (nullable).
+
   has_many :post_classifications, dependent: :destroy
   has_many :posts, through: :post_classifications
   has_many :user_channel_preferences, dependent: :destroy

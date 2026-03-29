@@ -1,4 +1,14 @@
 class ContentBundleItem < ApplicationRecord
+  # == Data Documentation ==
+  # Links a ContentSource to a ContentBundle with a role (root, quoted, thread_item, linked_article, thread_context).
+  #
+  # == Key Columns ==
+  # content_bundle_id: integer.
+  # content_source_id: integer.
+  # position: integer.
+  # role: string (nullable).
+  # included: boolean.
+
   belongs_to :content_bundle
   belongs_to :content_source
 

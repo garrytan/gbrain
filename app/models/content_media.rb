@@ -1,6 +1,37 @@
 require "ostruct"
 
 class ContentMedia < ApplicationRecord
+  # == Data Documentation ==
+  # Media asset (image, video, audio) attached to content. Handles OCR and transcription.
+  #
+  # == Key Columns ==
+  # content_hash: string (nullable).
+  # content_source_id: integer.
+  # deleted_at: datetime (nullable).
+  # duplicate_of_id: integer (nullable).
+  # error_count: integer.
+  # error_metadata: jsonb (nullable).
+  # extracted_text: text (nullable).
+  # last_attempted_at: datetime (nullable).
+  # last_error: text (nullable).
+  # media_type: string.
+  # metadata: jsonb (nullable).
+  # ocr_completed_at: datetime (nullable).
+  # original_url: string (nullable).
+  # position: integer.
+  # processing_status: string.
+  # s3_key: string (nullable).
+  # source_id: string (nullable).
+  # thumbnail_id: integer (nullable).
+  # visual_description: text (nullable).
+  # generated_summary: text (nullable).
+  # taken_down_at: datetime (nullable).
+  # analysis_completed_at: datetime (nullable).
+  # research_instructions: text (nullable).
+  # analysis_status: string (nullable).
+  # analysis_started_at: datetime (nullable).
+  # transcript_segments: jsonb (nullable).
+
   self.table_name = "content_media"
 
   # ═══════════════════════════════════════════════════════════════════════════

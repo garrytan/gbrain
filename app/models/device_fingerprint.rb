@@ -19,6 +19,16 @@
 #   DeviceSighting links device ↔ user
 #
 class DeviceFingerprint < ApplicationRecord
+  # == Data Documentation ==
+  # Browser fingerprint computed from user agent, screen, fonts, etc.
+  #
+  # == Key Columns ==
+  # device_id: uuid.
+  # fingerprint_hash: string (nullable).
+  # components: jsonb (nullable).
+  # first_seen_at: datetime.
+  # last_seen_at: datetime.
+
   has_many :device_sightings, dependent: :destroy
   has_many :users, through: :device_sightings
 

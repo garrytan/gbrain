@@ -1,4 +1,17 @@
 class StripePayment < ApplicationRecord
+  # == Data Documentation ==
+  # Stripe payment record for membership activation. Status: pending/completed/failed.
+  #
+  # == Status Lifecycle ==
+  # pending | completed | failed
+  #
+  # == Key Columns ==
+  # user_id: integer.
+  # stripe_session_id: string.
+  # stripe_payment_intent_id: string (nullable).
+  # amount_cents: integer.
+  # status: string.
+
   belongs_to :user
 
   STATUSES = %w[pending completed failed].freeze

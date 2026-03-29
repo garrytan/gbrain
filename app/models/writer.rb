@@ -12,10 +12,22 @@
 #   Writer.find_or_create_by_name("joe eskenazi")  # → same record
 #   Writer.link_all!  # backfill writer_id on ContentSources + ArticleAnalyses
 class Writer < ApplicationRecord
+  # == Data Documentation ==
+  # Journalist/author tracked for coverage analysis and bias detection.
+  #
+  # == Key Columns ==
+  # name: string.
+  # canonical_name: string.
+  # slug: string.
+  # publication_id: integer (nullable).
+  # bio: text (nullable).
+  # ideological_fingerprint: jsonb (nullable).
+
   belongs_to :publication, optional: true
 
   has_many :content_sources, dependent: :nullify
   has_many :article_analyses, dependent: :nullify
+  has_many :investigations, dependent: :nullify
 
   validates :name, :canonical_name, :slug, presence: true
   validates :canonical_name, uniqueness: true

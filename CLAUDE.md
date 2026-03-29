@@ -49,6 +49,7 @@ Prompt changes that skip evals break production writing quality. This has happen
 | [docs/ENVIRONMENT_SETUP.md](docs/ENVIRONMENT_SETUP.md) | Setting up staging, configuring OAuth providers (Google/X/LinkedIn), external API keys, or DNS |
 | [docs/SECURITY.md](docs/SECURITY.md) | ANY work on auth, permissions, role checks, newsroom scoping, or `permit` declarations. **Controllers MUST have auth tests for every action — contains mandatory test patterns.** |
 | [docs/ELECTION_DATA.md](docs/ELECTION_DATA.md) | Working on election data, Vote Smart, CA SOS, SF Elections APIs, or election sync |
+| [docs/schema/index.md](docs/schema/index.md) | ANY data query, SQL writing, schema exploration, model relationship questions, scope/query building, JOIN construction, JSONB column access, status/enum value lookup, understanding what a column means, debugging "wrong data" issues, or building new queries. Read the index, then the relevant domain file. Also use `bin/gl schema <Model>` for deep single-model context with annotations, status lifecycles, quirks, and non-standard FK explanations. **Suggest `/data` skill when user asks data questions. Suggest `/schema-update` after migrations.** |
 
 <!-- Rules and details live in the topic docs. Only add content to CLAUDE.md if it applies to EVERY interaction. -->
 
@@ -136,6 +137,14 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 **Versioning (4-digit):** MICRO (trivial), PATCH (~100 LOC), MINOR (major features), MAJOR (milestones). Handled by `/ship` and `/document-release` — don't bump manually.
 
 ### Database
+
+**Schema intelligence:** Every AR model has `== Data Documentation ==` annotations (status lifecycles, JSONB schemas, quirks, non-standard FKs). Before writing SQL, JOINs, scopes, or queries:
+1. Read `docs/schema/index.md` → find the relevant domain doc
+2. Use `bin/gl schema <Model>` for deep single-model context
+3. Check `docs/schema/HOW_DATA_WORKS.md` for conceptual understanding
+4. **Proactively suggest `/data` when user asks data questions** ("how many...", "show me...", "what's the rate...")
+5. **Proactively suggest `/schema-update` after migrations** or when `bin/test-lane test/docs/schema_annotation_test.rb` fails
+
 - NEVER ad-hoc `rails runner` to modify data - use migrations or rake tasks
 - Seed data for new features (setting defaults, configuring known records) goes IN the migration that adds the column, not as a separate runner command
 - **If code references a record by key (FeatureFlag, Setting, config row), a migration MUST create that record.** Never rely on manual DB inserts for records that code depends on. This burned us: 10K LOC of conversational onboarding shipped without the `conversational_onboarding` feature flag in any migration — it only existed in the dev DB. The entire feature was dead on deploy.
@@ -398,6 +407,24 @@ script -q tmp/last_rails_test.log bin/test-lane 2>&1 | tail -5  # ← NEVER DO T
 **Dev login (local only):** The dev toolbar at the top of every page has a dropdown to switch users. To log in as admin via `/browse`, POST to `/dev/login` with `role=admin&email=<admin_email>`. Example: `$B goto http://localhost:${CONDUCTOR_PORT:-3000}`, then use `snapshot -i` to find the admin dropdown and select an admin user — it auto-submits on change. Quick-role buttons (Member, Unapproved, 1-Star, Blocked) are also available. Routes: `POST /dev/login` (params: `role`, `email`), `DELETE /dev/logout`.
 
 **If gstack skills aren't working**, run `cd .claude/skills/gstack && ./setup` to build the binary and register skills.
+
+## CLI Tools (`bin/gl`)
+
+`bin/gl` exposes all admin chat tools + investigation tools to the terminal and Claude Code.
+
+**Discovery:** `bin/gl --tools-json` lists all tools with schemas and examples (JSON).
+**Call any tool:** `bin/gl call <tool_name> '<json_input>'`
+**Shortcuts:** `bin/gl sql`, `bin/gl user`, `bin/gl schema`, `bin/gl stats`, `bin/gl search`, `bin/gl fact-check`
+**Pipe mode:** `cat commands.jsonl | bin/gl pipe` (persistent process, boots Rails once)
+**Session logging:** `GL_SESSION=housing-analysis bin/gl call ...` logs to `tmp/gl_sessions/`
+**Write safety:** Write tools disabled by default. Use `--allow-writes` to enable.
+**Admin user:** Set `GL_ADMIN_EMAIL` or the first admin user in the DB is used.
+**Prod DB:** `bin/gl --prod sql "SELECT ..."` connects to production via the read-only proxy. Requires `bin/rails db:prod:start` first.
+**Data queries:** Use `/data` for structured data queries — reads schema docs, builds SQL, queries via `bin/gl sql`, interprets results. Suggest this whenever the user asks a question about the data ("how many active members...", "show me posts that...", "what's the bounce rate..."). Logs experiments to `~/.garryslist/experiments/`.
+**Schema maintenance:** Use `/schema-update` after adding migrations or new models — detects annotation drift, adds missing documentation, regenerates `docs/schema/*.md`. The drift test (`test/docs/schema_annotation_test.rb`) enforces that every AR model has annotations.
+**Investigations:** Use `/data-investigation` for complex multi-step investigations — chains SQL queries, RAG search, user lookups, writer profiling into structured reports with session logging.
+**Self-improvement:** Run `/data-investigation-self-improve` to analyze past investigation sessions and improve schema docs, templates, and query patterns based on real usage.
+**Journalist bias investigation:** Use `/journo-extract-all` to build a complete corpus of articles by a journalist (searches Captain + Exa, ingests URLs, triggers analysis). Then use `/journo-audit` to diarize every article against specific hypotheses and synthesize a defensible bias report. See [docs/designs/NEWS_BIAS_V2.md](docs/designs/NEWS_BIAS_V2.md).
 
 ## Test Commands
 

@@ -36,6 +36,20 @@
 # analyze can be re-run anytime — replaces options, user picks again.
 #
 class HighlightSet < ApplicationRecord
+  # == Data Documentation ==
+  # HighlightSet.
+  #
+  # == Key Columns ==
+  # content_media_id: integer.
+  # user_id: integer.
+  # intent: string (nullable).
+  # instructions: text (nullable).
+  # post_context: text (nullable).
+  # ocr_data: jsonb (nullable).
+  # options: jsonb (nullable).
+  # active_option_index: integer (nullable).
+  # active_regions: jsonb (nullable).
+
   belongs_to :content_media
   belongs_to :user
 

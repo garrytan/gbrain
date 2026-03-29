@@ -1,4 +1,12 @@
 class MeetingVoteTally < ApplicationRecord
+  # == Data Documentation ==
+  # MeetingVoteTally.
+  #
+  # == Key Columns ==
+  # meeting_event_id: integer.
+  # person_id: integer.
+  # vote: string.
+
   belongs_to :meeting_event
   belongs_to :person
 

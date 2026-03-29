@@ -1,4 +1,12 @@
 class PostAuthor < ApplicationRecord
+  # == Data Documentation ==
+  # PostAuthor.
+  #
+  # == Key Columns ==
+  # post_id: integer.
+  # user_id: integer.
+  # position: integer.
+
   belongs_to :post
   belongs_to :user
 

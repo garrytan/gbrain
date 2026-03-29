@@ -1,4 +1,84 @@
 class Post < ApplicationRecord
+  # == Data Documentation ==
+  # Blog posts. Generated from ContentBundles via LLM pipeline, or manually authored.
+  # Two independent state dimensions: status (publishing) and generation_status (pipeline).
+  # Body stored via ActionText (action_text_rich_texts), NOT in this table.
+  #
+  # == Status Lifecycle: status ==
+  # draft → published | archived | rejected | hidden
+  # published → archived | hidden
+  # archived → draft (re-open)
+  #
+  # == Status Lifecycle: generation_status ==
+  # manual (hand-written, no pipeline)
+  # generating → phase_1_research → phase_2_write → phase_3_source_audit → phase_3_fact_check → generated
+  #            ↘ failed (at any step)
+  # generated → edited (admin edited after generation)
+  # Also: reingesting, step_1_urls..step_4_generation (legacy pipeline steps),
+  #        comparing_versions, fact_checking
+  #
+  # == Status Lifecycle ==
+  # draft | published | archived | rejected | hidden
+  #
+  # == Key Columns ==
+  # title: String. Post title. Required.
+  # subtitle: Text. Optional subtitle.
+  # status: String. See lifecycle above. Values: draft, published, archived, rejected, hidden.
+  # generation_status: String. See lifecycle above. Many values (see GENERATION_STATUSES constant).
+  # generation_tier: String. "quick" | "agent" | nil. Determines generation pipeline.
+  # visibility: String. "public" | "members_only".
+  # category: String. Post category for navigation.
+  # author_id: FK → User (non-standard). The post author.
+  # approved_by_id: FK → User (non-standard). Admin who approved for publication.
+  # approved_at: Timestamp. When approved.
+  # published_at: Timestamp. When published. Used for feed ordering.
+  # publish_at: Timestamp. Scheduled publish time (future publish).
+  # display_date: Timestamp. Override date shown to readers (can differ from published_at).
+  # content_bundle_id: FK → ContentBundle. Source material for generation.
+  # article_idea_id: FK → ArticleIdea, nullable.
+  # writing_voice_id: FK → WritingVoice, nullable.
+  # writing_context_id: FK → WritingContext, nullable.
+  # newsroom_id: FK → Newsroom. Multi-tenant scoping.
+  # featured_content_media_id: FK → ContentMedia, nullable. Hero image.
+  # featured_image_source_url: String. External hero image URL.
+  # image_caption: Text. Hero image caption.
+  # outline: JSONB. Post outline/structure planned by LLM.
+  # research_context: JSONB. Research material gathered during phase_1.
+  # research_briefing: JSONB. Structured briefing from research phase.
+  # synthesis_context: JSONB. Cross-source synthesis context.
+  # source_index: JSONB. Index of sources used, with citation mapping.
+  # structured_content: JSONB. Structured content blocks (experimental).
+  # pending_content_urls: JSONB Array. URLs still being crawled/processed.
+  # draft_reviewer_ids: JSONB Array of User IDs assigned to review this draft.
+  # generation_prompt: Text. Full prompt sent to LLM (debugging).
+  # generation_response: Text. Raw LLM response (debugging).
+  # user_prompt: Text. User's custom instructions for generation.
+  # generated_at: Timestamp. When LLM generation completed.
+  # async_job_type: String. Type of background job running.
+  # async_job_started_at: Timestamp. When background job started.
+  # outline_only: Boolean. If true, only generate outline (not full post).
+  # view_count: Integer. Total views. DENORMALIZED — manually synced, may be stale.
+  # view_count_7d: Integer. Views in last 7 days. DENORMALIZED.
+  # view_count_synced_at: Timestamp. When view counts were last synced from ArticleView.
+  # median_time_on_page: Float. Median seconds on page. DENORMALIZED.
+  # median_time_on_page_7d: Float. 7-day median. DENORMALIZED.
+  # fact_check_reviewed_at: Timestamp. When fact-check was last reviewed by admin.
+  # cached_cost_cents: Decimal. Cached LLM generation cost.
+  # search_vector: tsvector. Full-text search (Postgres trigger, don't set manually).
+  # lock_version: Integer. Optimistic locking for concurrent edits.
+  #
+  # == Quirks ==
+  # - body is ActionText (stored in action_text_rich_texts, NOT this table). Query via JOIN.
+  # - view_count, view_count_7d, median_time_on_page are DENORMALIZED — synced from ArticleView, may be stale
+  # - generation_status has ~15 values representing pipeline stages — check PROCESSING_STATUSES for "in progress"
+  # - search_vector is auto-maintained by Postgres trigger
+  # - lock_version enables optimistic locking (raises StaleObjectError on concurrent edits)
+  # - writer_editing? bypasses generation_status validation (admin direct edits)
+  #
+  # == Non-Standard FKs ==
+  # author_id → User (the post author)
+  # approved_by_id → User (the admin who approved for publication)
+
   include Positionable
   include Featurable
   include UrlExtraction

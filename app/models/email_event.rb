@@ -1,4 +1,18 @@
 class EmailEvent < ApplicationRecord
+  # == Data Documentation ==
+  # Resend webhook event (sent/delivered/opened/clicked/bounced). Grouped by resend_email_id.
+  #
+  # == Key Columns ==
+  # email_address: string.
+  # event_type: string.
+  # resend_email_id: string (nullable).
+  # mailer_class: string (nullable).
+  # subject: string (nullable).
+  # clicked_url: string (nullable).
+  # payload: jsonb (nullable).
+  # user_id: integer (nullable).
+  # webhook_id: string (nullable).
+
   belongs_to :user, optional: true
 
   EVENT_TYPES = %w[sent delivered bounced complained opened clicked delivery_delayed].freeze

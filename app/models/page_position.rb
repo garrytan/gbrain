@@ -1,4 +1,14 @@
 class PagePosition < ApplicationRecord
+  # == Data Documentation ==
+  # Homepage slot assignment. Controls which posts appear in which positions.
+  #
+  # == Key Columns ==
+  # page: string.
+  # position: integer.
+  # positionable_type: string.
+  # positionable_id: integer.
+  # pinned_at: datetime (nullable).
+
   # ═══ Schema ═══
   #
   # Generic polymorphic table for pinning content to named positions on any page.

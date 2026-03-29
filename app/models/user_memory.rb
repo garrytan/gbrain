@@ -1,4 +1,21 @@
 class UserMemory < ApplicationRecord
+  # == Data Documentation ==
+  # Fact learned about a user during chat. Linked to Channel via channel_id.
+  #
+  # == Key Columns ==
+  # category: string (nullable).
+  # channel_id: integer (nullable).
+  # confidence: integer (nullable).
+  # content: text.
+  # embedding: vector (nullable).
+  # last_reinforced_at: datetime (nullable).
+  # memory_type: string.
+  # reinforcement_count: integer (nullable).
+  # source_context: text (nullable).
+  # superseded: boolean (nullable).
+  # superseded_by_id: integer (nullable).
+  # user_id: integer.
+
   belongs_to :user
   belongs_to :channel, optional: true
   belongs_to :superseding_memory, class_name: "UserMemory", foreign_key: :superseded_by_id, optional: true

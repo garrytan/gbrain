@@ -1,4 +1,23 @@
 class CrawlRun < ApplicationRecord
+  # == Data Documentation ==
+  # CrawlRun.
+  #
+  # == Status Lifecycle ==
+  # pending → discovering → crawling → completed | failed
+  #
+  # == Key Columns ==
+  # completed_at: datetime (nullable).
+  # error_message: text (nullable).
+  # failed_articles: integer (nullable).
+  # metadata: jsonb (nullable).
+  # processed_articles: integer (nullable).
+  # publication_id: integer.
+  # skipped_articles: integer (nullable).
+  # started_at: datetime (nullable).
+  # status: integer (nullable).
+  # successful_articles: integer (nullable).
+  # total_articles: integer (nullable).
+
   belongs_to :publication
   has_many :article_crawls, dependent: :destroy
 

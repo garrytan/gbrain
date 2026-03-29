@@ -1,4 +1,29 @@
 class Race < ApplicationRecord
+  # == Data Documentation ==
+  # Political race within an election. Uses OCD ID for ballot matching.
+  #
+  # == Status Lifecycle ==
+  # filing_open | upcoming | counting | completed | certified | canceled
+  #
+  # == Key Columns ==
+  # district_id: integer (nullable).
+  # district_number: integer (nullable).
+  # district_type: string (nullable).
+  # election_id: integer.
+  # jurisdiction: string (nullable).
+  # name: string (nullable).
+  # office_id: integer (nullable).
+  # primary_race_id: integer (nullable).
+  # results: jsonb (nullable).
+  # sources: jsonb (nullable).
+  # status: string (nullable).
+  # total_votes: integer (nullable).
+  # verified: boolean (nullable).
+  # race_type: string (nullable).
+  # ballotpedia_url: string (nullable).
+  # data_sources: jsonb (nullable).
+  # ocd_id: string (nullable).
+
   include MultiSourceEnrichable
   include Deduplicatable
 

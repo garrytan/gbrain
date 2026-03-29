@@ -20,6 +20,17 @@
 # Zero DB queries on blocked requests once cache is warm.
 #
 class IpBlock < ApplicationRecord
+  # == Data Documentation ==
+  # Blocked IP address or range. Prevents access from specific IPs.
+  #
+  # == Key Columns ==
+  # ip_cidr: inet.
+  # block_type: integer.
+  # reason: text (nullable).
+  # blocked_by_id: integer.
+  # expires_at: datetime (nullable).
+  # blocked_user_id: integer (nullable).
+
   # Lightweight struct returned by match_block — carries just enough
   # info for logging and hit counting without loading an AR record.
   BlockMatch = Data.define(:id, :ip_cidr)

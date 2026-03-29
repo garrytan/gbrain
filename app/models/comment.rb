@@ -25,6 +25,20 @@
 # Auto-hold: ProcessCommentJob moves visible -> pending_approval if AI score < 20
 #
 class Comment < ApplicationRecord
+  # == Data Documentation ==
+  # User comment on a published post. Active members only.
+  #
+  # == Key Columns ==
+  # body: text.
+  # parent_id: integer (nullable).
+  # post_id: integer.
+  # user_id: integer.
+  # moderation_status: string.
+  # moderated_at: datetime (nullable).
+  # moderated_by_id: integer (nullable).
+  # moderation_score: integer (nullable).
+  # moderation_reasoning: text (nullable).
+
   MODERATION_STATUSES = %w[visible hidden pending_approval].freeze
   AUTO_HOLD_THRESHOLD = 20
 

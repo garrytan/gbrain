@@ -1335,6 +1335,25 @@ CREATE TABLE public.ingest_logs (
     x_post_id bigint
 );
 
+-- Name: investigations; Type: TABLE
+
+CREATE TABLE public.investigations (
+    created_at timestamp(6) without time zone NOT NULL,
+    created_by_id bigint,
+    diary jsonb DEFAULT '[]'::jsonb,
+    hypotheses jsonb DEFAULT '[]'::jsonb,
+    id BIGSERIAL PRIMARY KEY,
+    metadata jsonb DEFAULT '{}'::jsonb,
+    public_report text,
+    publication_id bigint,
+    report text,
+    session_id character varying,
+    status character varying DEFAULT 'draft'::character varying NOT NULL,
+    title character varying NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    writer_id bigint
+);
+
 -- Name: ip_blocks; Type: TABLE
 
 CREATE TABLE public.ip_blocks (
@@ -2188,7 +2207,7 @@ CREATE TABLE public.user_deletions (
     deleted_by_id bigint,
     email_hash character varying NOT NULL,
     id BIGSERIAL PRIMARY KEY,
-    reason character varying,
+    reason character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL
 );
 
@@ -2485,6 +2504,7 @@ CREATE TABLE public.writers (
     canonical_name character varying NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
     id BIGSERIAL PRIMARY KEY,
+    ideological_fingerprint jsonb DEFAULT '{}'::jsonb,
     name character varying NOT NULL,
     publication_id bigint,
     slug character varying NOT NULL,
@@ -3636,6 +3656,26 @@ CREATE INDEX index_ingest_logs_on_x_post_id ON public.ingest_logs USING btree (x
 -- Name: index_ingest_logs_on_x_post_id_and_created_at; Type: INDEX
 
 CREATE INDEX index_ingest_logs_on_x_post_id_and_created_at ON public.ingest_logs USING btree (x_post_id, created_at);
+
+-- Name: index_investigations_on_created_by_id; Type: INDEX
+
+CREATE INDEX index_investigations_on_created_by_id ON public.investigations USING btree (created_by_id);
+
+-- Name: index_investigations_on_publication_id; Type: INDEX
+
+CREATE INDEX index_investigations_on_publication_id ON public.investigations USING btree (publication_id);
+
+-- Name: index_investigations_on_session_id; Type: INDEX
+
+CREATE INDEX index_investigations_on_session_id ON public.investigations USING btree (session_id);
+
+-- Name: index_investigations_on_status; Type: INDEX
+
+CREATE INDEX index_investigations_on_status ON public.investigations USING btree (status);
+
+-- Name: index_investigations_on_writer_id; Type: INDEX
+
+CREATE INDEX index_investigations_on_writer_id ON public.investigations USING btree (writer_id);
 
 -- Name: index_ip_blocks_on_blocked_by_id; Type: INDEX
 
@@ -5237,6 +5277,11 @@ ALTER TABLE ONLY public.article_analyses
 ALTER TABLE ONLY public.article_entity_mentions
     ADD CONSTRAINT fk_rails_4fbf35d585 FOREIGN KEY (article_analysis_id) REFERENCES public.article_analyses(id);
 
+-- Name: investigations fk_rails_4fd4e9fe0b; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.investigations
+    ADD CONSTRAINT fk_rails_4fd4e9fe0b FOREIGN KEY (created_by_id) REFERENCES public.users(id);
+
 -- Name: offices fk_rails_532c598edd; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.offices
@@ -5497,6 +5542,11 @@ ALTER TABLE ONLY public.meeting_events
 ALTER TABLE ONLY public.device_blocks
     ADD CONSTRAINT fk_rails_8c8823d4ec FOREIGN KEY (blocked_by_id) REFERENCES public.users(id);
 
+-- Name: investigations fk_rails_8d3c070f67; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.investigations
+    ADD CONSTRAINT fk_rails_8d3c070f67 FOREIGN KEY (publication_id) REFERENCES public.publications(id);
+
 -- Name: user_emails fk_rails_8e47553f4e; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.user_emails
@@ -5566,6 +5616,11 @@ ALTER TABLE ONLY public.active_storage_variant_records
 
 ALTER TABLE ONLY public.login_events
     ADD CONSTRAINT fk_rails_9b3abaedfe FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+-- Name: investigations fk_rails_9b5c7455be; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.investigations
+    ADD CONSTRAINT fk_rails_9b5c7455be FOREIGN KEY (writer_id) REFERENCES public.writers(id);
 
 -- Name: user_notes fk_rails_9bcd528c60; Type: FK CONSTRAINT
 
@@ -6435,5 +6490,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260328011824')
 ,('20260328020459')
 ,('20260328021854')
+,('20260328204602')
 ;
 

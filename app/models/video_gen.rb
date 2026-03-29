@@ -19,6 +19,36 @@
 # All transitions check current state — skip if already past (idempotent).
 #
 class VideoGen < ApplicationRecord
+  # == Data Documentation ==
+  # Video generation job using Mosaic API. Pipeline: script → clips → captions.
+  #
+  # == Status Lifecycle ==
+  # pending | processing_urls | transcribing | researching | scripting | review_script | mosaic_queued | mosaic_processing | completed | failed
+  #
+  # == Key Columns ==
+  # topic: string.
+  # instructions: text.
+  # source_urls: text (nullable).
+  # created_by_id: integer.
+  # status: string.
+  # use_rough_cut: boolean.
+  # use_captions: boolean.
+  # research_output: jsonb (nullable).
+  # video_script: jsonb (nullable).
+  # script_prompt: text (nullable).
+  # mosaic_agent_id: string (nullable).
+  # mosaic_run_id: string (nullable).
+  # mosaic_metadata: jsonb (nullable).
+  # review_status: string.
+  # reviewed_by_id: integer (nullable).
+  # reviewed_at: datetime (nullable).
+  # last_error: text (nullable).
+  # error_count: integer.
+  # async_job_type: string (nullable).
+  # async_job_started_at: datetime (nullable).
+  # x_post_id: integer (nullable).
+  # post_id: integer (nullable).
+
   include UrlExtraction
 
   STATUSES = %w[

@@ -21,6 +21,17 @@
 # Zero DB queries on blocked requests once cache is warm.
 #
 class DeviceBlock < ApplicationRecord
+  # == Data Documentation ==
+  # Blocked device fingerprint. Prevents blocked devices from accessing the platform.
+  #
+  # == Key Columns ==
+  # device_id: uuid.
+  # block_type: integer.
+  # reason: text (nullable).
+  # blocked_by_id: integer.
+  # expires_at: datetime (nullable).
+  # blocked_user_id: integer (nullable).
+
   # Lightweight struct returned by match_block — carries just enough
   # info for logging and hit counting without loading an AR record.
   BlockMatch = Data.define(:id, :device_id)

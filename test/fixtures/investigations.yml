@@ -1,0 +1,23 @@
+# Investigation fixtures
+
+draft_investigation:
+  title: "Draft Investigation: Test Writer"
+  status: draft
+  hypotheses: <%= ["test hypothesis 1", "test hypothesis 2"].to_json %>
+  diary: <%= [].to_json %>
+  metadata: <%= {}.to_json %>
+
+active_investigation:
+  title: "Active Investigation: Source Bias"
+  status: diarizing
+  hypotheses: <%= ["source selection bias", "omission of key perspectives"].to_json %>
+  diary: <%= [{"title" => "Article 1", "url" => "https://example.com/1", "date" => "2026-01-15"}].to_json %>
+  metadata: <%= {"corpus_stats" => {"total_articles" => 10}}.to_json %>
+
+complete_investigation:
+  title: "Completed Investigation: Education Coverage"
+  status: complete
+  hypotheses: <%= ["anti-merit framing in education coverage"].to_json %>
+  diary: <%= [{"title" => "Article 1", "url" => "https://example.com/1"}, {"title" => "Article 2", "url" => "https://example.com/2"}].to_json %>
+  report: "## Investigation Report\n\nThis is a completed investigation report."
+  metadata: <%= {"corpus_stats" => {"total_articles" => 2}, "completed_at" => "2026-03-15T00:00:00Z"}.to_json %>

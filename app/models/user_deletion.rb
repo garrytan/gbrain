@@ -1,4 +1,12 @@
 class UserDeletion < ApplicationRecord
+  # == Data Documentation ==
+  # Audit record for account deletion. Tracks who deleted, when, and why.
+  #
+  # == Key Columns ==
+  # email_hash: string.
+  # reason: string.
+  # deleted_by_id: integer (nullable).
+
   REASONS = %w[user_request ccpa_request admin_cleanup].freeze
 
   belongs_to :deleted_by, class_name: "User", optional: true

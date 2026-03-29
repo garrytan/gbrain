@@ -8,6 +8,25 @@
 #
 # Results JSONB stores per-URL outcomes (races, candidates, errors).
 class BallotpediaImport < ApplicationRecord
+  # == Data Documentation ==
+  # BallotpediaImport.
+  #
+  # == Status Lifecycle ==
+  # pending | processing | complete | failed
+  #
+  # == Key Columns ==
+  # user_id: integer.
+  # status: string.
+  # urls: text (nullable).
+  # results: jsonb.
+  # races_created: integer.
+  # candidates_created: integer.
+  # started_at: datetime (nullable).
+  # completed_at: datetime (nullable).
+  # duration_ms: integer (nullable).
+  # error_message: text (nullable).
+  # measures_created: integer.
+
   belongs_to :user
 
   STATUSES = %w[pending processing complete failed].freeze

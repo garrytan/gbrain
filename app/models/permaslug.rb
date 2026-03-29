@@ -1,4 +1,12 @@
 class Permaslug < ApplicationRecord
+  # == Data Documentation ==
+  # Permanent URL slug for a post. Survives title changes for SEO.
+  #
+  # == Key Columns ==
+  # post_id: integer.
+  # primary: boolean.
+  # slug: string.
+
   belongs_to :post
 
   validates :slug, presence: true, uniqueness: true,

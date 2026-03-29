@@ -8,6 +8,15 @@
 #   # => #<ShortLink code: "abc12345", original_url: "https://garryslist.org/...">
 #
 class ShortLink < ApplicationRecord
+  # == Data Documentation ==
+  # gli.st URL shortener entry. Tracks clicks via LinkClick.
+  #
+  # == Key Columns ==
+  # code: string.
+  # original_url: text.
+  # source: string (nullable).
+  # click_count: integer.
+
   has_many :link_clicks, dependent: :destroy
 
   validates :code, presence: true, uniqueness: true,

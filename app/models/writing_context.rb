@@ -6,6 +6,21 @@
 # Global contexts ship with the platform (policy_argument, community_defense, tech_vision, etc.)
 # Users can clone globals and modify for their own use.
 class WritingContext < ApplicationRecord
+  # == Data Documentation ==
+  # Context instructions for LLM post generation per content type.
+  #
+  # == Key Columns ==
+  # user_id: integer (nullable).
+  # writing_voice_id: integer (nullable).
+  # cloned_from_id: integer (nullable).
+  # name: string.
+  # slug: string.
+  # description: text (nullable).
+  # context_profile: jsonb (nullable).
+  # context_instructions: text (nullable).
+  # is_global: boolean.
+  # position: integer.
+
   has_paper_trail
 
   belongs_to :user, optional: true  # null = global

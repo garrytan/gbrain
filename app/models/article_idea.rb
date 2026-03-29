@@ -13,6 +13,20 @@
 #               └──→ pending (admin unskip)
 #
 class ArticleIdea < ApplicationRecord
+  # == Data Documentation ==
+  # ArticleIdea.
+  #
+  # == Status Lifecycle ==
+  # pending | enriching | enriched | generating | generated | skipped | failed
+  #
+  # == Key Columns ==
+  # user_id: integer.
+  # body: text.
+  # status: string.
+  # enrichment_data: jsonb.
+  # post_id: integer (nullable).
+  # admin_read_at: datetime (nullable).
+
   belongs_to :user
   belongs_to :post, optional: true
 

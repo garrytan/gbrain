@@ -1,4 +1,15 @@
 class DraftComment < ApplicationRecord
+  # == Data Documentation ==
+  # Comment awaiting approval (when user has comments_require_approval).
+  #
+  # == Key Columns ==
+  # post_id: integer.
+  # user_id: integer.
+  # body: text.
+  # highlighted_text: text (nullable).
+  # text_context: text (nullable).
+  # paragraph_index: integer (nullable).
+
   belongs_to :post
   belongs_to :user
 

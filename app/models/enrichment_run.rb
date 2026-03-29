@@ -9,6 +9,26 @@
 #                                                 ↘ failed
 #
 class EnrichmentRun < ApplicationRecord
+  # == Data Documentation ==
+  # EnrichmentRun.
+  #
+  # == Status Lifecycle ==
+  # pending | generating | ready_for_review | failed
+  #
+  # == Key Columns ==
+  # election_id: integer.
+  # status: string.
+  # total_count: integer.
+  # generated_count: integer.
+  # skipped_count: integer.
+  # approved_count: integer.
+  # sent_count: integer.
+  # generation_started_at: datetime (nullable).
+  # generation_completed_at: datetime (nullable).
+  # sent_at: datetime (nullable).
+  # deleted_at: datetime (nullable).
+  # special_instructions: text (nullable).
+
   include BatchRunLifecycle
 
   STATUSES = %w[pending generating ready_for_review failed].freeze

@@ -1,4 +1,24 @@
 class RaceChangeAlert < ApplicationRecord
+  # == Data Documentation ==
+  # RaceChangeAlert.
+  #
+  # == Status Lifecycle ==
+  # pending | approved | dismissed
+  #
+  # == Key Columns ==
+  # election_id: integer.
+  # race_id: integer.
+  # candidacy_id: integer (nullable).
+  # person_id: integer (nullable).
+  # change_type: string.
+  # person_name: string.
+  # status: string.
+  # evidence_summary: text (nullable).
+  # source_urls: jsonb (nullable).
+  # confidence: string (nullable).
+  # detected_at: datetime (nullable).
+  # resolved_at: datetime (nullable).
+
   CHANGE_TYPES = %w[withdrawal new_entry].freeze
   STATUSES = %w[pending approved dismissed].freeze
   CONFIDENCE_LEVELS = %w[high medium low].freeze

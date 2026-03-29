@@ -1,4 +1,21 @@
 class MeetingAgendaItem < ApplicationRecord
+  # == Data Documentation ==
+  # MeetingAgendaItem.
+  #
+  # == Status Lifecycle ==
+  # scheduled | active | voted | tabled | continued
+  #
+  # == Key Columns ==
+  # meeting_id: integer.
+  # channel_id: integer (nullable).
+  # number: string (nullable).
+  # title: string.
+  # description: text (nullable).
+  # summary: text (nullable).
+  # status: string.
+  # featured: boolean (nullable).
+  # metadata: jsonb (nullable).
+
   belongs_to :meeting
   belongs_to :channel, optional: true
   has_many :meeting_events, dependent: :destroy

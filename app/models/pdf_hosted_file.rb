@@ -5,6 +5,16 @@
 #   - source_url: Original URL (avoids re-downloading same URL)
 #
 class PdfHostedFile < ApplicationRecord
+  # == Data Documentation ==
+  # PdfHostedFile.
+  #
+  # == Key Columns ==
+  # content_hash: string.
+  # source_url: string.
+  # s3_key: string.
+  # file_size: integer (nullable).
+  # page_count: integer (nullable).
+
   has_many :content_sources
 
   validates :content_hash, presence: true, uniqueness: true

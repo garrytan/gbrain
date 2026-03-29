@@ -1,4 +1,23 @@
 class Organization < ApplicationRecord
+  # == Data Documentation ==
+  # External organization (nonprofit, government, business) tracked in the system.
+  #
+  # == Key Columns ==
+  # active: boolean (nullable).
+  # core_issues: jsonb (nullable).
+  # description: text (nullable).
+  # gl_affinity_score: integer (nullable).
+  # group_type: string (nullable).
+  # membership_url: string (nullable).
+  # mission_statement: text (nullable).
+  # name: string.
+  # policy_positions: jsonb (nullable).
+  # profile_embedding: vector (nullable).
+  # region: string (nullable).
+  # slug: string.
+  # url_patterns: jsonb (nullable).
+  # website_url: string (nullable).
+
   GARRYS_LIST_SLUG = "garrys-list".freeze
 
   has_many :user_organization_matches, dependent: :destroy

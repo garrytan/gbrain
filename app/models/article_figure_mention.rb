@@ -8,6 +8,18 @@
 #   framing:   protagonist/villain/neutral_subject
 
 class ArticleFigureMention < ApplicationRecord
+  # == Data Documentation ==
+  # ArticleFigureMention.
+  #
+  # == Key Columns ==
+  # article_analysis_id: integer.
+  # figure_id: integer.
+  # role: string (nullable).
+  # sentiment: string (nullable).
+  # intensity: integer (nullable).
+  # evidence: text (nullable).
+  # framing: string (nullable).
+
   belongs_to :article_analysis
   belongs_to :figure
 

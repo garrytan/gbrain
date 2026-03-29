@@ -19,6 +19,29 @@
 # │  — it's prose guidance, not structured data.           │
 # └──────────────────────────────────────────────────────┘
 class WritingVoice < ApplicationRecord
+  # == Data Documentation ==
+  # LLM writing voice profile. Extracted from writing samples.
+  #
+  # == Key Columns ==
+  # user_id: integer.
+  # name: string.
+  # is_primary: boolean.
+  # status: string.
+  # voice_dna: jsonb (nullable).
+  # channel_voices: jsonb (nullable).
+  # banned_phrases: jsonb (nullable).
+  # banned_vocabulary: jsonb (nullable).
+  # vocabulary_rules: jsonb (nullable).
+  # voice_trait_schema: jsonb (nullable).
+  # edge_case_guidance: text (nullable).
+  # extraction_bundle_id: integer (nullable).
+  # writer_name: string (nullable).
+  # writer_aliases: jsonb (nullable).
+  # writer_x_username: string (nullable).
+  # synthesis_instructions: text (nullable).
+  # discovery_status: string (nullable).
+  # discovery_results: jsonb (nullable).
+
   has_paper_trail
 
   belongs_to :user

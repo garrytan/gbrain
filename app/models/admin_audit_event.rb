@@ -6,6 +6,18 @@
 #
 # Automatically captures admin identity and IP from Current.session.
 class AdminAuditEvent < ApplicationRecord
+  # == Data Documentation ==
+  # Audit trail for admin actions. Tracks target, action, and admin user.
+  #
+  # == Key Columns ==
+  # admin_user_id: integer.
+  # target_user_id: integer (nullable).
+  # action: string.
+  # target_type: string (nullable).
+  # target_id: integer (nullable).
+  # metadata: jsonb (nullable).
+  # ip_address: string (nullable).
+
   belongs_to :admin_user, class_name: "User"
   belongs_to :target_user, class_name: "User", optional: true
 

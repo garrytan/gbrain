@@ -1,4 +1,19 @@
 class XAccount < ApplicationRecord
+  # == Data Documentation ==
+  # Tracked X/Twitter account. Controls tweet ingestion pipeline.
+  #
+  # == Key Columns ==
+  # active: boolean (nullable).
+  # display_name: string (nullable).
+  # is_garry: boolean (nullable).
+  # last_synced_at: datetime (nullable).
+  # last_tweet_id: string (nullable).
+  # metadata: jsonb (nullable).
+  # organization_id: integer (nullable).
+  # user_id: string (nullable).
+  # username: string.
+  # writer_id: integer (nullable).
+
   belongs_to :organization, optional: true
   belongs_to :writer, class_name: "User", optional: true  # contributing writer whose pipeline this feeds
   has_many :tweet_links, dependent: :destroy

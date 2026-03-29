@@ -18,6 +18,29 @@
 # └─────────┘  └────────┘
 #
 class SpamTest < ApplicationRecord
+  # == Data Documentation ==
+  # Spam detection test result for a user signup or action.
+  #
+  # == Status Lifecycle ==
+  # pending → processing → completed | failed
+  # cancelled (admin cancelled)
+  #
+  # == Key Columns ==
+  # mailreach_test_id: string (nullable).
+  # status: string (nullable).
+  # inbox_rate: decimal (nullable).
+  # spam_rate: decimal (nullable).
+  # missing_rate: decimal (nullable).
+  # results_json: jsonb (nullable).
+  # error_message: text (nullable).
+  # triggered_by_id: integer (nullable).
+  # tested_at: datetime (nullable).
+  # seeds_total: integer (nullable).
+  # seeds_sent: integer (nullable).
+  # seeds_failed: integer (nullable).
+  # email_type: string (nullable).
+  # rendered_html: text (nullable).
+
   STATUSES = %w[pending processing completed failed cancelled].freeze
   EMAIL_TYPES = %w[digest event_initial_invite event_follow_up event_you_should_meet].freeze
 

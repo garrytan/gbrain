@@ -1,4 +1,19 @@
 class ArticleCrawl < ApplicationRecord
+  # == Data Documentation ==
+  # ArticleCrawl.
+  #
+  # == Status Lifecycle ==
+  # pending | fetching | parsing | embedding | completed | failed | skipped
+  #
+  # == Key Columns ==
+  # completed_at: datetime (nullable).
+  # content_source_id: integer (nullable).
+  # crawl_run_id: integer.
+  # error_message: text (nullable).
+  # started_at: datetime (nullable).
+  # status: integer (nullable).
+  # url: string.
+
   belongs_to :crawl_run
   belongs_to :content_source, optional: true
 

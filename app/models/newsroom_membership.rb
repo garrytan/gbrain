@@ -13,6 +13,14 @@
 # System admins (user.admin?) bypass role checks entirely.
 #
 class NewsroomMembership < ApplicationRecord
+  # == Data Documentation ==
+  # Join table linking User to Newsroom with role.
+  #
+  # == Key Columns ==
+  # user_id: integer.
+  # newsroom_id: integer.
+  # role: string.
+
   ROLES = %w[admin editor author].freeze
 
   belongs_to :user

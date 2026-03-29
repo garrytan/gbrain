@@ -2,6 +2,21 @@
 # Stores the Exa-returned text and summary for Sonnet clustering.
 # Deduped by URL within a 7-day window across scans.
 class NewsScanArticle < ApplicationRecord
+  # == Data Documentation ==
+  # NewsScanArticle.
+  #
+  # == Key Columns ==
+  # news_scan_id: integer.
+  # channel_id: integer (nullable).
+  # url: string.
+  # title: string (nullable).
+  # author: string (nullable).
+  # published_date: datetime (nullable).
+  # image_url: string (nullable).
+  # exa_summary: text (nullable).
+  # exa_text: text (nullable).
+  # story_id: integer (nullable).
+
   belongs_to :news_scan
   belongs_to :channel, optional: true  # nil for story-targeted search articles
   belongs_to :story, optional: true    # set for story-targeted search articles

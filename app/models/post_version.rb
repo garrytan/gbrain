@@ -40,6 +40,21 @@
 #     4. Set generation_status: "edited"
 #
 class PostVersion < ApplicationRecord
+  # == Data Documentation ==
+  # PostVersion.
+  #
+  # == Key Columns ==
+  # post_id: integer.
+  # version_number: integer.
+  # content_snapshot: jsonb.
+  # edit_log: jsonb.
+  # superseded_by_processing_run_id: integer (nullable).
+  # snapshot_trigger: string.
+  # generated_at: datetime (nullable).
+  # sub_version: integer.
+  # edit_plan: jsonb (nullable).
+  # initiated_by_user_id: integer (nullable).
+
   belongs_to :post
   belongs_to :superseded_by_processing_run, class_name: "ProcessingRun", optional: true
   belongs_to :initiated_by_user, class_name: "User", optional: true

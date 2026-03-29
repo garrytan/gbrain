@@ -1,0 +1,48 @@
+#!/usr/bin/env ruby
+# CLI for Garry's List admin tools — exposes ChatTools to the terminal and Claude Code.
+#
+# Usage:
+#   bin/gl call <tool_name> '<json_input>'   # Call any tool
+#   bin/gl sql "SELECT ..."                  # Convenience shortcut
+#   bin/gl --tools-json                      # Tool discovery (JSON)
+#   bin/gl pipe                              # Persistent JSONL pipe mode
+#   bin/gl help                              # List all tools
+#
+# See CLAUDE.md "CLI Tools" section for full documentation.
+
+ENV["RAILS_ENV"] ||= "development"
+
+# --prod flag must be parsed before Rails boot because the prod_db initializer
+# checks ENV["PROD_DB"] at boot time to swap the ActiveRecord connection.
+if ARGV.delete("--prod")
+  pid_file = File.expand_path("~/.garryslist/prod_db/proxy.pid")
+  if File.exist?(pid_file)
+    pid = File.read(pid_file).strip.to_i
+    if pid <= 0
+      $stderr.puts "Prod DB proxy PID file is corrupt or empty. Start it with: bin/rails db:prod:start"
+      exit 1
+    end
+    begin
+      Process.kill(0, pid) # check if process is alive
+    rescue Errno::ESRCH
+      $stderr.puts "Prod DB proxy is not running (stale PID file). Start it with: bin/rails db:prod:start"
+      exit 1
+    end
+  else
+    # No PID file — try connecting to the port directly (initializer will verify)
+    require "socket"
+    begin
+      s = TCPSocket.new("127.0.0.1", 16380)
+      s.close
+    rescue Errno::ECONNREFUSED
+      $stderr.puts "Prod DB proxy is not running. Start it with: bin/rails db:prod:start"
+      exit 1
+    end
+  end
+  ENV["PROD_DB"] = "1"
+end
+
+require_relative "../config/environment"
+require_relative "../lib/gl/cli"
+
+Gl::Cli.new(ARGV).run

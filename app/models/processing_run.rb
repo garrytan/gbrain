@@ -1,6 +1,47 @@
 # Tracks overall ProcessJob executions - one row per job run
 # Used for observability, debugging, and estimating job completion times
 class ProcessingRun < ApplicationRecord
+  # == Data Documentation ==
+  # Tracks a content processing pipeline run with timing metadata JSONB.
+  #
+  # == Status Lifecycle ==
+  # running | complete | failed | degraded | timeout
+  #
+  # == Key Columns ==
+  # job_id: string.
+  # job_type: string (nullable).
+  # x_post_id: integer (nullable).
+  # content_bundle_id: integer (nullable).
+  # status: string (nullable).
+  # final_step: string (nullable).
+  # started_at: datetime (nullable).
+  # completed_at: datetime (nullable).
+  # duration_ms: float (nullable).
+  # estimated_duration_ms: float (nullable).
+  # work_items_total: integer (nullable).
+  # work_items_success: integer (nullable).
+  # work_items_failed: integer (nullable).
+  # error_class: string (nullable).
+  # error_message: text (nullable).
+  # error_backtrace: text (nullable).
+  # degraded_reason: string (nullable).
+  # degraded_details: jsonb (nullable).
+  # post_id: integer (nullable).
+  # current_step_detail: jsonb (nullable).
+  # phase_1_started_at: datetime (nullable).
+  # phase_1_completed_at: datetime (nullable).
+  # phase_2_started_at: datetime (nullable).
+  # phase_2_completed_at: datetime (nullable).
+  # research_prompt: text (nullable).
+  # research_response: text (nullable).
+  # generation_prompt: text (nullable).
+  # generation_response: text (nullable).
+  # user_id: integer (nullable).
+  # phase_3_started_at: datetime (nullable).
+  # phase_3_completed_at: datetime (nullable).
+  # metadata: jsonb (nullable).
+  # content_source_id: integer (nullable).
+
   belongs_to :x_post, optional: true
   belongs_to :post, optional: true
   belongs_to :content_bundle, optional: true
