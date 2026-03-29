@@ -433,7 +433,7 @@ class AccountMergeService
       dupe_email_ids = UserEmail.where(user_id: source_user.id, digest_run_id: existing_digest_runs).pluck(:id)
       if dupe_email_ids.any?
         UserReply.where(user_email_id: dupe_email_ids).update_all(user_email_id: nil)
-        nullify_conversation_references(dupe_email_ids)
+        clear_user_email_references(dupe_email_ids)
         UserEmail.where(id: dupe_email_ids).delete_all
       end
     end
@@ -444,7 +444,7 @@ class AccountMergeService
       dupe_email_ids = UserEmail.where(user_id: source_user.id, event_email_run_id: existing_event_runs).pluck(:id)
       if dupe_email_ids.any?
         UserReply.where(user_email_id: dupe_email_ids).update_all(user_email_id: nil)
-        nullify_conversation_references(dupe_email_ids)
+        clear_user_email_references(dupe_email_ids)
         UserEmail.where(id: dupe_email_ids).delete_all
       end
     end
@@ -577,13 +577,23 @@ class AccountMergeService
     Rails.logger.info "[AccountMerge] Phase #{phase}: #{message} (user##{source_user.id} → user##{target_user.id})"
   end
 
-  # Re-point conversation_id self-references before deleting emails.
-  # Emails in the same conversation thread point to the root email via conversation_id.
-  # If the root is being deleted, set each child's conversation_id to its own id (making it a new root).
-  def nullify_conversation_references(email_ids)
+  # Clear ALL foreign key references to user_emails before deleting them.
+  # Four FKs point at user_emails(id):
+  #   1. user_emails.conversation_id (self-ref, thread root) — re-root children
+  #   2. user_emails.reminder_for_email_id (self-ref) — nullify
+  #   3. link_clicks.user_email_id — nullify
+  #   4. user_replies.user_email_id — already handled at call site, but belt-and-suspenders
+  def clear_user_email_references(email_ids)
+    # Self-referential: conversation threads — re-point orphaned children to themselves
     UserEmail.where(conversation_id: email_ids).where.not(id: email_ids)
       .update_all(Arel.sql("conversation_id = id"))
-    UserReply.where(conversation_id: email_ids)
-      .update_all(conversation_id: nil)
+    # Self-referential: reminder pointers
+    UserEmail.where(reminder_for_email_id: email_ids).where.not(id: email_ids)
+      .update_all(reminder_for_email_id: nil)
+    # link_clicks
+    LinkClick.where(user_email_id: email_ids).update_all(user_email_id: nil)
+    # user_replies (conversation_id is not a FK but keep data consistent)
+    UserReply.where(conversation_id: email_ids).update_all(conversation_id: nil)
+    UserReply.where(user_email_id: email_ids).update_all(user_email_id: nil)
   end
 end

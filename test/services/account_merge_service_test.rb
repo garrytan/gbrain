@@ -366,7 +366,7 @@ class AccountMergeServiceTest < ActiveSupport::TestCase
     assert UserEmail.exists?(user_id: @target.id, email_type: "outreach")
   end
 
-  test "user_emails dedup handles conversation_id self-referential FK" do
+  test "user_emails dedup clears all FK references before deleting dupes" do
     digest_run = digest_runs(:sent_run)
 
     # Target has a digest email for this run
@@ -374,20 +374,33 @@ class AccountMergeServiceTest < ActiveSupport::TestCase
 
     # Source has a digest email for the same run (will be a dupe) — this is the conversation root
     source_root = UserEmail.create!(user: @source, email_type: "digest", status: "sent", digest_run: digest_run)
-    # After create callback sets conversation_id = id, so source_root is its own conversation root
 
-    # Source has a follow-up email in the same conversation thread (conversation_id points to root)
+    # FK 1: conversation_id self-reference (another email in the thread)
     followup = UserEmail.create!(user: @source, email_type: "outreach", status: "pending")
     followup.update_column(:conversation_id, source_root.id)
+
+    # FK 2: reminder_for_email_id self-reference
+    reminder = UserEmail.create!(user: @source, email_type: "outreach", status: "pending")
+    reminder.update_column(:reminder_for_email_id, source_root.id)
+
+    # FK 3: link_clicks.user_email_id
+    short_link = ShortLink.create!(original_url: "https://garryslist.org/test-merge-#{SecureRandom.hex(4)}", code: SecureRandom.hex(3))
+    link_click = LinkClick.create!(short_link: short_link, user: @source, user_email: source_root)
 
     # This should not raise PG::ForeignKeyViolation
     build_service.execute!
 
     assert_equal 0, UserEmail.where(user_id: @source.id).count
-    # The follow-up should have been re-rooted to itself since its original root was deleted
+    # Conversation re-rooted to itself
     followup.reload
     assert_equal followup.id, followup.conversation_id
     assert_equal @target.id, followup.user_id
+    # Reminder pointer nullified
+    reminder.reload
+    assert_nil reminder.reminder_for_email_id
+    # Link click user_email_id nullified
+    link_click.reload
+    assert_nil link_click.user_email_id
   end
 
   # ─── Phase 4: Bulk transfer ────────────────────────────────
