@@ -12,6 +12,8 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 
 **Rake tasks:** THIN ORCHESTRATION ONLY — all business logic MUST live in services with test coverage. See [docs/BATCH_PROCESSING.md](docs/BATCH_PROCESSING.md).
 
+**Job Backend:** SolidQueue (NOT Sidekiq). See [MAINTENANCE.md](MAINTENANCE.md#queue-monitoring) for queue commands.
+
 **structure.sql — READ THE DIFF before discarding. Three production incidents (PRs #404, #472, #558).** If the branch has migrations (`ls db/migrate/`), read `git diff db/structure.sql`. New tables, columns, indexes, or schema_migrations entries = REAL changes from your migrations — commit them. Cosmetic-only diffs (array cast syntax, whitespace) on a branch with migrations usually means an earlier commit forgot to include the file — regenerate with `bin/rails db:migrate`. See the full decision tree in the Database section below.
 
 **NEVER take destructive actions without explicit confirmation.** Do NOT kill processes, mark jobs as failed, delete records, or mutate running system state without first describing the action and getting an explicit "yes" from Garry in text. This includes: `kill`, `pkill`, updating job statuses via `rails runner`, clearing queues, and any action that stops or alters running work. Always use AskUserQuestion or a text prompt to confirm — NEVER assume permission from prior context.

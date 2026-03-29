@@ -26,6 +26,22 @@ Read these docs before starting:
 - `docs/designs/NEWS_BIAS_V2.md` — methodology and design
 - `docs/designs/CLI.md` — CLI tool reference
 
+## CLI & Schema Reference (MANDATORY)
+
+**Before writing ANY SQL**, run `bin/gl schema ContentSource` to get column names.
+
+Key tables and columns:
+- `content_sources` — ingested articles. URL column: `source_url` (NOT `url`)
+- `content_chunks` — RAG chunks with embeddings. FK: `content_source_id`
+- `article_analyses` — bias analysis results. FK: `content_source_id`
+
+**CLI usage:**
+- Use `bin/gl sql "SELECT ..."` shortcut for queries
+- Use `bin/gl --allow-writes call ingest_url '{"url":"..."}'` for ingestion
+- Do NOT use `bin/gl call sql` — `sql` is a shortcut, not a tool name
+
+**Job backend:** SolidQueue (NOT Sidekiq). Check queue: `bin/gl call inspect_jobs '{"action":"recent"}'`
+
 ## Step 1: Identify the writer
 
 Get the writer's full name from the user. If ambiguous, ask for clarification.

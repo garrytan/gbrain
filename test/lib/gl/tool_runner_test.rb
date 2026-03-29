@@ -28,12 +28,33 @@ class Gl::ToolRunnerTest < ActiveSupport::TestCase
     assert_nil @runner.find_tool("nonexistent_tool")
   end
 
+  test "find_tool resolves CLI shortcuts" do
+    assert_equal ChatTools::QueryDatabaseTool, @runner.find_tool("sql")
+    assert_equal ChatTools::LookupUserTool, @runner.find_tool("user")
+    assert_equal ChatTools::ReadModelSchemaTool, @runner.find_tool("schema")
+  end
+
+  test "find_tool returns nil for unknown shortcut" do
+    assert_nil @runner.find_tool("not_a_shortcut")
+  end
+
   # --- Write tool gating ---
 
   test "blocks write tools by default" do
     runner = Gl::ToolRunner.new(user: @admin, allow_writes: false)
     assert_output("", /Write tools disabled/) do
       result = runner.call("set_user_name", { "name" => "Test" })
+      assert_nil result
+    end
+  end
+
+  test "write guard uses resolved tool name not shortcut name" do
+    runner = Gl::ToolRunner.new(user: @admin, allow_writes: false)
+    # find_tool resolves "ingest" → IngestUrlTool (a write tool)
+    runner.stubs(:find_tool).with("ingest").returns(ChatTools::IngestUrlTool)
+
+    assert_output("", /Write tools disabled/) do
+      result = runner.call("ingest", { "url" => "https://example.com" })
       assert_nil result
     end
   end

@@ -12,6 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **ALLOWED_TRANSITIONS updated** — All membership statuses can now transition to "blocked", and "blocked" can restore to any status on unblock. Previously only "applied" and "rejected" could transition to blocked.
 - **Backfill existing blocked users** — Migration syncs membership status to "blocked" for all users who have `blocked_at` set but membership wasn't updated.
 - **Prod DB proxy stale PID fix** — `db:prod:stop` now also kills processes holding the proxy port when the PID file is stale, preventing "address already in use" errors on restart.
+- **CLI alias resolution** — `bin/gl call sql` now resolves shortcuts to their underlying tool names (e.g., `sql` → `query_database`). Error messages hint at the correct shortcut usage.
+- **Corpus search false positives** — `corpus_search` now verifies authorship by fetching each article via Captain's `fetch_article` endpoint. Results split into verified/unverified/rejected sections. Eliminates wire story noise (e.g., 50 AP Trump articles when searching for a Chronicle education reporter).
+
+### Changed
+- **Skill schema reference** — `/journo-extract-all` skill now includes mandatory CLI & schema reference section with correct table names, column names, and CLI usage patterns.
+- **SolidQueue documented** — CLAUDE.md now mentions SolidQueue as the job backend to prevent Sidekiq assumptions.
 
 ## [1.27.22.0] - 2026-03-28
 

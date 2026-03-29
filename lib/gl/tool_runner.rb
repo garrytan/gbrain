@@ -34,17 +34,20 @@ module Gl
     end
 
     def find_tool(name)
-      tool_classes.find { |t| t.name == name }
+      tool_classes.find { |t| t.name == name } || find_by_shortcut(name)
     end
 
     def call(tool_name, input)
       tool_class = find_tool(tool_name)
       unless tool_class
-        $stderr.puts "Unknown tool: #{tool_name}. Run 'bin/gl help' to list available tools."
+        shortcut = Gl::Cli::SHORTCUTS[tool_name]
+        hint = shortcut ? " Hint: '#{tool_name}' is a shortcut for '#{shortcut[:tool]}'." : ""
+        $stderr.puts "Unknown tool: #{tool_name}.#{hint} Run 'bin/gl help' to list available tools."
         return nil
       end
 
-      if !@allow_writes && WRITE_TOOLS.include?(tool_name)
+      resolved_name = tool_class.name
+      if !@allow_writes && WRITE_TOOLS.include?(resolved_name)
         $stderr.puts "Write tools disabled by default. Use --allow-writes to enable."
         return nil
       end
@@ -93,6 +96,12 @@ module Gl
     end
 
     private
+
+    def find_by_shortcut(name)
+      mapping = Gl::Cli::SHORTCUTS[name]
+      return nil unless mapping
+      tool_classes.find { |t| t.name == mapping[:tool] }
+    end
 
     def build_registry
       tools = []

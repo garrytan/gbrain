@@ -95,8 +95,22 @@ module ChatTools
         end
       end
 
+      # Dedup Captain results by URL, then verify authorship via fetch_article
+      if results[:captain].any? && CaptainService.available?
+        authorship = verify_authorship(results[:captain], writer_name)
+        results[:captain_verified] = authorship[:verified]
+        results[:captain_unverified] = authorship[:unverified]
+        results[:captain_rejected] = authorship[:rejected]
+      else
+        results[:captain_verified] = []
+        results[:captain_unverified] = results[:captain]
+        results[:captain_rejected] = 0
+      end
+
       # Check which URLs already exist in our DB
-      all_urls = (results[:captain].map { |r| r[:url] } + results[:exa].map { |r| r[:url] }).compact.uniq
+      all_urls = (results[:captain_verified].map { |r| r[:url] } +
+                  results[:captain_unverified].map { |r| r[:url] } +
+                  results[:exa].map { |r| r[:url] }).compact.uniq
       existing_urls = ContentSource.where(source_url: all_urls.map { |u| ContentSource.canonicalize_url(u) }).pluck(:source_url).to_set
 
       format_results(writer_name, results, existing_urls)
@@ -106,6 +120,34 @@ module ChatTools
     end
 
     private
+
+    def verify_authorship(results, writer_name)
+      verified = []
+      unverified = []
+      rejected = 0
+
+      results.uniq { |r| r[:url] }.each do |r|
+        article = CaptainService.fetch_article(r[:url],
+          caller_name: "corpus_search", caller_context: "author_verify")
+        if article[:author].present? && author_matches?(article[:author], writer_name)
+          verified << r
+        elsif article[:author].blank?
+          unverified << r
+        else
+          rejected += 1
+        end
+      rescue CaptainService::Error
+        unverified << r
+      end
+
+      { verified: verified, unverified: unverified, rejected: rejected }
+    end
+
+    def author_matches?(author_field, writer_name)
+      parts = writer_name.downcase.split
+      normalized = author_field.downcase
+      parts.all? { |part| normalized.include?(part) }
+    end
 
     def resolve_datasets(param)
       return CaptainService::DATASETS.values.uniq if param.blank?
@@ -117,20 +159,34 @@ module ChatTools
     end
 
     def format_results(writer_name, results, existing_urls)
-      captain_count = results[:captain].size
+      verified = results[:captain_verified] || []
+      unverified = results[:captain_unverified] || []
+      rejected = results[:captain_rejected] || 0
       exa_count = results[:exa].size
-      total = captain_count + exa_count
+      total = verified.size + unverified.size + exa_count
 
       output = "## Corpus Search: #{writer_name}\n\n"
-      output << "Found **#{total}** articles (#{captain_count} Captain, #{exa_count} Exa)\n\n"
+      output << "Found **#{total}** articles (#{verified.size} verified, #{unverified.size} unverified, #{exa_count} Exa)"
+      output << " | #{rejected} rejected (different author)\n\n" if rejected > 0
+      output << "\n\n" if rejected == 0
 
       if results[:errors].any?
         output << "**Warnings:** #{results[:errors].join('; ')}\n\n"
       end
 
-      if results[:captain].any?
-        output << "### Captain Results (#{captain_count})\n\n"
-        results[:captain].each do |r|
+      if verified.any?
+        output << "### Verified by #{writer_name} (#{verified.size})\n\n"
+        verified.each do |r|
+          status = existing_urls.include?(ContentSource.canonicalize_url(r[:url])) ? "[IN DB]" : "[NEW]"
+          output << "- #{status} **#{r[:title] || 'Untitled'}** (#{r[:dataset]}, #{r[:date] || 'no date'})\n"
+          output << "  #{r[:url]}\n"
+        end
+        output << "\n"
+      end
+
+      if unverified.any?
+        output << "### Unverified (#{unverified.size})\n\n"
+        unverified.each do |r|
           status = existing_urls.include?(ContentSource.canonicalize_url(r[:url])) ? "[IN DB]" : "[NEW]"
           output << "- #{status} **#{r[:title] || 'Untitled'}** (#{r[:dataset]}, #{r[:date] || 'no date'})\n"
           output << "  #{r[:url]}\n"
@@ -148,7 +204,8 @@ module ChatTools
         output << "\n"
       end
 
-      new_count = (results[:captain] + results[:exa]).count { |r| !existing_urls.include?(ContentSource.canonicalize_url(r[:url])) }
+      all_results = verified + unverified + results[:exa]
+      new_count = all_results.count { |r| !existing_urls.include?(ContentSource.canonicalize_url(r[:url])) }
       output << "**Summary:** #{new_count} new articles to ingest, #{total - new_count} already in DB.\n"
       output
     end
