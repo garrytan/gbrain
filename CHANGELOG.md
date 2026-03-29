@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.23.1] - 2026-03-28
+
+### Added
+- **Backup download speed gate for workspace setup** — `BackupCache.fetch` now accepts `max_download_seconds` to cap how long a backup download can take. Probes S3 with a 1MB range request, estimates throughput, and falls back to the newest cached backup if the download would exceed the limit. `bin/setup-workspace` sets this to 300 seconds (5 minutes) so workspace setup doesn't block indefinitely on slow connections.
+
 ## [1.27.23.0] - 2026-03-29
 
 ### Changed

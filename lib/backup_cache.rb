@@ -25,7 +25,11 @@ module BackupCache
     # Downloads a backup from S3 (or uses cached copy) and places it in local_dir.
     # Returns the local file path ready for pg_restore.
     # Use subdir: "lite" for lite backups (cached separately from full backups).
-    def fetch(s3_client:, bucket:, s3_key:, filename:, local_dir:, subdir: nil)
+    #
+    # Options:
+    #   max_download_seconds: if estimated download time exceeds this, fall back to
+    #                         the most recent cached backup instead. nil = no limit.
+    def fetch(s3_client:, bucket:, s3_key:, filename:, local_dir:, subdir: nil, max_download_seconds: nil)
       target_cache_dir = subdir ? File.join(cache_dir, subdir) : cache_dir
       FileUtils.mkdir_p(target_cache_dir)
       cached_path = File.join(target_cache_dir, filename)
@@ -39,16 +43,29 @@ module BackupCache
         cached_size_mb = (File.size(cached_path) / 1024.0 / 1024.0).round(2)
         puts "[#{timestamp}] Using cached copy: #{cached_path} (#{cached_size_mb} MB)"
       else
-        puts "[#{timestamp}] Downloading #{filename} to cache..."
-        File.open(downloading_path, "wb") do |file|
-          s3_client.get_object(bucket: bucket, key: s3_key) do |chunk|
-            file.write(chunk)
+        # Check if download would be too slow — fall back to newest cached file
+        if max_download_seconds
+          fallback = try_fallback_to_cache(s3_client, bucket, s3_key, target_cache_dir, max_download_seconds)
+          if fallback
+            cached_path = fallback
+            filename = File.basename(fallback)
+            local_path = File.join(local_dir.to_s, filename)
           end
         end
-        File.rename(downloading_path, cached_path)
 
-        cached_size_mb = (File.size(cached_path) / 1024.0 / 1024.0).round(2)
-        puts "[#{timestamp}] Downloaded and cached: #{cached_size_mb} MB"
+        # Download if we didn't fall back
+        unless File.exist?(cached_path)
+          puts "[#{timestamp}] Downloading #{filename} to cache..."
+          File.open(downloading_path, "wb") do |file|
+            s3_client.get_object(bucket: bucket, key: s3_key) do |chunk|
+              file.write(chunk)
+            end
+          end
+          File.rename(downloading_path, cached_path)
+
+          cached_size_mb = (File.size(cached_path) / 1024.0 / 1024.0).round(2)
+          puts "[#{timestamp}] Downloaded and cached: #{cached_size_mb} MB"
+        end
       end
 
       # Hardlink to local workspace tmp/ (instant, zero-copy on same filesystem).
@@ -93,6 +110,43 @@ module BackupCache
     end
 
     private
+
+    # Estimates download time by fetching a small range and measuring throughput.
+    # If estimated time > max_seconds, returns the path of the newest cached file.
+    # Returns nil if no fallback is needed or no cached files exist.
+    def try_fallback_to_cache(s3_client, bucket, s3_key, target_cache_dir, max_seconds)
+      cached_files = Dir.glob(File.join(target_cache_dir, "*.sql")).sort_by { |f| File.mtime(f) }
+      return nil if cached_files.empty?
+
+      begin
+        head = s3_client.head_object(bucket: bucket, key: s3_key)
+        total_bytes = head.content_length
+
+        # Download a 1MB probe to measure speed
+        probe_bytes = 1_048_576
+        probe_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        s3_client.get_object(bucket: bucket, key: s3_key, range: "bytes=0-#{probe_bytes - 1}")
+        probe_elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - probe_start
+
+        bytes_per_sec = probe_bytes / probe_elapsed
+        estimated_seconds = total_bytes / bytes_per_sec
+
+        if estimated_seconds > max_seconds
+          newest = cached_files.last
+          newest_age_hours = ((Time.now - File.mtime(newest)) / 3600.0).round(1)
+          newest_size_mb = (File.size(newest) / 1024.0 / 1024.0).round(2)
+          puts "[#{timestamp}] Download would take ~#{estimated_seconds.round(0)}s (#{(total_bytes / 1024.0 / 1024.0).round(0)} MB at #{(bytes_per_sec / 1024.0 / 1024.0).round(1)} MB/s)"
+          puts "[#{timestamp}] Using cached backup instead: #{File.basename(newest)} (#{newest_size_mb} MB, #{newest_age_hours}h old)"
+          return newest
+        else
+          puts "[#{timestamp}] Download estimated at #{estimated_seconds.round(0)}s — proceeding"
+        end
+      rescue => e
+        puts "[#{timestamp}] Speed check failed (#{e.class}), downloading normally"
+      end
+
+      nil
+    end
 
     def timestamp
       Time.now.strftime("%H:%M:%S")

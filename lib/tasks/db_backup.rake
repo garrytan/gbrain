@@ -206,7 +206,10 @@ namespace :db do
 
       s3_key = "#{prefix}/#{filename}"
 
-      # Download (or use cached copy)
+      # Download (or use cached copy).
+      # When MAX_DOWNLOAD_SECONDS is set, fall back to cached backup if download
+      # would be too slow (e.g. setup-workspace sets this to 300 = 5 minutes).
+      max_dl = ENV["MAX_DOWNLOAD_SECONDS"]&.to_i
       begin
         local_path = BackupCache.fetch(
           s3_client: service.s3_client,
@@ -214,7 +217,8 @@ namespace :db do
           s3_key: s3_key,
           filename: filename,
           local_dir: Rails.root.join("tmp"),
-          subdir: cache_subdir
+          subdir: cache_subdir,
+          max_download_seconds: max_dl
         )
       rescue Aws::S3::Errors::NoSuchKey
         puts "ERROR: Backup not found: #{s3_key}"

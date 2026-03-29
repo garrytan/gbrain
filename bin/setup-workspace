@@ -247,7 +247,7 @@ echo ""
 # ─── Step 7: Restore prod backup ─────────────────────────────
 echo "▶ Step 7: Restoring latest production backup"
 if [ -f config/credentials/production.key ]; then
-  CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]"
+  MAX_DOWNLOAD_SECONDS=300 CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]"
   echo ""
   echo "▶ Step 7b: Running migrations (bring restored DB to current branch)"
   bin/rails db:migrate
