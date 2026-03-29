@@ -30,6 +30,21 @@ class XIngestionJobTest < ActiveSupport::TestCase
     end
   end
 
+  test "accepts string dates from JSON serialization round-trip" do
+    api = XIngestionJobSearchFallbackTest::FakeApiService.new(
+      timeline_tweets: [],
+      search_tweets: []
+    )
+
+    assert_nothing_raised do
+      XIngestionJob.perform_now(@garry.id,
+        since_date: "2026-01-01",
+        until_date: "2026-01-15",
+        api_service: api
+      )
+    end
+  end
+
   test "skip_fetch requires since_date" do
     assert_raises ArgumentError, "skip_fetch: true requires since_date" do
       XIngestionJob.perform_now(@garry.id, skip_fetch: true)

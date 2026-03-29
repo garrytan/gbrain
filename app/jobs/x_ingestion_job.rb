@@ -23,8 +23,8 @@ class XIngestionJob < ApplicationJob
               verbose: false, sequential: false, api_service: nil, rate_limit_retries: 0)
     @verbose = verbose
     @sequential = sequential
-    @since_date = since_date
-    @until_date = until_date || Date.current
+    @since_date = since_date.is_a?(String) ? Date.parse(since_date) : since_date
+    @until_date = (until_date.is_a?(String) ? Date.parse(until_date) : until_date) || Date.current
     @skip_fetch = skip_fetch
     @rate_limit_retries = rate_limit_retries
     setup_file_logging

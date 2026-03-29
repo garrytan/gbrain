@@ -643,6 +643,43 @@ class XPostTest < ActiveSupport::TestCase
     assert_not XPost.eligible.include?(ineligible_post), "Tweet from x_account without writer should not be eligible"
   end
 
+  test "eligible scope includes x_posts from can_become_root_content_source accounts without writer" do
+    contributor = XAccount.create!(username: "contributor_eligible_test", active: true, can_become_root_content_source: true)
+    assert_nil contributor.writer_id
+
+    contributor_post = XPost.create!(
+      tweet_id: "eligible_contributor_test",
+      author_username: "contributor_eligible_test",
+      author_id: "333",
+      text: "Contributor tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: contributor,
+      in_reply_to_id: nil
+    )
+
+    assert XPost.eligible.include?(contributor_post), "Tweet from can_become_root_content_source account should be eligible"
+    assert contributor_post.eligible?, "Instance method should agree"
+  end
+
+  test "eligible scope excludes accounts with neither writer nor can_become_root_content_source" do
+    plain_account = XAccount.create!(username: "plain_eligible_test", active: true, can_become_root_content_source: false)
+    assert_nil plain_account.writer_id
+
+    plain_post = XPost.create!(
+      tweet_id: "ineligible_plain_test",
+      author_username: "plain_eligible_test",
+      author_id: "444",
+      text: "Plain account tweet",
+      tweeted_at: 1.day.ago,
+      raw_api_response: {},
+      x_account: plain_account
+    )
+
+    assert_not XPost.eligible.include?(plain_post), "Tweet from account with neither writer nor flag should not be eligible"
+    assert_not plain_post.eligible?, "Instance method should agree"
+  end
+
   test "eligible scope excludes replies even from writer accounts" do
     garry_account = x_accounts(:garrytan)
 

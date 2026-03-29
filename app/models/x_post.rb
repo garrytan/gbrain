@@ -211,10 +211,10 @@ class XPost < ApplicationRecord
     end
   end
 
-  # Eligible = from a contributing writer's timeline (x_account linked to a writer), not a thread continuation
+  # Eligible = from a root-eligible account (writer linked OR can_become_root_content_source), not a reply
   scope :eligible, -> {
     joins(:x_account)
-      .where.not(x_accounts: { writer_id: nil })
+      .where("x_accounts.writer_id IS NOT NULL OR x_accounts.can_become_root_content_source = true")
       .where(in_reply_to_id: nil)
   }
   scope :for_user, ->(user) { joins(:x_account).where(x_accounts: { writer_id: user.id }) }
@@ -242,7 +242,7 @@ class XPost < ApplicationRecord
   end
 
   def eligible?
-    x_account&.writer_id.present? && in_reply_to_id.nil?
+    (x_account&.writer_id.present? || x_account&.can_become_root_content_source?) && in_reply_to_id.nil?
   end
 
   def repost?
