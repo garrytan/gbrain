@@ -423,22 +423,30 @@ class AccountMergeService
     EmailEvent.where(user_id: source_user.id).update_all(user_id: target_user.id)
 
     # user_emails: two conditional unique indexes
-    # Must handle user_replies FK before deleting duplicate emails
+    # Must handle user_replies FK AND self-referential conversation_id FK before deleting duplicates.
+    # conversation_id references user_emails(id) — other emails in the same thread point to the
+    # root email. If the root is a dupe we're deleting, re-point children to themselves first.
     # 1. [digest_run_id, user_id] WHERE digest_run_id IS NOT NULL
     existing_digest_runs = UserEmail.where(user_id: target_user.id)
       .where.not(digest_run_id: nil).pluck(:digest_run_id)
     if existing_digest_runs.any?
       dupe_email_ids = UserEmail.where(user_id: source_user.id, digest_run_id: existing_digest_runs).pluck(:id)
-      UserReply.where(user_email_id: dupe_email_ids).update_all(user_email_id: nil) if dupe_email_ids.any?
-      UserEmail.where(id: dupe_email_ids).delete_all
+      if dupe_email_ids.any?
+        UserReply.where(user_email_id: dupe_email_ids).update_all(user_email_id: nil)
+        nullify_conversation_references(dupe_email_ids)
+        UserEmail.where(id: dupe_email_ids).delete_all
+      end
     end
     # 2. [event_email_run_id, user_id] WHERE event_email_run_id IS NOT NULL
     existing_event_runs = UserEmail.where(user_id: target_user.id)
       .where.not(event_email_run_id: nil).pluck(:event_email_run_id)
     if existing_event_runs.any?
       dupe_email_ids = UserEmail.where(user_id: source_user.id, event_email_run_id: existing_event_runs).pluck(:id)
-      UserReply.where(user_email_id: dupe_email_ids).update_all(user_email_id: nil) if dupe_email_ids.any?
-      UserEmail.where(id: dupe_email_ids).delete_all
+      if dupe_email_ids.any?
+        UserReply.where(user_email_id: dupe_email_ids).update_all(user_email_id: nil)
+        nullify_conversation_references(dupe_email_ids)
+        UserEmail.where(id: dupe_email_ids).delete_all
+      end
     end
     counts[:user_email] = UserEmail.where(user_id: source_user.id).count
     UserEmail.where(user_id: source_user.id).update_all(user_id: target_user.id)
@@ -567,5 +575,15 @@ class AccountMergeService
 
   def log_phase(phase, message)
     Rails.logger.info "[AccountMerge] Phase #{phase}: #{message} (user##{source_user.id} → user##{target_user.id})"
+  end
+
+  # Re-point conversation_id self-references before deleting emails.
+  # Emails in the same conversation thread point to the root email via conversation_id.
+  # If the root is being deleted, set each child's conversation_id to its own id (making it a new root).
+  def nullify_conversation_references(email_ids)
+    UserEmail.where(conversation_id: email_ids).where.not(id: email_ids)
+      .update_all(Arel.sql("conversation_id = id"))
+    UserReply.where(conversation_id: email_ids)
+      .update_all(conversation_id: nil)
   end
 end

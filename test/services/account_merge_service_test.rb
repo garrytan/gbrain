@@ -366,6 +366,30 @@ class AccountMergeServiceTest < ActiveSupport::TestCase
     assert UserEmail.exists?(user_id: @target.id, email_type: "outreach")
   end
 
+  test "user_emails dedup handles conversation_id self-referential FK" do
+    digest_run = digest_runs(:sent_run)
+
+    # Target has a digest email for this run
+    UserEmail.create!(user: @target, email_type: "digest", status: "sent", digest_run: digest_run)
+
+    # Source has a digest email for the same run (will be a dupe) — this is the conversation root
+    source_root = UserEmail.create!(user: @source, email_type: "digest", status: "sent", digest_run: digest_run)
+    # After create callback sets conversation_id = id, so source_root is its own conversation root
+
+    # Source has a follow-up email in the same conversation thread (conversation_id points to root)
+    followup = UserEmail.create!(user: @source, email_type: "outreach", status: "pending")
+    followup.update_column(:conversation_id, source_root.id)
+
+    # This should not raise PG::ForeignKeyViolation
+    build_service.execute!
+
+    assert_equal 0, UserEmail.where(user_id: @source.id).count
+    # The follow-up should have been re-rooted to itself since its original root was deleted
+    followup.reload
+    assert_equal followup.id, followup.conversation_id
+    assert_equal @target.id, followup.user_id
+  end
+
   # ─── Phase 4: Bulk transfer ────────────────────────────────
 
   test "bulk transfers comments" do
