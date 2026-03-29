@@ -7,12 +7,12 @@ class Membership < ApplicationRecord
   # == Status Lifecycle ==
   # draft → applied (user submits application)
   # applied → approved (admin approves) | rejected | draft (edit) | archived | blocked
-  # approved → active (Stripe payment completes) | applied (admin reverts)
-  # active → expired (Stripe lapses)
+  # approved → active (Stripe payment completes) | applied (admin reverts) | blocked
+  # active → expired (Stripe lapses) | blocked
   # rejected → applied (user re-applies) | blocked
-  # expired → active (user re-pays)
-  # archived → applied (user re-applies)
-  # blocked → (terminal, no transitions out)
+  # expired → active (user re-pays) | blocked
+  # archived → applied (user re-applies) | blocked
+  # blocked → restored to status_before_block on unblock (any status)
   #
   # == Key Columns ==
   # user_id: FK → User. One membership per user.
@@ -50,6 +50,8 @@ class Membership < ApplicationRecord
   # outreach_conversation_id: FK → ChatConversation, nullable. The outreach chat thread.
   # ping_sent_at: Timestamp. When last outreach ping was sent.
   # last_activity_at: Timestamp. Most recent activity by this member.
+  # status_before_block: String, nullable. Stores the membership status before blocking
+  #   so unblock can restore it. Set by block!, cleared by restore_from_block!.
   #
   # == Quirks ==
   # - User.verified? delegates to membership.active? — no boolean on users
@@ -57,7 +59,7 @@ class Membership < ApplicationRecord
   # - membership_version is set at creation, cannot change mid-stream
   # - Essay validations (80 char min) are CONDITIONAL: skip if draft?, activation_source present, or conversational_onboarding?
   # - extracted_profile_data has TWO formats — always use safe_extracted_profile_data
-  # - blocked is terminal — no transitions out of blocked
+  # - blocked can be restored via restore_from_block! (uses status_before_block)
   #
   # == Non-Standard FKs ==
   # approved_by_id → User (the admin who approved this application)
@@ -142,8 +144,14 @@ class Membership < ApplicationRecord
       # Cancel any pending outreach emails before blocking (keep records for audit trail)
       user.user_emails.where(email_type: "outreach", status: %w[generating generated approved])
         .update_all(status: "cancelled")
+      self.status_before_block = status unless status == "blocked"
       update!(status: "blocked", last_activity_at: Time.current)
     end
+  end
+
+  def restore_from_block!
+    restore_to = status_before_block || "applied"
+    update!(status: restore_to, status_before_block: nil, last_activity_at: Time.current)
   end
 
   def unreject!
@@ -283,12 +291,12 @@ class Membership < ApplicationRecord
   ALLOWED_TRANSITIONS = {
     "draft" => %w[applied],
     "applied" => %w[approved rejected draft archived blocked],
-    "approved" => %w[active applied],
-    "active" => %w[expired],
+    "approved" => %w[active applied blocked],
+    "active" => %w[expired blocked],
     "rejected" => %w[applied blocked],
-    "expired" => %w[active],
-    "archived" => %w[applied],
-    "blocked" => %w[]
+    "expired" => %w[active blocked],
+    "archived" => %w[applied blocked],
+    "blocked" => %w[draft applied approved active expired archived]
   }.freeze
 
   def status_cannot_regress

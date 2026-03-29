@@ -436,4 +436,69 @@ class UserTest < ActiveSupport::TestCase
     user.membership.update_columns(status: "rejected")
     refute_includes User.eligible_for_byline.to_a, user
   end
+
+  # ─── member? + blocked ─────────────────────────────────────
+
+  test "member? returns false when user is blocked with active membership" do
+    user = users(:verified_user)
+    assert user.member?, "precondition: user should be a member"
+
+    user.block!(by: users(:admin_user))
+    assert_not user.member?
+  end
+
+  test "member? returns false when user is blocked with approved membership" do
+    user = users(:verified_user)
+    user.membership.update_columns(status: "approved", activated_at: nil)
+    assert user.member?, "precondition: approved user should be a member"
+
+    user.block!(by: users(:admin_user))
+    assert_not user.member?
+  end
+
+  test "member? returns true again after unblocking" do
+    user = users(:verified_user)
+    user.block!(by: users(:admin_user))
+    assert_not user.member?
+
+    user.unblock!
+    assert user.member?
+  end
+
+  # ─── block! / unblock! membership sync ─────────────────────
+
+  test "block! syncs membership to blocked and stores status_before_block" do
+    user = users(:verified_user)
+    assert_equal "active", user.membership.status
+
+    user.block!(by: users(:admin_user))
+    user.membership.reload
+    assert_equal "blocked", user.membership.status
+    assert_equal "active", user.membership.status_before_block
+  end
+
+  test "unblock! restores membership to status_before_block" do
+    user = users(:verified_user)
+    user.block!(by: users(:admin_user))
+    assert_equal "blocked", user.membership.reload.status
+
+    user.unblock!
+    user.membership.reload
+    assert_equal "active", user.membership.status
+    assert_nil user.membership.status_before_block
+  end
+
+  test "block! on user with no membership does not crash" do
+    user = users(:one) # no membership
+    assert_nil user.membership
+    assert_nothing_raised { user.block!(by: users(:admin_user)) }
+    assert user.blocked?
+  end
+
+  test "unblock! on user with no membership does not crash" do
+    user = users(:one)
+    user.update!(blocked_at: Time.current, blocked_by: users(:admin_user))
+    assert_nothing_raised { user.unblock! }
+    assert_not user.blocked?
+  end
 end

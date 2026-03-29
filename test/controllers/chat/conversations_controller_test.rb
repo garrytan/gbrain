@@ -407,6 +407,19 @@ module Chat
       assert_response :forbidden
     end
 
+    # ─── blocked user rejection ───────────────────────
+
+    test "blocked user with active membership is rejected from chat" do
+      @user.block!(by: users(:admin_user))
+
+      # Session was destroyed by block!, so sign in again to test require_member
+      sign_in_as(@user)
+      get chat_conversations_path
+
+      # resume_session destroys the session for blocked users, redirecting to login
+      assert_response :redirect
+    end
+
     private
 
     def sign_out

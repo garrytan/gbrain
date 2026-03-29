@@ -1518,12 +1518,14 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :redirect
   end
 
-  test "block returns 422 for invalid transition" do
+  test "block works from active status" do
     @membership.approve!
     @membership.update_column(:status, "active")
 
     post block_admin_membership_path(@membership), as: :json
-    assert_response :unprocessable_entity
+    assert_response :success
+    assert_equal "blocked", @membership.reload.status
+    assert_equal "active", @membership.status_before_block
   end
 
   # ============================================

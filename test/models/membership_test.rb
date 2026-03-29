@@ -423,4 +423,49 @@ class MembershipTest < ActiveSupport::TestCase
   ensure
     flag&.update!(enabled: false)
   end
+
+  # ─── block! / restore_from_block! transitions ─────────────
+
+  test "approved to blocked transition works" do
+    membership = memberships(:verified_user_membership)
+    membership.update_columns(status: "approved", activated_at: nil)
+    membership.block!
+    assert_equal "blocked", membership.status
+    assert_equal "approved", membership.status_before_block
+  end
+
+  test "active to blocked transition works" do
+    membership = memberships(:verified_user_membership)
+    assert_equal "active", membership.status
+    membership.block!
+    assert_equal "blocked", membership.status
+    assert_equal "active", membership.status_before_block
+  end
+
+  test "restore_from_block restores pre-block status" do
+    membership = memberships(:verified_user_membership)
+    membership.block!
+    assert_equal "blocked", membership.status
+
+    membership.restore_from_block!
+    assert_equal "active", membership.status
+    assert_nil membership.status_before_block
+  end
+
+  test "re-blocking does not overwrite status_before_block" do
+    membership = memberships(:verified_user_membership)
+    membership.block!
+    assert_equal "active", membership.status_before_block
+
+    # Calling block! again when already blocked should not overwrite
+    membership.block!
+    assert_equal "active", membership.status_before_block
+  end
+
+  test "restore_from_block defaults to applied when status_before_block is nil" do
+    membership = memberships(:verified_user_membership)
+    membership.update_columns(status: "blocked", status_before_block: nil)
+    membership.restore_from_block!
+    assert_equal "applied", membership.status
+  end
 end

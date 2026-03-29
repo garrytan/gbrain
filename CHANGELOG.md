@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.23.0] - 2026-03-29
+
+### Fixed
+- **Blocked users bypass `require_member` gate** — `User#member?` now returns false when the user is blocked, closing a defense-in-depth gap where a blocked user with an active/approved membership could theoretically pass `require_member` checks on chat, comments, meetings, and action groups.
+- **Blocking a user now syncs membership status** — `User#block!` transitions the membership to "blocked" and stores the pre-block status in `status_before_block`. `User#unblock!` restores the original status. Previously, blocked users' memberships showed "approved" or "active" in the admin UI.
+- **ALLOWED_TRANSITIONS updated** — All membership statuses can now transition to "blocked", and "blocked" can restore to any status on unblock. Previously only "applied" and "rejected" could transition to blocked.
+- **Backfill existing blocked users** — Migration syncs membership status to "blocked" for all users who have `blocked_at` set but membership wasn't updated.
+- **Prod DB proxy stale PID fix** — `db:prod:stop` now also kills processes holding the proxy port when the PID file is stale, preventing "address already in use" errors on restart.
+
 ## [1.27.22.0] - 2026-03-28
 
 ### Changed

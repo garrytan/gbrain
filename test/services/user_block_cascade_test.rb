@@ -241,4 +241,25 @@ class UserBlockCascadeTest < ActiveSupport::TestCase
     assert_equal "unblock_user", event.action
     assert_equal user.id, event.target_id
   end
+
+  # ─── membership sync ─────────────────────────────────────
+
+  test "block syncs membership status to blocked" do
+    user = users(:verified_user)
+    assert_equal "active", user.membership.status
+
+    UserBlockCascade.new(user, blocked_by: @admin).block
+    assert_equal "blocked", user.membership.reload.status
+    assert_equal "active", user.membership.status_before_block
+  end
+
+  test "unblock restores membership status from status_before_block" do
+    user = users(:verified_user)
+    UserBlockCascade.new(user, blocked_by: @admin).block
+    assert_equal "blocked", user.membership.reload.status
+
+    UserBlockCascade.new(user, blocked_by: @admin).unblock
+    assert_equal "active", user.membership.reload.status
+    assert_nil user.membership.status_before_block
+  end
 end

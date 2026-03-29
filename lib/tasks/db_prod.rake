@@ -126,6 +126,24 @@ namespace :db do
         # Process already gone
       end
       File.delete(PID_FILE) if File.exist?(PID_FILE)
+
+      # Also kill anything still holding the port (stale PID file may have missed the real process)
+      port_pid = `lsof -ti:#{PROXY_PORT} 2>/dev/null`.strip
+      unless port_pid.empty?
+        port_pid.lines.each do |line|
+          real_pid = line.strip.to_i
+          next if real_pid == pid # already tried this one
+          puts "Killing leftover process on port #{PROXY_PORT} (PID: #{real_pid})..."
+          begin
+            Process.kill("TERM", real_pid)
+            sleep 0.5
+            Process.kill("KILL", real_pid) if process_running?(real_pid)
+          rescue Errno::ESRCH
+            # already gone
+          end
+        end
+      end
+
       puts "Proxy stopped."
     end
 

@@ -233,7 +233,7 @@ class User < ApplicationRecord
   end
 
   def member?
-    membership&.active? || membership&.approved?
+    !blocked? && (membership&.active? || membership&.approved?)
   end
 
   def pending_review?
@@ -262,11 +262,13 @@ class User < ApplicationRecord
 
   def block!(by:)
     update!(blocked_at: Time.current, blocked_by: by)
+    membership&.block!
     sessions.destroy_all
   end
 
   def unblock!
     update!(blocked_at: nil, blocked_by: nil)
+    membership&.restore_from_block!
   end
 
 
