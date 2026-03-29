@@ -14,8 +14,8 @@
 #   EVAL_VERBOSE=1 bin/test-lane --eval test/evals/...  # Verbose eval
 #
 # Lane architecture:
-#   Lane A: INSTANCE=${BASE}_a → garryslist_test_${BASE}_a-{0..7}
-#   Lane B: INSTANCE=${BASE}_b → garryslist_test_${BASE}_b-{0..7}
+#   Lane A: INSTANCE=${BASE}_a → garryslist_test_${BASE}_a-{0..15}
+#   Lane B: INSTANCE=${BASE}_b → garryslist_test_${BASE}_b-{0..15}
 #   Locks:  tmp/test_lanes/lane_{a,b}/ (dirs with pid, test_pid, heartbeat)
 #
 # Heartbeat: each test touches lock_dir/heartbeat via after_teardown hook in

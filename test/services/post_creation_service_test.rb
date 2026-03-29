@@ -42,9 +42,9 @@ class PostCreationServiceTest < ActiveSupport::TestCase
     assert_no_enqueued_jobs(only: PostReingestJob)
   end
 
-  test "no-URL prompt uses standard thinking mode by default" do
+  test "no-URL prompt uses max_thinking by default" do
     PostRegenerationJob.unstub(:perform_later)
-    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "standard", skip_discovery: false).once
+    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "max_thinking", skip_discovery: false).once
 
     PostCreationService.new(prompt: "Write about housing", author: @author).create!
   end
@@ -199,9 +199,9 @@ class PostCreationServiceTest < ActiveSupport::TestCase
 
   # ─── Tier defaults ──────────────────────────────────────────
 
-  test "defaults to quick tier" do
+  test "defaults to max_thinking" do
     PostRegenerationJob.unstub(:perform_later)
-    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "standard", skip_discovery: false).once
+    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "max_thinking", skip_discovery: false).once
 
     PostCreationService.new(prompt: "Write about housing", author: @author).create!
   end
@@ -210,14 +210,14 @@ class PostCreationServiceTest < ActiveSupport::TestCase
 
   test "skip_discovery forwarded to RegenerationJob for no-URL prompt" do
     PostRegenerationJob.unstub(:perform_later)
-    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "standard", skip_discovery: true).once
+    PostRegenerationJob.expects(:perform_later).with(anything, thinking_mode: "max_thinking", skip_discovery: true).once
 
     PostCreationService.new(prompt: "Write about housing", author: @author, skip_discovery: true).create!
   end
 
   test "skip_discovery forwarded to ReingestJob for URL prompt" do
     PostReingestJob.unstub(:perform_later)
-    PostReingestJob.expects(:perform_later).with(anything, thinking_mode: "standard", skip_discovery: true).once
+    PostReingestJob.expects(:perform_later).with(anything, thinking_mode: "max_thinking", skip_discovery: true).once
 
     PostCreationService.new(prompt: "Write about housing https://example.com/article", author: @author, skip_discovery: true).create!
   end

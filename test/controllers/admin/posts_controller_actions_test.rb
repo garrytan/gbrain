@@ -344,7 +344,7 @@ class Admin::PostsControllerActionsTest < ActionDispatch::IntegrationTest
   test "regenerate enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Regen Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostRegenerationJob, args: [post_with_bundle.id, { thinking_mode: "standard", synthesis: false, chain_next: nil, skip_discovery: false, revise: false }]) do
+    assert_enqueued_with(job: PostRegenerationJob, args: [post_with_bundle.id, { thinking_mode: "max_thinking", synthesis: false, chain_next: nil, skip_discovery: false, revise: false }]) do
       post regenerate_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 
@@ -386,7 +386,7 @@ class Admin::PostsControllerActionsTest < ActionDispatch::IntegrationTest
   test "reingest enqueues job and returns turbo stream" do
     post_with_bundle = create_post_with_bundle("Reingest Turbo", generation_status: "generated")
 
-    assert_enqueued_with(job: PostReingestJob, args: [post_with_bundle.id, { thinking_mode: "standard", synthesis: false, chain_next: nil, skip_discovery: false, revise: false }]) do
+    assert_enqueued_with(job: PostReingestJob, args: [post_with_bundle.id, { thinking_mode: "max_thinking", synthesis: false, chain_next: nil, skip_discovery: false, revise: false }]) do
       post reingest_admin_post_path(post_with_bundle), as: :turbo_stream
     end
 

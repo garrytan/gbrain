@@ -54,6 +54,15 @@ if ENV["PROMPT_EVAL"] == "1"
 
     next if all_results.empty?
 
+    # Dedup by test name — keep only the latest result per case.
+    # Defense against stale partials that survived cleanup.
+    seen = {}
+    all_results.each { |r| seen[r["name"]] = r }
+    if all_results.size != seen.size
+      $stdout.puts "[EVAL] Deduped results: #{all_results.size} → #{seen.size} (#{all_results.size - seen.size} stale duplicates removed)"
+    end
+    all_results = seen.values
+
     # Build merged summary
     prompt_source = File.read(Rails.root.join("app/services/post_generation_service.rb"))
     prompt_sha = Digest::SHA256.hexdigest(prompt_source)[0..7]
@@ -127,8 +136,9 @@ if ENV["PROMPT_EVAL"] == "1"
       puts "\n[EVAL RESULTS] S3 upload failed (non-fatal): #{e.message}"
     end
 
-    # Clean up partials
+    # Clean up partials + progress log
     FileUtils.rm_rf(partials_dir)
+    FileUtils.rm_f(Rails.root.join("tmp/.eval_progress.log"))
   end
 end
 
@@ -143,10 +153,10 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
   # Force immediate output (no buffering) so progress is visible in real-time
   $stdout.sync = true
 
-  # Post generation uses Opus (slow calls) and writes ActionText rich_texts on save.
-  # Too many parallel workers cause PG deadlocks on action_text_rich_texts inserts.
-  # 3 workers keeps API saturated without DB contention.
-  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 3).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
+  # Post generation uses Opus (slow calls). Each worker has its own database
+  # (Rails creates garryslist_test_${INSTANCE}-{0..15} on fork), so no cross-worker
+  # PG contention. 16 workers saturates the Anthropic API for faster eval runs.
+  parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 16).to_i, threshold: 0)
 
   # Map bundle IDs to fixture names for legacy bundle_id references
   # All tests should preferably use fixture_name directly
@@ -167,13 +177,68 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
       skip "Set PROMPT_EVAL=1 to run post generation evaluation tests (costs money - real API calls)"
     end
   else
-    # Class-level state for result aggregation
+    # Class-level state for result aggregation + progress tracking
     @@results = []
     @@start_time = nil
+    @@worker_start_time = nil
+    @@worker_cases_done = 0
+    @@worker_id = nil
+
+    # ─── Startup banner (runs once in parent before fork) ───
+    cache_status = EvalCache.check_cache_validity(
+      "post_generation/#{PostGenerationEvalRunner.eval_tier}",
+      PostGenerationEvalRunner::PROMPT_SOURCE_FILES
+    )
+    worker_count = ENV.fetch("PARALLEL_WORKERS", 16).to_i
+    tier_label = PostGenerationEvalRunner.eval_tier
+    case_count = PostGenerationEvalRunner.load_all_cases(
+      Rails.root.join("test/evals/cases/post_generation")
+    ).size
+
+    $stdout.puts ""
+    $stdout.puts "┌─────────────────────────────────────────────────────┐"
+    $stdout.puts "│ EVAL: post_generation                               │"
+    $stdout.puts "│ Cases: %-3d | Workers: %-2d | Tier: %-17s│" % [case_count, worker_count, tier_label]
+    case cache_status[:valid]
+    when true
+      $stdout.puts "│ Cache: VALID                                        │"
+    when false
+      $stdout.puts "│ Cache: STALE — %-2d source files changed              │" % cache_status[:changed_files].size
+      cache_status[:changed_files].each do |f|
+        basename = File.basename(f)
+        $stdout.puts "│   Δ %-48s│" % basename
+      end
+    else
+      $stdout.puts "│ Cache: UNKNOWN (first run or no manifest)           │"
+    end
+    # Time estimate: per-case minutes by tier, adjusted for workers and cache
+    per_case_min = { "quick" => 2, "lfg" => 5, "mega" => 8, "revise" => 6, "agent" => 5 }
+    uncached = cache_status[:valid] == true ? 0 : case_count
+    est_min = (uncached * per_case_min.fetch(tier_label, 3).to_f / worker_count).ceil
+    $stdout.puts "│ Est: ~%-2d min (%d uncached * ~%dmin / %d workers)     │" % [est_min, uncached, per_case_min.fetch(tier_label, 3), worker_count]
+    $stdout.puts "└─────────────────────────────────────────────────────┘"
+    $stdout.puts ""
+    $stdout.flush
+
+    # Clean up stale partials from previous runs BEFORE workers fork.
+    # Without this, leftover worker_*.json files get merged with new results,
+    # producing duplicate entries (e.g., 54 results for 39 test cases).
+    stale_partials = Rails.root.join("tmp/.eval_partials/post_gen")
+    if Dir.exist?(stale_partials)
+      stale_count = Dir.glob(stale_partials.join("*.json")).size
+      if stale_count > 0
+        $stdout.puts "[EVAL] Cleaning #{stale_count} stale partial files from previous run"
+        $stdout.flush
+      end
+      FileUtils.rm_rf(stale_partials)
+    end
 
     setup do
       @@start_time ||= Time.current
+      @@worker_start_time ||= Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      @@worker_id ||= Process.pid
       @@config_printed ||= (EvalCache.print_config_banner; true)
+      @case_start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
     teardown do
@@ -181,6 +246,24 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
       # Each worker writes to its own PID-named file, so the final teardown
       # captures all results accumulated by that worker.
       write_worker_partial if @@results.any?
+
+      # Worker-side progress logging — print after each case completes
+      if @@worker_start_time && @current_case_name
+        @@worker_cases_done += 1
+        elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - @@worker_start_time
+        duration = @case_start_time ? (Process.clock_gettime(Process::CLOCK_MONOTONIC) - @case_start_time) : 0
+        cost = EvalCostTracker.case_cost
+        status = @eval_passed.nil? ? "????" : (@eval_passed ? "PASS" : "FAIL")
+        elapsed_str = "%dm%02ds" % [elapsed / 60, elapsed % 60]
+        line = "[EVAL #{elapsed_str}] #{status} #{@current_case_name} (#{"%.1f" % duration}s, $#{"%.2f" % cost}) [worker #{@@worker_id}: #{@@worker_cases_done} done]"
+        $stdout.puts line
+        $stdout.flush
+
+        # File-based progress — readable via `tail -f tmp/.eval_progress.log`
+        # even when stdout is buffered by script -q
+        progress_file = Rails.root.join("tmp/.eval_progress.log")
+        File.open(progress_file, "a") { |f| f.puts line }
+      end
     end
 
     # Dynamically define tests from YAML files
@@ -205,6 +288,8 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
     private
 
     def run_post_generation_eval(test_case)
+      @current_case_name = test_case["name"]
+      @eval_passed = nil
       EvalCache.maybe_clear!
       cache_enabled = EvalCache.enabled?
 
@@ -250,6 +335,7 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
       @@results << result.to_h
 
       if result.passed
+        @eval_passed = true
         puts "  [PASS] Completed in #{elapsed}s"
         puts "  Title: #{result.post&.title&.truncate(60)}"
         puts "  Judge scores: #{format_judge_scores(result.judge_scores)}" if result.judge_scores
@@ -264,6 +350,7 @@ class PostGenerationEvalTest < ActiveSupport::TestCase
           end
         end.join("\n")
 
+        @eval_passed = false
         puts "  [FAIL] Completed in #{elapsed}s"
         puts "-" * 70
 

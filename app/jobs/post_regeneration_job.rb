@@ -58,10 +58,8 @@ class PostRegenerationJob < ApplicationJob
       PostReviseService::REVISE_TIMEOUT
     elsif @synthesis
       SYNTHESIS_TIMEOUT
-    elsif @thinking_mode == :max_thinking
-      MAX_THINKING_TIMEOUT
     else
-      STANDARD_TIMEOUT
+      MAX_THINKING_TIMEOUT  # All jobs use Opus+thinking now
     end
     soft_deadline = Time.current + timeout - 30.seconds  # Cooperative check fires before hard timeout
 

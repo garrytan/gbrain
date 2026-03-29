@@ -153,15 +153,13 @@ class PostResearchServiceTest < ActiveSupport::TestCase
     assert_includes required, "outline"
   end
 
-  test "uses 16384 max_tokens for standard mode" do
-    # Standard mode should use 16384 (previously 8192, caused truncation on evidence-rich bundles)
+  test "uses 32768 max_tokens for all research (adaptive thinking)" do
+    # All research now uses 32768 with adaptive thinking (previously 8192 for standard, caused truncation)
     service = PostResearchService.new(@bundle, thinking_mode: :standard)
-    # The max_tokens is set inside the agentic loop — verify via the code constant
-    # by checking that the service is configured for standard mode
     assert_equal :standard, service.instance_variable_get(:@thinking_mode)
     # Verify the actual value is no longer 8192 by checking the source
     source = File.read(Rails.root.join("app/services/post_research_service.rb"))
-    refute_includes source, "max_tokens: 8192", "PostResearchService still uses 8192 — must be 16384"
+    refute_includes source, "max_tokens: 8192", "PostResearchService still uses 8192 — must be 32768"
   end
 
   # ─────────────────────────────────────────────────────────
@@ -874,15 +872,15 @@ class PostResearchServiceTest < ActiveSupport::TestCase
   # thinking_mode branching in LLM params
   # ─────────────────────────────────────────────────────────
 
-  test "standard thinking_mode sends no thinking params" do
+  test "standard thinking_mode still sends adaptive thinking (all research uses thinking)" do
     mock_llm = mock("llm")
     service = PostResearchService.new(@bundle, llm: mock_llm, thinking_mode: :standard)
 
-    # Standard mode: no thinking, max_tokens 16384
+    # All research now uses adaptive thinking regardless of thinking_mode
     captured_params = nil
     mock_llm.expects(:chat).with { |params|
       captured_params = params
-      params[:max_tokens] == 16384
+      params[:max_tokens] == 32768
     }.returns({
       content: "",
       tool_use: [{
@@ -895,9 +893,9 @@ class PostResearchServiceTest < ActiveSupport::TestCase
 
     service.research!
 
-    # Verify thinking and effort are NOT passed in standard mode
-    refute captured_params.key?(:thinking), "Standard mode should not send thinking params"
-    refute captured_params.key?(:effort), "Standard mode should not send effort param"
+    # All research uses adaptive thinking now
+    assert_equal({ type: "adaptive" }, captured_params[:thinking])
+    assert_equal 32768, captured_params[:max_tokens]
   end
 
   test "max_thinking mode sends adaptive thinking with high effort (not max) for research" do

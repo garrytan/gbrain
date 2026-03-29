@@ -30,6 +30,7 @@ class PostReviseService
     @post = post
     @bundle = post.content_bundle
     @thinking_mode = :max_thinking  # Revise always uses Opus
+    @thinking_strategy = ThinkingStrategy.deep
     @deadline = deadline
     model = AnthropicAdapter::MODEL_OPUS
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: model))

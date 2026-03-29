@@ -6,7 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.27.23.0] - 2026-03-29
 
+### Changed
+- **Always use Opus for post generation** — All post writing (Phase 2) now uses Opus with adaptive thinking. ThinkingStrategy value object encapsulates model config with auto-detection of when deep thinking is needed (synthesis, sensitive topics, satire, long-form, contradictory sources). Removes Sonnet/Opus branching from 9 files.
+- **Eval quick tier stays on Sonnet** — Production uses Opus, but eval iteration uses Sonnet for speed (~3 min per case vs ~75 min with Opus).
+
+### Added
+- **ThinkingStrategy value object** — `app/services/thinking_strategy.rb` with 3 presets (quick/standard/deep) and auto-detection from Phase 1 research output. 241-line test suite.
+- **Eval observability** — Startup banner (cases/workers/tier/cache status), per-case progress log to `tmp/.eval_progress.log`, cost tracking per case, cache validity checking with per-file SHA manifests.
+- **Eval result deduplication** — Cleans stale partials before worker fork to prevent duplicate results in JSON output.
+
 ### Fixed
+- **Eval parallelism** — Bumped post gen eval workers from 3 to 16, other eval suites from 3 to 8. Added deadlock retry for parallel Post creation safety.
 - **Blocked users bypass `require_member` gate** — `User#member?` now returns false when the user is blocked, closing a defense-in-depth gap where a blocked user with an active/approved membership could theoretically pass `require_member` checks on chat, comments, meetings, and action groups.
 - **Blocking a user now syncs membership status** — `User#block!` transitions the membership to "blocked" and stores the pre-block status in `status_before_block`. `User#unblock!` restores the original status. Previously, blocked users' memberships showed "approved" or "active" in the admin UI.
 - **ALLOWED_TRANSITIONS updated** — All membership statuses can now transition to "blocked", and "blocked" can restore to any status on unblock. Previously only "applied" and "rejected" could transition to blocked.

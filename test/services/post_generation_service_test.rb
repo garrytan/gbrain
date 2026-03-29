@@ -397,7 +397,7 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
-  # Model selection: thinking_mode → model
+  # Model selection: Opus for max_thinking, Sonnet for standard
   # ─────────────────────────────────────────────────────────
 
   test "default thinking_mode creates LlmClient with MODEL_SONNET" do

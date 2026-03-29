@@ -104,22 +104,16 @@ class PostResearchService
       end
 
       start_time = Time.current
-      # Branch LLM params on thinking_mode:
-      #   :standard     → no thinking, max_tokens 16384 (fast triage)
-      #   :max_thinking → adaptive thinking + effort high (default), max_tokens 32768
-      #     Research uses high effort (not max) — tool-heavy agentic loop benefits
-      #     from thinking but doesn't need unbounded depth. Max effort is reserved
-      #     for the writing phase where quality matters most.
+      # All research uses adaptive thinking — Opus benefits from thinking on
+      # tool-heavy agentic loops. Research uses high effort (not max) to avoid
+      # unbounded depth. Max effort is reserved for the writing phase.
       llm_params = {
         messages: messages,
         system: sys_prompt,
         tools: tool_definitions,
-        max_tokens: 16384
+        thinking: { type: "adaptive" },
+        max_tokens: 32768
       }
-      if @thinking_mode == :max_thinking
-        llm_params[:thinking] = { type: "adaptive" }
-        llm_params[:max_tokens] = 32768
-      end
 
       # OPTIMIZATION: On final iteration, force complete_research and drop thinking.
       # The research is done — the model just needs to organize findings into structured output.

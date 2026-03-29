@@ -65,6 +65,6 @@ class PostGenerationEvalRunnerTest < ActiveSupport::TestCase
     ENV["EVAL_TIER"] = "gpt4"
     error = assert_raises(RuntimeError) { PostGenerationEvalRunner.eval_tier }
     assert_match(/Invalid EVAL_TIER=gpt4/, error.message)
-    assert_match(/quick, lfg, mega/, error.message)
+    assert_match(/quick, lfg, mega, revise, agent/, error.message)
   end
 end

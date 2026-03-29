@@ -94,8 +94,7 @@ class PostReingestJob < ApplicationJob
 
     @post.update!(generation_status: "reingesting")
 
-    timeout = @synthesis ? SYNTHESIS_TIMEOUT :
-              @thinking_mode == :max_thinking ? MAX_THINKING_TIMEOUT : STANDARD_TIMEOUT
+    timeout = @synthesis ? SYNTHESIS_TIMEOUT : MAX_THINKING_TIMEOUT  # All jobs use Opus+thinking now
     @soft_deadline = Time.current + timeout - 30.seconds  # Cooperative check fires before hard timeout
     Timeout.timeout(timeout, JobTimeout) do
       @current_step = :process_pending

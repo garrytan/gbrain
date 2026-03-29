@@ -158,6 +158,7 @@ class PostGenerationEvalRunner
     "app/services/concerns/article_content_cleaner.rb",
     "app/services/concerns/post_generation_core.rb",
     "app/services/concerns/research_briefing_concern.rb",
+    "app/services/thinking_strategy.rb",
     "app/services/research_briefing_service.rb",
     "config/constants.yml",
     "app/services/web_search_service.rb",
@@ -178,18 +179,18 @@ class PostGenerationEvalRunner
   # Tier config for eval runs. Mirrors posts_controller.rb:333-335 exactly.
   # Override: EVAL_TIER=lfg or EVAL_TIER=mega
   #
-  #   EVAL_TIER  thinking_mode    LLM model (Phase 2)     synthesis?
-  #   ─────────  ─────────────    ────────────────────     ──────────
-  #   quick      :standard        claude-sonnet-4-6        no
-  #   lfg        :max_thinking    claude-opus-4-6          no
-  #   mega       :max_thinking    claude-opus-4-6          yes
+  #   EVAL_TIER  thinking_mode    LLM model (Phase 2)     synthesis?    thinking_strategy
+  #   ─────────  ─────────────    ────────────────────     ──────────    ─────────────────
+  #   quick      :standard        claude-sonnet-4-6        no            :quick (no thinking)
+  #   lfg        :max_thinking    claude-opus-4-6          no            :standard (adaptive)
+  #   mega       :max_thinking    claude-opus-4-6          yes           :standard (adaptive)
   #
   TIER_CONFIG = {
-    "quick"  => { thinking_mode: :standard, synthesis: false },
-    "lfg"    => { thinking_mode: :max_thinking, synthesis: false },
-    "mega"   => { thinking_mode: :max_thinking, synthesis: true },
-    "revise" => { thinking_mode: :max_thinking, synthesis: false, revise: true },
-    "agent"  => { thinking_mode: :max_thinking, synthesis: false, agent: true }
+    "quick"  => { thinking_mode: :standard, synthesis: false, thinking_strategy: :quick },
+    "lfg"    => { thinking_mode: :max_thinking, synthesis: false, thinking_strategy: :standard },
+    "mega"   => { thinking_mode: :max_thinking, synthesis: true, thinking_strategy: :standard },
+    "revise" => { thinking_mode: :max_thinking, synthesis: false, revise: true, thinking_strategy: :deep },
+    "agent"  => { thinking_mode: :max_thinking, synthesis: false, agent: true, thinking_strategy: :standard }
   }.freeze
   DEFAULT_TIER = "quick"
 
@@ -415,6 +416,20 @@ class PostGenerationEvalRunner
     }
   end
 
+  # Retry on deadlock — defensive measure for 16 parallel workers writing
+  # ActionText rich_texts concurrently on their own databases.
+  def save_with_deadlock_retry!(post)
+    retries = 0
+    begin
+      post.save!(validate: false)
+    rescue ActiveRecord::Deadlocked, ActiveRecord::LockWaitTimeout => e
+      retries += 1
+      raise if retries > 3
+      sleep(0.1 * retries)
+      retry
+    end
+  end
+
   def ensure_garry_tan_exists
     user = User.find_or_create_by!(email_address: User::GARRY_TAN_EMAIL) do |u|
       u.name = "Garry Tan"
@@ -523,6 +538,7 @@ class PostGenerationEvalRunner
       traced = FileTracer.trace(%w[PostGenerationService PostResearchService PostPromptBuilder])
       FileTracer.write_manifest(cache_suite, traced)
       FileTracer.check_coverage(cache_suite, PROMPT_SOURCE_FILES, traced)
+      EvalCache.write_prompt_sha_manifest(cache_suite, PROMPT_SOURCE_FILES)
     end
 
     # Don't clean up yet - we need the bundle for source_context
@@ -593,7 +609,7 @@ class PostGenerationEvalRunner
     rescue EvalPostSerializer::StaleArtifact => e
       skip "#{e.message}. Run: EVAL_TIER=quick bin/test-lane --eval test/evals/post_generation_eval_test.rb"
     end
-    post.save!(validate: false)  # Must persist for PostVersion FK (with_lock needs id)
+    save_with_deadlock_retry!(post)  # Must persist for PostVersion FK (with_lock needs id)
 
     # DO NOT manually snapshot here. PostRegenerationService#regenerate! (line 38)
     # checks @post.generated_at.present? and auto-snapshots the Quick content
@@ -650,7 +666,7 @@ class PostGenerationEvalRunner
     rescue EvalPostSerializer::StaleArtifact => e
       skip "#{e.message}. Run: EVAL_TIER=quick bin/test-lane --eval test/evals/post_generation_eval_test.rb"
     end
-    post.save!(validate: false)
+    save_with_deadlock_retry!(post)
 
     # Store prior draft for judge context (feedback_responsiveness, structural_continuity)
     @prior_draft_body = post.structured_content&.dig("body")
@@ -706,7 +722,7 @@ class PostGenerationEvalRunner
     rescue EvalPostSerializer::StaleArtifact => e
       skip "#{e.message}. Run: EVAL_TIER=quick bin/test-lane --eval test/evals/post_generation_eval_test.rb"
     end
-    post.save!(validate: false)
+    save_with_deadlock_retry!(post)
 
     # Store prior draft for judge context
     @prior_draft_body = post.structured_content&.dig("body")
@@ -852,7 +868,7 @@ class PostGenerationEvalRunner
     rescue EvalPostSerializer::StaleArtifact => e
       skip "#{e.message}. Run: EVAL_TIER=lfg bin/test-lane --eval test/evals/post_generation_eval_test.rb"
     end
-    post.save!(validate: false)
+    save_with_deadlock_retry!(post)
 
     # Rebuild Quick PostVersion from LFG's serialized snapshot (trigger: "reingest")
     begin

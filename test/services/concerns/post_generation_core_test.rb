@@ -525,10 +525,10 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
   # generate_with_tool_use (Phase 2 retry logic)
   # ─────────────────────────────────────────────────────────
 
-  test "generate_with_tool_use retries with forced tool_choice when model skips create_post in max_thinking mode" do
+  test "generate_with_tool_use retries with forced tool_choice when model skips create_post with auto tool_choice" do
     mock_llm = mock("llm")
     harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
-    harness.instance_variable_set(:@thinking_mode, :max_thinking)
+    harness.instance_variable_set(:@thinking_strategy, ThinkingStrategy.standard)
 
     # First call: model responds with text only (no create_post tool)
     first_response = {
@@ -558,10 +558,10 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
     assert_kind_of String, raw_response
   end
 
-  test "generate_with_tool_use raises when both attempts fail in max_thinking mode" do
+  test "generate_with_tool_use raises when both attempts fail with auto tool_choice" do
     mock_llm = mock("llm")
     harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
-    harness.instance_variable_set(:@thinking_mode, :max_thinking)
+    harness.instance_variable_set(:@thinking_strategy, ThinkingStrategy.standard)
 
     # Both calls return no create_post tool
     no_tool_response = {
@@ -581,10 +581,10 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
     assert_equal "No tool response from LLM", error.message
   end
 
-  test "generate_with_tool_use raises immediately in standard mode when no tool response" do
+  test "generate_with_tool_use raises immediately with forced tool_choice when no tool response" do
     mock_llm = mock("llm")
     harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
-    harness.instance_variable_set(:@thinking_mode, :standard)
+    harness.instance_variable_set(:@thinking_strategy, ThinkingStrategy.quick)
 
     no_tool_response = {
       content: "I can't do that.",
@@ -592,7 +592,7 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
       stop_reason: "end_turn"
     }
 
-    # Standard mode: only one call (no retry)
+    # Forced tool_choice (quick preset): only one call (no retry)
     mock_llm.expects(:chat).once.returns(no_tool_response)
 
     error = assert_raises(RuntimeError) do
@@ -602,42 +602,42 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
-  # generate_with_tool_use — thinking_mode branching
+  # generate_with_tool_use — ThinkingStrategy branching
   # ─────────────────────────────────────────────────────────
 
-  test "generate_with_tool_use sends standard params when thinking_mode is standard" do
+  test "generate_with_tool_use sends quick strategy params (forced tool_choice, no thinking)" do
     mock_llm = mock("llm")
     harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
-    harness.instance_variable_set(:@thinking_mode, :standard)
+    harness.instance_variable_set(:@thinking_strategy, ThinkingStrategy.quick)
 
     tool_input = { title: "Test", subtitle: "Sub", tldr: "Tldr", body: "Body", channels: ["Housing"] }
     tool_response = {
       content: "",
       tool_use: [{ id: "toolu_1", name: "create_post", input: tool_input }],
       stop_reason: "tool_use",
-      metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 200, latency_ms: 1000 }
+      metadata: { model: "claude-opus-4-6", input_tokens: 100, output_tokens: 200, latency_ms: 1000 }
     }
 
-    # Standard mode: forced tool_choice, no thinking, max_tokens 16384
+    # Quick strategy: forced tool_choice, no thinking, max_tokens from strategy
     captured_params = nil
     mock_llm.expects(:chat).with { |params|
       captured_params = params
-      params[:max_tokens] == 16384 &&
+      params[:max_tokens] == 65536 &&
         params[:tool_choice] == { type: "tool", name: "create_post" }
     }.returns(tool_response)
 
     structured, _raw = harness.send(:generate_with_tool_use, "Write a post")
     assert_equal "Test", structured[:title]
 
-    # Verify thinking and effort are NOT passed in standard mode
-    refute captured_params.key?(:thinking), "Standard mode should not send thinking params"
-    refute captured_params.key?(:effort), "Standard mode should not send effort param"
+    # Verify thinking is NOT passed in quick strategy
+    refute captured_params.key?(:thinking), "Quick strategy should not send thinking params"
+    assert_equal "max", captured_params[:effort], "Quick strategy should send effort max"
   end
 
-  test "generate_with_tool_use sends effort max for writing phase (unlike research which uses high)" do
+  test "generate_with_tool_use sends standard strategy params (auto tool_choice, adaptive thinking, effort max)" do
     mock_llm = mock("llm")
     harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
-    harness.instance_variable_set(:@thinking_mode, :max_thinking)
+    harness.instance_variable_set(:@thinking_strategy, ThinkingStrategy.standard)
 
     tool_input = { title: "Test", subtitle: "Sub", tldr: "Tldr", body: "Body", channels: ["Housing"] }
     tool_response = {
@@ -647,8 +647,6 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
       metadata: { model: "claude-opus-4-6", input_tokens: 100, output_tokens: 200, latency_ms: 5000 }
     }
 
-    # Writing phase gets effort max — this is where quality matters most.
-    # Research uses high (default) to avoid unbounded thinking on tool routing.
     mock_llm.expects(:chat).with(
       has_entries(
         max_tokens: 65536,
@@ -668,7 +666,7 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
   test "generate_with_tool_use normalizes meta returned as JSON string" do
     mock_llm = mock("llm")
     harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
-    harness.instance_variable_set(:@thinking_mode, :standard)
+    harness.instance_variable_set(:@thinking_strategy, ThinkingStrategy.quick)
 
     meta_hash = { "confidence" => "high", "confidence_reason" => "Great sources" }
     tool_input = {
@@ -693,7 +691,7 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
   test "generate_with_tool_use normalizes call_to_action returned as JSON string" do
     mock_llm = mock("llm")
     harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
-    harness.instance_variable_set(:@thinking_mode, :standard)
+    harness.instance_variable_set(:@thinking_strategy, ThinkingStrategy.quick)
 
     cta_hash = { "type" => "read", "text" => "Read more", "url" => "https://example.com" }
     tool_input = {
@@ -717,7 +715,7 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
   test "generate_with_tool_use sets unparseable string fields to nil" do
     mock_llm = mock("llm")
     harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
-    harness.instance_variable_set(:@thinking_mode, :standard)
+    harness.instance_variable_set(:@thinking_strategy, ThinkingStrategy.quick)
 
     tool_input = {
       title: "Test", subtitle: "Sub", tldr: "Tldr", body: "Body",
@@ -739,7 +737,7 @@ class PostGenerationCoreTest < ActiveSupport::TestCase
   test "generate_with_tool_use leaves Hash meta untouched" do
     mock_llm = mock("llm")
     harness = TestHarness.new(bundle: @bundle, post: @post, llm: mock_llm)
-    harness.instance_variable_set(:@thinking_mode, :standard)
+    harness.instance_variable_set(:@thinking_strategy, ThinkingStrategy.quick)
 
     tool_input = {
       title: "Test", subtitle: "Sub", tldr: "Tldr", body: "Body",

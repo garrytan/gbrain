@@ -626,6 +626,31 @@ class PostTest < ActiveSupport::TestCase
     assert_equal "revise", post.compute_generation_tier
   end
 
+  test "compute_generation_tier returns lfg when deep_thinking metadata present (new format)" do
+    post = posts(:published_post)
+    post.update!(generation_status: "generated")
+
+    run = ProcessingRun.start!(
+      job_id: SecureRandom.uuid,
+      job_type: "PostRegenerationJob",
+      post: post,
+      metadata: { "thinking_strategy" => "lfg", "deep_thinking" => true, "deep_thinking_reason" => "synthesis" }
+    )
+    run.complete!(final_step: "complete")
+
+    assert_equal "lfg", post.compute_generation_tier
+  end
+
+  test "compute_generation_tier defaults to lfg when no run exists" do
+    post = posts(:published_post)
+    post.update!(generation_status: "generated")
+
+    # No ProcessingRun records — default should be lfg (not quick)
+    post.processing_runs.destroy_all
+
+    assert_equal "lfg", post.compute_generation_tier
+  end
+
   test "root_xpost returns the XPost for the bundle root" do
     garry_account = x_accounts(:garrytan)
     tweet_id = SecureRandom.hex(10)

@@ -26,7 +26,7 @@ class Admin::PostsControllerGenerationTest < ActionDispatch::IntegrationTest
   # Tier dropdown (Quick / LFG / MEGA ULTRA LFG)
   # ─────────────────────────────────────────────────────────
 
-  test "regenerate with tier=quick enqueues job with standard thinking" do
+  test "regenerate with tier=quick enqueues job with max_thinking" do
     post_with_bundle = create_post_with_bundle("Regen Quick", generation_status: "generated")
 
     assert_enqueued_with(job: PostRegenerationJob) do
@@ -36,7 +36,7 @@ class Admin::PostsControllerGenerationTest < ActionDispatch::IntegrationTest
     end
 
     enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostRegenerationJob" }
-    assert_equal "standard", enqueued["arguments"].last["thinking_mode"]
+    assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
     assert_equal false, enqueued["arguments"].last["synthesis"]
   end
 
@@ -148,7 +148,7 @@ class Admin::PostsControllerGenerationTest < ActionDispatch::IntegrationTest
     assert_equal "regenerating_mega", post_with_bundle.async_job_type
   end
 
-  test "regenerate defaults to quick when no tier param" do
+  test "regenerate defaults to lfg when no tier param" do
     post_with_bundle = create_post_with_bundle("Regen Default", generation_status: "generated")
 
     assert_enqueued_with(job: PostRegenerationJob) do
@@ -156,7 +156,7 @@ class Admin::PostsControllerGenerationTest < ActionDispatch::IntegrationTest
     end
 
     enqueued = queue_adapter.enqueued_jobs.find { |j| j["job_class"] == "PostRegenerationJob" }
-    assert_equal "standard", enqueued["arguments"].last["thinking_mode"]
+    assert_equal "max_thinking", enqueued["arguments"].last["thinking_mode"]
     assert_equal false, enqueued["arguments"].last["synthesis"]
   end
 

@@ -1320,8 +1320,8 @@ class Admin::PostsController < Admin::BaseController
 
     @post.update!(updates)
 
-    tier = params[:tier] || "quick"
-    thinking_mode = tier.in?(%w[lfg mega lfg_mega revise]) ? "max_thinking" : "standard"
+    tier = params[:tier] || "lfg"  # Default to LFG (all posts get Opus+adaptive now)
+    thinking_mode = "max_thinking"  # Always max_thinking — ThinkingStrategy handles depth
     synthesis = tier == "mega"
     revise = tier == "revise"
     chain_next = tier == "lfg_mega" ? :mega : nil

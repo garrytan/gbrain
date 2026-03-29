@@ -34,6 +34,19 @@ module EvalCostTracker
 
   def reset!
     @mutex.synchronize { @records = [] }
+    @last_reported_cost = 0.0
+  end
+
+  # Returns the cost of records accumulated since the last call to case_cost.
+  # Used by worker-side progress logging to show per-case cost.
+  # Does not reset records — they're still needed for flush_to_partial! and summary.
+  def case_cost
+    total = @mutex.synchronize do
+      @records.sum { |r| AnthropicAdapter.cost_estimate(r[:model], r[:input], r[:output]).to_f }
+    end
+    cost = total - (@last_reported_cost || 0.0)
+    @last_reported_cost = total
+    cost
   end
 
   # Write this process's records to a partial JSON file.

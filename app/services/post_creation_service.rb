@@ -90,7 +90,7 @@ class PostCreationService
     # Enqueue job outside transaction so it only runs if commit succeeds
     begin
       urls = post.extract_urls_from_instructions
-      thinking_mode = @tier == "lfg" ? "max_thinking" : "standard"
+      thinking_mode = "max_thinking"  # Always Opus+adaptive, ThinkingStrategy auto-detects depth
       if urls.any?
         PostReingestJob.perform_later(post.id, thinking_mode: thinking_mode, skip_discovery: @skip_discovery)
       else

@@ -19,6 +19,7 @@ class PostBodyGenerationService
     @post = post
     @bundle = post.content_bundle
     @thinking_mode = :max_thinking
+    @thinking_strategy = ThinkingStrategy.deep
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
     @processing_run = processing_run
   end

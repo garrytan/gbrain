@@ -162,6 +162,49 @@ module EvalCache
     files_sha(file_paths)
   end
 
+  # ─── Cache Validity (startup banner) ─────────────────────
+
+  # Check if cached results are still valid for this suite.
+  # Compares per-file SHAs from the last run's manifest against current source files.
+  # Returns { valid: true|false|:unknown, current_sha:, changed_files: [...] }
+  def check_cache_validity(suite, prompt_source_files)
+    current_sha = files_sha(prompt_source_files)
+    manifest_path = suite_dir(suite).join("_prompt_shas.json")
+
+    unless File.exist?(manifest_path)
+      return { valid: :unknown, current_sha: current_sha }
+    end
+
+    manifest = JSON.parse(File.read(manifest_path), symbolize_names: true)
+    return { valid: true, current_sha: current_sha } if manifest[:composite_sha] == current_sha
+
+    per_file = manifest[:per_file] || {}
+    changed = prompt_source_files.select do |f|
+      content = File.read(Rails.root.join(f)) rescue ""
+      Digest::SHA256.hexdigest(content)[0..7] != per_file[f.to_sym]&.to_s
+    end
+
+    { valid: false, current_sha: current_sha, cached_sha: manifest[:composite_sha], changed_files: changed }
+  rescue JSON::ParserError
+    { valid: :unknown, current_sha: current_sha }
+  end
+
+  # Write per-file SHA manifest for the next run's startup banner.
+  # Called after cache writes to persist which source files were used.
+  def write_prompt_sha_manifest(suite, prompt_source_files)
+    dir = suite_dir(suite)
+    FileUtils.mkdir_p(dir)
+    per_file = prompt_source_files.to_h do |f|
+      content = File.read(Rails.root.join(f)) rescue ""
+      [f, Digest::SHA256.hexdigest(content)[0..7]]
+    end
+    File.write(dir.join("_prompt_shas.json"), JSON.pretty_generate({
+      composite_sha: files_sha(prompt_source_files),
+      per_file: per_file,
+      written_at: Time.now.iso8601
+    }))
+  end
+
   # ─── Cache Verification ──────────────────────────────────
 
   # Verify all cache entries. Returns { valid:, invalid:, orphaned:, entries: [] }

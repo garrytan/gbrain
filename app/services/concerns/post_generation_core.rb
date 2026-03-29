@@ -78,14 +78,10 @@ module PostGenerationCore
     end
 
     # Synthesis context: explicit param (MEGA run) OR persisted column (prior MEGA's residual).
-    # Only injected for max_thinking — Sonnet (standard) skips it entirely.
-    synth_ctx = nil
-    if @thinking_mode == :max_thinking
-      synth_ctx = @synthesis_context || @post&.synthesis_context
-      if synth_ctx.present?
-        log_info "Synthesis: injecting context (compared_at: #{synth_ctx['compared_at']}, " \
-                 "versions: #{synth_ctx['version_ids_compared']&.length || 0})"
-      end
+    synth_ctx = @synthesis_context || @post&.synthesis_context
+    if synth_ctx.present?
+      log_info "Synthesis: injecting context (compared_at: #{synth_ctx['compared_at']}, " \
+               "versions: #{synth_ctx['version_ids_compared']&.length || 0})"
     end
 
     research_service = PostResearchService.new(
@@ -146,6 +142,14 @@ module PostGenerationCore
       log_info "Outline: #{outline[:sections]&.length || 0} sections (#{sections}), featured: #{featured}, #{tweet_embeds} tweet embeds planned"
     else
       log_warn "No outline returned from research phase - this should not happen"
+    end
+
+    # Auto-detect thinking depth from research output (unless already set by service constructor)
+    unless @thinking_strategy
+      @thinking_strategy = ThinkingStrategy.from_research(
+        research: research, outline: outline, synthesis_context: synth_ctx
+      )
+      log_info "ThinkingStrategy: #{@thinking_strategy.label} (deep: #{@thinking_strategy.deep?}#{@thinking_strategy.reason ? ", reason: #{@thinking_strategy.reason}" : ""})"
     end
 
     # Save default voice/context on post if not already set by admin.
@@ -855,42 +859,30 @@ module PostGenerationCore
   end
 
   def generate_with_tool_use(generation_prompt)
-    # Branch LLM params on thinking_mode:
-    #   :standard     → forced tool_choice, no thinking, max_tokens 16384 (fast triage)
-    #   :max_thinking → auto tool_choice + adaptive thinking + effort max, max_tokens 65536
-    if @thinking_mode == :max_thinking
-      llm_params = {
-        messages: [{ role: :user, content: generation_prompt }],
-        tools: [generation_tool],
-        tool_choice: { type: "auto" },
-        thinking: { type: "adaptive" },
-        effort: "max",
-        max_tokens: 65536
-      }
+    strategy = @thinking_strategy || ThinkingStrategy.standard
+    llm_params = {
+      messages: [{ role: :user, content: generation_prompt }],
+      tools: [generation_tool],
+      tool_choice: strategy.tool_choice,
+      effort: strategy.effort,
+      max_tokens: strategy.max_tokens_write
+    }
+    llm_params[:thinking] = strategy.thinking if strategy.thinking
 
-      response = @llm.chat(**llm_params)
-      tool_use = response[:tool_use]&.find { |t| t[:name] == "create_post" }
+    response = @llm.chat(**llm_params)
+    tool_use = response[:tool_use]&.find { |t| t[:name] == "create_post" }
 
-      # Retry once without thinking if model didn't use the tool
-      # (thinking + auto tool_choice sometimes skips the tool)
-      unless tool_use
-        log_warn "Model did not call create_post tool, retrying with forced tool_choice (no thinking)"
-        Sentry.add_breadcrumb(Sentry::Breadcrumb.new(category: "post_generation", message: "create_post tool not called, retrying without thinking")) if defined?(Sentry)
-        response = @llm.chat(
-          messages: [{ role: :user, content: generation_prompt }],
-          tools: [generation_tool],
-          tool_choice: { type: "tool", name: "create_post" },
-          effort: "max",
-          max_tokens: 16384
-        )
-        tool_use = response[:tool_use]&.first
-      end
-    else
-      # Standard mode: forced tool use, no thinking (fast triage with Sonnet)
+    # Retry once without thinking if model didn't use the tool
+    # (thinking + auto tool_choice sometimes skips the tool).
+    # Skip retry for forced tool_choice (quick preset — tool is always called).
+    if !tool_use && strategy.tool_choice_mode == :auto
+      log_warn "Model did not call create_post tool, retrying with forced tool_choice (no thinking)"
+      Sentry.add_breadcrumb(Sentry::Breadcrumb.new(category: "post_generation", message: "create_post tool not called, retrying without thinking")) if defined?(Sentry)
       response = @llm.chat(
         messages: [{ role: :user, content: generation_prompt }],
         tools: [generation_tool],
         tool_choice: { type: "tool", name: "create_post" },
+        effort: "max",
         max_tokens: 16384
       )
       tool_use = response[:tool_use]&.first
