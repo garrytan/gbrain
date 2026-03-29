@@ -314,6 +314,26 @@ class AccountMergeServiceTest < ActiveSupport::TestCase
     assert_equal 0, CommentSubscription.where(user_id: @source.id).count
   end
 
+  test "dedup transfer clears inbound FKs before deleting (event_invitations)" do
+    event = events(:launch_party) rescue Event.create!(name: "FK Test Event", starts_at: 1.day.from_now)
+
+    # Both users invited to same event (duplicate)
+    source_invite = EventInvitation.create!(user: @source, event: event)
+    EventInvitation.create!(user: @target, event: event)
+
+    # A user_email references the source's invitation (inbound FK)
+    email = UserEmail.create!(user: @source, email_type: "event_invitation", status: "sent",
+                              event_invitation: source_invite)
+
+    # Should not raise PG::ForeignKeyViolation
+    build_service.execute!
+
+    # The invitation was deleted (dupe), email's FK was nullified
+    email.reload
+    assert_nil email.event_invitation_id
+    assert_equal @target.id, email.user_id
+  end
+
   # ─── Phase 3b: Complex dedup (social_connections) ──────────
 
   test "social connections dedup respects conditional unique index" do
@@ -597,6 +617,40 @@ class AccountMergeServiceTest < ActiveSupport::TestCase
       "#{missing.join("\n")}\n\n" \
       "Add them to one of: BULK_TRANSFER, DEDUP_TRANSFER, INDIRECT_REASSIGN, INDIRECT_KEEP, " \
       "HAS_ONE_HANDLED, DESTROYED, or COMPLEX_DEDUP"
+  end
+
+  test "all inbound FKs to tables with delete_all are registered in INBOUND_FK_CLEANUP" do
+    structure_sql = File.read(Rails.root.join("db/structure.sql"))
+    lines = structure_sql.lines
+    delete_tables = AccountMergeService.tables_with_deletes
+
+    # Find all FKs pointing at tables we delete from
+    inbound_fks = []
+    lines.each_with_index do |line, i|
+      delete_tables.each do |table|
+        if line =~ /FOREIGN KEY \((\w+)\) REFERENCES public\.#{Regexp.escape(table)}\(id\)/
+          column = $1
+          (1..5).each do |offset|
+            prev = lines[i - offset]
+            if prev =~ /ALTER TABLE ONLY public\.(\w+)/
+              inbound_fks << "#{$1}.#{column}"
+              break
+            end
+          end
+        end
+      end
+    end
+    inbound_fks.sort!.uniq!
+
+    registered = AccountMergeService::INBOUND_FK_CLEANUP.keys.sort
+
+    missing = inbound_fks - registered
+    assert_empty missing,
+      "These FK constraints point at tables that AccountMergeService deletes from, " \
+      "but are NOT registered in INBOUND_FK_CLEANUP:\n" \
+      "#{missing.join("\n")}\n\n" \
+      "Add them to INBOUND_FK_CLEANUP so clear_inbound_fk_references handles them before delete_all. " \
+      "Without this, merging users with records in these tables will hit PG::ForeignKeyViolation."
   end
 
   # ─── Mega-merge integration test ───────────────────────────

@@ -133,6 +133,29 @@ class AccountMergeService
     posts.approved_by_id
   ].freeze
 
+  # Inbound FK references TO tables we delete from during dedup.
+  # Every FK pointing at a table that gets delete_all must be listed here
+  # so we can nullify/re-point before deleting. The drift-detection test
+  # enforces that this list stays complete when new FKs are added.
+  #
+  # Format: "referencing_table.referencing_column" => "referenced_table"
+  INBOUND_FK_CLEANUP = {
+    # FKs pointing at user_emails (deleted in Phase 3b complex dedup)
+    "user_emails.conversation_id"       => "user_emails",
+    "user_emails.reminder_for_email_id" => "user_emails",
+    "link_clicks.user_email_id"         => "user_emails",
+    "user_replies.user_email_id"        => "user_emails",
+    # FKs pointing at event_invitations (deleted in Phase 3 dedup)
+    "user_emails.event_invitation_id"   => "event_invitations",
+  }.freeze
+
+  # Tables that get delete_all during merge (for drift detection)
+  def self.tables_with_deletes
+    dedup_tables = DEDUP_TRANSFER.map { |e| e[:model].constantize.table_name }
+    complex_tables = %w[user_emails social_connections linked_emails]
+    (dedup_tables + complex_tables).uniq
+  end
+
   attr_reader :source_user, :target_user, :performed_by
 
   def initialize(source_user:, target_user:, performed_by:)
@@ -382,13 +405,19 @@ class AccountMergeService
     # Delete source records that would violate uniqueness
     if existing_keys.any?
       if unique_cols.size == 1
-        model.where(fk => source_user.id, unique_cols.first => existing_keys).delete_all
+        dupe_ids = model.where(fk => source_user.id, unique_cols.first => existing_keys).pluck(:id)
       else
-        # Multi-column unique: build OR conditions
+        # Multi-column unique: collect all dupe IDs
+        dupe_ids = []
         existing_keys.each do |key_values|
           conditions = unique_cols.zip(Array(key_values)).to_h
-          model.where(fk => source_user.id, **conditions).delete_all
+          dupe_ids.concat(model.where(fk => source_user.id, **conditions).pluck(:id))
         end
+      end
+
+      if dupe_ids.any?
+        clear_inbound_fk_references(model.table_name, dupe_ids)
+        model.where(id: dupe_ids).delete_all
       end
     end
 
@@ -433,7 +462,7 @@ class AccountMergeService
       dupe_email_ids = UserEmail.where(user_id: source_user.id, digest_run_id: existing_digest_runs).pluck(:id)
       if dupe_email_ids.any?
         UserReply.where(user_email_id: dupe_email_ids).update_all(user_email_id: nil)
-        clear_user_email_references(dupe_email_ids)
+        clear_inbound_fk_references("user_emails", dupe_email_ids)
         UserEmail.where(id: dupe_email_ids).delete_all
       end
     end
@@ -444,7 +473,7 @@ class AccountMergeService
       dupe_email_ids = UserEmail.where(user_id: source_user.id, event_email_run_id: existing_event_runs).pluck(:id)
       if dupe_email_ids.any?
         UserReply.where(user_email_id: dupe_email_ids).update_all(user_email_id: nil)
-        clear_user_email_references(dupe_email_ids)
+        clear_inbound_fk_references("user_emails", dupe_email_ids)
         UserEmail.where(id: dupe_email_ids).delete_all
       end
     end
@@ -577,23 +606,27 @@ class AccountMergeService
     Rails.logger.info "[AccountMerge] Phase #{phase}: #{message} (user##{source_user.id} → user##{target_user.id})"
   end
 
-  # Clear ALL foreign key references to user_emails before deleting them.
-  # Four FKs point at user_emails(id):
-  #   1. user_emails.conversation_id (self-ref, thread root) — re-root children
-  #   2. user_emails.reminder_for_email_id (self-ref) — nullify
-  #   3. link_clicks.user_email_id — nullify
-  #   4. user_replies.user_email_id — already handled at call site, but belt-and-suspenders
-  def clear_user_email_references(email_ids)
-    # Self-referential: conversation threads — re-point orphaned children to themselves
-    UserEmail.where(conversation_id: email_ids).where.not(id: email_ids)
-      .update_all(Arel.sql("conversation_id = id"))
-    # Self-referential: reminder pointers
-    UserEmail.where(reminder_for_email_id: email_ids).where.not(id: email_ids)
-      .update_all(reminder_for_email_id: nil)
-    # link_clicks
-    LinkClick.where(user_email_id: email_ids).update_all(user_email_id: nil)
-    # user_replies (conversation_id is not a FK but keep data consistent)
-    UserReply.where(conversation_id: email_ids).update_all(conversation_id: nil)
-    UserReply.where(user_email_id: email_ids).update_all(user_email_id: nil)
+  # Clear ALL foreign key references pointing at records we're about to delete.
+  # Uses INBOUND_FK_CLEANUP registry to find which tables/columns reference the target table.
+  # Special-cases self-referential conversation_id (re-root instead of nullify).
+  def clear_inbound_fk_references(table_name, record_ids)
+    INBOUND_FK_CLEANUP.each do |ref_spec, referenced_table|
+      next unless referenced_table == table_name
+
+      ref_table, ref_column = ref_spec.split(".")
+      ref_model = ref_table.classify.constantize
+
+      if ref_table == table_name && ref_column == "conversation_id"
+        # Self-referential conversation threads — re-root children to themselves
+        ref_model.where(ref_column => record_ids).where.not(id: record_ids)
+          .update_all(Arel.sql("#{ref_column} = id"))
+      elsif ref_table == table_name
+        # Other self-referential columns — nullify, excluding records being deleted
+        ref_model.where(ref_column => record_ids).where.not(id: record_ids)
+          .update_all(ref_column => nil)
+      else
+        ref_model.where(ref_column => record_ids).update_all(ref_column => nil)
+      end
+    end
   end
 end
