@@ -61,6 +61,7 @@ log/parallel_io/
 .claude/launch.json
 .claude/settings.local.json
 .claude/projects/
+.claude/worktrees/
 
 # Conductor workspace-local state (prod restore timestamps, agent collaboration files)
 .context/

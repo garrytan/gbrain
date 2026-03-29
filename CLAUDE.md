@@ -251,7 +251,7 @@ Long Mode is for when Garry wants Claude to work autonomously on bigger features
 |------|-------------|-----------|
 | Commit | Ask every time | Commit autonomously, log to decision log |
 | Push | Ask every time | Push after tests pass |
-| Branch creation | Ask first | Create `garrytan/<slug>` autonomously (never rename/delete) |
+| Branch creation | Ask first | Create `$GITHUB_USERNAME/<slug>` autonomously (never rename/delete) |
 | Changeset >10 files | Propose boundaries, wait | Decide boundaries autonomously, log rationale |
 | Pre-commit step 3 | "Ready to commit?" — WAIT | Skip the wait; still do steps 1-2 (verify, docs) |
 | "Is this over-engineered?" | Ask at plan end | Self-evaluate, log the assessment |
