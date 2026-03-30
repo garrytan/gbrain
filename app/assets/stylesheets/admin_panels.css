@@ -336,3 +336,15 @@ body.resizing { user-select: none; }
   white-space: nowrap;
 }
 @media (max-width: 767px) { .admin-chat-toggle-corner { display: none; } }
+
+/* ═══ Progress bar (Background Runs) ═══ */
+.progress-track {
+  width: 60px; height: 6px;
+  background: var(--admin-neutral-bg);
+  border-radius: 3px; overflow: hidden;
+}
+.progress-fill {
+  height: 100%;
+  background: var(--admin-accent);
+  border-radius: 3px;
+}

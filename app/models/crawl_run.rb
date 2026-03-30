@@ -33,7 +33,7 @@ class CrawlRun < ApplicationRecord
   scope :recent, -> { order(created_at: :desc).limit(10) }
 
   def progress_percentage
-    return 0 if total_articles.zero?
+    return 0 if total_articles.to_i.zero?
     ((processed_articles.to_f / total_articles) * 100).round
   end
 

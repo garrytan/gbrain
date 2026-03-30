@@ -348,7 +348,7 @@
             content_active = controller_name.in?(%w[stories content_bundles channels content_sources content_media news_bias news_bias_figures news_bias_entities publications])
             social_active = controller_name.in?(%w[x_accounts x_posts x_threads blocked_accounts video_gens])
             community_active = controller_name.in?(%w[users chats team_members organizations events action_groups elections candidacies ballot_measures ballotpedia_imports comments user_map duplicates])
-            system_active = controller_name.in?(%w[processing_runs stuck_jobs feature_flags highlighter takedowns blocks ip_blocks device_blocks identity_blocks audit_events captain deliverability email_stats api_costs cron_dashboard])
+            system_active = controller_name.in?(%w[background_runs processing_runs stuck_jobs feature_flags highlighter takedowns blocks ip_blocks device_blocks identity_blocks audit_events captain deliverability email_stats api_costs cron_dashboard])
           %>
           <nav class="mt-2 flex-1 overflow-y-auto">
             <%# ═══ ALWAYS VISIBLE — daily driver items ═══ %>
@@ -648,6 +648,12 @@
                 System
               </button>
               <div data-nav-group-target="items">
+                <%= link_to admin_background_runs_path, class: "nav-item #{controller_name == 'background_runs' ? 'active' : ''}" do %>
+                  <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                  </svg>
+                  Background Runs
+                <% end %>
                 <%= link_to admin_processing_runs_path, class: "nav-item #{controller_name == 'processing_runs' ? 'active' : ''}" do %>
                   <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z" />

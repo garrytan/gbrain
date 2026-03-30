@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.26.0] - 2026-03-30
+
+### Added
+- **Unified Background Runs admin dashboard** — New `/admin/background_runs` page showing all 6 background run types (ProcessingRun, DigestRun, EventEmailRun, EnrichmentRun, CrawlRun, VoiceLabRun) in a single auto-refreshing table with stats grid, type/status/time-range filters, and pagination.
+- **BackgroundRunPresenter** — Base presenter with 6 inner subclasses normalizing each run model's fields (status, progress, context, duration) into a common interface.
+- **Reusable auto-refresh Stimulus controller** — `auto_refresh_controller.js` periodically reloads a Turbo Frame, pausing when the tab is hidden.
+
 ## [1.27.25.1] - 2026-03-29
 
 ### Fixed

@@ -14,6 +14,7 @@ class AdminAuthorizationCoverageTest < ActiveSupport::TestCase
     Admin::ApiCostsController
     Admin::AuditEventsController
     Admin::BallotMeasuresController
+    Admin::BackgroundRunsController
     Admin::BallotpediaImportsController
     Admin::BlockedAccountsController
     Admin::BlocksController

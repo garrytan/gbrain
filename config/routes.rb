@@ -531,6 +531,7 @@ Rails.application.routes.draw do
         get :generation_status
       end
     end
+    resources :background_runs, only: [:index]
     resources :processing_runs, only: [:index, :show] do
       member do
         post :retry

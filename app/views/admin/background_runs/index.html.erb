@@ -1,0 +1,139 @@
+<div class="admin-panel min-h-screen p-6">
+  <div class="flex justify-between items-center mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">Background Runs</h1>
+      <p class="text-muted text-sm">All background processes across the system</p>
+    </div>
+  </div>
+
+  <%= turbo_frame_tag "background_runs",
+        data: { controller: "auto-refresh",
+                auto_refresh_interval_value: 10000,
+                auto_refresh_url_value: admin_background_runs_path(type: params[:type], status: params[:status], range: params[:range], page: params[:page]) } do %>
+
+    <%# Stats Grid %>
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-value"><%= @total_count %></div>
+        <div class="stat-label">Total</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value"><%= @active_count %></div>
+        <div class="stat-label">Active</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value"><%= @failed_count %></div>
+        <div class="stat-label">Failed</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value"><%= @total_count.positive? ? ((@completed_count.to_f / @total_count) * 100).round(1) : 0 %>%</div>
+        <div class="stat-label">Completion Rate</div>
+      </div>
+    </div>
+
+    <%# Filters %>
+    <div class="flex flex-wrap gap-3 mb-4">
+      <%= form_with url: admin_background_runs_path, method: :get, local: true, class: "flex flex-wrap gap-3" do %>
+        <select name="type" data-auto-submit>
+          <option value="">All Types</option>
+          <% [["processing", "Post Gen"], ["digest", "Digest"], ["event_email", "Event Email"], ["enrichment", "Enrichment"], ["crawl", "Crawl"], ["voice_lab", "Voice Lab"]].each do |value, label| %>
+            <option value="<%= value %>" <%= params[:type] == value ? "selected" : "" %>><%= label %></option>
+          <% end %>
+        </select>
+
+        <select name="status" data-auto-submit>
+          <option value="">All Statuses</option>
+          <option value="active" <%= params[:status] == "active" ? "selected" : "" %>>Active</option>
+          <option value="completed" <%= params[:status] == "completed" ? "selected" : "" %>>Completed</option>
+          <option value="failed" <%= params[:status] == "failed" ? "selected" : "" %>>Failed</option>
+        </select>
+
+        <select name="range" data-auto-submit>
+          <option value="1h" <%= params[:range] == "1h" ? "selected" : "" %>>Last hour</option>
+          <option value="24h" <%= params[:range] == "24h" || params[:range].blank? ? "selected" : "" %>>Last 24 hours</option>
+          <option value="7d" <%= params[:range] == "7d" ? "selected" : "" %>>Last 7 days</option>
+          <option value="30d" <%= params[:range] == "30d" ? "selected" : "" %>>Last 30 days</option>
+        </select>
+      <% end %>
+    </div>
+
+    <% if @runs.any? %>
+      <div class="card">
+        <table>
+          <thead>
+            <tr>
+              <th>Type</th>
+              <th>Status</th>
+              <th>Progress</th>
+              <th>Context</th>
+              <th>Duration</th>
+              <th>Started</th>
+            </tr>
+          </thead>
+          <tbody>
+            <% @runs.each do |run| %>
+              <tr>
+                <td>
+                  <span class="badge <%= run.type_badge %>"><%= run.type_label %></span>
+                </td>
+                <td>
+                  <span class="badge <%= run.status_badge %>"><%= run.status.titleize %></span>
+                </td>
+                <td>
+                  <% if run.progress_label != "-" %>
+                    <div class="flex items-center gap-1.5">
+                      <div class="progress-track">
+                        <div class="progress-fill" style="width: <%= [run.progress_pct, 100].min %>%"></div>
+                      </div>
+                      <span class="text-xs text-muted"><%= run.progress_label %></span>
+                    </div>
+                  <% else %>
+                    <span class="text-muted">-</span>
+                  <% end %>
+                </td>
+                <td class="text-sm max-w-[250px]">
+                  <%= run.context_label %>
+                </td>
+                <td class="text-sm">
+                  <%= run.duration_display || "-" %>
+                </td>
+                <td class="text-muted text-xs">
+                  <%= run.started_at&.strftime("%b %d %H:%M:%S") %>
+                </td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
+
+      <% if @total_pages > 1 %>
+        <div class="series-nav mt-4">
+          <% if @page > 1 %>
+            <%= link_to "\u2190 Prev", admin_background_runs_path(page: @page - 1, type: params[:type], status: params[:status], range: params[:range]) %>
+          <% end %>
+          <span class="px-3 py-1.5 text-xs text-muted">
+            Page <%= @page %> of <%= @total_pages %>
+          </span>
+          <% if @page < @total_pages %>
+            <%= link_to "Next \u2192", admin_background_runs_path(page: @page + 1, type: params[:type], status: params[:status], range: params[:range]) %>
+          <% end %>
+        </div>
+      <% end %>
+    <% else %>
+      <div class="card p-4">
+        <div class="text-center py-12 text-hills">
+          <p class="text-lg mb-2">No background runs found</p>
+          <p class="text-sm">Try expanding the time range or clearing filters.</p>
+        </div>
+      </div>
+    <% end %>
+  <% end %>
+</div>
+
+<script nonce="<%= content_security_policy_nonce %>">
+  document.addEventListener('change', function(e) {
+    if (e.target.matches('[data-auto-submit]')) {
+      e.target.form.submit();
+    }
+  });
+</script>
