@@ -1,5 +1,5 @@
 class MembershipsController < ApplicationController
-  include ElectedOfficialSaveable
+  include CivicRoleSaveable
   include IdentityBlockCheckable
   before_action :load_google_maps_key, only: [:show, :create]
 
@@ -50,8 +50,8 @@ class MembershipsController < ApplicationController
       return create_conversational
     end
 
-    # Save elected official status to user (user-level, not membership)
-    save_elected_official(current_user, params)
+    # Save civic role self-identification to user (user-level, not membership)
+    save_civic_roles(current_user, params)
 
     merged = merge_civic_params(membership_params.to_h)
 
@@ -113,8 +113,8 @@ class MembershipsController < ApplicationController
       current_user.update!(accepted_tos_at: Time.current)
     end
 
-    # Save elected official status to user on draft save
-    save_elected_official(current_user, params) if params.key?(:elected_official)
+    # Save civic role self-identification on draft save
+    save_civic_roles(current_user, params) if params.key?(:elected_official) || params.key?(:member_of_press)
 
     merged = merge_civic_params(membership_params.to_h, conditional: true)
 
@@ -217,8 +217,8 @@ class MembershipsController < ApplicationController
       end
     end
 
-    # Save elected official status to user
-    save_elected_official(current_user, params)
+    # Save civic role self-identification to user
+    save_civic_roles(current_user, params)
 
     location = params.dig(:membership, :location)
     civic_selections = Array(params.dig(:membership, :civic_issues_list)).reject(&:blank?)

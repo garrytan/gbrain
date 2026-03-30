@@ -1,5 +1,5 @@
 class EventRsvpsController < ApplicationController
-  include ElectedOfficialSaveable
+  include CivicRoleSaveable
 
   allow_unauthenticated_access
   skip_before_action :require_invite_or_login
@@ -64,7 +64,7 @@ class EventRsvpsController < ApplicationController
     end
 
     # Save elected official self-identification
-    save_elected_official(@user, params)
+    save_civic_roles(@user, params)
 
     case params[:response]
     when "confirm"

@@ -49,9 +49,31 @@ function buildFormHTML({ serverStep = null, checkedIssues = [], fieldValues = {}
             I am an elected official or a candidate running for office
           </label>
           <div data-membership-form-target="electedOfficialDetails" class="${fieldValues.elected_official ? '' : 'hidden'}">
-            <textarea name="elected_official_description" rows="2"
+            <input type="text" name="elected_official_office"
               ${fieldValues.elected_official ? "required" : ""}
-              placeholder="e.g. I'm the current mayor of Mountain View, CA">${fieldValues.elected_official_description || ''}</textarea>
+              placeholder="e.g. Supervisor, Mayor, Council Member"
+              value="${fieldValues.elected_official_office || ''}">
+            <input type="text" name="elected_official_jurisdiction"
+              placeholder="e.g. San Francisco, CA"
+              value="${fieldValues.elected_official_jurisdiction || ''}">
+          </div>
+        </div>
+        <div>
+          <label>
+            <input type="checkbox" name="member_of_press" value="1"
+              ${fieldValues.member_of_press ? "checked" : ""}
+              data-membership-form-target="pressCheckbox"
+              data-action="change->membership-form#togglePress">
+            I am a member of the press / media
+          </label>
+          <div data-membership-form-target="pressDetails" class="${fieldValues.member_of_press ? '' : 'hidden'}">
+            <input type="text" name="press_outlet"
+              ${fieldValues.member_of_press ? "required" : ""}
+              placeholder="e.g. SF Chronicle, KQED"
+              value="${fieldValues.press_outlet || ''}">
+            <input type="text" name="press_role"
+              placeholder="e.g. Reporter, Editor"
+              value="${fieldValues.press_role || ''}">
           </div>
         </div>
         ${showTos ? `<div class="mt-4"><label><input type="checkbox" name="accept_tos" value="1" data-membership-form-target="tosCheckbox" data-action="change->membership-form#saveToStorage"> I accept the Terms of Service</label></div>` : ''}
@@ -2163,7 +2185,7 @@ describe("MembershipFormController", () => {
       if (application) application.stop()
     })
 
-    it("shows textarea when checkbox is checked", async () => {
+    it("shows office input when checkbox is checked", async () => {
       const el = await startApp(buildFormHTML())
       const checkbox = document.querySelector("[data-membership-form-target='electedOfficialCheckbox']")
       const details = document.querySelector("[data-membership-form-target='electedOfficialDetails']")
@@ -2175,51 +2197,92 @@ describe("MembershipFormController", () => {
       await tick()
 
       expect(details.classList.contains("hidden")).toBe(false)
-      const textarea = details.querySelector("textarea")
-      expect(textarea.required).toBe(true)
+      const officeInput = details.querySelector("[name='elected_official_office']")
+      expect(officeInput.required).toBe(true)
     })
 
-    it("hides textarea and clears value when checkbox is unchecked", async () => {
-      const el = await startApp(buildFormHTML({ fieldValues: { elected_official: true, elected_official_description: "Mayor of SF" } }))
+    it("hides and clears fields when checkbox is unchecked", async () => {
+      const el = await startApp(buildFormHTML({ fieldValues: { elected_official: true, elected_official_office: "Mayor", elected_official_jurisdiction: "SF" } }))
       const checkbox = document.querySelector("[data-membership-form-target='electedOfficialCheckbox']")
       const details = document.querySelector("[data-membership-form-target='electedOfficialDetails']")
-      const textarea = details.querySelector("textarea")
+      const officeInput = details.querySelector("[name='elected_official_office']")
 
       expect(details.classList.contains("hidden")).toBe(false)
-      expect(textarea.value).toBe("Mayor of SF")
+      expect(officeInput.value).toBe("Mayor")
 
       checkbox.checked = false
       checkbox.dispatchEvent(new Event("change", { bubbles: true }))
       await tick()
 
       expect(details.classList.contains("hidden")).toBe(true)
-      expect(textarea.required).toBe(false)
-      expect(textarea.value).toBe("")
+      expect(officeInput.required).toBe(false)
+      expect(officeInput.value).toBe("")
+      expect(details.querySelector("[name='elected_official_jurisdiction']").value).toBe("")
     })
 
-    it("re-shows textarea when checkbox is toggled back on", async () => {
+    it("re-shows fields when checkbox is toggled back on", async () => {
       const el = await startApp(buildFormHTML())
       const checkbox = document.querySelector("[data-membership-form-target='electedOfficialCheckbox']")
       const details = document.querySelector("[data-membership-form-target='electedOfficialDetails']")
 
-      // Check
       checkbox.checked = true
       checkbox.dispatchEvent(new Event("change", { bubbles: true }))
       await tick()
       expect(details.classList.contains("hidden")).toBe(false)
 
-      // Uncheck
       checkbox.checked = false
       checkbox.dispatchEvent(new Event("change", { bubbles: true }))
       await tick()
       expect(details.classList.contains("hidden")).toBe(true)
 
-      // Re-check
       checkbox.checked = true
       checkbox.dispatchEvent(new Event("change", { bubbles: true }))
       await tick()
       expect(details.classList.contains("hidden")).toBe(false)
-      expect(details.querySelector("textarea").required).toBe(true)
+      expect(details.querySelector("[name='elected_official_office']").required).toBe(true)
+    })
+  })
+
+  describe("togglePress", () => {
+    afterEach(() => {
+      resetStore()
+      document.body.innerHTML = ""
+      if (application) application.stop()
+    })
+
+    it("shows outlet input when checkbox is checked", async () => {
+      const el = await startApp(buildFormHTML())
+      const checkbox = document.querySelector("[data-membership-form-target='pressCheckbox']")
+      const details = document.querySelector("[data-membership-form-target='pressDetails']")
+
+      expect(details.classList.contains("hidden")).toBe(true)
+
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event("change", { bubbles: true }))
+      await tick()
+
+      expect(details.classList.contains("hidden")).toBe(false)
+      const outletInput = details.querySelector("[name='press_outlet']")
+      expect(outletInput.required).toBe(true)
+    })
+
+    it("hides and clears fields when checkbox is unchecked", async () => {
+      const el = await startApp(buildFormHTML({ fieldValues: { member_of_press: true, press_outlet: "KQED", press_role: "Reporter" } }))
+      const checkbox = document.querySelector("[data-membership-form-target='pressCheckbox']")
+      const details = document.querySelector("[data-membership-form-target='pressDetails']")
+      const outletInput = details.querySelector("[name='press_outlet']")
+
+      expect(details.classList.contains("hidden")).toBe(false)
+      expect(outletInput.value).toBe("KQED")
+
+      checkbox.checked = false
+      checkbox.dispatchEvent(new Event("change", { bubbles: true }))
+      await tick()
+
+      expect(details.classList.contains("hidden")).toBe(true)
+      expect(outletInput.required).toBe(false)
+      expect(outletInput.value).toBe("")
+      expect(details.querySelector("[name='press_role']").value).toBe("")
     })
   })
 })

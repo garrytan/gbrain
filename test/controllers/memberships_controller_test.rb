@@ -753,7 +753,7 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
 
     post membership_path, params: {
       elected_official: "1",
-      elected_official_description: "Mayor of Mountain View, CA",
+      elected_official_office: "Mayor of Mountain View, CA",
       membership: {
         location: "Mountain View, CA", civic_issues: "Housing",
         grew_up: long_text, civic_anger_story: long_text,
@@ -764,7 +764,7 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to membership_path
     @user.reload
     assert @user.elected_official?
-    assert_equal "Mayor of Mountain View, CA", @user.elected_official_description
+    assert_equal "Mayor of Mountain View, CA", @user.elected_official_office
   end
 
   test "create does not save elected official when unchecked" do
@@ -789,7 +789,7 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
 
     post membership_path, params: {
       elected_official: "1",
-      elected_official_description: "  ",
+      elected_official_office: "  ",
       membership: {
         location: "SF", civic_issues: "Housing",
         grew_up: long_text, civic_anger_story: long_text,
@@ -799,7 +799,7 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
 
     assert_redirected_to membership_path
     assert_not @user.reload.elected_official?
-    assert_nil @user.elected_official_description
+    assert_nil @user.elected_official_office
   end
 
   test "update draft saves elected official to user" do
@@ -808,14 +808,14 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
 
     patch membership_path, params: {
       elected_official: "1",
-      elected_official_description: "City Council Member, District 4",
+      elected_official_office: "City Council Member, District 4",
       membership: { location: "San Jose, CA" }
     }, as: :json
 
     assert_response :success
     @user.reload
     assert @user.elected_official?
-    assert_equal "City Council Member, District 4", @user.elected_official_description
+    assert_equal "City Council Member, District 4", @user.elected_official_office
   end
 
   test "conversational create saves elected official to user" do
@@ -827,7 +827,7 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
     post membership_path, params: {
       conversational_onboarding: "1",
       elected_official: "1",
-      elected_official_description: "State Assembly candidate, District 19",
+      elected_official_office: "State Assembly candidate, District 19",
       membership: {
         location: "Oakland, CA",
         civic_issues: "a" * 100,
@@ -838,12 +838,12 @@ class MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to membership_path
     @user.reload
     assert @user.elected_official?
-    assert_equal "State Assembly candidate, District 19", @user.elected_official_description
+    assert_equal "State Assembly candidate, District 19", @user.elected_official_office
   end
 
   test "show pre-fills elected official fields when user has them" do
     sign_in_as(@user)
-    @user.update!(elected_official: true, elected_official_description: "School Board Trustee")
+    @user.update!(elected_official: true, elected_official_office: "School Board Trustee")
 
     get membership_path
     assert_response :success

@@ -421,8 +421,8 @@ class ApplicantAffinityScorer
     end
 
     # Targeted search for elected officials / candidates
-    if @user.elected_official? && @user.elected_official_description.present?
-      queries << "#{name} #{@user.elected_official_description}"
+    if @user.elected_official? && @user.elected_official_office.present?
+      queries << "#{name} #{[@user.elected_official_office, @user.elected_official_jurisdiction].compact.join(' ')}"
     end
 
     memories.each do |mem|
@@ -553,8 +553,9 @@ class ApplicantAffinityScorer
     end
 
     # Elected official / candidate self-identification (positive signal — boost score)
-    if @user.elected_official? && @user.elected_official_description.present?
-      parts << "ELECTED OFFICIAL / CANDIDATE (self-identified):\n#{@user.elected_official_description}\nNote: This applicant has self-identified as an elected official or candidate. This is a strong positive signal — they have taken real civic action."
+    if @user.elected_official? && @user.elected_official_office.present?
+      desc = [@user.elected_official_office, @user.elected_official_jurisdiction].compact.join(", ")
+      parts << "ELECTED OFFICIAL / CANDIDATE (self-identified):\n#{desc}\nNote: This applicant has self-identified as an elected official or candidate. This is a strong positive signal, they have taken real civic action."
     end
 
     # Conversation thread from outreach (v2 conversational onboarding)

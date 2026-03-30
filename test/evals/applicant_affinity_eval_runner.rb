@@ -149,7 +149,8 @@ class ApplicantAffinityEvalRunner
       id: 0,
       name: @test_case.dig("applicant", "name") || "Test Applicant",
       elected_official: @test_case.dig("applicant", "elected_official") || false,
-      elected_official_description: @test_case.dig("applicant", "elected_official_description")
+      elected_official_office: @test_case.dig("applicant", "elected_official_office"),
+      elected_official_jurisdiction: @test_case.dig("applicant", "elected_official_jurisdiction")
     )
     membership = Membership.new(
       user: user,

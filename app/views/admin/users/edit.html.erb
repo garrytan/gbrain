@@ -53,6 +53,42 @@
           <div class="form-hint">When checked, this user's comments must be approved by an admin before they are visible.</div>
         </div>
 
+        <hr style="border-color: var(--fog-dark); opacity: 0.3; margin: 20px 0;">
+
+        <div class="form-group">
+          <label class="flex items-center gap-2 cursor-pointer" style="margin-bottom: 0;">
+            <%= form.check_box :elected_official %>
+            <span>Elected official / candidate</span>
+          </label>
+        </div>
+
+        <div class="form-group">
+          <%= form.label :elected_official_office, "Office / position" %>
+          <%= form.text_field :elected_official_office, placeholder: "e.g. Supervisor, Mayor, Candidate" %>
+        </div>
+
+        <div class="form-group">
+          <%= form.label :elected_official_jurisdiction, "Jurisdiction" %>
+          <%= form.text_field :elected_official_jurisdiction, placeholder: "e.g. San Francisco, CA" %>
+        </div>
+
+        <div class="form-group" style="margin-top: 20px;">
+          <label class="flex items-center gap-2 cursor-pointer" style="margin-bottom: 0;">
+            <%= form.check_box :member_of_press %>
+            <span>Member of press / media</span>
+          </label>
+        </div>
+
+        <div class="form-group">
+          <%= form.label :press_outlet, "Outlet" %>
+          <%= form.text_field :press_outlet, placeholder: "e.g. SF Chronicle, KQED" %>
+        </div>
+
+        <div class="form-group">
+          <%= form.label :press_role, "Role" %>
+          <%= form.text_field :press_role, placeholder: "e.g. Reporter, Editor" %>
+        </div>
+
         <div class="flex items-center gap-3 mt-6">
           <%= form.submit "Update User", class: "btn btn-primary" %>
           <%= link_to "Cancel", admin_user_path(@user), class: "btn btn-secondary" %>

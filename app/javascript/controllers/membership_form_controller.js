@@ -110,6 +110,8 @@ export default class extends Controller {
     "influentialLeader", "influentialLeaderCount",
     // Elected official targets
     "electedOfficialCheckbox", "electedOfficialDetails",
+    // Press member targets
+    "pressCheckbox", "pressDetails",
     // Review targets
     "reviewFullName", "reviewLocation", "reviewCivicIssues",
     "reviewGrewUp", "reviewCivicAngerStory", "reviewMostBroken", "reviewInfluentialLeader"
@@ -154,10 +156,30 @@ export default class extends Controller {
     if (!this.hasElectedOfficialDetailsTarget) return
     const checked = this.electedOfficialCheckboxTarget.checked
     this.electedOfficialDetailsTarget.classList.toggle("hidden", !checked)
-    const textarea = this.electedOfficialDetailsTarget.querySelector("textarea")
-    if (textarea) {
-      textarea.required = checked
-      if (!checked) textarea.value = ""
+    const officeInput = this.electedOfficialDetailsTarget.querySelector("[name='elected_official_office']")
+    if (officeInput) {
+      officeInput.required = checked
+      if (!checked) {
+        officeInput.value = ""
+        const jurisInput = this.electedOfficialDetailsTarget.querySelector("[name='elected_official_jurisdiction']")
+        if (jurisInput) jurisInput.value = ""
+      }
+    }
+    this.saveToStorage()
+  }
+
+  togglePress() {
+    if (!this.hasPressDetailsTarget) return
+    const checked = this.pressCheckboxTarget.checked
+    this.pressDetailsTarget.classList.toggle("hidden", !checked)
+    const outletInput = this.pressDetailsTarget.querySelector("[name='press_outlet']")
+    if (outletInput) {
+      outletInput.required = checked
+      if (!checked) {
+        outletInput.value = ""
+        const roleInput = this.pressDetailsTarget.querySelector("[name='press_role']")
+        if (roleInput) roleInput.value = ""
+      }
     }
     this.saveToStorage()
   }
@@ -262,8 +284,18 @@ export default class extends Controller {
     // Elected official fields
     const electedChecked = this.element.querySelector("[name='elected_official'][type='checkbox']")?.checked
     formData.append("elected_official", electedChecked ? "1" : "0")
-    const electedDesc = this.element.querySelector("[name='elected_official_description']")?.value
-    if (electedDesc) formData.append("elected_official_description", electedDesc)
+    const electedOffice = this.element.querySelector("[name='elected_official_office']")?.value
+    if (electedOffice) formData.append("elected_official_office", electedOffice)
+    const electedJuris = this.element.querySelector("[name='elected_official_jurisdiction']")?.value
+    if (electedJuris) formData.append("elected_official_jurisdiction", electedJuris)
+
+    // Press member fields
+    const pressChecked = this.element.querySelector("[name='member_of_press'][type='checkbox']")?.checked
+    formData.append("member_of_press", pressChecked ? "1" : "0")
+    const pressOutlet = this.element.querySelector("[name='press_outlet']")?.value
+    if (pressOutlet) formData.append("press_outlet", pressOutlet)
+    const pressRole = this.element.querySelector("[name='press_role']")?.value
+    if (pressRole) formData.append("press_role", pressRole)
 
     // Essay fields
     for (const field of ["grew_up", "civic_anger_story", "most_broken", "influential_leader"]) {
@@ -313,7 +345,11 @@ export default class extends Controller {
       most_broken: this.hasMostBrokenTarget ? this.mostBrokenTarget.value : "",
       influential_leader: this.hasInfluentialLeaderTarget ? this.influentialLeaderTarget.value : "",
       elected_official: this.element.querySelector("[name='elected_official'][type='checkbox']")?.checked || false,
-      elected_official_description: this.element.querySelector("[name='elected_official_description']")?.value || "",
+      elected_official_office: this.element.querySelector("[name='elected_official_office']")?.value || "",
+      elected_official_jurisdiction: this.element.querySelector("[name='elected_official_jurisdiction']")?.value || "",
+      member_of_press: this.element.querySelector("[name='member_of_press'][type='checkbox']")?.checked || false,
+      press_outlet: this.element.querySelector("[name='press_outlet']")?.value || "",
+      press_role: this.element.querySelector("[name='press_role']")?.value || "",
       evaluations,
       saved_at: Date.now()
     }
@@ -363,8 +399,25 @@ export default class extends Controller {
         this.toggleElectedOfficial()
       }
     }
-    const descField = this.element.querySelector("[name='elected_official_description']")
-    if (descField && data.elected_official_description) descField.value = data.elected_official_description
+    const officeField = this.element.querySelector("[name='elected_official_office']")
+    if (officeField && (data.elected_official_office || data.elected_official_description)) {
+      officeField.value = data.elected_official_office || data.elected_official_description || ""
+    }
+    const jurisField = this.element.querySelector("[name='elected_official_jurisdiction']")
+    if (jurisField && data.elected_official_jurisdiction) jurisField.value = data.elected_official_jurisdiction
+
+    // Restore press member fields
+    if (data.member_of_press !== undefined) {
+      const pressCheckbox = this.element.querySelector("[name='member_of_press'][type='checkbox']")
+      if (pressCheckbox) {
+        pressCheckbox.checked = data.member_of_press
+        this.togglePress()
+      }
+    }
+    const outletField = this.element.querySelector("[name='press_outlet']")
+    if (outletField && data.press_outlet) outletField.value = data.press_outlet
+    const pressRoleField = this.element.querySelector("[name='press_role']")
+    if (pressRoleField && data.press_role) pressRoleField.value = data.press_role
 
     if (data.civic_issues_checks?.length) {
       this.element.querySelectorAll("[name='membership[civic_issues_list][]']").forEach(cb => {

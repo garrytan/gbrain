@@ -5,7 +5,8 @@ class Admin::UsersController < Admin::BaseController
   FILTER_LABELS = {
     nil => "All", "active" => "Active", "approved" => "Approved",
     "applied" => "Applied", "no_application" => "No App",
-    "blocked" => "Blocked", "admins" => "Admins", "lifetime" => "Lifetime"
+    "blocked" => "Blocked", "admins" => "Admins", "lifetime" => "Lifetime",
+    "elected" => "Elected", "press" => "Press"
   }.freeze
 
   CSV_HEADERS = [
@@ -15,7 +16,9 @@ class Admin::UsersController < Admin::BaseController
     "X Handle", "LinkedIn URL",
     "Location", "City", "State", "Supervisor District",
     "Why Join", "Grew Up", "Civic Anger Story", "Most Broken", "Influential Leader",
-    "Email Verified", "Blocked", "Admin", "Joined"
+    "Email Verified", "Blocked", "Admin", "Joined",
+    "Elected Official", "Elected Office", "Elected Jurisdiction",
+    "Member of Press", "Press Outlet", "Press Role"
   ].freeze
 
   def index
@@ -70,7 +73,13 @@ class Admin::UsersController < Admin::BaseController
           user.email_verified_at.present? ? "Yes" : "No",
           user.blocked_at.present? ? "Yes" : "No",
           user.admin? ? "Yes" : "No",
-          user.created_at.strftime("%Y-%m-%d")
+          user.created_at.strftime("%Y-%m-%d"),
+          user.elected_official? ? "Yes" : "No",
+          user.elected_official_office,
+          user.elected_official_jurisdiction,
+          user.member_of_press? ? "Yes" : "No",
+          user.press_outlet,
+          user.press_role
         ]
       end
     end
@@ -87,17 +96,34 @@ class Admin::UsersController < Admin::BaseController
     users = User.includes(:membership)
       .where("name ILIKE :q OR email_address ILIKE :q", q: "%#{ActiveRecord::Base.sanitize_sql_like(query)}%")
       .order(created_at: :desc)
-      .limit(8)
+
+    case params[:status]
+    when "elected" then users = users.where(elected_official: true)
+    when "press" then users = users.where(member_of_press: true)
+    end
+
+    users = users.limit(8)
 
     render json: {
       results: users.map { |u|
-        {
+        result = {
           id: u.id,
           name: u.name || "No name",
           email: u.email_address,
           membership_status: u.membership&.status,
           url: admin_user_path(u)
         }
+        if u.elected_official?
+          result[:elected_official] = true
+          result[:elected_official_office] = u.elected_official_office
+          result[:elected_official_jurisdiction] = u.elected_official_jurisdiction
+        end
+        if u.member_of_press?
+          result[:member_of_press] = true
+          result[:press_outlet] = u.press_outlet
+          result[:press_role] = u.press_role
+        end
+        result
       }
     }
   end
@@ -330,7 +356,9 @@ class Admin::UsersController < Admin::BaseController
 
   def user_params
     # Note: :admin is handled separately in #update to avoid mass assignment vulnerability
-    params.require(:user).permit(:name, :force_password_reset)
+    params.require(:user).permit(:name, :force_password_reset,
+      :elected_official, :elected_official_office, :elected_official_jurisdiction,
+      :member_of_press, :press_outlet, :press_role)
   end
 
   def filtered_users
@@ -352,6 +380,10 @@ class Admin::UsersController < Admin::BaseController
         users = users.where(admin: true)
       when "lifetime"
         users = users.joins(:membership).where(memberships: { membership_type: "lifetime" })
+      when "elected"
+        users = users.where(elected_official: true)
+      when "press"
+        users = users.where(member_of_press: true)
       end
     end
 

@@ -48,7 +48,11 @@ class User < ApplicationRecord
   # merged_into_id: FK → User (self-ref). Account this user was merged into.
   # merged_at: Timestamp. When the merge happened.
   # elected_official: Boolean (default: false). User is a known elected official.
-  # elected_official_description: Text. Description of their office/role.
+  # elected_official_office: Text. Office or position (e.g. "Supervisor", "Mayor", "Candidate").
+  # elected_official_jurisdiction: Text. Jurisdiction (e.g. "San Francisco, CA").
+  # member_of_press: Boolean (default: false). User is a journalist/media member.
+  # press_outlet: Text. Publication or outlet name (e.g. "SF Chronicle", "KQED").
+  # press_role: Text. Role at the outlet (e.g. "Reporter", "Editor").
   # phone_number: String. Write-once (setter silently ignores if already set).
   #
   # == Quirks ==

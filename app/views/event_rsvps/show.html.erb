@@ -110,118 +110,76 @@
       <p style="font-size: 15px; line-height: 1.6; margin-bottom: 32px;"><%= simple_format(@event.description, {}, wrapper_tag: "span") %></p>
     <% end %>
 
-    <%= form_tag(event_rsvp_path(token: @token), method: :post, id: "rsvp-form", data: { turbo: false, event_date: @event.event_date&.strftime('%Y-%m-%d') }) do %>
+    <%= form_tag(event_rsvp_path(token: @token), method: :post, id: "rsvp-form",
+          data: { turbo: false, controller: "rsvp-form", rsvp_form_event_date_value: @event.event_date&.strftime('%Y-%m-%d') }) do %>
       <div style="margin-bottom: 16px;">
         <label for="date_of_birth" style="font-size: 14px; font-weight: 500; display: block; margin-bottom: 6px;">Date of birth</label>
         <input type="date" id="date_of_birth" name="date_of_birth"
           value="<%= @user&.date_of_birth&.strftime('%Y-%m-%d') %>"
+          data-rsvp-form-target="dobInput"
+          data-action="change->rsvp-form#validate input->rsvp-form#validate"
           style="padding: 10px 14px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 15px; color: #334155; width: 100%; max-width: 220px; font-family: 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif;">
         <p style="font-size: 13px; color: #94a3b8; margin-top: 6px; margin-bottom: 0;">
           You must be 21 or older to attend this event. Please bring ID.
         </p>
       </div>
 
+      <%# Elected official / candidate %>
       <div style="margin-bottom: 16px;">
-        <input type="hidden" name="elected_official" value="0" id="elected_official_hidden">
+        <input type="hidden" name="elected_official" value="0" data-rsvp-form-target="electedHidden">
         <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer;">
-          <input type="checkbox" id="elected_official" name="elected_official" value="1"
+          <input type="checkbox" name="elected_official" value="1"
             <%= "checked" if @user&.elected_official? %>
+            data-rsvp-form-target="electedCheckbox"
+            data-action="change->rsvp-form#toggleElectedOfficial"
             style="width: 16px; height: 16px; margin-top: 2px; accent-color: #b45309;">
           <span style="font-size: 14px; font-weight: 500;">I am an elected official or a candidate running for office</span>
         </label>
-        <div id="elected-official-details" style="margin-top: 8px; <%= 'display: none;' unless @user&.elected_official? %>">
-          <textarea id="elected_official_description" name="elected_official_description" rows="2"
-            placeholder="e.g. I'm the current mayor of Mountain View, CA"
-            style="padding: 10px 14px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 15px; color: #334155; width: 100%; font-family: 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif; resize: none;"><%= @user&.elected_official_description %></textarea>
+        <div data-rsvp-form-target="electedDetails" style="margin-top: 8px; <%= 'display: none;' unless @user&.elected_official? %>">
+          <input type="text" name="elected_official_office" value="<%= @user&.elected_official_office %>"
+            data-rsvp-form-target="electedOffice"
+            data-action="input->rsvp-form#validate"
+            placeholder="e.g. Supervisor, Mayor, Council Member, Candidate"
+            style="padding: 10px 14px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 15px; color: #334155; width: 100%; font-family: 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif; margin-bottom: 8px;">
+          <input type="text" name="elected_official_jurisdiction" value="<%= @user&.elected_official_jurisdiction %>"
+            placeholder="e.g. San Francisco, CA or District 6, San Francisco"
+            style="padding: 10px 14px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 15px; color: #334155; width: 100%; font-family: 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif;">
+        </div>
+      </div>
+
+      <%# Press / media member %>
+      <div style="margin-bottom: 16px;">
+        <input type="hidden" name="member_of_press" value="0" data-rsvp-form-target="pressHidden">
+        <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer;">
+          <input type="checkbox" name="member_of_press" value="1"
+            <%= "checked" if @user&.member_of_press? %>
+            data-rsvp-form-target="pressCheckbox"
+            data-action="change->rsvp-form#togglePress"
+            style="width: 16px; height: 16px; margin-top: 2px; accent-color: #b45309;">
+          <span style="font-size: 14px; font-weight: 500;">I am a member of the press / media</span>
+        </label>
+        <div data-rsvp-form-target="pressDetails" style="margin-top: 8px; <%= 'display: none;' unless @user&.member_of_press? %>">
+          <input type="text" name="press_outlet" value="<%= @user&.press_outlet %>"
+            data-rsvp-form-target="pressOutlet"
+            data-action="input->rsvp-form#validate"
+            placeholder="e.g. SF Chronicle, KQED, The Standard"
+            style="padding: 10px 14px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 15px; color: #334155; width: 100%; font-family: 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif; margin-bottom: 8px;">
+          <input type="text" name="press_role" value="<%= @user&.press_role %>"
+            placeholder="e.g. Reporter, Editor, Columnist"
+            style="padding: 10px 14px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 15px; color: #334155; width: 100%; font-family: 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif;">
         </div>
       </div>
 
       <div style="display: flex; gap: 12px; margin-bottom: 32px;">
-        <button type="submit" name="response" value="confirm" id="rsvp-yes-btn" disabled
+        <button type="submit" name="response" value="confirm" data-rsvp-form-target="yesButton" disabled
           style="background-color: #b45309; color: white; padding: 12px 28px; border-radius: 6px; border: none; cursor: pointer; font-weight: 500; font-size: 15px; opacity: 0.5;">
           Yes, I'll be there
         </button>
-        <button type="submit" name="response" value="decline" id="rsvp-no-btn"
+        <button type="submit" name="response" value="decline"
           style="background-color: white; color: #334155; padding: 12px 28px; border-radius: 6px; border: 1px solid #d1d5db; cursor: pointer; font-weight: 500; font-size: 15px;">
           No, can't make it
         </button>
       </div>
     <% end %>
-
-    <script nonce="<%= content_security_policy_nonce %>">
-      (function() {
-        var form = document.getElementById('rsvp-form');
-        if (!form) return;
-
-        var dobInput = document.getElementById('date_of_birth');
-        var yesBtn = document.getElementById('rsvp-yes-btn');
-        var eventDateStr = form.getAttribute('data-event-date');
-
-        function checkAge() {
-          var val = dobInput.value;
-          if (!val || !eventDateStr) {
-            yesBtn.disabled = true;
-            yesBtn.style.opacity = '0.5';
-            return;
-          }
-
-          var dob = new Date(val + 'T00:00:00');
-          var eventDate = new Date(eventDateStr + 'T00:00:00');
-          var age = eventDate.getFullYear() - dob.getFullYear();
-          var m = eventDate.getMonth() - dob.getMonth();
-          if (m < 0 || (m === 0 && eventDate.getDate() < dob.getDate())) {
-            age--;
-          }
-
-          if (age >= 21) {
-            yesBtn.disabled = false;
-            yesBtn.style.opacity = '1';
-          } else {
-            yesBtn.disabled = true;
-            yesBtn.style.opacity = '0.5';
-          }
-        }
-
-        // Elected official toggle + validation
-        var electedCheckbox = document.getElementById('elected_official');
-        var electedDetails = document.getElementById('elected-official-details');
-        var electedDesc = document.getElementById('elected_official_description');
-        var electedHidden = document.getElementById('elected_official_hidden');
-
-        function checkElected() {
-          if (!electedCheckbox) return;
-          var checked = electedCheckbox.checked;
-          if (electedDetails) electedDetails.style.display = checked ? '' : 'none';
-          // Disable hidden fallback when checkbox is checked so only "1" is sent
-          if (electedHidden) electedHidden.disabled = checked;
-        }
-
-        function checkCanSubmit() {
-          checkAge();
-          // Additional gate: if elected official checked, description must be filled
-          if (electedCheckbox && electedCheckbox.checked && electedDesc) {
-            if (electedDesc.value.trim() === '') {
-              yesBtn.disabled = true;
-              yesBtn.style.opacity = '0.5';
-            }
-          }
-        }
-
-        if (electedCheckbox) {
-          electedCheckbox.addEventListener('change', function() {
-            checkElected();
-            checkCanSubmit();
-          });
-          if (electedDesc) {
-            electedDesc.addEventListener('input', checkCanSubmit);
-          }
-          checkElected();
-        }
-
-        dobInput.addEventListener('change', checkCanSubmit);
-        dobInput.addEventListener('input', checkCanSubmit);
-        checkCanSubmit();
-      })();
-    </script>
   <% end %>
 </div>

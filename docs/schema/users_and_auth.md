@@ -64,7 +64,11 @@ column — verification is delegated to membership.active? via User#verified?.
 | merged_into_id | integer | FK → User (self-ref). Account this user was merged into. |
 | merged_at | datetime | Timestamp. When the merge happened. |
 | elected_official | boolean | Boolean (default: false). User is a known elected official. |
-| elected_official_description | text | Text. Description of their office/role. |
+| elected_official_office | text | Office or position (e.g. "Supervisor", "Mayor", "Candidate"). |
+| elected_official_jurisdiction | text | Jurisdiction (e.g. "San Francisco, CA"). |
+| member_of_press | boolean | Boolean (default: false). User is a journalist/media member. |
+| press_outlet | text | Publication or outlet name (e.g. "SF Chronicle", "KQED"). |
+| press_role | text | Role at the outlet (e.g. "Reporter", "Editor"). |
 | ocd_ids | text | Text (serialized JSONB). Open Civic Data division IDs for ballot matching. Format: {"ocd-division/country:us/state:ca... |
 | phone_number | string | String. Write-once (setter silently ignores if already set). |
 

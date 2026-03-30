@@ -711,6 +711,99 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
     assert_select "strong", text: "This account has been merged."
   end
 
+  # ─────────────────────────────────────────────────
+  # Civic role filters (Elected / Press)
+  # ─────────────────────────────────────────────────
+
+  test "index elected filter returns only elected officials" do
+    user = User.create!(email_address: "elected@test.com", password: "password123456",
+                        elected_official: true, elected_official_office: "Mayor")
+    get admin_users_path(status: "elected")
+    assert_response :success
+    assert_match user.email_address, response.body
+  end
+
+  test "index press filter returns only press members" do
+    user = User.create!(email_address: "press@test.com", password: "password123456",
+                        member_of_press: true, press_outlet: "KQED")
+    get admin_users_path(status: "press")
+    assert_response :success
+    assert_match user.email_address, response.body
+  end
+
+  test "show displays elected official banner" do
+    user = User.create!(email_address: "elected-show@test.com", password: "password123456",
+                        elected_official: true, elected_official_office: "Supervisor",
+                        elected_official_jurisdiction: "San Francisco, CA")
+    get admin_user_path(user)
+    assert_response :success
+    assert_match "ELECTED OFFICIAL", response.body
+    assert_match "Supervisor", response.body
+    assert_match "San Francisco, CA", response.body
+  end
+
+  test "show displays press member banner" do
+    user = User.create!(email_address: "press-show@test.com", password: "password123456",
+                        member_of_press: true, press_outlet: "SF Chronicle", press_role: "Reporter")
+    get admin_user_path(user)
+    assert_response :success
+    assert_match "MEMBER OF PRESS", response.body
+    assert_match "SF Chronicle", response.body
+    assert_match "Reporter", response.body
+  end
+
+  test "edit form shows elected and press fields" do
+    user = User.create!(email_address: "edit-civic@test.com", password: "password123456")
+    get edit_admin_user_path(user)
+    assert_response :success
+    assert_match "elected_official_office", response.body
+    assert_match "press_outlet", response.body
+  end
+
+  test "update sets elected official fields" do
+    user = User.create!(email_address: "update-civic@test.com", password: "password123456")
+    patch admin_user_path(user), params: {
+      user: { elected_official: "1", elected_official_office: "Mayor",
+              elected_official_jurisdiction: "Oakland, CA" }
+    }
+    user.reload
+    assert user.elected_official?
+    assert_equal "Mayor", user.elected_official_office
+    assert_equal "Oakland, CA", user.elected_official_jurisdiction
+  end
+
+  test "update sets press member fields" do
+    user = User.create!(email_address: "update-press@test.com", password: "password123456")
+    patch admin_user_path(user), params: {
+      user: { member_of_press: "1", press_outlet: "KQED", press_role: "Editor" }
+    }
+    user.reload
+    assert user.member_of_press?
+    assert_equal "KQED", user.press_outlet
+    assert_equal "Editor", user.press_role
+  end
+
+  test "search with status=elected filters to elected officials" do
+    user = User.create!(email_address: "search-elected@test.com", password: "password123456",
+                        name: "ElectedSearchTest", elected_official: true,
+                        elected_official_office: "Supervisor")
+    get search_admin_users_path(format: :json), params: { q: "ElectedSearchTest", status: "elected" }
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert data["results"].any? { |r| r["elected_official"] == true }
+    assert data["results"].any? { |r| r["elected_official_office"] == "Supervisor" }
+  end
+
+  test "search with status=press filters to press members" do
+    user = User.create!(email_address: "search-press@test.com", password: "password123456",
+                        name: "PressSearchTest", member_of_press: true, press_outlet: "KQED")
+    get search_admin_users_path(format: :json), params: { q: "PressSearchTest", status: "press" }
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert data["results"].any? { |r| r["member_of_press"] == true }
+    assert data["results"].any? { |r| r["press_outlet"] == "KQED" }
+  end
+
   private
 
   def sign_in_as(user)

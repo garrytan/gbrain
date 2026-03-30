@@ -267,6 +267,42 @@
             </div>
           </div>
 
+          <%# Elected official banner %>
+          <% if @user.elected_official? %>
+            <div class="card" style="padding: 12px 16px; background: #eef2ff; border-color: #a5b4fc;">
+              <div class="flex items-start gap-3">
+                <span style="font-size: 1.25rem; line-height: 1;">🏛</span>
+                <div>
+                  <span class="text-xs font-bold" style="color: #3730a3;">ELECTED OFFICIAL / CANDIDATE</span>
+                  <div class="text-sm mt-0.5">
+                    <strong><%= @user.elected_official_office %></strong>
+                    <% if @user.elected_official_jurisdiction.present? %>
+                      <span class="text-muted"> — <%= @user.elected_official_jurisdiction %></span>
+                    <% end %>
+                  </div>
+                </div>
+              </div>
+            </div>
+          <% end %>
+
+          <%# Press / media member banner %>
+          <% if @user.member_of_press? %>
+            <div class="card" style="padding: 12px 16px; background: #fef3c7; border-color: #fcd34d;">
+              <div class="flex items-start gap-3">
+                <span style="font-size: 1.25rem; line-height: 1;">📰</span>
+                <div>
+                  <span class="text-xs font-bold" style="color: #92400e;">MEMBER OF PRESS</span>
+                  <div class="text-sm mt-0.5">
+                    <strong><%= @user.press_outlet %></strong>
+                    <% if @user.press_role.present? %>
+                      <span class="text-muted"> — <%= @user.press_role %></span>
+                    <% end %>
+                  </div>
+                </div>
+              </div>
+            </div>
+          <% end %>
+
           <%# Location & Districts %>
           <div class="card p-4">
             <h2 class="text-sm font-semibold mb-3">Location & Districts</h2>

@@ -251,36 +251,36 @@ class EventRsvpsControllerTest < ActionDispatch::IntegrationTest
   test "confirm saves elected official to user" do
     post event_rsvp_path(token: @token), params: {
       response: "confirm", date_of_birth: "1990-06-15",
-      elected_official: "1", elected_official_description: "Mayor of Mountain View"
+      elected_official: "1", elected_official_office: "Mayor of Mountain View"
     }
     assert_response :success
     @user.reload
     assert @user.elected_official?
-    assert_equal "Mayor of Mountain View", @user.elected_official_description
+    assert_equal "Mayor of Mountain View", @user.elected_official_office
   end
 
   test "decline saves elected official to user" do
     post event_rsvp_path(token: @token), params: {
       response: "decline", date_of_birth: "1990-06-15",
-      elected_official: "1", elected_official_description: "City Council Member"
+      elected_official: "1", elected_official_office: "City Council Member"
     }
     assert_response :success
     @user.reload
     assert @user.elected_official?
-    assert_equal "City Council Member", @user.elected_official_description
+    assert_equal "City Council Member", @user.elected_official_office
   end
 
   test "elected official with blank description sets false (server guard)" do
     post event_rsvp_path(token: @token), params: {
       response: "confirm", date_of_birth: "1990-06-15",
-      elected_official: "1", elected_official_description: "  "
+      elected_official: "1", elected_official_office: "  "
     }
     assert_response :success
     assert_not @user.reload.elected_official?
   end
 
   test "unchecked elected official clears existing value" do
-    @user.update!(elected_official: true, elected_official_description: "Former mayor")
+    @user.update!(elected_official: true, elected_official_office: "Former mayor")
     post event_rsvp_path(token: @token), params: {
       response: "confirm", date_of_birth: "1990-06-15",
       elected_official: "0"
@@ -288,11 +288,11 @@ class EventRsvpsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     @user.reload
     assert_not @user.elected_official?
-    assert_nil @user.elected_official_description
+    assert_nil @user.elected_official_office
   end
 
   test "landing page pre-fills elected official if user has it" do
-    @user.update!(elected_official: true, elected_official_description: "State Senator, District 13")
+    @user.update!(elected_official: true, elected_official_office: "State Senator, District 13")
     get event_rsvp_path(token: @token)
     assert_response :success
     assert_match "State Senator, District 13", response.body
@@ -303,5 +303,47 @@ class EventRsvpsControllerTest < ActionDispatch::IntegrationTest
     get event_rsvp_path(token: @token)
     assert_response :success
     assert_match "elected official", response.body.downcase
+  end
+
+  # ── Press member tests ──
+
+  test "confirm saves press member to user" do
+    post event_rsvp_path(token: @token), params: {
+      response: "confirm", date_of_birth: "1990-06-15",
+      member_of_press: "1", press_outlet: "SF Chronicle", press_role: "Reporter"
+    }
+    assert_response :success
+    @user.reload
+    assert @user.member_of_press?
+    assert_equal "SF Chronicle", @user.press_outlet
+    assert_equal "Reporter", @user.press_role
+  end
+
+  test "press member with blank outlet sets false (server guard)" do
+    post event_rsvp_path(token: @token), params: {
+      response: "confirm", date_of_birth: "1990-06-15",
+      member_of_press: "1", press_outlet: "  "
+    }
+    assert_response :success
+    assert_not @user.reload.member_of_press?
+  end
+
+  test "unchecked press clears existing value" do
+    @user.update!(member_of_press: true, press_outlet: "KQED", press_role: "Editor")
+    post event_rsvp_path(token: @token), params: {
+      response: "confirm", date_of_birth: "1990-06-15",
+      member_of_press: "0"
+    }
+    assert_response :success
+    @user.reload
+    assert_not @user.member_of_press?
+    assert_nil @user.press_outlet
+    assert_nil @user.press_role
+  end
+
+  test "landing page shows press member checkbox" do
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_match "press", response.body.downcase
   end
 end

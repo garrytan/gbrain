@@ -57,7 +57,30 @@
       <span style="font-size: 1.5rem; line-height: 1;">🏛</span>
       <div>
         <h3 class="text-sm font-bold mb-1" style="color: #3730a3;">ELECTED OFFICIAL / CANDIDATE</h3>
-        <p class="text-sm"><%= user.elected_official_description.presence || "No details provided" %></p>
+        <p class="text-sm">
+          <strong><%= user.elected_official_office.presence || "No details provided" %></strong>
+          <% if user.elected_official_jurisdiction.present? %>
+            <span class="text-muted"> — <%= user.elected_official_jurisdiction %></span>
+          <% end %>
+        </p>
+      </div>
+    </div>
+  </div>
+<% end %>
+
+<%# Press / media member banner %>
+<% if user.member_of_press? %>
+  <div class="card mb-4" style="padding: 16px; background: #fef3c7; border-color: #fcd34d;">
+    <div class="flex items-start gap-3">
+      <span style="font-size: 1.5rem; line-height: 1;">📰</span>
+      <div>
+        <h3 class="text-sm font-bold mb-1" style="color: #92400e;">MEMBER OF PRESS</h3>
+        <p class="text-sm">
+          <strong><%= user.press_outlet.presence || "No outlet provided" %></strong>
+          <% if user.press_role.present? %>
+            <span class="text-muted"> — <%= user.press_role %></span>
+          <% end %>
+        </p>
       </div>
     </div>
   </div>

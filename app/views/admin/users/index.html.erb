@@ -11,6 +11,8 @@
       <%= link_to "Blocked", admin_users_path(status: "blocked"), class: "btn #{params[:status] == 'blocked' ? 'btn-tab-active' : 'btn-tab'}" %>
       <%= link_to "Admins", admin_users_path(status: "admins"), class: "btn #{params[:status] == 'admins' ? 'btn-tab-active' : 'btn-tab'}" %>
       <%= link_to "Lifetime", admin_users_path(status: "lifetime"), class: "btn #{params[:status] == 'lifetime' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Elected", admin_users_path(status: "elected"), class: "btn #{params[:status] == 'elected' ? 'btn-tab-active' : 'btn-tab'}" %>
+      <%= link_to "Press", admin_users_path(status: "press"), class: "btn #{params[:status] == 'press' ? 'btn-tab-active' : 'btn-tab'}" %>
       <% location_params = { city: params[:city], county: params[:county], state: params[:state], country: params[:country], district: params[:district] }.compact %>
       <%= link_to "Export CSV", export_admin_users_path(status: params[:status], **location_params), class: "btn btn-tab", style: "margin-left: 8px;" %>
     </div>
@@ -80,7 +82,11 @@
         <% @users.each do |user| %>
           <tr data-controller="clickable-row" data-clickable-row-url-value="<%= admin_user_path(user) %>" data-action="click->clickable-row#click">
             <td>
-              <div class="font-medium text-primary"><%= user.name || "No name" %></div>
+              <div class="font-medium text-primary">
+                <%= user.name || "No name" %>
+                <% if user.elected_official? %><span class="badge badge-info" style="font-size: 10px; padding: 1px 5px; margin-left: 4px;">Elected</span><% end %>
+                <% if user.member_of_press? %><span class="badge badge-warning" style="font-size: 10px; padding: 1px 5px; margin-left: 4px;">Press</span><% end %>
+              </div>
               <div class="text-xs text-muted"><%= user.email_address %></div>
             </td>
             <td>
@@ -136,7 +142,11 @@
         <div class="flex items-center justify-between gap-3">
           <div class="flex-1 min-w-0">
             <%= link_to admin_user_path(user), class: "link", style: "text-decoration: none;" do %>
-              <div class="font-medium text-primary"><%= user.name || "No name" %></div>
+              <div class="font-medium text-primary">
+                <%= user.name || "No name" %>
+                <% if user.elected_official? %><span class="badge badge-info" style="font-size: 10px; padding: 1px 5px; margin-left: 4px;">Elected</span><% end %>
+                <% if user.member_of_press? %><span class="badge badge-warning" style="font-size: 10px; padding: 1px 5px; margin-left: 4px;">Press</span><% end %>
+              </div>
             <% end %>
             <div class="text-xs text-muted truncate"><%= user.email_address %></div>
           </div>

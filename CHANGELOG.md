@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.25.0] - 2026-03-29
+
+### Added
+- **Structured civic role fields** — Elected officials and press members now have structured data fields (office, jurisdiction, outlet, role) replacing the old free-text description. Migration auto-populates existing records.
+- **Press member self-identification** — New checkbox on membership application and event RSVP forms for journalists/media members, with outlet and role fields.
+- **Admin civic role management** — Elected/Press filter tabs on admin users index, civic role banners on user show page, editable civic role fields on user edit page, and civic role columns in CSV export.
+- **RSVP form Stimulus controller** — Replaced inline `<script>` with `rsvp_form_controller.js` for age validation, elected official toggle, press toggle, and submit gating.
+- **CivicRoleSaveable concern** — Shared server-side validation for both elected official and press member form submissions across membership and RSVP controllers.
+
+### Changed
+- **Applicant affinity scorer** — Now uses structured office/jurisdiction fields for elected official search queries and prompt context instead of free-text description.
+
+### Removed
+- **ElectedOfficialSaveable concern** — Replaced by CivicRoleSaveable which handles both roles.
+- **Inline RSVP JavaScript** — Replaced by Stimulus controller.
+
 ## [1.27.24.0] - 2026-03-29
 
 ### Fixed
