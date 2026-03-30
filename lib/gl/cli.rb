@@ -230,6 +230,7 @@ module Gl
         content = File.read(GSTACK_CONFIG).sub(/^gl_env:.*$/, "gl_env: #{env}")
         File.write(GSTACK_CONFIG, content)
       else
+        FileUtils.mkdir_p(File.dirname(GSTACK_CONFIG))
         File.open(GSTACK_CONFIG, "a") { |f| f.puts "gl_env: #{env}" }
       end
     end

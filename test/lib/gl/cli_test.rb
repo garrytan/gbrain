@@ -199,6 +199,19 @@ class Gl::CliTest < ActiveSupport::TestCase
     end
   end
 
+  test "env creates parent directory on fresh install" do
+    Dir.mktmpdir("gl_test") do |tmpdir|
+      config = File.join(tmpdir, "nonexistent_subdir", "config.yaml")
+      with_stubbed_config(config) do
+        cli = Gl::Cli.new(["env", "dev"])
+        out, _err = capture_io { cli.run }
+        assert_includes out, "Switched to dev"
+        assert File.exist?(config), "Config file should be created even when parent dir didn't exist"
+        assert_includes File.read(config), "gl_env: dev"
+      end
+    end
+  end
+
   test "env rejects invalid environment" do
     cli = Gl::Cli.new(["env", "bogus"])
     assert_raises(SystemExit) { cli.run }

@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.0.1] - 2026-03-30
+
+### Fixed
+- **CLI `bin/gl env` on fresh installs** — `write_gl_env` now creates `~/.gstack/` directory if missing, preventing `Errno::ENOENT` on first use.
+- **`params[:input].permit!` in ToolsController** — Replaced with `to_unsafe_h` for clearer intent (functionally identical, both bypass strong params for internal admin API).
+
+### Removed
+- **Dead `ArticleProcessingJob`** — Orphaned after `Api::ArticlesController` was removed. Job and its 63-line test deleted.
+
+### Changed
+- **BaseController comments** — Replaced misleading "override in subclasses" hints with accurate descriptions now that only `ToolsController` exists.
+- **Docs** — Updated ARCHITECTURE.md and SECURITY.md to remove references to deleted `ArticlesController` and `article_submission_key`.
+
 ## [1.28.0.0] - 2026-03-29
 
 ### Added

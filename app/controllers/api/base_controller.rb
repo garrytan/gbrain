@@ -14,12 +14,12 @@ class Api::BaseController < ActionController::API
     end
   end
 
-  # Override in subclasses to use a different credential key
+  # Default credential key for API authentication
   def expected_api_key
     Rails.application.credentials.dig(:api, :tools_key)
   end
 
-  # Override in subclasses to change the rate limit
+  # Default rate limit (per IP, per minute). ToolsController overrides to 120.
   def rate_limit_max
     60
   end

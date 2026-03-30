@@ -24,7 +24,7 @@ Request → Authentication concern → AdminSession → permit declarations
 
 ## API Authentication
 
-- **Bearer token** — `Api::BaseController` reads `Authorization: Bearer <token>`, compares with `secure_compare` against a credential key. Each API has its own key (`api.article_submission_key`, `api.tools_key`).
+- **Bearer token** — `Api::BaseController` reads `Authorization: Bearer <token>`, compares with `secure_compare` against the `api.tools_key` credential.
 - **Rate limiting** — Per-IP counter via `Rails.cache`, 1-minute window. Default 60 req/min, `Api::ToolsController` overrides to 120.
 - **Write gating** — `Api::ToolsController` restricts remote writes to `API_WRITE_TOOLS` allowlist (currently only `ingest_url`). Member-facing write tools (`set_address`, `set_user_name`) are blocked to prevent admin profile mutation.
 - **Network access** — Tools API authenticated via Bearer token over HTTPS, with separate credentials per environment (dev, staging, prod).

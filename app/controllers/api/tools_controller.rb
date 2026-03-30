@@ -77,6 +77,6 @@ class Api::ToolsController < Api::BaseController
 
   def input_params
     return {} unless params[:input].present?
-    params[:input].permit!.to_h
+    params[:input].to_unsafe_h
   end
 end
