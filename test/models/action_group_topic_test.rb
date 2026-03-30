@@ -1,9 +1,10 @@
 require "test_helper"
 
 class ActionGroupTopicTest < ActiveSupport::TestCase
-  test "valid with title, group, and user" do
+  test "valid with title, description, group, and user" do
     topic = ActionGroupTopic.new(
       title: "Test topic",
+      description: "Why this matters",
       action_group: action_groups(:fraud_in_california),
       user: users(:verified_user)
     )
@@ -12,6 +13,16 @@ class ActionGroupTopicTest < ActiveSupport::TestCase
 
   test "invalid without title" do
     topic = ActionGroupTopic.new(
+      description: "Some description",
+      action_group: action_groups(:fraud_in_california),
+      user: users(:verified_user)
+    )
+    assert_not topic.valid?
+  end
+
+  test "invalid without description" do
+    topic = ActionGroupTopic.new(
+      title: "Test topic",
       action_group: action_groups(:fraud_in_california),
       user: users(:verified_user)
     )

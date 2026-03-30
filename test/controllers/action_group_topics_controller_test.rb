@@ -24,7 +24,7 @@ class ActionGroupTopicsControllerTest < ActionDispatch::IntegrationTest
   test "admin can create a topic" do
     sign_in_as @admin
     assert_difference "ActionGroupTopic.count", 1 do
-      post action_group_topics_path, params: { action_group_id: @fraud_group.id, title: "Admin topic" }
+      post action_group_topics_path, params: { action_group_id: @fraud_group.id, title: "Admin topic", description: "Details" }
     end
   end
 
@@ -46,7 +46,15 @@ class ActionGroupTopicsControllerTest < ActionDispatch::IntegrationTest
   test "create with blank title fails" do
     sign_in_as @member
     assert_no_difference "ActionGroupTopic.count" do
-      post action_group_topics_path, params: { action_group_id: @fraud_group.id, title: "" }
+      post action_group_topics_path, params: { action_group_id: @fraud_group.id, title: "", description: "Details" }
+    end
+    assert_redirected_to action_group_path(@fraud_group)
+  end
+
+  test "create with blank description fails" do
+    sign_in_as @member
+    assert_no_difference "ActionGroupTopic.count" do
+      post action_group_topics_path, params: { action_group_id: @fraud_group.id, title: "New topic", description: "" }
     end
     assert_redirected_to action_group_path(@fraud_group)
   end

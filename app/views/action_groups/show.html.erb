@@ -38,7 +38,6 @@
         <button type="button" class="bg-bridge hover:bg-bridge-dark text-white px-5 py-2 rounded-full text-sm font-semibold transition-colors" data-action="click->action-group-join#showForm">
           Join this group
         </button>
-        <p class="text-xs text-hills mt-1.5">Join to add topics and vote.</p>
       </div>
 
       <div class="hidden mt-3" data-action-group-join-target="form">
@@ -65,7 +64,12 @@
 
   <%# ── Topics ── %>
   <hr class="border-hills/20 mb-4">
-  <h2 class="text-base font-semibold text-earth-dark mb-3">Investigative Topics</h2>
+  <h2 class="text-base font-semibold text-earth-dark mb-1">Topics this group should investigate</h2>
+  <% unless @is_member %>
+    <p class="text-xs text-hills mb-3">Join to add topics and vote.</p>
+  <% else %>
+    <div class="mb-3"></div>
+  <% end %>
 
   <% if @topics.any? %>
     <div class="divide-y divide-hills/15">
@@ -116,7 +120,7 @@
       <%= form_with url: action_group_topics_path, method: :post, local: true, class: "space-y-2 max-w-md" do |f| %>
         <%= f.hidden_field :action_group_id, value: @action_group.id %>
         <%= f.text_field :title, placeholder: "What should we investigate?", required: true, class: "w-full bg-white border border-fog-dark rounded-lg px-3 py-1.5 text-sm text-earth" %>
-        <%= f.text_area :description, rows: 2, placeholder: "Brief description (optional)", class: "w-full bg-white border border-fog-dark rounded-lg px-3 py-1.5 text-sm text-earth" %>
+        <%= f.text_area :description, rows: 2, placeholder: "Brief description", required: true, class: "w-full bg-white border border-fog-dark rounded-lg px-3 py-1.5 text-sm text-earth" %>
         <%= f.submit "Add Topic", class: "bg-bridge hover:bg-bridge-dark text-white px-4 py-1.5 rounded-lg text-sm font-semibold transition-colors cursor-pointer" %>
       <% end %>
     </div>

@@ -234,7 +234,7 @@ CREATE TABLE public.action_group_topic_votes (
 CREATE TABLE public.action_group_topics (
     action_group_id bigint NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
-    description text,
+    description text NOT NULL,
     id BIGSERIAL PRIMARY KEY,
     title character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
@@ -6499,5 +6499,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260328204602')
 ,('20260329005626')
 ,('20260329042500')
+,('20260330233029')
 ;
 
