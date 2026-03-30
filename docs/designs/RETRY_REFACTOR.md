@@ -1,7 +1,7 @@
 # Stale Job Detection & Retry — Full Refactor
 
-> **Status:** Design phase. YSM-only implementation shipped in the `garrytan/ysm-rev` PR.
-> This doc captures the full expansion scope for a follow-up PR.
+> **Status:** MOSTLY SHIPPED. `GenerationStalenessDetector` concern exists and is used by Post, Story, XThread, and YSM controllers. `StaleRunCleanupService` runs every 15 minutes for automatic recovery. `/admin/stuck_jobs` dashboard monitors all content types.
+> **Last updated:** 2026-03-29
 
 ## Problem
 
@@ -16,28 +16,27 @@ Post has a battle-tested 2-layer defense. Event/Story/XThread have **zero** dete
 ## Current State Map
 
 ```
-                    POST (gold standard)           EVENT/STORY/XTHREAD (gaps)
-                    ════════════════════           ══════════════════════════
-  JOB LAYER:        AsyncStateSafetyNet            ❌ Nothing
-                    (ensure block clears           Jobs can crash/hang and
-                     async_job_type on exit)        status stays "generating"
-                                                    forever
+                    POST (gold standard)           EVENT/STORY/XTHREAD (current)
+                    ════════════════════           ══════════════════════════════
+  JOB LAYER:        AsyncStateSafetyNet            ✅ GenerationStalenessDetector
+                    (ensure block clears             (shared concern, used by all)
+                     async_job_type on exit)
 
-  CONTROLLER:       clear_stale_async_job!          ❌ Nothing (YSM has basic
-                    (polls every 2s, checks          check after this PR)
-                     async_job_started_at vs
-                     STALE_JOB_TIMEOUTS)
+  CONTROLLER:       clear_stale_generation!         ✅ clear_stale_generation!
+                    (GenerationStalenessDetector      (10 min timeout for Story/XThread,
+                     with per-job-type timeouts)       15 min for YSM)
 
-  TIMESTAMP:        async_job_started_at            ❌ Only updated_at
-                    (dedicated column, set           (fragile proxy — any
-                     before perform_later)           update! resets clock)
+  TIMESTAMP:        async_job_started_at            ✅ generation_started_at
+                    (dedicated column, set             (dedicated column on all models)
+                     before perform_later)
 
   STATUS FIELD:     generation_status               generation_status (Story/XThread)
                     async_job_type                   you_should_meet_status (Event)
                     (two-field system)               (single field, no job type tracking)
 
-  RECOVERY:         Auto-clears to "generated"      ❌ Manual DB reset
-                    or "edited", admin can retry     (YSM: basic failed state after this PR)
+  RECOVERY:         Auto-clears to "generated"      ✅ Auto-clears to "failed"
+                    or "edited", admin can retry      Admin can retry via regenerate
+                    StaleRunCleanupService (15min)    StaleRunCleanupService covers posts
 ```
 
 ## Proposed Architecture
@@ -266,11 +265,11 @@ clear_stale_generation!                | Record status changed by job    | None 
 | PostRegenerationJob | :high | 10-40 min | `post.generation_status` | Post | ✅ `clear_stale_async_job!` |
 | PostReingestJob | :high | 10-40 min | `post.generation_status` | Post | ✅ `clear_stale_async_job!` |
 | FactCheckJob | :high | 15 min | `post.generation_status` | Post | ✅ `clear_stale_async_job!` |
-| YouShouldMeetGenerateJob | :low | None | `event.you_should_meet_status` | Event | 🟡 Basic (this PR) |
-| StoryRegenerationJob | :high | None | `story.generation_status` | Story | ❌ |
-| XThreadAutoDesignJob | :high | None | `x_thread.generation_status` | XThread | ❌ |
-| XThreadDesignJob | :high | None | `x_thread.generation_status` | XThread | ❌ |
-| XThreadAssembleJob | :high | None | `x_thread.generation_status` | XThread | ❌ |
+| YouShouldMeetGenerateJob | :low | 15 min | `event.you_should_meet_status` | Event | ✅ GenerationStalenessDetector |
+| StoryRegenerationJob | :high | 10 min | `story.generation_status` | Story | ✅ GenerationStalenessDetector |
+| XThreadAutoDesignJob | :high | 10 min | `x_thread.generation_status` | XThread | ✅ GenerationStalenessDetector |
+| XThreadDesignJob | :high | 10 min | `x_thread.generation_status` | XThread | ✅ GenerationStalenessDetector |
+| XThreadAssembleJob | :high | 10 min | `x_thread.generation_status` | XThread | ✅ GenerationStalenessDetector |
 
 ### Jobs without Status Tracking (fire-and-forget, lower priority)
 

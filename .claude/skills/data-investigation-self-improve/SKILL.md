@@ -23,6 +23,22 @@ allowed-tools:
 
 You are analyzing past investigation sessions to make future investigations better. Every query failure, every manual workaround, and every missing template step is signal. Your job is to turn that signal into improved documentation.
 
+## Environment Detection (run first)
+
+```bash
+_GL_ENV=$(~/.claude/skills/gstack/bin/gstack-config get gl_env 2>/dev/null || echo "prod")
+echo "GL_ENV: $_GL_ENV"
+```
+
+Set your command prefix based on environment:
+- `prod` → `bin/gl --prod-api` (production → garryslist.org)
+- `staging` → `bin/gl --staging-api` (staging → garryslist-staging.fly.dev)
+- `dev` → `bin/gl --dev-api` (local dev server)
+
+**Always announce:** "Running against: PRODUCTION" / "STAGING" / "DEV" at the start of output.
+
+Use `$GL_CMD` as shorthand in all commands below.
+
 ## Step 1: Gather session data
 
 ```bash

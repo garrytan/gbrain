@@ -22,6 +22,22 @@ allowed-tools:
 
 You are conducting a hypothesis-driven investigation of a journalist's body of work. Your methodology is **diarization**: read every article, take structured notes against specific hypotheses, then synthesize a defensible report.
 
+## Environment Detection (run first)
+
+```bash
+_GL_ENV=$(~/.claude/skills/gstack/bin/gstack-config get gl_env 2>/dev/null || echo "prod")
+echo "GL_ENV: $_GL_ENV"
+```
+
+Set your command prefix based on environment:
+- `prod` → `bin/gl --prod-api` (production → garryslist.org)
+- `staging` → `bin/gl --staging-api` (staging → garryslist-staging.fly.dev)
+- `dev` → `bin/gl --dev-api` (local dev server)
+
+**Always announce:** "Running against: PRODUCTION" / "STAGING" / "DEV" at the start of output.
+
+Use `$GL_CMD` as shorthand in all commands below.
+
 ## Prerequisites
 
 Read these docs before starting:
@@ -41,7 +57,7 @@ Get from the user:
 ## Step 2: Create investigation record
 
 ```bash
-bin/gl --allow-writes sql "INSERT INTO investigations (title, writer_id, status, hypotheses, diary, metadata, session_id, created_at, updated_at)
+$GL_CMD --allow-writes sql "INSERT INTO investigations (title, writer_id, status, hypotheses, diary, metadata, session_id, created_at, updated_at)
 VALUES ('Investigation: WRITER_NAME', (SELECT id FROM writers WHERE canonical_name = 'writer_name'), 'diarizing',
 '[\"hypothesis 1\", \"hypothesis 2\"]'::jsonb, '[]'::jsonb, '{}'::jsonb, 'SESSION_ID', NOW(), NOW())
 RETURNING id, title, status"
@@ -52,7 +68,7 @@ Note the investigation ID for later updates.
 ## Step 3: Load corpus
 
 ```bash
-bin/gl call search_articles '{"writer": "WRITER_NAME", "limit": 100}'
+$GL_CMD call search_articles '{"writer": "WRITER_NAME", "limit": 100}'
 ```
 
 Get the list of all analyzed articles. Count them — this is your diarization queue.
@@ -62,7 +78,7 @@ Get the list of all analyzed articles. Count them — this is your diarization q
 If resuming a prior investigation:
 
 ```bash
-bin/gl sql "SELECT jsonb_array_length(diary) as entries, status FROM investigations WHERE id = INVESTIGATION_ID"
+$GL_CMD sql "SELECT jsonb_array_length(diary) as entries, status FROM investigations WHERE id = INVESTIGATION_ID"
 ```
 
 Articles already in the diary will be skipped.
@@ -74,7 +90,7 @@ For EACH article in the corpus, read it and produce a structured diary entry.
 ### 4a. Read the article
 
 ```bash
-bin/gl call read_article '{"content_source_id": CS_ID}'
+$GL_CMD call read_article '{"content_source_id": CS_ID}'
 ```
 
 ### 4b. Produce diary entry
@@ -129,7 +145,7 @@ Assessment: [strength of contrary evidence]
 After producing each diary entry, save it to the investigation record:
 
 ```bash
-bin/gl --allow-writes sql "UPDATE investigations
+$GL_CMD --allow-writes sql "UPDATE investigations
 SET diary = diary || '[{\"title\": \"TITLE\", \"url\": \"URL\", \"date\": \"DATE\", \"byline\": \"AUTHOR\", \"content_source_id\": CS_ID, \"diary_text\": \"FULL_DIARY_MARKDOWN\"}]'::jsonb,
     updated_at = NOW()
 WHERE id = INVESTIGATION_ID"
@@ -147,7 +163,7 @@ After every 5 articles, report progress:
 After all articles are diarized, compute the source network:
 
 ```bash
-bin/gl call writer_profile '{"name": "WRITER_NAME"}'
+$GL_CMD call writer_profile '{"name": "WRITER_NAME"}'
 ```
 
 Then aggregate from diary entries:
@@ -250,7 +266,7 @@ Then add a "Defense & Rebuttal" section where each defense point gets a point-by
 ## Step 8: Save final report
 
 ```bash
-bin/gl --allow-writes sql "UPDATE investigations
+$GL_CMD --allow-writes sql "UPDATE investigations
 SET report = 'FULL_REPORT_MARKDOWN',
     status = 'complete',
     metadata = metadata || '{\"completed_at\": \"TIMESTAMP\", \"article_count\": N}'::jsonb,
@@ -269,7 +285,7 @@ This investigation may exceed session limits for large corpora. If interrupted:
 
 To check status:
 ```bash
-bin/gl sql "SELECT id, title, status, jsonb_array_length(diary) as diary_entries FROM investigations WHERE writer_id = (SELECT id FROM writers WHERE canonical_name = 'writer_name')"
+$GL_CMD sql "SELECT id, title, status, jsonb_array_length(diary) as diary_entries FROM investigations WHERE writer_id = (SELECT id FROM writers WHERE canonical_name = 'writer_name')"
 ```
 
 ## Cost Awareness

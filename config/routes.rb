@@ -787,12 +787,14 @@ Rails.application.routes.draw do
     post "dev/login", to: "dev/sessions#create", as: :dev_login
     delete "dev/logout", to: "dev/sessions#destroy", as: :dev_logout
     post "dev/set_outlet", to: "dev/outlets#update", as: :dev_set_outlet
+    get "dev/api_key", to: "dev/sessions#api_key", as: :dev_api_key
   end
 
-  # API (beacon endpoints + article submission)
+  # API (beacon endpoints + CLI tools)
   namespace :api do
     resources :article_views, only: :create
-    resources :articles, only: :create
+    get "tools", to: "tools#index"
+    post "tools/call", to: "tools#call"
   end
 
   # CSP violation reports

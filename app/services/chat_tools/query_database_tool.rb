@@ -183,6 +183,12 @@ module ChatTools
         return "Error: Only SELECT, WITH, and EXPLAIN queries are allowed."
       end
 
+      # Block DML keywords anywhere in the query (CTE smuggling: WITH x AS (DELETE ...) SELECT ...)
+      dml_pattern = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|GRANT|REVOKE|CREATE)\b/i
+      if normalized.match?(dml_pattern)
+        return "Error: Data-modifying statements are not allowed, including inside CTEs."
+      end
+
       # Use PREPARE to validate syntax without executing
       prepare_name = "admin_sql_check_#{SecureRandom.hex(4)}"
       ActiveRecord::Base.connection.execute("PREPARE #{prepare_name} AS #{normalized}")

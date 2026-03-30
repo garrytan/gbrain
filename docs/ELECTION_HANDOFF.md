@@ -1,8 +1,7 @@
 # Election Data System — Handoff Doc
 
-> **Branch:** `election-candidate-info`
-> **Version:** 0.25.0.1
-> **Last updated:** 2026-02-18
+> **Version:** 1.28.0.0
+> **Last updated:** 2026-03-29
 
 ## What we're building
 
@@ -25,7 +24,7 @@ All pages are public (no auth required). Gated by `election_data` feature flag i
 | URL                    | Controller                      | What it shows                                                                   |
 | ---------------------- | ------------------------------- | ------------------------------------------------------------------------------- |
 | `/elections`           | `ElectionsController#index`     | Voter guide landing — GL endorsements, ballot measures, personalized ballot CTA |
-| `/elections/ballot`    | `ElectionsController#ballot`    | Personalized ballot filtered by user's districts                                |
+| `/elections/all`       | `ElectionsController#all_races` | All races for the election                                                      |
 | `/elections/races/:id` | `ElectionsController#show_race` | Race detail with all candidates                                                 |
 | `/offices`             | `OfficesController#index`       | All offices grouped by level (federal/state/local) with current incumbents      |
 | `/offices/:slug`       | `OfficesController#show`        | Office detail (description, jurisdiction, current incumbent)                    |
@@ -84,7 +83,7 @@ bin/rails election_data:status
 
 ### Tests
 
-All 3869 tests pass. Test files for election features:
+All 12000+ tests pass. Test files for election features:
 
 - `test/models/office_test.rb` (12 tests)
 - `test/controllers/offices_controller_test.rb` (10 tests)
@@ -99,35 +98,17 @@ All 3869 tests pass. Test files for election features:
 
 Service tests use frozen JSON fixtures in `test/fixtures/api/` — run `bin/rails election_fixtures:verify` to check fixture integrity.
 
-## Completed Remaining Tasks
+## Completed Since Original Handoff
 
-### Admin UI for endorsements
-
-Right now endorsements (`Candidacy.gl_endorsement`) can only be set via rails console or seeds. There should be an admin interface to:
-
-- Set GL endorsement (endorsed / opposed / no_position) per candidacy
-- Set GL reasoning text
-- Set GL position on ballot measures (support / oppose / no_position)
-
-This is important because Garry was upset when bogus endorsements appeared from seed data. Endorsements should ONLY come from admin input.
-
-### Migrated chat tools from legacy Candidate to Person/Candidacy
-
-The chat system has a `CandidateLookupTool` that references the old `Candidate` model (which still exists but is being replaced by `Person` + `Candidacy`). This needs to be updated to use the new models.
-
-**Files to check:**
-
-- `app/services/chat_tools/` — look for any tools referencing `Candidate`
-- The tool should query `Person` and `Candidacy` instead
-- Include race history, endorsement status, and bio from Vote Smart data
-
-### Added election context to chat + digest systems
-
-The chat agent and email digest should know about elections. This means:
-
-- Adding election data to the chat system prompt or making it available via tools
-- `ElectionPromptable` concern already exists (generates LLM-friendly election context)
-- The digest emails could mention upcoming elections and GL endorsements
+- **Admin UI for endorsements** — Admin election management at `/admin/elections` with endorsement approval workflow.
+- **Chat tools migrated to Person/Candidacy** — `CandidateLookupTool`, `MeasureLookupTool`, `EndorsementsLookupTool`, `ElectionResultsTool`, `ElectionDiscoveryTool` all use new models.
+- **Election context in chat** — `ElectionPromptable` concern wired into chat agent. `MyBallotTool` for personalized ballot via address lookup.
+- **AI bio generation** — `ElectionEnrichmentJob` generates Opus-powered candidate bios. `bio_status` column tracks reviewer state (pending/approved/rejected).
+- **CandidateEnrichmentReviewer** — React UI for admin approval of AI-generated bios.
+- **EnrichmentRun model** — Pipeline tracking for enrichment batches.
+- **OCD ID population** — Races and measures matched via Open Civic Data IDs for ballot personalization.
+- **RaceChangeAlert model** — Tracks candidate withdrawal/entry events.
+- **Collapsible races** — User-facing elections page with collapsible race sections.
 
 ## Improvements that Could be Made
 

@@ -1,14 +1,16 @@
 # Odo Workbench — Master Backlog
 
+> **Last updated:** 2026-03-29
+
 Voice extraction, voice lab, and admin tooling for per-user writing profiles.
 Replaces the monolithic `GarryVoiceConcern` (284 lines) with database-backed
 `WritingVoice` + `WritingContext` records that can be extracted, versioned,
 tested, and iterated.
 
 **PR Roadmap:**
-- PR 1: Eval Gate (~290 LOC) — wire WritingVoice path, pass all evals at parity
-- PR 2: Voice Extraction Wizard (~700 LOC) — AI-powered voice profile creation
-- PR 3: Voice Lab + Admin UI Polish (~500 LOC) — A/B testing sandbox + full admin CRUD
+- PR 1: Eval Gate (~290 LOC) — **SHIPPED.** WritingVoice path wired, all evals pass at parity.
+- PR 2: Voice Extraction Wizard (~700 LOC) — **PARTIALLY BUILT.** Backend services exist (WritingSampleAnalyzerService, VoiceExtractionService, VoiceSampleIngester, AnalyzeWritingSampleJob, SynthesizeVoiceJob, DiscoverArticlesJob). Admin UI controllers/views for voice CRUD exist. Extraction wizard UI (4-step Stimulus controller) not yet built.
+- PR 3: Voice Lab + Admin UI Polish (~500 LOC) — **PARTIALLY BUILT.** VoiceLabService, VoiceLabAutoEvaluator, LabController (generate, run_eval, auto_eval, polling) all exist. Side-by-side sandbox comparison UI and Stimulus controllers (odo-lab, odo-tags, odo-editable) not yet built.
 
 ## Design Philosophy
 
@@ -54,7 +56,7 @@ methods directly, ensuring exact content parity.
 
 ```
 +-----------------------------------------------------------------------------+
-|  1. VOICE EXTRACTION (PR 2)                               STATUS: NOT BUILT |
+|  1. VOICE EXTRACTION (PR 2)                        STATUS: BACKEND DONE |
 |                                                                              |
 |  Writing Samples --> ContentBundle --> WritingSampleAnalyzerService           |
 |  (text/URL/YT/PDF)   (voice_extraction)  (Sonnet, per-sample analysis)      |
@@ -139,7 +141,7 @@ methods directly, ensuring exact content parity.
    +------------------------------------------------------------------------+
 
    +------------------------------------------------------------------------+
-   |  5. VOICE LAB (PR 3)                            STATUS: NOT BUILT       |
+   |  5. VOICE LAB (PR 3)                          STATUS: BACKEND DONE    |
    |                                                                         |
    |  VoiceLabRun    EXISTS (model + migration + MODEL_TIERS config)         |
    |    fast:     Haiku    ~5s   ~$0.04                                      |
@@ -151,7 +153,7 @@ methods directly, ensuring exact content parity.
    +------------------------------------------------------------------------+
 
    +------------------------------------------------------------------------+
-   |  6. ADMIN UI (PR 3)                             STATUS: NOT BUILT       |
+   |  6. ADMIN UI (PR 3)                            STATUS: CRUD DONE      |
    |                                                                         |
    |  /admin/odo                    -- user listing                          |
    |  /admin/odo/users/:id          -- workbench (sidebar + content pane)    |
@@ -178,12 +180,16 @@ methods directly, ensuring exact content parity.
 | VoicePromptConcern tests | Done | `test/services/voice_prompt_concern_test.rb` (97 LOC) |
 | VoiceDnaRenderer tests | Done | `test/services/voice_dna_renderer_test.rb` (61 LOC) |
 | Writing voice fixtures | Done | `test/fixtures/writing_voices.yml` (38 LOC) |
-| WritingSampleAnalyzerService | Not built | -- |
-| VoiceExtractionService | Not built | -- |
-| VoiceLabService | Not built | -- |
-| VoiceJudge | Not built | -- |
-| Admin UI (Odo pages) | Not built | -- |
-| Stimulus controllers | Not built | -- |
+| WritingSampleAnalyzerService | Done | `app/services/writing_sample_analyzer_service.rb` (100+ LOC) |
+| VoiceExtractionService | Done | `app/services/voice_extraction_service.rb` (50+ LOC) |
+| VoiceSampleIngester | Done | `app/services/voice_sample_ingester.rb` (60+ LOC) |
+| VoiceLabService | Done | `app/services/voice_lab_service.rb` (80+ LOC) |
+| VoiceLabAutoEvaluator | Done | `app/services/voice_lab_auto_evaluator.rb` (60 LOC) |
+| VoiceJudge (auto-eval) | Done | Integrated into VoiceLabAutoEvaluator |
+| Admin UI (Odo pages) | Done | `app/controllers/admin/odo/` (voices, contexts, lab, workbench) |
+| Admin views | Done | `app/views/admin/odo/` (CRUD + extraction wizard + lab) |
+| Background jobs | Done | SynthesizeVoiceJob, AnalyzeWritingSampleJob, DiscoverArticlesJob, VoiceLabGenerationJob |
+| Stimulus controllers | Not built | odo-wizard, odo-lab, odo-tags, odo-editable |
 
 ## Field Mapping Reference
 
@@ -220,13 +226,11 @@ These decisions apply across all PRs and should be preserved:
 
 ---
 
-## PR 1: Eval Gate -- IN PROGRESS
+## PR 1: Eval Gate — SHIPPED
 
 **Goal:** Wire WritingVoice path through all 5 prompt builders, pass all 4 eval suites at parity.
-**Branch:** `garrytan/cody-v1`
-**Session plan:** `~/.claude/plans/keen-sniffing-boot.md`
+**Status:** Merged and live in production.
 **Est. LOC:** ~290
-**Ship gate:** ALL 4 eval suites pass at same or better scores via WritingVoice path
 
 ### Summary of Work
 1. **Seed migration** -- populate all WritingVoice fields from GarryVoiceConcern

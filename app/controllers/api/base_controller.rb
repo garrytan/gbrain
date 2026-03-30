@@ -5,13 +5,23 @@ class Api::BaseController < ActionController::API
   private
 
   def authenticate_api_key!
-    api_key = Rails.application.credentials.dig(:api, :article_submission_key)
+    api_key = expected_api_key
     return render_unauthorized unless api_key.present?
 
     token = request.headers["Authorization"]&.sub(/^Bearer\s+/, "")
     unless token.present? && ActiveSupport::SecurityUtils.secure_compare(token, api_key)
       render_unauthorized
     end
+  end
+
+  # Override in subclasses to use a different credential key
+  def expected_api_key
+    Rails.application.credentials.dig(:api, :tools_key)
+  end
+
+  # Override in subclasses to change the rate limit
+  def rate_limit_max
+    60
   end
 
   def render_unauthorized
@@ -22,8 +32,8 @@ class Api::BaseController < ActionController::API
     key = "api_rate:#{request.remote_ip}"
     count = Rails.cache.increment(key, 1, expires_in: 1.minute, initial: 0)
 
-    if count.to_i > 60
-      render json: { status: "error", message: "Rate limit exceeded (60 req/min)" }, status: :too_many_requests
+    if count.to_i > rate_limit_max
+      render json: { status: "error", message: "Rate limit exceeded (#{rate_limit_max} req/min)" }, status: :too_many_requests
     end
   end
 end

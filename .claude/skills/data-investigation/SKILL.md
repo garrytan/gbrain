@@ -23,6 +23,22 @@ allowed-tools:
 
 You are running a data investigation using `bin/gl` CLI tools. Your job is to answer the user's question by chaining tool calls, following the data, and producing a structured report.
 
+## Environment Detection (run first)
+
+```bash
+_GL_ENV=$(~/.claude/skills/gstack/bin/gstack-config get gl_env 2>/dev/null || echo "prod")
+echo "GL_ENV: $_GL_ENV"
+```
+
+Set your command prefix based on environment:
+- `prod` → `bin/gl --prod-api` (production → garryslist.org)
+- `staging` → `bin/gl --staging-api` (staging → garryslist-staging.fly.dev)
+- `dev` → `bin/gl --dev-api` (local dev server)
+
+**Always announce:** "Running against: PRODUCTION" / "STAGING" / "DEV" at the start of output.
+
+Use `$GL_CMD` as shorthand in all commands below.
+
 ## Step 0: Load schema context
 
 Before writing ANY SQL or calling tools that query the database, read the relevant schema docs. This prevents wrong table names, missed JSONB quirks, and deprecated column usage.
@@ -66,21 +82,14 @@ Generate a session ID and use it inline on every `bin/gl` call. Shell state does
 
 Session ID format: `<type>-<YYYYMMDD>-<HHMMSS>-<slug>` (e.g., `outlet-20260328-143022-sfchron`)
 
-Every `bin/gl` call in the investigation must include the session ID inline:
+Every `$GL_CMD` call in the investigation must include the session ID inline:
 ```bash
-GL_SESSION=outlet-20260328-143022-sfchron bin/gl call <tool> '<json>'
+GL_SESSION=outlet-20260328-143022-sfchron $GL_CMD call <tool> '<json>'
 ```
 
-If the user asks about production data, add `--prod`:
+For investigations with many steps (6+), use `$GL_CMD pipe` to avoid repeated boots:
 ```bash
-GL_SESSION=outlet-20260328-143022-sfchron bin/gl --prod call <tool> '<json>'
-```
-
-The `--prod` flag checks the proxy is running before Rails boots. If it fails, tell the user to run `bin/rails db:prod:start`.
-
-For investigations with many steps (6+), use `bin/gl pipe` to avoid repeated 2.3s Rails boots:
-```bash
-GL_SESSION=outlet-20260328-143022-sfchron bin/gl pipe <<'PIPE'
+GL_SESSION=outlet-20260328-143022-sfchron $GL_CMD pipe <<'PIPE'
 {"tool":"admin_stats","input":{"category":"members"}}
 {"tool":"query_database","input":{"sql":"SELECT COUNT(*) FROM users WHERE admin = true"}}
 PIPE
@@ -90,7 +99,7 @@ PIPE
 
 Follow the template or ad-hoc investigation pattern. For each step:
 
-1. Run `bin/gl call <tool> '<json>'` via Bash
+1. Run `$GL_CMD call <tool> '<json>'` via Bash
 2. Read the output carefully
 3. Decide what to investigate next based on findings
 4. Chain follow-up queries
@@ -99,22 +108,22 @@ Follow the template or ad-hoc investigation pattern. For each step:
 
 **Start broad, narrow down:**
 ```bash
-GL_SESSION=$GL_SESSION_ID bin/gl stats members          # Overview
-GL_SESSION=$GL_SESSION_ID bin/gl sql "SELECT ..."        # Specific query
+GL_SESSION=$GL_SESSION_ID $GL_CMD stats members          # Overview
+GL_SESSION=$GL_SESSION_ID $GL_CMD sql "SELECT ..."        # Specific query
 ```
 
 **Follow the data:**
 ```bash
-GL_SESSION=$GL_SESSION_ID bin/gl user someone@example.com           # Start with user
-GL_SESSION=$GL_SESSION_ID bin/gl sql "SELECT * FROM email_events..." # Follow to email
-GL_SESSION=$GL_SESSION_ID bin/gl call read_logs '{"pattern":"..."}'  # Check logs
+GL_SESSION=$GL_SESSION_ID $GL_CMD user someone@example.com           # Start with user
+GL_SESSION=$GL_SESSION_ID $GL_CMD sql "SELECT * FROM email_events..." # Follow to email
+GL_SESSION=$GL_SESSION_ID $GL_CMD call read_logs '{"pattern":"..."}'  # Check logs
 ```
 
 **Cross-reference:**
 ```bash
-GL_SESSION=$GL_SESSION_ID bin/gl call search_articles '{"publication":"..."}'
-GL_SESSION=$GL_SESSION_ID bin/gl call writer_profile '{"name":"..."}'      # For each writer
-GL_SESSION=$GL_SESSION_ID bin/gl call fact_check_article '{"url":"..."}'   # For flagged articles
+GL_SESSION=$GL_SESSION_ID $GL_CMD call search_articles '{"publication":"..."}'
+GL_SESSION=$GL_SESSION_ID $GL_CMD call writer_profile '{"name":"..."}'      # For each writer
+GL_SESSION=$GL_SESSION_ID $GL_CMD call fact_check_article '{"url":"..."}'   # For flagged articles
 ```
 
 **When writing SQL:** Always reference the schema docs loaded in Step 0. Use the correct table and column names. Check for JSONB quirks (arrays vs objects), non-standard FKs, and deprecated columns noted in the Quirks sections.
@@ -179,6 +188,6 @@ Write to `~/.garryslist/data-investigation-sessions/garryslist/<session_id>.meta
 - **Always read schema docs before SQL.** The #1 cause of failed queries is wrong column names.
 - **Always use GL_SESSION.** Every investigation needs an audit trail.
 - **Follow the data, don't guess.** If a query returns unexpected results, investigate why before concluding.
-- **Use --prod for production questions.** Never assume dev data answers prod questions.
+- **Environment matters.** The environment detection at the top sets `$GL_CMD` to target the right server. Never assume dev data answers prod questions.
 - **Save the session.** The self-improvement loop depends on it.
 - **Be concrete in reports.** Numbers, not adjectives. "42 failed deliveries in 7 days" not "delivery issues detected."

@@ -1,16 +1,19 @@
 # Admin Chat: Command Module for Garry's List
 
+> **Status:** Phases 1-3 shipped. Phase 4 partially shipped via Writer Chat (Post Gen 2.0).
+> **Last updated:** 2026-03-29
+
 ## Vision
 
-A super-powered chat interface for admins that acts as a command center for the entire platform. Think of it as the difference between a user-facing app and a terminal - same underlying system, but with full access and control.
+A super-powered chat interface for admins that acts as a command center for the entire platform. Think of it as the difference between a user-facing app and a terminal, same underlying system, but with full access and control.
 
-## Why
+## Current State
 
-The current chat agent is designed for regular users - helpful, scoped, safe. But as the platform operator, you need:
-- Deep visibility into what's happening across all users
-- Ability to query and analyze data conversationally
-- Power to trigger operations without switching to rake tasks
-- A single interface that knows everything
+Admin Chat is live at `/admin/chats`. 43 tools available including SQL queries, RAG search, user lookup, job inspection, cron health, log reading, deployment status, election discovery, fact-checking, article analysis, writer profiling, and corpus search. The CLI (`bin/gl`) exposes all the same tools to the terminal and Claude Code. Read-only by design (see CLAUDE.md: "admin chat is read-only forever").
+
+## Original Motivation (shipped)
+
+The original plan called for:
 
 ## Core Capabilities
 
@@ -145,50 +148,37 @@ Want me to save this as a draft post, or refine it first?
 
 ## Implementation Phases
 
-### Phase 1: Foundation
-- [ ] AdminChatController with admin gate
-- [ ] AdminChatAgent with elevated system prompt
-- [ ] Basic tools: SearchContent (full access), SearchUsers, QueryStats
-- [ ] Simple UI at `/admin/chat`
+### Phase 1: Foundation — SHIPPED
+- [x] AdminChatController with admin gate (`Admin::ChatsController`)
+- [x] Admin system prompt with elevated access
+- [x] 43 tools: SQL queries, RAG search, user lookup, admin stats, election tools
+- [x] UI at `/admin/chats` (Option A chosen: separate route)
 
-### Phase 2: Intelligence
-- [ ] AggregateProfiles tool
-- [ ] EngagementAnalytics tool
-- [ ] User cohort queries
-- [ ] Chat history analysis
+### Phase 2: Intelligence — SHIPPED
+- [x] `AdminStatsTool` (members, content, engagement, applications, emails)
+- [x] `LookupUserTool` (full profile with screening, email stats, block list, social connections)
+- [x] `QueryDatabaseTool` (read-only SQL with pg_query AST validation)
+- [x] `SearchKnowledgeTool` (hybrid vector + keyword search)
 
-### Phase 3: Operations
-- [ ] RunTask tool (whitelist of safe tasks)
-- [ ] JobStatus tool (check running jobs)
-- [ ] ViewLogs tool (tail recent logs)
-- [ ] TriggerCrawl, TriggerIndex tools
+### Phase 3: Operations — SHIPPED
+- [x] `JobInspectorTool` (queue depth, failed jobs, workers, job detail)
+- [x] `CronStatusTool` (all crons, overdue detection)
+- [x] `LogReaderTool` (tail logs with pattern filtering)
+- [x] `DeploymentStatusTool` (Fly.io app status)
+- [x] `IngestUrlTool` (URL ingestion, write-gated)
 
-### Phase 4: Content Creation
-- [ ] DraftPost tool (synthesize from tweets)
-- [ ] ReclassifyContent tool
-- [ ] BulkOperations with confirmation
+### Phase 4: Content Creation — PARTIALLY SHIPPED
+- [x] Writer Chat (Post Gen 2.0, v1.26.0.0) — full agentic writer with 9 PostWriterTools
+- [ ] BulkOperations — deferred (admin chat is read-only by design)
 
-## Open Questions
+## Resolved Questions
 
-1. **How much write access?** Start read-heavy, add writes carefully with confirmation steps?
+1. **Write access:** Read-only forever. Admin UI handles all mutations. CLI `--allow-writes` only for `ingest_url`.
+2. **Streaming:** Yes, SSE streaming for chat responses.
+3. **Memory:** `SaveMemoryTool` and `RecallMemoriesTool` for per-user context.
+4. **Multi-turn:** Full conversation history included in context.
+5. **Audit log:** All tool calls logged via ToolRunner session logging. CLI sessions in `tmp/gl_sessions/`.
 
-2. **Streaming?** For long operations (crawls, indexing), stream progress or poll?
+## CLI Extension (v1.28.0.0)
 
-3. **Memory?** Should Admin Chat have its own memory of past queries and preferences?
-
-4. **Multi-turn context?** How much history to include for follow-up questions?
-
-5. **Audit log?** Track all admin chat actions for accountability?
-
-## Related Work
-
-- YC agent infrastructure (internal patterns to borrow)
-- Existing rake tasks → natural candidates for tools
-- GracefulShutdown concern → already designed for interruptibility
-
-## Next Steps
-
-1. Decide on UI approach (A/B/C)
-2. Define Phase 1 tool set
-3. Write AdminChatAgent prompt
-4. Build `/admin/chat` route and controller
+All admin chat tools are also available via `bin/gl` CLI and the HTTP API (`--dev-api`, `--staging-api`, `--prod-api`). See [CLI.md](designs/CLI.md) and CLAUDE.md CLI Tools section.

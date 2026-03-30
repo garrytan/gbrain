@@ -128,6 +128,25 @@ Queries existing `sourcing_analysis` JSONB on ArticleAnalysis (already contains 
 
 `poll_job` was dropped — use existing `inspect_jobs` with `action=job_detail`.
 
+**Running against production** (required for real investigations, since Captain API keys and the article corpus live on prod):
+
+```bash
+# Prerequisites (one-time)
+bin/gl login prod                           # Authenticate (auto-retrieves key via fly ssh)
+
+# Search production Captain datasets for a writer's articles
+bin/gl --prod-api call corpus_search '{"writer_name": "Jill Tucker", "datasets": "bay_area"}'
+
+# Ingest URLs into production (triggers ArticleBiasAnalysisJob)
+bin/gl --prod-api --allow-writes call ingest_url '{"url": "https://sfchronicle.com/..."}'
+
+# Read analyzed articles from production
+bin/gl --prod-api call read_article '{"content_source_id": 123}'
+
+# Monitor ingestion jobs
+bin/gl --prod-api call inspect_jobs '{"action": "failed", "limit": 10}'
+```
+
 ## New Services
 
 ### SourceNetworkService

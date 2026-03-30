@@ -51,6 +51,11 @@ Prompt changes that skip evals break production writing quality. This has happen
 | [docs/ENVIRONMENT_SETUP.md](docs/ENVIRONMENT_SETUP.md) | Setting up staging, configuring OAuth providers (Google/X/LinkedIn), external API keys, or DNS |
 | [docs/SECURITY.md](docs/SECURITY.md) | ANY work on auth, permissions, role checks, newsroom scoping, or `permit` declarations. **Controllers MUST have auth tests for every action — contains mandatory test patterns.** |
 | [docs/ELECTION_DATA.md](docs/ELECTION_DATA.md) | Working on election data, Vote Smart, CA SOS, SF Elections APIs, or election sync |
+| [docs/RAG_LIFECYCLE.md](docs/RAG_LIFECYCLE.md) | ANY work on embeddings, vector search, content chunking, RAG sync, `ContentChunk`, `ContentIngestionService`, search relevance, or debugging "why doesn't this content appear in search." Covers the full lifecycle: sync → chunk → embed → search → dedup. |
+| [docs/designs/CLI.md](docs/designs/CLI.md) | ANY work on `bin/gl`, `Gl::ToolRunner`, `Gl::HttpClient`, `Api::ToolsController`, admin investigations, journalist corpus building, or running tools against production/staging. Contains architecture, investigation workflows, tool patterns, and the HTTP API design. |
+| [docs/designs/NEWS_BIAS_V2.md](docs/designs/NEWS_BIAS_V2.md) | ANY work on journalist investigations, bias analysis, article diarization, source network analysis, writer fingerprinting, `/journo-extract-all`, `/journo-audit`, or the `Investigation` model. Contains the full investigation pipeline design. |
+| [docs/STORIES_V1.md](docs/STORIES_V1.md) | ANY work on Stories, story-targeted scanning, `NewsScanCluster`, story assignment, or the Channel → Story → Post hierarchy. Contains the related bundles design and story finder architecture. |
+| [docs/RACES_AND_CAMPAIGNS.md](docs/RACES_AND_CAMPAIGNS.md) | Deep election domain work: candidate data sources (VoteSmart, BallotReady, Ballotpedia), endorsement workflows, personalized ballots, OCD ID matching, or enrichment pipelines. Read after ELECTION_DATA.md for deeper context. |
 | [docs/schema/index.md](docs/schema/index.md) | ANY data query, SQL writing, schema exploration, model relationship questions, scope/query building, JOIN construction, JSONB column access, status/enum value lookup, understanding what a column means, debugging "wrong data" issues, or building new queries. Read the index, then the relevant domain file. Also use `bin/gl schema <Model>` for deep single-model context with annotations, status lifecycles, quirks, and non-standard FK explanations. **Suggest `/data` skill when user asks data questions. Suggest `/schema-update` after migrations.** |
 
 <!-- Rules and details live in the topic docs. Only add content to CLAUDE.md if it applies to EVERY interaction. -->
@@ -422,6 +427,34 @@ script -q tmp/last_rails_test.log bin/test-lane 2>&1 | tail -5  # ← NEVER DO T
 **Write safety:** Write tools disabled by default. Use `--allow-writes` to enable.
 **Admin user:** Set `GL_ADMIN_EMAIL` or the first admin user in the DB is used.
 **Prod DB:** `bin/gl --prod sql "SELECT ..."` connects to production via the read-only proxy. Requires `bin/rails db:prod:start` first.
+**HTTP API modes:** Skip Rails boot entirely (<100ms). Three targets with per-environment auth:
+
+| Flag | Target | Default URL |
+|------|--------|-------------|
+| `--dev-api` | Local dev server | `http://localhost:${CONDUCTOR_PORT:-3000}` |
+| `--staging-api` | Staging | `https://garryslist-staging.fly.dev` |
+| `--prod-api` | Production | `https://garryslist.org` |
+
+**Setup (one-time per environment):**
+1. Generate a key: `bin/rails gl:generate_api_key` (adds to credentials automatically)
+2. Login: `bin/gl login dev` (auto-retrieves key from server) or `bin/gl login prod` (auto-retrieves via `fly ssh`)
+
+Keys stored in `~/.garryslist/credentials/{dev,staging,prod}.key`. `GL_API_KEY` env var overrides saved keys. `GL_API_URL` overrides target default.
+
+**Environment switching:** `bin/gl env` shows current environment. `bin/gl env dev` switches to dev. Persists in `~/.gstack/config.yaml` as `gl_env`. Default is `prod`.
+
+**Skill environment awareness (MANDATORY):** All skills that call `bin/gl` MUST detect the current environment and use the correct flag. At the start of any skill that uses `bin/gl`, run:
+```bash
+_GL_ENV=$(~/.claude/skills/gstack/bin/gstack-config get gl_env 2>/dev/null || echo "prod")
+echo "GL_ENV: $_GL_ENV"
+```
+Then construct the command prefix:
+- If `GL_ENV` is `prod`: use `bin/gl --prod-api`
+- If `GL_ENV` is `staging`: use `bin/gl --staging-api`
+- If `GL_ENV` is `dev`: use `bin/gl --dev-api`
+- **Always print the environment** at the top of skill output: `"Running against: PRODUCTION"` / `"Running against: STAGING"` / `"Running against: DEV"`
+
+**Write safety over API:** Only `ingest_url` is writable (`--allow-writes`). Member-facing write tools (`set_address`, `set_user_name`) are blocked server-side.
 **Data queries:** Use `/data` for structured data queries — reads schema docs, builds SQL, queries via `bin/gl sql`, interprets results. Suggest this whenever the user asks a question about the data ("how many active members...", "show me posts that...", "what's the bounce rate..."). Logs experiments to `~/.garryslist/experiments/`.
 **Schema maintenance:** Use `/schema-update` after adding migrations or new models — detects annotation drift, adds missing documentation, regenerates `docs/schema/*.md`. The drift test (`test/docs/schema_annotation_test.rb`) enforces that every AR model has annotations.
 **Investigations:** Use `/data-investigation` for complex multi-step investigations — chains SQL queries, RAG search, user lookups, writer profiling into structured reports with session logging.

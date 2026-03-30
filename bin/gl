@@ -8,7 +8,30 @@
 #   bin/gl pipe                              # Persistent JSONL pipe mode
 #   bin/gl help                              # List all tools
 #
+# Modes:
+#   (default)      Boot Rails, run tools locally
+#   --prod         Boot Rails, connect to production DB via read-only tunnel
+#   --dev-api      Skip Rails, HTTP to local dev server (localhost:3000)
+#   --staging-api  Skip Rails, HTTP to staging via fly proxy (localhost:16382)
+#   --prod-api     Skip Rails, HTTP to production via fly proxy (localhost:16381)
+#
 # See CLAUDE.md "CLI Tools" section for full documentation.
+
+# HTTP API modes — skip Rails entirely, talk to app server via HTTP.
+# Must be checked before any require that pulls in Rails.
+if (target = { "--dev-api" => "dev", "--staging-api" => "staging", "--prod-api" => "prod" }
+      .find { |flag, _| ARGV.delete(flag) }&.last)
+  require_relative "../lib/gl/cli"
+  Gl::Cli.new(ARGV, http_mode: true, target: target).run
+  exit
+end
+
+# login/logout/env: skip Rails — only needs HTTP client or file ops.
+if %w[login logout env].include?(ARGV.first)
+  require_relative "../lib/gl/cli"
+  Gl::Cli.new(ARGV).run
+  exit
+end
 
 ENV["RAILS_ENV"] ||= "development"
 

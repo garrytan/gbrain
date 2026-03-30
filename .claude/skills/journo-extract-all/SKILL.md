@@ -20,6 +20,22 @@ allowed-tools:
 
 You are building a complete corpus of articles for a journalist. Your goal: find and ingest EVERY article by this writer that's accessible, then ensure all articles have bias analysis queued.
 
+## Environment Detection (run first)
+
+```bash
+_GL_ENV=$(~/.claude/skills/gstack/bin/gstack-config get gl_env 2>/dev/null || echo "prod")
+echo "GL_ENV: $_GL_ENV"
+```
+
+Set your command prefix based on environment:
+- `prod` → `bin/gl --prod-api` (production → garryslist.org)
+- `staging` → `bin/gl --staging-api` (staging → garryslist-staging.fly.dev)
+- `dev` → `bin/gl --dev-api` (local dev server)
+
+**Always announce:** "Running against: PRODUCTION" / "STAGING" / "DEV" at the start of output.
+
+Use `$GL_CMD` as shorthand in all commands below.
+
 ## Prerequisites
 
 Read these docs before starting:
@@ -36,18 +52,18 @@ Key tables and columns:
 - `article_analyses` — bias analysis results. FK: `content_source_id`
 
 **CLI usage:**
-- Use `bin/gl sql "SELECT ..."` shortcut for queries
-- Use `bin/gl --allow-writes call ingest_url '{"url":"..."}'` for ingestion
-- Do NOT use `bin/gl call sql` — `sql` is a shortcut, not a tool name
+- Use `$GL_CMD sql "SELECT ..."` shortcut for queries
+- Use `$GL_CMD --allow-writes call ingest_url '{"url":"..."}'` for ingestion
+- Do NOT use `$GL_CMD call sql` — `sql` is a shortcut, not a tool name
 
-**Job backend:** SolidQueue (NOT Sidekiq). Check queue: `bin/gl call inspect_jobs '{"action":"recent"}'`
+**Job backend:** SolidQueue (NOT Sidekiq). Check queue: `$GL_CMD call inspect_jobs '{"action":"recent"}'`
 
 ## Step 1: Identify the writer
 
 Get the writer's full name from the user. If ambiguous, ask for clarification.
 
 ```bash
-bin/gl call writer_profile '{"name": "WRITER_NAME"}'
+$GL_CMD call writer_profile '{"name": "WRITER_NAME"}'
 ```
 
 This tells you how many articles we already have and their analysis status.
@@ -57,7 +73,7 @@ This tells you how many articles we already have and their analysis status.
 Use web search to build a career map:
 
 ```bash
-bin/gl call search_web '{"query": "WRITER_NAME journalist biography career", "num_results": 5}'
+$GL_CMD call search_web '{"query": "WRITER_NAME journalist biography career", "num_results": 5}'
 ```
 
 Gather:
@@ -73,7 +89,7 @@ Share findings with the user before proceeding.
 Search each relevant Captain dataset for articles by this writer:
 
 ```bash
-bin/gl call corpus_search '{"writer_name": "WRITER_NAME", "datasets": "bay_area", "limit_per_dataset": 50}'
+$GL_CMD call corpus_search '{"writer_name": "WRITER_NAME", "datasets": "bay_area", "limit_per_dataset": 50}'
 ```
 
 For a Bay Area journalist, use `bay_area` datasets. For national, use `national`. For comprehensive, omit datasets to search all.
@@ -92,7 +108,7 @@ The corpus_search tool includes Exa by default. Review the Exa results for artic
 For each NEW article found, ingest it:
 
 ```bash
-bin/gl call ingest_url '{"url": "ARTICLE_URL"}'
+$GL_CMD call ingest_url '{"url": "ARTICLE_URL"}'
 ```
 
 **Batch approach:** Ingest articles one at a time. Each ingest auto-triggers ArticleBiasAnalysisJob.
@@ -108,7 +124,7 @@ Track your progress:
 After all ingestions, check the writer's profile again:
 
 ```bash
-bin/gl call writer_profile '{"name": "WRITER_NAME"}'
+$GL_CMD call writer_profile '{"name": "WRITER_NAME"}'
 ```
 
 Compare article_count to your expected total. Report gaps.
@@ -143,7 +159,7 @@ Produce a corpus report:
 - [Any date ranges with suspiciously few articles]
 
 ### Next Steps
-- Wait for analysis jobs to complete (check with `bin/gl call inspect_jobs '{"action": "recent"}'`)
+- Wait for analysis jobs to complete (check with `$GL_CMD call inspect_jobs '{"action": "recent"}'`)
 - Run `/journo-audit` to begin hypothesis-driven investigation
 ```
 

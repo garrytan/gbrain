@@ -9,11 +9,17 @@
 The CLI exists because investigations are multi-step. "Why did this user's email bounce?" is never one query. It's lookup the user, check their email events, see if the digest cron ran, look for failed jobs, grep the logs. An engineer does this in 20 minutes with 6 terminal tabs. Claude Code does it in 30 seconds by chaining `bin/gl` calls.
 
 ```
-Claude Code ──bash──► bin/gl call <tool> '<json>'  ──► Rails boot ──► ChatTools::*
-                  ►  bin/gl --tools-json            ──► Self-discovery (JSON schemas)
-                  ►  bin/gl sql "SELECT ..."         ──► Convenience shortcuts
-                  ►  stdin JSONL | bin/gl pipe       ──► Persistent process, boots once
-                  ►  bin/gl --prod sql "..."         ──► Production read-only proxy
+Local mode (boots Rails):
+  Claude Code ──bash──► bin/gl call <tool> '<json>'  ──► Rails boot ──► ChatTools::*
+                    ►  bin/gl --tools-json            ──► Self-discovery (JSON schemas)
+                    ►  bin/gl sql "SELECT ..."         ──► Convenience shortcuts
+                    ►  stdin JSONL | bin/gl pipe       ──► Persistent process, boots once
+                    ►  bin/gl --prod sql "..."         ──► Production read-only DB proxy
+
+HTTP API mode (no Rails, <100ms):
+  Claude Code ──bash──► bin/gl --dev-api call <tool> '<json>'      ──► localhost:3000 ──► Api::ToolsController
+                    ►  bin/gl --staging-api call <tool> '<json>'   ──► garryslist-staging.fly.dev ──► Api::ToolsController
+                    ►  bin/gl --prod-api call <tool> '<json>'      ──► garryslist.org ──► Api::ToolsController
 ```
 
 ## Why CLI, Not MCP
@@ -42,7 +48,7 @@ We chose CLI anyway:
 
 The one thing MCP does better is tool discovery at conversation start. We solved that with `bin/gl --tools-json` and a CLAUDE.md section that tells Claude Code to run it.
 
-If MCP's reliability improves and Claude Code gets better at reconnecting to crashed servers, we'd revisit. The adapter is still ~40 lines of code. But for an internal admin tool, CLI is the right call.
+**Update (v1.28.0.0):** We now have an HTTP API layer (`Api::ToolsController`) that wraps ToolRunner with Bearer auth, rate limiting, and write gating. This is the natural bridge to MCP: `tools/list` → `GET /api/tools`, `tools/call` → `POST /api/tools/call`. The hard work (registry, auth, execution, logging) is done. MCP becomes a thin JSON-RPC 2.0 wrapper over the same endpoint. If Claude Desktop or Cursor integration becomes valuable, the adapter is ~40 lines.
 
 ## What You Can Do
 
@@ -338,6 +344,25 @@ Most ChatTools signal errors by returning strings starting with `"Error:"` inste
 2. It's self-documenting in command history: `bin/gl --prod sql "..."` is clearer than `PROD_DB=1 bin/gl sql "..."`.
 3. It prevents the mistake of setting `PROD_DB=1` in your shell profile and accidentally running write operations against prod.
 
+### HTTP API mode for production writes
+
+`--prod` gives read-only DB access. For write operations (ingesting URLs, enqueueing jobs), use the HTTP API mode:
+
+```bash
+# One-time setup
+bin/rails gl:generate_api_key                              # Generate key
+bin/rails credentials:edit                                 # Add api.tools_key
+bin/gl login prod                                          # Authenticate CLI (auto-retrieves key via fly ssh)
+
+# Run tools against each environment
+bin/gl --dev-api call admin_stats '{"category":"overview"}'          # Dev (localhost)
+bin/gl --staging-api call admin_stats '{"category":"overview"}'      # Staging
+bin/gl --prod-api call admin_stats '{"category":"overview"}'         # Production
+bin/gl --prod-api --allow-writes call ingest_url '{"url":"..."}'    # Production write
+```
+
+Per-environment keys stored in `~/.garryslist/credentials/{dev,staging,prod}.key`. The HTTP client (`Gl::HttpClient`) uses stdlib `Net::HTTP`, skips Rails boot (<100ms). Write tools are restricted server-side: only `ingest_url` is allowed over the API.
+
 ## What We'd Build With 10 Years
 
 The CLI as shipped is a direct tool wrapper. Here's what the investigation platform looks like if you keep pulling on this thread.
@@ -575,10 +600,16 @@ Currently only `XThread` is fully annotated. The self-improvement loop will iden
 
 ```
 # CLI layer
-bin/gl                                    # Entry point, --prod flag, Rails boot
-lib/gl/cli.rb                             # Command dispatch, shortcuts, pipe mode
+bin/gl                                    # Entry point, --prod/--{dev,staging,prod}-api flags, conditional Rails boot
+lib/gl/cli.rb                             # Command dispatch, shortcuts, pipe mode, login, target resolution
 lib/gl/tool_runner.rb                     # Tool registry, execution, normalization, session logging
+lib/gl/http_client.rb                     # HTTP client for API mode (Net::HTTP, no Rails dependency)
 lib/gl/investigations/*.md                # Guided investigation workflows
+lib/tasks/gl.rake                         # gl:generate_api_key rake task
+
+# API layer
+app/controllers/api/base_controller.rb    # Bearer auth, rate limiting (overridable methods)
+app/controllers/api/tools_controller.rb   # GET /api/tools, POST /api/tools/call (write-gated)
 
 # Tools
 app/services/chat_tools/base_tool.rb      # Interface: name, description, input_schema, call
@@ -629,15 +660,18 @@ The CLI now supports a journalist bias investigation workflow via three new tool
 ### New Tools
 
 ```bash
-# Search external sources for a writer's articles
+# Search external sources for a writer's articles (works locally or via API)
 bin/gl call corpus_search '{"writer_name": "Jill Tucker", "datasets": "bay_area"}'
 
-# Ingest a URL (creates ContentSource, triggers analysis)
-bin/gl --allow-writes call ingest_url '{"url": "https://sfchronicle.com/education/article.html"}'
+# Against production (uses production Captain API keys + datasets):
+bin/gl --prod-api call corpus_search '{"writer_name": "Jill Tucker", "datasets": "bay_area"}'
+
+# Ingest a URL into production (creates ContentSource, triggers analysis)
+bin/gl --prod-api --allow-writes call ingest_url '{"url": "https://sfchronicle.com/education/article.html"}'
 
 # Read article text + full analysis data
-bin/gl call read_article '{"url": "https://sfchronicle.com/education/article.html"}'
-bin/gl call read_article '{"content_source_id": 123}'
+bin/gl --prod-api call read_article '{"url": "https://sfchronicle.com/education/article.html"}'
+bin/gl --prod-api call read_article '{"content_source_id": 123}'
 ```
 
 ### Write Tools

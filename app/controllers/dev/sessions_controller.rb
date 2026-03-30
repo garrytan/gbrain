@@ -2,6 +2,7 @@ class Dev::SessionsController < ApplicationController
   before_action { raise "Dev only" unless DevToolbarHelper.enabled? }
   allow_unauthenticated_access
   skip_before_action :require_invite_or_login
+  skip_before_action :set_current_outlet, only: :api_key
 
   def create
     user = case params[:role]
@@ -35,6 +36,16 @@ class Dev::SessionsController < ApplicationController
   def destroy
     terminate_session if Current.session
     redirect_back fallback_location: root_path
+  end
+
+  # GET /dev/api_key — returns the tools API key for `bin/gl login dev`
+  def api_key
+    key = Rails.application.credentials.dig(:api, :tools_key)
+    if key.present?
+      render plain: key
+    else
+      render plain: "No api.tools_key in credentials. Run: bin/rails gl:generate_api_key", status: :not_found
+    end
   end
 
   private

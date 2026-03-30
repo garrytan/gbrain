@@ -3,6 +3,22 @@
 Answer data questions using schema docs, model annotations, and SQL queries.
 Read-only. Safe to run anytime. High frequency.
 
+## Environment Detection (run first)
+
+```bash
+_GL_ENV=$(~/.claude/skills/gstack/bin/gstack-config get gl_env 2>/dev/null || echo "prod")
+echo "GL_ENV: $_GL_ENV"
+```
+
+Set your command prefix based on environment:
+- `prod` → `bin/gl --prod-api` (production → garryslist.org)
+- `staging` → `bin/gl --staging-api` (staging → garryslist-staging.fly.dev)
+- `dev` → `bin/gl --dev-api` (local dev server)
+
+**Always announce:** "Running against: PRODUCTION" / "STAGING" / "DEV" at the start of output.
+
+Use `$GL_CMD` as shorthand in all commands below (e.g., `$GL_CMD sql "SELECT ..."`).
+
 ## Workflow
 
 ### 1. UNDERSTAND the question
@@ -16,9 +32,8 @@ Read-only. Safe to run anytime. High frequency.
 
 ### 3. QUERY the database
 - Build SQL using query recipes + join patterns from docs
-- Execute via `bin/gl sql "SELECT ..."` (read-only, AST-validated, 100-row cap, 10s timeout)
-- For production data: `bin/gl --prod sql "SELECT ..."` (requires `bin/rails db:prod:start`)
-- For large result export: `bin/gl call export_csv '{"query": "SELECT ..."}'`
+- Execute via `$GL_CMD sql "SELECT ..."` (read-only, AST-validated, 100-row cap, 10s timeout)
+- For large result export: `$GL_CMD call export_csv '{"query": "SELECT ..."}'`
 
 ### 4. INTERPRET results
 - Present results with context (what the numbers mean, not just the numbers)

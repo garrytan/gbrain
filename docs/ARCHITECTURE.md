@@ -124,6 +124,7 @@ Split-view editor where admins collaborate with a Sonnet agent to improve posts.
 
 - **Authentication:** Rails 8 built-in auth + Google OAuth via `oauth2` gem
 - Controllers: `OauthController`, `RegistrationsController`, `Admin::*`
+- **API auth:** `Api::BaseController` — Bearer token via `Authorization` header, per-IP rate limiting. Subclasses: `Api::ArticlesController` (article submission), `Api::ToolsController` (CLI production RPC, write-gated, 120 req/min)
 - **Authorization:** `permit` declarations in controllers via `Authorizable` concern
   - Three roles: `author`, `editor`, `admin` (from `NewsroomMembership`)
   - Super admins (`user.admin?`) bypass all role checks

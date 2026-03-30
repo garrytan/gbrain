@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.0.0] - 2026-03-29
+
+### Added
+- **CLI HTTP API mode** — Three new flags (`--dev-api`, `--staging-api`, `--prod-api`) let you run CLI tools against any environment via HTTP. Skips Rails boot for <100ms startup. `--prod-api` unlocks write operations like `ingest_url` (enqueue jobs, create records) and production API keys (Captain, Exa) for investigations.
+- **CLI authentication** — `bin/gl login {dev|staging|prod} [key]` validates your API key against the target server and saves it per-environment to `~/.garryslist/credentials/`. `bin/rails gl:generate_api_key` creates new keys. Replaces manual key file management.
+- **API tools endpoint** — `GET /api/tools` returns self-describing tool definitions. `POST /api/tools/call` executes any tool remotely. Authenticated via Bearer token over HTTPS, with separate credentials per environment.
+- **Write tool safety** — Only `ingest_url` is writable over the API. Member-facing write tools (`set_address`, `set_user_name`) are blocked server-side to prevent accidental admin profile mutation.
+- **42 tests** — 13 controller tests (auth, execution, write gating, error paths, rate limiting) + 17 HTTP client tests (success, errors, target URLs, key validation) + 12 existing API tests pass.
+
 ## [1.27.26.0] - 2026-03-30
 
 ### Added
