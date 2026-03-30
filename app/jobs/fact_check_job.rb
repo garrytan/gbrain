@@ -69,7 +69,20 @@ class FactCheckJob < ApplicationJob
       @post.generation_status = @previous_status
       @post.async_job_type = nil
       @post.async_job_started_at = nil
-      @post.save!
+      begin
+        @post.save!
+      rescue ActiveRecord::StaleObjectError
+        # Concurrent edit (e.g., admin editing while fact-check runs).
+        # Reload to get fresh lock_version, re-apply our fact-check results,
+        # and retry the save. The admin's content edits are preserved because
+        # we only touch fact_check, generation_status, and async fields.
+        @post.reload
+        @post.structured_content["fact_check"] = fc_result.merge("status" => "pending_review")
+        @post.generation_status = @previous_status
+        @post.async_job_type = nil
+        @post.async_job_started_at = nil
+        @post.save!
+      end
     end
 
     AdminMailer.post_draft_ready(@post).deliver_later if @notify

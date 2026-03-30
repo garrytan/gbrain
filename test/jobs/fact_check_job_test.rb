@@ -149,6 +149,34 @@ class FactCheckJobTest < ActiveJob::TestCase
     end
   end
 
+  test "StaleObjectError from concurrent edit retries save and preserves fact-check results" do
+    # The job does Post.find internally, creating a new AR instance,
+    # so we must patch at the class level to intercept save!.
+    # First save! raises StaleObjectError (simulating concurrent edit),
+    # second save! passes through to the real implementation.
+    original_save = Post.instance_method(:save!)
+    call_count = 0
+
+    Post.define_method(:save!) do |**opts|
+      call_count += 1
+      if call_count == 1
+        raise ActiveRecord::StaleObjectError.new(self)
+      end
+      original_save.bind_call(self, **opts)
+    end
+
+    FactCheckJob.perform_now(@post.id, previous_status: "edited")
+
+    @post.reload
+    assert_equal "edited", @post.generation_status, "Should restore previous_status, not 'failed'"
+    assert_nil @post.async_job_type
+    assert_nil @post.async_job_started_at
+    assert_equal "pending_review", @post.structured_content.dig("fact_check", "status"),
+      "Fact-check results should be saved despite StaleObjectError"
+  ensure
+    Post.define_method(:save!, original_save)
+  end
+
   # ═══════════════════════════════════════════════════════════════════════════
   # TIMEOUT
   # ═══════════════════════════════════════════════════════════════════════════
