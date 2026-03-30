@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.25.1] - 2026-03-29
+
+### Fixed
+- **Pending posts "Generated On" date** — Column now shows when the article was generated (`created_at`), not when the original tweet was posted (`published_at`). Published posts still show publish date.
+
 ## [1.27.25.0] - 2026-03-29
 
 ### Added

@@ -384,7 +384,9 @@ function AdminPostRow({ post, context, csrfToken, bookmarkFolders, adminUsers, w
         </td>
       )}
       <td className="px-3 py-2.5 border-b border-fog align-top text-hills text-xs">
-        {currentPost.published_at ? new Date(currentPost.published_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '-'}
+        {context === 'pending'
+          ? (currentPost.created_at ? new Date(currentPost.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '-')
+          : (currentPost.published_at ? new Date(currentPost.published_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '-')}
       </td>
       <td className="px-3 py-2.5 border-b border-fog align-top">
         {/* Show generation status when actively processing */}
@@ -904,8 +906,8 @@ function AdminPostCard({ post, context, csrfToken, writerChatMode, onRemove, onU
 
       {/* Row 2: Meta line — date · channels */}
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 mt-1 text-xs text-hills">
-        {currentPost.published_at && (
-          <span>{new Date(currentPost.published_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
+        {(context === 'pending' ? currentPost.created_at : currentPost.published_at) && (
+          <span>{new Date((context === 'pending' ? currentPost.created_at : currentPost.published_at)!).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
         )}
         {context !== 'pending' && currentPost.channels && currentPost.channels.length > 0 && currentPost.channels.map((ch) => (
           <span key={ch.id} className="px-1.5 py-px bg-blue-50 text-blue-700 rounded text-xs">{ch.name}</span>

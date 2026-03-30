@@ -1585,6 +1585,7 @@ class Admin::PostsController < Admin::BaseController
       status: post.status,
       tldr: post.tldr,
       published_at: post.published_at&.iso8601,
+      created_at: post.created_at&.iso8601,
       publish_at: post.publish_at&.iso8601,
       channels: post.channels.map { |c| { id: c.id, name: c.name } },
       pinned: post.pinned?,
@@ -1616,6 +1617,7 @@ class Admin::PostsController < Admin::BaseController
       # Fields required by AdminPostActions React component
       tldr: post.tldr,
       published_at: (post.display_date || post.created_at)&.iso8601,
+      created_at: post.created_at&.iso8601,
       publish_at: post.publish_at&.iso8601,
       channels: post.channels.map { |c| { id: c.id, name: c.name } },
       # Extended fields
