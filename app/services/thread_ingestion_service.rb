@@ -206,6 +206,11 @@ class ThreadIngestionService
 
             # Create bundle with reposted tweet as root
             bundle = create_bundle(reposted_source, bundle_type: determine_bundle_type(reposted_tweet))
+            unless bundle
+              # Source already bundled elsewhere (cross-account dedup) — skip
+              log "  Source already bundled elsewhere, skipping repost processing"
+              return source
+            end
             add_to_bundle(bundle, reposted_source, :root)
 
             # Run ingest tasks on reposted tweet (media, URLs, quotes)
@@ -233,6 +238,11 @@ class ThreadIngestionService
         # Original non-reply tweet from root-eligible account → create bundle
         log "  @#{x_account.username}'s original tweet: creating bundle"
         bundle = create_bundle(source, bundle_type: determine_bundle_type(tweet_data))
+        unless bundle
+          # Source already bundled elsewhere (cross-account dedup) — skip
+          log "  Source already bundled elsewhere, skipping"
+          return source
+        end
         add_to_bundle(bundle, source, :root)
       else
         # Reply to someone else → NO bundle created
@@ -799,15 +809,17 @@ class ThreadIngestionService
   # ═══════════════════════════════════════════════════════════════════════════
 
   def create_bundle(root_source, bundle_type:)
-    # Check if bundle already exists
-    existing = ContentBundle.joins(:content_bundle_items)
-      .where(content_bundle_items: { content_source_id: root_source.id, role: :root })
-      .first
+    # Check if this content source is already in ANY bundle (as root, quoted, thread_item, etc.)
+    # This prevents cross-account duplicates: if Garry already bundled Kane's tweet as a
+    # quoted item, Kane's pipeline shouldn't create a separate bundle for the same tweet.
+    existing_item = ContentBundleItem.find_by(content_source_id: root_source.id)
 
-    if existing
-      log "  [ContentBundle:#{existing.id}] Found existing"
-      @created_bundle = existing
-      return existing
+    if existing_item
+      # Source is already in a bundle — skip. Doesn't matter if it's root or quoted,
+      # the content is already captured. Creating another bundle is just noise.
+      log "  [ContentBundle:#{existing_item.content_bundle_id}] Source already bundled (#{existing_item.role}), skipping"
+      @created_bundle = nil
+      return nil
     end
 
     @created_bundle = ContentBundle.create!(

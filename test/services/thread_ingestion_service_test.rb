@@ -46,6 +46,143 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
     assert_equal source, bundle.root_content_source
   end
 
+  test "skips bundle creation when content source is already in another bundle" do
+    # Scenario: Garry quotes Kane's tweet → Kane's tweet is bundled as a quoted item
+    # in Garry's bundle. Later, Kane's pipeline runs → should NOT create a duplicate
+    # bundle for the same tweet.
+
+    # Step 1: Create Kane's tweet as a ContentSource
+    kane_source = ContentSource.create!(
+      source_url: "https://x.com/kane/status/dedup_test_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      title: "Kane's tweet about housing",
+      raw_content: "SF needs more housing",
+      crawl_status: :crawl_complete
+    )
+
+    # Step 2: Garry's pipeline already bundled it as a quoted item
+    garry_root = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/garry_quote_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      title: "Garry quoting Kane",
+      raw_content: "This. RT @kane SF needs more housing",
+      crawl_status: :crawl_complete
+    )
+    garry_bundle = ContentBundle.create!(
+      root_content_source: garry_root,
+      bundle_type: :quote_thread,
+      feed_eligible: true
+    )
+    garry_bundle.content_bundle_items.create!(content_source: garry_root, role: :root, position: 0)
+    garry_bundle.content_bundle_items.create!(content_source: kane_source, role: :quoted, position: 1)
+
+    # Step 3: Kane's pipeline tries to create a bundle with kane_source as root
+    service = create_service_with_mocks
+    result_bundle = service.send(:create_bundle, kane_source, bundle_type: :single)
+
+    # Should return nil — source is already bundled as non-root, skip further processing
+    assert_nil result_bundle, "Should return nil when source is already bundled as non-root"
+    assert_nil service.created_bundle, "created_bundle should be nil"
+
+    # Garry's bundle should NOT have been mutated (still 2 items)
+    assert_equal 2, garry_bundle.content_bundle_items.reload.count, "Garry's bundle should not gain new items"
+  end
+
+  test "skips when source is already a root in another bundle" do
+    # Even if the source is already a root elsewhere, skip — the content is already captured
+    existing_source = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/root_dedup_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      title: "Already a root",
+      raw_content: "Test tweet",
+      crawl_status: :crawl_complete
+    )
+    existing_bundle = ContentBundle.create!(
+      root_content_source: existing_source,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    existing_bundle.content_bundle_items.create!(content_source: existing_source, role: :root, position: 0)
+
+    service = create_service_with_mocks
+    result = service.send(:create_bundle, existing_source, bundle_type: :single)
+
+    assert_nil result, "Should skip when source is already bundled as root"
+  end
+
+  test "skips when source appears in multiple bundles with different roles" do
+    # Source is both quoted in one bundle and root in another — still skip
+    source = ContentSource.create!(
+      source_url: "https://x.com/kane/status/race_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      title: "Kane's tweet",
+      raw_content: "Test tweet",
+      crawl_status: :crawl_complete
+    )
+
+    # Bundle where source is a non-root (quoted) item
+    garry_root = ContentSource.create!(
+      source_url: "https://x.com/garrytan/status/garry_#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      title: "Garry quoting Kane",
+      raw_content: "RT @kane Test tweet",
+      crawl_status: :crawl_complete
+    )
+    garry_bundle = ContentBundle.create!(
+      root_content_source: garry_root,
+      bundle_type: :quote_thread,
+      feed_eligible: true
+    )
+    garry_bundle.content_bundle_items.create!(content_source: garry_root, role: :root, position: 0)
+    garry_bundle.content_bundle_items.create!(content_source: source, role: :quoted, position: 1)
+
+    # Bundle where source IS the root
+    kane_bundle = ContentBundle.create!(
+      root_content_source: source,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    kane_bundle.content_bundle_items.create!(content_source: source, role: :root, position: 0)
+
+    service = create_service_with_mocks
+    result = service.send(:create_bundle, source, bundle_type: :single)
+
+    assert_nil result, "Should skip when source is already bundled, regardless of roles"
+  end
+
+  test "cross-account dedup: full pipeline skips when tweet already bundled elsewhere" do
+    # Integration test: exercises the public ingest_tweet_with_context path,
+    # not just the private create_bundle method.
+
+    # Step 1: Simulate that Garry's pipeline already ran and bundled this tweet
+    kane_tweet_url = "https://x.com/garrytan/status/1001"
+    kane_source = ContentSource.create!(
+      source_url: kane_tweet_url,
+      source_type: :tweet,
+      title: "Tweet by @garrytan",
+      raw_content: "Building great cities requires great builders.",
+      crawl_status: :crawl_complete
+    )
+    existing_bundle = ContentBundle.create!(
+      root_content_source: kane_source,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    existing_bundle.content_bundle_items.create!(content_source: kane_source, role: :root, position: 0)
+
+    # Step 2: Run the pipeline again with the same tweet data (simulating a retry or second account)
+    tweet = load_fixture("simple_tweet.json") # id=1001, author=garrytan
+    service = create_service_with_mocks
+    bundle_count_before = ContentBundle.count
+
+    source = service.ingest_tweet_with_context(tweet)
+
+    # The pipeline should find the existing ContentSource and skip bundle creation
+    assert_equal bundle_count_before, ContentBundle.count, "Should not create a new bundle"
+    assert_nil service.created_bundle, "created_bundle should be nil — skipped"
+    assert_equal kane_source.id, source.id, "Should return the existing ContentSource"
+  end
+
   test "simple tweet stores correct metadata" do
     tweet = load_fixture("simple_tweet.json")
     service = create_service_with_mocks

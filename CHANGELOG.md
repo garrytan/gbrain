@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.27.24.0] - 2026-03-29
+
+### Fixed
+- **Cross-account bundle dedup** — `create_bundle` now skips if the content source is already in any bundle (any role), preventing duplicate bundles when multiple contributor pipelines cover the same tweet. Previously only checked for root role, missing quoted/thread items.
+- **Bundle corruption on cross-account dedup** — Both caller paths (original tweet and repost) now return early when `create_bundle` returns nil, preventing `ingest_tasks` and `process_thread` from mutating an existing bundle with another pipeline's data.
+- **N+1 query in dedup log** — Replaced eager-loaded `.find_by` with direct `content_bundle_id` access on the already-loaded bundle item.
+
 ## [1.27.23.3] - 2026-03-29
 
 ### Added
