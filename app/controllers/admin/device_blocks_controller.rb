@@ -9,10 +9,10 @@ class Admin::DeviceBlocksController < Admin::BaseController
         metadata: { device_id: @device_block.device_id, reason: @device_block.reason }
       )
       bust_nav_cache
-      redirect_to admin_blocks_path,
+      redirect_back fallback_location: admin_blocks_path,
         notice: "#{@device_block.allow? ? 'Allowlist' : 'Block'} entry created for device #{@device_block.device_id.first(8)}..."
     else
-      redirect_to admin_blocks_path, alert: @device_block.errors.full_messages.join(", ")
+      redirect_back fallback_location: admin_blocks_path, alert: @device_block.errors.full_messages.join(", ")
     end
   end
 

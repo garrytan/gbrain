@@ -28,6 +28,7 @@
     <%= javascript_include_tag "UserMap", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/UserMap.js")) %>
     <%= javascript_include_tag "WriterChat", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/WriterChat.js")) %>
     <%= javascript_include_tag "AdminChatPanel", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/AdminChatPanel.js")) %>
+    <%= javascript_include_tag "UserNotesWidget", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/UserNotesWidget.js")) %>
 
     <%= stylesheet_link_tag "admin_panels", "data-turbo-track": "reload" %>
     <style>

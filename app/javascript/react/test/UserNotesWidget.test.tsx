@@ -9,7 +9,7 @@ vi.mock('../shared/helpers', async () => {
   return { ...actual, apiFetch: apiFetchMock };
 });
 
-import { UserNotesWidget } from '../shared/UserNotesWidget';
+import { UserNotesWidget } from '../UserNotesWidget';
 
 const mockNotes = [
   {

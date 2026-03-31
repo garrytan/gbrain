@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { apiFetch, timeAgo } from './helpers';
+import { apiFetch, timeAgo } from './shared/helpers';
 
 interface UserNote {
   id: number;

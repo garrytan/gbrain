@@ -1,6 +1,6 @@
 import React from 'react';
 import { scoreColor, scoreBadge, timeAgo } from './helpers';
-import { UserNotesWidget } from './UserNotesWidget';
+import { UserNotesWidget } from '../UserNotesWidget';
 import type { SocialConnection, Memory, ScreeningFlag } from './types';
 
 function ratingColor(rating: number): string {

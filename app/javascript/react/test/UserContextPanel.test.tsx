@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 
-vi.mock('../shared/UserNotesWidget', () => ({
+vi.mock('../UserNotesWidget', () => ({
   UserNotesWidget: ({ userId, csrfToken }: { userId: number; csrfToken: string }) => (
     <div data-testid="user-notes-widget">Notes (userId={userId})</div>
   ),

@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.2.2] - 2026-03-31
+
+### Fixed
+- **Team Notes widget on admin user page** — "Add note" button was unclickable because the React component wasn't bundled as a standalone entry point. Moved to top-level bundle with its own script tag.
+- **Block actions redirect** — IP and device block buttons on admin user pages now redirect back to the user page instead of navigating away to /admin/blocks.
+
 ## [1.28.2.1] - 2026-03-30
 
 ### Added

@@ -91,8 +91,8 @@ class Admin::DeviceBlocksControllerTest < ActionDispatch::IntegrationTest
       }
     }, headers: { "HTTP_REFERER" => admin_user_path(users(:regular_user)) }
 
-    # redirect_back with fallback — should redirect to referer
-    assert_response :redirect
+    assert_redirected_to admin_user_path(users(:regular_user))
+    assert_match /Block entry created/, flash[:notice]
   end
 
   # ─── Destroy ─────────────────────────────────────────────

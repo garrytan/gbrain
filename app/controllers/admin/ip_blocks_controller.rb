@@ -9,9 +9,9 @@ class Admin::IpBlocksController < Admin::BaseController
         metadata: { ip_cidr: @ip_block.ip_cidr.to_s, reason: @ip_block.reason }
       )
       bust_nav_cache
-      redirect_to admin_blocks_path, notice: "#{@ip_block.allow? ? 'Allowlist' : 'Block'} entry created for #{@ip_block.ip_cidr}"
+      redirect_back fallback_location: admin_blocks_path, notice: "#{@ip_block.allow? ? 'Allowlist' : 'Block'} entry created for #{@ip_block.ip_cidr}"
     else
-      redirect_to admin_blocks_path, alert: @ip_block.errors.full_messages.join(", ")
+      redirect_back fallback_location: admin_blocks_path, alert: @ip_block.errors.full_messages.join(", ")
     end
   end
 

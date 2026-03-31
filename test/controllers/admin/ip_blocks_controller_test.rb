@@ -85,6 +85,17 @@ class Admin::IpBlocksControllerTest < ActionDispatch::IntegrationTest
     assert_equal "5.6.7.10", event.metadata["ip_cidr"]
   end
 
+  test "create redirects back to referer when present" do
+    user = users(:regular_user)
+    assert_difference "IpBlock.count", 1 do
+      post admin_ip_blocks_path,
+        params: { ip_block: { ip_cidr: "5.6.7.11", block_type: "block", reason: "Abuse" } },
+        headers: { "HTTP_REFERER" => admin_user_path(user) }
+    end
+    assert_redirected_to admin_user_path(user)
+    assert_match /Block entry created/, flash[:notice]
+  end
+
   test "unified blocks page renders" do
     get admin_blocks_path
     assert_response :success
