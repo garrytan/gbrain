@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.2.1] - 2026-03-30
+
+### Added
+- **Admin user: Olivia Manes** — Pre-creates admin record for olivia@garryslist.org so she has admin access on signup.
+
 ## [1.28.2.0] - 2026-03-30
 
 ### Added
