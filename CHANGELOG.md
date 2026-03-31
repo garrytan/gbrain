@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.3.1] - 2026-03-31
+
+### Added
+- **Email feature flags** — `email_images` and `email_link_shortening` feature flags toggle image embedding and gli.st link shortening across all outbound emails. Both default to enabled (current behavior). Flip via `FeatureFlag.find_by(key: "email_images").update!(enabled: false)`.
+
 ## [1.28.3.0] - 2026-03-31
 
 ### Fixed

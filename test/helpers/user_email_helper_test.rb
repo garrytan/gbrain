@@ -387,6 +387,41 @@ class UserEmailHelperTest < ActionView::TestCase
     refute_includes result, 'href="https://short.test/'
   end
 
+  # --- feature flag: email_images ---
+
+  test "media tags are stripped when email_images flag is disabled" do
+    FeatureFlag.stubs(:enabled?).with(:email_images).returns(false)
+    FeatureFlag.stubs(:enabled?).with(:email_link_shortening).returns(true)
+    result = body_to_html("Before\n{{media:999}}\nAfter")
+    refute_includes result, "<img"
+    refute_includes result, "{{media:"
+    assert_includes result, "Before"
+    assert_includes result, "After"
+  end
+
+  test "media tags are resolved when email_images flag is enabled" do
+    FeatureFlag.stubs(:enabled?).with(:email_images).returns(true)
+    FeatureFlag.stubs(:enabled?).with(:email_link_shortening).returns(true)
+    ContentMedia.stubs(:find_by).with(id: 999).returns(OpenStruct.new(email_url: "https://cdn.example.com/img.jpg"))
+    result = body_to_html("Before\n{{media:999}}\nAfter")
+    assert_includes result, "<img"
+    assert_includes result, "cdn.example.com/img.jpg"
+  end
+
+  # --- feature flag: email_link_shortening ---
+
+  test "link shortening is skipped when email_link_shortening flag is disabled" do
+    FeatureFlag.stubs(:enabled?).with(:email_images).returns(true)
+    FeatureFlag.stubs(:enabled?).with(:email_link_shortening).returns(false)
+    user = users(:verified_user)
+    result = body_to_html(
+      "Read:\nhttps://garryslist.org/posts/housing",
+      shorten_links: true, link_user: user, link_context: { user_email_id: 42 }
+    )
+    refute_includes result, 'href="https://short.test/'
+    assert_includes result, "garryslist.org/posts/housing"
+  end
+
   # --- full welcome email pipeline (realistic LLM output) ---
 
   test "realistic welcome email body renders all links correctly" do

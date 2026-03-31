@@ -26,11 +26,15 @@ module UserEmailHelper
     #     without https:// protocol, but downstream regexes require it
     html = normalize_bare_domain_urls(html)
 
-    # 1. Sanitize — allow only <img> tags (in case any HTML slipped in)
-    html = sanitize(html, tags: %w[img], attributes: %w[src width alt])
-
-    # 2. Resolve {{media:ID}} → <img> tags
-    html = resolve_media_embeds(html)
+    # 1. Sanitize HTML — allow <img> only when images are enabled
+    # 2. Resolve {{media:ID}} → <img> tags (or strip if disabled)
+    if FeatureFlag.enabled?(:email_images)
+      html = sanitize(html, tags: %w[img], attributes: %w[src width alt])
+      html = resolve_media_embeds(html)
+    else
+      html = sanitize(html, tags: %w[], attributes: %w[])
+      html = html.gsub(/\{\{media:\d+(?:\|[^}]*)?\}\}\n?/, "")
+    end
 
     # 3. Convert article [title](url) → titled <a> tags; strip non-article markdown links
     html = convert_markdown_links(html)
@@ -72,7 +76,7 @@ module UserEmailHelper
     html = ([first_line] + divs).join("\n")
 
     # 10. Shorten garryslist.org links to gli.st with per-email attribution
-    if shorten_links && link_user && AppConstants.short_url_host.present?
+    if shorten_links && link_user && AppConstants.short_url_host.present? && FeatureFlag.enabled?(:email_link_shortening)
       html = shorten_email_urls(html, link_user, link_context)
     end
 
