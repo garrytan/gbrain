@@ -115,7 +115,8 @@ class StuckEmailDetector
         Rails.logger.info("[StuckEmailDetector] DigestRun ##{run.id} counters complete, transitioning to ready_for_review")
         run.mark_ready_for_review!
       else
-        run.mark_failed!("Stuck in generating for >#{threshold.inspect} — #{run.total_count} users (auto-recovered)")
+        stuck_count = run.failed_count
+        run.mark_failed!("Stuck in generating for >#{threshold.inspect} — #{stuck_count} of #{run.total_count} emails failed (auto-recovered)")
       end
       count += 1
     end

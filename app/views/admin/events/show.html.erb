@@ -83,7 +83,7 @@
     <div class="card p-4">
       <div class="flex items-center justify-between mb-2">
         <h2 class="text-sm font-semibold" style="color: var(--earth-mid, #4A4840);">Emails</h2>
-        <%= link_to "Manage", admin_event_email_runs_path(@event), class: "btn btn-secondary btn-sm" %>
+        <%= link_to "Manage", admin_email_runs_path(type: "event_email", event_id: @event.id), class: "btn btn-secondary btn-sm" %>
       </div>
       <p class="text-xs text-muted mb-2">No drip campaigns &mdash; all emails including initial invite emails must be generated, approved, and sent out here.</p>
       <% if ai_runs.any? %>

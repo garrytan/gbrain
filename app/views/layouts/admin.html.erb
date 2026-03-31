@@ -438,11 +438,11 @@
               <% end %>
             <% end %>
             <% if newsroom_feature?(:digests) %>
-            <%= link_to admin_digests_path, class: "nav-item #{controller_name == 'digests' || controller_name == 'user_emails' ? 'active' : ''}" do %>
+            <%= link_to admin_email_runs_path, class: "nav-item #{controller_name.in?(%w[email_runs digests user_emails event_email_runs]) ? 'active' : ''}" do %>
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
               </svg>
-              Batch Emails
+              Email Runs
             <% end %>
             <% end %>
             <%= link_to admin_odo_root_path, class: "nav-item #{controller_path.start_with?('admin/odo') ? 'active' : ''}" do %>

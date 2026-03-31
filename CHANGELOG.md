@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.2.0] - 2026-03-30
+
+### Added
+- **Unified Email Runs admin page** — New `/admin/email_runs` consolidates digest runs and event email runs into a single paginated table with SQL UNION pagination (no record cap). Pill filters (All/Digests/Events), contextual sub-filters (Daily/Weekly for digests, per-event for events), archive toggle, and "New Email Run" type picker modal. Nav updated from "Batch Emails" to "Email Runs".
+- **Inline regenerate button** — Failed runs show "Regenerate N failed" button directly on the index row.
+- **Event name links** — Context column links event names to the event admin page.
+- **Admin Chat overlap fix** — 120px right padding on desktop `.admin-panel` prevents the fixed Admin Chat toggle from overlapping page controls on all admin pages.
+- **UnifiedRunPresenter** — DRY presenter with `for_type()` lazy dispatch, nil-safe event guards, and 7 path helpers.
+
+### Fixed
+- **Stuck email detector error message** — Now shows "17 of 1671 emails failed" instead of misleading "1671 users".
+- **CSS opacity on type badges** — `var(--color-earth)15` doesn't work for transparency; replaced with proper `rgba()`.
+
+### Changed
+- **Gem security updates** — `action_text-trix` 2.1.17 → 2.1.18 (XSS fix), `ruby-lsp` 0.26.7 → 0.26.9 (CVE-2026-34060).
+
 ## [1.28.0.1] - 2026-03-30
 
 ### Fixed

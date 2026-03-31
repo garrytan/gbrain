@@ -1,0 +1,102 @@
+# Unified view of all email batch runs (digests + event emails).
+# Read-only index — create/show/actions stay on their respective controllers.
+#
+# Pagination strategy:
+#   Single type (digest/event_email): standard Pagy on the AR scope
+#   All types: SQL UNION for ordering, manual Pagy for pagination, AR hydration
+class Admin::EmailRunsController < Admin::BaseController
+  def index
+    @filter = params[:filter] || "active"
+    @type_filter = params[:type] || "all"
+    @event_filter = params[:event_id].present? ? Event.find_by(id: params[:event_id]) : nil
+    @frequency_filter = params[:frequency].presence
+
+    case @type_filter
+    when "digest"
+      scope = digest_scope
+      scope = scope.where(frequency: @frequency_filter) if @frequency_filter
+      @pagy, records = pagy(scope.recent, limit: 20)
+      @runs = records.map { |r| Admin::UnifiedRunPresenter.new(r) }
+    when "event_email"
+      scope = event_scope
+      scope = scope.where(event_id: @event_filter.id) if @event_filter
+      @pagy, records = pagy(scope.includes(:event).recent, limit: 20)
+      @runs = records.map { |r| Admin::UnifiedRunPresenter.new(r) }
+    else
+      load_union_runs
+    end
+
+    # Data for create modals
+    @default_period_end = Time.current
+    @default_frequency = "daily"
+    @default_period_start = DigestGenerationService.default_period_start(@default_period_end, frequency: @default_frequency)
+    @audience_counts = compute_audience_counts
+    @events = Event.where("event_date >= ? OR event_date IS NULL", 1.month.ago).order(event_date: :desc)
+  end
+
+  private
+
+  def digest_scope
+    @filter == "archived" ? DigestRun.deleted : DigestRun.not_deleted
+  end
+
+  def event_scope
+    @filter == "archived" ? EventEmailRun.deleted : EventEmailRun.not_deleted
+  end
+
+  # SQL UNION across both tables for the "All" view.
+  # Paginated manually, then hydrated with AR models.
+  def load_union_runs
+    deleted_clause = @filter == "archived" ? "IS NOT NULL" : "IS NULL"
+    event_where = @event_filter ? "AND event_id = #{@event_filter.id.to_i}" : ""
+
+    union_sql = <<~SQL
+      SELECT id, 'digest' AS run_type, created_at
+      FROM digest_runs
+      WHERE deleted_at #{deleted_clause}
+      UNION ALL
+      SELECT id, 'event_email' AS run_type, created_at
+      FROM event_email_runs
+      WHERE deleted_at #{deleted_clause} #{event_where}
+      ORDER BY created_at DESC
+    SQL
+
+    # Count for pagination
+    total = ActiveRecord::Base.connection.select_value(
+      "SELECT COUNT(*) FROM (#{union_sql}) AS combined"
+    ).to_i
+
+    page = [params[:page].to_i, 1].max
+    per_page = 20
+
+    pagy_options = Pagy.options.merge(count: total, page: page, limit: per_page, request: request)
+    pagy_options[:request] = Pagy::Request.new(pagy_options)
+    @pagy = Pagy::Offset.new(**pagy_options)
+
+    # Fetch this page's rows
+    page_rows = ActiveRecord::Base.connection.select_all(
+      "#{union_sql} LIMIT #{@pagy.limit} OFFSET #{@pagy.offset}"
+    ).to_a
+
+    # Hydrate with AR models
+    digest_ids = page_rows.select { |r| r["run_type"] == "digest" }.map { |r| r["id"] }
+    event_ids = page_rows.select { |r| r["run_type"] == "event_email" }.map { |r| r["id"] }
+
+    digests_by_id = digest_ids.any? ? DigestRun.where(id: digest_ids).index_by(&:id) : {}
+    events_by_id = event_ids.any? ? EventEmailRun.where(id: event_ids).includes(:event).index_by(&:id) : {}
+
+    # Preserve UNION ordering
+    @runs = page_rows.filter_map do |row|
+      ar_record = row["run_type"] == "digest" ? digests_by_id[row["id"]] : events_by_id[row["id"]]
+      Admin::UnifiedRunPresenter.new(ar_record) if ar_record
+    end
+  end
+
+  def compute_audience_counts
+    base = User.real.where.not(email_address: [nil, ""])
+    {
+      active: base.joins(:membership).where.not(memberships: { status: "rejected" }).count,
+      all: base.count
+    }
+  end
+end

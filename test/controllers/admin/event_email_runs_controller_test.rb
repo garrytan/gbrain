@@ -19,15 +19,9 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Index ──────────────────────────────────────────────
 
-  test "index returns success" do
+  test "index redirects to unified email runs page" do
     get admin_event_email_runs_path(@event)
-    assert_response :success
-  end
-
-  test "index with archived filter returns success" do
-    @run.soft_delete!
-    get admin_event_email_runs_path(@event, filter: "archived")
-    assert_response :success
+    assert_redirected_to admin_email_runs_path(type: "event_email", event_id: @event.id)
   end
 
   # ─── Create (HTML) ─────────────────────────────────────
@@ -66,7 +60,7 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
       email_type: "initial_invite"
     }
 
-    assert_redirected_to admin_event_email_runs_path(@event)
+    assert_redirected_to admin_email_runs_path(type: "event_email", event_id: @event.id)
     assert_match "No eligible users", flash[:alert]
   end
 
@@ -344,7 +338,7 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
     @event.update!(time_tbd: true)
 
     post admin_event_email_runs_path(@event), params: { email_type: "initial_invite" }
-    assert_redirected_to admin_event_email_runs_path(@event)
+    assert_redirected_to admin_email_runs_path(type: "event_email", event_id: @event.id)
     assert_match "confirmed time", flash[:alert]
   end
 
@@ -352,7 +346,7 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
     @event.update!(time_tbd: false, location_confirmed: false)
 
     post admin_event_email_runs_path(@event), params: { email_type: "follow_up" }
-    assert_redirected_to admin_event_email_runs_path(@event)
+    assert_redirected_to admin_email_runs_path(type: "event_email", event_id: @event.id)
     assert_match "confirmed venue address", flash[:alert]
   end
 
@@ -387,6 +381,7 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as users(:verified_user)
 
     get admin_event_email_runs_path(@event)
+    # Non-admins get redirected to root before the index redirect fires
     assert_redirected_to root_path
   end
 

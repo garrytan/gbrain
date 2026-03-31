@@ -4,9 +4,7 @@ class Admin::EventEmailRunsController < Admin::BaseController
   before_action :set_run, only: [:show, :generation_status, :send_queued, :retry_failed, :approve_all, :regenerate, :archive, :restore]
 
   def index
-    @filter = params[:filter] || "active"
-    scope = @filter == "archived" ? @event.event_email_runs.deleted : @event.event_email_runs.not_deleted
-    @runs = scope.recent
+    redirect_to admin_email_runs_path(type: "event_email", event_id: @event.id), status: :moved_permanently
   end
 
   def show
@@ -48,7 +46,7 @@ class Admin::EventEmailRunsController < Admin::BaseController
     Rails.logger.error("[EventEmailRunsController] generate! failed: #{e.class}: #{e.message}")
     respond_to do |format|
       format.json { render json: { error: e.message }, status: :unprocessable_entity }
-      format.html { redirect_to admin_event_email_runs_path(@event), alert: "Generation failed: #{e.message}" }
+      format.html { redirect_to admin_email_runs_path(type: "event_email", event_id: @event.id), alert: "Generation failed: #{e.message}" }
     end
   end
 
@@ -110,12 +108,12 @@ class Admin::EventEmailRunsController < Admin::BaseController
 
   def archive
     @run.soft_delete!
-    redirect_back fallback_location: admin_event_email_runs_path(@event), notice: "Run archived"
+    redirect_back fallback_location: admin_email_runs_path(type: "event_email", event_id: @event.id), notice: "Run archived"
   end
 
   def restore
     @run.restore!
-    redirect_back fallback_location: admin_event_email_runs_path(@event, filter: "archived"), notice: "Run restored"
+    redirect_back fallback_location: admin_email_runs_path(type: "event_email", event_id: @event.id, filter: "archived"), notice: "Run restored"
   end
 
   private

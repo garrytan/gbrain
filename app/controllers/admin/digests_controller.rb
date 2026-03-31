@@ -2,17 +2,7 @@ class Admin::DigestsController < Admin::BaseController
   before_action :set_digest_run, only: [:show, :generation_status, :send_queued, :regenerate, :retry_failed, :approve_all, :archive, :restore]
 
   def index
-    @filter = params[:filter] || "active"
-    scope = @filter == "archived" ? DigestRun.deleted : DigestRun.not_deleted
-    @pagy, @digest_runs = pagy(scope.recent, limit: 20)
-
-    # Compute smart defaults for the generate dialog
-    @default_period_end = Time.current
-    @default_frequency = "daily"
-    @default_period_start = DigestGenerationService.default_period_start(@default_period_end, frequency: @default_frequency)
-
-    # Approximate audience counts for the generate dialog
-    @audience_counts = compute_audience_counts
+    redirect_to admin_email_runs_path(type: "digest"), status: :moved_permanently
   end
 
   def show
@@ -183,27 +173,17 @@ class Admin::DigestsController < Admin::BaseController
 
   def archive
     @digest_run.soft_delete!
-    redirect_back fallback_location: admin_digests_path, notice: "Digest archived"
+    redirect_back fallback_location: admin_email_runs_path(type: "digest"), notice: "Digest archived"
   end
 
   def restore
     @digest_run.restore!
-    redirect_back fallback_location: admin_digests_path(filter: "archived"), notice: "Digest restored"
+    redirect_back fallback_location: admin_email_runs_path(type: "digest", filter: "archived"), notice: "Digest restored"
   end
 
   private
 
   def set_digest_run
     @digest_run = DigestRun.find(params[:id])
-  end
-
-  # Approximate counts for the generate dialog audience dropdown.
-  # Skips bounced-email and frequency filtering for speed — uses "~" prefix in UI.
-  def compute_audience_counts
-    base = User.real.where.not(email_address: [nil, ""])
-    {
-      active: base.joins(:membership).where.not(memberships: { status: "rejected" }).count,
-      all: base.count
-    }
   end
 end

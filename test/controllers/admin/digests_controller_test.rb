@@ -12,17 +12,9 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
   # Index
   # ============================================
 
-  test "index renders digest runs" do
+  test "index redirects to unified email runs page" do
     get admin_digests_path
-    assert_response :success
-    assert_match "Email Digests", response.body
-  end
-
-  test "index requires admin" do
-    delete session_path
-    sign_in_as(users(:verified_user))
-    get admin_digests_path
-    assert_redirected_to root_path
+    assert_redirected_to admin_email_runs_path(type: "digest")
   end
 
   # ============================================
@@ -329,17 +321,6 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal({}, email.post_data)
   end
 
-  test "index computes audience counts" do
-    # Verify the controller method works by calling it directly on a new instance
-    # (since assigns is not available in integration tests)
-    controller = Admin::DigestsController.new
-    counts = controller.send(:compute_audience_counts)
-    assert counts.is_a?(Hash)
-    assert counts[:active].is_a?(Integer)
-    assert counts[:all].is_a?(Integer)
-    assert counts[:active] >= 0
-    assert counts[:all] >= counts[:active]
-  end
 
   test "create with custom period dates" do
     stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
@@ -362,12 +343,6 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_in_delta 1.day.ago.to_f, run.period_end.to_f, 120
   end
 
-  test "index shows default period dates" do
-    get admin_digests_path
-    assert_response :success
-    assert_select "input[name='period_start']"
-    assert_select "input[name='period_end']"
-  end
 
   test "create with sample audience" do
     stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
@@ -405,18 +380,6 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_nil run.deleted_at
   end
 
-  test "index default excludes archived runs" do
-    get admin_digests_path
-    assert_response :success
-    # The archived_run fixture has deleted_at set — should not appear
-    refute_match digest_runs(:archived_run).id.to_s, response.body.scan(/admin\/digests\/(\d+)/).flatten.join(" ")
-  end
-
-  test "index with archived filter shows only archived runs" do
-    get admin_digests_path(filter: "archived")
-    assert_response :success
-    assert_match "Archived", response.body
-  end
 
   # ============================================
   # Approve All

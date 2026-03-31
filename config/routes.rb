@@ -708,6 +708,7 @@ Rails.application.routes.draw do
       get "spam_test/:id/preview", action: :spam_test_preview, as: :spam_test_preview, on: :member
     end
     resource :email_stats, only: [:show], controller: "email_stats"
+    resources :email_runs, only: [:index]
     resources :digests, only: [:index, :show, :create] do
       member do
         get :generation_status

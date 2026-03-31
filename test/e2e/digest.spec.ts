@@ -10,7 +10,7 @@ const GENERATED_SUBJECT = 'Scott Wiener just dropped a housing bill';
  * Avoids hardcoding fixture IDs by finding the row via status badge.
  */
 async function navigateToReadyForReviewRun(page: import('@playwright/test').Page) {
-  await page.goto('/admin/digests');
+  await page.goto('/admin/email_runs?type=digest');
   // .first() is safe: archived_run also has ready_for_review status but is
   // soft-deleted and excluded by the default "active" filter
   const row = page.locator('tr', {
@@ -48,26 +48,26 @@ test.describe('Digest Admin - Index page', () => {
   });
 
   test('shows digest runs table with status badges and Review links', async ({ page }) => {
-    await page.goto('/admin/digests');
+    await page.goto('/admin/email_runs?type=digest');
 
-    await expect(page.getByText('Email Digests')).toBeVisible({ timeout: 5000 });
+    await expect(page.getByRole('heading', { name: 'Email Runs' })).toBeVisible({ timeout: 5000 });
 
     // Scope to desktop table to avoid mobile card duplicates
     const table = page.locator('table.admin-table');
     await expect(table).toBeVisible();
 
-    // All four active runs should have status badges
+    // Active digest runs should have status badges
     await expect(table.locator('span.admin-badge', { hasText: 'Pending' })).toBeVisible();
     await expect(table.locator('span.admin-badge', { hasText: 'Generating' })).toBeVisible();
     await expect(table.locator('span.admin-badge', { hasText: 'Ready For Review' })).toBeVisible();
     await expect(table.locator('span.admin-badge', { hasText: 'Sent' })).toBeVisible();
 
-    await expect(page.getByRole('button', { name: 'Generate New Digest' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'New Email Run' })).toBeVisible();
     await expect(table.getByRole('link', { name: 'Review' }).first()).toBeVisible();
   });
 
   test('filter dropdown switches between active and archived', async ({ page }) => {
-    await page.goto('/admin/digests');
+    await page.goto('/admin/email_runs?type=digest');
 
     // Active filter (default) — no Restore links in the desktop table
     const table = page.locator('table.admin-table');
@@ -348,21 +348,28 @@ test.describe('Digest Admin - Generation progress', () => {
 test.describe('Digest Admin - Generate modal', () => {
   test.beforeEach(async ({ page }) => {
     await signInAsAdmin(page);
-    await page.goto('/admin/digests');
+    await page.goto('/admin/email_runs?type=digest');
   });
 
-  test('Generate New Digest opens modal with all form fields', async ({ page }) => {
-    await page.getByRole('button', { name: 'Generate New Digest' }).click();
+  /** Open the digest generate modal via the type picker */
+  async function openDigestModal(page: import('@playwright/test').Page) {
+    await page.getByRole('button', { name: 'New Email Run' }).click();
+    await expect(page.locator('#create-type-picker')).toBeVisible({ timeout: 5000 });
+    await page.locator('#create-type-picker').getByText('Digest').click();
+    await expect(page.locator('#digest-modal')).toBeVisible({ timeout: 5000 });
+  }
 
-    const modal = page.locator('#generate-modal');
-    await expect(modal).toBeVisible({ timeout: 5000 });
+  test('New Email Run opens type picker then digest modal with all form fields', async ({ page }) => {
+    await openDigestModal(page);
+
+    const modal = page.locator('#digest-modal');
 
     // Verify all form fields
     await expect(modal.locator('select[name="frequency"]')).toBeVisible();
     await expect(modal.locator('input[name="period_start"]')).toBeVisible();
     await expect(modal.locator('input[name="period_end"]')).toBeVisible();
     await expect(modal.locator('select[name="audience"]')).toBeVisible();
-    await expect(modal.locator('#limit-checkbox')).toBeVisible();
+    await expect(modal.locator('[data-limit-toggle="digest-limit-input"]')).toBeVisible();
     await expect(modal.locator('textarea[name="special_instructions"]')).toBeVisible();
 
     // Action buttons
@@ -371,19 +378,17 @@ test.describe('Digest Admin - Generate modal', () => {
   });
 
   test('Cancel button closes the modal', async ({ page }) => {
-    await page.getByRole('button', { name: 'Generate New Digest' }).click();
-    await expect(page.locator('#generate-modal')).toBeVisible({ timeout: 5000 });
+    await openDigestModal(page);
 
-    await page.getByRole('button', { name: 'Cancel' }).click();
-    await expect(page.locator('#generate-modal')).toBeHidden();
+    await page.locator('#digest-modal').getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.locator('#digest-modal')).toBeHidden();
   });
 
   test('limit checkbox toggles limit input enabled state', async ({ page }) => {
-    await page.getByRole('button', { name: 'Generate New Digest' }).click();
-    await expect(page.locator('#generate-modal')).toBeVisible({ timeout: 5000 });
+    await openDigestModal(page);
 
-    const checkbox = page.locator('#limit-checkbox');
-    const input = page.locator('#limit-input');
+    const checkbox = page.locator('[data-limit-toggle="digest-limit-input"]');
+    const input = page.locator('#digest-limit-input');
 
     // Disabled by default
     await expect(input).toBeDisabled();

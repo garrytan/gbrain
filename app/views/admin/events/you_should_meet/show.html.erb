@@ -83,7 +83,7 @@
       </div>
       <p class="text-sm text-muted">
         To send YSM emails, go to
-        <%= link_to "Email Runs", admin_event_email_runs_path(@event), class: "link" %> →
+        <%= link_to "Email Runs", admin_email_runs_path(type: "event_email", event_id: @event.id), class: "link" %> →
       </p>
     </div>
 

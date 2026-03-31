@@ -1,0 +1,134 @@
+require "test_helper"
+
+class Admin::EmailRunsControllerTest < ActionDispatch::IntegrationTest
+  setup do
+    @admin = users(:admin_user)
+    sign_in_as(@admin)
+    @digest_run = digest_runs(:ready_for_review_run)
+    @event_run = event_email_runs(:ready_event_run)
+  end
+
+  # ============================================
+  # Index — unified view
+  # ============================================
+
+  test "index renders unified email runs page" do
+    get admin_email_runs_path
+    assert_response :success
+    assert_match "Email Runs", response.body
+  end
+
+  test "index shows both digest and event email runs" do
+    get admin_email_runs_path
+    assert_response :success
+    assert_match "Digest", response.body
+    # Event email run type label
+    assert_match "Initial Invite", response.body
+  end
+
+  test "index shows type filter pills" do
+    get admin_email_runs_path
+    assert_response :success
+    assert_match "Digests", response.body
+    assert_match "Events", response.body
+  end
+
+  test "index filters by digest type excludes event emails" do
+    get admin_email_runs_path(type: "digest")
+    assert_response :success
+    assert_match "Digest", response.body
+    # Should not contain event email review links
+    refute_match admin_event_email_run_path(@event_run.event, @event_run), response.body
+  end
+
+  test "index filters by event_email type excludes digests" do
+    get admin_email_runs_path(type: "event_email")
+    assert_response :success
+    # Should not contain digest review links
+    refute_match admin_digest_path(@digest_run), response.body
+  end
+
+  test "index filters digests by frequency" do
+    get admin_email_runs_path(type: "digest", frequency: "daily")
+    assert_response :success
+  end
+
+  test "index shows archived filter" do
+    get admin_email_runs_path(filter: "archived")
+    assert_response :success
+  end
+
+  test "index combines type and archive filters" do
+    get admin_email_runs_path(type: "digest", filter: "archived")
+    assert_response :success
+  end
+
+  # ============================================
+  # Review links
+  # ============================================
+
+  test "digest runs link to digest review page" do
+    get admin_email_runs_path
+    assert_response :success
+    assert_match admin_digest_path(@digest_run), response.body
+  end
+
+  test "event email runs link to event email run review page" do
+    get admin_email_runs_path
+    assert_response :success
+    assert_match admin_event_email_run_path(@event_run.event, @event_run), response.body
+  end
+
+  # ============================================
+  # Auth
+  # ============================================
+
+  test "index requires admin" do
+    delete session_path
+    sign_in_as(users(:verified_user))
+    get admin_email_runs_path
+    assert_redirected_to root_path
+  end
+
+  test "index not accessible when logged out" do
+    delete session_path
+    get admin_email_runs_path
+    assert_response :redirect
+  end
+
+  # ============================================
+  # Create modals render
+  # ============================================
+
+  test "index renders digest create modal" do
+    get admin_email_runs_path
+    assert_match "Generate New Digest", response.body
+    assert_match "Frequency", response.body
+  end
+
+  test "index renders event email create modal" do
+    get admin_email_runs_path
+    assert_match "Generate Event Emails", response.body
+    assert_match "Email Type", response.body
+  end
+
+  # ============================================
+  # Pagination
+  # ============================================
+
+  test "index supports page parameter" do
+    get admin_email_runs_path(page: 1)
+    assert_response :success
+  end
+
+  test "index handles out-of-range page gracefully" do
+    get admin_email_runs_path(page: 999)
+    assert_response :success
+  end
+
+  private
+
+  def sign_in_as(user)
+    post session_path, params: { email_address: user.email_address, password: "password" }
+  end
+end

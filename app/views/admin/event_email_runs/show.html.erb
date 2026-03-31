@@ -1,6 +1,6 @@
 <% content_for :fullscreen, true %>
 <% content_for :fullscreen_title, "Event Email Review" %>
-<% content_for :fullscreen_back, admin_event_email_runs_path(@event) %>
+<% content_for :fullscreen_back, admin_email_runs_path(type: "event_email", event_id: @event.id) %>
 <div id="event_email_reviewer"
      data-react-component="EventEmailReviewer"
      data-event-email-run="<%= {
