@@ -368,7 +368,7 @@ test.describe('Digest Admin - Generate modal', () => {
     await expect(modal.locator('select[name="frequency"]')).toBeVisible();
     await expect(modal.locator('input[name="period_start"]')).toBeVisible();
     await expect(modal.locator('input[name="period_end"]')).toBeVisible();
-    await expect(modal.locator('select[name="audience"]')).toBeVisible();
+    await expect(modal.locator('#digest-subscriber-count')).toBeVisible();
     await expect(modal.locator('[data-limit-toggle="digest-limit-input"]')).toBeVisible();
     await expect(modal.locator('textarea[name="special_instructions"]')).toBeVisible();
 

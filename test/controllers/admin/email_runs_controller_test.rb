@@ -100,10 +100,14 @@ class Admin::EmailRunsControllerTest < ActionDispatch::IntegrationTest
   # Create modals render
   # ============================================
 
-  test "index renders digest create modal" do
+  test "index renders digest create modal with subscriber counts instead of audience selector" do
     get admin_email_runs_path
     assert_match "Generate New Digest", response.body
     assert_match "Frequency", response.body
+    assert_match "subscribers", response.body
+    # Digest modal should not have audience dropdown (event modal still does)
+    assert_no_match "Active members only", response.body
+    assert_no_match "Sample (random 20", response.body
   end
 
   test "index renders event email create modal" do

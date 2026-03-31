@@ -87,7 +87,10 @@
         parts = []
         parts << "#{run.sent_count} sent" if run.sent_count.to_i > 0
         parts << "#{run.failed_count} failed" if run.failed_count.to_i > 0
+        parts << "#{run.generated_count} generated" if run.status == "failed" && run.sent_count.to_i == 0 && run.generated_count.to_i > 0
         parts << "#{run.skipped_count} skipped" if run.skipped_count.to_i > 0
+        pending = run.total_count.to_i - (run.sent_count.to_i + run.failed_count.to_i + run.generated_count.to_i + run.skipped_count.to_i)
+        parts << "#{pending} pending" if pending > 0
         parts.join(", ")
       else
         ""
@@ -131,7 +134,12 @@
                   <%= run.subtype_label %>
                 <% end %>
               </td>
-              <td><%= status_badge.call(run.status) %></td>
+              <td>
+                <%= status_badge.call(run.status) %>
+                <% if run.auto_send_scheduled? %>
+                  <div style="font-size: 10px; color: var(--color-hills); margin-top: 2px;">Auto-sends Tue 7pm PT</div>
+                <% end %>
+              </td>
               <td><%= run.total_count %></td>
               <td>
                 <%= progress_text.call(run) %>
@@ -175,9 +183,12 @@
       <% @runs.each do |run| %>
         <div style="padding: 10px 12px; border-bottom: 1px solid var(--color-fog);">
           <div class="flex items-center justify-between gap-2 mb-1">
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-2 flex-wrap">
               <%= status_badge.call(run.status) %>
               <%= type_badge.call(run) %>
+              <% if run.auto_send_scheduled? %>
+                <span style="font-size: 10px; color: var(--color-hills);">Auto-sends Tue 7pm PT</span>
+              <% end %>
             </div>
             <div class="flex items-center gap-2">
               <% if @filter == "archived" && run.restore_path(self) %>
@@ -270,7 +281,7 @@
     <%= form_with url: admin_digests_path, method: :post, local: true, html: { data: { generate_form: true } } do |f| %>
       <div style="margin-bottom: 12px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Frequency</label>
-        <select name="frequency" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
+        <select name="frequency" id="digest-frequency-select" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
           <option value="daily" <%= "selected" if @default_frequency == "daily" %>>Daily</option>
           <option value="weekly" <%= "selected" if @default_frequency == "weekly" %>>Weekly</option>
         </select>
@@ -291,12 +302,11 @@
         </div>
       </div>
       <div style="margin-bottom: 12px;">
-        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Audience</label>
-        <select name="audience" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
-          <option value="active" selected>Active members only (~<%= number_with_delimiter(@audience_counts[:active]) %>)</option>
-          <option value="all">All eligible incl. unapproved (~<%= number_with_delimiter(@audience_counts[:all]) %>)</option>
-          <option value="sample">Sample (random 20, for testing)</option>
-        </select>
+        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Subscribers</label>
+        <p id="digest-subscriber-count" style="font-size: 14px; color: var(--color-earth); margin: 0;">
+          ~<%= number_with_delimiter(@subscriber_counts[:daily]) %> daily subscribers
+        </p>
+        <p style="font-size: 12px; color: var(--color-hills); margin: 4px 0 0 0;">Active members with this digest frequency. Use "Generate the first N only" below to test with fewer.</p>
       </div>
       <div style="margin-bottom: 12px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Voice</label>
@@ -489,6 +499,17 @@
   if (emailTypeSelect) {
     emailTypeSelect.addEventListener('change', function() {
       audienceSelector.style.display = this.value === 'save_the_date' ? 'block' : 'none';
+    });
+  }
+
+  // Digest frequency → subscriber count
+  var digestFreqSelect = document.getElementById('digest-frequency-select');
+  var subscriberCount = document.getElementById('digest-subscriber-count');
+  var subscriberCounts = { daily: '<%= number_with_delimiter(@subscriber_counts[:daily]) %>', weekly: '<%= number_with_delimiter(@subscriber_counts[:weekly]) %>' };
+  if (digestFreqSelect && subscriberCount) {
+    digestFreqSelect.addEventListener('change', function() {
+      var freq = this.value;
+      subscriberCount.textContent = '~' + subscriberCounts[freq] + ' ' + freq + ' subscribers';
     });
   }
 

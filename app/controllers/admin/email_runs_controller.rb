@@ -30,7 +30,7 @@ class Admin::EmailRunsController < Admin::BaseController
     @default_period_end = Time.current
     @default_frequency = "daily"
     @default_period_start = DigestGenerationService.default_period_start(@default_period_end, frequency: @default_frequency)
-    @audience_counts = compute_audience_counts
+    @subscriber_counts = compute_subscriber_counts
     @events = Event.where("event_date >= ? OR event_date IS NULL", 1.month.ago).order(event_date: :desc)
   end
 
@@ -92,11 +92,12 @@ class Admin::EmailRunsController < Admin::BaseController
     end
   end
 
-  def compute_audience_counts
-    base = User.real.where.not(email_address: [nil, ""])
+  def compute_subscriber_counts
+    base = User.real.not_blocked.where.not(email_address: [nil, ""])
+      .joins(:membership).where.not(memberships: { status: "rejected" })
     {
-      active: base.joins(:membership).where.not(memberships: { status: "rejected" }).count,
-      all: base.count
+      daily: base.where(email_frequency: "daily").distinct.count,
+      weekly: base.where(email_frequency: "weekly").distinct.count
     }
   end
 end

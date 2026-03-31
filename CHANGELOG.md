@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.3.0] - 2026-03-31
+
+### Fixed
+- **Orphaned pending digest emails** — StuckEmailDetector now recovers emails stuck in `pending` when the generation enqueue loop crashes midway. Uses atomic `pending→generating` claim to prevent duplicate jobs, resets counters on parent run, and re-enqueues for generation. Scoped to recent (<24h), non-archived runs only.
+- **Invisible pending emails in admin UI** — Progress column for failed runs now shows pending count (e.g. "4 failed, 325 generated, 1633 pending") instead of hiding orphaned emails.
+- **Confusing digest audience selector** — Replaced the Active/All/Sample audience dropdown with a static subscriber count that updates per frequency (e.g. "~2,038 weekly subscribers"). Audience is now always "active" — the "Generate the first N only" limit already covers testing.
+
+### Added
+- **Auto-archive stale email runs** — DigestRun and EventEmailRun older than 7 days that were never sent are automatically soft-deleted. Keeps the active Email Runs list clean.
+- **Auto-send indicator** — Weekly digest runs in `generating` or `ready_for_review` status show "Auto-sends Tue 7pm PT" on the Email Runs page.
+
 ## [1.28.2.2] - 2026-03-31
 
 ### Fixed

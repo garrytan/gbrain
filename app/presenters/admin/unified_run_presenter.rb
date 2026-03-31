@@ -64,6 +64,10 @@ class Admin::UnifiedRunPresenter
     )
   end
 
+  def auto_send_scheduled?
+    type == "digest" && record.frequency == "weekly" && status.in?(%w[generating ready_for_review])
+  end
+
   def event_admin_path(helpers)
     for_type(
       nil,

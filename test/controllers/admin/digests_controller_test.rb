@@ -344,7 +344,7 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
   end
 
 
-  test "create with sample audience" do
+  test "create always uses active audience regardless of params" do
     stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
 
     assert_difference "DigestRun.count", 1 do
@@ -352,8 +352,7 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     end
 
     run = DigestRun.last
-    assert_equal "sample", run.audience
-    assert run.total_count <= 20
+    assert_equal "active", run.audience, "Audience param should be ignored — always active"
   end
 
   # ============================================

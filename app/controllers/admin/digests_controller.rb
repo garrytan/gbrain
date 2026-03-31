@@ -16,7 +16,6 @@ class Admin::DigestsController < Admin::BaseController
 
   def create
     frequency = params[:frequency] || "daily"
-    audience = params[:audience] || "active"
     special_instructions = params[:special_instructions]
 
     # Parse optional period overrides
@@ -28,7 +27,7 @@ class Admin::DigestsController < Admin::BaseController
     run = DigestGenerationService.new.generate!(
       frequency,
       "manual",
-      audience: audience,
+      audience: "active",
       special_instructions: special_instructions,
       period_start: period_start,
       period_end: period_end,

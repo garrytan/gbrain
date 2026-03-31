@@ -1,4 +1,4 @@
-# Detects and recovers emails/runs stuck in "generating" or "sending" status.
+# Detects and recovers emails/runs stuck in bad states.
 #
 # Runs every 5 minutes via StuckEmailRecoveryJob (production only).
 # This is a defensive safety net — the primary finalization is in
@@ -8,46 +8,126 @@
 #
 #   STUCK EMAIL DETECTION (cron every 5 min)
 #   ────────────────────────────────────────
-#                 ┌──────────────┴──────────────┐
-#                 │                             │
-#          UserEmail stuck                DigestRun stuck
-#           in phase?                      in phase?
-#       ┌─────┴─────┐              ┌────────┴────────┐
-#       │           │              │                │
-#   "generating"  "sending"    "generating"     "sending"
-#    >15 min      >10 min      >60-180 min       >30 min
-#       │           │           (scaled by        │
-#   mark_failed  check delivery  user count)    mark_failed
-#   + incr failed events         sweep emails
-#   + check run                  first, then:
-#     completion                 if complete:
-#                                ready_for_review
-#                                else: mark_failed
+#          ┌──────────┼──────────────────────────┐
+#          │          │                          │
+#   UserEmail stuck  UserEmail orphaned     DigestRun stuck
+#    in phase?        in "pending"?           in phase?
+#   ┌─────┴─────┐    >15 min on active   ┌────────┴────────┐
+#   │           │    run <24h old         │                │
+# "generating" "sending"  │          "generating"     "sending"
+#  >15 min     >10 min    │           >60-180 min       >30 min
+#   │           │     re-enqueue       (scaled by        │
+# mark_failed  check   job            user count)    mark_failed
+# + incr failed delivery              sweep emails
+# + check run  events                 first, then:
+#   completion                        if complete:
+#                                     ready_for_review
+#                                     else: mark_failed
 #
 class StuckEmailDetector
   DIGEST_RUN_THRESHOLD = 30.minutes
   USER_EMAIL_THRESHOLD = 10.minutes
   GENERATING_EMAIL_THRESHOLD = 15.minutes
   GENERATING_RUN_THRESHOLD = 60.minutes
+  ORPHANED_PENDING_THRESHOLD = 15.minutes
+  ORPHANED_PENDING_RUN_AGE = 24.hours
+  STALE_RUN_AGE = 7.days
 
-  # @return [Hash] { runs_recovered: N, emails_recovered: N }
+  # @return [Hash] { runs_recovered: N, emails_recovered: N, runs_archived: N }
   def detect_and_recover!
-    results = { runs_recovered: 0, emails_recovered: 0 }
+    results = { runs_recovered: 0, emails_recovered: 0, runs_archived: 0 }
 
-    # Recover emails first (fixes counters), then runs (checks transitions)
+    # Re-enqueue orphaned pending emails first (gives them a chance to run
+    # before the generating/sending recovery marks things as failed)
+    results[:emails_recovered] += recover_orphaned_pending_emails!
+
+    # Then recover emails stuck mid-execution, then runs
     results[:emails_recovered] += recover_stuck_generating_emails!
     results[:emails_recovered] += recover_stuck_user_emails!
     results[:runs_recovered] += recover_stuck_generating_runs!
     results[:runs_recovered] += recover_stuck_digest_runs!
 
+    # Auto-archive stale unsent runs (>7 days old, never sent)
+    results[:runs_archived] += archive_stale_runs!
+
     if results[:runs_recovered] > 0 || results[:emails_recovered] > 0
       Rails.logger.warn("[StuckEmailDetector] Recovered #{results[:runs_recovered]} runs, #{results[:emails_recovered]} emails")
+    end
+    if results[:runs_archived] > 0
+      Rails.logger.info("[StuckEmailDetector] Auto-archived #{results[:runs_archived]} stale runs")
     end
 
     results
   end
 
   private
+
+  # UserEmails orphaned in "pending" — the enqueue loop in DigestGenerationService
+  # or EventEmailGenerationService crashed midway, so these emails were created
+  # but never got a job submitted. Re-enqueue rather than mark failed.
+  #
+  # Scoped to: recent runs (<24h old), not archived, still in generating/failed status.
+  # If the parent run was marked failed by an earlier recovery pass, transition it
+  # back to generating so completion tracking works when the re-enqueued jobs finish.
+  def recover_orphaned_pending_emails!
+    count = 0
+
+    # Recover both digest and event email orphans
+    count += recover_orphaned_for_run_type!(
+      DigestRun, :digest_run_id, UserEmailGenerationJob
+    )
+    count += recover_orphaned_for_run_type!(
+      EventEmailRun, :event_email_run_id, EventEmailGenerationJob
+    )
+
+    count
+  end
+
+  def recover_orphaned_for_run_type!(run_class, fk_column, job_class)
+    eligible_runs = run_class.not_deleted
+                             .where(status: %w[generating failed])
+                             .where("created_at > ?", ORPHANED_PENDING_RUN_AGE.ago)
+
+    orphaned = UserEmail.where(fk_column => eligible_runs.select(:id))
+                        .where(status: "pending")
+                        .where("updated_at < ?", ORPHANED_PENDING_THRESHOLD.ago)
+
+    count = 0
+    per_run_counts = Hash.new(0)
+
+    orphaned.find_each do |email|
+      # Atomically claim: pending→generating prevents duplicate enqueues
+      # if the detector runs again before jobs start processing.
+      rows = UserEmail.where(id: email.id, status: "pending")
+                      .update_all(status: "generating", updated_at: Time.current)
+      next unless rows > 0
+
+      Rails.logger.info("[StuckEmailDetector] Re-enqueuing orphaned UserEmail ##{email.id} (#{run_class.name}, created #{email.created_at})")
+      begin
+        job_class.perform_later(email.id)
+      rescue => e
+        # If enqueue fails, revert the claim so the next pass can retry
+        UserEmail.where(id: email.id, status: "generating").update_all(status: "pending", updated_at: Time.current)
+        Rails.logger.error("[StuckEmailDetector] Failed to enqueue #{job_class.name} for UserEmail ##{email.id}: #{e.message}")
+        next
+      end
+      per_run_counts[email.send(fk_column)] += 1
+      count += 1
+    end
+
+    # Transition failed runs back to generating so completion tracking works.
+    # Don't touch failed_count — pending emails were never counted as failures.
+    per_run_counts.each do |run_id, re_enqueued|
+      updates = { status: "generating", generation_started_at: Time.current }
+      updates[:error_message] = nil if run_class.column_names.include?("error_message")
+      rows = run_class.where(id: run_id, status: "failed").update_all(updates)
+      if rows > 0
+        Rails.logger.info("[StuckEmailDetector] Transitioning #{run_class.name} ##{run_id} back to generating for #{re_enqueued} re-enqueued emails")
+      end
+    end
+
+    count
+  end
 
   # UserEmails stuck in "generating" for too long — job died mid-execution.
   # Mark failed, increment failed_count, and check if parent run is now complete.
@@ -175,6 +255,28 @@ class StuckEmailDetector
         email.mark_failed!("Stuck in sending for >#{USER_EMAIL_THRESHOLD.inspect} (auto-recovered)")
       end
       count += 1
+    end
+
+    count
+  end
+
+  # Auto-archive runs older than 7 days that were never sent.
+  # Applies to both DigestRun and EventEmailRun. Keeps the active
+  # list clean without losing data (archived runs are still viewable).
+  def archive_stale_runs!
+    count = 0
+
+    [DigestRun, EventEmailRun].each do |klass|
+      stale = klass.not_deleted
+                   .where("created_at < ?", STALE_RUN_AGE.ago)
+                   .where.not(status: "sent")
+                   .where(sent_count: 0)
+
+      archived = stale.update_all(deleted_at: Time.current)
+      if archived > 0
+        Rails.logger.info("[StuckEmailDetector] Auto-archived #{archived} stale #{klass.name} runs")
+        count += archived
+      end
     end
 
     count

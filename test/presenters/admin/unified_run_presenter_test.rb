@@ -79,6 +79,44 @@ class Admin::UnifiedRunPresenterTest < ActiveSupport::TestCase
   end
 
   # ============================================
+  # Auto-send scheduling
+  # ============================================
+
+  test "auto_send_scheduled? is true for weekly digest in ready_for_review" do
+    run = digest_runs(:ready_for_review_run)
+    run.update!(frequency: "weekly")
+    presenter = Admin::UnifiedRunPresenter.new(run)
+    assert presenter.auto_send_scheduled?
+  end
+
+  test "auto_send_scheduled? is true for weekly digest in generating" do
+    run = digest_runs(:generating_run)
+    run.update!(frequency: "weekly")
+    presenter = Admin::UnifiedRunPresenter.new(run)
+    assert presenter.auto_send_scheduled?
+  end
+
+  test "auto_send_scheduled? is false for daily digest" do
+    run = digest_runs(:ready_for_review_run)
+    run.update!(frequency: "daily")
+    presenter = Admin::UnifiedRunPresenter.new(run)
+    assert_not presenter.auto_send_scheduled?
+  end
+
+  test "auto_send_scheduled? is false for sent weekly digest" do
+    run = digest_runs(:sent_run)
+    run.update!(frequency: "weekly")
+    presenter = Admin::UnifiedRunPresenter.new(run)
+    assert_not presenter.auto_send_scheduled?
+  end
+
+  test "auto_send_scheduled? is false for event email runs" do
+    run = event_email_runs(:ready_event_run)
+    presenter = Admin::UnifiedRunPresenter.new(run)
+    assert_not presenter.auto_send_scheduled?
+  end
+
+  # ============================================
   # Error handling
   # ============================================
 
