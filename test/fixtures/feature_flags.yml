@@ -27,3 +27,8 @@ email_link_shortening:
   key: email_link_shortening
   description: "When disabled, keeps full URLs instead of gli.st short links in emails"
   enabled: true
+
+digest_action_group_cta:
+  key: digest_action_group_cta
+  description: "Include action group CTAs in weekly digest emails"
+  enabled: true

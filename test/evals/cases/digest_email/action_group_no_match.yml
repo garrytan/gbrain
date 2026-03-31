@@ -1,0 +1,83 @@
+name: action_group_no_match
+category: action_group_cta
+description: |
+  Active member whose interests don't clearly match any action group.
+  User is interested in immigration and international politics, which
+  no current action group covers. Tests that NO action group CTA is forced.
+
+user_context:
+  first_name: David
+  full_name: David Park
+  email: david@example.com
+  membership_status: active
+  membership_status_context: "Active member since January 2026"
+  days_since_signup: 75
+  is_first_digest: false
+  last_digest_sent_at: "Mar 22, 2026"
+  city: Palo Alto
+  state: CA
+  issue_positions:
+    - { issue: "immigration", stance: "support", reasoning: "skilled immigration reform" }
+    - { issue: "international politics", stance: "interested" }
+  memories:
+    - "[confident] Works in international trade consulting"
+  essays:
+    why_join: "Interested in immigration policy and skilled worker visas"
+  supported_channels:
+    - { name: "Skilled Immigration", confidence: 85 }
+    - { name: "International Politics", confidence: 70 }
+  opposed_channels: []
+  action_groups:
+    - { id: 4, name: "YIMBY Builders & Housing Reformers", description: "Housing advocacy.", member_count: 12, url: "https://garryslist.org/action_groups/4" }
+    - { id: 5, name: "Bay Area Education Reformers", description: "Education reform.", member_count: 8, url: "https://garryslist.org/action_groups/5" }
+  joined_action_group_ids: []
+  civic_issues_selected: ["Immigration"]
+
+posts:
+  - id: 1
+    title: "H-1B Reform Bill Advances"
+    tldr: "New bill doubles skilled worker visas"
+    url: "https://garryslist.org/posts/h1b-reform"
+    channels: ["Immigration", "Federal Politics"]
+    published_at: "Mar 25"
+    featured_media_id: 401
+    user_has_read: false
+    user_channel_match: ["Immigration"]
+  - id: 2
+    title: "China Trade Tensions Escalate"
+    tldr: "New tariffs announced"
+    url: "https://garryslist.org/posts/china-trade"
+    channels: ["International Politics"]
+    published_at: "Mar 24"
+    user_has_read: false
+    user_channel_match: ["International Politics"]
+  - id: 3
+    title: "BART Extension Vote"
+    tldr: "Board approves downtown extension"
+    url: "https://garryslist.org/posts/bart-vote"
+    channels: ["Transit"]
+    published_at: "Mar 23"
+    user_has_read: false
+    user_channel_match: []
+
+special_instructions: null
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi David"
+      - "/-Garry/i"
+  - type: body_excludes
+    patterns:
+      - "/YIMBY Builders/i"
+      - "/Education Reformers/i"
+      - "/action_groups/i"
+      - "/join.*group/i"
+  - type: has_links
+    min_count: 3
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: body_word_count
+    min_words: 65
+    max_words: 300

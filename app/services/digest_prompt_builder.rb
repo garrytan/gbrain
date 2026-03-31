@@ -43,6 +43,14 @@ class DigestPromptBuilder
             }
           },
           description: "The top 3 articles you picked, in order, with why each matters to this user"
+        },
+        action_group_cta: {
+          type: "object",
+          description: "Optional. If you included an action group CTA in the email, record which group and why. Omit entirely if you did not include one.",
+          properties: {
+            action_group_name: { type: "string", description: "Exact name of the action group you pitched" },
+            reason: { type: "string", description: "Why this group was relevant to this user (1 sentence)" }
+          }
         }
       },
       required: %w[subject body personal_references article_selections]
@@ -74,6 +82,7 @@ class DigestPromptBuilder
       digest_voice_section,
       accuracy_section,
       format_section,
+      action_group_cta_section,
       special_instructions_section
     ].compact.join("\n")
   end
@@ -142,6 +151,13 @@ class DigestPromptBuilder
       parts << "### Follow-up questions from previous chats"
       parts << "Weave ONE of these into your email naturally — don't list them all."
       ctx[:follow_ups].each { |f| parts << "- #{f}" }
+    end
+
+    # Civic issues selected during signup (internal signal for action group matching)
+    if ctx[:civic_issues_selected].present?
+      parts << ""
+      parts << "### Civic issues selected (INTERNAL — for action group matching)"
+      parts << "Selected: #{ctx[:civic_issues_selected].join(', ')}"
     end
 
     # Channel preferences (internal signal — never mention to user)
@@ -293,11 +309,7 @@ class DigestPromptBuilder
         Section headers must NOT end with colons: "__On housing__" not "__On housing:__"
       - Bold link titles: **[Title](url)**
 
-      QUESTION (optional): Ask a question ONLY when something genuinely connects to
-      what you know about this person. Keep questions SHORT. One sentence max.
-      Skip it entirely if nothing connects naturally.
-
-      #{subscriber_pitch_section}SIGN-OFF (REQUIRED — never omit this):
+      #{question_section}#{subscriber_pitch_section}SIGN-OFF (REQUIRED — never omit this):
       -Garry
       Founder, garryslist.org
     STRUCTURE
@@ -403,6 +415,7 @@ class DigestPromptBuilder
       - Images: {{media:ID}} only for featured images of top stories
       - Subject line: punchy, specific, names a person or issue. NO em dashes (—). NO "here's why" or other banned phrases.
       - 65-160 words total. Under 100 is ideal.
+      - NEVER reference or announce the user's membership status. They already know whether they're approved, active, or not yet a member. Status is provided for your tone calibration only — it is not content to share.
     FORMAT
   end
 
@@ -452,7 +465,68 @@ class DigestPromptBuilder
     end
   end
 
+  def question_section
+    # Action group CTA replaces the question as the engagement hook
+    return "" if @user_context[:action_groups].present? && FeatureFlag.enabled?(:digest_action_group_cta)
+
+    <<~QUESTION
+      QUESTION (optional): Ask a question ONLY when something genuinely connects to
+      what you know about this person. Keep questions SHORT. One sentence max.
+      Skip it entirely if nothing connects naturally.
+
+    QUESTION
+  end
+
+  def action_group_cta_section
+    return nil unless @user_context[:action_groups].present? && FeatureFlag.enabled?(:digest_action_group_cta)
+
+    groups = @user_context[:action_groups]
+    joined_ids = (@user_context[:joined_action_group_ids] || []).to_set
+    is_member = %w[active approved].include?(@user_context[:membership_status])
+
+    groups_text = groups.map do |g|
+      joined = joined_ids.include?(g[:id] || g["id"])
+      name = g[:name] || g["name"]
+      desc = g[:description] || g["description"]
+      url = g[:url] || g["url"]
+      "- #{name}#{joined ? ' (USER ALREADY JOINED)' : ''}: #{desc}\n  URL: #{url}"
+    end.join("\n")
+
+    <<~CTA
+      ## Action Group CTA (tool field only — do NOT write CTA text in the email body)
+
+      If this user's interests clearly match one of the groups below, fill in the
+      action_group_cta field in your tool response. The system will append the CTA
+      block to your email automatically. Do NOT write any action group text in the body.
+
+      Available groups:
+      #{groups_text}
+
+      RULES:
+      - If the user has civic_issues_selected that match ANY group above, you MUST fill
+        in the action_group_cta field. This is not optional when there is a match.
+      - Pick the ONE group that best matches their interests.
+      - Do NOT pitch a group marked "USER ALREADY JOINED". If all matching groups are
+        already joined, skip the CTA.
+      - LOCATION: Some groups are location-specific (e.g. "in SF", "Bay Area"). If the
+        user's city/state is KNOWN and clearly outside that region, skip that group.
+        If the user's location is unknown, pitch it anyway.
+      - Fill in action_group_cta with: action_group_name (exact name from list above)
+        and reason (a short clause in SECOND PERSON — use "you/your", never the user's
+        name or third person. Example: "the BART invoice story is exactly the kind of
+        government waste you'd want to track down").
+      - Do NOT write any action group text, membership pitch, PS line, or application
+        reminder in the email body. The system handles all of that.
+    CTA
+  end
+
   def subscriber_pitch_section
+    # When action group CTA is active, it replaces the subscriber pitch — but only
+    # if the user has civic signals that could match a group. Users with no signals
+    # won't get a CTA, so they still need the subscriber pitch.
+    if @user_context[:action_groups].present? && FeatureFlag.enabled?(:digest_action_group_cta)
+      return "" if @user_context[:civic_issues_selected].present?
+    end
     return "" unless @apply_url.present?
 
     if @user_context[:membership_status] == "draft"
@@ -489,7 +563,9 @@ class DigestPromptBuilder
       author_name: author_name,
       frequency: @frequency == "weekly" ? "weekly" : "daily",
       time_ref: @frequency == "weekly" ? "this week" : "today",
-      subscriber_pitch: subscriber_pitch_section
+      question: question_section,
+      subscriber_pitch: subscriber_pitch_section,
+      action_group_cta: action_group_cta_section || ""
     }
   end
 end

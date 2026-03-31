@@ -209,8 +209,9 @@ module UserEmailHelper
     end
   end
 
-  # Convert article markdown links [title](url) → <a href="url">title</a>.
-  # Non-article links (magic links, external URLs) are stripped to plain text
+  # Convert internal markdown links [title](url) → <a href="url">title</a>.
+  # Matches garryslist.org links for /posts/, /action_groups/, and /membership.
+  # Non-matching links (external URLs) are stripped to plain text
   # so downstream steps (inject_magic_link_tags, convert_inline_urls) handle them.
   # Also removes redundant bare URL lines that follow converted article links.
   def convert_markdown_links(html)
@@ -218,7 +219,7 @@ module UserEmailHelper
 
     html = html.gsub(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/) do
       title, url = $1, $2
-      if url.match?(%r{https?://(garryslist\.(org|dev)|#{Regexp.escape(AppConstants.site_host)})(:\d+)?/posts/})
+      if url.match?(%r{https?://(garryslist\.(org|dev)|#{Regexp.escape(AppConstants.site_host)})(:\d+)?/(posts/|action_groups/|membership\b)})
         linked_urls << url
         tracked_url = append_utm_params(url)
         %(<a href="#{ERB::Util.html_escape(tracked_url)}" style="color: #1a73e8; text-decoration: underline;">#{ERB::Util.html_escape(title)}</a>)

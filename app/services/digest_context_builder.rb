@@ -5,15 +5,16 @@ class DigestContextBuilder
 
   # Build user context and enrich post catalog for one user.
   # Returns { user_context:, posts: } or nil if user should be skipped.
-  def self.build(user, post_catalog)
-    new(user, post_catalog).build
+  def self.build(user, post_catalog, action_group_catalog: nil)
+    new(user, post_catalog, action_group_catalog: action_group_catalog).build
   end
 
-  def initialize(user, post_catalog)
+  def initialize(user, post_catalog, action_group_catalog: nil)
     @user = user
     @membership = user.membership
     @profile = user.political_profile
     @post_catalog = post_catalog
+    @action_group_catalog = action_group_catalog
   end
 
   def build
@@ -69,7 +70,10 @@ class DigestContextBuilder
       engagement_directive: engagement_style_directive(@user),
 
       # Political expertise level — controls how much context to give before opinions
-      expertise_level: compute_expertise_level
+      expertise_level: compute_expertise_level,
+
+      # Action group CTA data (when feature is enabled)
+      **action_group_context
     ).reject { |_k, v| v.nil? || (v.respond_to?(:empty?) && v.empty?) }
   end
 
@@ -195,6 +199,20 @@ class DigestContextBuilder
     @user.channel_preferences.support.any? ||
       @profile&.issue_positions.present? ||
       @user.memories.active.high_confidence.where(category: %w[issue politician]).any?
+  end
+
+  def action_group_context
+    return {} unless @action_group_catalog.present? && FeatureFlag.enabled?(:digest_action_group_cta)
+
+    joined_ids = @user.action_group_memberships.pluck(:action_group_id).to_set
+    civic_issues = @membership&.civic_issues_selected || []
+    civic_issues = JSON.parse(civic_issues) if civic_issues.is_a?(String)
+
+    {
+      action_groups: @action_group_catalog,
+      joined_action_group_ids: joined_ids.to_a,
+      civic_issues_selected: civic_issues
+    }
   end
 
   # Heuristic expertise level from existing user data.

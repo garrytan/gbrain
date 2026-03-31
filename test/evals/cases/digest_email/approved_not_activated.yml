@@ -1,8 +1,9 @@
 name: approved_not_activated
 category: status_awareness
 description: |
-  Approved member who hasn't paid yet. Tests that the email acknowledges
-  approved status while still providing useful content.
+  Approved member who hasn't paid yet. Tests that the email provides useful
+  content without announcing their membership status (we already send a
+  welcome email for that — the digest should just be the news).
 
 user_context:
   first_name: Priya
@@ -61,15 +62,13 @@ expectations:
     patterns:
       - "Hi Priya"
       - "Garry"
-  - type: body_contains_any
-    patterns:
-      - "/approv/i"
-      - "/welcome/i"
-      - "/join/i"
   - type: body_excludes
     patterns:
       - "Dear Priya"
       - "## "
+      - "/approv/i"
+      - "/welcome/i"
+      - "/status/i"
   - type: has_media_embeds
     min_count: 1
     max_count: 3

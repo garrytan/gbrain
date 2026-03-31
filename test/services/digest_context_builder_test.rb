@@ -434,6 +434,60 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
     assert_equal "engaged", result[:user_context][:expertise_level]
   end
 
+  # ─── action group context ──────────────────────────────────
+
+  test "includes action group data when catalog provided and flag enabled" do
+    catalog = [
+      { id: 1, name: "Housing Reform", description: "Housing advocacy", member_count: 5, url: "https://garryslist.org/action_groups/1" }
+    ]
+
+    result = DigestContextBuilder.build(@user, @post_catalog, action_group_catalog: catalog)
+    ctx = result[:user_context]
+
+    assert_equal catalog, ctx[:action_groups]
+  end
+
+  test "includes joined action group IDs" do
+    group = action_groups(:fraud_in_california)
+    # verified_user already has a membership to fraud_in_california via fixture
+    catalog = [
+      { id: group.id, name: group.name, description: group.description, member_count: 1, url: "https://garryslist.org/action_groups/#{group.id}" }
+    ]
+
+    result = DigestContextBuilder.build(@user, @post_catalog, action_group_catalog: catalog)
+    ctx = result[:user_context]
+
+    assert_includes ctx[:joined_action_group_ids], group.id
+  end
+
+  test "includes civic_issues_selected from membership" do
+    @user.membership.update_columns(civic_issues_selected: ["Housing", "Education"].to_json)
+    catalog = [{ id: 1, name: "Test", description: "Test", member_count: 0, url: "https://garryslist.org/action_groups/1" }]
+
+    result = DigestContextBuilder.build(@user.reload, @post_catalog, action_group_catalog: catalog)
+    ctx = result[:user_context]
+
+    assert_equal ["Housing", "Education"], ctx[:civic_issues_selected]
+  end
+
+  test "omits action group data when catalog is nil" do
+    result = DigestContextBuilder.build(@user, @post_catalog, action_group_catalog: nil)
+    ctx = result[:user_context]
+
+    assert_nil ctx[:action_groups]
+    assert_nil ctx[:joined_action_group_ids]
+  end
+
+  test "omits action group data when feature flag is disabled" do
+    FeatureFlag.find_by(key: "digest_action_group_cta").update!(enabled: false)
+    catalog = [{ id: 1, name: "Test", description: "Test", member_count: 0, url: "https://garryslist.org/action_groups/1" }]
+
+    result = DigestContextBuilder.build(@user, @post_catalog, action_group_catalog: catalog)
+    ctx = result[:user_context]
+
+    assert_nil ctx[:action_groups]
+  end
+
   test "expertise_level is operator for full profile with essays and completeness >= 30" do
     profile = @user.ensure_political_profile
     profile.update!(

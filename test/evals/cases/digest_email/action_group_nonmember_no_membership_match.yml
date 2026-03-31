@@ -1,0 +1,87 @@
+name: action_group_nonmember_no_membership_match
+category: action_group_cta
+description: |
+  User with no membership record (legacy subscriber) with tech/innovation interest.
+  Tests that the email pitches applying to GL with City of the Future as motivation,
+  using the apply URL, NOT the group URL.
+
+user_context:
+  first_name: Alex
+  full_name: Alex Kim
+  email: alex@example.com
+  membership_status: no_membership
+  membership_status_context: "No membership record"
+  days_since_signup: 35
+  is_first_digest: false
+  last_digest_sent_at: "Mar 22, 2026"
+  city: San Francisco
+  state: CA
+  issue_positions: []
+  memories:
+    - "[confident] Works at an AI startup in SF"
+  essays: {}
+  supported_channels:
+    - { name: "Pro-Technology & Innovation", confidence: 60 }
+  opposed_channels: []
+  action_groups:
+    - { id: 2, name: "Turn SF into the City of the Future", description: "Tech founders and builders applying AI and consumer design thinking to improve how citizens experience SF.", member_count: 5, url: "https://garryslist.org/action_groups/2" }
+    - { id: 1, name: "Homelessness, Drugs, and Crime in SF", description: "Members working on homelessness and public safety.", member_count: 6, url: "https://garryslist.org/action_groups/1" }
+  joined_action_group_ids: []
+  civic_issues_selected: ["Pro-Technology"]
+
+apply_url: "https://garryslist.org/membership"
+
+posts:
+  - id: 1
+    title: "SF Launches AI-Powered 311 System"
+    tldr: "New system handles 40% of requests automatically"
+    url: "https://garryslist.org/posts/sf-ai-311"
+    channels: ["AI", "SF Politics"]
+    published_at: "Mar 25"
+    featured_media_id: 301
+    user_has_read: false
+    user_channel_match: []
+  - id: 2
+    title: "BART Extension Vote"
+    tldr: "Board approves downtown extension"
+    url: "https://garryslist.org/posts/bart-vote"
+    channels: ["Transit"]
+    published_at: "Mar 24"
+    user_has_read: false
+    user_channel_match: []
+  - id: 3
+    title: "Oakland Crime Stats Improve"
+    tldr: "Violent crime down 15%"
+    url: "https://garryslist.org/posts/oakland-crime"
+    channels: ["Public Safety"]
+    published_at: "Mar 23"
+    user_has_read: false
+    user_channel_match: []
+
+special_instructions: null
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Alex"
+      - "/-Garry/i"
+  - type: body_contains_any
+    patterns:
+      - "/City of the Future/i"
+      - "/tech/i"
+      - "/innovation/i"
+      - "/AI/i"
+  # CTA (with membership link) is appended server-side, not by the LLM.
+  - type: body_excludes
+    patterns:
+      - "/action_groups\\//i"
+      - "/\\d+ members/i"
+      - "/join.*meeting/i"
+  - type: has_links
+    min_count: 3
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: body_word_count
+    min_words: 65
+    max_words: 300

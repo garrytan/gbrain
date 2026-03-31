@@ -1,0 +1,78 @@
+name: action_group_member_already_joined
+category: action_group_cta
+description: |
+  Active member who has already joined the Housing Reform group (the best match).
+  Tests that the email either skips the CTA or picks a different group.
+
+user_context:
+  first_name: Jake
+  full_name: Jake Rivera
+  email: jake@example.com
+  membership_status: active
+  membership_status_context: "Active member since January 2026"
+  days_since_signup: 90
+  is_first_digest: false
+  last_digest_sent_at: "Mar 22, 2026"
+  city: San Francisco
+  state: CA
+  issue_positions:
+    - { issue: "housing", stance: "support", reasoning: "pro-density" }
+  memories:
+    - "[confident] Already active in housing reform group"
+  essays:
+    why_join: "Housing is my top priority"
+  supported_channels:
+    - { name: "Housing & YIMBY", confidence: 90 }
+  opposed_channels: []
+  action_groups:
+    - { id: 4, name: "YIMBY Builders & Housing Reformers", description: "Bay-based builders fighting NIMBY zoning.", member_count: 12, url: "https://garryslist.org/action_groups/4" }
+    - { id: 1, name: "Homelessness, Drugs, and Crime in SF", description: "Members working on homelessness and public safety.", member_count: 6, url: "https://garryslist.org/action_groups/1" }
+  joined_action_group_ids: [4]
+  civic_issues_selected: ["Housing"]
+
+posts:
+  - id: 1
+    title: "SB 1234 Zoning Reform Update"
+    tldr: "Bill passes committee vote"
+    url: "https://garryslist.org/posts/sb-1234-update"
+    channels: ["Housing"]
+    published_at: "Mar 25"
+    featured_media_id: 101
+    user_has_read: false
+    user_channel_match: ["Housing"]
+  - id: 2
+    title: "BART Extension Vote"
+    tldr: "Board approves downtown extension"
+    url: "https://garryslist.org/posts/bart-vote"
+    channels: ["Transit"]
+    published_at: "Mar 24"
+    user_has_read: false
+    user_channel_match: []
+  - id: 3
+    title: "Oakland Crime Stats Drop"
+    tldr: "Violent crime down 15%"
+    url: "https://garryslist.org/posts/oakland-crime"
+    channels: ["Public Safety"]
+    published_at: "Mar 23"
+    user_has_read: false
+    user_channel_match: []
+
+special_instructions: null
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Jake"
+      - "/-Garry/i"
+  - type: body_excludes
+    patterns:
+      - "/YIMBY Builders.*join/i"
+      - "/join.*YIMBY Builders/i"
+  - type: has_links
+    min_count: 3
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: body_word_count
+    min_words: 65
+    max_words: 300

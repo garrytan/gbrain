@@ -1,0 +1,87 @@
+name: action_group_nonmember_draft_match
+category: action_group_cta
+description: |
+  Draft user (started application but didn't finish) with education interest.
+  Tests that the email pitches applying to GL with the action group as motivation,
+  NOT the group URL itself.
+
+user_context:
+  first_name: Maria
+  full_name: Maria Santos
+  email: maria@example.com
+  membership_status: draft
+  membership_status_context: "Started application but hasn't submitted"
+  days_since_signup: 21
+  is_first_digest: false
+  last_digest_sent_at: "Mar 22, 2026"
+  city: San Francisco
+  state: CA
+  issue_positions:
+    - { issue: "education", stance: "support", reasoning: "parent with kids in SFUSD" }
+  memories:
+    - "[confident] Has two kids in SF public schools"
+    - "[confident] Concerned about SFUSD budget cuts"
+  essays: {}
+  supported_channels:
+    - { name: "Education", confidence: 70 }
+  opposed_channels: []
+  action_groups:
+    - { id: 5, name: "Bay Area Education Reformers", description: "Parents, educators, and civic leaders fighting for merit-based public education.", member_count: 8, url: "https://garryslist.org/action_groups/5" }
+    - { id: 4, name: "YIMBY Builders & Housing Reformers", description: "Housing advocacy.", member_count: 12, url: "https://garryslist.org/action_groups/4" }
+  joined_action_group_ids: []
+  civic_issues_selected: ["Education", "Public Safety"]
+
+apply_url: "https://garryslist.org/membership"
+
+posts:
+  - id: 1
+    title: "SFUSD Faces $100M Shortfall"
+    tldr: "12 schools may close as district budget crisis deepens"
+    url: "https://garryslist.org/posts/sfusd-budget"
+    channels: ["Education"]
+    published_at: "Mar 25"
+    featured_media_id: 201
+    user_has_read: false
+    user_channel_match: ["Education"]
+  - id: 2
+    title: "Governor Signs Education Funding Bill"
+    tldr: "Per-pupil spending up 8%"
+    url: "https://garryslist.org/posts/ed-funding"
+    channels: ["Education", "State Politics"]
+    published_at: "Mar 24"
+    user_has_read: false
+    user_channel_match: ["Education"]
+  - id: 3
+    title: "DA Recall Hits 50K Signatures"
+    tldr: "Recall organizers pass threshold"
+    url: "https://garryslist.org/posts/da-recall"
+    channels: ["Public Safety"]
+    published_at: "Mar 23"
+    user_has_read: false
+    user_channel_match: []
+
+special_instructions: null
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Maria"
+      - "/-Garry/i"
+  - type: body_contains_any
+    patterns:
+      - "/[Ee]ducation/i"
+      - "/Education Reformers/i"
+  # CTA (with membership link) is appended server-side, not by the LLM.
+  - type: body_excludes
+    patterns:
+      - "/action_groups\\//i"
+      - "/\\d+ members/i"
+      - "/join.*meeting/i"
+  - type: has_links
+    min_count: 3
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: body_word_count
+    min_words: 65
+    max_words: 300

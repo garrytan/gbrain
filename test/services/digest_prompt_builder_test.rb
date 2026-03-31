@@ -311,6 +311,218 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes system, "still waiting on your application"  # in the ban list
   end
 
+  # --- Action group CTA ---
+
+  test "tool definition includes optional action_group_cta field" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    result = builder.build
+
+    properties = result[:tool][:input_schema][:properties]
+    assert_includes properties.keys, :action_group_cta
+    assert_equal "object", properties[:action_group_cta][:type]
+    refute_includes result[:tool][:input_schema][:required], "action_group_cta"
+  end
+
+  test "action group CTA section included for member with groups" do
+    ctx = @user_context.merge(
+      action_groups: [
+        { id: 1, name: "Housing Reform", description: "Housing advocacy", member_count: 5, url: "https://garryslist.org/action_groups/1" }
+      ],
+      joined_action_group_ids: [],
+      civic_issues_selected: ["Housing"]
+    )
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "Action Group CTA"
+    assert_includes system, "Housing Reform"
+    assert_includes system, "Do NOT write any action group text in the body"
+    refute_includes system, "NOT a member"
+  end
+
+  test "action group CTA section shows group list for draft user" do
+    ctx = @user_context.merge(
+      membership_status: "draft",
+      action_groups: [
+        { id: 1, name: "Housing Reform", description: "Housing advocacy", member_count: 5, url: "https://garryslist.org/action_groups/1" }
+      ],
+      joined_action_group_ids: [],
+      civic_issues_selected: ["Housing"]
+    )
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts, apply_url: "https://garryslist.org/membership")
+    system = builder.build[:system]
+
+    assert_includes system, "Housing Reform"
+    assert_includes system, "action_group_cta"
+  end
+
+  test "action group CTA section marks already-joined groups" do
+    ctx = @user_context.merge(
+      action_groups: [
+        { id: 1, name: "Housing Reform", description: "Housing advocacy", member_count: 5, url: "https://garryslist.org/action_groups/1" }
+      ],
+      joined_action_group_ids: [1],
+      civic_issues_selected: ["Housing"]
+    )
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "USER ALREADY JOINED"
+  end
+
+  test "action group CTA section is nil when no groups in context" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    section = builder.send(:action_group_cta_section)
+
+    assert_nil section
+  end
+
+  # --- Question + CTA mutual exclusivity ---
+
+  test "question suppressed when action groups are active" do
+    ctx = @user_context.merge(
+      action_groups: [
+        { id: 1, name: "Housing Reform", description: "Housing advocacy", member_count: 5, url: "https://garryslist.org/action_groups/1" }
+      ],
+      joined_action_group_ids: []
+    )
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    system = builder.build[:system]
+
+    refute_includes system, "QUESTION (optional)"
+    assert_includes system, "Action Group CTA"
+  end
+
+  test "question present when no action groups" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "QUESTION (optional)"
+  end
+
+  test "question present when action groups feature flag is off" do
+    FeatureFlag.find_by(key: "digest_action_group_cta").update!(enabled: false)
+    ctx = @user_context.merge(
+      action_groups: [
+        { id: 1, name: "Housing Reform", description: "Housing advocacy", member_count: 5, url: "https://garryslist.org/action_groups/1" }
+      ],
+      joined_action_group_ids: []
+    )
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    system = builder.build[:system]
+
+    assert_includes system, "QUESTION (optional)"
+  end
+
+  test "question and subscriber pitch both present for draft user without action groups" do
+    ctx = @user_context.merge(membership_status: "draft")
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts, apply_url: "https://garryslist.org/membership")
+    system = builder.build[:system]
+
+    assert_includes system, "QUESTION (optional)"
+    assert_includes system, "FINISH APPLICATION"
+  end
+
+  test "question suppressed via WritingContext when action groups active" do
+    ENV.delete("DISABLE_WRITING_CONTEXTS")
+    ctx = @user_context.merge(
+      action_groups: [
+        { id: 1, name: "Housing Reform", description: "Housing advocacy", member_count: 5, url: "https://garryslist.org/action_groups/1" }
+      ],
+      joined_action_group_ids: []
+    )
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    system = builder.build[:system]
+
+    refute_includes system, "QUESTION (optional)"
+  end
+
+  test "subscriber pitch suppressed when action groups are active and user has civic signals" do
+    ctx = @user_context.merge(
+      membership_status: "draft",
+      action_groups: [
+        { id: 1, name: "Housing Reform", description: "Housing advocacy", member_count: 5, url: "https://garryslist.org/action_groups/1" }
+      ],
+      joined_action_group_ids: [],
+      civic_issues_selected: ["Housing"]
+    )
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts, apply_url: "https://garryslist.org/membership")
+    system = builder.build[:system]
+
+    refute_includes system, "FINISH APPLICATION"
+    refute_includes system, "haven't finished your application"
+    refute_includes system, "MEMBERSHIP PITCH"
+    refute_includes system, "ready to go deeper"
+  end
+
+  test "subscriber pitch NOT suppressed when action groups active but user has no civic signals" do
+    ctx = @user_context.merge(
+      membership_status: "draft",
+      action_groups: [
+        { id: 1, name: "Housing Reform", description: "Housing advocacy", member_count: 5, url: "https://garryslist.org/action_groups/1" }
+      ],
+      joined_action_group_ids: []
+      # no civic_issues_selected — user won't match any group
+    )
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts, apply_url: "https://garryslist.org/membership")
+    system = builder.build[:system]
+
+    assert_includes system, "FINISH APPLICATION"
+  end
+
+  test "subscriber pitch still works when action groups feature flag is off" do
+    FeatureFlag.find_by(key: "digest_action_group_cta").update!(enabled: false)
+    ctx = @user_context.merge(membership_status: "draft")
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts, apply_url: "https://garryslist.org/membership")
+    system = builder.build[:system]
+
+    assert_includes system, "FINISH APPLICATION"
+  end
+
+  test "user message includes civic_issues_selected when present" do
+    ctx = @user_context.merge(civic_issues_selected: ["Housing", "Education"])
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    msg = builder.build[:user_message]
+
+    assert_includes msg, "Civic issues selected"
+    assert_includes msg, "Housing, Education"
+  end
+
+  test "question template var in digest_context_vars" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    vars = builder.send(:digest_context_vars)
+
+    assert vars.key?(:question)
+    assert_includes vars[:question], "QUESTION (optional)"
+  end
+
+  test "question template var empty when action groups active" do
+    ctx = @user_context.merge(
+      action_groups: [
+        { id: 1, name: "Housing Reform", description: "Test", member_count: 0, url: "https://garryslist.org/action_groups/1" }
+      ],
+      joined_action_group_ids: []
+    )
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    vars = builder.send(:digest_context_vars)
+
+    assert_equal "", vars[:question]
+  end
+
+  test "action_group_cta template var in digest_context_vars" do
+    ctx = @user_context.merge(
+      action_groups: [
+        { id: 1, name: "Housing Reform", description: "Test", member_count: 0, url: "https://garryslist.org/action_groups/1" }
+      ],
+      joined_action_group_ids: []
+    )
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    vars = builder.send(:digest_context_vars)
+
+    assert vars.key?(:action_group_cta)
+    assert_includes vars[:action_group_cta], "Action Group CTA"
+  end
+
   # --- Word count ---
 
   test "format section specifies 100-250 word count" do

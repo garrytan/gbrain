@@ -159,6 +159,9 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
   end
 
   test "includes apply URL in prompt for no-membership user" do
+    # Disable action group CTA so the subscriber pitch section is active
+    FeatureFlag.find_by(key: "digest_action_group_cta").update!(enabled: false)
+
     user = users(:one)
     captured_system = nil
     AnthropicAdapter.any_instance.stubs(:chat).with do |args|
@@ -318,6 +321,94 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
     assert_equal [], @digest_email.post_data["article_selections"]
   end
 
+  # ─── Section 5b: action_group_cta validation + persistence ────────
+
+  test "appends action group CTA block to email body for valid group" do
+    stub_digest_writer_response(
+      subject: "Housing bill drops",
+      body: "Hi Verified.\n\n**[Test Post](https://garryslist.org/posts/test)**\n\n-Garry\nFounder, garryslist.org",
+      action_group_cta: { "action_group_name" => "Fraud in California", "reason" => "you care about government accountability" }
+    )
+
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    body = @digest_email.generated_body
+
+    # CTA block is present with correct format
+    assert_includes body, "Also big news - we're launching Action Groups"
+    assert_includes body, "You seem like a great fit for Fraud in California because you care about government accountability."
+    assert_includes body, "Want to join for next week's meeting? -> [Fraud in California Action Group]("
+    assert_includes body, "/action_groups/"
+
+    # CTA is before the sign-off
+    cta_pos = body.index("Also big news")
+    signoff_pos = body.index("-Garry")
+    assert cta_pos < signoff_pos, "CTA should appear before sign-off"
+
+    # post_data has the cta tracked
+    cta = @digest_email.post_data["action_group_cta"]
+    assert_equal "Fraud in California", cta["action_group_name"]
+  end
+
+  test "non-member gets apply link instead of group link in CTA" do
+    user = users(:one)
+    assert_nil user.membership
+
+    email = UserEmail.create!(
+      digest_run: @run,
+      user: user,
+      status: "pending",
+      email_type: "digest",
+      membership_status: "no_membership",
+      user_context: {},
+      post_data: {}
+    )
+
+    stub_digest_writer_response(
+      subject: "Housing bill drops",
+      body: "Hi there.\n\n-Garry\nFounder, garryslist.org",
+      action_group_cta: { "action_group_name" => "Fraud in California", "reason" => "you care about accountability" }
+    )
+
+    DigestWriterService.new(email).generate!
+    email.reload
+
+    assert_includes email.generated_body, "Apply to join Garry's List"
+    assert_includes email.generated_body, "garryslist.org/membership"
+    refute_includes email.generated_body, "/action_groups/"
+  end
+
+  test "strips hallucinated action group name — no CTA appended" do
+    stub_digest_writer_response(
+      subject: "Housing bill drops",
+      body: "Hi Verified.\n\n-Garry\nFounder, garryslist.org",
+      action_group_cta: { "action_group_name" => "Nonexistent Group", "reason" => "Made up" }
+    )
+
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    assert_nil @digest_email.post_data["action_group_cta"]
+    refute_includes @digest_email.generated_body, "Also big news"
+  end
+
+  test "no CTA appended when LLM omits action_group_cta field" do
+    stub_digest_writer_response(
+      subject: "Housing bill drops",
+      body: "Hi Verified.\n\n-Garry\nFounder, garryslist.org"
+    )
+
+    service = DigestWriterService.new(@digest_email)
+    service.generate!
+
+    @digest_email.reload
+    assert_nil @digest_email.post_data["action_group_cta"]
+    refute_includes @digest_email.generated_body, "Also big news"
+  end
+
   # ─── Section 6: Negative-tier static listing ──────────────
 
   test "generates static listing for negative-tier user without LLM call" do
@@ -427,11 +518,13 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
 
   private
 
-  def stub_digest_writer_response(subject:, body:, article_selections: [], personal_references: {})
+  def stub_digest_writer_response(subject:, body:, article_selections: [], personal_references: {}, action_group_cta: nil)
+    input = { subject: subject, body: body, personal_references: personal_references, article_selections: article_selections }
+    input[:action_group_cta] = action_group_cta if action_group_cta
     AnthropicAdapter.any_instance.stubs(:chat).returns({
       tool_use: [{
         name: "write_digest_email",
-        input: { subject: subject, body: body, personal_references: personal_references, article_selections: article_selections }
+        input: input
       }],
       usage: { input_tokens: 3500, output_tokens: 500 }
     })

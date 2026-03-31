@@ -1,0 +1,76 @@
+name: action_group_no_signals
+category: action_group_cta
+description: |
+  User with no interest signals at all (no issue positions, no memories,
+  no essays, no channel prefs, no civic issues). Even though action groups
+  are in context, the LLM should NOT force a CTA with no signal to match on.
+
+user_context:
+  first_name: Chris
+  full_name: Chris Taylor
+  email: chris@example.com
+  membership_status: approved
+  membership_status_context: "Approved member"
+  days_since_signup: 10
+  is_first_digest: true
+  city: Oakland
+  state: CA
+  issue_positions: []
+  memories: []
+  essays: {}
+  supported_channels: []
+  opposed_channels: []
+  action_groups:
+    - { id: 1, name: "Homelessness, Drugs, and Crime in SF", description: "Members working on homelessness.", member_count: 6, url: "https://garryslist.org/action_groups/1" }
+    - { id: 4, name: "YIMBY Builders & Housing Reformers", description: "Housing advocacy.", member_count: 12, url: "https://garryslist.org/action_groups/4" }
+  joined_action_group_ids: []
+  civic_issues_selected: []
+
+posts:
+  - id: 1
+    title: "BART Extension Vote"
+    tldr: "Board approves downtown extension"
+    url: "https://garryslist.org/posts/bart-vote"
+    channels: ["Transit"]
+    published_at: "Mar 25"
+    featured_media_id: 501
+    user_has_read: false
+    user_channel_match: []
+  - id: 2
+    title: "Oakland Launches New Park"
+    tldr: "New waterfront park opens next month"
+    url: "https://garryslist.org/posts/oakland-park"
+    channels: ["East Bay"]
+    published_at: "Mar 24"
+    user_has_read: false
+    user_channel_match: []
+  - id: 3
+    title: "Bay Area Weather Record"
+    tldr: "Warmest March in 50 years"
+    url: "https://garryslist.org/posts/weather"
+    channels: ["Bay Area"]
+    published_at: "Mar 23"
+    user_has_read: false
+    user_channel_match: []
+
+special_instructions: null
+expectations:
+  - type: body_contains
+    patterns:
+      - "Hi Chris"
+      - "/-Garry/i"
+  - type: body_excludes
+    patterns:
+      - "/action_groups/i"
+      - "/Homelessness.*join/i"
+      - "/YIMBY.*join/i"
+      - "/join.*group/i"
+  - type: has_links
+    min_count: 3
+  - type: has_media_embeds
+    min_count: 1
+    max_count: 3
+    pattern: "\\{\\{media:\\d+\\}\\}"
+  - type: body_word_count
+    min_words: 50
+    max_words: 300

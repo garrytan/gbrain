@@ -4,6 +4,25 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.4.0] - 2026-03-31
+
+### Added
+- **Action group CTAs in digest emails** — Personalized action group CTAs appended to weekly digest emails when a user's civic interests match an active group. Members get a direct link to the group page; non-members get an "Apply to join" link. CTA text and links are built server-side for reliability — the LLM only picks which group matches and provides the reason clause.
+- **Feature flag `digest_action_group_cta`** — Gates action group CTAs in digests. Enabled by default. Flip to disable without a deploy.
+- **6 eval cases for action group CTA** — Full state matrix: member-match, member-already-joined, nonmember-draft, nonmember-no-membership, no-match, no-signals.
+
+### Changed
+- **Question section suppressed when CTA active** — Action group CTA replaces the personal question as the engagement hook (they serve the same purpose, shouldn't both appear).
+- **Subscriber pitch suppressed when CTA active** — The generic "apply" or "go deeper" pitch is replaced by the action group CTA for eligible users.
+- **Markdown link rendering expanded** — `convert_markdown_links` now renders `/action_groups/` and `/membership` URLs in addition to `/posts/`.
+- **Membership status excluded from email content** — LLM instructed to never announce membership status; it's provided for tone calibration only.
+
+### Fixed
+- **N+1 query in action group catalog** — Replaced per-group COUNT with a single grouped query.
+- **Fragile sign-off detection** — CTA insertion now uses `/\n-[A-Z][a-z]/` pattern instead of `\n-` to avoid matching list item dashes.
+- **LLM reason field unsanitized** — Truncated to 200 chars with blank fallback before interpolation into email body.
+- **Double-escaped `&` in action group links** — Restored `html_escape` on link titles for defense-in-depth.
+
 ## [1.28.3.1] - 2026-03-31
 
 ### Added

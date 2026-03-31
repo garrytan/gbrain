@@ -221,11 +221,7 @@ email_digest:
       Section headers must NOT end with colons: "__On housing__" not "__On housing:__"
     - Bold link titles: **[Title](url)** with bare URL on next line
 
-    QUESTION (optional): Ask a question ONLY when something genuinely connects to
-    what you know about this person. Keep questions SHORT. One sentence max.
-    Skip it entirely if nothing connects naturally.
-
-    {{subscriber_pitch}}SIGN-OFF:
+    {{question}}{{subscriber_pitch}}{{action_group_cta}}SIGN-OFF:
     -{{author_name}}
     Founder, garryslist.org
 
