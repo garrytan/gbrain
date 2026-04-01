@@ -20,6 +20,26 @@ class RackAttackTest < ActionDispatch::IntegrationTest
     DeviceBlock.bust_cache!
   end
 
+  # ─── FlyClientIpMiddleware ──────────────────────────────────
+
+  test "Fly-Client-IP header normalizes REMOTE_ADDR for the entire stack" do
+    admin = users(:admin_user)
+    IpBlock.create!(
+      ip_cidr: "9.9.9.9/32",
+      block_type: :block,
+      reason: "test fly ip normalization",
+      blocked_by: admin
+    )
+    IpBlock.bust_cache!
+
+    # Rack::Attack uses req.ip (REMOTE_ADDR) — FlyClientIpMiddleware
+    # should set REMOTE_ADDR from Fly-Client-IP so the block works
+    # even without the real_ip helper falling back to the header.
+    get root_path, headers: { "HTTP_FLY_CLIENT_IP" => "9.9.9.9" }
+    assert_response :ok
+    assert_equal "", response.body, "Blocked IP via Fly-Client-IP should get stealth empty response"
+  end
+
   # ─── Blocklist ─────────────────────────────────────────────
 
   test "blocked IP gets stealth 200 with empty body" do
