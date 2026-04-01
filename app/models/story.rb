@@ -212,6 +212,8 @@ class Story < ApplicationRecord
   def invalidate_homepage_cache
     Rails.cache.delete(Post::HOMEPAGE_CACHE_KEY)
     Rails.cache.delete(Post::FEED_CACHE_KEY)
+    Rails.cache.delete(StoriesController::STORIES_INDEX_CACHE_KEY)
+    Rails.cache.delete(StoriesController.show_cache_key(id))
   rescue => e
     Rails.logger.error("Story#invalidate_homepage_cache failed: #{e.message}")
   end

@@ -1,0 +1,88 @@
+<% if @story_posts.any? %>
+  <% first_story_post = @story_posts.first %>
+  <% rest_story_posts = @story_posts.drop(1) %>
+  <% post = first_story_post.post %>
+
+  <%# === HERO: Full-bleed image with title overlay === %>
+  <% if (img_url = post.featured_content_media&.display_image_url).present? %>
+    <div class="relative w-full overflow-hidden">
+      <%= link_to post_path(post), class: "block" do %>
+        <%= image_tag img_url,
+            class: "w-full max-h-[75vh] object-cover",
+            loading: "eager",
+            alt: post.title %>
+      <% end %>
+      <%# Gradient overlay with title %>
+      <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-earth-dark/90 via-earth-dark/50 to-transparent pt-32 pb-8">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6">
+          <%= link_to "← Top Stories", stories_path, class: "text-sm text-white/60 hover:text-white/90 transition-colors mb-3 inline-block" %>
+          <h1 class="font-display text-3xl sm:text-4xl lg:text-5xl text-white leading-tight"><%= @story.title %></h1>
+          <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 mt-4">
+            <% if @story.tldr.present? %>
+              <p class="text-white/80 text-lg sm:text-xl leading-relaxed max-w-3xl"><%= @story.tldr %></p>
+            <% end %>
+            <%= link_to post_path(post), class: "inline-flex items-center gap-2 px-7 py-3.5 text-base font-semibold bg-white text-earth-dark hover:bg-fog rounded transition-colors shrink-0" do %>
+              Read Top Post <span class="text-lg">→</span>
+            <% end %>
+          </div>
+        </div>
+      </div>
+    </div>
+  <% else %>
+    <%# No hero image — render title in normal container %>
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 pt-8">
+      <%= link_to "← Top Stories", stories_path, class: "text-sm text-hills hover:text-earth transition-colors mb-3 inline-block" %>
+      <h1 class="font-display text-3xl sm:text-4xl lg:text-5xl text-earth-dark leading-tight"><%= @story.title %></h1>
+      <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4 mt-4">
+        <% if @story.tldr.present? %>
+          <p class="text-earth text-lg sm:text-xl leading-relaxed max-w-3xl"><%= @story.tldr %></p>
+        <% end %>
+        <%= link_to post_path(post), class: "inline-flex items-center gap-2 px-7 py-3.5 text-base font-semibold bg-earth-dark text-white hover:bg-earth rounded transition-colors shrink-0" do %>
+          Read Top Post <span class="text-lg">→</span>
+        <% end %>
+      </div>
+    </div>
+  <% end %>
+
+  <%# === REMAINING POSTS === %>
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 pt-8 pb-16">
+
+    <%# === GRID: Remaining posts === %>
+    <% if rest_story_posts.any? %>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-8">
+        <% rest_story_posts.each do |story_post| %>
+          <% post = story_post.post %>
+          <article class="group relative flex flex-row gap-5">
+            <% if (img_url = post.featured_content_media&.display_image_url).present? %>
+              <div class="w-[220px] flex-shrink-0 overflow-hidden rounded-lg">
+                <%= link_to post_path(post), tabindex: "-1", aria: { hidden: true } do %>
+                  <%= image_tag img_url,
+                      class: "w-full aspect-[4/3] object-cover rounded-lg group-hover:scale-105 transition-transform duration-300",
+                      loading: "lazy",
+                      alt: post.title %>
+                <% end %>
+              </div>
+            <% end %>
+            <div class="flex-1 flex flex-col">
+              <%= link_to post_path(post), class: "after:absolute after:inset-0 after:z-10" do %><% end %>
+              <% if story_post.commentary.present? %>
+                <div class="text-earth text-base leading-relaxed mb-1"><%= markdown(story_post.commentary) %></div>
+              <% end %>
+              <p class="text-hills text-sm relative z-20">
+                <%= (post.display_date || post.published_at)&.strftime("%b %d, %Y") %><% if post.read_time_minutes %> · <%= post.read_time_minutes %> min<% end %>
+              </p>
+            </div>
+          </article>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+<% else %>
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-16">
+    <%= link_to "← Top Stories", stories_path, class: "text-sm text-hills hover:text-earth transition-colors mb-3 inline-block" %>
+    <h1 class="font-display text-3xl sm:text-4xl text-earth-dark mb-8"><%= @story.title %></h1>
+    <div class="text-center py-12 bg-fog rounded-lg">
+      <p class="text-hills">No posts yet.</p>
+    </div>
+  </div>
+<% end %>

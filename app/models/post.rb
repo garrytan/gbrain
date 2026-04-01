@@ -164,9 +164,10 @@ class Post < ApplicationRecord
 
   # Clear all page caches (homepage + all published post show pages).
   def self.clear_all_page_caches
-    keys = [HOMEPAGE_CACHE_KEY, FEED_CACHE_KEY, ChannelsController::CHANNELS_INDEX_CACHE_KEY]
+    keys = [HOMEPAGE_CACHE_KEY, FEED_CACHE_KEY, ChannelsController::CHANNELS_INDEX_CACHE_KEY, StoriesController::STORIES_INDEX_CACHE_KEY]
     Permaslug.where(primary: true).joins(:post).where(posts: { status: "published" })
              .pluck(:slug).each { |slug| keys << show_cache_key(slug) }
+    Story.published.pluck(:id).each { |id| keys << StoriesController.show_cache_key(id) }
     Rails.cache.delete_multi(keys)
   end
 
@@ -784,6 +785,10 @@ class Post < ApplicationRecord
     Rails.cache.delete(HOMEPAGE_CACHE_KEY)
     Rails.cache.delete(FEED_CACHE_KEY)
     Rails.cache.delete(ChannelsController::CHANNELS_INDEX_CACHE_KEY)
+    Rails.cache.delete(StoriesController::STORIES_INDEX_CACHE_KEY)
+    # Invalidate story show caches for stories this post belongs to
+    story_ids = StoryPost.where(post_id: id).pluck(:story_id)
+    story_ids.each { |sid| Rails.cache.delete(StoriesController.show_cache_key(sid)) }
   rescue => e
     Rails.logger.error("Post#invalidate_homepage_cache failed: #{e.message}")
   end
