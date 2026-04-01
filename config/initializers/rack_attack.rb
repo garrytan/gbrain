@@ -50,9 +50,9 @@ class Rack::Attack
   end
 
   ### Throttle Spammy Clients ###
-  # Block requests from a single IP that exceed 1500 requests per 5 minutes
+  # Block requests from a single IP that exceed 1000 requests per 5 minutes
   # Very generous - only catches aggressive scrapers/bots, not real users
-  throttle("req/ip", limit: 1500, period: 5.minutes) do |req|
+  throttle("req/ip", limit: 1000, period: 5.minutes) do |req|
     real_ip(req) unless req.path.start_with?("/assets", "/up", "/csp-violations")
   end
 
