@@ -76,7 +76,8 @@
 
   <%# Comment section — always fresh, outside cache %>
   <section class="max-w-3xl border-t border-fog-dark pt-10" id="comments">
-    <h2 class="font-display text-2xl text-earth-dark mb-8">Comments (<%= @post.comments.visible_to(current_user).count %>)</h2>
+    <% comment_count = @comments.sum { |c| 1 + c.replies.size } %>
+    <h2 class="font-display text-2xl text-earth-dark mb-8">Comments (<%= comment_count %>)</h2>
 
     <% if current_user&.member? || current_user&.admin? %>
       <div id="comment_form" class="mb-8">
