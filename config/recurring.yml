@@ -77,12 +77,12 @@ production: &production_jobs
     args: ["weekly", "cron"]
     schedule: "0 8 * * 0 America/Los_Angeles"
 
-  # Weekly digest send - Tuesday 11am PT (offset 1hr from daily to avoid queue contention)
-  weekly_digest_send:
-    class: DigestSendJob
-    queue: low
-    args: [null, "weekly"]
-    schedule: "0 19 * * 2 America/Los_Angeles"
+  # Weekly digest send - DISABLED (was Tuesday 7pm PT)
+  # weekly_digest_send:
+  #   class: DigestSendJob
+  #   queue: low
+  #   args: [null, "weekly"]
+  #   schedule: "0 19 * * 2 America/Los_Angeles"
 
   # Story clustering - re-cluster published posts into stories daily at 7am
   # Runs after news crawl and channel summaries, so stories reflect latest content
