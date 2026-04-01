@@ -63,6 +63,8 @@ class ContentBundle < ApplicationRecord
   has_many :promoted_bundles, class_name: "ContentBundle", foreign_key: :promoted_by_id
   has_many :writing_voices, foreign_key: :extraction_bundle_id, dependent: :nullify
   has_many :voice_lab_runs, dependent: :nullify
+  has_many :incoming_merge_logs, class_name: "DedupMergeLog", foreign_key: :target_bundle_id
+  has_many :outgoing_merge_logs, class_name: "DedupMergeLog", foreign_key: :source_bundle_id
 
   enum :bundle_type, {
     single: "single",
@@ -80,6 +82,7 @@ class ContentBundle < ApplicationRecord
   }, prefix: :completeness
 
   validates :bundle_type, presence: true
+  validate :cannot_merge_into_published_post
 
   # Worthiness evaluation now happens in ProcessJob (v0.13)
   # Removed: after_create_commit :queue_worthiness_evaluation
@@ -203,6 +206,13 @@ class ContentBundle < ApplicationRecord
 
   def merged? = merged_into_id.present?
   def merge_candidate? = merge_candidate_bundle_id.present?
+
+  def cannot_merge_into_published_post
+    return unless merged_into_id_changed? && merged_into_id.present?
+    if merged_into&.post&.published?
+      errors.add(:merged_into, "cannot merge into a published post")
+    end
+  end
 
   # Follow transitive merge chains: A -> B -> C returns C
   # Max depth prevents infinite loops from corrupt data.

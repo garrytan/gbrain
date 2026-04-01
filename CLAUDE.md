@@ -485,3 +485,19 @@ Then construct the command prefix:
 **CI vs Local:** CI uses 8 sharded test jobs + 3 E2E shards for parallelism, with timing-based shard balancing (per-file durations cached via EMA). Local runs (`bin/test-lane`, `bin/e2e`) are unchanged — full suite, single machine. System tests (`test/system/`) run in their own `test_system` CI job. See [docs/TESTING.md](docs/TESTING.md) for CI sharding details, timing-based balancing, and the 30-second file rule.
 
 **Adding new test files:** Prefer smaller focused test files over monolithic ones — CI shard balancing works better with granular files. If a new test file has 50+ methods and does heavy DB/service work, add a timing override in `.github/workflows/ci.yml`. See the "CI Sharding" section in [docs/TESTING.md](docs/TESTING.md).
+
+## Skill routing
+
+When the user's request mentions a gstack skill by name (e.g., `/ship`, `/review`, `/qa`), ALWAYS invoke it using the Skill tool as your FIRST action. Do NOT do the work manually. The skill has specialized workflows (VERSION bumping, CHANGELOG, test suites, review checklists) that produce better results than ad-hoc execution.
+
+Key routing rules:
+- Product ideas, "is this worth building", brainstorming → invoke office-hours
+- Bugs, errors, "why is this broken", 500 errors → invoke investigate
+- Ship, deploy, push, create PR → invoke ship
+- QA, test the site, find bugs → invoke qa
+- Code review, check my diff → invoke review
+- Update docs after shipping → invoke document-release
+- Weekly retro → invoke retro
+- Design system, brand → invoke design-consultation
+- Visual audit, design polish → invoke design-review
+- Architecture review → invoke plan-eng-review

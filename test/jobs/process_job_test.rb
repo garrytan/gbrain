@@ -544,7 +544,7 @@ class ProcessJobTest < ActiveSupport::TestCase
       text: "A not worthy tweet",
       tweeted_at: Date.new(2026, 1, 15).to_time,
       conversation_id: "conv_skip_promote",
-      garrylist_worthy: true,
+      garrylist_worthy: false,
       classified_at: Time.current,
       raw_api_response: { "id" => "test_skip_promote", "text" => "Not worthy" },
       x_account: @garry,
@@ -1343,5 +1343,85 @@ class ProcessJobTest < ActiveSupport::TestCase
     xpost.reload
     assert_not_equal "skipped", xpost.processing_step,
       "Force=true should override can_become_root_content_source check"
+  end
+
+  # ─── Step 3.25: Generate embedding ─────────────────────────
+
+  test "step 3.25 generates embedding for dedup" do
+    xpost = XPost.create!(
+      tweet_id: "test_embed_001",
+      author_username: "garrytan",
+      text: "A tweet about housing",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_embed",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_embed_001", "text" => "Housing tweet" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    embedding_generated = false
+    BundlePromotionEvaluator.stubs(:generate_embedding!).with { |bundle|
+      embedding_generated = true
+      bundle.update!(embedding: Array.new(1536) { 0.1 }, topic_summary: "Housing")
+    }
+
+    job = ProcessJob.new
+    job.instance_variable_set(:@xpost, xpost)
+    job.instance_variable_set(:@job_id, "test")
+    job.send(:step_3_25_generate_embedding)
+
+    assert embedding_generated, "Should have called generate_embedding!"
+  end
+
+  test "step 3.25 skips when garrylist_worthy is false" do
+    xpost = XPost.create!(
+      tweet_id: "test_embed_skip",
+      author_username: "garrytan",
+      text: "Not worthy",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_skip",
+      garrylist_worthy: false,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_embed_skip", "text" => "Skip" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    BundlePromotionEvaluator.expects(:generate_embedding!).never
+
+    job = ProcessJob.new
+    job.instance_variable_set(:@xpost, xpost)
+    job.instance_variable_set(:@job_id, "test")
+    job.send(:step_3_25_generate_embedding)
+  end
+
+  test "step 3.25 rescues errors and continues pipeline" do
+    xpost = XPost.create!(
+      tweet_id: "test_embed_err",
+      author_username: "garrytan",
+      text: "Error tweet",
+      tweeted_at: Date.new(2026, 1, 15).to_time,
+      conversation_id: "conv_err",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      raw_api_response: { "id" => "test_embed_err", "text" => "Error" },
+      x_account: @garry,
+      content_source: @mock_source,
+      content_bundle: @mock_bundle
+    )
+
+    BundlePromotionEvaluator.stubs(:generate_embedding!).raises(RuntimeError.new("API timeout"))
+
+    job = ProcessJob.new
+    job.instance_variable_set(:@xpost, xpost)
+    job.instance_variable_set(:@job_id, "test")
+    # Should not raise
+    assert_nothing_raised do
+      job.send(:step_3_25_generate_embedding)
+    end
   end
 end

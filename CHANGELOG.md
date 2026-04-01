@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.5.0] - 2026-03-31
+
+### Added
+- **LLM-confirmed story dedup** — When two X posts link to different articles about the same story, the system now catches them. Embeddings generate before dedup (step 3.25), enabling cosine similarity matching. Cosine-only matches get a Haiku LLM confirmation ("same story or event?") to prevent false positives on related-but-different topics.
+- **Admin editing protection** — Published posts are never auto-merged (hard rule with model validation). Bookmarked, content-locked, or recently-edited posts get flagged for admin review while the system tries the next candidate.
+- **Display date freshness** — When sources merge into an existing draft, the display date updates to the most recent tweet so the post stays current.
+- **Merge history on edit page** — Post edit page shows which bundles were merged in, with confirmation method and timestamp.
+- **Dedup activity dashboard** — Merge groups dashboard shows merges per day by confirmation method (source overlap vs LLM confirmed vs LLM failed) over the last 7 days.
+- **`confirmation_method` audit column** — DedupMergeLog now tracks how each merge was confirmed: `source_overlap`, `llm_confirmed`, or `llm_failed_flagged`.
+- **Skill routing rules in CLAUDE.md** — When a gstack skill is mentioned by name, Claude now invokes it instead of doing the work manually.
+
+### Fixed
+- **Embedding path was structurally unreachable** — Embeddings generated at step 4.5, but dedup ran at step 3.5. The cosine similarity code path in BundleDedupService could never fire. Moved embedding generation to step 3.25.
+- **Partial source overlap bypassed LLM confirmation** — Candidates with 1 shared source (below `min_shared_sources=2`) had `overlap_ratio > 0` but didn't meet the overlap threshold. They bypassed LLM confirmation and got mislabeled as "source_overlap". Now uses `meets_overlap` flag from the scoring step.
+- **Admin safety killed candidate iteration** — Non-published admin safety conditions (bookmarked, locked, recently updated) used `return` which stopped trying other candidates. Now flags the candidate and continues to the next one.
+
 ## [1.28.4.0] - 2026-03-31
 
 ### Added

@@ -22,6 +22,9 @@ class Admin::BundleMergeGroupsController < Admin::BaseController
     @approval_rate = (@groups_merged + @groups_dismissed).positive? ?
       (@groups_merged.to_f / (@groups_merged + @groups_dismissed) * 100).round(1) : nil
 
+    # Confirmation method breakdown
+    @by_confirmation = scope.group(:confirmation_method).count
+
     # Top gravitational wells (targets with most merges)
     @top_wells = scope.merges
       .group(:target_bundle_id)

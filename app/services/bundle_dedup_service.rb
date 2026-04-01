@@ -1,8 +1,9 @@
 # Detects and resolves duplicate content bundles.
 #
-# Two detection paths (both zero-LLM-cost):
-#   1. Source overlap: Bundles sharing ContentSource IDs (DB query)
+# Three detection paths:
+#   1. Source overlap: Bundles sharing ContentSource IDs (DB query, free)
 #   2. Embedding similarity: Cosine distance via pgvector (if embeddings exist)
+#   3. LLM confirmation: Haiku confirms cosine-only matches are same story (not just same topic)
 #
 # Decision tree:
 #
@@ -15,18 +16,28 @@
 #     ├─ Find candidates via embedding cosine similarity (same author only)
 #     ├─ Compute common sources (sources in 3+ author bundles → excluded)
 #     ├─ Score & rank (composite: 70% source overlap + 30% cosine)
-#     │   ├─ Source overlap requires min_shared_sources (default 2)
-#     │   ├─ Common sources excluded from overlap calculation
-#     │   └─ Cosine-only matches independent of source overlap
 #     │
 #     ├─ No candidate above threshold? → :no_match
 #     │
-#     └─ Best candidate found
-#          ├─ Target already merged (race)? → :no_match
-#          ├─ Target post NOT bookmarked → auto-merge + audit log → :merged
-#          └─ Target post IS bookmarked → flag + audit log → :flagged
+#     ├─ For each candidate (best score first):
+#     │   ├─ Cosine-only match (no shared sources)?
+#     │   │   └─ LLM confirmation: "Same specific story/event?"
+#     │   │       ├─ No → try next candidate
+#     │   │       ├─ Error → :flagged (admin review)
+#     │   │       └─ Yes → continue
+#     │   │
+#     │   ├─ Admin safety check:
+#     │   │   ├─ Published? → :flagged (HARD RULE)
+#     │   │   ├─ Bookmarked? → :flagged
+#     │   │   ├─ content_locked? → :flagged
+#     │   │   ├─ updated < 30 min → :flagged
+#     │   │   └─ Clear → auto-merge
+#     │   │
+#     │   └─ merge_into! (copy items, update display_date, queue PostReingestJob)
+#     │
+#     └─ All candidates exhausted → :no_match
 #
-# Used by: ProcessJob step 3.5 (after completeness, before worthiness)
+# Used by: ProcessJob step 3.5 (after embedding generation, before worthiness)
 #
 class BundleDedupService
   include IngestLoggable
@@ -79,32 +90,64 @@ class BundleDedupService
     common_ids = exclude_common_sources(new_source_ids)
     ilog "Dedup: #{common_ids.size} common source(s) excluded" if common_ids.any?
 
-    # Step 3: Score and rank
-    best = score_candidates(candidates, common_ids: common_ids)
+    # Step 3: Score and rank all candidates
+    scored = score_candidates(candidates, common_ids: common_ids)
     return Result.new(action: :no_match, target_bundle: nil,
-                      reason: "No candidates above threshold") unless best
+                      reason: "No candidates above threshold") if scored.empty?
 
-    target_bundle = best[:bundle]
-    reason = best[:reason]
-    @last_score = best[:score]
-    @last_overlap_ratio = best[:overlap_ratio]
-    @last_cosine_distance = best[:cosine_distance]
-    @last_common_source_ids = best[:common_source_ids]
-    ilog "Dedup: best match = ContentBundle##{target_bundle.id} (#{reason})"
+    # Step 4: Iterate through candidates (best score first)
+    scored.each do |candidate_info|
+      target_bundle = candidate_info[:bundle]
+      reason = candidate_info[:reason]
+      @last_score = candidate_info[:score]
+      @last_overlap_ratio = candidate_info[:overlap_ratio]
+      @last_cosine_distance = candidate_info[:cosine_distance]
+      @last_common_source_ids = candidate_info[:common_source_ids]
+      @last_confirmation_method = candidate_info[:meets_overlap] ? "source_overlap" : nil
 
-    # Step 4: Check bookmark status of target's post
-    target_post = target_bundle.post
-    if target_post && PostNote.where(post_id: target_post.id).unresolved.exists?
-      flag_as_merge_candidate!(target_bundle, reason, best[:score])
-      Result.new(action: :flagged, target_bundle: target_bundle,
-                 reason: "Target Post##{target_post.id} is bookmarked. #{reason}")
-    else
+      ilog "Dedup: evaluating ContentBundle##{target_bundle.id} (score: #{candidate_info[:score].round(3)}, #{reason})"
+
+      # Step 4a: Cosine-primary match (overlap threshold not met) requires LLM confirmation
+      unless candidate_info[:meets_overlap]
+        confirmed = llm_confirm_same_story(@bundle, target_bundle)
+        if confirmed == :error
+          @last_confirmation_method = "llm_failed_flagged"
+          flag_as_merge_candidate!(target_bundle, reason, candidate_info[:score])
+          return Result.new(action: :flagged, target_bundle: target_bundle,
+                           reason: "LLM confirmation failed, flagged for review. #{reason}")
+        elsif !confirmed
+          ilog "Dedup: LLM rejected cosine-only match with ContentBundle##{target_bundle.id}"
+          next
+        end
+        @last_confirmation_method = "llm_confirmed"
+      end
+
+      # Step 4b: Admin safety check
+      target_post = target_bundle.post
+      if target_post
+        # Published posts are a hard stop — NEVER auto-merge, flag and return
+        if target_post.published?
+          flag_as_merge_candidate!(target_bundle, reason, candidate_info[:score])
+          return Result.new(action: :flagged, target_bundle: target_bundle,
+                           reason: "Target Post##{target_post.id} is published. #{reason}")
+        end
+        # Other admin safety (bookmarked, locked, recently updated) — flag for admin review, try next candidate
+        if admin_is_editing?(target_post)
+          flag_as_merge_candidate!(target_bundle, reason, candidate_info[:score])
+          ilog "Dedup: flagged ContentBundle##{target_bundle.id} (admin safety: editing), trying next candidate"
+          next
+        end
+      end
+
+      # Step 4c: Auto-merge
       if merge_into!(target_bundle, reason)
-        Result.new(action: :merged, target_bundle: target_bundle, reason: reason)
+        return Result.new(action: :merged, target_bundle: target_bundle, reason: reason)
       else
-        Result.new(action: :no_match, target_bundle: nil, reason: "Target was merged by another process")
+        return Result.new(action: :no_match, target_bundle: nil, reason: "Target was merged by another process")
       end
     end
+
+    Result.new(action: :no_match, target_bundle: nil, reason: "All candidates rejected")
   end
 
   private
@@ -176,7 +219,7 @@ class BundleDedupService
   # "What fraction of the NEW bundle's content is already covered?"
   def score_candidates(candidates, common_ids: Set.new)
     new_source_ids = Set.new(@bundle.content_bundle_items.pluck(:content_source_id))
-    return nil if new_source_ids.empty?
+    return [] if new_source_ids.empty?
 
     scored = candidates.filter_map do |candidate|
       candidate_source_ids = Set.new(candidate.content_bundle_items.map(&:content_source_id))
@@ -211,10 +254,11 @@ class BundleDedupService
 
       { bundle: candidate, score: score, reason: parts.join(". "),
         overlap_ratio: overlap_ratio, cosine_distance: cosine_distance,
-        common_source_ids: (shared & common_ids).to_a }
+        common_source_ids: (shared & common_ids).to_a,
+        meets_overlap: meets_overlap }
     end
 
-    scored.max_by { |s| s[:score] }
+    scored.sort_by { |s| -s[:score] }
   end
 
   # ═══════════════════════════════════════════════════════════════
@@ -254,6 +298,16 @@ class BundleDedupService
     target_bundle.update!(formatted_context: nil, context_generated_at: nil)
 
     if target_bundle.post.present?
+      # Update display date to the most recent tweet (keeps post feeling fresh)
+      if @xpost&.tweeted_at.present?
+        current_display = target_bundle.post.display_date
+        new_date = @xpost.tweeted_at
+        if current_display.nil? || new_date > current_display
+          target_bundle.post.update!(display_date: new_date)
+          ilog "Dedup: updated display date to #{new_date}"
+        end
+      end
+
       PostReingestJob.perform_later(target_bundle.post.id)
       ilog "Dedup: queued PostReingestJob for Post##{target_bundle.post.id}"
     end
@@ -280,7 +334,7 @@ class BundleDedupService
     @bundle.update!(
       merge_candidate_bundle_id: target_bundle.id,
       merge_candidate_at: Time.current,
-      merge_candidate_reason: "Target Post##{target_bundle.post&.id} is bookmarked. #{reason}"
+      merge_candidate_reason: reason
     )
 
     # Create/update BundleMergeGroup for admin UI (non-fatal on failure)
@@ -293,12 +347,14 @@ class BundleDedupService
       group.bundle_merge_candidates.find_or_create_by!(content_bundle: @bundle) do |c|
         c.similarity_score = score
       end
+    else
+      ilog "Dedup: target has no post yet, skipping merge group creation"
     end
 
     # Audit log (non-fatal)
     write_audit_log!(target_bundle, "flagged", reason)
 
-    ilog "Dedup: flagged as merge candidate (target post is bookmarked)"
+    ilog "Dedup: flagged as merge candidate"
   rescue => e
     # Non-fatal: group creation failed but lightweight column is already set.
     # Pipeline continues normally — new bundle gets its own post.
@@ -352,7 +408,8 @@ class BundleDedupService
       cosine_distance: @last_cosine_distance,
       reason: reason,
       copied_source_ids: copied_ids,
-      common_source_ids: @last_common_source_ids
+      common_source_ids: @last_common_source_ids,
+      confirmation_method: @last_confirmation_method
     )
   rescue => e
     ilog "Dedup: audit log write failed (non-fatal): #{e.class}: #{e.message}", level: :warn
@@ -384,6 +441,79 @@ class BundleDedupService
   def pipeline_x_account_id
     @pipeline_x_account_id ||= @xpost&.x_account_id ||
       XPost.where(content_bundle_id: @bundle.id).pick(:x_account_id)
+  end
+
+  # ═══════════════════════════════════════════════════════════════
+  # LLM CONFIRMATION (cosine-only matches)
+  # ═══════════════════════════════════════════════════════════════
+
+  def llm_confirm_same_story(source_bundle, target_bundle)
+    llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
+    response = llm.chat(
+      messages: [{ role: :user, content: same_story_prompt(source_bundle, target_bundle) }],
+      tools: [same_story_tool],
+      tool_choice: { type: "tool", name: "evaluate_same_story" }
+    )
+
+    tool_use = response[:tool_use]&.first
+    return false unless tool_use
+
+    input = tool_use[:input]
+    result = input.is_a?(Hash) ? input.symbolize_keys : input.to_h.symbolize_keys
+    ilog "Dedup: LLM confirmation result: same_story=#{result[:same_story]}, reasoning=#{result[:reasoning]&.truncate(100)}"
+    result[:same_story]
+  rescue => e
+    ilog "Dedup: LLM confirmation failed: #{e.class}: #{e.message}", level: :warn
+    Sentry.capture_exception(e, extra: { source_bundle_id: source_bundle.id, target_bundle_id: target_bundle.id })
+    :error
+  end
+
+  def same_story_prompt(source_bundle, target_bundle)
+    <<~PROMPT
+      Are these two content bundles about the SAME SPECIFIC STORY OR EVENT (not just the same general topic)?
+
+      For example:
+      - Two articles about the same politician's specific scandal = SAME STORY
+      - Two articles about different politicians' separate scandals = DIFFERENT STORIES
+      - Two articles about the same company's specific product launch = SAME STORY
+      - Two articles about the same topic (e.g. "housing policy") but different events = DIFFERENT STORIES
+
+      BUNDLE A:
+      #{source_bundle.formatted_context_for_ai.to_s.truncate(2000)}
+
+      BUNDLE B:
+      #{target_bundle.formatted_context_for_ai.to_s.truncate(2000)}
+    PROMPT
+  end
+
+  def same_story_tool
+    {
+      name: "evaluate_same_story",
+      description: "Evaluate whether two content bundles cover the same specific story or event.",
+      input_schema: {
+        type: "object",
+        properties: {
+          same_story: { type: "boolean", description: "True if these bundles cover the same specific story/event" },
+          reasoning: { type: "string", description: "Brief explanation of why they are or aren't the same story" }
+        },
+        required: %w[same_story reasoning]
+      }
+    }
+  end
+
+  # ═══════════════════════════════════════════════════════════════
+  # ADMIN SAFETY CHECK
+  # ═══════════════════════════════════════════════════════════════
+
+  ADMIN_EDIT_WINDOW = 30.minutes
+
+  # Check if admin is actively editing (excludes published — handled separately above)
+  def admin_is_editing?(post)
+    return true if PostNote.where(post_id: post.id).unresolved.exists?
+    return true if post.content_locked?
+    return true if post.updated_at > ADMIN_EDIT_WINDOW.ago
+
+    false
   end
 
   def config

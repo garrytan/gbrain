@@ -49,6 +49,20 @@
       </div>
     <% end %>
 
+    <% if @by_confirmation.any? %>
+      <div class="card p-4 mb-6">
+        <p class="text-sm font-medium mb-2">By Confirmation Method</p>
+        <div class="flex gap-4 text-sm">
+          <% @by_confirmation.each do |method, count| %>
+            <div>
+              <span class="text-earth-light"><%= method || "legacy" %>:</span>
+              <span class="font-medium"><%= count %></span>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
     <%# Threshold Recommendations %>
     <% if @recommendations.any? %>
       <div class="mb-6">

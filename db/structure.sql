@@ -901,6 +901,7 @@ CREATE TABLE public.cron_logs (
 CREATE TABLE public.dedup_merge_logs (
     action character varying NOT NULL,
     common_source_ids json,
+    confirmation_method character varying,
     copied_source_ids json,
     cosine_distance double precision,
     created_at timestamp(6) without time zone NOT NULL,
@@ -6504,6 +6505,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260331000002')
 ,('20260331000003')
 ,('20260331043933')
+,('20260331170000')
 ,('20260331222347')
 ;
 

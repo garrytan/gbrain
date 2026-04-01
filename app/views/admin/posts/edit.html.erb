@@ -48,6 +48,21 @@
       </div>
     <% end %>
 
+    <%# Merge History %>
+    <% merge_logs = @post.content_bundle&.incoming_merge_logs&.order(created_at: :desc) %>
+    <% if merge_logs&.any? %>
+      <div class="mb-4 text-sm">
+        <div class="font-medium text-earth-dark mb-1">Merged Sources (<%= merge_logs.count %>)</div>
+        <% merge_logs.each do |log| %>
+          <div class="text-earth py-0.5">
+            <span class="text-earth-light"><%= log.confirmation_method || "unknown" %></span>
+            merge from Bundle#<%= log.source_bundle_id %>
+            — <%= time_ago_in_words(log.created_at) %> ago
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+
     <style>
       .edit-layout { display: flex; flex-direction: column; gap: 20px; }
       .edit-layout .edit-left { order: 2; display: flex; flex-direction: column; gap: 16px; }

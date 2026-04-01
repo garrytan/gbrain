@@ -87,6 +87,9 @@ class ProcessJob < ApplicationJob
       @current_step = :check_complete
       with_timing("Step 3: Check completeness") { step_3_check_complete }
 
+      @current_step = :generate_embedding
+      with_timing("Step 3.25: Generate embedding") { step_3_25_generate_embedding }
+
       @current_step = :dedup
       with_timing("Step 3.5: Dedup check") { step_3_5_dedup }
 
@@ -260,6 +263,26 @@ class ProcessJob < ApplicationJob
         raise "Bundle incomplete: #{result[:issues].first(2).join('; ')}"
       end
     end
+  end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # STEP 3.25: GENERATE EMBEDDING (for dedup cosine similarity)
+  # Must run BEFORE dedup so embedding-based candidate search works.
+  # Non-fatal: if this fails, dedup falls back to source-overlap only.
+  # ═══════════════════════════════════════════════════════════════════════════
+  def step_3_25_generate_embedding
+    bundle = @xpost.content_bundle
+    return unless bundle
+    return if should_stop?
+    return if @xpost.garrylist_worthy == false
+
+    unless bundle.embedding.present?
+      BundlePromotionEvaluator.generate_embedding!(bundle)
+      ilog "Generated embedding for dedup"
+    end
+  rescue => e
+    ilog "Embedding generation failed (non-fatal): #{e.class}: #{e.message}", level: :warn
+    Sentry.capture_exception(e, extra: { bundle_id: bundle.id })
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

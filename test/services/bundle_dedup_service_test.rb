@@ -38,7 +38,7 @@ class BundleDedupServiceTest < ActiveSupport::TestCase
       position: 2
     )
 
-    # Create a target post (draft, unbookmarked)
+    # Create a target post (draft, unbookmarked, not recently edited)
     @target_post = Post.create!(
       title: "Cancer Vaccine Breakthrough",
       status: "draft",
@@ -46,6 +46,8 @@ class BundleDedupServiceTest < ActiveSupport::TestCase
       content_bundle: @target_bundle,
       author: users(:admin_user)
     )
+    # Backdate updated_at so admin_is_editing? doesn't fire on the freshly-created post
+    @target_post.update_column(:updated_at, 1.hour.ago)
   end
 
   test "returns :skip for already merged bundle" do
@@ -143,21 +145,22 @@ class BundleDedupServiceTest < ActiveSupport::TestCase
     end
   end
 
-  test "flags as merge candidate when target post has unresolved post note" do
+  test "flags as merge candidate when target post has unresolved post note but tries next candidate" do
     PostNote.create!(post: @target_post, author: users(:admin_user), body: "Good one")
 
     new_bundle = create_overlapping_bundle
 
     result = BundleDedupService.new(new_bundle).check!
 
-    assert result.flagged?
-    assert_equal @target_bundle.id, result.target_bundle.id
+    # Bookmarked target is flagged for admin review but iteration continues
+    # With only one candidate, falls through to no_match
+    assert result.no_match?
 
     new_bundle.reload
     assert new_bundle.merge_candidate?
     assert_equal @target_bundle.id, new_bundle.merge_candidate_bundle_id
     assert_not_nil new_bundle.merge_candidate_at
-    assert_match(/bookmarked/, new_bundle.merge_candidate_reason)
+    assert_not_nil new_bundle.merge_candidate_reason
   end
 
   test "auto-merges when target post has only resolved post notes" do
@@ -354,6 +357,7 @@ class BundleDedupServiceTest < ActiveSupport::TestCase
     assert_equal "merged", log.action
     assert_not_nil log.reason
     assert log.copied_source_ids.is_a?(Array)
+    assert_equal "source_overlap", log.confirmation_method
   end
 
   test "writes audit log on flag" do
@@ -450,7 +454,184 @@ class BundleDedupServiceTest < ActiveSupport::TestCase
     assert result.no_match?, "Should not match when all shared sources are common, got: #{result.action}"
   end
 
+  # ─── LLM confirmation tests ────────────────────────────────
+
+  test "cosine-only match calls LLM confirmation and merges on true" do
+    bundle = create_cosine_only_bundle
+
+    stub_llm_confirmation(same_story: true) do
+      result = BundleDedupService.new(bundle).check!
+
+      assert result.merged?
+      log = DedupMergeLog.last
+      assert_equal "llm_confirmed", log.confirmation_method
+    end
+  end
+
+  test "cosine-only match rejected by LLM returns no_match" do
+    bundle = create_cosine_only_bundle
+
+    stub_llm_confirmation(same_story: false) do
+      result = BundleDedupService.new(bundle).check!
+
+      assert result.no_match?
+    end
+  end
+
+  test "cosine-only match flags on LLM error" do
+    bundle = create_cosine_only_bundle
+
+    stub_llm_confirmation(error: true) do
+      result = BundleDedupService.new(bundle).check!
+
+      assert result.flagged?
+      log = DedupMergeLog.last
+      assert_equal "llm_failed_flagged", log.confirmation_method
+    end
+  end
+
+  test "source-overlap match skips LLM confirmation" do
+    new_bundle = create_overlapping_bundle
+
+    # If LLM were called, it would raise — proves LLM is not called
+    result = BundleDedupService.new(new_bundle).check!
+
+    assert result.merged?
+    log = DedupMergeLog.last
+    assert_equal "source_overlap", log.confirmation_method
+  end
+
+  # ─── Admin safety tests ──────────────────────────────────
+
+  test "flags when target post is published" do
+    @target_post.update_column(:status, "published")
+
+    new_bundle = create_overlapping_bundle
+    result = BundleDedupService.new(new_bundle).check!
+
+    assert result.flagged?
+    assert_match(/published/, result.reason)
+  end
+
+  test "flags content locked target and tries next candidate" do
+    @target_post.update_column(:generation_status, "writer_step_1_of_3")
+
+    new_bundle = create_overlapping_bundle
+    result = BundleDedupService.new(new_bundle).check!
+
+    # Flags the candidate but continues to next (no more candidates → no_match)
+    assert result.no_match?
+    new_bundle.reload
+    assert new_bundle.merge_candidate?
+  end
+
+  test "flags recently updated target and tries next candidate" do
+    @target_post.update_column(:updated_at, 5.minutes.ago)
+
+    new_bundle = create_overlapping_bundle
+    result = BundleDedupService.new(new_bundle).check!
+
+    # Flags the candidate but continues to next (no more candidates → no_match)
+    assert result.no_match?
+    new_bundle.reload
+    assert new_bundle.merge_candidate?
+  end
+
+  # ─── Display date tests ──────────────────────────────────
+
+  test "updates display date to most recent tweeted_at on merge" do
+    new_bundle = create_overlapping_bundle
+    tweeted = 10.minutes.ago
+    xpost = XPost.create!(
+      tweet_id: "test_#{SecureRandom.hex(4)}",
+      text: "Test tweet",
+      tweeted_at: tweeted,
+      author_username: "testuser",
+      content_bundle: new_bundle
+    )
+    @target_post.update_column(:display_date, 2.hours.ago)
+
+    BundleDedupService.new(new_bundle, xpost: xpost).check!
+
+    @target_post.reload
+    assert_equal tweeted.to_i, @target_post.display_date.to_i
+  end
+
+  test "does not update display date when tweeted_at is older" do
+    new_bundle = create_overlapping_bundle
+    xpost = XPost.create!(
+      tweet_id: "test_#{SecureRandom.hex(4)}",
+      text: "Test tweet",
+      tweeted_at: 3.hours.ago,
+      author_username: "testuser",
+      content_bundle: new_bundle
+    )
+    recent_date = 1.hour.ago
+    @target_post.update_column(:display_date, recent_date)
+
+    BundleDedupService.new(new_bundle, xpost: xpost).check!
+
+    @target_post.reload
+    assert_equal recent_date.to_i, @target_post.display_date.to_i
+  end
+
+  # ─── Published merge validation test ─────────────────────
+
+  test "model validation prevents merging into published post bundle" do
+    @target_post.update_column(:status, "published")
+
+    source_bundle = ContentBundle.create!(
+      root_content_source: content_sources(:garry_housing_thread),
+      bundle_type: "single",
+      completeness_status: "complete",
+      published_at: 1.hour.ago
+    )
+
+    source_bundle.merged_into = @target_bundle
+    assert_not source_bundle.valid?
+    assert source_bundle.errors[:merged_into].any?
+  end
+
   private
+
+  # Helper: create a bundle with embedding similarity but no shared sources (cosine-only)
+  def create_cosine_only_bundle
+    bundle = ContentBundle.create!(
+      root_content_source: content_sources(:garry_housing_thread),
+      bundle_type: "single",
+      completeness_status: "complete",
+      published_at: 1.hour.ago
+    )
+    unique = ContentSource.create!(
+      source_url: "https://example.com/different-#{SecureRandom.hex(4)}",
+      source_type: "article",
+      crawl_status: "complete"
+    )
+    ContentBundleItem.create!(content_bundle: bundle, content_source: unique, role: "linked_article", position: 1)
+
+    # Generate embeddings for both bundles (small random vectors for testing)
+    embedding = Array.new(1536) { rand(-1.0..1.0) }
+    bundle.update!(embedding: embedding)
+    @target_bundle.update!(embedding: embedding)  # Same embedding = cosine distance ≈ 0
+    bundle
+  end
+
+  # Stub LLM confirmation for cosine-only match tests
+  def stub_llm_confirmation(same_story: nil, error: false)
+    if error
+      LlmClient.any_instance.stubs(:chat).raises(Faraday::TimeoutError.new("timeout"))
+    else
+      response = {
+        tool_use: [{
+          input: { same_story: same_story, reasoning: "test" }
+        }]
+      }
+      LlmClient.any_instance.stubs(:chat).returns(response)
+    end
+    yield
+  ensure
+    LlmClient.any_instance.unstub(:chat)
+  end
 
   # Helper: create a bundle that shares both @article_source and @article_source_2
   # with @target_bundle — meets min_shared_sources: 2
