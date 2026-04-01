@@ -37,7 +37,13 @@ class PostsController < ApplicationController
 
   def show
     # Find by slug or permaslug (supports old URLs after regeneration)
+    # Preload associations used by OG meta tags (rendered outside the cache
+    # block on every request, even cache hits).
     @post = Post.find_by_slug_or_permaslug(params[:id])
+    ActiveRecord::Associations::Preloader.new(
+      records: [@post].compact,
+      associations: [:featured_content_media, :channels, { post_authors: :user }]
+    ).call
 
     # 404 if not found or unauthorized
     # published and hidden posts are publicly accessible by URL
@@ -100,10 +106,12 @@ class PostsController < ApplicationController
     ActiveRecord::Associations::Preloader.new(
       records: [@post],
       associations: [
+        :channels,
         { featured_content_media: :content_source },
         { content_bundle: { content_bundle_items: :content_source } },
         { associated_bundles: { content_bundle_items: :content_source } },
-        { post_authors: :user }
+        { post_authors: :user },
+        { article_idea: :user }
       ]
     ).call
   end
