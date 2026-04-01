@@ -20,18 +20,18 @@
 #     ├─ No candidate above threshold? → :no_match
 #     │
 #     ├─ For each candidate (best score first):
+#     │   ├─ Admin safety check (BEFORE LLM — don't waste API calls):
+#     │   │   ├─ Published? → :flagged (HARD RULE)
+#     │   │   ├─ Bookmarked? → :flagged
+#     │   │   ├─ content_locked? → :flagged
+#     │   │   ├─ updated < 30 min → :flagged
+#     │   │   └─ Clear → continue
+#     │   │
 #     │   ├─ Cosine-only match (no shared sources)?
 #     │   │   └─ LLM confirmation: "Same specific story/event?"
 #     │   │       ├─ No → try next candidate
 #     │   │       ├─ Error → :flagged (admin review)
 #     │   │       └─ Yes → continue
-#     │   │
-#     │   ├─ Admin safety check:
-#     │   │   ├─ Published? → :flagged (HARD RULE)
-#     │   │   ├─ Bookmarked? → :flagged
-#     │   │   ├─ content_locked? → :flagged
-#     │   │   ├─ updated < 30 min → :flagged
-#     │   │   └─ Clear → auto-merge
 #     │   │
 #     │   └─ merge_into! (copy items, update display_date, queue PostReingestJob)
 #     │
@@ -107,22 +107,7 @@ class BundleDedupService
 
       ilog "Dedup: evaluating ContentBundle##{target_bundle.id} (score: #{candidate_info[:score].round(3)}, #{reason})"
 
-      # Step 4a: Cosine-primary match (overlap threshold not met) requires LLM confirmation
-      unless candidate_info[:meets_overlap]
-        confirmed = llm_confirm_same_story(@bundle, target_bundle)
-        if confirmed == :error
-          @last_confirmation_method = "llm_failed_flagged"
-          flag_as_merge_candidate!(target_bundle, reason, candidate_info[:score])
-          return Result.new(action: :flagged, target_bundle: target_bundle,
-                           reason: "LLM confirmation failed, flagged for review. #{reason}")
-        elsif !confirmed
-          ilog "Dedup: LLM rejected cosine-only match with ContentBundle##{target_bundle.id}"
-          next
-        end
-        @last_confirmation_method = "llm_confirmed"
-      end
-
-      # Step 4b: Admin safety check
+      # Step 4a: Admin safety check (BEFORE LLM — don't waste API calls on candidates we'll flag anyway)
       target_post = target_bundle.post
       if target_post
         # Published posts are a hard stop — NEVER auto-merge, flag and return
@@ -137,6 +122,21 @@ class BundleDedupService
           ilog "Dedup: flagged ContentBundle##{target_bundle.id} (admin safety: editing), trying next candidate"
           next
         end
+      end
+
+      # Step 4b: Cosine-primary match (overlap threshold not met) requires LLM confirmation
+      unless candidate_info[:meets_overlap]
+        confirmed = llm_confirm_same_story(@bundle, target_bundle)
+        if confirmed == :error
+          @last_confirmation_method = "llm_failed_flagged"
+          flag_as_merge_candidate!(target_bundle, reason, candidate_info[:score])
+          return Result.new(action: :flagged, target_bundle: target_bundle,
+                           reason: "LLM confirmation failed, flagged for review. #{reason}")
+        elsif !confirmed
+          ilog "Dedup: LLM rejected cosine-only match with ContentBundle##{target_bundle.id}"
+          next
+        end
+        @last_confirmation_method = "llm_confirmed"
       end
 
       # Step 4c: Auto-merge
@@ -303,7 +303,7 @@ class BundleDedupService
         current_display = target_bundle.post.display_date
         new_date = @xpost.tweeted_at
         if current_display.nil? || new_date > current_display
-          target_bundle.post.update!(display_date: new_date)
+          target_bundle.post.update_column(:display_date, new_date)
           ilog "Dedup: updated display date to #{new_date}"
         end
       end

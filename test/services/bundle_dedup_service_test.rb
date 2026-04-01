@@ -537,6 +537,61 @@ class BundleDedupServiceTest < ActiveSupport::TestCase
     assert new_bundle.merge_candidate?
   end
 
+  # ─── Bug fix regression tests ────────────────────────────
+
+  test "cosine-only match with published target flags without calling LLM" do
+    @target_post.update_column(:status, "published")
+    bundle = create_cosine_only_bundle
+
+    # If LLM were called, it would raise — proves admin safety runs first
+    LlmClient.any_instance.stubs(:chat).raises("LLM should not be called for published targets")
+
+    result = BundleDedupService.new(bundle).check!
+
+    assert result.flagged?, "Should flag published target without calling LLM, got: #{result.action}"
+    assert_match(/published/, result.reason)
+  ensure
+    LlmClient.any_instance.unstub(:chat)
+  end
+
+  test "cosine-only match with admin-editing target flags without calling LLM" do
+    @target_post.update_column(:updated_at, 5.minutes.ago)
+    bundle = create_cosine_only_bundle
+
+    # If LLM were called, it would raise — proves admin safety runs first
+    LlmClient.any_instance.stubs(:chat).raises("LLM should not be called for admin-editing targets")
+
+    result = BundleDedupService.new(bundle).check!
+
+    # Editing target is flagged but iteration continues (no more candidates → no_match)
+    assert result.no_match?
+    bundle.reload
+    assert bundle.merge_candidate?, "Should flag as merge candidate"
+  ensure
+    LlmClient.any_instance.unstub(:chat)
+  end
+
+  test "display_date update_column does not touch updated_at" do
+    new_bundle = create_overlapping_bundle
+    tweeted = 10.minutes.ago
+    xpost = XPost.create!(
+      tweet_id: "test_#{SecureRandom.hex(4)}",
+      text: "Test tweet",
+      tweeted_at: tweeted,
+      author_username: "testuser",
+      content_bundle: new_bundle
+    )
+    @target_post.update_column(:display_date, 2.hours.ago)
+    updated_at_before = @target_post.updated_at
+
+    BundleDedupService.new(new_bundle, xpost: xpost).check!
+
+    @target_post.reload
+    assert_equal tweeted.to_i, @target_post.display_date.to_i
+    assert_equal updated_at_before.to_i, @target_post.updated_at.to_i,
+      "update_column should not touch updated_at"
+  end
+
   # ─── Display date tests ──────────────────────────────────
 
   test "updates display date to most recent tweeted_at on merge" do

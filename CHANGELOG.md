@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.5.1] - 2026-04-01
+
+### Fixed
+- **Published posts now always flagged for cosine-only dedup matches** — Admin safety check runs before LLM confirmation, so published targets get flagged even when the LLM would have rejected the match. Saves an API call and enforces the "published posts always flagged" invariant.
+- **Display date updates no longer block future merges** — Changed `update!` to `update_column` for display_date so `updated_at` isn't touched, preventing `admin_is_editing?` from falsely blocking merges for 30 minutes.
+
 ## [1.28.5.0] - 2026-03-31
 
 ### Added
