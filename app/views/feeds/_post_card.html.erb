@@ -15,7 +15,7 @@
   <% end %>
   <div class="p-6">
     <div class="flex flex-wrap items-center gap-2 mb-2">
-      <% post.channels.limit(2).each do |channel| %>
+      <% post.channels.first(2).each do |channel| %>
         <span class="inline-flex items-center px-2 py-1 text-xs font-medium text-bridge bg-bridge/10 rounded">
           <%= channel.display_name %>
         </span>

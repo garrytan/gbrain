@@ -4,7 +4,7 @@ class PostsController < ApplicationController
   before_action :require_admin, only: [:drafts]
 
   def index
-    posts = Post.published.newest_first.includes(:author, :channels, :featured_content_media, post_authors: :user)
+    posts = Post.published.newest_first.includes(:author, :channels, :featured_content_media, :rich_text_content, post_authors: :user)
 
     # Filter by channel if specified
     if params[:channel].present?
