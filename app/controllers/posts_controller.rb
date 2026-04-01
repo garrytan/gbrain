@@ -4,7 +4,7 @@ class PostsController < ApplicationController
   before_action :require_admin, only: [:drafts]
 
   def index
-    posts = Post.published.newest_first.includes(:author, :channels, post_authors: :user)
+    posts = Post.published.newest_first.includes(:author, :channels, :featured_content_media, post_authors: :user)
 
     # Filter by channel if specified
     if params[:channel].present?
@@ -18,7 +18,7 @@ class PostsController < ApplicationController
   end
 
   def drafts
-    posts = Post.pending_review.newest_first.includes(:author, :channels, post_authors: :user)
+    posts = Post.pending_review.newest_first.includes(:author, :channels, :featured_content_media, post_authors: :user)
 
     @pagy, @posts = pagy(posts, limit: 20)
   end
@@ -27,7 +27,7 @@ class PostsController < ApplicationController
     respond_to do |format|
       format.rss do
         cached = Rails.cache.fetch(Post::FEED_CACHE_KEY) do
-          @posts = Post.feed_eligible.newest_first.includes(:author, :primary_permaslug, post_authors: :user).limit(25)
+          @posts = Post.feed_eligible.newest_first.includes(:author, :primary_permaslug, :featured_content_media, post_authors: :user).limit(25)
           render_to_string(layout: false)
         end
         render plain: cached, content_type: "application/rss+xml"
