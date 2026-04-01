@@ -30,7 +30,7 @@
           </div>
 
           <%# Show up to 4 recent posts for this channel %>
-          <% recent_posts = channel.posts.published.newest_first.limit(4) %>
+          <% recent_posts = @recent_posts_by_channel[channel.id] || [] %>
           <% if recent_posts.any? %>
             <div class="mt-4 grid gap-4 grid-cols-2 lg:grid-cols-4">
               <% recent_posts.each do |post| %>
