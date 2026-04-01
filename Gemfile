@@ -9,6 +9,8 @@ gem "pg", "~> 1.1"
 gem "activerecord-clean-db-structure"  # Deterministic structure.sql output (column ordering, schema_migrations)
 # Use the Puma web server [https://github.com/puma/puma]
 gem "puma", ">= 5.0"
+# Use the Falcon web server in production [https://github.com/socketry/falcon]
+gem "falcon"
 # Use JavaScript with ESM import maps [https://github.com/rails/importmap-rails]
 gem "importmap-rails"
 # Bundle JavaScript with esbuild [https://github.com/rails/jsbundling-rails]

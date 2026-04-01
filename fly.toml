@@ -26,7 +26,7 @@ kill_signal = 'SIGTERM'
 kill_timeout = 2760
 
 [processes]
-  web = 'bin/rails server -b 0.0.0.0 -p 3000'
+  web = 'bundle exec falcon serve -b http://0.0.0.0:3000 --count 2 --no-restart'
   worker = 'bin/rails solid_queue:start'
 
 # Auto-restart worker if it exits (OOM, crash, etc.)
@@ -50,8 +50,8 @@ kill_timeout = 2760
 
   [services.concurrency]
     type = 'connections'
-    hard_limit = 50
-    soft_limit = 40
+    hard_limit = 250
+    soft_limit = 200
 
   [[services.http_checks]]
     interval = '10s'

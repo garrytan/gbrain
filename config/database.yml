@@ -15,11 +15,12 @@
 default: &default
   adapter: postgis
   encoding: unicode
-  # Pool sized for performance-2x (2 CPU, 4GB) on Fly.io with managed Postgres (max_connections=200).
-  # 3 web + 2 worker machines, each opens pools to primary/queue/cache/cable databases.
-  # Actual usage: ~90/200 connections. Queue DB uses pool=30 (see production section).
+  # Pool sized for Falcon fiber-based server on Fly.io with managed Postgres (max_connections=200).
+  # Falcon uses fibers for concurrency — more concurrent requests than Puma threads, but most
+  # fibers aren't hitting the DB simultaneously. Pool 30 per process handles typical concurrency.
+  # 2 web forks × 30 pool = 60 connections per web VM. Total usage ~120/200 with workers.
   # Tune via DB_POOL env var (primary/cache/cable) or QUEUE_DB_POOL (queue).
-  pool: <%= ENV.fetch("DB_POOL") { 25 } %>
+  pool: <%= ENV.fetch("DB_POOL") { 30 } %>
 
 
 development:
