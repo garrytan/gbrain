@@ -20,6 +20,8 @@ class Rack::Attack
   # Allowlist overrides blocks. Fail-open on any error (site stays up).
   blocklist("blocked_ip") do |req|
     ip = real_ip(req)
+    # DEBUG: temporary logging to diagnose IP blocking (remove after fix confirmed)
+    Rails.logger.info("[Rack::Attack:DEBUG] real_ip=#{ip} fly_header=#{req.get_header('HTTP_FLY_CLIENT_IP')} req.ip=#{req.ip} path=#{req.path}")
     if (block_match = IpBlock.match_block(ip))
       IpBlock::HitCounter.increment(block_match.id, ip: ip, user_agent: req.user_agent, path: req.path)
       Rails.logger.info("[Rack::Attack] Blocked #{ip} matching #{block_match.ip_cidr} — #{req.request_method} #{req.path}")
