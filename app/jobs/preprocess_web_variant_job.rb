@@ -1,5 +1,5 @@
 # Pre-generates image variants for a ContentMedia photo:
-#   - web (1200px, format-preserving) — for hero images and post detail
+#   - web (1200px, WebP) — for hero images and post detail
 #   - card (400px, JPEG) — for homepage cards, thumbnails, and emails
 #
 # Queued automatically when a file is attached to a ContentMedia photo record

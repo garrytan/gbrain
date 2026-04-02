@@ -706,8 +706,7 @@ class ContentMedia < ApplicationRecord
   #   JPEG: lossy quality 0-100 (80 = good balance, typically 150-300KB at 1200px)
   #   PNG:  two-digit number — tens=zlib level, ones=filter (95 = level 9, adaptive filter 5)
   def web_variant_transforms
-    quality = (attached_file.content_type == "image/png") ? 95 : 80
-    { resize_to_limit: [1200, 1200], quality: quality }
+    { resize_to_limit: [1200, 1200], format: :webp, quality: 80 }
   end
 
   # 400px JPEG card variant — used for homepage cards, thumbnails, and emails.

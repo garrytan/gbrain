@@ -421,7 +421,7 @@ class ContentMediaProcessingTest < ActiveSupport::TestCase
   # Web-Optimized Variants
   # ─────────────────────────────────────────────────────────
 
-  test "web_variant_transforms returns quality 80 for JPEG" do
+  test "web_variant_transforms converts JPEG to WebP at quality 80" do
     media = ContentMedia.create!(
       content_source: @source,
       media_type: :photo,
@@ -436,10 +436,10 @@ class ContentMediaProcessingTest < ActiveSupport::TestCase
     )
 
     transforms = media.send(:web_variant_transforms)
-    assert_equal({ resize_to_limit: [1200, 1200], quality: 80 }, transforms)
+    assert_equal({ resize_to_limit: [1200, 1200], format: :webp, quality: 80 }, transforms)
   end
 
-  test "web_variant_transforms returns quality 95 for PNG" do
+  test "web_variant_transforms converts PNG to WebP at quality 80" do
     media = ContentMedia.create!(
       content_source: @source,
       media_type: :photo,
@@ -454,10 +454,10 @@ class ContentMediaProcessingTest < ActiveSupport::TestCase
     )
 
     transforms = media.send(:web_variant_transforms)
-    assert_equal({ resize_to_limit: [1200, 1200], quality: 95 }, transforms)
+    assert_equal({ resize_to_limit: [1200, 1200], format: :webp, quality: 80 }, transforms)
   end
 
-  test "web_variant_transforms returns quality 80 for WebP" do
+  test "web_variant_transforms keeps WebP as WebP at quality 80" do
     media = ContentMedia.create!(
       content_source: @source,
       media_type: :photo,
@@ -472,7 +472,7 @@ class ContentMediaProcessingTest < ActiveSupport::TestCase
     )
 
     transforms = media.send(:web_variant_transforms)
-    assert_equal({ resize_to_limit: [1200, 1200], quality: 80 }, transforms)
+    assert_equal({ resize_to_limit: [1200, 1200], format: :webp, quality: 80 }, transforms)
   end
 
   # ─────────────────────────────────────────────────────────
