@@ -2,14 +2,12 @@
 <%# Entire card is clickable via CSS overlay on the headline link %>
 <article class="latest-lead-card group relative">
   <%= render "pages/homepage/admin_pin_button", post: post %>
-  <% image_url = post_featured_image_url(post, variant: :card) %>
-  <% srcset = post_featured_image_srcset(post) %>
-  <% if image_url %>
+  <%= with_post_card_image(post) do |image_url| %>
     <div class="overflow-hidden rounded-lg mb-2">
       <%= link_to post_path(post), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
         <% media = post.featured_content_media %>
         <%= image_tag image_url,
-            srcset: srcset,
+            srcset: post_featured_image_srcset(post),
             sizes: "(max-width: 768px) 100vw, 400px",
             width: media&.metadata&.dig("width"),
             height: media&.metadata&.dig("height"),

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { Application } from "@hotwired/stimulus"
-import EditorToolbarController from "./editor_toolbar_controller"
+import EditorToolbarController from "controllers/editor_toolbar_controller"
 
 // Mock localStorage (jsdom's implementation is incomplete)
 const store = {}

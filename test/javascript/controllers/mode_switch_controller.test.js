@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest"
 import { Application } from "@hotwired/stimulus"
-import ModeSwitchController from "./mode_switch_controller"
+import ModeSwitchController from "controllers/mode_switch_controller"
 
 describe("ModeSwitchController", () => {
   let application

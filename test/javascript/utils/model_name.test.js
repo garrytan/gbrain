@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest"
-import { shortModelName } from "./model_name"
+import { shortModelName } from "utils/model_name"
 
 describe("shortModelName", () => {
   it("shortens claude model names", () => {

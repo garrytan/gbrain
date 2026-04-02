@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest"
-import { normalize, wordTrigrams, containmentSimilarity, detectCopyPaste, COPY_PASTE_MESSAGE } from "./copy_paste_detector"
+import { normalize, wordTrigrams, containmentSimilarity, detectCopyPaste, COPY_PASTE_MESSAGE } from "lib/copy_paste_detector"
 
 // ── Garry's example answers (same as Membership::EXAMPLE_ANSWERS) ──
 

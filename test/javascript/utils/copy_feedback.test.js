@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest"
-import { copyWithFeedback } from "./copy_feedback"
+import { copyWithFeedback } from "utils/copy_feedback"
 
 describe("copyWithFeedback", () => {
   it("copies text to clipboard and shows feedback", async () => {

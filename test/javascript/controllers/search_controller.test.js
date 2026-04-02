@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest"
 import { Application } from "@hotwired/stimulus"
-import SearchController from "./search_controller"
+import SearchController from "controllers/search_controller"
 
 function tick() {
   return new Promise(resolve => setTimeout(resolve, 0))

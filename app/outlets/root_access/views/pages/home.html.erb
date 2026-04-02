@@ -34,8 +34,7 @@
         <div class="ra-section-label">Most Read</div>
         <% @preview_posts.first(8).each do |post| %>
           <article class="ra-card group relative flex gap-3 items-start py-3" style="border-bottom: 1px solid var(--ra-border-subtle);">
-            <% image_url = post_featured_image_url(post, variant: :thumb) %>
-            <% if image_url %>
+            <%= with_post_card_image(post) do |image_url| %>
               <div class="flex-shrink-0 w-[80px] h-[56px] overflow-hidden rounded">
                 <%= link_to post_path(post), data: { turbo_frame: "_top" }, tabindex: "-1" do %>
                   <%= image_tag image_url, class: "ra-img w-full h-full object-cover", alt: "" %>
@@ -60,8 +59,7 @@
       <div>
         <% if @hero_post %>
           <article class="ra-card group relative mb-8">
-            <% image_url = post_featured_image_url(@hero_post, variant: :hero) %>
-            <% if image_url %>
+            <%= with_post_hero_image(@hero_post) do |image_url| %>
               <div class="overflow-hidden rounded-lg mb-4">
                 <%= link_to post_path(@hero_post), data: { turbo_frame: "_top" }, tabindex: "-1" do %>
                   <%= image_tag image_url,
@@ -101,8 +99,7 @@
           <div class="grid grid-cols-2 gap-6">
             <% featured_all.first(4).each do |post| %>
               <article class="ra-card group relative p-3 -m-3 rounded-lg">
-                <% image_url = post_featured_image_url(post, variant: :card) %>
-                <% if image_url %>
+                <%= with_post_card_image(post) do |image_url| %>
                   <div class="overflow-hidden rounded-md mb-3">
                     <%= link_to post_path(post), data: { turbo_frame: "_top" }, tabindex: "-1" do %>
                       <%= image_tag image_url, class: "ra-img w-full aspect-[3/2] object-cover", alt: "" %>
@@ -133,8 +130,7 @@
 
         <% if @latest_lead %>
           <article class="ra-card group relative mb-4">
-            <% image_url = post_featured_image_url(@latest_lead, variant: :card) %>
-            <% if image_url %>
+            <%= with_post_card_image(@latest_lead) do |image_url| %>
               <div class="overflow-hidden rounded-md mb-2">
                 <%= link_to post_path(@latest_lead), data: { turbo_frame: "_top" }, tabindex: "-1" do %>
                   <%= image_tag image_url, class: "ra-img w-full aspect-[3/2] object-cover", alt: "" %>
@@ -168,8 +164,7 @@
     <div class="lg:hidden space-y-8">
       <% if @hero_post %>
         <article class="ra-card group relative">
-          <% image_url = post_featured_image_url(@hero_post, variant: :hero) %>
-          <% if image_url %>
+          <%= with_post_hero_image(@hero_post) do |image_url| %>
             <div class="overflow-hidden rounded-lg mb-3">
               <%= link_to post_path(@hero_post), data: { turbo_frame: "_top" }, tabindex: "-1" do %>
                 <%= image_tag image_url, class: "w-full aspect-[16/9] object-cover", alt: @hero_post.title, fetchpriority: "high" %>

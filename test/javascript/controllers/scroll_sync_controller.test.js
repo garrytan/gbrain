@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
-import EditorToolbarController from "./editor_toolbar_controller"
+import EditorToolbarController from "controllers/editor_toolbar_controller"
 
 // Builds a controller with mocked scroll geometry.
 // Editor sections are compact (like form fields), preview sections are tall (like rendered content).

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { Application } from "@hotwired/stimulus"
-import MediaGridController from "./media_grid_controller"
+import MediaGridController from "controllers/media_grid_controller"
 
 // ─── localStorage mock (pattern from auto_save_post_controller.test.js) ───
 

@@ -9,7 +9,7 @@ vi.mock("lib/name_gate", () => ({
   clearNameWarning: vi.fn()
 }))
 
-import MembershipFormController from "./membership_form_controller"
+import MembershipFormController from "controllers/membership_form_controller"
 import { validateName, renderNameWarning } from "lib/name_gate"
 
 const STORAGE_KEY = "garryslist_membership_draft"

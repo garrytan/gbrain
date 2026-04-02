@@ -3,8 +3,7 @@
   <%= render "pages/homepage/admin_pin_button", post: post %>
   <div class="flex gap-4">
     <%# Image on left %>
-    <% image_url = post_featured_image_url(post, variant: :card) %>
-    <% if image_url %>
+    <%= with_post_card_image(post) do |image_url| %>
       <div class="flex-shrink-0 w-28 overflow-hidden rounded">
         <%= link_to polymorphic_path(post), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
           <%= image_tag image_url,

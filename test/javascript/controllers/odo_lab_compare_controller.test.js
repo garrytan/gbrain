@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import CompareController from "./odo_lab_compare_controller"
+import CompareController from "controllers/odo_lab_compare_controller"
 
 function createCompareController() {
   const singleRunView = document.createElement("div")

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { Application } from "@hotwired/stimulus"
-import StoryComposerController from "./story_composer_controller"
+import StoryComposerController from "controllers/story_composer_controller"
 
 function buildHTML({ generateUrl = "", withQueue = true, withClusters = false } = {}) {
   const clusters = withClusters ? `

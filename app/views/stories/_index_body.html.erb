@@ -50,7 +50,7 @@
       <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
         <% @orphan_posts.limit(8).each do |post| %>
           <%= link_to post_path(post), class: "group block" do %>
-            <% if (img_url = post.featured_content_media&.display_image_url).present? %>
+            <%= with_post_card_image(post) do |img_url| %>
               <div class="aspect-[16/9] overflow-hidden rounded-lg mb-2">
                 <%= image_tag img_url, class: "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300", loading: "lazy", alt: "" %>
               </div>

@@ -1,5 +1,5 @@
 import { describe, test, expect } from "vitest"
-import { findSurroundingTag } from "./section_image_controller"
+import { findSurroundingTag } from "controllers/section_image_controller"
 
 describe("findSurroundingTag", () => {
   test("returns tag when cursor is inside {{media_suggestion_prompt:...}}", () => {

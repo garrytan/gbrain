@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest"
-import { insertAtPosition, insertAtCursor } from "./textarea_insert"
+import { insertAtPosition, insertAtCursor } from "utils/textarea_insert"
 
 function createTextarea(value = "", selectionStart = 0, selectionEnd = 0) {
   const textarea = document.createElement("textarea")

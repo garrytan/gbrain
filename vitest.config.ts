@@ -6,6 +6,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
+      controllers: path.resolve(__dirname, 'app/javascript/controllers'),
       lib: path.resolve(__dirname, 'app/javascript/lib'),
       utils: path.resolve(__dirname, 'app/javascript/utils'),
       '@rails/actioncable': path.resolve(__dirname, 'app/javascript/test_mocks/actioncable.js'),
@@ -17,9 +18,7 @@ export default defineConfig({
     setupFiles: ['./app/javascript/react/test/setup.ts'],
     include: [
       'app/javascript/react/**/*.test.{ts,tsx}',
-      'app/javascript/controllers/**/*.test.{js,ts}',
-      'app/javascript/utils/**/*.test.{js,ts}',
-      'app/javascript/lib/**/*.test.{js,ts}',
+      'test/javascript/**/*.test.{js,ts}',
     ],
   },
 });

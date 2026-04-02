@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import ModalController from "./odo_lab_modal_controller"
+import ModalController from "controllers/odo_lab_modal_controller"
 
 function createModalController() {
   // Create sample modal with form fields

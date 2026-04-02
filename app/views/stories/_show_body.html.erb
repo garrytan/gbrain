@@ -4,7 +4,8 @@
   <% post = first_story_post.post %>
 
   <%# === HERO: Full-bleed image with title overlay === %>
-  <% if (img_url = post.featured_content_media&.display_image_url).present? %>
+  <% img_url = post_featured_image_url(post, variant: :hero) %>
+  <% if img_url %>
     <div class="relative w-full overflow-hidden">
       <%= link_to post_path(post), class: "block" do %>
         <%= image_tag img_url,
@@ -53,7 +54,7 @@
         <% rest_story_posts.each do |story_post| %>
           <% post = story_post.post %>
           <article class="group relative flex flex-row gap-5">
-            <% if (img_url = post.featured_content_media&.display_image_url).present? %>
+            <%= with_post_card_image(post) do |img_url| %>
               <div class="w-[220px] flex-shrink-0 overflow-hidden rounded-lg">
                 <%= link_to post_path(post), tabindex: "-1", aria: { hidden: true } do %>
                   <%= image_tag img_url,

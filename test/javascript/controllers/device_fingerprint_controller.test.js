@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import DeviceFingerprintController from "./device_fingerprint_controller"
+import DeviceFingerprintController from "controllers/device_fingerprint_controller"
 
 describe("DeviceFingerprintController", () => {
   let controller

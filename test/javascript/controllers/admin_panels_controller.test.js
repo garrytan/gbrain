@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Application } from '@hotwired/stimulus';
-import AdminPanelsController from './admin_panels_controller';
+import AdminPanelsController from 'controllers/admin_panels_controller';
 
 // ─── localStorage mock ────────────────────────────────────────
 

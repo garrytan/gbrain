@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { validateName, renderNameWarning, clearNameWarning } from "./name_gate"
+import { validateName, renderNameWarning, clearNameWarning } from "lib/name_gate"
 
 const mockFetch = vi.fn()
 global.fetch = mockFetch

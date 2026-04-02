@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest"
 import { Application } from "@hotwired/stimulus"
-import RsvpFormController from "./rsvp_form_controller"
+import RsvpFormController from "controllers/rsvp_form_controller"
 
 let application
 

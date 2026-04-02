@@ -24,8 +24,7 @@
     </div>
 
     <%# Thumbnail on right - stretches to full card height %>
-    <% image_url = post_featured_image_url(post, variant: :thumb) %>
-    <% if image_url %>
+    <%= with_post_card_image(post) do |image_url| %>
       <div class="flex-shrink-0 w-24 self-stretch overflow-hidden rounded-r-lg">
         <%= image_tag image_url,
             class: "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300",

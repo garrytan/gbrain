@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { Application } from "@hotwired/stimulus"
-import AutoSavePostController from "./auto_save_post_controller"
+import AutoSavePostController from "controllers/auto_save_post_controller"
 
 const STORAGE_KEY = "admin_new_post_draft"
 

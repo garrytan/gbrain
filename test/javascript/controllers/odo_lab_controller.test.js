@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest"
-import OdoLabController from "./odo_lab_controller"
+import OdoLabController from "controllers/odo_lab_controller"
 
 function createController() {
   const instance = new OdoLabController()

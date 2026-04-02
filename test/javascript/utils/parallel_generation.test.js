@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { ParallelGenerator } from "./parallel_generation"
+import { ParallelGenerator } from "utils/parallel_generation"
 
 // Mock global fetch
 const mockFetch = vi.fn()

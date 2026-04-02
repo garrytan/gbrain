@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import LogController from "./odo_lab_log_controller"
+import LogController from "controllers/odo_lab_log_controller"
 
 function createLogController() {
   const logPanel = document.createElement("div")

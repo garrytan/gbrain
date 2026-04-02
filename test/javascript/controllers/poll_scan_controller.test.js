@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { Application } from "@hotwired/stimulus"
-import PollScanController from "./poll_scan_controller"
+import PollScanController from "controllers/poll_scan_controller"
 
 function tick(ms = 0) {
   return new Promise(resolve => setTimeout(resolve, ms))

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest"
-import { escapeHtml } from "./escape_html"
+import { escapeHtml } from "utils/escape_html"
 
 describe("escapeHtml", () => {
   it("escapes angle brackets", () => {

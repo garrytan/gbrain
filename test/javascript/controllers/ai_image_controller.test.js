@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { Application } from "@hotwired/stimulus"
-import AiImageController from "./ai_image_controller"
+import AiImageController from "controllers/ai_image_controller"
 
 function buildHTML() {
   return `

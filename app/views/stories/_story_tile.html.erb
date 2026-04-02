@@ -29,7 +29,7 @@
   end
 %>
 <%= link_to story_path(story), class: "group relative block overflow-hidden rounded-lg #{aspect_class} bg-earth-dark" do %>
-  <% if (img = story.featured_image_url).present? %>
+  <%= with_story_image(story, size: size) do |img| %>
     <%= image_tag img,
         class: "absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300",
         loading: "lazy",

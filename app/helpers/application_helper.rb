@@ -601,25 +601,27 @@ module ApplicationHelper
     link_to channel.display_name, posts_path(channel: channel.name), class: class_name
   end
 
-  # Returns the appropriate image URL for a post's featured image at the given variant size.
-  #   :hero       → web_url (1200px, format-preserving)
-  #   :card/:thumb → card_url (400px JPEG)
-  # Falls back to display_image_url if CDN variant is unavailable.
-  def post_featured_image_url(post, variant: :card)
-    media = post.featured_content_media
-    return nil unless media
-
-    url = case variant
-          when :hero  then media.web_url
-          when :card, :thumb then media.card_url
-          else media.display_image_url
-    end
-    url || media.display_image_url  # fallback if CDN variant returns nil
+  # Yields the card-variant (400px JPEG) image URL if the post has a featured image.
+  # Use in templates to conditionally render image HTML without assign+check boilerplate.
+  def with_post_card_image(post, &block)
+    url = post_featured_image_url(post, variant: :card)
+    capture(url, &block) if url
   end
 
-  # Returns srcset string for responsive image loading.
-  # Browser picks card (400w) or web (1200w) based on rendered size.
-  # Returns nil if media or CDN unavailable.
+  # Yields the hero-variant (1200px) image URL if the post has a featured image.
+  def with_post_hero_image(post, &block)
+    url = post_featured_image_url(post, variant: :hero)
+    capture(url, &block) if url
+  end
+
+  # Yields the image URL for a story's representative post at the appropriate size.
+  def with_story_image(story, size: :small, &block)
+    return nil unless story.representative_post
+    variant = (size == :large) ? :hero : :card
+    url = post_featured_image_url(story.representative_post, variant: variant)
+    capture(url, &block) if url
+  end
+
   def post_featured_image_srcset(post)
     media = post.featured_content_media
     return nil unless media
@@ -701,5 +703,19 @@ module ApplicationHelper
     else
       admin_datetime(event.event_date)
     end
+  end
+
+  private
+
+  def post_featured_image_url(post, variant: :card)
+    media = post.featured_content_media
+    return nil unless media
+
+    url = case variant
+          when :hero  then media.web_url
+          when :card, :thumb then media.card_url
+          else media.display_image_url
+    end
+    url || media.display_image_url
   end
 end

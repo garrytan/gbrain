@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest"
 import { Application } from "@hotwired/stimulus"
-import EvalController from "./odo_lab_eval_controller"
+import EvalController from "controllers/odo_lab_eval_controller"
 
 function setupController() {
   document.body.innerHTML = `
