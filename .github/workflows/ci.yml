@@ -126,13 +126,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/assets/builds
-          key: built-assets-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json', 'app/javascript/**') }}
+          key: built-assets-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json', 'app/javascript/**', 'app/assets/tailwind/**') }}
           restore-keys: |
             built-assets-${{ runner.os }}-
 
       - name: Build assets
         if: steps.asset-cache.outputs.cache-hit != 'true'
-        run: npm run build
+        env:
+          RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
+        run: |
+          npm run build
+          bin/rails tailwindcss:build
 
       - name: Prepare database
         env:
@@ -347,13 +351,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/assets/builds
-          key: built-assets-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json', 'app/javascript/**') }}
+          key: built-assets-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json', 'app/javascript/**', 'app/assets/tailwind/**') }}
           restore-keys: |
             built-assets-${{ runner.os }}-
 
       - name: Build assets
         if: steps.asset-cache.outputs.cache-hit != 'true'
-        run: npm run build
+        env:
+          RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
+        run: |
+          npm run build
+          bin/rails tailwindcss:build
 
       - name: Prepare database
         env:
@@ -449,7 +457,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: app/assets/builds
-          key: built-assets-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json', 'app/javascript/**') }}
+          key: built-assets-${{ runner.os }}-${{ hashFiles('package-lock.json', 'package.json', 'app/javascript/**', 'app/assets/tailwind/**') }}
           restore-keys: |
             built-assets-${{ runner.os }}-
 
