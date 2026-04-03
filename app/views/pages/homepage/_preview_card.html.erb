@@ -11,12 +11,12 @@
       <%# Category (hidden in compact mode) %>
       <% if !compact && post.channels.any? %>
         <div class="mb-1" style="line-height: 1.05;">
-          <%= post_category_link(post, class_name: "text-[11px] font-medium text-bridge hover:text-bridge-dark") %>
+          <%= post_category_link(post, class_name: "text-xs font-medium text-bridge hover:text-bridge-dark truncate block") %>
         </div>
       <% end %>
 
       <%# Headline %>
-      <h3 class="font-display font-normal text-earth-dark leading-tight" style="font-size: <%= compact ? '12px' : '14px' %>;">
+      <h3 class="font-display font-normal text-earth-dark leading-tight" style="font-size: 14px;">
         <%= link_to post.title, post_path(post),
             class: "hover:text-earth after:absolute after:inset-0 after:z-10",
             data: { turbo_frame: "_top" } %>

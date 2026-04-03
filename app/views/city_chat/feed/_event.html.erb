@@ -6,7 +6,7 @@
     <div class="border border-fog-dark rounded-lg px-4 py-3">
       <div class="flex items-center justify-between">
         <div>
-          <span class="text-xs text-water tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
+          <span class="text-xs text-hills tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
           <p class="text-sm font-semibold text-earth-dark mt-0.5"><%= event.body %></p>
           <% if event.moved_by.present? %>
             <p class="text-xs text-hills mt-0.5">Moved by <%= event.moved_by.name %><%= ", seconded by #{event.seconded_by.name}" if event.seconded_by.present? %></p>
@@ -42,7 +42,7 @@
 <% elsif event.off_camera? %>
   <div class="px-4 py-3">
     <div class="border-l-2 border-bridge/40 pl-3">
-      <span class="text-xs text-water tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
+      <span class="text-xs text-hills tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
       <span class="text-xs text-bridge font-medium ml-1">off-camera</span>
       <p class="text-sm text-earth mt-0.5"><%= event.body %></p>
     </div>
@@ -51,7 +51,7 @@
 <% elsif person&.photo_url.present? %>
   <%# Speech / public comment with avatar %>
   <div class="px-4 py-3">
-    <span class="text-xs text-water tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
+    <span class="text-xs text-hills tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
     <div class="flex items-start gap-2.5 mt-1">
       <%= link_to candidate_path(person.slug), class: "flex-shrink-0" do %>
         <img src="<%= person.photo_url %>" class="w-8 h-8 rounded-full" />
@@ -70,14 +70,14 @@
 <% elsif person.present? %>
   <%# Speaker without avatar (staff, public) %>
   <div class="px-4 py-3">
-    <span class="text-xs text-water tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
+    <span class="text-xs text-hills tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
     <p class="text-sm text-earth mt-0.5"><strong class="font-semibold text-earth-dark"><%= person.name %></strong> <span class="text-hills">(<%= event.speaker_role %>)</span> — <%= event.body %></p>
   </div>
 
 <% else %>
   <%# Procedural / no speaker %>
   <div class="px-4 py-3">
-    <span class="text-xs text-water tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
+    <span class="text-xs text-hills tabular-nums"><%= event.occurred_at&.strftime("%-l:%M") %></span>
     <p class="text-sm text-hills mt-0.5"><%= event.body %></p>
   </div>
 <% end %>

@@ -17,17 +17,16 @@
       </div>
     <% end %>
 
-    <%# Text content - negative margin pulls text flush with image top %>
-    <div class="flex-1 min-w-0" style="margin-top: -6px;">
+    <div class="flex-1 min-w-0">
       <%# Category %>
       <% if post.channels.any? %>
-        <div class="relative z-20">
-          <%= post_category_link(post, class_name: "text-[10px] font-medium text-bridge hover:text-bridge-dark leading-none") %>
+        <div class="relative z-20 mb-1">
+          <%= post_category_link(post, class_name: "text-sm font-medium text-bridge hover:text-bridge-dark leading-none truncate block") %>
         </div>
       <% end %>
 
       <%# Headline — overlay link makes entire item clickable %>
-      <h3 class="font-display text-sm font-normal text-earth-dark leading-tight group-hover:text-earth transition-colors -mt-1">
+      <h3 class="font-display text-sm font-normal text-earth-dark leading-tight group-hover:text-earth transition-colors line-clamp-2">
         <%= link_to post.title, post_path(post), class: "after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
       </h3>
     </div>

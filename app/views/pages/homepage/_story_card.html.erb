@@ -27,7 +27,7 @@
       <% if story.channels.any? %>
         <div class="flex gap-1 mt-1">
           <% story.channels.first(2).each do |ch| %>
-            <span class="text-[10px] text-fog-dark"><%= ch.name %></span>
+            <span class="text-xs text-hills truncate"><%= ch.name %></span>
           <% end %>
         </div>
       <% end %>
