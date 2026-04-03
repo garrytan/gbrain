@@ -1,0 +1,1 @@
+/Users/garrytan/conductor/workspaces/garryslist/lahore/.claude/skills/gstack/design-consultation/SKILL.md

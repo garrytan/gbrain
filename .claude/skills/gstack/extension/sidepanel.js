@@ -209,6 +209,10 @@ function handleAgentEvent(entry) {
   }
 
   if (entry.type === 'agent_error') {
+    // Suppress timeout errors that fire after agent_done (cleanup noise)
+    if (entry.error && entry.error.includes('Timed out') && !agentContainer) {
+      return;
+    }
     const thinking = document.getElementById('agent-thinking');
     if (thinking) thinking.remove();
     updateStopButton(false);
@@ -402,19 +406,13 @@ async function pollChat() {
     }
 
     // Clean up orphaned thinking indicators after replay.
+    // Only show "(session ended)" if there's actually a thinking spinner
+    // to clean up (not on every idle poll, which would spam the chat).
     const thinking = document.getElementById('agent-thinking');
     if (thinking && data.agentStatus !== 'processing') {
       thinking.remove();
-      if (agentContainer) {
-        const notice = document.createElement('div');
-        notice.className = 'agent-text';
-        notice.style.color = 'var(--text-meta)';
-        notice.style.fontStyle = 'italic';
-        notice.textContent = '(session ended)';
-        agentContainer.appendChild(notice);
-        agentContainer = null;
-        agentTextEl = null;
-      }
+      agentContainer = null;
+      agentTextEl = null;
     }
 
     // Show/hide stop button based on agent status
@@ -597,6 +595,11 @@ document.getElementById('clear-chat').addEventListener('click', async () => {
       <p>Send a message to Claude Code.</p>
       <p class="muted">Your agent will see it and act on it.</p>
     </div>`;
+});
+
+// ─── Reload Sidebar ─────────────────────────────────────────────
+document.getElementById('reload-sidebar').addEventListener('click', () => {
+  location.reload();
 });
 
 // ─── Debug Tabs ─────────────────────────────────────────────────
@@ -1379,24 +1382,102 @@ document.getElementById('conn-reconnect').addEventListener('click', () => {
 });
 
 document.getElementById('conn-copy').addEventListener('click', () => {
-  navigator.clipboard.writeText('/connect-chrome').then(() => {
+  navigator.clipboard.writeText('/open-gstack-browser').then(() => {
     const btn = document.getElementById('conn-copy');
     btn.textContent = 'copied!';
-    setTimeout(() => { btn.textContent = '/connect-chrome'; }, 2000);
+    setTimeout(() => { btn.textContent = '/open-gstack-browser'; }, 2000);
   });
 });
 
-// Try to connect immediately, retry every 2s until connected
-function tryConnect() {
-  chrome.runtime.sendMessage({ type: 'getPort' }, (resp) => {
-    if (resp && resp.port && resp.connected) {
-      const url = `http://127.0.0.1:${resp.port}`;
-      // Token arrives via health broadcast from background.js
-      updateConnection(url, null);
-    } else {
-      setTimeout(tryConnect, 2000);
-    }
+// Try to connect immediately, retry every 2s until connected.
+// Show exactly what's happening at each step so the user is never
+// staring at a blank "Connecting..." with no info.
+let connectAttempts = 0;
+function setLoadingStatus(msg, debug) {
+  const status = document.getElementById('loading-status');
+  const dbg = document.getElementById('loading-debug');
+  if (status) status.textContent = msg;
+  if (dbg && debug !== undefined) dbg.textContent = debug;
+}
+
+async function tryConnect() {
+  connectAttempts++;
+  setLoadingStatus(
+    `Looking for browse server... (attempt ${connectAttempts})`,
+    `Asking background.js for server port...`
+  );
+
+  // Step 1: Ask background for the port
+  const resp = await new Promise(resolve => {
+    chrome.runtime.sendMessage({ type: 'getPort' }, (r) => {
+      if (chrome.runtime.lastError) {
+        resolve({ error: chrome.runtime.lastError.message });
+      } else {
+        resolve(r || {});
+      }
+    });
   });
+
+  if (resp.error) {
+    setLoadingStatus(
+      `Extension error (attempt ${connectAttempts})`,
+      `chrome.runtime.sendMessage failed:\n${resp.error}`
+    );
+    setTimeout(tryConnect, 2000);
+    return;
+  }
+
+  const port = resp.port || 34567;
+
+  // Step 2: If background says connected + has token, use that
+  if (resp.port && resp.connected && resp.token) {
+    setLoadingStatus(
+      `Server found on port ${port}, connecting...`,
+      `token: yes\nStarting SSE + chat polling...`
+    );
+    updateConnection(`http://127.0.0.1:${port}`, resp.token);
+    return;
+  }
+
+  // Step 3: Background not connected yet. Try hitting /health directly.
+  // This bypasses the background.js health poll timing gap.
+  setLoadingStatus(
+    `Checking server directly... (attempt ${connectAttempts})`,
+    `port: ${port}\nbackground connected: ${resp.connected || false}\nTrying GET http://127.0.0.1:${port}/health ...`
+  );
+
+  try {
+    const healthResp = await fetch(`http://127.0.0.1:${port}/health`, {
+      signal: AbortSignal.timeout(2000)
+    });
+    if (healthResp.ok) {
+      const data = await healthResp.json();
+      if (data.status === 'healthy' && data.token) {
+        setLoadingStatus(
+          `Server healthy on port ${port}, connecting...`,
+          `token: yes (from /health)\nStarting SSE + chat polling...`
+        );
+        updateConnection(`http://127.0.0.1:${port}`, data.token);
+        return;
+      }
+      setLoadingStatus(
+        `Server responded but not healthy (attempt ${connectAttempts})`,
+        `status: ${data.status}\ntoken: ${data.token ? 'yes' : 'no'}`
+      );
+    } else {
+      setLoadingStatus(
+        `Server returned ${healthResp.status} (attempt ${connectAttempts})`,
+        `GET /health → ${healthResp.status} ${healthResp.statusText}`
+      );
+    }
+  } catch (e) {
+    setLoadingStatus(
+      `Server not reachable on port ${port} (attempt ${connectAttempts})`,
+      `GET /health failed: ${e.message}\n\nThe browse server may still be starting.\nRun /open-gstack-browser in Claude Code.`
+    );
+  }
+
+  setTimeout(tryConnect, 2000);
 }
 tryConnect();
 
