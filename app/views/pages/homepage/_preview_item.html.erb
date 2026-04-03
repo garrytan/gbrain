@@ -8,7 +8,11 @@
         <%= link_to post_path(post), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
           <%= image_tag image_url,
               class: "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300",
-              alt: "" %>
+              alt: post.title,
+              loading: "lazy",
+              decoding: "async",
+              width: 80,
+              height: 64 %>
         <% end %>
       </div>
     <% end %>
