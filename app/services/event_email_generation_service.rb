@@ -106,6 +106,7 @@ class EventEmailGenerationService
         .includes(:membership)
         .where.not(email_address: [nil, ""])
         .where.not(id: already_sent_ids)
+        .where(member_of_press: false)
 
       # Pre-filter bounced emails (context builder also checks, but this avoids creating dead records)
       bounced = EmailEvent.bounced.select(:email_address).distinct
@@ -132,6 +133,7 @@ class EventEmailGenerationService
         .pluck(:user_id)
 
       event.event_invitations
+        .joins(:user).where(users: { member_of_press: false })
         .includes(:user)
         .where.not(user_id: already_sent_user_ids)
         .map(&:user)
@@ -141,6 +143,7 @@ class EventEmailGenerationService
       # Invited users still awaiting reply
       event.event_invitations
         .awaiting_reply
+        .joins(:user).where(users: { member_of_press: false })
         .includes(:user)
         .map(&:user)
         .compact
@@ -158,6 +161,7 @@ class EventEmailGenerationService
 
       event.event_invitations
         .confirmed
+        .joins(:user).where(users: { member_of_press: false })
         .includes(:user)
         .where.not(user_id: already_sent_user_ids)
         .map(&:user)

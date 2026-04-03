@@ -525,6 +525,49 @@ class EventEmailGenerationServiceTest < ActiveSupport::TestCase
     assert_empty member_email.user_context
   end
 
+  # --- save_the_date: excludes press members ---
+
+  test "save_the_date excludes press members" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+
+    press_user = User.create!(email_address: "reporter@sfchronicle.com", name: "Reporter", password: "password123", member_of_press: true, press_outlet: "SF Chronicle")
+    m = Membership.new(user: press_user, status: "active")
+    m.save!(validate: false)
+
+    run = @service.generate!(event, email_type: "save_the_date")
+
+    user_ids = run.user_emails.pluck(:user_id)
+    refute_includes user_ids, press_user.id
+    assert_includes user_ids, @verified_user.id
+  end
+
+  test "save_the_date with members_only audience still excludes press members" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+
+    press_member = User.create!(email_address: "editor@kqed.org", name: "Editor", password: "password123", member_of_press: true, press_outlet: "KQED")
+    m = Membership.new(user: press_member, status: "approved")
+    m.save!(validate: false)
+
+    run = @service.generate!(event, email_type: "save_the_date", audience: "members_only")
+
+    user_ids = run.user_emails.pluck(:user_id)
+    refute_includes user_ids, press_member.id
+    assert_includes user_ids, @verified_user.id
+  end
+
+  test "save_the_date with non_members_only audience still excludes press members" do
+    event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
+
+    press_applicant = User.create!(email_address: "journalist@outlet.com", name: "Journalist", password: "password123", member_of_press: true, press_outlet: "The Outlet")
+    m = Membership.new(user: press_applicant, status: "applied")
+    m.save!(validate: false)
+
+    run = @service.generate!(event, email_type: "save_the_date", audience: "non_members_only")
+
+    user_ids = run.user_emails.pluck(:user_id)
+    refute_includes user_ids, press_applicant.id
+  end
+
   test "save_the_date does NOT pre-tag use_static for applied users" do
     event = Event.create!(name: "STD Event", event_date: 30.days.from_now)
 

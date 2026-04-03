@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.6.1] - 2026-04-02
+
+### Changed
+- **Press members excluded from event emails** — Users flagged as press (`member_of_press: true`) are now automatically filtered out of all event email audiences (save the date, invites, follow-ups). Audience dropdown labels updated to show "(no press)" so admins know press is excluded. Press comms handled separately by Sam.
+
 ## [1.28.6.0] - 2026-04-02
 
 ### Changed
