@@ -15,11 +15,9 @@
 default: &default
   adapter: postgis
   encoding: unicode
-  # Pool sized for Falcon fiber-based server on Fly.io with managed Postgres (max_connections=200).
-  # Falcon uses fibers for concurrency — more concurrent requests than Puma threads, but most
-  # fibers aren't hitting the DB simultaneously. Pool 30 per process handles typical concurrency.
-  # 2 web forks × 30 pool = 60 connections per web VM. Total usage ~120/200 with workers.
-  # Tune via DB_POOL env var (primary/cache/cable) or QUEUE_DB_POOL (queue).
+  # Connection budget: all 4 databases share one PgBouncer (max_client_connections=500).
+  # Budget per machine = 500 / 8 machines = 62, split per-DB in production/staging.
+  # Default pool here applies to dev/test only.
   pool: <%= ENV.fetch("DB_POOL") { 30 } %>
 
 
@@ -113,39 +111,47 @@ staging:
     <<: *default
     url: <%= ENV["DATABASE_URL"] %>
     adapter: postgis
+    pool: <%= ENV.fetch("DB_POOL") { 30 } %>
   cache:
     <<: *primary_staging
     url: <%= ENV.fetch("CACHE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cache_staging") } %>
     migrations_paths: db/cache_migrate
+    pool: <%= ENV.fetch("CACHE_DB_POOL") { 5 } %>
   queue:
     <<: *primary_staging
     url: <%= ENV.fetch("QUEUE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_queue_staging") } %>
     migrations_paths: db/queue_migrate
     schema_dump: false
+    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 20 } %>
   cable:
     <<: *primary_staging
     url: <%= ENV.fetch("CABLE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cable_staging") } %>
     migrations_paths: db/cable_migrate
+    pool: <%= ENV.fetch("CABLE_DB_POOL") { 7 } %>
 
 production:
   primary: &primary_production
     <<: *default
     url: <%= ENV["DATABASE_URL"] %>
     adapter: postgis
+    # 30 connections × 8 machines = 240
+    pool: <%= ENV.fetch("DB_POOL") { 30 } %>
   cache:
     <<: *primary_production
     url: <%= ENV.fetch("CACHE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cache") } %>
     migrations_paths: db/cache_migrate
+    # 5 connections × 8 machines = 40
+    pool: <%= ENV.fetch("CACHE_DB_POOL") { 5 } %>
   queue:
     <<: *primary_production
     url: <%= ENV.fetch("QUEUE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_queue") } %>
-    # Solid Queue needs more headroom than the app: ~14 infrastructure threads (polling, heartbeats,
-    # dispatcher, scheduler) plus up to 8 job threads touching SQ tables on completion.
-    # Pool 30 = 2x headroom over peak ~14. Postgres max_connections=200, total usage ~90.
-    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 30 } %>
     migrations_paths: db/queue_migrate
     schema_dump: false
+    # 20 connections × 8 machines = 160
+    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 20 } %>
   cable:
     <<: *primary_production
     url: <%= ENV.fetch("CABLE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cable") } %>
     migrations_paths: db/cable_migrate
+    # 7 connections × 8 machines = 56
+    pool: <%= ENV.fetch("CABLE_DB_POOL") { 7 } %>
