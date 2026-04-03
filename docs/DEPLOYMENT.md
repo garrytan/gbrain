@@ -31,6 +31,87 @@ fly logs --app garryslist-staging
 
 > **Staging environment setup:** See [docs/ENVIRONMENT_SETUP.md](ENVIRONMENT_SETUP.md) for one-time staging setup, OAuth config, and DNS.
 
+## Database Connection Budget
+
+All 4 databases (primary, queue, cache, cable) live on **one Managed Postgres cluster** behind **PgBouncer** (Fly MPG built-in). Rails connects to PgBouncer, not Postgres directly.
+
+**Cluster limits (Launch plan):**
+- Postgres `max_connections`: 200
+- PgBouncer `max_client_connections`: 500
+- PgBouncer `max_db_connections`: 150 (per database, to Postgres)
+
+**Connection budget formula:**
+
+```
+per_machine_budget = pgbouncer_max_client_connections / total_machines
+```
+
+Split that budget across databases in `config/database.yml` based on usage. Primary (web requests) gets the most, cache gets the least. The pool sizes are the hard ceiling — Rails raises `ConnectionTimeoutError` when a pool is exhausted rather than opening more connections to the server.
+
+**Design principle: crash workers, protect web.** If the database is under pressure, worker machines should exhaust their pools and fail fast (`ConnectionTimeoutError`) rather than saturating the shared connection limit and taking down web requests. This means:
+
+- Keep pool sizes tight enough that `total_pools × machines ≤ pgbouncer_max_client_connections`
+- Workers get smaller pools than web — a failed background job retries, a failed web request is a user-visible error
+- If you add machines, recalculate the budget
+
+**PgBouncer pool mode:** Currently **Session** mode (connection held for entire client session). Transaction mode would allow more multiplexing but requires `prepared_statements: false` in `database.yml` and verification that SolidQueue/SolidCache/SolidCable don't use session-level PG features (they don't — all use transaction-scoped row locks only).
+
+**Where to find the values:**
+
+| Value | Where to look |
+|-------|---------------|
+| `max_connections` (Postgres) | `fly ssh console --app garryslist -C "bin/rails runner 'puts ActiveRecord::Base.connection.execute(\"SELECT setting FROM pg_settings WHERE name = \'max_connections\'\").first[\"setting\"]'"` |
+| `max_client_connections` (PgBouncer) | Fly dashboard → Managed Postgres → cluster → View Pooler Settings |
+| `max_db_connections` (PgBouncer) | Same dashboard location |
+| Pool mode (session/transaction) | Same dashboard location |
+| Machine count | `fly status --app garryslist` — count web + worker machines |
+| Per-DB pool sizes | `config/database.yml` production section, or from a running machine: `fly ssh console --app garryslist -C "bin/rails runner 'ActiveRecord::Base.configurations.configs_for(env_name: Rails.env).each { |c| puts \"#{c.name}: #{c.pool}\" }'"` |
+| Actual connections in use | `fly ssh console --app garryslist -C "bin/rails runner 'ActiveRecord::Base.connection.execute(\"SELECT datname, count(*) FROM pg_stat_activity GROUP BY datname ORDER BY count DESC\").each { |r| puts \"#{r[\"datname\"]}: #{r[\"count\"]}\" }'"` |
+
+**Formulas:**
+
+```
+# Max possible connections from all machines (theoretical ceiling)
+max_possible = sum(pool_per_db) × total_machines
+
+# This MUST be ≤ pgbouncer_max_client_connections (500)
+# If it exceeds, machines will get PG::ConnectionBad errors (hard failure from PgBouncer)
+
+# Per-machine budget (how to size pools)
+per_machine_budget = pgbouncer_max_client_connections / total_machines
+# Then split across databases: primary + queue + cable + cache = per_machine_budget
+
+# Utilization (how close are we to the limit?)
+utilization = actual_connections / pgbouncer_max_client_connections
+# Green: < 50%, Yellow: 50-75%, Red: > 75%
+
+# PgBouncer → Postgres pressure (per database)
+# Each database's connections through PgBouncer must not exceed max_db_connections
+# In session mode: pgbouncer→pg connections ≈ client connections (no multiplexing)
+# In transaction mode: pgbouncer→pg connections << client connections (multiplexed)
+pg_pressure_per_db = pool_for_db × total_machines
+# This MUST be ≤ max_db_connections (150) for each database individually
+# AND sum of all databases' pg connections MUST be ≤ max_connections (200)
+```
+
+**Quick health check (run from prod machine):**
+
+```ruby
+# Paste into: fly ssh console --app garryslist -C "bin/rails runner '...'"
+conns = ActiveRecord::Base.connection.execute("SELECT datname, count(*) FROM pg_stat_activity GROUP BY datname ORDER BY count DESC")
+total = 0
+conns.each { |r| total += r["count"].to_i; puts "#{r["datname"]}: #{r["count"]}" }
+max = ActiveRecord::Base.connection.execute("SELECT setting FROM pg_settings WHERE name = 'max_connections'").first["setting"].to_i
+puts "Total: #{total} / #{max} direct PG connections"
+puts "Utilization: #{(total.to_f / max * 100).round(1)}%"
+```
+
+**Tuning checklist:**
+1. Run the quick health check above
+2. Verify pool config matches `database.yml`
+3. Run the formulas to confirm `max_possible ≤ 500` and `pg_pressure_per_db ≤ 150`
+4. After changing pools, deploy and re-check actual connection counts
+
 ## Docker Build Architecture
 
 The Dockerfile uses parallel build stages + BuildKit cache mounts for fast deploys:
