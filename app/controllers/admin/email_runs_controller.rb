@@ -97,7 +97,8 @@ class Admin::EmailRunsController < Admin::BaseController
       .joins(:membership).where.not(memberships: { status: "rejected" })
     {
       daily: base.where(email_frequency: "daily").distinct.count,
-      weekly: base.where(email_frequency: "weekly").distinct.count
+      # TODO: revert to weekly-only when we relaunch daily digests
+      weekly: base.where(email_frequency: %w[daily weekly]).distinct.count
     }
   end
 end

@@ -148,7 +148,7 @@ class DigestWriterService
       "[#{group.name} Action Group](#{group_url})"
     else
       apply_url = build_apply_url(@user_email.user_context&.symbolize_keys || {}) || "#{protocol}://#{host}/membership"
-      "[Apply to join Garry's List](#{apply_url})"
+      "[Finish your application to become a Garry's List member](#{apply_url})"
     end
 
     cta_block = "Also big news - we're launching Action Groups, a way for members to meet up, " \

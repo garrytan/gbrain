@@ -375,7 +375,7 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
     DigestWriterService.new(email).generate!
     email.reload
 
-    assert_includes email.generated_body, "Apply to join Garry's List"
+    assert_includes email.generated_body, "Finish your application to become a Garry's List member"
     assert_includes email.generated_body, "garryslist.org/membership"
     refute_includes email.generated_body, "/action_groups/"
   end

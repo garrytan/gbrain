@@ -509,7 +509,8 @@
   if (digestFreqSelect && subscriberCount) {
     digestFreqSelect.addEventListener('change', function() {
       var freq = this.value;
-      subscriberCount.textContent = '~' + subscriberCounts[freq] + ' ' + freq + ' subscribers';
+      var labels = { daily: 'daily subscribers', weekly: 'weekly subscribers (includes daily)' };
+      subscriberCount.textContent = '~' + subscriberCounts[freq] + ' ' + (labels[freq] || freq + ' subscribers');
     });
   }
 

@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.7.1] - 2026-04-03
+
+### Fixed
+- **Weekly digest subscriber count now includes daily users** — Admin modal showed ~2,038 weekly subscribers but the actual generation audience is ~4,000+ (daily + weekly). Count and label updated to match.
+- **Non-member action group CTA wording** — Changed "Apply to join Garry's List" to "Finish your application to become a Garry's List member" in digest emails for non-members.
+
 ## [1.28.7.0] - 2026-04-03
 
 ### Added
