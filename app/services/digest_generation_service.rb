@@ -182,7 +182,9 @@ class DigestGenerationService
   end
 
   def eligible_users(frequency, audience)
-    scope = User.real.not_blocked.where(email_frequency: frequency)
+    # TODO: revert to [frequency] only when we relaunch daily digests
+    freq_filter = frequency == "weekly" ? %w[daily weekly] : [frequency]
+    scope = User.real.not_blocked.where(email_frequency: freq_filter)
       .where.not(email_address: [nil, ""])
 
     if audience == "sample"

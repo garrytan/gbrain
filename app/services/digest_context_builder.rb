@@ -60,6 +60,9 @@ class DigestContextBuilder
       # Personalization history (what personal touches we already used)
       personalization_history: build_personalization_history,
 
+      # Previous digest subjects (so LLM avoids repeating the same lead story)
+      previous_subjects: build_previous_subjects,
+
       # How many digests this user has received (helps LLM calibrate tone)
       digest_count: sent_digest_count,
 
@@ -120,6 +123,19 @@ class DigestContextBuilder
           references: refs
         }
       end
+  end
+
+  # Previous digest subject lines sent to this user (14-day lookback).
+  # Passed to the LLM so it avoids repeating the same lead story.
+  def build_previous_subjects
+    @user.digest_emails
+      .where(status: "sent")
+      .where("sent_at > ?", 14.days.ago)
+      .order(sent_at: :desc)
+      .limit(5)
+      .pluck(:generated_subject, :sent_at)
+      .map { |subject, date| { subject: subject, date: date&.strftime("%b %d") } }
+      .reject { |h| h[:subject].blank? || h[:date].blank? }
   end
 
   # Enrich post catalog with per-user data, filtering out posts already sent

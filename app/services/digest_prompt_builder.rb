@@ -188,6 +188,16 @@ class DigestPromptBuilder
       end
     end
 
+    # Previous digest subjects (exclusion list)
+    if ctx[:previous_subjects].present?
+      parts << ""
+      parts << "### Previous digest subjects sent to this user (DO NOT REUSE)"
+      parts << "Pick a DIFFERENT lead story/angle for the subject line. Avoid the same topic or person."
+      ctx[:previous_subjects].each do |entry|
+        parts << "- #{entry[:date]}: #{entry[:subject]}"
+      end
+    end
+
     # Posts
     parts << ""
     parts << "---"

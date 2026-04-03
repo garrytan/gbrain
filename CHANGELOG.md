@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.6.0] - 2026-04-02
+
+### Changed
+- **Weekly digests now include daily-frequency users** — Users with email_frequency set to "daily" now receive weekly digests, ensuring everyone gets email while daily generation is paused. Revert when daily digests relaunch.
+- **Disabled daily digest auto-generation cron** — Daily digest generation commented out in recurring.yml. Weekly remains active. Manual admin generation still available.
+- **Stale email sweep threshold bumped from 15 to 30 minutes** — Gives digest generation more headroom before the sweep marks emails as failed.
+
+### Added
+- **LLM rate limiting for digest generation** — New `LlmRateLimitable` concern limits concurrent Anthropic API calls via Redis semaphore (3 slots). Prevents token-per-minute exhaustion that caused generation stalls at ~1200 emails. Includes compare-and-delete for safe slot release and NullPool fallback when Redis unavailable.
+- **Digest subject deduplication** — LLM now sees the user's last 5 digest subjects (14-day lookback) and avoids repeating the same lead story. Prevents users who received a daily digest about "Grandpa Vicha" from getting a weekly digest with the same subject.
+
 ## [1.28.5.1] - 2026-04-01
 
 ### Fixed

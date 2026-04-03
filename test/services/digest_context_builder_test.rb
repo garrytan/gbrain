@@ -498,4 +498,54 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
     result = DigestContextBuilder.build(@user.reload, @post_catalog)
     assert_equal "operator", result[:user_context][:expertise_level]
   end
+
+  # ─── Previous subjects dedup ──────────────────────────────
+
+  test "previous_subjects returns recent sent digest subjects" do
+    run = DigestRun.create!(frequency: "weekly", status: "sent", period_start: 5.days.ago, period_end: 2.days.ago)
+    UserEmail.create!(
+      user: @user, digest_run: run, email_type: "digest", status: "sent", sent_at: 3.days.ago,
+      generated_subject: "Grandpa Vicha leads the charge"
+    )
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    subjects = result[:user_context][:previous_subjects]
+
+    assert_not_nil subjects
+    assert_equal 1, subjects.size
+    assert_equal "Grandpa Vicha leads the charge", subjects.first[:subject]
+  end
+
+  test "previous_subjects excludes blank subjects" do
+    run1 = DigestRun.create!(frequency: "weekly", status: "sent", period_start: 5.days.ago, period_end: 4.days.ago)
+    UserEmail.create!(
+      user: @user, digest_run: run1, email_type: "digest", status: "sent", sent_at: 3.days.ago,
+      generated_subject: nil
+    )
+    run2 = DigestRun.create!(frequency: "weekly", status: "sent", period_start: 4.days.ago, period_end: 2.days.ago)
+    UserEmail.create!(
+      user: @user, digest_run: run2, email_type: "digest", status: "sent", sent_at: 2.days.ago,
+      generated_subject: "Housing bill passes"
+    )
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    subjects = result[:user_context][:previous_subjects]
+
+    assert_equal 1, subjects.size
+    assert_equal "Housing bill passes", subjects.first[:subject]
+  end
+
+  test "previous_subjects respects 14-day lookback window" do
+    run = DigestRun.create!(frequency: "weekly", status: "sent", period_start: 20.days.ago, period_end: 16.days.ago)
+    UserEmail.create!(
+      user: @user, digest_run: run, email_type: "digest", status: "sent", sent_at: 16.days.ago,
+      generated_subject: "Old subject beyond window"
+    )
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    subjects = result[:user_context][:previous_subjects]
+
+    # build_previous_subjects returns [], which build_user_context's .reject strips from the hash
+    assert_nil subjects, "Subjects older than 14 days should be excluded (empty array stripped by context builder)"
+  end
 end

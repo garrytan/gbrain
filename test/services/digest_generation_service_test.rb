@@ -168,6 +168,21 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     refute_includes user_ids, weekly_user.id
   end
 
+  test "weekly eligible_users includes both daily and weekly users" do
+    daily_user = users(:verified_user)
+    daily_user.update_columns(email_frequency: "daily")
+
+    weekly_user = users(:regular_user)
+    weekly_user.update_columns(email_frequency: "weekly")
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual", audience: "all")
+
+    user_ids = run.digest_emails.pluck(:user_id)
+    assert_includes user_ids, daily_user.id, "Daily users should be included in weekly digest"
+    assert_includes user_ids, weekly_user.id, "Weekly users should be included in weekly digest"
+  end
+
   # ─── Section 4: Dev URLs ──────────────────────────────────
 
   test "post_url uses default_url_options" do

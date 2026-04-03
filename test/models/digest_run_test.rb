@@ -204,7 +204,7 @@ class DigestRunTest < ActiveSupport::TestCase
     run.update!(total_count: 3, generated_count: 1, skipped_count: 0, failed_count: 0)
 
     email = user_emails(:pending_email)
-    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 31.minutes.ago)
 
     swept = run.sweep_stale_generating_emails!
 
@@ -224,7 +224,7 @@ class DigestRunTest < ActiveSupport::TestCase
     run.update!(total_count: 1, generated_count: 0, skipped_count: 0, failed_count: 0)
 
     email = user_emails(:pending_email)
-    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 31.minutes.ago)
 
     run.sweep_stale_generating_emails!
 
@@ -251,7 +251,7 @@ class DigestRunTest < ActiveSupport::TestCase
     run.update!(total_count: 2, generated_count: 1, skipped_count: 0)
 
     email = user_emails(:pending_email)
-    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 31.minutes.ago)
 
     # Simulate the job completing between detection and update by changing status first
     UserEmail.where(id: email.id).update_all(status: "generated")

@@ -198,9 +198,9 @@ namespace :db do
         puts "[#{Time.current.strftime('%H:%M:%S')}] Resolved 'latest' to: #{filename}"
       end
 
-      # Safety check
-      if source_env == "prod" && !Rails.env.development?
-        puts "ERROR: Restoring prod backups is only allowed in development environment"
+      # Safety check — allow dev and staging (staging needs prod data for testing)
+      if source_env == "prod" && !(Rails.env.development? || Rails.env.staging?)
+        puts "ERROR: Restoring prod backups is only allowed in development or staging environments"
         exit 1
       end
 

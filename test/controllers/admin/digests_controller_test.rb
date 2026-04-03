@@ -94,7 +94,7 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     run.update!(total_count: 3, generated_count: 1, skipped_count: 0)
 
     email = user_emails(:pending_email)
-    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 31.minutes.ago)
 
     get generation_status_admin_digest_path(run), as: :json
     assert_response :success
@@ -111,7 +111,7 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     run.update!(total_count: 1, generated_count: 0, skipped_count: 0)
 
     email = user_emails(:pending_email)
-    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 31.minutes.ago)
 
     get generation_status_admin_digest_path(run), as: :json
     assert_response :success

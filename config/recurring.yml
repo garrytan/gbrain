@@ -63,12 +63,12 @@ production: &production_jobs
     queue: default
     schedule: at 2am every day
 
-  # Daily digest generation - 6am PT every day (review + send manually from admin)
-  daily_digest_generation:
-    class: DigestGenerationJob
-    queue: low
-    args: ["daily", "cron"]
-    schedule: at 6am every day
+  # Daily digest generation - DISABLED (weekly now includes daily users)
+  # daily_digest_generation:
+  #   class: DigestGenerationJob
+  #   queue: low
+  #   args: ["daily", "cron"]
+  #   schedule: at 6am every day
 
   # Weekly digest generation - Sunday midnight PT (Garry reviews Monday, sends Tuesday)
   weekly_digest_generation:

@@ -749,4 +749,29 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes system, "YOUR TOP 3 PICKS FOR THIS USER"
     assert_includes system, "## Example emails"
   end
+
+  # ─── Previous subjects dedup ──────────────────────────────
+
+  test "previous subjects section appears in user message when present" do
+    ctx = @user_context.merge(
+      previous_subjects: [
+        { subject: "Grandpa Vicha leads the charge", date: "Mar 28" },
+        { subject: "Housing bill advances in committee", date: "Mar 21" }
+      ]
+    )
+    builder = DigestPromptBuilder.new(user_context: ctx, posts: @posts)
+    user_message = builder.build[:user_message]
+
+    assert_includes user_message, "Previous digest subjects sent to this user (DO NOT REUSE)"
+    assert_includes user_message, "Grandpa Vicha leads the charge"
+    assert_includes user_message, "Housing bill advances in committee"
+    assert_includes user_message, "DIFFERENT lead story"
+  end
+
+  test "previous subjects section omitted when not present" do
+    builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
+    user_message = builder.build[:user_message]
+
+    refute_includes user_message, "Previous digest subjects"
+  end
 end

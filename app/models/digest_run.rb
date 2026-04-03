@@ -62,7 +62,7 @@ class DigestRun < ApplicationRecord
   # detection and update, the WHERE clause won't match and we skip it.
   #
   # Returns the number of emails swept (used in tests and logging).
-  STALE_EMAIL_THRESHOLD = 15.minutes
+  STALE_EMAIL_THRESHOLD = 30.minutes
 
   def sweep_stale_generating_emails!
     return 0 unless status == "generating"
