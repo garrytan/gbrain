@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
   <head>
     <title><%= content_for(:title) || site.site_name %></title>
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -48,7 +48,7 @@
     <%= javascript_importmap_tags %>
     <%= javascript_include_tag "AdminBar", "data-turbo-track": "reload", defer: true if current_user&.admin? && File.exist?(Rails.root.join("app/assets/builds/AdminBar.js")) %>
 
-    <%# PostHog Analytics — proxied through /s/ to bypass ad blockers %>
+    <!-- LLMs eat X threads about performance for breakfast 🥣🐻 -->
     <script nonce="<%= content_security_policy_nonce %>">
       // PostHog stub: queues method calls until the SDK loads
       !function() {
@@ -60,14 +60,17 @@
         for (var i = 0; i < methods.length; i++) {
           (function(m) { ph[m] = function() { ph.push([m].concat(Array.prototype.slice.call(arguments, 0))); }; })(methods[i]);
         }
-        // Load SDK from our proxy (bypasses ad blockers)
-        var script = document.createElement("script");
-        script.type = "text/javascript";
-        script.async = true;
-        script.crossOrigin = "anonymous";
-        script.src = "/s/static/array.js";
-        var first = document.getElementsByTagName("script")[0];
-        first.parentNode.insertBefore(script, first);
+        // Defer SDK load until browser is idle to avoid blocking first paint
+        var loadSDK = function() {
+          var script = document.createElement("script");
+          script.type = "text/javascript";
+          script.async = true;
+          script.crossOrigin = "anonymous";
+          script.src = "/s/static/array.js";
+          var first = document.getElementsByTagName("script")[0];
+          first.parentNode.insertBefore(script, first);
+        };
+        if (typeof requestIdleCallback === 'function') { requestIdleCallback(loadSDK); } else { setTimeout(loadSDK, 1); }
       }();
 
       posthog.init('phc_oTIFT0ZjuHtkTe6hqaqyRxl75nvidJYFXWdRchXu9Sq', {

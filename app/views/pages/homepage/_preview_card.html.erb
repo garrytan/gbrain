@@ -11,12 +11,12 @@
       <%# Category (hidden in compact mode) %>
       <% if !compact && post.channels.any? %>
         <div class="mb-1" style="line-height: 1.05;">
-          <%= post_category_link(post, class_name: "text-[11px] font-medium text-bridge hover:text-bridge-dark") %>
+          <%= post_category_link(post, class_name: "text-xs font-medium text-bridge hover:text-bridge-dark truncate block") %>
         </div>
       <% end %>
 
       <%# Headline %>
-      <h3 class="font-display font-normal text-earth-dark leading-tight" style="font-size: <%= compact ? '12px' : '14px' %>;">
+      <h3 class="font-display font-normal text-earth-dark leading-tight" style="font-size: 14px;">
         <%= link_to post.title, post_path(post),
             class: "hover:text-earth after:absolute after:inset-0 after:z-10",
             data: { turbo_frame: "_top" } %>
@@ -28,7 +28,7 @@
       <div class="flex-shrink-0 w-24 self-stretch overflow-hidden rounded-r-lg">
         <%= image_tag image_url,
             class: "w-full h-full object-cover group-hover:scale-105 transition-transform duration-300",
-            alt: "",
+            alt: post.title,
             loading: "lazy",
             decoding: "async" %>
       </div>

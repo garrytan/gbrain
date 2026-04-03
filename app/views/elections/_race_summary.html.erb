@@ -4,7 +4,7 @@
       <p class="font-display text-lg text-earth-dark">
         <%= link_to race.to_s, election_race_path(race), class: "hover:text-bridge hover:underline" %>
         <% if race.office&.jurisdiction %>
-          <span class="text-[11px] font-semibold text-hills/70 bg-fog px-1.5 py-0.5 rounded ml-1.5 align-middle"><%= race.office.jurisdiction.name %></span>
+          <span class="text-xs font-semibold text-hills bg-fog px-1.5 py-0.5 rounded ml-1.5 align-middle"><%= race.office.jurisdiction.name %></span>
         <% end %>
       </p>
       <div class="flex items-center gap-2 mt-1 text-sm text-hills flex-wrap">
@@ -13,7 +13,7 @@
           <span class="text-fog-dark">&middot;</span>
         <% end %>
         <% if race.status.present? %>
-          <span class="text-[11px] font-medium px-1.5 py-0.5 rounded
+          <span class="text-xs font-medium px-1.5 py-0.5 rounded
             <%= case race.status
                 when 'filing_open' then 'text-bridge bg-bridge/10'
                 when 'upcoming' then 'text-earth-dark bg-fog'
@@ -30,7 +30,7 @@
     <% endorsed = race.endorsed_candidate %>
     <% if endorsed %>
       <div class="text-right">
-        <span class="text-[11px] font-semibold text-bridge">GL ENDORSED</span>
+        <span class="text-xs font-semibold text-bridge">GL ENDORSED</span>
         <p class="text-sm font-medium text-earth-dark"><%= endorsed.person.name %></p>
       </div>
     <% end %>

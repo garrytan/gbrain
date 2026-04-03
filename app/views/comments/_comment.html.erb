@@ -12,7 +12,7 @@
       <% elsif comment.user.member? %>
         <span class="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-green-100 text-green-800">Member</span>
       <% end %>
-      <span class="mx-2 text-gray-300">&#8226;</span>
+      <span class="mx-2 text-gray-400">&#8226;</span>
       <span class="text-gray-500 text-sm"><%= time_ago_in_words(comment.created_at) %> ago</span>
 
       <%# Admin-only moderation badges %>
@@ -24,7 +24,7 @@
         <% if comment.hidden? %>
           <span class="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-red-100 text-red-700">Hidden</span>
           <% if comment.moderated_by %>
-            <span class="ml-1 text-xs text-gray-400">by <%= comment.moderated_by.display_name %> <%= time_ago_in_words(comment.moderated_at) %> ago</span>
+            <span class="ml-1 text-xs text-gray-500">by <%= comment.moderated_by.display_name %> <%= time_ago_in_words(comment.moderated_at) %> ago</span>
           <% end %>
         <% elsif comment.pending_approval? %>
           <span class="ml-2 inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-amber-100 text-amber-700">Pending Approval</span>
@@ -36,7 +36,7 @@
       <%# Admin moderation actions %>
       <% if current_user&.admin? %>
         <% if comment.visible? %>
-          <%= button_to hide_admin_comment_path(comment), method: :patch, class: "text-gray-400 hover:text-red-600 text-sm", data: { turbo_confirm: "Hide this comment?", turbo_submits_with: "Hiding..." } do %>
+          <%= button_to hide_admin_comment_path(comment), method: :patch, class: "text-gray-500 hover:text-red-600 text-sm", data: { turbo_confirm: "Hide this comment?", turbo_submits_with: "Hiding..." } do %>
             Hide
           <% end %>
         <% elsif comment.hidden? %>

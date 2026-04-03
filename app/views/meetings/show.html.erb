@@ -76,11 +76,11 @@
                       <% end %>
                       <div class="flex items-center gap-3 mt-1">
                         <% if item.channel.present? %>
-                          <span class="text-[10px] font-semibold text-bridge bg-bridge/10 px-1.5 py-0.5 rounded"><%= item.channel.display_name %></span>
+                          <span class="text-xs font-semibold text-bridge bg-bridge/10 px-1.5 py-0.5 rounded truncate"><%= item.channel.display_name %></span>
                         <% end %>
                         <% interest_count = @interest_counts[item.id].to_i %>
                         <% if interest_count > 0 %>
-                          <span class="text-[10px] text-hills"><%= interest_count %> watching</span>
+                          <span class="text-xs text-hills"><%= interest_count %> watching</span>
                         <% end %>
                       </div>
                     </div>

@@ -204,10 +204,11 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     get root_path
     assert_response :success
 
-    # Each post renders in both mobile AND desktop sections (CSS hidden), so max 2 occurrences per position
-    # Top viewed should appear at most 2 times (once mobile, once desktop) - NOT 3+ (which would indicate duplicate)
-    occurrences = response.body.scan(/Top Viewed Post/).count
-    assert occurrences <= 2, "Pinned post should appear at most twice (mobile+desktop), not #{occurrences} times"
+    # Each post renders in both mobile AND desktop sections (CSS hidden), so max 2 link occurrences per position
+    # Top viewed should appear at most 2 times as links (once mobile, once desktop) - NOT 3+ (which would indicate duplicate)
+    # Note: title also appears in image alt attributes, so count only link text occurrences
+    link_occurrences = response.body.scan(/>Top Viewed Post</).count
+    assert link_occurrences <= 2, "Pinned post should appear at most twice (mobile+desktop), not #{link_occurrences} times"
 
     # Second viewed should be hero (fallback since top viewed is pinned elsewhere)
     assert_includes response.body, "Second Viewed Post"

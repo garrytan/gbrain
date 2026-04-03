@@ -12,7 +12,7 @@
             width: media&.metadata&.dig("width"),
             height: media&.metadata&.dig("height"),
             class: "w-full aspect-[3/2] object-cover group-hover:scale-105 transition-transform duration-300",
-            alt: "",
+            alt: post.title,
             loading: "lazy",
             decoding: "async" %>
       <% end %>

@@ -8,7 +8,11 @@
         <%= link_to story_path(story), data: { turbo_frame: "_top" }, tabindex: "-1", aria: { hidden: true } do %>
           <%= image_tag image_url,
               class: "w-full aspect-square object-cover group-hover:scale-105 transition-transform duration-300",
-              alt: "" %>
+              alt: story.title,
+              loading: "lazy",
+              decoding: "async",
+              width: 64,
+              height: 64 %>
         <% end %>
       </div>
     <% end %>
@@ -23,7 +27,7 @@
       <% if story.channels.any? %>
         <div class="flex gap-1 mt-1">
           <% story.channels.first(2).each do |ch| %>
-            <span class="text-[10px] text-fog-dark"><%= ch.name %></span>
+            <span class="text-xs text-hills truncate"><%= ch.name %></span>
           <% end %>
         </div>
       <% end %>

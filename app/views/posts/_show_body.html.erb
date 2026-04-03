@@ -104,7 +104,7 @@
             <div class="italic text-gray-600 leading-relaxed"><%= inline_markdown(@post.image_caption) %></div>
           <% end %>
           <% if featured_source_domain.present? %>
-            <p class="text-gray-400 mt-1">Source: <%= link_to featured_source_domain, featured_source_url, target: "_blank", rel: "noopener", class: "hover:underline" %></p>
+            <p class="text-gray-500 mt-1">Source: <%= link_to featured_source_domain, featured_source_url, target: "_blank", rel: "noopener", class: "hover:underline" %></p>
           <% end %>
         </figcaption>
       <% end %>
@@ -115,7 +115,7 @@
           <div class="italic text-gray-600 leading-relaxed"><%= inline_markdown(@post.image_caption) %></div>
         <% end %>
         <% if featured_source_domain.present? %>
-          <p class="text-gray-400 mt-1">Source: <%= link_to featured_source_domain, featured_source_url, target: "_blank", rel: "noopener", class: "hover:underline" %></p>
+          <p class="text-gray-500 mt-1">Source: <%= link_to featured_source_domain, featured_source_url, target: "_blank", rel: "noopener", class: "hover:underline" %></p>
         <% end %>
       </div>
     <% end %>

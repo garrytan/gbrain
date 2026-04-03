@@ -111,23 +111,24 @@ staging:
     <<: *default
     url: <%= ENV["DATABASE_URL"] %>
     adapter: postgis
-    pool: <%= ENV.fetch("DB_POOL") { 30 } %>
+    # Starter plan — tight pools so workers crash out before saturating the DB
+    pool: <%= ENV.fetch("DB_POOL") { 5 } %>
   cache:
     <<: *primary_staging
     url: <%= ENV.fetch("CACHE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cache_staging") } %>
     migrations_paths: db/cache_migrate
-    pool: <%= ENV.fetch("CACHE_DB_POOL") { 5 } %>
+    pool: <%= ENV.fetch("CACHE_DB_POOL") { 2 } %>
   queue:
     <<: *primary_staging
     url: <%= ENV.fetch("QUEUE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_queue_staging") } %>
     migrations_paths: db/queue_migrate
     schema_dump: false
-    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 20 } %>
+    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 3 } %>
   cable:
     <<: *primary_staging
     url: <%= ENV.fetch("CABLE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cable_staging") } %>
     migrations_paths: db/cable_migrate
-    pool: <%= ENV.fetch("CABLE_DB_POOL") { 7 } %>
+    pool: <%= ENV.fetch("CABLE_DB_POOL") { 2 } %>
 
 production:
   primary: &primary_production
