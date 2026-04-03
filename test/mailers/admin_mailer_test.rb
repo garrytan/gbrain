@@ -376,6 +376,53 @@ class AdminMailerTest < ActionMailer::TestCase
     assert_includes text, "Vote count was wrong"
   end
 
+  test "post_draft_ready skips notification for external content with byline_override" do
+    author = users(:garry_tan)
+    post = Post.create!(
+      title: "External Content Post",
+      status: "draft",
+      generation_status: "generated",
+      visibility: "public",
+      author: author,
+      byline_override: "Kane Sutter"
+    )
+
+    email = AdminMailer.post_draft_ready(post)
+
+    assert_nil email.to, "Should not send draft-ready email for external content with byline_override"
+  end
+
+  test "post_draft_ready still sends when byline_override is set but author is not Garry" do
+    author = users(:regular_user)
+    post = Post.create!(
+      title: "Non-Garry Author Post",
+      status: "draft",
+      generation_status: "generated",
+      visibility: "public",
+      author: author,
+      byline_override: "Someone Else"
+    )
+
+    email = AdminMailer.post_draft_ready(post)
+
+    assert_equal [author.email_address], email.to
+  end
+
+  test "post_draft_ready skips gracefully when author is deleted" do
+    post = Post.create!(
+      title: "Orphaned Post",
+      status: "draft",
+      generation_status: "generated",
+      visibility: "public",
+      author: users(:garry_tan)
+    )
+    post.stubs(:author).returns(nil)
+
+    email = AdminMailer.post_draft_ready(post)
+
+    assert_nil email.to, "Should not send when author is nil"
+  end
+
   # Knowledge gaps email tests
   test "weekly_knowledge_gaps sends to admins" do
     gaps = [

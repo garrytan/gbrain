@@ -20,6 +20,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **LLM rate limiting for digest generation** — New `LlmRateLimitable` concern limits concurrent Anthropic API calls via Redis semaphore (3 slots). Prevents token-per-minute exhaustion that caused generation stalls at ~1200 emails. Includes compare-and-delete for safe slot release and NullPool fallback when Redis unavailable.
 - **Digest subject deduplication** — LLM now sees the user's last 5 digest subjects (14-day lookback) and avoids repeating the same lead story. Prevents users who received a daily digest about "Grandpa Vicha" from getting a weekly digest with the same subject.
 
+## [1.28.5.2] - 2026-04-02
+
+### Fixed
+- **Draft-ready email no longer fires for external content** — When a post is auto-generated from an X account with no linked writer, Garry is the fallback author and `byline_override` is set. Previously this triggered a draft-ready notification for every ingested post. Now the mailer skips the email when both conditions are true.
+
 ## [1.28.5.1] - 2026-04-01
 
 ### Fixed

@@ -15,6 +15,11 @@ class AdminMailer < ApplicationMailer
   end
 
   def post_draft_ready(post)
+    # Skip notification for external content where Garry is just the fallback author.
+    # byline_override is set when the root X account has no linked writer User.
+    return if post.byline_override.present? && post.author&.garry_tan?
+    return unless post.author&.email_address
+
     @post = post
     @author = post.author
     @review_url = edit_admin_post_url(post)
