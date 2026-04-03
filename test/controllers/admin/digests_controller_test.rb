@@ -94,7 +94,7 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     run.update!(total_count: 3, generated_count: 1, skipped_count: 0)
 
     email = user_emails(:pending_email)
-    email.update!(status: "generating", digest_run_id: run.id, updated_at: 31.minutes.ago)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
 
     get generation_status_admin_digest_path(run), as: :json
     assert_response :success
@@ -111,7 +111,7 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     run.update!(total_count: 1, generated_count: 0, skipped_count: 0)
 
     email = user_emails(:pending_email)
-    email.update!(status: "generating", digest_run_id: run.id, updated_at: 31.minutes.ago)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
 
     get generation_status_admin_digest_path(run), as: :json
     assert_response :success
@@ -353,6 +353,48 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
 
     run = DigestRun.last
     assert_equal "active", run.audience, "Audience param should be ignored — always active"
+  end
+
+  # ============================================
+  # Toggle Pause
+  # ============================================
+
+  test "toggle_pause pauses a generating run" do
+    run = digest_runs(:generating_run)
+    post toggle_pause_admin_digest_path(run), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "paused", data["status"]
+    assert_equal true, data["paused"]
+    assert_equal "paused", run.reload.status
+  end
+
+  test "toggle_pause resumes a paused run" do
+    run = digest_runs(:generating_run)
+    run.update!(status: "paused")
+    # Add a pending email so resume has something to enqueue
+    user_emails(:pending_email).update!(digest_run_id: run.id, status: "pending")
+
+    post toggle_pause_admin_digest_path(run), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "generating", data["status"]
+    assert_equal false, data["paused"]
+  end
+
+  test "toggle_pause returns 422 for non-generating/paused run" do
+    run = digest_runs(:sent_run)
+    post toggle_pause_admin_digest_path(run), as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "generation_status includes paused flag" do
+    run = digest_runs(:generating_run)
+    run.update!(status: "paused")
+    get generation_status_admin_digest_path(run), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal true, data["paused"]
   end
 
   # ============================================

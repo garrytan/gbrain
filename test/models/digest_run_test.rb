@@ -197,6 +197,41 @@ class DigestRunTest < ActiveSupport::TestCase
     assert_includes deleted, digest_runs(:archived_run)
   end
 
+  # ─── Pause / Resume ──────────────────────────────────────
+
+  test "pause! sets status to paused" do
+    run = digest_runs(:generating_run)
+    run.pause!
+    assert_equal "paused", run.status
+  end
+
+  test "pause! raises if not generating" do
+    run = digest_runs(:sent_run)
+    assert_raises(RuntimeError) { run.pause! }
+  end
+
+  test "resume! sets status to generating and re-enqueues pending emails" do
+    run = digest_runs(:generating_run)
+    run.update!(status: "paused")
+    email = user_emails(:pending_email)
+    email.update!(digest_run_id: run.id, status: "pending")
+
+    run.resume!
+    assert_equal "generating", run.status
+  end
+
+  test "resume! raises if not paused" do
+    run = digest_runs(:generating_run)
+    assert_raises(RuntimeError) { run.resume! }
+  end
+
+  test "resume! transitions to ready_for_review if all emails done" do
+    run = digest_runs(:generating_run)
+    run.update!(status: "paused", total_count: 1, generated_count: 1, skipped_count: 0)
+    run.resume!
+    assert_equal "ready_for_review", run.reload.status
+  end
+
   # ─── Stale email sweep ──────────────────────────────────────
 
   test "sweep_stale_generating_emails! marks stale emails as failed and increments failed_count" do
@@ -204,7 +239,7 @@ class DigestRunTest < ActiveSupport::TestCase
     run.update!(total_count: 3, generated_count: 1, skipped_count: 0, failed_count: 0)
 
     email = user_emails(:pending_email)
-    email.update!(status: "generating", digest_run_id: run.id, updated_at: 31.minutes.ago)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
 
     swept = run.sweep_stale_generating_emails!
 
@@ -224,7 +259,7 @@ class DigestRunTest < ActiveSupport::TestCase
     run.update!(total_count: 1, generated_count: 0, skipped_count: 0, failed_count: 0)
 
     email = user_emails(:pending_email)
-    email.update!(status: "generating", digest_run_id: run.id, updated_at: 31.minutes.ago)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
 
     run.sweep_stale_generating_emails!
 
@@ -251,7 +286,7 @@ class DigestRunTest < ActiveSupport::TestCase
     run.update!(total_count: 2, generated_count: 1, skipped_count: 0)
 
     email = user_emails(:pending_email)
-    email.update!(status: "generating", digest_run_id: run.id, updated_at: 31.minutes.ago)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
 
     # Simulate the job completing between detection and update by changing status first
     UserEmail.where(id: email.id).update_all(status: "generated")

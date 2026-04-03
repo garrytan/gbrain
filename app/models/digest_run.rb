@@ -4,8 +4,12 @@
 #   ┌─────────┐    ┌────────────┐    ┌──────────────────┐    ┌─────────┐    ┌──────┐
 #   │ pending │───▶│ generating │───▶│ ready_for_review  │───▶│ sending │───▶│ sent │
 #   └─────────┘    └────────────┘    └──────────────────┘    └─────────┘    └──────┘
-#                        │                                         │
-#                        └─────────────▶ failed ◀─────────────────┘
+#                     │      ▲                                      │
+#                     ▼      │                                      │
+#                  ┌────────┐                                       │
+#                  │ paused │                                       │
+#                  └────────┘                                       │
+#                        └─────────────▶ failed ◀──────────────────┘
 #
 # Runs can be soft-deleted (deleted_at) orthogonal to status.
 #
@@ -14,7 +18,7 @@ class DigestRun < ApplicationRecord
   # Batch email generation run. Creates UserEmails for all eligible members.
   #
   # == Status Lifecycle ==
-  # pending | generating | ready_for_review | sending | sent | failed
+  # pending | generating | paused | ready_for_review | sending | sent | failed
   #
   # == Key Columns ==
   # frequency: string.
@@ -41,7 +45,7 @@ class DigestRun < ApplicationRecord
 
   include BatchRunLifecycle
 
-  STATUSES = %w[pending generating ready_for_review sending sent failed].freeze
+  STATUSES = %w[pending generating paused ready_for_review sending sent failed].freeze
   FREQUENCIES = %w[daily weekly].freeze
   AUDIENCES = %w[active all sample].freeze
 
@@ -54,6 +58,33 @@ class DigestRun < ApplicationRecord
   validates :status, inclusion: { in: STATUSES }
   validates :audience, inclusion: { in: AUDIENCES }
 
+  def pause!
+    raise "Can only pause a generating run (current: #{status})" unless status == "generating"
+    update!(status: "paused")
+  end
+
+  def resume!
+    raise "Can only resume a paused run (current: #{status})" unless status == "paused"
+
+    # Touch updated_at on in-flight emails so the stale sweep doesn't
+    # immediately kill them after a long pause
+    user_emails.where(status: "generating").update_all(updated_at: Time.current)
+
+    # If all emails finished while paused, transition directly
+    if generation_complete?
+      update!(status: "generating")
+      mark_ready_for_review!
+      return
+    end
+
+    update!(status: "generating")
+
+    # Re-enqueue pending emails (jobs silently returned when paused)
+    user_emails.where(status: "pending").find_each do |email|
+      UserEmailGenerationJob.perform_later(email.id)
+    end
+  end
+
   # Sweep UserEmails stuck in "generating" for this run and update counters.
   # Called inline from the generation_status polling endpoint so the admin
   # sees recovery without waiting for the StuckEmailRecoveryJob cron.
@@ -62,7 +93,7 @@ class DigestRun < ApplicationRecord
   # detection and update, the WHERE clause won't match and we skip it.
   #
   # Returns the number of emails swept (used in tests and logging).
-  STALE_EMAIL_THRESHOLD = 30.minutes
+  STALE_EMAIL_THRESHOLD = 15.minutes
 
   def sweep_stale_generating_emails!
     return 0 unless status == "generating"

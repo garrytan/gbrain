@@ -1,36 +1,20 @@
 class UserEmailGenerationJob < ApplicationJob
-  include LlmRateLimitable
-
   queue_as :bulk
-
-  # Custom error for slot timeout — distinguished from real LLM failures
-  # so we can leave the email as "pending" (retryable) instead of "failed"
-  class SlotTimeoutError < StandardError; end
 
   def perform(user_email_id)
     user_email = UserEmail.find_by(id: user_email_id)
     return unless user_email
     return unless user_email.status.in?(%w[pending generating])
 
-    begin
-      with_llm_slot(namespace: "digest", concurrency: 3) do
-        # Set generating AFTER acquiring slot — stale sweep checks updated_at,
-        # so the timer starts here, not while waiting for a slot
-        user_email.update!(status: "generating")
-
-        writer = DigestWriterService.new(user_email)
-        writer.generate!
-      end
-    rescue RuntimeError => e
-      # Slot timeout — email never started generating, leave as pending for retry
-      if e.message.include?("Timed out waiting for LLM slot")
-        Rails.logger.warn("[UserEmailGenerationJob] Slot timeout for email ##{user_email_id}, leaving as pending for retry")
-        return
-      end
-      raise # re-raise non-timeout RuntimeErrors
-    end
-
+    # Skip if run is paused or no longer generating — email stays pending for resume!
     run = user_email.digest_run
+    return unless run.status.in?(%w[generating])
+
+    user_email.update!(status: "generating")
+
+    writer = DigestWriterService.new(user_email)
+    writer.generate!
+
     if user_email.reload.status == "skipped"
       DigestRun.increment_counter(:skipped_count, run.id)
     else

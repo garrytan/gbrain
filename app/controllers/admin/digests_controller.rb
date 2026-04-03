@@ -1,5 +1,5 @@
 class Admin::DigestsController < Admin::BaseController
-  before_action :set_digest_run, only: [:show, :generation_status, :send_queued, :regenerate, :retry_failed, :approve_all, :archive, :restore]
+  before_action :set_digest_run, only: [:show, :generation_status, :send_queued, :regenerate, :retry_failed, :approve_all, :archive, :restore, :toggle_pause]
 
   def index
     redirect_to admin_email_runs_path(type: "digest"), status: :moved_permanently
@@ -42,7 +42,7 @@ class Admin::DigestsController < Admin::BaseController
   end
 
   def generation_status
-    @digest_run.sweep_stale_generating_emails!
+    @digest_run.sweep_stale_generating_emails! unless @digest_run.status == "paused"
 
     # Cumulative swept count (not per-poll) so the client can set directly
     # without accumulation — prevents double-counting on retried polls.
@@ -72,7 +72,8 @@ class Admin::DigestsController < Admin::BaseController
       last_email_completed_at: @digest_run.user_emails
         .where(status: %w[generated skipped failed])
         .maximum(:updated_at)&.iso8601,
-      swept_count: total_swept
+      swept_count: total_swept,
+      paused: @digest_run.status == "paused"
     }
   end
 
@@ -167,6 +168,18 @@ class Admin::DigestsController < Admin::BaseController
     respond_to do |format|
       format.json { render json: { status: "generating", regenerating: email_ids.size, total_count: @digest_run.reload.total_count } }
       format.html { redirect_to admin_digest_path(@digest_run), notice: "Regenerating #{email_ids.size} emails" }
+    end
+  end
+
+  def toggle_pause
+    if @digest_run.status == "paused"
+      @digest_run.resume!
+      render json: { status: "generating", paused: false }
+    elsif @digest_run.status == "generating"
+      @digest_run.pause!
+      render json: { status: "paused", paused: true }
+    else
+      render json: { error: "Cannot pause/resume a run in #{@digest_run.status} status" }, status: :unprocessable_entity
     end
   end
 

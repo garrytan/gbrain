@@ -107,6 +107,7 @@ interface DigestReviewerProps {
   retryFailedUrl: string;
   regenerateUrl: string;
   approveAllUrl: string;
+  togglePauseUrl: string;
   embeddablePosts: EmbeddablePost[];
   embeddableMedia: EmbeddableMedia[];
   csrfToken: string;
@@ -506,9 +507,10 @@ function formatElapsed(seconds: number): string {
 
 const STUCK_THRESHOLD_MS = 3 * 60 * 1000; // 3 minutes with no email completions
 
-function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
+function GenerationProgress({ run, statusUrl, togglePauseUrl, csrfToken, onComplete }: {
   run: DigestRun;
   statusUrl: string;
+  togglePauseUrl: string;
   csrfToken: string;
   onComplete: (run: DigestRun) => void;
 }) {
@@ -520,22 +522,24 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
   const completionLog = useRef<{ completed: number; time: number }[]>([]);
   const prevCompletedRef = useRef(run.generated_count + run.skipped_count + (run.failed_count ?? 0));
 
+  const [pausing, setPausing] = useState(false);
+
   // Elapsed time ticker — uses server-provided generation_started_at so it survives page reloads
   const startedAt = useMemo(
     () => status.generation_started_at ? new Date(status.generation_started_at).getTime() : Date.now(),
     [status.generation_started_at]
   );
   useEffect(() => {
-    if (status.status !== 'generating') return;
+    if (!['generating', 'paused'].includes(status.status)) return;
     const tick = () => setElapsed(Math.floor((Date.now() - startedAt) / 1000));
     tick();
     const id = window.setInterval(tick, 1000);
     return () => clearInterval(id);
   }, [status.status, startedAt]);
 
-  // Poll for generation status
+  // Poll for generation status (keep polling when paused to show progress)
   useEffect(() => {
-    if (status.status !== 'generating') return;
+    if (!['generating', 'paused'].includes(status.status)) return;
     intervalRef.current = window.setInterval(async () => {
       try {
         const res = await apiFetch(statusUrl, csrfToken);
@@ -597,16 +601,46 @@ function GenerationProgress({ run, statusUrl, csrfToken, onComplete }: {
       : elapsed * 1000 > STUCK_THRESHOLD_MS
   );
 
+  const handleTogglePause = async () => {
+    setPausing(true);
+    try {
+      const res = await apiFetch(togglePauseUrl, csrfToken, { method: 'POST' });
+      if (res.ok) {
+        const data = await res.json();
+        setStatus((prev: DigestRun) => ({ ...prev, status: data.status }));
+      }
+    } catch (e) {
+      // ignore — next poll will catch up
+    } finally {
+      setPausing(false);
+    }
+  };
+
+  const isPaused = status.status === 'paused';
+
   return (
-    <div className="p-4 bg-amber-50 rounded-md mb-4">
-      <div className="font-semibold mb-2">Generating emails...</div>
+    <div className={`p-4 rounded-md mb-4 ${isPaused ? 'bg-blue-50' : 'bg-amber-50'}`}>
+      <div className="flex items-center justify-between mb-2">
+        <div className="font-semibold">{isPaused ? 'Generation paused' : 'Generating emails...'}</div>
+        <button
+          onClick={handleTogglePause}
+          disabled={pausing}
+          className={`text-sm px-3 py-1 rounded border ${isPaused
+            ? 'border-green-600 text-green-700 hover:bg-green-50'
+            : 'border-amber-600 text-amber-700 hover:bg-amber-100'
+          } ${pausing ? 'opacity-50' : ''}`}
+        >
+          {pausing ? '...' : isPaused ? 'Resume' : 'Pause'}
+        </button>
+      </div>
       <div className="bg-gray-200 rounded h-2 mb-2">
-        <div className="bg-amber-600 rounded h-2 transition-[width] duration-300" style={{ width: `${pct}%` }} />
+        <div className={`rounded h-2 transition-[width] duration-300 ${isPaused ? 'bg-blue-400' : 'bg-amber-600'}`} style={{ width: `${pct}%` }} />
       </div>
       <div className="text-[13px] text-gray-500 flex flex-wrap items-center gap-x-3">
         <span>{completed} / {status.total_count} ({pct}%)</span>
         {elapsed > 0 && <span>Elapsed: {formatElapsed(elapsed)}</span>}
-        {etaText && <span>{etaText}</span>}
+        {!isPaused && etaText && <span>{etaText}</span>}
+        {isPaused && <span className="text-blue-600">Paused — jobs will resume when you click Resume</span>}
       </div>
       {totalSwept > 0 && (
         <div className="text-[13px] text-amber-700 mt-1">
@@ -637,6 +671,7 @@ function DigestReviewer({
   retryFailedUrl,
   regenerateUrl,
   approveAllUrl,
+  togglePauseUrl,
   embeddablePosts,
   embeddableMedia,
   csrfToken,
@@ -1374,9 +1409,9 @@ function DigestReviewer({
           </div>
 
           {/* Generation progress */}
-          {run.status === 'generating' && (
+          {(run.status === 'generating' || run.status === 'paused') && (
             <div className="p-4">
-              <GenerationProgress run={run} statusUrl={statusUrl} csrfToken={csrfToken} onComplete={setRun} />
+              <GenerationProgress run={run} statusUrl={statusUrl} togglePauseUrl={togglePauseUrl} csrfToken={csrfToken} onComplete={setRun} />
             </div>
           )}
 
@@ -1694,6 +1729,7 @@ function mountDigestReviewer(elementId: string) {
     retryFailedUrl: el.dataset.retryFailedUrl || '',
     regenerateUrl: el.dataset.regenerateUrl || '',
     approveAllUrl: el.dataset.approveAllUrl || '',
+    togglePauseUrl: el.dataset.togglePauseUrl || '',
     embeddablePosts: JSON.parse(el.dataset.embeddablePosts || '[]'),
     embeddableMedia: JSON.parse(el.dataset.embeddableMedia || '[]'),
     csrfToken: el.dataset.csrfToken || '',

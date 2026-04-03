@@ -716,6 +716,7 @@ Rails.application.routes.draw do
         post :retry_failed
         post :regenerate
         post :approve_all
+        post :toggle_pause
         post :archive
         post :restore
       end

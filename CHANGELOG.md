@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.28.7.0] - 2026-04-03
+
+### Added
+- **Pause/Resume button for digest generation** — Admin can manually pause email generation when Anthropic rate limits hit, then resume when ready. Jobs silently return when paused; resume re-enqueues all pending emails. Blue UI state with "Generation paused" indicator.
+
+### Changed
+- **Removed LLM rate limiter** — The Redis semaphore (LlmRateLimitable concern) was throttling production digest generation from ~100 emails/min to ~4.6 emails/min. Removed in favor of the manual pause button.
+- **Stale sweep threshold reverted to 15 minutes** — Was bumped to 30 minutes for the rate limiter; no longer needed.
+
+### Removed
+- **LlmRateLimitable concern** — Redis-based concurrency limiter and all associated tests. Replaced by manual pause/resume.
+
 ## [1.28.6.1] - 2026-04-02
 
 ### Changed

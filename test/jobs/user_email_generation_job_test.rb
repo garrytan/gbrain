@@ -4,7 +4,7 @@ class UserEmailGenerationJobTest < ActiveSupport::TestCase
   setup do
     @digest_email = user_emails(:pending_email)
     @run = @digest_email.digest_run
-    @run.update!(post_catalog: [
+    @run.update!(status: "generating", post_catalog: [
       { id: 1, title: "Test", url: "https://garryslist.org/posts/test", channels: [] }
     ], total_count: 1, generated_count: 0, skipped_count: 0)
 
@@ -145,6 +145,26 @@ class UserEmailGenerationJobTest < ActiveSupport::TestCase
     @run.reload
     assert_equal 0, @run.generated_count
     assert_equal 0, @run.skipped_count
+  end
+
+  test "skips generation when run is paused and leaves email as pending" do
+    @run.update!(status: "paused")
+    @digest_email.update!(status: "pending")
+
+    UserEmailGenerationJob.perform_now(@digest_email.id)
+
+    @digest_email.reload
+    assert_equal "pending", @digest_email.status, "Email should stay pending when run is paused"
+  end
+
+  test "skips generation when run is ready_for_review" do
+    @run.update!(status: "ready_for_review")
+    @digest_email.update!(status: "pending")
+
+    UserEmailGenerationJob.perform_now(@digest_email.id)
+
+    @digest_email.reload
+    assert_equal "pending", @digest_email.status, "Email should stay pending when run is not generating"
   end
 
   test "rescue block increments failed_count and transitions run to ready_for_review when last email fails" do
