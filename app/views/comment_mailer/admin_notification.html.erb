@@ -8,29 +8,29 @@
 
 <table style="width: 100%; border-collapse: collapse; margin-bottom: 24px;">
   <tr>
-    <td style="padding: 6px 0; color: #7A7570; width: 100px;">Post</td>
-    <td style="padding: 6px 0; color: #2F2C27; font-weight: 500;"><a href="<%= @post_url %>" style="color: #B04A32;"><%= @post.title %></a></td>
+    <td style="padding: 6px 0; color: #666260; width: 100px;">Post</td>
+    <td style="padding: 6px 0; color: #2F2C27; font-weight: 500;"><a href="<%= @post_url %>" style="color: #A5432E;"><%= @post.title %></a></td>
   </tr>
   <tr>
-    <td style="padding: 6px 0; color: #7A7570;">By</td>
+    <td style="padding: 6px 0; color: #666260;">By</td>
     <td style="padding: 6px 0; color: #2F2C27;"><%= @commenter.display_name %> (<%= @commenter.email_address %>)</td>
   </tr>
   <tr>
-    <td style="padding: 6px 0; color: #7A7570;">Mod Score</td>
+    <td style="padding: 6px 0; color: #666260;">Mod Score</td>
     <td style="padding: 6px 0;">
       <% if @comment.moderation_score %>
         <% score_color = @comment.moderation_score >= 70 ? "#16a34a" : @comment.moderation_score >= 40 ? "#ca8a04" : "#dc2626" %>
         <span style="color: <%= score_color %>; font-weight: 600;"><%= @comment.moderation_score %>/100</span>
         <% if @comment.moderation_reasoning.present? %>
-          <span style="color: #7A7570; font-size: 13px;"> — <%= @comment.moderation_reasoning %></span>
+          <span style="color: #666260; font-size: 13px;"> — <%= @comment.moderation_reasoning %></span>
         <% end %>
       <% else %>
-        <span style="color: #7A7570;">N/A</span>
+        <span style="color: #666260;">N/A</span>
       <% end %>
     </td>
   </tr>
   <tr>
-    <td style="padding: 6px 0; color: #7A7570;">Status</td>
+    <td style="padding: 6px 0; color: #666260;">Status</td>
     <td style="padding: 6px 0;">
       <% if @comment.pending_approval? %>
         <span style="background: #FEF3C7; color: #92400E; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;">Pending</span>
@@ -48,5 +48,5 @@
 </div>
 
 <div style="text-align: center; margin-top: 32px;">
-  <a href="<%= @admin_comments_url %>" style="display: inline-block; background-color: #B04A32; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 15px;">View in Admin</a>
+  <a href="<%= @admin_comments_url %>" style="display: inline-block; background-color: #A5432E; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; font-size: 15px;">View in Admin</a>
 </div>

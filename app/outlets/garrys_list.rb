@@ -12,7 +12,7 @@ module Outlets::GarrysList
   def logo           = "logo.png"
   def logo_dark      = "logo-dark.png"
   def features       = %w[posts x_threads voice chat memberships elections digests comments stripe applications affinity_scoring email_outreach voter_guide article_ideas video_gen]
-  def accent_color   = "#B04A32"
+  def accent_color   = "#A5432E"
   def sidebar_bg     = "#2F2C27"
   def content_bg     = "#f5f3f0"
   def card_bg        = "#ffffff"
@@ -21,5 +21,5 @@ module Outlets::GarrysList
   def neutral_bg     = "#E2DFDA"
   def text_primary   = "#2F2C27"
   def text_secondary = "#4A4840"
-  def text_muted     = "#7A7570"
+  def text_muted     = "#666260"
 end

@@ -894,7 +894,7 @@
     position: absolute;
     top: 4px;
     right: 4px;
-    background: var(--color-bridge, #B04A32);
+    background: var(--color-bridge, #A5432E);
     color: white;
     font-size: 9px;
     font-weight: 600;
@@ -928,7 +928,7 @@
     border-radius: 12px;
     border: 1px solid var(--color-fog-dark, #C9C5C0);
     background: transparent;
-    color: var(--color-hills, #7A7570);
+    color: var(--color-hills, #666260);
     cursor: pointer;
     transition: all 0.15s;
   }
@@ -960,7 +960,7 @@
     border-radius: 4px;
     border: 1px solid var(--color-fog-dark, #C9C5C0);
     background: transparent;
-    color: var(--color-hills, #7A7570);
+    color: var(--color-hills, #666260);
     cursor: pointer;
     transition: all 0.15s;
   }
@@ -996,7 +996,7 @@
   .media-broken-section summary {
     cursor: pointer;
     font-size: 12px;
-    color: var(--color-hills, #7A7570);
+    color: var(--color-hills, #666260);
     padding: 8px 0;
     user-select: none;
   }
@@ -1012,7 +1012,7 @@
     margin-top: 8px;
     font-size: 11px;
     font-weight: 500;
-    color: var(--color-hills, #7A7570);
+    color: var(--color-hills, #666260);
     background: var(--color-fog, #E2DFDA);
     border: 1px solid var(--color-fog-dark, #C9C5C0);
     border-radius: 4px;
@@ -1213,7 +1213,7 @@
     margin: 0 2px;
   }
   .media-detail-link {
-    color: var(--color-bridge, #B04A32);
+    color: var(--color-bridge, #A5432E);
     text-decoration: none;
     word-break: break-all;
   }
@@ -1229,7 +1229,7 @@
   }
   .media-detail-description p {
     font-size: 12px;
-    color: var(--color-hills, #7A7570);
+    color: var(--color-hills, #666260);
     line-height: 1.5;
     margin: 4px 0 0;
     text-align: left;
@@ -1576,7 +1576,7 @@
   display: block;
   font-size: 12px;
   font-weight: 500;
-  color: var(--hills, #7A7570);
+  color: var(--hills, #666260);
   margin-bottom: 4px;
 }
 .election-show-form .form-input {
@@ -1591,7 +1591,7 @@
 }
 .election-show-form .form-input:focus {
   outline: none;
-  border-color: var(--bridge, #B04A32);
+  border-color: var(--bridge, #A5432E);
   box-shadow: 0 0 0 2px rgba(176, 74, 50, 0.1);
 }
 .election-show-form .form-hint {
@@ -1613,7 +1613,7 @@ details.race-card summary::-webkit-details-marker,
 details.race-card summary::marker { display: none; content: ""; }
 details.race-card .race-arrow { transition: transform 0.15s; display: inline-block; font-size: 9px; color: var(--hills); margin-right: 6px; }
 details.race-card[open] .race-arrow { transform: rotate(90deg); }
-details.edit-toggle summary { cursor: pointer; list-style: none; font-size: 11px; color: var(--bridge, #B04A32); font-weight: 500; padding: 4px 0; }
+details.edit-toggle summary { cursor: pointer; list-style: none; font-size: 11px; color: var(--bridge, #A5432E); font-weight: 500; padding: 4px 0; }
 details.edit-toggle summary::-webkit-details-marker,
 details.edit-toggle summary::marker { display: none; content: ""; }
 details.edit-toggle .edit-arrow { transition: transform 0.15s; display: inline-block; }

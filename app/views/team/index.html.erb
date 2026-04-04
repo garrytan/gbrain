@@ -11,7 +11,7 @@
       <% @team_members.each do |member| %>
         <div class="flex items-start gap-6">
           <% if member.photo.attached? %>
-            <%= image_tag member.photo.variant(resize_to_fill: [160, 160]), class: "w-20 h-20 rounded-full object-cover flex-shrink-0" %>
+            <%= image_tag member.photo.variant(resize_to_fill: [160, 160]), alt: member.name, class: "w-20 h-20 rounded-full object-cover flex-shrink-0" %>
           <% else %>
             <div class="w-20 h-20 rounded-full bg-[var(--color-fog)] flex items-center justify-center flex-shrink-0">
               <span class="text-[var(--color-earth-light)] text-xl font-semibold"><%= member.name.first %></span>

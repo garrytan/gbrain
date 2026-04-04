@@ -37,7 +37,7 @@
                 <%= link_to post_path(post), class: "block bg-fog/50 rounded-lg overflow-hidden hover:bg-fog transition-colors group/card" do %>
                   <%= with_post_card_image(post) do |img_url| %>
                     <div class="aspect-[16/9] overflow-hidden">
-                      <%= image_tag img_url, class: "w-full h-full object-cover", loading: "lazy" %>
+                      <%= image_tag img_url, alt: post.title, class: "w-full h-full object-cover", loading: "lazy" %>
                     </div>
                   <% end %>
                   <div class="p-3">

@@ -90,6 +90,7 @@
         <% else %>
           <%# Photo — LCP element, prioritize loading %>
           <%= image_tag @post.hero_media.display_image_url,
+              alt: @post.title,
               width: @post.hero_media.metadata&.dig("width"),
               height: @post.hero_media.metadata&.dig("height"),
               class: "max-w-full w-auto h-auto",
@@ -167,7 +168,7 @@
 
     <% if @post.has_related_links? %>
       <div class="max-w-3xl mb-12">
-        <h3 class="font-display text-lg text-earth-dark mb-4">Related Links</h3>
+        <h2 class="font-display text-lg text-earth-dark mb-4">Related Links</h2>
         <ul class="space-y-2">
           <% @post.related_links.each do |link| %>
             <li class="flex items-start gap-2">

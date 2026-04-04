@@ -68,7 +68,7 @@ class NewsroomThemeTest < ActiveSupport::TestCase
     theme = Newsroom::Theme.new(Outlets::GarrysList)
     assert_equal "logo-dark.png", theme.logo_dark
     assert_equal "Garry's List", theme.site_name
-    assert_equal "#B04A32", theme.accent_color
+    assert_equal "#A5432E", theme.accent_color
   end
 
   test "RA theme has correct values" do

@@ -17,9 +17,9 @@
     </div>
 
     <% if @group.meeting_area.present? %>
-      <div style="background-color: #FFF8F0; border-left: 3px solid #B04A32; border-radius: 4px; padding: 16px; margin-bottom: 24px; font-size: 14px; line-height: 1.6; color: #4A4840;">
+      <div style="background-color: #FFF8F0; border-left: 3px solid #A5432E; border-radius: 4px; padding: 16px; margin-bottom: 24px; font-size: 14px; line-height: 1.6; color: #4A4840;">
         <p style="margin: 0 0 8px;">Feel free to find these folks anytime during the event! At the end, we'll have a dedicated meetup time — just head to <strong style="color: #2F2C27;">Meeting Area <%= @group.meeting_area %></strong> and look for the others in your group.</p>
-        <p style="margin: 0; font-style: italic; color: #7A7570;">Garry's List is not just a website or a news and commentary site — we're a membership community and being in person, getting to know likeminded people, and breaking bread with them and working together on issues is our best and highest purpose here.</p>
+        <p style="margin: 0; font-style: italic; color: #666260;">Garry's List is not just a website or a news and commentary site — we're a membership community and being in person, getting to know likeminded people, and breaking bread with them and working together on issues is our best and highest purpose here.</p>
       </div>
     <% end %>
 
@@ -30,7 +30,7 @@
         </p>
         <% tagline = member["tagline"] || member[:tagline] %>
         <% if tagline.present? %>
-          <p style="font-size: 13px; color: #7A7570; margin: 0 0 4px; font-style: italic;">
+          <p style="font-size: 13px; color: #666260; margin: 0 0 4px; font-style: italic;">
             <%= tagline %>
           </p>
         <% end %>
