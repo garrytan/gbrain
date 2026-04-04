@@ -1,0 +1,73 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# License compliance check — blocks GPL/AGPL dependencies.
+# Run: bin/check-licenses
+# CI: exits non-zero if any GPL/AGPL dependency is found.
+
+PERMISSIVE = %w[MIT ISC BSD-2-Clause BSD-3-Clause Apache-2.0 MPL-2.0 Unlicense CC0-1.0 0BSD BlueOak-1.0.0 Python-2.0].freeze
+GPL_PATTERN = /\b(AGPL|GPL)\b/i
+DEV_ONLY_GEMS = %w[bundler-audit brakeman rubocop rubocop-rails-omakase ruby-lsp debug].freeze
+
+def gpl_only?(license_string)
+  if license_string.include?(" OR ")
+    options = license_string.gsub(/[()]/, "").split(/\s+OR\s+/)
+    return false if options.any? { |opt| PERMISSIVE.any? { |p| opt.strip.start_with?(p) } }
+  end
+  license_string.match?(GPL_PATTERN)
+end
+
+violations = []
+
+puts "Scanning Ruby gems..."
+gem_specs = Gem::Specification.select { |s| Bundler.definition.specs.map(&:name).include?(s.name) }
+checked = 0
+gem_specs.each do |spec|
+  next if DEV_ONLY_GEMS.include?(spec.name)
+  checked += 1
+  licenses = Array(spec.license || spec.licenses).compact
+  licenses.each do |license|
+    violations << "  gem #{spec.name} (#{spec.version}): #{license}" if gpl_only?(license)
+  end
+end
+puts "  #{checked} gems checked (#{DEV_ONLY_GEMS.size} dev-only excluded)"
+
+puts "Scanning npm packages..."
+npm_ls = `npm ls --all --json 2>/dev/null`
+if $?.success? && !npm_ls.empty?
+  require "json"
+  npm_count = 0
+  check_npm = lambda do |deps|
+    return unless deps.is_a?(Hash)
+    deps.each do |name, info|
+      next unless info.is_a?(Hash)
+      npm_count += 1
+      pkg_path = "node_modules/#{name}/package.json"
+      if File.exist?(pkg_path)
+        pkg = JSON.parse(File.read(pkg_path)) rescue nil
+        if pkg
+          license = pkg["license"].to_s
+          violations << "  npm #{name} (#{info["version"]}): #{license}" if gpl_only?(license)
+        end
+      end
+      check_npm.call(info["dependencies"]) if info["dependencies"]
+    end
+  end
+  tree = JSON.parse(npm_ls)
+  check_npm.call(tree["dependencies"])
+  puts "  #{npm_count} packages checked"
+else
+  puts "  npm not available or no packages found"
+end
+
+puts
+if violations.any?
+  puts "❌ PROHIBITED LICENSES FOUND (GPL/AGPL only):"
+  puts violations.join("\n")
+  puts "\nThese licenses are prohibited by agreement."
+  puts "Remove or replace the dependency before merging."
+  exit 1
+else
+  puts "✅ No GPL/AGPL-only dependencies found"
+  exit 0
+end
