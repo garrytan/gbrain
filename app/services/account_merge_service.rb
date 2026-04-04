@@ -104,6 +104,8 @@ class AccountMergeService
     { model: "Investigation",   fk: :created_by_id },
     { model: "User",            fk: :merged_into_id },
     { model: "UserDeletion",    fk: :deleted_by_id },
+    { model: "NewsroomInvitation", fk: :invited_by_id },
+    { model: "NewsroomInvitation", fk: :accepted_by_id },
   ].freeze
 
   # has_one associations handled with conflict resolution in Phase 2
