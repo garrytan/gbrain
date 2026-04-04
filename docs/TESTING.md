@@ -23,6 +23,26 @@ Rake tasks CANNOT be tested. Period. Every time logic lands in a rake task inste
 4. The rake task should ONLY contain: log setup, `begin/rescue/ensure`, and calls to tested methods
 5. **Is every service method called by this rake task covered by a test that verifies the correct method signature (constructor kwargs vs method kwargs)?** -> If no, **write that test before shipping**
 
+## Query Changes MUST Have Controller Tests (CRITICAL)
+
+**A missing test caused a production 500 on 2026-04-03.** A `.distinct` was added to a channel-filtered post query without a test. Postgres rejects `SELECT DISTINCT` when `ORDER BY` uses an expression (`COALESCE(display_date, created_at)`) not in the SELECT list. The query worked in development but 500'd in production. Channel pages were down until a hotfix deployed.
+
+**The root cause was not the SQL — it was the missing test.** There was zero test coverage for `/posts?channel=X`. If a test had existed, CI would have caught the Postgres error before merge.
+
+**Rule: every controller query path must have a test that hits the database.** This means:
+- If you add a query filter (`.where`, `.joins`, `.distinct`, `.group`), add a test that exercises that filter
+- If you modify a scope used by a controller, verify the controller test still passes
+- If a controller action has conditional query logic (e.g., `if params[:channel]`), each branch needs a test
+- Integration tests hit real Postgres — they catch SQL errors that unit tests and development SQLite won't
+
+**MANDATORY checklist before modifying a controller query:**
+1. Does a test exist for this query path? -> If no, **write one before changing the query**
+2. Does the test exercise the actual database? (not mocked) -> If no, **it won't catch SQL errors**
+3. Does the query use `.distinct`, `.group`, or window functions with `.order`? -> **Test with multiple records to exercise the ordering**
+4. Run the test locally against Postgres (`bin/test-lane`) before pushing
+
+**Incident reference:** PR #786 added `.distinct` to `Post.published.newest_first.joins(:channels).where(...)`. The `newest_first` scope uses `ORDER BY COALESCE(posts.display_date, posts.created_at) DESC` which is not in the SELECT list. Postgres raises `PG::InvalidColumnReference`. Fixed by replacing `.distinct` with a subquery (`WHERE id IN (...)`).
+
 ## Test Failure Investigation (MANDATORY)
 
 **Always investigate EVERY test failure and error in the full suite.** Never assume a failure is "pre-existing" or "unrelated to our changes" without reading the test code and understanding exactly why it fails. Fixtures, routes, layouts, and model changes can have non-obvious ripple effects across the test suite (e.g., adding fixtures can break unrelated tests that scan all records). After running the full suite, read every failure/error, trace it to root cause, and fix any that our branch introduced — even indirectly.
