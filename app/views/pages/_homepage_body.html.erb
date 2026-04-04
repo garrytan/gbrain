@@ -6,9 +6,9 @@
         <div class="flex items-center gap-8 h-9 text-xs font-semibold tracking-wide">
           <% @nav_channels.each do |channel| %>
             <%= link_to channel.display_name.upcase, posts_path(channel: channel.name),
-                class: "text-fog hover:text-white" %>
+                class: "text-white/90 hover:text-white" %>
           <% end %>
-          <%= link_to "ALL TOPICS", channels_path, class: "text-water-light hover:text-white" %>
+          <%= link_to "ALL TOPICS", channels_path, class: "text-white/90 hover:text-white" %>
         </div>
       </div>
     </nav>
