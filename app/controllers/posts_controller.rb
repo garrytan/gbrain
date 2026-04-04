@@ -9,7 +9,10 @@ class PostsController < ApplicationController
     # Filter by channel if specified
     if params[:channel].present?
       @channel = Channel.find_by(name: params[:channel])
-      posts = posts.joins(:channels).where(channels: { name: params[:channel] }).distinct if @channel
+      if @channel
+        channel_post_ids = Post.joins(:channels).where(channels: { name: params[:channel] }).select(:id)
+        posts = posts.where(id: channel_post_ids)
+      end
     end
 
     posts = posts.includes(:author, :channels, :featured_content_media, :rich_text_content, post_authors: :user)
