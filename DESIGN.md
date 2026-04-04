@@ -11,6 +11,18 @@
 - **Decoration level:** Intentional — subtle HRs (fog-dark at 60% opacity), border-left accents on blockquotes (bridge color), but mostly whitespace does the work
 - **Mood:** Trustworthy and grounded, like a well-edited local publication. Not corporate, not startup-y. The design should feel like San Francisco itself — warm earth, fog, rust, and restraint.
 
+### Accessibility Is Design
+
+Accessibility isn't a compliance layer bolted onto the design — it *is* the design. Clear contrast makes text easier to read in sunlight, not just for low-vision users. Keyboard navigation serves the power user who hates touching their mouse. Skip-to-content links, semantic headings, and proper focus states make the site feel intentional. A civic engagement platform that isn't accessible is a contradiction — the whole point is participation.
+
+See [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md) for technical implementation.
+
+### Speed Is Design
+
+Fast feels good. A page that loads instantly feels like it's *there for you*. A page that makes you wait feels like it doesn't care. Performance isn't optimization — it's how the site treats people.
+
+This applies to everything that affects perceived speed: self-hosted fonts over third-party CDNs, right-sized image variants over originals, eager-loaded associations over N+1 queries, composite database indexes over sequential scans. Every millisecond the user waits is a design choice.
+
 ### Visual Hierarchy (least to most emphasis)
 1. Spacing & grouping (20-30px between logical areas)
 2. Horizontal rules (subtle, low contrast)
@@ -67,7 +79,7 @@ Restrained — the **Golden Gate Bridge Palette** uses one warm accent (bridge) 
 **The Bridge (Primary/Accent)**
 | Token | Hex | Usage |
 |-------|-----|-------|
-| `bridge` | `#B04A32` | Primary actions, links, active states, accent borders |
+| `bridge` | `#A5432E` | Primary actions, links, active states, accent borders |
 | `bridge-dark` | `#8A3A28` | Hover states, darker accents |
 
 **The Earth (Text)**
@@ -202,7 +214,7 @@ Minimal-functional — motion aids comprehension, never decorates.
 - **Admin:** Smaller (12px font, 6px/12px padding, 4px radius), with --success/--danger/--secondary variants
 
 ### Links
-- Color: bridge (#B04A32)
+- Color: bridge (#A5432E)
 - No underline by default
 - Underline on hover
 - No visited state styling
@@ -238,7 +250,7 @@ Minimal-functional — motion aids comprehension, never decorates.
 Flash messages use **speech bubbles**, not generic colored boxes. This is a core interaction pattern.
 
 **Navbar flash (primary — user-facing pages):**
-- Bridge background (#B04A32) for notices, earth-dark (#2F2C27) for alerts
+- Bridge background (#A5432E) for notices, earth-dark (#2F2C27) for alerts
 - White bold text, 12px border-radius, shadow
 - Upward-pointing triangle tail (CSS border trick) positioned under the logo
 - Bounce-in animation: `scale(0.8) → scale(1.02) → scale(1)` over 0.3s ease-out
