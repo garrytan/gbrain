@@ -7,6 +7,7 @@
           sizes: "(max-width: 768px) 100vw, 400px",
           width: media&.metadata&.dig("width"),
           height: media&.metadata&.dig("height"),
+          alt: post.title,
           class: "w-full object-cover",
           style: "max-height: 66cqi;",
           loading: "lazy",
@@ -24,9 +25,9 @@
         <%= (post.display_date || post.published_at)&.strftime("%B %d, %Y") %><% if post.read_time_minutes %> · <%= post.read_time_minutes %> min read<% end %>
       </span>
     </div>
-    <h3 class="text-lg font-display font-semibold text-earth-dark mb-1 sm:mb-2">
+    <h2 class="text-lg font-display font-semibold text-earth-dark mb-1 sm:mb-2">
       <%= link_to post.title, (local_assigns[:link_path] || post_path(post)), class: "hover:text-earth after:absolute after:inset-0", data: { turbo_frame: "_top" } %>
-    </h3>
+    </h2>
     <div class="sm:hidden text-hills text-sm mb-2">
       <%= (post.display_date || post.published_at)&.strftime("%B %d, %Y") %><% if post.read_time_minutes %> · <%= post.read_time_minutes %> min read<% end %>
     </div>

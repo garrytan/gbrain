@@ -37,10 +37,13 @@
 
               <%# Input and button - ml-auto pushes to right on desktop %>
               <div class="flex gap-2 w-full lg:w-auto lg:flex-shrink-0 lg:ml-auto items-center">
+                <label for="email-popup-email" class="sr-only">Email address</label>
                 <input type="email"
+                       id="email-popup-email"
                        name="email"
                        placeholder="Enter your email"
                        required
+                       autocomplete="email"
                        class="flex-1 lg:w-72 lg:flex-none px-4 py-3 text-base border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge/30 focus:border-bridge bg-white">
                 <button id="email-popup-submit" type="submit" class="px-6 py-3 text-base bg-bridge text-white font-semibold rounded-lg hover:bg-bridge-dark transition-colors whitespace-nowrap">
                   Join Garry's List

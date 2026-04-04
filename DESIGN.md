@@ -80,7 +80,7 @@ Restrained — the **Golden Gate Bridge Palette** uses one warm accent (bridge) 
 **The Hills & Water (Muted)**
 | Token | Hex | Usage |
 |-------|-----|-------|
-| `hills` | `#7A7570` | Tertiary text, muted labels, table headers |
+| `hills` | `#666260` | Tertiary text, muted labels, table headers |
 | `water` | `#9E9A94` | Placeholders, disabled states, captions |
 | `water-light` | `#B5B0A9` | Subtle borders, hover accents |
 

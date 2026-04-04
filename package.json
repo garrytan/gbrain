@@ -31,6 +31,7 @@
     "twitter-text": "^3.1.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.11.1",
     "@hotwired/stimulus": "^3.2.2",
     "@playwright/test": "^1.58.2",
     "@testing-library/jest-dom": "^6.6.3",

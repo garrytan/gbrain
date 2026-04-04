@@ -17,7 +17,7 @@
         <span><%= @person.party.titleize %></span>
       <% end %>
       <% if @person.current_office %>
-        <span class="text-fog-dark">&middot;</span>
+        <span class="text-fog-dark" aria-hidden="true">&middot;</span>
         <span>Current: <%= @person.current_office.office %></span>
       <% end %>
     </div>
@@ -48,7 +48,7 @@
             <p class="text-sm text-hills mt-0.5">
               <%= candidacy.race.election.date.strftime("%B %Y") %>
               <% if candidacy.is_incumbent %>
-                <span class="text-fog-dark">&middot;</span>
+                <span class="text-fog-dark" aria-hidden="true">&middot;</span>
                 <span>Incumbent</span>
               <% end %>
             </p>

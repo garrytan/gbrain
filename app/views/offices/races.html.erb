@@ -56,7 +56,7 @@
               <p class="text-sm text-hills mt-0.5">
                 <%= race.election.date.strftime("%B %Y") %>
                 <% if race.district %>
-                  <span class="text-fog-dark">&middot;</span>
+                  <span class="text-fog-dark" aria-hidden="true">&middot;</span>
                   <%= race.district %>
                 <% end %>
               </p>

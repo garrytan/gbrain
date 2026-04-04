@@ -50,7 +50,7 @@
               <div class="flex items-center gap-2 mt-0.5 text-sm text-hills flex-wrap">
                 <span><%= pluralize(race.candidacies.active.size, "candidate") %></span>
                 <% if endorsed %>
-                  <span class="text-fog-dark">&middot;</span>
+                  <span class="text-fog-dark" aria-hidden="true">&middot;</span>
                   <span class="text-xs font-semibold text-bridge">GL ENDORSED: <%= endorsed.person.name %></span>
                 <% end %>
               </div>

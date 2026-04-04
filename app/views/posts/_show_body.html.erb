@@ -4,7 +4,7 @@
         <% @post.channels.each_with_index do |channel, i| %>
           <span class="inline-block text-sm font-semibold text-bridge"><%= channel.display_name %></span>
           <% if i < @post.channels.length - 1 %>
-            <span class="text-fog-dark">&middot;</span>
+            <span class="text-fog-dark" aria-hidden="true">&middot;</span>
           <% end %>
         <% end %>
       </div>
@@ -23,11 +23,11 @@
     <div class="flex flex-wrap items-center justify-between gap-4 text-sm">
       <div class="flex items-center gap-2 text-hills">
         <span>By <span class="text-earth-dark font-medium"><%= @post.byline_text %></span></span>
-        <span class="text-fog-dark">&middot;</span>
+        <span class="text-fog-dark" aria-hidden="true">&middot;</span>
         <% date = @post.display_date || @post.published_at %>
         <time datetime="<%= date&.iso8601 %>"><%= date&.strftime("%b %d, %Y") %></time>
         <% if @post.read_time_minutes.present? %>
-          <span class="text-fog-dark">&middot;</span>
+          <span class="text-fog-dark" aria-hidden="true">&middot;</span>
           <span><%= @post.read_time_minutes %> min read</span>
         <% end %>
       </div>

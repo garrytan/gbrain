@@ -17,13 +17,13 @@
     <div class="flex items-center gap-2 mt-3 text-sm text-hills flex-wrap">
       <% if @race.office&.jurisdiction %>
         <span class="font-medium"><%= @race.office.jurisdiction.name %></span>
-        <span class="text-fog-dark">&middot;</span>
+        <span class="text-fog-dark" aria-hidden="true">&middot;</span>
       <% end %>
       <span><%= @election.name %></span>
-      <span class="text-fog-dark">&middot;</span>
+      <span class="text-fog-dark" aria-hidden="true">&middot;</span>
       <span><%= @election.date.strftime("%B %-d, %Y") %></span>
       <% if @race.office&.voting_method.present? %>
-        <span class="text-fog-dark">&middot;</span>
+        <span class="text-fog-dark" aria-hidden="true">&middot;</span>
         <span><%= @race.office.voting_method.titleize %></span>
       <% end %>
       <% if @race.status.present? %>

@@ -11,7 +11,7 @@
 <%# NOTE: Garry Tan does not want the navbar to be sticky or fixed. It scrolls with the page.
     Do not add position:sticky or position:fixed here. If you think it needs it, ask Garry first.
     This has been broken twice already (PRs #351, #425) and each time it hid the AdminBar or dev toolbar. %>
-<nav class="relative bg-white <%= compact ? 'border-b border-fog-dark shrink-0' : 'border-b border-fog-dark' %>" data-controller="mobile-menu">
+<nav aria-label="Main navigation" class="relative bg-white <%= compact ? 'border-b border-fog-dark shrink-0' : 'border-b border-fog-dark' %>" data-controller="mobile-menu">
   <div class="<%= compact ? 'px-3 py-1' : "#{wide ? 'max-w-7xl' : 'max-w-6xl'} mx-auto px-4 sm:px-6" %>">
     <div class="flex justify-between items-center <%= 'py-1 sm:py-2' unless compact %>">
       <div class="flex items-center <%= compact ? 'gap-4' : 'gap-4 sm:gap-8' %>">
@@ -25,10 +25,10 @@
             <% flash_pointer = flash[:alert] ? "border-b-earth-dark" : "border-b-bridge" %>
             <% if flash_message %>
               <%# Speech bubble - full width on mobile, speech bubble on desktop %>
-              <div class="fixed sm:absolute left-0 sm:left-4 right-0 sm:right-auto top-[60px] sm:top-full sm:mt-2 z-50 animate-bounce-in px-4 sm:px-0" data-controller="dismissable">
+              <div class="fixed sm:absolute left-0 sm:left-4 right-0 sm:right-auto top-[60px] sm:top-full sm:mt-2 z-50 animate-bounce-in px-4 sm:px-0" data-controller="dismissable" role="alert" aria-live="assertive" aria-atomic="true">
                 <div class="relative <%= flash_bg %> text-white rounded-xl px-5 py-3 shadow-lg sm:whitespace-nowrap flex items-center gap-3">
                   <%# Triangle pointer pointing up toward logo (hidden on mobile) %>
-                  <div class="hidden sm:block absolute -top-[10px] left-8 w-0 h-0 border-l-[10px] border-r-[10px] border-b-[10px] border-transparent <%= flash_pointer %>"></div>
+                  <div class="hidden sm:block absolute -top-[10px] left-8 w-0 h-0 border-l-[10px] border-r-[10px] border-b-[10px] border-transparent <%= flash_pointer %>" aria-hidden="true"></div>
                   <p class="text-base font-semibold flex-1"><%= flash_message %></p>
                   <button type="button" data-action="click->dismissable#dismiss" class="ml-2 hover:bg-white/20 rounded-full p-1 transition-colors flex-shrink-0">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -84,7 +84,7 @@
             <% else %>
               <%= link_to "Apply", membership_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" %>
             <% end %>
-            <span class="hidden sm:inline text-fog-dark">|</span>
+            <span class="hidden sm:inline text-fog-dark" aria-hidden="true">|</span>
             <%= link_to account_path, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm font-medium" do %>
               <%= current_user.name.presence || current_user.email_address.split('@').first %>
             <% end %>
@@ -94,8 +94,8 @@
             <%= link_to "Join", apply_path, class: "bg-bridge hover:bg-bridge-dark text-white px-4 py-2 rounded-lg text-sm font-semibold transition-colors" %>
           <% end %>
           <!-- Mobile hamburger -->
-          <button type="button" data-action="click->mobile-menu#toggle" class="sm:hidden p-2 text-earth hover:text-earth-dark" aria-label="Open menu">
-            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <button type="button" data-action="click->mobile-menu#toggle" class="sm:hidden p-2 text-earth hover:text-earth-dark" aria-label="Open menu" aria-expanded="false" data-mobile-menu-target="toggleButton">
+            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
             </svg>
           </button>
@@ -111,7 +111,7 @@
       <div class="flex items-center justify-between px-5 py-4 border-b border-fog">
         <span class="text-sm font-semibold text-earth-dark uppercase tracking-wide">Menu</span>
         <button type="button" data-action="click->mobile-menu#close" class="p-1 text-earth hover:text-earth-dark" aria-label="Close menu">
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
           </svg>
         </button>
@@ -158,7 +158,7 @@
 <% if compact && !show_flash_bubble %>
   <% flash_message = flash[:alert] || flash[:notice] %>
   <% if flash_message %>
-    <div class="px-4 py-2 <%= flash[:alert] ? 'bg-earth-dark' : 'bg-bridge' %> text-white text-sm font-semibold shrink-0 flex items-center gap-3" data-controller="dismissable">
+    <div class="px-4 py-2 <%= flash[:alert] ? 'bg-earth-dark' : 'bg-bridge' %> text-white text-sm font-semibold shrink-0 flex items-center gap-3" data-controller="dismissable" role="alert" aria-live="assertive" aria-atomic="true">
       <p class="flex-1"><%= flash_message %></p>
       <button type="button" data-action="click->dismissable#dismiss" class="hover:bg-white/20 rounded-full p-1 transition-colors flex-shrink-0">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">

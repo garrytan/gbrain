@@ -9,11 +9,11 @@
           <span><%= office.term_years %>-year term</span>
         <% end %>
         <% if office.voting_method.present? %>
-          <span class="text-fog-dark">&middot;</span>
+          <span class="text-fog-dark" aria-hidden="true">&middot;</span>
           <span><%= office.voting_method.titleize %></span>
         <% end %>
         <% if office.is_districted && office.district_count.present? %>
-          <span class="text-fog-dark">&middot;</span>
+          <span class="text-fog-dark" aria-hidden="true">&middot;</span>
           <span><%= office.district_count %> districts</span>
         <% end %>
       </div>

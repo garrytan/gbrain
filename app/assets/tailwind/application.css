@@ -25,7 +25,7 @@
   --color-earth-light: #6B6355;
 
   /* The Distant Hills */
-  --color-hills: #7A7570;
+  --color-hills: #666260;
 
   /* Fonts */
   --font-sans: "Source Sans 3", sans-serif;
@@ -1593,4 +1593,14 @@ details.edit-toggle[open] .edit-arrow { transform: rotate(90deg); }
   background-repeat: no-repeat !important;
   background-position: right 6px center !important;
   padding-right: 22px !important;
+}
+
+/* Respect user's reduced motion preference (WCAG 2.3.3) */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

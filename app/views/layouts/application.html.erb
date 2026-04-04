@@ -167,6 +167,7 @@
   </head>
 
   <body class="bg-white min-h-screen" data-controller="flash device-fingerprint" data-device-id="<%= cookies.signed[CookieNames.device_id] %>">
+    <a href="#main-content" class="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-[200] focus:bg-bridge focus:text-white focus:px-4 focus:py-2 focus:rounded-lg focus:text-sm focus:font-semibold">Skip to content</a>
     <%= render "shared/dev_toolbar" if dev_toolbar? %>
     <% if current_user&.admin? && @post.present? %>
       <%= render "admin/posts/admin_bar", post: @post %>
@@ -174,11 +175,11 @@
     <%= render "shared/navbar", dev_toolbar: dev_toolbar? %>
 
 
-    <main class="overflow-x-hidden">
+    <main id="main-content" class="overflow-x-hidden">
       <%= yield %>
     </main>
 
-    <footer class="bg-earth-dark">
+    <footer class="bg-earth-dark" role="contentinfo">
       <div class="<%= @wide_layout ? 'max-w-7xl' : 'max-w-6xl' %> mx-auto px-4 sm:px-6 py-12">
         <% if has_invite? %>
           <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
@@ -192,11 +193,11 @@
               <%= link_to "Privacy", privacy_path, class: "text-water-light hover:text-white transition-colors" %>
             </div>
           </div>
-          <div class="mt-8 text-sm text-hills">
+          <div class="mt-8 text-sm text-water">
             <p class="mb-2">Paid for by <%= site.site_name %>.</p>
             <p>&copy; <%= Time.current.year %> <%= site.site_name %>. All rights reserved.</p>
             <% if Rails.env.development? && cookies[:invited] == "true" %>
-              <p class="mt-4"><%= button_to "Forget Invite Code", forget_invite_path, method: :delete, class: "text-hills/50 hover:text-hills text-xs underline", data: { turbo_confirm: "Clear invite code cookie?" } %></p>
+              <p class="mt-4"><%= button_to "Forget Invite Code", forget_invite_path, method: :delete, class: "text-water/50 hover:text-water text-xs underline", data: { turbo_confirm: "Clear invite code cookie?" } %></p>
             <% end %>
           </div>
         <% end %>

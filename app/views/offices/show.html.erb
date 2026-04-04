@@ -17,11 +17,11 @@
         <span><%= @office.term_years %>-year term</span>
       <% end %>
       <% if @office.term_limit.present? %>
-        <span class="text-fog-dark">&middot;</span>
+        <span class="text-fog-dark" aria-hidden="true">&middot;</span>
         <span><%= @office.term_limit %>-term limit</span>
       <% end %>
       <% if @office.voting_method.present? %>
-        <span class="text-fog-dark">&middot;</span>
+        <span class="text-fog-dark" aria-hidden="true">&middot;</span>
         <span><%= @office.voting_method.titleize %></span>
       <% end %>
       <% if @office.nonpartisan %>
@@ -50,13 +50,13 @@
               <p class="text-sm text-hills mt-0.5">
                 <% if inc.district %>
                   <%= inc.district %>
-                  <span class="text-fog-dark">&middot;</span>
+                  <span class="text-fog-dark" aria-hidden="true">&middot;</span>
                 <% end %>
                 <% if inc.term_end %>
                   Term ends <%= inc.term_end.strftime("%B %Y") %>
                 <% end %>
                 <% if inc.appointed %>
-                  <span class="text-fog-dark">&middot;</span>
+                  <span class="text-fog-dark" aria-hidden="true">&middot;</span>
                   <span class="text-[11px] font-medium text-hills bg-fog px-1.5 py-0.5 rounded">Appointed</span>
                 <% end %>
               </p>

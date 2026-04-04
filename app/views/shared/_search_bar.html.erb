@@ -10,15 +10,20 @@
 
   <%# Expandable search input %>
   <div data-search-target="inputContainer" class="hidden absolute right-0 top-1/2 -translate-y-1/2 w-64 sm:w-80">
-    <input type="text" data-search-target="input"
+    <label for="site-search" class="sr-only">Search articles</label>
+    <input type="search" id="site-search" data-search-target="input"
            data-action="input->search#onInput keydown->search#onKeydown"
            placeholder="Search articles..."
            autocomplete="off"
+           role="combobox"
+           aria-expanded="false"
+           aria-controls="search-results"
+           aria-autocomplete="list"
            class="w-full px-4 py-2 border border-fog-dark rounded-lg text-sm text-earth-dark bg-white focus:outline-none focus:ring-2 focus:ring-bridge focus:border-bridge">
   </div>
 
   <%# Typeahead dropdown %>
-  <div data-search-target="results"
+  <div id="search-results" data-search-target="results" role="listbox"
        class="hidden absolute right-0 top-full mt-1 w-64 sm:w-80 bg-white border border-fog-dark rounded-lg shadow-lg overflow-hidden z-50 max-h-96 overflow-y-auto">
   </div>
 </div>

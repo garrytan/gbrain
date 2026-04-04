@@ -10,7 +10,7 @@
       <div class="flex items-center gap-2 mt-1 text-sm text-hills flex-wrap">
         <% if race.office&.voting_method.present? %>
           <span><%= race.office.voting_method.titleize %></span>
-          <span class="text-fog-dark">&middot;</span>
+          <span class="text-fog-dark" aria-hidden="true">&middot;</span>
         <% end %>
         <% if race.status.present? %>
           <span class="text-xs font-medium px-1.5 py-0.5 rounded
@@ -23,7 +23,7 @@
                 end %>
           "><%= race.status.titleize %></span>
         <% end %>
-        <span class="text-fog-dark">&middot;</span>
+        <span class="text-fog-dark" aria-hidden="true">&middot;</span>
         <span><%= pluralize(race.candidacies.active.size, "candidate") %></span>
       </div>
     </div>

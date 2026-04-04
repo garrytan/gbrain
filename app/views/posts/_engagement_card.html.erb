@@ -49,7 +49,7 @@
               <% elsif status.present? %>
                 <span class="text-xs font-medium text-hills capitalize"><%= status %></span>
               <% else %>
-                <span class="text-xs text-fog-dark">—</span>
+                <span class="text-xs text-fog-dark" aria-hidden="true">—</span>
               <% end %>
             </td>
             <td class="py-2 text-right font-mono text-earth">
