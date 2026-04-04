@@ -28,6 +28,9 @@ Doorkeeper.configure do
 
   # PKCE enforcement for public clients (MCP spec 2025-03-26 requires it).
   # All registered OAuth apps are public (confidential: false, no secret).
+  # Hash tokens before storage (SHA-256). Prevents token compromise on DB breach.
+  hash_token_secrets
+
   force_pkce
 
   # Allow non-SSL redirect URIs in development (separate from PKCE)

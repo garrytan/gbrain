@@ -98,4 +98,15 @@ class PostWriterTools::ReviewFactCheckItemToolTest < ActiveSupport::TestCase
     decisions = @conversation.working_draft.dig("fact_check_review", "decisions")
     assert_nil decisions["item_3"], "Green items should not be included in review"
   end
+
+  test "displays correct severity labels for red and yellow items" do
+    result = @tool.call({ "action" => "next" })
+    # First item is red severity — should show High, not Low
+    assert_includes result, "🔴 High", "Red severity items must display as High"
+
+    @tool.call({ "action" => "accept", "item_id" => "item_1" })
+    result = @tool.call({ "action" => "next" })
+    # Second item is yellow severity — should show Medium, not Low
+    assert_includes result, "⚠️ Medium", "Yellow severity items must display as Medium"
+  end
 end

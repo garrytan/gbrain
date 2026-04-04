@@ -57,7 +57,7 @@ class Api::McpControllerTest < ActionDispatch::IntegrationTest
       expires_in: 30.days
     )
 
-    mcp_request("initialize", token: token.token)
+    mcp_request("initialize", token: token.plaintext_token)
     assert_not_equal 401, response.status
   end
 
@@ -71,7 +71,7 @@ class Api::McpControllerTest < ActionDispatch::IntegrationTest
       revoked_at: 1.hour.ago
     )
 
-    mcp_request("initialize", token: token.token)
+    mcp_request("initialize", token: token.plaintext_token)
     assert_response :unauthorized
   end
 
@@ -207,7 +207,7 @@ class Api::McpControllerTest < ActionDispatch::IntegrationTest
 
     @admin.update_column(:blocked_at, 1.hour.ago)
 
-    mcp_request("initialize", token: token.token)
+    mcp_request("initialize", token: token.plaintext_token)
     assert_response :unauthorized
   ensure
     @admin.update_column(:blocked_at, nil)
@@ -269,14 +269,14 @@ class Api::McpControllerTest < ActionDispatch::IntegrationTest
     )
 
     # First request with admin 1
-    result1 = mcp_call("tools/call", token: token1.token, params: {
+    result1 = mcp_call("tools/call", token: token1.plaintext_token, params: {
       name: "admin_stats",
       arguments: { category: "overview" }
     })
     assert result1.key?("content"), "First request should succeed"
 
     # Second request with admin 2
-    result2 = mcp_call("tools/call", token: token2.token, params: {
+    result2 = mcp_call("tools/call", token: token2.plaintext_token, params: {
       name: "admin_stats",
       arguments: { category: "overview" }
     })

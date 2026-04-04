@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.0.1] - 2026-04-04
+
+### Fixed
+- Fact-check severity labels always showing "Low" regardless of actual severity (red/yellow items now display correctly)
+- MCP controller missing `ActionController::Live` module for future SSE streaming support
+- Doorkeeper OAuth tokens stored in plaintext — now hashed with SHA-256 before storage, matching ApiKey pattern
+
 ## [1.29.0.0] - 2026-03-30
 
 ### Added

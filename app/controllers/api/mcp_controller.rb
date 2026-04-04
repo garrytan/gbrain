@@ -18,6 +18,8 @@
 # Rate limit: 120 req/min per IP.
 # Routes: POST/GET/DELETE /api/mcp
 class Api::McpController < ActionController::API
+  include ActionController::Live
+
   before_action :authenticate!
   before_action :check_rate_limit!
 
@@ -51,7 +53,7 @@ class Api::McpController < ActionController::API
     end
 
     # 1. Try Doorkeeper OAuth token
-    doorkeeper_token = Doorkeeper::AccessToken.find_by(token: raw_token)
+    doorkeeper_token = Doorkeeper::AccessToken.by_token(raw_token)
     if doorkeeper_token&.accessible?
       @current_user = User.find_by(id: doorkeeper_token.resource_owner_id)
       @scopes = doorkeeper_token.scopes.to_a

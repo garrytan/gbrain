@@ -116,7 +116,7 @@ module PostWriterTools
     end
 
     def format_item(item, number, total)
-      severity = case item["status"]
+      severity = case item["severity"]
       when "red" then "🔴 High"
       when "yellow" then "⚠️ Medium"
       else "ℹ️ Low"
