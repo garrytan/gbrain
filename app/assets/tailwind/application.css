@@ -1595,6 +1595,21 @@ details.edit-toggle[open] .edit-arrow { transform: rotate(90deg); }
   padding-right: 22px !important;
 }
 
+/* Enhanced focus visibility (WCAG 2.2 - 2.4.11 Focus Appearance) */
+:focus-visible {
+  outline: 2px solid var(--color-bridge);
+  outline-offset: 2px;
+}
+
+/* WCAG 1.4.12 Text Spacing: layout must not break with these overrides:
+   line-height: 1.5em; letter-spacing: 0.12em; word-spacing: 0.16em; */
+
+/* Minimum touch target (WCAG 2.2 - 2.5.8) */
+.touch-target-min {
+  min-width: 24px;
+  min-height: 24px;
+}
+
 /* Respect user's reduced motion preference (WCAG 2.3.3) */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
