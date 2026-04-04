@@ -63,6 +63,9 @@ class PagesController < ApplicationController
   def state_privacy
   end
 
+  def accessibility
+  end
+
   def about_us
     @team_members = TeamMember.ordered
   end

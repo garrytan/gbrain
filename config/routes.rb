@@ -92,6 +92,7 @@ Rails.application.routes.draw do
   get "blocked", to: "pages#blocked"
   get "terms", to: "pages#terms"
   get "privacy", to: "pages#privacy"
+  get "accessibility", to: "pages#accessibility"
   get "privacy/state", to: "pages#state_privacy", as: :state_privacy
   # Search
   get "search", to: "search#index", as: :search
