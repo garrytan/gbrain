@@ -62,6 +62,42 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
     assert_no_match(/Hidden Post Should Not Show In Index/, response.body)
   end
 
+  test "index with channel filter returns success" do
+    channel = channels(:housing)
+    @new_post.channels << channel
+
+    get posts_path(channel: channel.name)
+    assert_response :success
+    assert_match @new_post.title, response.body
+  end
+
+  test "index with channel filter only shows posts in that channel" do
+    housing = channels(:housing)
+    safety = channels(:public_safety)
+    @new_post.channels << housing
+    @old_post.channels << safety
+
+    get posts_path(channel: housing.name)
+    assert_response :success
+    assert_match @new_post.title, response.body
+    assert_no_match(/#{Regexp.escape(@old_post.title)}/, response.body)
+  end
+
+  test "index with channel filter preserves newest_first ordering" do
+    channel = channels(:housing)
+    @old_post.channels << channel
+    @new_post.channels << channel
+
+    get posts_path(channel: channel.name)
+    assert_response :success
+
+    new_pos = response.body.index(@new_post.title)
+    old_pos = response.body.index(@old_post.title)
+    assert_not_nil new_pos
+    assert_not_nil old_pos
+    assert new_pos < old_pos, "Newer post should appear before older post with channel filter"
+  end
+
   test "show allows viewing hidden post by direct URL" do
     hidden = Post.create!(
       title: "Hidden Post Viewable By URL",
