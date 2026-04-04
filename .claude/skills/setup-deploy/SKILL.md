@@ -1,1 +1,1 @@
-/Users/garrytan/conductor/workspaces/garryslist/tokyo-v1/.claude/skills/gstack/setup-deploy/SKILL.md
+/Users/garrytan/conductor/workspaces/garryslist/madrid/.claude/skills/gstack/setup-deploy/SKILL.md
