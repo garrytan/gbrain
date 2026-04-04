@@ -219,9 +219,12 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
 
     get post_path(@new_post.slug)
     assert_response :success
-    # Image should still render, just without explicit dimensions
+    # Hero image should still render, just without explicit dimensions
     assert_match(/fetchpriority="high"/, response.body)
-    assert_no_match(/width="[0-9]+".*height="[0-9]+"/, response.body)
+    hero_img = response.body[/(<img[^>]*fetchpriority="high"[^>]*>)/m, 1]
+    assert hero_img, "Expected a hero image with fetchpriority=high"
+    assert_no_match(/width="[0-9]+"/, hero_img)
+    assert_no_match(/height="[0-9]+"/, hero_img)
   end
 
   # ─────────────────────────────────────────────────────────

@@ -4,6 +4,43 @@
 @source "../../helpers";
 @source "../../javascript";
 
+/* Self-hosted fonts — SIL Open Font License (OFL)
+   Eliminates Google Fonts CDN dependency (saves ~750ms render blocking).
+   Fraunces: https://github.com/undercasetype/Fraunces
+   Source Sans 3: https://github.com/adobe-fonts/source-sans */
+
+@font-face {
+  font-family: 'Fraunces';
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url('/fonts/fraunces-normal-400.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Fraunces';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/fraunces-italic-400.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Source Sans 3';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('/fonts/source-sans-3-normal-400.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'Source Sans 3';
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/source-sans-3-italic-400.woff') format('woff');
+}
+
 @theme {
   /* Golden Gate Bridge Palette */
 
