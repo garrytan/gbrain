@@ -919,6 +919,45 @@ bin/rails db:backup:restore[2026-01-31-a3f2x.sql]                    # Restore s
 CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]" 2>&1    # Load latest prod backup (non-interactive)
 ```
 
+### Staging DB Restore (Fly Managed Postgres)
+
+The standard `db:backup:restore` rake task uses `dropdb`/`createdb`, which Fly's managed Postgres doesn't allow (fly-user lacks superuser). This is what actually worked to restore prod data to staging (April 2026).
+
+**What we tried that failed:**
+1. **Rake task restore** — downloaded the 1.3GB backup fine, but failed at `dropdb` because Fly's fly-user doesn't have permission to drop/create databases
+2. **Direct pg_restore with --clean on staging** — S3 credentials can't list the backup bucket from staging, so we can't get the dump file onto the machine
+3. **Piping pg_dump table-by-table via fly ssh** — partially worked (users landed, digest_runs landed) but posts and user_emails got 0 rows due to FK dependencies on tables we didn't include
+4. **Connecting as postgres superuser** — pgbouncer only allows fly-user, can't bypass
+
+**What actually worked:**
+
+1. **Downloaded prod backup locally** — already cached at `~/.garryslist_cache/prod_db_cache/` (1.3GB, pg_dump custom format). Use `bin/rails 'db:backup:restore[latest,prod]'` in dev to download if not cached.
+
+2. **Dropped all 249 FK constraints on staging** — fly-user can't disable triggers or set `session_replication_role`, but CAN drop/add constraints. Scripted them all first so we could re-add later. Used `information_schema.table_constraints` queries piped through `fly ssh console --app garryslist-staging -C "psql '$DB_URL'"`.
+
+3. **Piped data via pg_restore --data-only → fly ssh → staging psql** — converted the backup to SQL locally, injected `TRUNCATE CASCADE` before each table's COPY block, piped 1.5M lines through. ~12 minutes total.
+   ```bash
+   BACKUP=~/.garryslist_cache/prod_db_cache/<backup-file>.sql
+   DB_URL="postgresql://fly-user:<password>@pgbouncer.<cluster>.flympg.net/fly-db"
+
+   pg_restore --data-only --no-owner --no-acl -f - "$BACKUP" | \
+     perl -pe 'if (/^COPY public\.(\S+)\s/) { print "TRUNCATE TABLE public.$1 CASCADE;\n"; }' | \
+     grep -v '\\restrict' | \
+     fly ssh console --app garryslist-staging -C "psql '$DB_URL'"
+   ```
+
+4. **Manually loaded posts + content_sources** — these two tables failed silently in step 3 because their search vector triggers called functions with a stale row-type signature. Fixed by disabling the trigger, loading the single table, re-enabling:
+   ```bash
+   echo "ALTER TABLE posts DISABLE TRIGGER posts_search_vector_update;" | fly ssh console --app garryslist-staging -C "psql '$DB_URL'"
+   pg_restore --data-only --no-owner --no-acl -t posts -f - "$BACKUP" | grep -v '\\restrict' | fly ssh console --app garryslist-staging -C "psql '$DB_URL'"
+   echo "ALTER TABLE posts ENABLE TRIGGER posts_search_vector_update;" | fly ssh console --app garryslist-staging -C "psql '$DB_URL'"
+   # Repeat for content_sources (trigger: content_sources_search_vector_update)
+   ```
+
+5. **Re-added all 249 FK constraints** — all succeeded, confirming data integrity.
+
+**The core problem:** There's no straightforward way to do a full database restore on Fly's managed Postgres without database owner permissions. This approach sidesteps it by restoring from local, with FKs temporarily removed.
+
 ### Production Database Proxy
 
 Access the production database from your local machine via Fly's managed Postgres proxy.
