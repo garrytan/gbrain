@@ -42,7 +42,6 @@ content_and_publishing:
   - DraftComment
   - CommentSubscription
   - Newsroom
-  - NewsroomInvitation
   - NewsroomMembership
   - PagePosition
   - Permaslug
