@@ -4,15 +4,15 @@ class PostsController < ApplicationController
   before_action :require_admin, only: [:drafts]
 
   def index
-    posts = Post.published.newest_first.includes(:author, :channels, :featured_content_media, :rich_text_content, post_authors: :user)
+    posts = Post.published.newest_first
 
     # Filter by channel if specified
     if params[:channel].present?
       @channel = Channel.find_by(name: params[:channel])
-      posts = posts.joins(:channels).where(channels: { name: params[:channel] }) if @channel
+      posts = posts.joins(:channels).where(channels: { name: params[:channel] }).distinct if @channel
     end
 
-    # All posts are now public — no members_only filtering
+    posts = posts.includes(:author, :channels, :featured_content_media, :rich_text_content, post_authors: :user)
 
     @pagy, @posts = pagy(posts, limit: 10)
   end

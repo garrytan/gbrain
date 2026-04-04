@@ -207,6 +207,101 @@ class ChannelsControllerTest < ActionDispatch::IntegrationTest
     assert_no_match /See all/, response.body
   end
 
+  test "index shows at most 4 recent posts per channel" do
+    @housing.posts.clear
+    @public_safety.posts.clear
+
+    # Create 6 posts for housing — only newest 4 should show
+    6.times do |i|
+      Post.create!(
+        title: "Housing Post #{i}",
+        status: "published",
+        visibility: "public",
+        published_at: (6 - i).days.ago,
+        author: @admin
+      ).tap { |p| p.channels << @housing }
+    end
+
+    # Create 2 posts for public_safety — both should show
+    2.times do |i|
+      Post.create!(
+        title: "Safety Post #{i}",
+        status: "published",
+        visibility: "public",
+        published_at: i.days.ago,
+        author: @admin
+      ).tap { |p| p.channels << @public_safety }
+    end
+
+    get channels_path
+    assert_response :success
+
+    # Housing: newest 4 should appear, oldest 2 should not
+    assert_match /Housing Post 5/, response.body  # newest
+    assert_match /Housing Post 4/, response.body
+    assert_match /Housing Post 3/, response.body
+    assert_match /Housing Post 2/, response.body
+    assert_no_match /Housing Post 0/, response.body  # oldest, cut off
+    assert_no_match /Housing Post 1/, response.body
+
+    # Safety: both should appear
+    assert_match /Safety Post 0/, response.body
+    assert_match /Safety Post 1/, response.body
+  end
+
+  test "index shows recent posts from correct channels (no cross-contamination)" do
+    @housing.posts.clear
+    @public_safety.posts.clear
+
+    housing_post = Post.create!(
+      title: "Housing Only Post",
+      status: "published",
+      visibility: "public",
+      published_at: 1.day.ago,
+      author: @admin
+    ).tap { |p| p.channels << @housing }
+
+    safety_post = Post.create!(
+      title: "Safety Only Post",
+      status: "published",
+      visibility: "public",
+      published_at: 1.day.ago,
+      author: @admin
+    ).tap { |p| p.channels << @public_safety }
+
+    get channels_path
+    assert_response :success
+
+    # Each post should appear in the page (under its channel section)
+    assert_match /Housing Only Post/, response.body
+    assert_match /Safety Only Post/, response.body
+  end
+
+  test "index excludes draft posts from recent posts" do
+    @housing.posts.clear
+
+    Post.create!(
+      title: "Published Housing Post",
+      status: "published",
+      visibility: "public",
+      published_at: 1.day.ago,
+      author: @admin
+    ).tap { |p| p.channels << @housing }
+
+    Post.create!(
+      title: "Draft Housing Post",
+      status: "draft",
+      visibility: "public",
+      author: @admin
+    ).tap { |p| p.channels << @housing }
+
+    get channels_path
+    assert_response :success
+
+    assert_match /Published Housing Post/, response.body
+    assert_no_match /Draft Housing Post/, response.body
+  end
+
   test "admin sees edit link for channels" do
     sign_in_as(@admin)
 

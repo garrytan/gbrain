@@ -37,6 +37,36 @@ class Channel < ApplicationRecord
   scope :regions, -> { where(channel_type: "region") }
   scope :real, -> { where.not(channel_type: "system") }
 
+  # Top N published posts per channel, newest first.
+  # Uses a SQL window function to avoid loading all posts into Ruby.
+  # Returns { channel_id => [post, post, ...] }
+  def self.recent_posts_by_channel(channel_ids, limit: 4)
+    return {} if channel_ids.empty?
+
+    post_ids = connection.select_values(<<~SQL.squish)
+      SELECT ranked.id FROM (
+        SELECT posts.id, post_classifications.channel_id,
+               ROW_NUMBER() OVER (
+                 PARTITION BY post_classifications.channel_id
+                 ORDER BY COALESCE(posts.display_date, posts.created_at) DESC
+               ) AS rn
+        FROM posts
+        INNER JOIN post_classifications ON post_classifications.post_id = posts.id
+        WHERE posts.status = 'published'
+          AND post_classifications.channel_id IN (#{channel_ids.map(&:to_i).join(',')})
+      ) ranked WHERE ranked.rn <= #{limit.to_i}
+    SQL
+
+    return {} if post_ids.empty?
+
+    Post.where(id: post_ids)
+      .joins(:post_classifications)
+      .where(post_classifications: { channel_id: channel_ids })
+      .includes(:featured_content_media)
+      .select("posts.*, post_classifications.channel_id AS _channel_id")
+      .group_by { |p| p._channel_id }
+  end
+
   # The "ignored" channel is a system channel for non-political content.
   # Content classified as "ignored" is NOT ingested.
   def self.ignored

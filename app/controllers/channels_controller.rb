@@ -30,18 +30,6 @@ class ChannelsController < ApplicationController
     # Group by channel type
     @channels_by_type = @channels.group_by(&:channel_type)
 
-    # Preload recent posts for all channels in 2 queries (not 50+)
-    channel_ids = @channels.map(&:id)
-    if channel_ids.any?
-      recent_posts = Post.published.newest_first
-        .joins(:post_classifications)
-        .where(post_classifications: { channel_id: channel_ids })
-        .includes(:featured_content_media)
-        .select("posts.*, post_classifications.channel_id AS _channel_id")
-
-      @recent_posts_by_channel = recent_posts.group_by { |p| p._channel_id }.transform_values { |posts| posts.first(4) }
-    else
-      @recent_posts_by_channel = {}
-    end
+    @recent_posts_by_channel = Channel.recent_posts_by_channel(@channels.map(&:id), limit: 4)
   end
 end
