@@ -6,7 +6,7 @@ This should allow you to log in to admin locally
 
 **Staging admin access ->**
 
-Website -> https://garryslist-staging.fly.dev
+Website -> https://garryslist.dev
 
 1 - SSH into staging (ask claude)
 

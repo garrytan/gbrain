@@ -3,21 +3,10 @@
 Answer data questions using schema docs, model annotations, and SQL queries.
 Read-only. Safe to run anytime. High frequency.
 
-## Environment Detection (run first)
+## MCP Health Check (run first)
 
-```bash
-_GL_ENV=$(~/.claude/skills/gstack/bin/gstack-config get gl_env 2>/dev/null || echo "prod")
-echo "GL_ENV: $_GL_ENV"
-```
-
-Set your command prefix based on environment:
-- `prod` → `bin/gl --prod-api` (production → garryslist.org)
-- `staging` → `bin/gl --staging-api` (staging → garryslist-staging.fly.dev)
-- `dev` → `bin/gl --dev-api` (local dev server)
-
-**Always announce:** "Running against: PRODUCTION" / "STAGING" / "DEV" at the start of output.
-
-Use `$GL_CMD` as shorthand in all commands below (e.g., `$GL_CMD sql "SELECT ..."`).
+Verify MCP server is reachable by calling `mcp__garryslist__admin_stats` with `{"category": "overview"}`.
+If it fails: "MCP server not reachable. Start Rails or run `bin/gl mcp setup claude-code`."
 
 ## Workflow
 
@@ -27,13 +16,13 @@ Use `$GL_CMD` as shorthand in all commands below (e.g., `$GL_CMD sql "SELECT ...
 
 ### 2. EXPLORE the schema
 - Read the relevant `docs/schema/{domain}.md` file(s)
-- For deep single-model detail: `bin/gl schema <Model>` (outputs annotations, columns, associations, quirks)
+- For deep single-model detail: `mcp__garryslist__read_model_schema` with `{"model": "ModelName"}`
 - Check the Query Recipes section in domain docs for pre-built SQL
 
 ### 3. QUERY the database
 - Build SQL using query recipes + join patterns from docs
-- Execute via `$GL_CMD sql "SELECT ..."` (read-only, AST-validated, 100-row cap, 10s timeout)
-- For large result export: `$GL_CMD call export_csv '{"query": "SELECT ..."}'`
+- Execute via `mcp__garryslist__query_database` with `{"sql": "SELECT ..."}` (read-only, AST-validated, 100-row cap, 10s timeout)
+- For large result export: `mcp__garryslist__export_csv` with `{"query": "SELECT ..."}`
 
 ### 4. INTERPRET results
 - Present results with context (what the numbers mean, not just the numbers)
@@ -41,11 +30,11 @@ Use `$GL_CMD` as shorthand in all commands below (e.g., `$GL_CMD sql "SELECT ...
 - Suggest follow-up queries if the question leads to deeper analysis
 
 ### 5. DB INSPECTION FALLBACK
-When docs/schema are unclear or incomplete, query the database directly:
-- `bin/gl sql "SELECT DISTINCT status FROM memberships"` — discover actual enum values
-- `bin/gl sql "SELECT DISTINCT jsonb_object_keys(metadata) FROM posts WHERE metadata IS NOT NULL LIMIT 100"` — discover JSONB keys
-- `bin/gl sql "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'users'"` — full schema
-- For production insights: `bin/gl --prod sql "..."` (read-only proxy)
+When docs/schema are unclear or incomplete, query the database directly via
+`mcp__garryslist__query_database`:
+- `SELECT DISTINCT status FROM memberships` — discover actual enum values
+- `SELECT DISTINCT jsonb_object_keys(metadata) FROM posts WHERE metadata IS NOT NULL LIMIT 100` — discover JSONB keys
+- `SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'users'` — full schema
 - Always prefer docs first, DB inspection second
 
 ## Key Gotchas (memorize these)
@@ -59,7 +48,7 @@ When docs/schema are unclear or incomplete, query the database directly:
 7. **Email type determines associations:** digest → digest_run_id, event types → event_email_run_id.
 
 ## Safety
-- All queries via `bin/gl sql` (read-only, AST-validated)
+- All queries via `mcp__garryslist__query_database` (read-only, AST-validated)
 - NEVER use `rails runner` for data queries
 - NEVER modify data from this skill
 

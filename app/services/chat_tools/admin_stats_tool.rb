@@ -30,7 +30,7 @@ module ChatTools
     end
 
     def call(input)
-      return "This tool is only available to admin users." unless user.admin?
+      return "This tool is only available to admin users." unless user.admin? && user.blocked_at.nil?
 
       category = (input["category"] || input[:category]).to_s.strip.downcase
       period_days = (input["period_days"] || input[:period_days] || 30).to_i.clamp(1, 365)

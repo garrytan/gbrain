@@ -33,9 +33,9 @@ module PostWriterTools
 
       items = result["items"] || []
 
-      # Store results on the post (same as FactCheckJob)
+      # Store results on the post with pending_review status (same shape as FactCheckJob)
       post.structured_content ||= {}
-      post.structured_content["fact_check"] = result
+      post.structured_content["fact_check"] = result.merge("status" => "pending_review")
       post.save!
 
       # Store items in working_draft for the review tool
@@ -47,9 +47,9 @@ module PostWriterTools
       end
 
       # Build summary
-      red_count = items.count { |i| i["status"] == "red" }
-      yellow_count = items.count { |i| i["status"] == "yellow" }
-      green_count = items.count { |i| i["status"] == "green" }
+      red_count = items.count { |i| i["severity"] == "red" }
+      yellow_count = items.count { |i| i["severity"] == "yellow" }
+      green_count = items.count { |i| i["severity"] == "green" }
       duration = result["duration_seconds"]&.round(1)
 
       summary = "## Fact Check Complete\n\n"

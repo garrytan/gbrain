@@ -63,6 +63,8 @@ module Gl
         run_logout
       when "env"
         run_env
+      when "mcp"
+        run_mcp
       when "help", nil, "-h", "--help"
         print_help
       else
@@ -194,6 +196,79 @@ module Gl
 
     GSTACK_CONFIG = File.expand_path("~/.gstack/config.yaml")
 
+    def run_mcp
+      subcommand = @argv.shift
+      case subcommand
+      when "setup"
+        run_mcp_setup
+      when "proxy"
+        require_relative "mcp_proxy"
+        Gl::McpProxy.new.run
+      when "target"
+        run_mcp_target
+      else
+        puts "Usage: bin/gl mcp <setup|proxy|target>"
+        puts "\nSubcommands:"
+        puts "  setup <platform>    Generate MCP config for a platform"
+        puts "  proxy               Run stdio-to-HTTP MCP proxy (used by .mcp.json)"
+        puts "  target [dev|staging|prod]  Show or set MCP target environment (default: dev)"
+      end
+    end
+
+    def run_mcp_setup
+      platform = @argv.shift
+      env = read_gl_env
+
+      base_urls = {
+        "dev" => "http://localhost:#{ENV['CONDUCTOR_PORT'] || ENV['PORT'] || 3000}",
+        "staging" => "https://garryslist.dev",
+        "prod" => "https://garryslist.org"
+      }
+      base_url = base_urls[env] || base_urls["prod"]
+
+      case platform
+      when "claude-code"
+        config = {
+          "mcpServers" => {
+            "garryslist" => {
+              "type" => "streamable-http",
+              "url" => "#{base_url}/api/mcp",
+              "oauth" => {
+                "authorizationUrl" => "#{base_url}/oauth/authorize",
+                "tokenUrl" => "#{base_url}/oauth/token",
+                "clientId" => "claude-code"
+              }
+            }
+          }
+        }
+        path = File.join(Dir.pwd, ".mcp.json")
+        File.write(path, JSON.pretty_generate(config) + "\n")
+        puts "Wrote #{path}"
+        puts "OAuth will prompt you to log in via browser on first use."
+      when "claude-desktop"
+        puts "Add this MCP server in Claude Desktop settings:\n\n"
+        puts "  Server URL: #{base_url}/api/mcp"
+        puts "  Auth URL:   #{base_url}/oauth/authorize"
+        puts "  Token URL:  #{base_url}/oauth/token"
+        puts "  Client ID:  claude-desktop"
+        puts "\nYou'll be prompted to log in via browser on first connect."
+      when "chatgpt"
+        puts "Add this MCP server in ChatGPT settings (Settings > Connected apps > Add):\n\n"
+        puts "  Server URL: #{base_url}/api/mcp"
+        puts "  Auth URL:   #{base_url}/oauth/authorize"
+        puts "  Token URL:  #{base_url}/oauth/token"
+        puts "  Client ID:  chatgpt"
+        puts "\nYou'll be prompted to log in via browser on first connect."
+        puts "Note: Requires ChatGPT Plus or Team. MCP support may be in beta."
+      else
+        puts "Usage: bin/gl mcp setup <claude-code|claude-desktop|chatgpt>"
+        puts "\nPlatforms:"
+        puts "  claude-code     Write .mcp.json for Claude Code"
+        puts "  claude-desktop  Print OAuth config for Claude Desktop settings"
+        puts "  chatgpt         Print OAuth config for ChatGPT"
+      end
+    end
+
     def run_env
       new_env = @argv.shift
       if new_env.nil?
@@ -226,12 +301,43 @@ module Gl
     end
 
     def write_gl_env(env)
-      if File.exist?(GSTACK_CONFIG) && File.read(GSTACK_CONFIG).include?("gl_env:")
-        content = File.read(GSTACK_CONFIG).sub(/^gl_env:.*$/, "gl_env: #{env}")
+      write_gstack_config("gl_env", env)
+    end
+
+    def run_mcp_target
+      new_target = @argv.shift
+      if new_target.nil?
+        current = read_mcp_target
+        puts "Current MCP target: #{current}"
+        puts "Switch with: bin/gl mcp target <dev|staging|prod>"
+        return
+      end
+
+      unless TARGETS.include?(new_target)
+        $stderr.puts "Unknown target: #{new_target}. Must be one of: #{TARGETS.join(', ')}"
+        exit 1
+      end
+
+      write_gstack_config("mcp_target", new_target)
+      puts "MCP target set to #{new_target}. Restart Claude Code to reconnect."
+    end
+
+    def read_mcp_target
+      if File.exist?(GSTACK_CONFIG)
+        match = File.read(GSTACK_CONFIG)[/^mcp_target:\s*(.+)$/, 1]
+        match&.strip || "dev"
+      else
+        "dev"
+      end
+    end
+
+    def write_gstack_config(key, value)
+      if File.exist?(GSTACK_CONFIG) && File.read(GSTACK_CONFIG).include?("#{key}:")
+        content = File.read(GSTACK_CONFIG).sub(/^#{key}:.*$/, "#{key}: #{value}")
         File.write(GSTACK_CONFIG, content)
       else
         FileUtils.mkdir_p(File.dirname(GSTACK_CONFIG))
-        File.open(GSTACK_CONFIG, "a") { |f| f.puts "gl_env: #{env}" }
+        File.open(GSTACK_CONFIG, "a") { |f| f.puts "#{key}: #{value}" }
       end
     end
 
@@ -388,7 +494,7 @@ module Gl
       puts "Flags:"
       puts "  --prod                          Connect to production DB (requires proxy running)"
       puts "  --dev-api                       HTTP mode → local dev server (localhost:#{ENV['CONDUCTOR_PORT'] || ENV['PORT'] || '3000'})"
-      puts "  --staging-api                   HTTP mode → staging (garryslist-staging.fly.dev)"
+      puts "  --staging-api                   HTTP mode → staging (garryslist.dev)"
       puts "  --prod-api                      HTTP mode → production (garryslist.org)"
       puts "  --allow-writes                  Enable write tools (disabled by default)"
       puts "  --json                          Wrap output in JSON with timing"

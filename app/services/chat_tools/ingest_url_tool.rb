@@ -34,7 +34,7 @@ module ChatTools
     end
 
     def call(input)
-      return "This tool is only available to admin users." unless user.admin?
+      return "This tool is only available to admin users." unless user.admin? && user.blocked_at.nil?
 
       url = (input["url"] || input[:url]).to_s.strip
       return "Please provide a URL." if url.blank?

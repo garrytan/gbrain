@@ -1,0 +1,60 @@
+<div class="min-h-screen flex items-center justify-center bg-fog">
+  <div class="max-w-md w-full mx-4">
+    <div class="bg-white rounded-lg shadow-sm border border-fog-dark/20 p-8">
+      <div class="text-center mb-6">
+        <%= image_tag "logo.png", class: "h-12 mx-auto mb-4", alt: "Garry's List" %>
+        <h1 class="text-xl font-display font-semibold text-earth-darkest">
+          Authorize Access
+        </h1>
+        <p class="text-sm text-earth mt-2">
+          <strong><%= @pre_auth.client.name %></strong> wants to access your Garry's List admin tools.
+        </p>
+      </div>
+
+      <div class="border border-fog-dark/20 rounded-md p-4 mb-6 bg-fog/50">
+        <p class="text-sm font-medium text-earth-darkest mb-2">This will allow:</p>
+        <ul class="text-sm text-earth space-y-1">
+          <% @pre_auth.scopes.each do |scope| %>
+            <li class="flex items-center gap-2">
+              <svg class="w-4 h-4 text-bridge" fill="currentColor" viewBox="0 0 20 20">
+                <path fill-rule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clip-rule="evenodd"/>
+              </svg>
+              <% if scope.to_s == "read" %>
+                Read posts, search knowledge, run investigations
+              <% elsif scope.to_s == "write" %>
+                Execute edit plans, run fact-checks, generate images
+              <% else %>
+                <%= scope %>
+              <% end %>
+            </li>
+          <% end %>
+        </ul>
+      </div>
+
+      <p class="text-xs text-earth-light mb-4">
+        Signed in as <strong><%= current_user.email_address %></strong>
+      </p>
+
+      <div class="flex gap-3">
+        <%= form_tag doorkeeper_authorization_path, method: :post do %>
+          <%= hidden_field_tag :client_id, @pre_auth.client.uid %>
+          <%= hidden_field_tag :redirect_uri, @pre_auth.redirect_uri %>
+          <%= hidden_field_tag :state, @pre_auth.state %>
+          <%= hidden_field_tag :response_type, @pre_auth.response_type %>
+          <%= hidden_field_tag :scope, @pre_auth.scope %>
+          <%= hidden_field_tag :code_challenge, @pre_auth.code_challenge %>
+          <%= hidden_field_tag :code_challenge_method, @pre_auth.code_challenge_method %>
+          <%= submit_tag "Authorize", class: "flex-1 bg-bridge text-white px-4 py-2 rounded-md text-sm font-medium hover:bg-bridge/90 cursor-pointer" %>
+        <% end %>
+
+        <%= form_tag doorkeeper_authorization_path, method: :delete do %>
+          <%= hidden_field_tag :client_id, @pre_auth.client.uid %>
+          <%= hidden_field_tag :redirect_uri, @pre_auth.redirect_uri %>
+          <%= hidden_field_tag :state, @pre_auth.state %>
+          <%= hidden_field_tag :response_type, @pre_auth.response_type %>
+          <%= submit_tag "Deny", class: "flex-1 bg-white text-earth border border-fog-dark/30 px-4 py-2 rounded-md text-sm font-medium hover:bg-fog/50 cursor-pointer" %>
+        <% end %>
+      </div>
+    </div>
+  </div>
+</div>

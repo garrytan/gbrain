@@ -313,7 +313,13 @@ default: &default
     blast_timeout: 25
     min_body_words: 100
     min_relevance_score: 0.0
-    min_advisory_confidence: 0.6
+    min_advisory_confidence:
+      default: 0.6
+      factual_error: 0.4
+      misattribution: 0.4
+      broken_link: 0.3
+      unsourced: 0.6
+      uncited: 0.7
     chat_rate_limit_per_hour: 5
     max_items_final: 25
     blocked_domains:

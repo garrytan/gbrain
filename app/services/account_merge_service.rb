@@ -115,7 +115,10 @@ class AccountMergeService
 
   # Destroyed, not transferred (Phase 1)
   DESTROYED = %w[
+    api_keys.user_id
     sessions.user_id
+    oauth_access_grants.resource_owner_id
+    oauth_access_tokens.resource_owner_id
   ].freeze
 
   # Tables with complex conditional unique indexes — handled with custom logic

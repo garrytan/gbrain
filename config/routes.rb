@@ -793,12 +793,18 @@ Rails.application.routes.draw do
     get "dev/api_key", to: "dev/sessions#api_key", as: :dev_api_key
   end
 
+  # OAuth 2.1 provider (Doorkeeper) — MCP clients authenticate here
+  use_doorkeeper
+
   # API (beacon endpoints + CLI tools)
   namespace :api do
     resources :article_views, only: :create
     get "tools", to: "tools#index"
     post "tools/call", to: "tools#call"
   end
+
+  # MCP server endpoint (Streamable HTTP transport)
+  match "/api/mcp", to: "api/mcp#handle", via: [:get, :post, :delete]
 
   # CSP violation reports
   post "csp-violations", to: "csp_violations#create"

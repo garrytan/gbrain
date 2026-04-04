@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "garryslist": {
+      "command": "bin/gl",
+      "args": ["mcp", "proxy"]
+    }
+  }
+}

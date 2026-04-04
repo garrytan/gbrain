@@ -59,21 +59,9 @@ The most damning finding is not what a reporter wrote — it's what they chose n
 
 Aggregate across the full corpus: "Across N articles, the reporter had N opportunities to seek a [opposing/alternative] perspective. They did so N times (N%)."
 
-## Environment Detection (run first)
+## MCP Health Check (run first)
 
-```bash
-_GL_ENV=$(~/.claude/skills/gstack/bin/gstack-config get gl_env 2>/dev/null || echo "prod")
-echo "GL_ENV: $_GL_ENV"
-```
-
-Set your command prefix based on environment:
-- `prod` → `bin/gl --prod-api` (production → garryslist.org)
-- `staging` → `bin/gl --staging-api` (staging → garryslist-staging.fly.dev)
-- `dev` → `bin/gl --dev-api` (local dev server)
-
-**Always announce:** "Running against: PRODUCTION" / "STAGING" / "DEV" at the start of output.
-
-Use `$GL_CMD` as shorthand in all commands below.
+Verify MCP server is reachable by calling `mcp__garryslist__admin_stats` with `{"category": "overview"}`. If it fails: "MCP server not reachable. Start Rails or run `bin/gl mcp setup claude-code`."
 
 ## Prerequisites
 
@@ -93,20 +81,16 @@ Get from the user:
 
 ## Step 2: Create investigation record
 
-```bash
-$GL_CMD --allow-writes sql "INSERT INTO investigations (title, writer_id, status, hypotheses, diary, metadata, session_id, created_at, updated_at)
-VALUES ('Investigation: WRITER_NAME', (SELECT id FROM writers WHERE canonical_name = 'writer_name'), 'diarizing',
-'[\"hypothesis 1\", \"hypothesis 2\"]'::jsonb, '[]'::jsonb, '{}'::jsonb, 'SESSION_ID', NOW(), NOW())
-RETURNING id, title, status"
+Call `mcp__garryslist__query_database` with:
+```json
+{"sql": "INSERT INTO investigations (title, writer_id, status, hypotheses, diary, metadata, session_id, created_at, updated_at) VALUES ('Investigation: WRITER_NAME', (SELECT id FROM writers WHERE canonical_name = 'writer_name'), 'diarizing', '[\"hypothesis 1\", \"hypothesis 2\"]'::jsonb, '[]'::jsonb, '{}'::jsonb, 'SESSION_ID', NOW(), NOW()) RETURNING id, title, status"}
 ```
 
 Note the investigation ID for later updates.
 
 ## Step 3: Load corpus
 
-```bash
-$GL_CMD call search_articles '{"writer": "WRITER_NAME", "limit": 100}'
-```
+Call `mcp__garryslist__search_articles` with `{"writer": "WRITER_NAME", "limit": 100}`.
 
 Get the list of all analyzed articles. Count them — this is your diarization queue.
 
@@ -114,9 +98,7 @@ Get the list of all analyzed articles. Count them — this is your diarization q
 
 If resuming a prior investigation:
 
-```bash
-$GL_CMD sql "SELECT jsonb_array_length(diary) as entries, status FROM investigations WHERE id = INVESTIGATION_ID"
-```
+Call `mcp__garryslist__query_database` with `{"sql": "SELECT jsonb_array_length(diary) as entries, status FROM investigations WHERE id = INVESTIGATION_ID"}`.
 
 Articles already in the diary will be skipped.
 
@@ -152,9 +134,7 @@ For EACH article in the corpus, read it and produce a structured diary entry.
 
 ### 4a. Read the article — FULL TEXT
 
-```bash
-$GL_CMD call read_article '{"content_source_id": CS_ID}'
-```
+Call `mcp__garryslist__read_article` with `{"content_source_id": CS_ID}`.
 
 **Do NOT truncate the output.** Read the entire article including full text, bias analysis, sourcing analysis, figure sentiments, and implied beliefs. You need ALL of it for the diary entry.
 
@@ -224,11 +204,9 @@ Assessment: [strength of contrary evidence]
 
 After producing each diary entry, save it to the investigation record:
 
-```bash
-$GL_CMD --allow-writes sql "UPDATE investigations
-SET diary = diary || '[{\"title\": \"TITLE\", \"url\": \"URL\", \"date\": \"DATE\", \"byline\": \"AUTHOR\", \"content_source_id\": CS_ID, \"diary_text\": \"FULL_DIARY_MARKDOWN\"}]'::jsonb,
-    updated_at = NOW()
-WHERE id = INVESTIGATION_ID"
+Call `mcp__garryslist__query_database` with:
+```json
+{"sql": "UPDATE investigations SET diary = diary || '[{\"title\": \"TITLE\", \"url\": \"URL\", \"date\": \"DATE\", \"byline\": \"AUTHOR\", \"content_source_id\": CS_ID, \"diary_text\": \"FULL_DIARY_MARKDOWN\"}]'::jsonb, updated_at = NOW() WHERE id = INVESTIGATION_ID"}
 ```
 
 ### 4d. Track progress
@@ -254,9 +232,7 @@ After ALL articles are diarized, compute aggregate statistics. This is the heart
 
 ### 5a. Source Network Aggregation
 
-```bash
-$GL_CMD call writer_profile '{"name": "WRITER_NAME"}'
-```
+Call `mcp__garryslist__writer_profile` with `{"name": "WRITER_NAME"}`.
 
 Then aggregate from diary entries:
 
@@ -427,13 +403,9 @@ Then add a "Defense & Rebuttal" section where each defense point gets a point-by
 
 Save the report to `docs/investigations/[writer-slug]-investigation-report.md` in the repo.
 
-```bash
-$GL_CMD --allow-writes sql "UPDATE investigations
-SET report = 'FULL_REPORT_MARKDOWN',
-    status = 'complete',
-    metadata = metadata || '{\"completed_at\": \"TIMESTAMP\", \"article_count\": N}'::jsonb,
-    updated_at = NOW()
-WHERE id = INVESTIGATION_ID"
+Call `mcp__garryslist__query_database` with:
+```json
+{"sql": "UPDATE investigations SET report = 'FULL_REPORT_MARKDOWN', status = 'complete', metadata = metadata || '{\"completed_at\": \"TIMESTAMP\", \"article_count\": N}'::jsonb, updated_at = NOW() WHERE id = INVESTIGATION_ID"}
 ```
 
 ## Resumability
@@ -445,9 +417,9 @@ This investigation may exceed session limits for large corpora. If interrupted:
 3. Skip already-diarized articles
 4. Continue from where you left off
 
-To check status:
-```bash
-$GL_CMD sql "SELECT id, title, status, jsonb_array_length(diary) as diary_entries FROM investigations WHERE writer_id = (SELECT id FROM writers WHERE canonical_name = 'writer_name')"
+To check status, call `mcp__garryslist__query_database` with:
+```json
+{"sql": "SELECT id, title, status, jsonb_array_length(diary) as diary_entries FROM investigations WHERE writer_id = (SELECT id FROM writers WHERE canonical_name = 'writer_name')"}
 ```
 
 ## Cost Awareness

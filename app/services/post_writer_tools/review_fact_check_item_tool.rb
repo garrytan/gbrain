@@ -58,7 +58,7 @@ module PostWriterTools
     private
 
     def reviewable_items(items)
-      items.select { |i| i["status"].in?(%w[red yellow]) }
+      items.select { |i| i["severity"].in?(%w[red yellow]) }
     end
 
     def next_unreviewed_item(items, decisions, review)

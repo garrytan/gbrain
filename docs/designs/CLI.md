@@ -18,7 +18,7 @@ Local mode (boots Rails):
 
 HTTP API mode (no Rails, <100ms):
   Claude Code ──bash──► bin/gl --dev-api call <tool> '<json>'      ──► localhost:3000 ──► Api::ToolsController
-                    ►  bin/gl --staging-api call <tool> '<json>'   ──► garryslist-staging.fly.dev ──► Api::ToolsController
+                    ►  bin/gl --staging-api call <tool> '<json>'   ──► garryslist.dev ──► Api::ToolsController
                     ►  bin/gl --prod-api call <tool> '<json>'      ──► garryslist.org ──► Api::ToolsController
 ```
 

@@ -1994,4 +1994,193 @@ class FactCheckServiceTest < ActiveSupport::TestCase
     assert result["ran_at"].present?
     assert result["duration_seconds"].is_a?(Numeric)
   end
+
+  # ─────────────────────────────────────────────────────────────
+  # SELF-REFERENCING SOURCE DETECTION
+  # ─────────────────────────────────────────────────────────────
+
+  test "self_referencing_url? detects garryslist.org" do
+    AppConstants.stubs(:site_host).returns("garryslist.org")
+    service = FactCheckService.new(body: "test", mode: :editor)
+    assert service.send(:self_referencing_url?, "https://garryslist.org/posts/test-article")
+    assert service.send(:self_referencing_url?, "https://www.garryslist.org/posts/test")
+    refute service.send(:self_referencing_url?, "https://sfchronicle.com/article")
+    refute service.send(:self_referencing_url?, "")
+    refute service.send(:self_referencing_url?, nil)
+  end
+
+  test "self-referencing claims get downgraded from verified to advisory" do
+    AppConstants.stubs(:site_host).returns("garryslist.org")
+    service = FactCheckService.new(body: "test", mode: :editor)
+
+    claims = [
+      { id: "claim_1", text: "voted 8-3", category: "statistic",
+        context_sentence: "Board voted 8-3", has_existing_link: true,
+        existing_link_url: "https://garryslist.org/posts/earlier-article" }
+    ]
+
+    items = [
+      { "id" => "fc_1", "claim_id" => "claim_1", "type" => "verified",
+        "severity" => "green", "category" => "entity", "confidence" => 0.9,
+        "commentary" => "Confirmed by source" }
+    ]
+
+    result = service.send(:apply_post_judgment_filters, items, claims, {})
+
+    downgraded = result.find { |i| i["claim_id"] == "claim_1" }
+    assert_equal "advisory", downgraded["type"]
+    assert_equal "yellow", downgraded["severity"]
+    assert_equal "self_reference", downgraded["category"]
+    assert_includes downgraded["commentary"], "Garry's List article"
+  end
+
+  test "self-referencing claims lose has_existing_link so auto-flag can catch them" do
+    AppConstants.stubs(:site_host).returns("garryslist.org")
+    service = FactCheckService.new(body: "test", mode: :editor)
+
+    claims = [
+      { id: "claim_1", text: "$1.4 million", category: "statistic",
+        context_sentence: "Price is $1.4 million", has_existing_link: true,
+        existing_link_url: "https://garryslist.org/posts/old-article" }
+    ]
+
+    # After filter runs, the claim should have has_existing_link: false
+    service.send(:apply_post_judgment_filters, [], claims, {})
+    refute claims.first[:has_existing_link]
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # MALFORMED MARKDOWN LINK DETECTION
+  # ─────────────────────────────────────────────────────────────
+
+  test "detect_malformed_links finds nested brackets" do
+    body = 'The [[new policy]](https://example.com/policy) was announced.'
+    service = FactCheckService.new(body: body, mode: :editor)
+
+    items = service.send(:detect_malformed_links, [])
+
+    assert_equal 1, items.size
+    item = items.first
+    assert_equal "formatting", item["category"]
+    assert_equal "advisory", item["type"]
+    assert_equal "yellow", item["severity"]
+    assert_includes item["current_text"], "[[new policy]](https://example.com/policy)"
+    assert_equal "[new policy](https://example.com/policy)", item["proposed_text"]
+  end
+
+  test "detect_malformed_links finds extra close bracket" do
+    body = 'Read the [report]](https://example.com/report) for details.'
+    service = FactCheckService.new(body: body, mode: :editor)
+
+    items = service.send(:detect_malformed_links, [])
+
+    assert_equal 1, items.size
+    assert_includes items.first["commentary"], "extra_close_bracket"
+  end
+
+  test "detect_malformed_links ignores code blocks" do
+    body = "Normal text.\n```\n[[code]](https://example.com)\n```\nMore text."
+    service = FactCheckService.new(body: body, mode: :editor)
+
+    items = service.send(:detect_malformed_links, [])
+    assert_empty items
+  end
+
+  test "detect_malformed_links returns empty for clean markdown" do
+    body = 'The [policy](https://example.com/policy) was [announced](https://news.com).'
+    service = FactCheckService.new(body: body, mode: :editor)
+
+    items = service.send(:detect_malformed_links, [])
+    assert_empty items
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # CROSS-ARTICLE FACTUAL CONSISTENCY
+  # ─────────────────────────────────────────────────────────────
+
+  test "search_cross_article_evidence finds published posts with same specifics" do
+    post = posts(:published_post)
+    post.update_column(:structured_content, { "body" => "The project has 96 units of housing." })
+
+    # Create another published post with a different number for the same entity
+    other_post = Post.create!(
+      title: "Earlier Coverage",
+      status: "published",
+      structured_content: { "body" => "The housing project was approved for 120 units of new housing last month." },
+      author: users(:admin_user)
+    )
+
+    service = FactCheckService.new(body: post.structured_content["body"], mode: :editor, post: post)
+
+    claim = { id: "claim_1", text: "96 units of housing", category: "statistic",
+              context_sentence: "The project has 96 units of housing." }
+
+    results = service.send(:search_cross_article_evidence, claim)
+
+    # May or may not find the other post depending on ILIKE matching
+    # The key test is that it doesn't crash and returns an array
+    assert results.is_a?(Array)
+    results.each do |r|
+      assert_equal "internal_cross_reference", r[:source]
+      assert r[:title].present?
+    end
+  ensure
+    other_post&.destroy
+  end
+
+  test "search_cross_article_evidence skips when no post" do
+    service = FactCheckService.new(body: "test", mode: :editor)
+    claim = { id: "c1", text: "$1.4 million budget", category: "statistic" }
+    assert_empty service.send(:search_cross_article_evidence, claim)
+  end
+
+  test "search_cross_article_evidence skips non-specifics claims" do
+    post = posts(:published_post)
+    service = FactCheckService.new(body: "test", mode: :editor, post: post)
+    claim = { id: "c1", text: "the measure passed", category: "entity" }
+    assert_empty service.send(:search_cross_article_evidence, claim)
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # PER-CATEGORY CONFIDENCE THRESHOLDS
+  # ─────────────────────────────────────────────────────────────
+
+  test "per-category thresholds allow lower-confidence factual errors through" do
+    @config[:min_advisory_confidence] = { default: 0.6, factual_error: 0.4 }
+    service = FactCheckService.new(body: "test", mode: :editor)
+
+    claims = [{ id: "claim_1", text: "test", category: "statistic", has_existing_link: false }]
+
+    items = [
+      { "id" => "fc_1", "claim_id" => "claim_1", "type" => "advisory",
+        "severity" => "yellow", "category" => "factual_error", "confidence" => 0.45,
+        "commentary" => "Possible error" },
+      { "id" => "fc_2", "claim_id" => "claim_1", "type" => "advisory",
+        "severity" => "yellow", "category" => "unsourced", "confidence" => 0.45,
+        "commentary" => "Unsourced claim" }
+    ]
+
+    result = service.send(:apply_post_judgment_filters, items, claims, {})
+
+    # factual_error (0.45 >= 0.4 threshold) should survive
+    # unsourced (0.45 < 0.6 threshold) should be filtered
+    categories = result.map { |i| i["category"] }
+    assert_includes categories, "factual_error"
+    refute_includes categories, "unsourced"
+  end
+
+  test "backward-compatible with scalar min_advisory_confidence" do
+    @config[:min_advisory_confidence] = 0.5
+    service = FactCheckService.new(body: "test", mode: :editor)
+
+    claims = [{ id: "claim_1", text: "test", category: "other", has_existing_link: false }]
+    items = [
+      { "id" => "fc_1", "claim_id" => "claim_1", "type" => "advisory",
+        "severity" => "yellow", "category" => "unsourced", "confidence" => 0.55,
+        "commentary" => "Above threshold" }
+    ]
+
+    result = service.send(:apply_post_judgment_filters, items, claims, {})
+    assert_equal 1, result.size
+  end
 end

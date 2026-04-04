@@ -24,7 +24,7 @@ module ChatTools
     end
 
     def call(input)
-      return "This tool is only available to admin users." unless user.admin?
+      return "This tool is only available to admin users." unless user.admin? && user.blocked_at.nil?
 
       action = (input["action"] || input[:action]).to_s.strip
       queue = (input["queue"] || input[:queue]).to_s.strip.presence

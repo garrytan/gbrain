@@ -72,11 +72,14 @@ class ChatResponderService
     PostWriterTools::SearchWebTool,
     PostWriterTools::SearchGarryTakesTool,
     PostWriterTools::CreateEditPlanTool,
+    PostWriterTools::ExecuteEditPlanTool,
     PostWriterTools::RunFactCheckTool,
+    PostWriterTools::SearchEvidenceTool,
     PostWriterTools::ReviewFactCheckItemTool,
     PostWriterTools::WorkshopImageTool,
     PostWriterTools::ReviewImageOptionsTool,
     PostWriterTools::SetVoiceContextTool,
+    PostWriterTools::LinkValidateTool,
   ].freeze
 
   MAX_TOOL_ITERATIONS_WRITER = 15  # Enough for search + plan + fact-check review (up to 20 items)

@@ -20,9 +20,9 @@ class PostWriterTools::RunFactCheckToolTest < ActiveSupport::TestCase
   test "calls FactCheckService and stores results" do
     fc_result = {
       "items" => [
-        { "id" => "item_1", "status" => "red", "claim_text" => "62% of the vote",
+        { "id" => "item_1", "severity" => "red", "type" => "actionable", "claim_text" => "62% of the vote",
           "category" => "statistic", "confidence" => 0.9 },
-        { "id" => "item_2", "status" => "green", "claim_text" => "The measure passed",
+        { "id" => "item_2", "severity" => "green", "type" => "verified", "claim_text" => "The measure passed",
           "category" => "entity", "confidence" => 0.95 }
       ],
       "duration_seconds" => 12.5,
@@ -56,7 +56,7 @@ class PostWriterTools::RunFactCheckToolTest < ActiveSupport::TestCase
 
   test "emits progress updates via on_progress callback" do
     fc_result = {
-      "items" => [{ "id" => "item_1", "status" => "green", "claim_text" => "Test" }],
+      "items" => [{ "id" => "item_1", "severity" => "green", "type" => "verified", "claim_text" => "Test" }],
       "duration_seconds" => 5.0,
       "tool_log" => {}
     }
@@ -88,7 +88,7 @@ class PostWriterTools::RunFactCheckToolTest < ActiveSupport::TestCase
 
     fc_result = {
       "items" => [
-        { "id" => "item_1", "status" => "red", "claim_text" => "62% of the vote",
+        { "id" => "item_1", "severity" => "red", "type" => "actionable", "claim_text" => "62% of the vote",
           "category" => "statistic", "confidence" => 0.9 }
       ],
       "duration_seconds" => 3.0,

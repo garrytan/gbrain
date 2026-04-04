@@ -8,6 +8,7 @@
 # - When a model could belong to multiple domains, pick the one where it's most queried
 
 users_and_auth:
+  - ApiKey
   - User
   - Membership
   - Session

@@ -10,7 +10,7 @@ module Gl
 
     TARGETS = {
       "dev" => -> { "http://localhost:#{ENV['CONDUCTOR_PORT'] || ENV['PORT'] || '3000'}" },
-      "staging" => -> { "https://garryslist-staging.fly.dev" },
+      "staging" => -> { "https://garryslist.dev" },
       "prod" => -> { "https://garryslist.org" },
     }.freeze
 

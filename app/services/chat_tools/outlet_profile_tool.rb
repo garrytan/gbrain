@@ -19,7 +19,7 @@ module ChatTools
     end
 
     def call(input)
-      return "This tool is only available to admin users." unless user.admin?
+      return "This tool is only available to admin users." unless user.admin? && user.blocked_at.nil?
 
       slug = (input["publication"] || input[:publication]).to_s.strip
       return "Please provide a publication name or slug." if slug.blank?

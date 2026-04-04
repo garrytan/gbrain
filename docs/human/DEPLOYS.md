@@ -1,7 +1,7 @@
 **Deploy to staging:**  
  fly deploy --config fly.staging.toml --app garryslist-staging
 
-https://garryslist-staging.fly.dev
+https://garryslist.dev
 Invite code -> staging
 
 Deploy to production:

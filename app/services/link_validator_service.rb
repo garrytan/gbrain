@@ -14,6 +14,7 @@
 #
 class LinkValidatorService
   include VerboseLogging
+  include SsrfProtection
 
   REQUEST_TIMEOUT = 5   # seconds per HEAD request
   WALL_TIMEOUT = 15     # seconds total for all requests
@@ -52,6 +53,11 @@ class LinkValidatorService
   def check_url(url)
     uri = URI.parse(url)
     return { reachable: false, status: nil, error: "invalid_uri" } unless uri.is_a?(URI::HTTP)
+
+    # SSRF protection — block private/internal IPs explicitly (not relying on rescue)
+    unless ssrf_safe_url?(url)
+      return { reachable: false, status: nil, error: "blocked_address" }
+    end
 
     http = Net::HTTP.new(uri.host, uri.port)
     http.use_ssl = uri.scheme == "https"

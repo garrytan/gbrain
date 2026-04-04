@@ -195,7 +195,7 @@ Add these DNS records at your domain registrar (wherever garryslist.dev is regis
 
 | Type | Name | Value | Purpose |
 |------|------|-------|---------|
-| CNAME | `@` (or root) | `garryslist-staging.fly.dev` | Points domain to Fly.io staging app |
+| CNAME | `@` (or root) | `garryslist.dev` | Points domain to Fly.io staging app |
 | AAAA | `@` (or root) | *(use if registrar doesn't support CNAME at root)* | Fly.io IPv6 — get from `fly ips list --app garryslist-staging` |
 | A | `@` (or root) | *(use if registrar doesn't support CNAME at root)* | Fly.io IPv4 — get from `fly ips list --app garryslist-staging` |
 

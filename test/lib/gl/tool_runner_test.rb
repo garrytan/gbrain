@@ -11,7 +11,17 @@ class Gl::ToolRunnerTest < ActiveSupport::TestCase
 
   test "tool_classes returns non-empty array of tool classes" do
     assert @runner.tool_classes.length > 20
-    assert @runner.tool_classes.all? { |t| t < ChatTools::BaseTool }
+    @runner.tool_classes.each do |t|
+      assert t < ChatTools::BaseTool || t < PostWriterTools::BaseTool,
+        "#{t.name} should inherit from ChatTools::BaseTool or PostWriterTools::BaseTool"
+    end
+  end
+
+  test "includes PostWriterTools in registry" do
+    names = @runner.tool_classes.map(&:name)
+    assert_includes names, "view_draft"
+    assert_includes names, "link_validate"
+    assert_includes names, "create_edit_plan"
   end
 
   test "excludes WriteReplyTool and ScoreApplicantTool" do
@@ -147,6 +157,28 @@ class Gl::ToolRunnerTest < ActiveSupport::TestCase
 
     # No session file should be created
     assert_empty Dir.glob(Rails.root.join("tmp", "gl_sessions", "*.jsonl"))
+  end
+
+  # --- PostWriterTool handling ---
+
+  test "PostWriterTools require post_id" do
+    result = @runner.call("view_draft", {})
+    assert_includes result, "post_id is required"
+  end
+
+  test "PostWriterTools work with valid post_id" do
+    post = posts(:published_post)
+    post.update_column(:structured_content, { "body" => "Test body content.", "title" => "Test" })
+    result = @runner.call("view_draft", { "post_id" => post.id })
+    assert_includes result, "Test body content"
+  end
+
+  test "tool_definitions inject post_id for PostWriterTools" do
+    defs = @runner.tool_definitions
+    view_draft_def = defs.find { |d| d[:name] == "view_draft" }
+    assert view_draft_def, "view_draft should be in tool_definitions"
+    props = view_draft_def[:input_schema][:properties] || view_draft_def[:input_schema]["properties"]
+    assert props[:post_id] || props["post_id"], "view_draft schema should include post_id"
   end
 
   # --- Tool definitions ---

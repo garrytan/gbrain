@@ -1,6 +1,15 @@
 require "test_helper"
 
 class LinkValidatorServiceTest < ActiveSupport::TestCase
+  setup do
+    # Stub DNS resolution for test domains to return public IPs
+    # (SSRF protection resolves DNS and checks against blocked ranges)
+    Resolv.stubs(:getaddress).with("example.com").returns("93.184.216.34")
+    Resolv.stubs(:getaddress).with("a.com").returns("1.2.3.4")
+    Resolv.stubs(:getaddress).with("b.com").returns("5.6.7.8")
+    Resolv.stubs(:getaddress).with("down.example.com").returns("93.184.216.35")
+  end
+
   test "returns reachable true for 200 response" do
     stub_head_request("https://example.com/article", code: "200")
 
@@ -58,6 +67,44 @@ class LinkValidatorServiceTest < ActiveSupport::TestCase
     results = LinkValidatorService.validate(["https://example.com", "https://example.com"])
 
     assert_equal 1, results.size
+  end
+
+  # ─────────────────────────────────────────────────────────
+  # SSRF Protection
+  # ─────────────────────────────────────────────────────────
+
+  test "blocks private IP (loopback)" do
+    Resolv.stubs(:getaddress).with("evil.com").returns("127.0.0.1")
+
+    results = LinkValidatorService.validate(["https://evil.com"])
+
+    refute results["https://evil.com"][:reachable]
+    assert_equal "blocked_address", results["https://evil.com"][:error]
+  end
+
+  test "blocks private IP (10.x)" do
+    Resolv.stubs(:getaddress).with("internal.com").returns("10.0.0.1")
+
+    results = LinkValidatorService.validate(["https://internal.com"])
+
+    refute results["https://internal.com"][:reachable]
+    assert_equal "blocked_address", results["https://internal.com"][:error]
+  end
+
+  test "blocks link-local / cloud metadata (169.254.x)" do
+    Resolv.stubs(:getaddress).with("metadata.com").returns("169.254.169.254")
+
+    results = LinkValidatorService.validate(["https://metadata.com"])
+
+    refute results["https://metadata.com"][:reachable]
+    assert_equal "blocked_address", results["https://metadata.com"][:error]
+  end
+
+  test "blocks localhost by name" do
+    results = LinkValidatorService.validate(["http://localhost:3000/admin"])
+
+    refute results["http://localhost:3000/admin"][:reachable]
+    assert_equal "blocked_address", results["http://localhost:3000/admin"][:error]
   end
 
   private

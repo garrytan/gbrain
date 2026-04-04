@@ -27,6 +27,8 @@ gem "bcrypt", "~> 3.1.7"
 
 # Garryslist: OAuth and utilities
 gem "oauth2"
+gem "doorkeeper"              # OAuth 2.1 provider for MCP server (per-user tokens)
+gem "mcp"                     # MCP (Model Context Protocol) server SDK
 gem "pagy"
 gem "tailwindcss-rails"
 gem "active_storage_validations"

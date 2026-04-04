@@ -18,7 +18,7 @@ module ChatTools
     end
 
     def call(input)
-      return "This tool is only available to admin users." unless user.admin?
+      return "This tool is only available to admin users." unless user.admin? && user.blocked_at.nil?
 
       session_id = (input["session_id"] || input[:session_id] || ENV["GL_SESSION"]).to_s.strip
       return "No session ID provided. Set GL_SESSION or pass session_id." if session_id.blank?

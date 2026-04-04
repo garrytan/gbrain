@@ -13,6 +13,10 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 - [ ] **P3: TakedownsController unscoped post lookup** — Takedown workflow reaches posts via `ContentBundle` IDs without newsroom scoping. Low severity (indirect, read-only). **Files:** `app/controllers/admin/takedowns_controller.rb` (line 21). **Effort:** S.
 - [ ] **P3: Current.newsroom leak guard in test setup** — `Authorizable#policy` reads `Current.newsroom` to build policies. If Current isn't cleaned between requests (thread pool reuse), a policy could scope to the wrong newsroom. Rails middleware resets Current per-request, but a test assertion that `Current.newsroom` is nil at test start would catch regressions. **Files:** `test/test_helper.rb`. **Effort:** XS.
 
+## Writer Workshop & Editorial Quality
+
+- [ ] **P0: `/writer-workshop` skill — structured editorial review** — Three-pass workshop that takes a draft from "generated" to "publish-ready." Pass 1: paragraph-by-paragraph (writing quality, AI slop detection, inline fact-check). Pass 2: section-by-section (structure, transitions, pacing, does each section earn its place). Pass 3: whole-piece (headline vs body, thesis clarity, arc, audience, voice, publish-readiness score 1-10). Interactive at every step via AskUserQuestion. Persists workshop report to `~/.garryslist/writer-plans/`. Pure skill-file work, no new Rails code — uses existing MCP tools (`view_draft`, `search_evidence`, `create_edit_plan`). **Design doc:** [docs/designs/WRITER_WORKSHOP_SKILL.md](docs/designs/WRITER_WORKSHOP_SKILL.md). **Effort:** M (CC: ~30 min). **Depends on:** `search_evidence` MCP tool (shipped on `garrytan/gl-mcp-server` branch).
+
 ## Content Pipeline & Post Generation
 
 - [x] **~~P0: Download and transcribe TikTok/Instagram Reels/Threads videos via yt-dlp + Whisper~~** — DONE (v1.21.0.0): `SocialMediaVideoDownloader` with domain whitelist + Open3 array args + timeout. Integrated into `UrlContentFetcher#fetch_social_media`. yt-dlp added to Dockerfile.

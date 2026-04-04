@@ -52,6 +52,8 @@ Prompt changes that skip evals break production writing quality. This has happen
 | [docs/SECURITY.md](docs/SECURITY.md) | ANY work on auth, permissions, role checks, newsroom scoping, or `permit` declarations. **Controllers MUST have auth tests for every action — contains mandatory test patterns.** |
 | [docs/ELECTION_DATA.md](docs/ELECTION_DATA.md) | Working on election data, Vote Smart, CA SOS, SF Elections APIs, or election sync |
 | [docs/RAG_LIFECYCLE.md](docs/RAG_LIFECYCLE.md) | ANY work on embeddings, vector search, content chunking, RAG sync, `ContentChunk`, `ContentIngestionService`, search relevance, or debugging "why doesn't this content appear in search." Covers the full lifecycle: sync → chunk → embed → search → dedup. |
+| [docs/MCP.md](docs/MCP.md) | ANY work on MCP server, `.mcp.json`, `mcp_proxy.rb`, MCP tools, MCP prompts, `/writer-chat` skill, `$D serve` feedback loops, or connecting Claude Desktop/ChatGPT. Contains full architecture, auth, environment switching, and skill-building guide. |
+| [docs/human/WRITER_CHAT_AND_WORKSHOP.md](docs/human/WRITER_CHAT_AND_WORKSHOP.md) | Using `/writer-chat` and `/writer-workshop` to edit posts. Fact-check flow, edit plan flow, AI slop detection, source auditing, publish-readiness scoring. Human-facing guide with examples. |
 | [docs/designs/CLI.md](docs/designs/CLI.md) | ANY work on `bin/gl`, `Gl::ToolRunner`, `Gl::HttpClient`, `Api::ToolsController`, admin investigations, journalist corpus building, or running tools against production/staging. Contains architecture, investigation workflows, tool patterns, and the HTTP API design. |
 | [docs/designs/NEWS_BIAS_V2.md](docs/designs/NEWS_BIAS_V2.md) | ANY work on journalist investigations, bias analysis, article diarization, source network analysis, writer fingerprinting, `/journo-extract-all`, `/journo-audit`, or the `Investigation` model. Contains the full investigation pipeline design. |
 | [docs/STORIES_V1.md](docs/STORIES_V1.md) | ANY work on Stories, story-targeted scanning, `NewsScanCluster`, story assignment, or the Channel → Story → Post hierarchy. Contains the related bundles design and story finder architecture. |
@@ -432,7 +434,7 @@ script -q tmp/last_rails_test.log bin/test-lane 2>&1 | tail -5  # ← NEVER DO T
 | Flag | Target | Default URL |
 |------|--------|-------------|
 | `--dev-api` | Local dev server | `http://localhost:${CONDUCTOR_PORT:-3000}` |
-| `--staging-api` | Staging | `https://garryslist-staging.fly.dev` |
+| `--staging-api` | Staging | `https://garryslist.dev` |
 | `--prod-api` | Production | `https://garryslist.org` |
 
 **Setup (one-time per environment):**
@@ -460,6 +462,14 @@ Then construct the command prefix:
 **Investigations:** Use `/data-investigation` for complex multi-step investigations — chains SQL queries, RAG search, user lookups, writer profiling into structured reports with session logging.
 **Self-improvement:** Run `/data-investigation-self-improve` to analyze past investigation sessions and improve schema docs, templates, and query patterns based on real usage.
 **Journalist bias investigation:** Use `/journo-extract-all` to build a complete corpus of articles by a journalist (searches Captain + Exa, ingests URLs, triggers analysis). Then use `/journo-audit` to diarize every article against specific hypotheses and synthesize a defensible bias report. See [docs/designs/NEWS_BIAS_V2.md](docs/designs/NEWS_BIAS_V2.md).
+
+## MCP Server
+
+The app exposes an MCP server at `/api/mcp` with all ChatTools + PostWriterTools. See [docs/MCP.md](docs/MCP.md) for full architecture, auth, environment switching, and skill-building guide.
+
+**Zero-config for Claude Code:** `.mcp.json` is checked into the repo. Uses `bin/gl mcp proxy` (stdio transport) which auto-detects environment and port. Run `bin/gl login dev` once for auth. Switch environments: `bin/gl mcp target staging|prod|dev`.
+
+**Writer Chat skill:** Use `/writer-chat` to edit posts conversationally via MCP tools.
 
 ## Test Commands
 

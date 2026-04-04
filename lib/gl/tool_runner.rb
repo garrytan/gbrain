@@ -53,7 +53,11 @@ module Gl
       end
 
       start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      result = tool_class.new(user: @user).call(input)
+      result = if post_writer_tool?(tool_class)
+        call_post_writer_tool(tool_class, input)
+      else
+        tool_class.new(user: @user).call(input)
+      end
       duration_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000).round
 
       normalized = normalize_result(result)
@@ -69,6 +73,16 @@ module Gl
       tool_classes.map do |tc|
         defn = tc.to_tool_definition
         defn[:examples] = tc.examples if tc.respond_to?(:examples)
+
+        # Inject post_id for PostWriterTools (same as MCP adapter)
+        if post_writer_tool?(tc)
+          schema = defn[:input_schema].deep_dup
+          schema[:properties] ||= {}
+          schema[:properties][:post_id] = { type: "integer", description: "The post ID to operate on" }
+          schema[:required] = (schema[:required] || []) + ["post_id"]
+          defn[:input_schema] = schema
+        end
+
         defn
       end
     end
@@ -159,8 +173,43 @@ module Gl
       tools << ChatTools::IngestUrlTool if defined?(ChatTools::IngestUrlTool)
       tools << ChatTools::ReadArticleTool if defined?(ChatTools::ReadArticleTool)
 
+      # MCP tools (post discovery + async polling)
+      tools << ChatTools::FindPostTool if defined?(ChatTools::FindPostTool)
+      tools << ChatTools::GetJobStatusTool if defined?(ChatTools::GetJobStatusTool)
+
+      # PostWriterTools — require post_id in input, resolved at call time.
+      # These are the same tools exposed via MCP; adding them here ensures
+      # bin/gl and MCP have 1:1 parity.
+      if defined?(ChatResponderService::POST_WRITER_TOOLS)
+        ChatResponderService::POST_WRITER_TOOLS.each do |pwt|
+          # Skip PostWriterTools that duplicate ChatTools already in the registry
+          # (e.g., search_knowledge, search_web exist in both)
+          next if tools.any? { |t| t.name == pwt.name }
+          tools << pwt
+        end
+      end
+
       # Exclude workflow internals
       tools.reject { |t| EXCLUDED_TOOLS.include?(t.name) }
+    end
+
+    def post_writer_tool?(tool_class)
+      defined?(PostWriterTools::BaseTool) && tool_class < PostWriterTools::BaseTool
+    end
+
+    def call_post_writer_tool(tool_class, input)
+      input = input.transform_keys(&:to_s)
+      post_id = input.delete("post_id")
+      unless post_id
+        return "Error: post_id is required for #{tool_class.name}. Pass {\"post_id\": 123, ...}."
+      end
+
+      post = Post.find(post_id)
+      conversation = ChatConversation.find_or_create_by!(
+        user: @user, context_type: "Post", context_id: post.id
+      ) { |c| c.metadata = { "source" => "cli" } }
+
+      tool_class.new(user: @user, post: post, conversation: conversation).call(input)
     end
 
     def log_session(tool_name, input, duration_ms, result)

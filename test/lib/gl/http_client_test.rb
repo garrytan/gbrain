@@ -196,7 +196,7 @@ class Gl::HttpClientTest < ActiveSupport::TestCase
 
   test "staging target defaults to public staging URL" do
     url = Gl::HttpClient::TARGETS["staging"].call
-    assert_equal "https://garryslist-staging.fly.dev", url
+    assert_equal "https://garryslist.dev", url
   end
 
   test "prod target defaults to public prod URL" do

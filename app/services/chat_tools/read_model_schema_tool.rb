@@ -25,7 +25,7 @@ module ChatTools
     end
 
     def call(input)
-      return "This tool is only available to admin users." unless user.admin?
+      return "This tool is only available to admin users." unless user.admin? && user.blocked_at.nil?
 
       model_name = (input["model"] || input[:model]).to_s.strip
       return "Please provide a model name, or 'list' to see all models." if model_name.blank?

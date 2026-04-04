@@ -46,7 +46,7 @@ module ChatTools
     end
 
     def call(input)
-      return "This tool is only available to admin users." unless user.admin?
+      return "This tool is only available to admin users." unless user.admin? && user.blocked_at.nil?
 
       query = (input["query"] || input[:query]).to_s.strip
       return "Please provide a name, email, or user ID to search." if query.blank?

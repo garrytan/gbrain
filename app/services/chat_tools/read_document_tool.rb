@@ -23,6 +23,7 @@
 module ChatTools
   class ReadDocumentTool < BaseTool
     include RateLimiter
+    include SsrfProtection
 
     MAX_URLS_PER_CALL = 3
     MAX_IMAGE_BYTES = 5.megabytes
@@ -32,19 +33,6 @@ module ChatTools
     READ_TIMEOUT = 30   # seconds
     USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " \
                  "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-
-    # RFC 5737 / RFC 6890 private and reserved IP ranges
-    BLOCKED_IP_RANGES = [
-      IPAddr.new("127.0.0.0/8"),       # loopback
-      IPAddr.new("10.0.0.0/8"),        # private
-      IPAddr.new("172.16.0.0/12"),     # private
-      IPAddr.new("192.168.0.0/16"),    # private
-      IPAddr.new("169.254.0.0/16"),    # link-local / AWS metadata
-      IPAddr.new("0.0.0.0/8"),         # "this" network
-      IPAddr.new("::1/128"),           # IPv6 loopback
-      IPAddr.new("fc00::/7"),          # IPv6 unique local
-      IPAddr.new("fe80::/10"),         # IPv6 link-local
-    ].freeze
 
     def self.name
       "read_document"
@@ -135,30 +123,7 @@ module ChatTools
     # SSRF validation
     # ─────────────────────────────────────────────────────────
 
-    def validate_url!(url)
-      unless url.match?(/\Ahttps?:\/\//i)
-        raise ArgumentError, "Not a valid HTTP/HTTPS URL"
-      end
-
-      uri = URI.parse(url)
-      hostname = uri.host
-
-      # Reject localhost by name
-      if hostname&.match?(/\A(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])\z/i)
-        raise ArgumentError, "URL points to a blocked address"
-      end
-
-      # Resolve DNS and check IP against blocklist
-      begin
-        ip_str = Resolv.getaddress(hostname)
-        ip = IPAddr.new(ip_str)
-        if BLOCKED_IP_RANGES.any? { |range| range.include?(ip) }
-          raise ArgumentError, "URL points to a blocked address"
-        end
-      rescue Resolv::ResolvError
-        raise ArgumentError, "Could not resolve hostname: #{hostname}"
-      end
-    end
+    # validate_url! provided by SsrfProtection concern
 
     # ─────────────────────────────────────────────────────────
     # Image processing

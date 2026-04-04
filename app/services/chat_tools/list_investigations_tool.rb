@@ -13,7 +13,7 @@ module ChatTools
     end
 
     def call(_input)
-      return "This tool is only available to admin users." unless user.admin?
+      return "This tool is only available to admin users." unless user.admin? && user.blocked_at.nil?
 
       dir = Rails.root.join("lib", "gl", "investigations")
       unless Dir.exist?(dir)

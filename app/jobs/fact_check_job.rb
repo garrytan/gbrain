@@ -23,9 +23,10 @@ class FactCheckJob < ApplicationJob
     "FactCheckJob(Post##{post_id})"
   end
 
-  def perform(post_id, previous_status: "generated", notify: false)
+  def perform(post_id, previous_status: "generated", notify: false, conversation_id: nil)
     @previous_status = previous_status
     @notify = notify
+    @conversation_id = conversation_id
     @post = Post.find(post_id)
     body = @post.structured_content&.dig("body")
 
@@ -83,6 +84,9 @@ class FactCheckJob < ApplicationJob
         @post.async_job_started_at = nil
         @post.save!
       end
+
+      # Bridge state to conversation for MCP review flow
+      write_to_conversation!(fc_result) if @conversation_id
     end
 
     AdminMailer.post_draft_ready(@post).deliver_later if @notify
@@ -115,5 +119,18 @@ class FactCheckJob < ApplicationJob
 
   def async_fallback_status
     @previous_status || "edited"
+  end
+
+  # Write fact-check results to conversation.working_draft so ReviewFactCheckItemTool
+  # can read them. This bridges the async gap for MCP: the job runs in the background,
+  # and when it completes, the conversation has the items ready for review.
+  def write_to_conversation!(fc_result)
+    conversation = ChatConversation.find_by(id: @conversation_id)
+    return unless conversation
+
+    draft = conversation.working_draft || {}
+    draft["fact_check_items"] = fc_result["items"] || []
+    draft["fact_check_review"] = { "current_index" => 0, "decisions" => {}, "notes" => {} }
+    conversation.update!(working_draft: draft)
   end
 end

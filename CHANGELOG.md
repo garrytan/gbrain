@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.0.0] - 2026-03-30
+
+### Added
+- **MCP server** at `/api/mcp` — full Model Context Protocol endpoint with Streamable HTTP transport. Writer Chat, journalist investigations, and all admin tools accessible from Claude Desktop, ChatGPT, Claude Cowork, and any MCP client.
+- **OAuth 2.1 via Doorkeeper** — per-user admin authentication with PKCE. Pre-registered apps for Claude Desktop, Claude Code, and ChatGPT. Browser-based consent flow.
+- **52 MCP tools** — all 39 ChatTools + 13 PostWriterTools mapped to MCP format with JSON Schema sanitization and auto-conversation state management.
+- **`find_post` tool** — search posts by ID, URL/slug, or title keyword. Entry point for all post work over MCP.
+- **`get_job_status` tool** — unified polling for async operations (fact-check, image generation, edit plan execution).
+- **4 MCP prompt templates** — `writer-chat`, `journo-audit`, `journo-extract`, `data-investigation` workflow starters rendered as slash commands in MCP clients.
+- **`bin/gl mcp setup`** — config generator for Claude Code (.mcp.json) and Claude Desktop (prints OAuth URLs).
+- **`ImageWorkshopJob`** — async image generation with conversation state bridging for MCP.
+
+### Changed
+- **`EditPlanExecutor` service** extracted from `PostsController#execute_writer_plan` — both web UI and MCP call the same execution ceremony (lock, version snapshot, job enqueue).
+- **`FactCheckJob`** now accepts optional `conversation_id` and writes results to `conversation.working_draft` on completion, enabling the MCP review flow.
+
 ## [1.28.7.1] - 2026-04-03
 
 ### Fixed

@@ -679,48 +679,19 @@ class Admin::PostsController < Admin::BaseController
       context_id: @post.id
     )
 
-    plan = conversation.edit_plan
-    unless plan.present?
-      render json: { error: "No edit plan found. Chat with the writer agent first." }, status: :unprocessable_entity
-      return
-    end
+    result = EditPlanExecutor.new(@post, conversation: conversation, initiated_by: current_user).execute!
 
-    # Lock to prevent race condition from double-clicks creating duplicate versions
-    @post.with_lock do
-      # Don't double-execute (content_locked? catches both PROCESSING_STATUSES and writer_step_N_of_M)
-      if @post.content_locked?
-        render json: { error: "Post is already being processed." }, status: :conflict
-        return
+    if result[:error]
+      status_code = result[:code] || :unprocessable_entity
+      respond_to do |format|
+        format.json { render json: { error: result[:error] }, status: status_code }
+        format.html { redirect_to edit_admin_post_path(@post), alert: result[:error] }
       end
-
-      # Snapshot before changes — preserve the plan and who initiated it
-      if @post.generated_at.present?
-        PostVersion.snapshot!(
-          @post,
-          trigger: "writer_chat",
-          initiated_by_user: current_user,
-          edit_plan: plan
-        )
+    else
+      respond_to do |format|
+        format.json { render json: { status: result[:status], edits: result[:edits] } }
+        format.html { redirect_to edit_admin_post_path(@post), notice: "Writer edits started — #{result[:edits]} changes queued." }
       end
-
-      # Queue the job
-      plan["user_id"] = current_user.id
-      @post.update!(
-        generation_status: :generating,
-        async_job_type: "writer_edit",
-        async_job_started_at: Time.current
-      )
-    end
-
-    PostWriterJob.perform_later(
-      @post.id,
-      plan.to_json,
-      conversation_id: conversation.id
-    )
-
-    respond_to do |format|
-      format.json { render json: { status: "executing", edits: plan["edits"]&.length || 0 } }
-      format.html { redirect_to edit_admin_post_path(@post), notice: "Writer edits started — #{plan["edits"]&.length || 0} changes queued." }
     end
   end
 

@@ -158,6 +158,78 @@ class FactCheckService
     )
   end
 
+  # Evidence-only search: runs blast + condense without extraction or judgment.
+  # Used by SearchEvidenceTool for hybrid fact-checking where Claude Code
+  # extracts and judges claims natively.
+  #
+  # @param claims_input [Array<Hash>] Claims with keys: "text", "category",
+  #   "context_sentence", "has_existing_link" (optional), "existing_link_url" (optional)
+  # @return [Hash] { "claim_1" => { supporting:, contradicting:, best_source_url:,
+  #   best_source_title:, best_source_type:, raw_sources: [...] } }
+  def search_evidence(claims_input)
+    timeout = (config[:concurrency_timeout] || 30).to_i
+    acquired = SEMAPHORE.try_acquire(1, timeout)
+    raise "Evidence search is busy — other fact-checks are running. Please try again in a moment." unless acquired
+
+    begin
+      # Normalize input claims to internal format
+      claims = claims_input.map.with_index(1) do |c, i|
+        c = c.is_a?(Hash) ? c.stringify_keys : {}
+        {
+          id: "claim_#{i}",
+          text: c["text"].to_s,
+          category: c["category"].to_s,
+          context_sentence: c["context_sentence"].to_s,
+          has_existing_link: c["has_existing_link"] == true,
+          existing_link_url: c["existing_link_url"].to_s,
+          risk_tier: "high"
+        }
+      end.reject { |c| c[:text].blank? }
+
+      return {} if claims.empty?
+
+      # Pre-blast: fetch embedded tweet content
+      @embedded_tweet_texts = fetch_embedded_tweets
+
+      # Parallel evidence blast
+      evidence = parallel_evidence_blast(claims, embedded_tweets: @embedded_tweet_texts)
+
+      # Haiku condense
+      condensed = condense_evidence(claims, evidence)
+
+      # Fallback if condensation failed
+      if condensed.empty? && evidence.any? { |_, v| v[:sources].present? }
+        condensed = build_fallback_condensed(evidence)
+      end
+
+      # Merge raw sources into condensed result, back-fill best_source_type
+      result = {}
+      claims.each do |claim|
+        cid = claim[:id]
+        cond = condensed[cid] || {}
+        raw = evidence[cid] || { sources: [] }
+
+        # Look up which evidence source found the best_source_url
+        best_url = cond[:best_source_url].presence || cond["best_source_url"].presence
+        matched_source = (raw[:sources] || []).find { |s| s[:url] == best_url }
+        best_source_type = matched_source&.dig(:source) || "unknown"
+
+        result[cid] = {
+          supporting: (cond[:supporting].presence || cond["supporting"].presence).to_s,
+          contradicting: (cond[:contradicting].presence || cond["contradicting"].presence).to_s,
+          best_source_url: best_url.to_s,
+          best_source_title: (cond[:best_source_title].presence || cond["best_source_title"].presence).to_s,
+          best_source_type: best_source_type,
+          raw_sources: (raw[:sources] || []).map { |s| { title: s[:title], url: s[:url], content: s[:content]&.truncate(500), score: s[:score], source: s[:source] } }
+        }
+      end
+
+      result
+    ensure
+      SEMAPHORE.release
+    end
+  end
+
   private
 
   def run_pipeline
@@ -581,6 +653,17 @@ class FactCheckService
           end
         end
 
+        # Cross-article consistency check (local DB, no API)
+        # Only for claims with specific numbers/dates/percentages to bound cost
+        if @post && claim[:text].match?(SPECIFICS_PATTERN)
+          begin
+            cross_sources = search_cross_article_evidence(claim)
+            sources.concat(cross_sources)
+          rescue => e
+            log "[FactCheckService] Cross-article search failed for '#{claim[:text].truncate(50)}': #{e.message}"
+          end
+        end
+
         # Link validation for claims with existing links
         # x.com/twitter.com status URLs: check local XPost DB first, then X API (HEAD returns 403)
         # All other URLs: LinkValidatorService HEAD request
@@ -871,6 +954,28 @@ class FactCheckService
     # Build claim lookup by ID for O(1) access
     claims_by_id = claims.index_by { |c| c[:id] }
 
+    # Filter 0: Self-referencing source detection
+    # Claims citing garryslist.org articles are not externally sourced.
+    # Strip has_existing_link so downstream filters treat them as unsourced.
+    claims.each do |claim|
+      next unless claim[:has_existing_link] && self_referencing_url?(claim[:existing_link_url])
+      claim[:has_existing_link] = false
+      claim[:_self_referencing] = true
+      log "[FactCheckService] Self-referencing source detected: #{claim[:existing_link_url]}"
+    end
+
+    # Downgrade judge verdicts on self-referencing claims
+    items.each do |item|
+      claim = claims_by_id[item["claim_id"]]
+      next unless claim&.dig(:_self_referencing)
+      next unless item["type"] == "verified" && item["severity"] == "green"
+      item["type"] = "advisory"
+      item["severity"] = "yellow"
+      item["category"] = "self_reference"
+      item["commentary"] = "This claim cites another Garry's List article, not original reporting. Consider linking to the primary source. Original: #{item["commentary"]}"
+      log "[FactCheckService] Downgraded self-referencing claim: #{item["claim_id"]}"
+    end
+
     # Filter 1: Suppress advisory items where claim has working existing link
     items = items.reject do |item|
       next false unless item["type"] == "advisory" && item["severity"] == "yellow"
@@ -880,14 +985,25 @@ class FactCheckService
       true
     end
 
-    # Filter 2: Drop advisory items with confidence below threshold
+    # Filter 2: Drop advisory items with confidence below threshold (per-category)
     # Exception: auto-flagged items (fc_auto_*) bypass this filter
-    min_conf = (config[:min_advisory_confidence] || 0.6).to_f
+    conf_config = config[:min_advisory_confidence]
+    default_conf = if conf_config.is_a?(Hash)
+      (conf_config[:default] || conf_config["default"] || 0.6).to_f
+    else
+      (conf_config || 0.6).to_f
+    end
     items = items.reject do |item|
       next false unless item["type"] == "advisory"
       next false if item["id"].to_s.start_with?("fc_auto_")
+      cat = item["category"].to_s
+      min_conf = if conf_config.is_a?(Hash)
+        (conf_config[cat.to_sym] || conf_config[cat] || default_conf).to_f
+      else
+        default_conf
+      end
       next false if item["confidence"].to_f >= min_conf
-      log "[FactCheckService] Filtered: advisory '#{item["commentary"].to_s.truncate(60)}' — confidence #{item["confidence"]} < #{min_conf}"
+      log "[FactCheckService] Filtered: advisory '#{item["commentary"].to_s.truncate(60)}' — confidence #{item["confidence"]} < #{min_conf} (#{cat})"
       true
     end
 
@@ -931,6 +1047,9 @@ class FactCheckService
     # Auto-flag: catch unsourced specific claims that the LLM skipped
     items = auto_flag_unsourced_specifics(items, claims, condensed)
 
+    # Detect malformed markdown links in the post body
+    items = detect_malformed_links(items)
+
     # Dedup: collapse items sharing the same context_sentence, then consolidate same-paragraph advisories
     items = deduplicate_items(items)
 
@@ -952,10 +1071,18 @@ class FactCheckService
       "filtered_count" => [original_count - items.size + auto_flagged, 0].max,
       "auto_flagged" => auto_flagged,
       "deduped_count" => @tool_log["deduped_count"] || 0,
-      "min_advisory_confidence" => min_conf
+      "min_advisory_confidence" => default_conf
     }
 
     items
+  end
+
+  def self_referencing_url?(url)
+    return false if url.blank?
+    host = AppConstants.site_host || "garryslist.org"
+    uri = URI.parse(url) rescue nil
+    return false unless uri&.host
+    uri.host == host || uri.host == "www.#{host}"
   end
 
   SPECIFICS_PATTERN = /(\$[\d,.]+|\d+%|\d{4}|\d+-\d+\s+vote|\d+\.\d+\s+million|\d+\.\d+\s+billion)/
@@ -998,6 +1125,69 @@ class FactCheckService
       @tool_log["auto_flagged"] = (@tool_log["auto_flagged"] || 0) + 1
     end
 
+    items
+  end
+
+  # Malformed markdown link patterns:
+  #   nested_brackets:  [[text]](url) — extra brackets around link text
+  #   stacked_links:    [text](url1)](url2) — two links fused together
+  #   extra_close:      [text]](url) — extra closing bracket
+  #   extra_open:       [[text](url) — extra opening bracket
+  MALFORMED_LINK_PATTERNS = {
+    "nested_brackets" => /\[\[([^\]]+)\]\]\((https?:\/\/[^)]+)\)/,
+    "stacked_links" => /(\[[^\]]+\]\([^)]+\))\]\(([^)]+)\)/,
+    "extra_close_bracket" => /(?<!\[)\[([^\]\[]+)\]\]\((https?:\/\/[^)]+)\)/,
+    "extra_open_bracket" => /\[\[([^\]]+)\](?!\])\((https?:\/\/[^)]+)\)/
+  }.freeze
+
+  def detect_malformed_links(items)
+    return items if @body.blank?
+
+    # Strip fenced code blocks to avoid false positives
+    body_no_code = @body.gsub(/```.*?```/m, "")
+
+    fmt_count = 0
+    MALFORMED_LINK_PATTERNS.each do |pattern_name, regex|
+      body_no_code.scan(regex) do |match|
+        full_match = Regexp.last_match[0]
+
+        # Extract context: the line containing the match
+        line = body_no_code.lines.find { |l| l.include?(full_match) } || full_match
+        context_sentence = line.strip.truncate(200)
+
+        # Generate proposed fix based on pattern type
+        proposed = case pattern_name
+        when "nested_brackets"
+          "[#{match[0]}](#{match[1]})"
+        when "extra_close_bracket"
+          "[#{match[0]}](#{match[1]})"
+        when "extra_open_bracket"
+          "[#{match[0]}](#{match[1]})"
+        else
+          full_match # stacked_links — too ambiguous to auto-fix
+        end
+
+        fmt_count += 1
+        items << {
+          "id" => "fc_fmt_#{fmt_count}",
+          "claim_id" => nil,
+          "confidence" => 0.95,
+          "type" => "advisory",
+          "severity" => "yellow",
+          "category" => "formatting",
+          "commentary" => "Malformed markdown link (#{pattern_name}): #{full_match.truncate(100)}",
+          "current_text" => full_match,
+          "proposed_text" => proposed == full_match ? nil : proposed,
+          "source_url" => nil,
+          "source_title" => nil,
+          "context_sentence" => context_sentence
+        }
+
+        log "[FactCheckService] Malformed link detected (#{pattern_name}): #{full_match.truncate(80)}"
+      end
+    end
+
+    @tool_log["malformed_links_found"] = fmt_count if fmt_count > 0
     items
   end
 
@@ -1299,6 +1489,7 @@ class FactCheckService
          as advisory/yellow just because the post itself lacks an inline citation link.
          The evidence blast already found the source; note it in source_url for the editor.
       5. UNSOURCED SPECIFICS MUST BE FLAGGED. Any claim containing specific numbers, dollar amounts, percentages, dates, vote tallies, or named statistics that lacks an inline citation or supporting evidence → advisory/yellow with category "unsourced". The reader deserves to know which claims are unverified.
+      5b. CROSS-ARTICLE CONSISTENCY. If evidence tagged as "internal_cross_reference" shows a different number, date, or fact for the same entity compared to this post's claim, flag as advisory/yellow with both values noted (e.g., "This post says 96 units but a previous post reported 120 units"). This helps editors catch inconsistencies across articles.
       6. When evidence is absent or inconclusive, the correct response is advisory/yellow — NOT to skip the claim. "No evidence found" means the claim is unsourced, which is itself worth flagging.
       6b. UNCITED vs UNSOURCED distinction. When a claim is factually correct (you are confident
          it is true) but the post does not include an inline citation link, use category "uncited"
@@ -1420,7 +1611,7 @@ class FactCheckService
                 type: { type: "string", enum: %w[actionable advisory verified], description: type_desc },
                 severity: { type: "string", enum: %w[red yellow green], description: severity_desc },
                 # Keep in sync: judgment_prompt categories list + fact_check.html.erb rendering
-                category: { type: "string", enum: %w[factual_error libel_risk broken_link misattribution unsourced uncited person_org_error] },
+                category: { type: "string", enum: %w[factual_error libel_risk broken_link misattribution unsourced uncited person_org_error self_reference formatting] },
                 commentary: { type: "string", description: "Explanation of the finding" },
                 current_text: { type: "string", description: "Exact substring from the post (for actionable items)" },
                 proposed_text: { type: "string", description: "Corrected text (for actionable items)" },
@@ -1499,6 +1690,59 @@ class FactCheckService
         { title: cs.title.presence || cs.source_url, url: cs.source_url, content: content }
       end
     end
+  end
+
+  # ─────────────────────────────────────────────────────────────
+  # CROSS-ARTICLE FACTUAL CONSISTENCY
+  # Searches other published posts for the same entity/topic
+  # to catch contradictions (e.g., "96 units" vs "120 units")
+  # ─────────────────────────────────────────────────────────────
+
+  def search_cross_article_evidence(claim)
+    return [] unless @post
+
+    # Extract the specific value(s) from the claim
+    specifics = claim[:text].scan(SPECIFICS_PATTERN).flatten
+    return [] if specifics.empty?
+
+    # Extract significant terms (>3 chars, not the number itself) for entity matching
+    terms = claim[:text].downcase.split(/\s+/)
+      .select { |t| t.length > 3 }
+      .reject { |t| t.match?(/\A[\d$%,.]+\z/) }
+      .first(5)
+    return [] if terms.empty?
+
+    # Query: published posts mentioning at least one specific + one term
+    # Use the first specific value for the primary filter
+    primary_specific = specifics.first
+    matching_posts = Post.published
+      .where.not(id: @post.id)
+      .where("structured_content->>'body' ILIKE ?", "%#{ActiveRecord::Base.sanitize_sql_like(primary_specific)}%")
+      .limit(5)
+      .select(:id, :title, :structured_content)
+
+    results = []
+    matching_posts.each do |other_post|
+      body = other_post.structured_content&.dig("body")
+      next unless body.present?
+
+      # Find sentences containing the specific value
+      relevant_sentences = body.split(/[.!?]\s+/).select { |s|
+        s.include?(primary_specific) && terms.any? { |t| s.downcase.include?(t) }
+      }.first(2)
+
+      next if relevant_sentences.empty?
+
+      results << {
+        title: other_post.title || "Post ##{other_post.id}",
+        url: "/posts/#{other_post.to_param}",
+        content: relevant_sentences.join(". ").truncate(500),
+        score: 0.85,
+        source: "internal_cross_reference"
+      }
+    end
+
+    results.first(3)
   end
 
   # ─────────────────────────────────────────────────────────────

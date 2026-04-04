@@ -42,7 +42,7 @@ module ChatTools
     end
 
     def call(input)
-      return "This tool is only available to admin users." unless user.admin?
+      return "This tool is only available to admin users." unless user.admin? && user.blocked_at.nil?
 
       writer_name = (input["writer_name"] || input[:writer_name]).to_s.strip
       return "Please provide a writer name." if writer_name.blank?

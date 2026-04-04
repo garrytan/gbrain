@@ -8,16 +8,16 @@ class PostWriterTools::ReviewFactCheckItemToolTest < ActiveSupport::TestCase
       user: @admin, context_type: "Post", context_id: @post.id,
       working_draft: {
         "fact_check_items" => [
-          { "id" => "item_1", "status" => "red", "claim_text" => "62% of the vote",
+          { "id" => "item_1", "severity" => "red", "type" => "actionable", "claim_text" => "62% of the vote",
             "current_text" => "62%", "proposed_text" => "58.4%",
             "analysis" => "SF Elections data shows 58.4%", "category" => "statistic",
             "confidence" => 0.9, "source_url" => "https://sfelections.org",
             "source_title" => "SF Elections" },
-          { "id" => "item_2", "status" => "yellow", "claim_text" => "passed unanimously",
+          { "id" => "item_2", "severity" => "yellow", "type" => "advisory", "claim_text" => "passed unanimously",
             "current_text" => "unanimously", "proposed_text" => "with broad support",
             "analysis" => "Vote was 8-3, not unanimous", "category" => "context_error",
             "confidence" => 0.85 },
-          { "id" => "item_3", "status" => "green", "claim_text" => "The measure passed",
+          { "id" => "item_3", "severity" => "green", "type" => "verified", "claim_text" => "The measure passed",
             "analysis" => "Confirmed", "category" => "entity", "confidence" => 0.95 }
         ],
         "fact_check_review" => { "current_index" => 0, "decisions" => {}, "notes" => {} }

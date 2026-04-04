@@ -32,7 +32,7 @@ echo "GL_ENV: $_GL_ENV"
 
 Set your command prefix based on environment:
 - `prod` → `bin/gl --prod-api` (production → garryslist.org)
-- `staging` → `bin/gl --staging-api` (staging → garryslist-staging.fly.dev)
+- `staging` → `bin/gl --staging-api` (staging → garryslist.dev)
 - `dev` → `bin/gl --dev-api` (local dev server)
 
 **Always announce:** "Running against: PRODUCTION" / "STAGING" / "DEV" at the start of output.

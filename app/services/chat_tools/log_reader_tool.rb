@@ -26,7 +26,7 @@ module ChatTools
     end
 
     def call(input)
-      return "This tool is only available to admin users." unless user.admin?
+      return "This tool is only available to admin users." unless user.admin? && user.blocked_at.nil?
 
       log_name = (input["log_file"] || input[:log_file] || "development").to_s.strip
       pattern = (input["pattern"] || input[:pattern]).to_s.strip.presence

@@ -23,7 +23,7 @@ module ChatTools
     end
 
     def call(input)
-      return "This tool is only available to admin users." unless user.admin?
+      return "This tool is only available to admin users." unless user.admin? && user.blocked_at.nil?
 
       action = (input["action"] || input[:action] || "all").to_s.strip
       task_key_filter = (input["task_key"] || input[:task_key]).to_s.strip.presence

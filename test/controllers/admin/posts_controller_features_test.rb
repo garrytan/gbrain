@@ -385,7 +385,8 @@ class Admin::PostsControllerFeaturesTest < ActionDispatch::IntegrationTest
     )
     ChatConversation.create!(user: @admin, context_type: "Post", context_id: post.id)
 
-    post_request execute_writer_plan_admin_post_path(post)
+    post execute_writer_plan_admin_post_path(post),
+      headers: { "Accept" => "application/json", "Content-Type" => "application/json" }
     assert_response :unprocessable_entity
     json = JSON.parse(response.body)
     assert_match "No edit plan", json["error"]
@@ -402,7 +403,8 @@ class Admin::PostsControllerFeaturesTest < ActionDispatch::IntegrationTest
       working_draft: { "strategy" => "surgical_edit", "edits" => [] }
     )
 
-    post_request execute_writer_plan_admin_post_path(post)
+    post execute_writer_plan_admin_post_path(post),
+      headers: { "Accept" => "application/json", "Content-Type" => "application/json" }
     assert_response :conflict
   end
 
