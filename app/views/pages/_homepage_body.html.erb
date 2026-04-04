@@ -3,12 +3,12 @@
   <% if @nav_channels.any? %>
     <nav class="hidden lg:block border-b border-earth-light bg-earth-light">
       <div class="max-w-7xl mx-auto px-6">
-        <div class="flex items-center gap-8 h-9 text-xs font-semibold tracking-wide">
+        <div class="flex items-center gap-8 h-9 text-xs font-semibold tracking-wide uppercase">
           <% @nav_channels.each do |channel| %>
-            <%= link_to channel.display_name.upcase, posts_path(channel: channel.name),
+            <%= link_to channel.display_name, posts_path(channel: channel.name),
                 class: "text-white/90 hover:text-white" %>
           <% end %>
-          <%= link_to "ALL TOPICS", channels_path, class: "text-white/90 hover:text-white" %>
+          <%= link_to "All Topics", channels_path, class: "text-white/90 hover:text-white" %>
         </div>
       </div>
     </nav>
