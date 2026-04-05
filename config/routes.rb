@@ -223,6 +223,11 @@ Rails.application.routes.draw do
   # Admin panel
   namespace :admin do
     root "dashboard#index"
+    # Sitepress docs for admins
+    scope :docs do
+      get "/", to: "docs#show", as: :docs_root
+      sitepress_pages site: Sitepress.site(:admin), controller: "docs"
+    end
     post "set_newsroom", to: "base#set_newsroom", as: :set_newsroom
     resources :stuck_jobs, only: [:index] do
       post :clear, on: :member
