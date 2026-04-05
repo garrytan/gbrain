@@ -1,6 +1,8 @@
 class UserEmailGenerationJob < ApplicationJob
   queue_as :bulk
 
+  GENERATION_TIMEOUT = 90 # seconds — prevents hung LLM calls from blocking threads forever
+
   def perform(user_email_id)
     user_email = UserEmail.find_by(id: user_email_id)
     return unless user_email
@@ -12,8 +14,13 @@ class UserEmailGenerationJob < ApplicationJob
 
     user_email.update!(status: "generating")
 
-    writer = DigestWriterService.new(user_email)
-    writer.generate!
+    # Safe to use Timeout.timeout here — no Thread.new involved (the BATCH_PROCESSING.md
+    # warning is about Thread.new + Timeout + Thread#kill causing zombie writes). The LLM
+    # HTTP call is the hang risk; DB writes before/after are single atomic UPDATEs.
+    Timeout.timeout(GENERATION_TIMEOUT, Timeout::Error, "digest generation exceeded #{GENERATION_TIMEOUT}s for email ##{user_email_id}") do
+      writer = DigestWriterService.new(user_email)
+      writer.generate!
+    end
 
     if user_email.reload.status == "skipped"
       DigestRun.increment_counter(:skipped_count, run.id)

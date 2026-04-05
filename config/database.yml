@@ -123,8 +123,8 @@ staging:
     url: <%= ENV.fetch("QUEUE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_queue_staging") } %>
     migrations_paths: db/queue_migrate
     schema_dump: false
-    # SolidQueue needs >= 7 threads; pool must exceed thread count
-    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 10 } %>
+    # SolidQueue requires pool >= max worker threads (2 high/default + 5 bulk = 7); 8 for headroom
+    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 8 } %>
   cable:
     <<: *primary_staging
     url: <%= ENV.fetch("CABLE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cable_staging") } %>

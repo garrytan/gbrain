@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.1.0] - 2026-04-04
+
+### Fixed
+- Production SolidQueue workers crash-looping on startup — `LOW_CONCURRENCY=20` caused 23 threads vs 20 pool, exceeding SolidQueue's minimum. Lowered to 17 (34 concurrent bulk slots, within PgBouncer budget)
+- Staging SolidQueue workers exceeding PgBouncer's 25-connection limit — dedicated staging queue config with fewer processes (4 vs 10)
+- Digest email generation jobs hanging forever on stuck LLM calls — added 90s timeout with automatic failure marking
+
+### Changed
+- Staging bulk worker threads increased from 2 to 5 for faster digest generation (~5x throughput improvement)
+- Staging queue DB pool adjusted to 8 to satisfy SolidQueue's thread count check
+
+### Added
+- Architecture diagram documenting digest generation connection flow and PgBouncer interaction
+
 ## [1.29.0.1] - 2026-04-04
 
 ### Fixed

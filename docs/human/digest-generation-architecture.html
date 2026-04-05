@@ -1,0 +1,734 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Garry's List Staging: How Workers Talk to the Database</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Source Sans 3', -apple-system, sans-serif; background: #f5f3f0; color: #2F2C27; line-height: 1.6; }
+  .page { max-width: 1200px; margin: 0 auto; padding: 20px; }
+  h1 { font-family: Georgia, serif; font-size: 28px; margin: 30px 0 10px; color: #2F2C27; }
+  h2 { font-family: Georgia, serif; font-size: 22px; margin: 30px 0 15px; color: #B04A32; border-bottom: 2px solid #E2DFDA; padding-bottom: 8px; }
+  h3 { font-size: 16px; margin: 20px 0 10px; color: #6B6355; }
+  p, li { font-size: 15px; margin-bottom: 8px; }
+  .machine { border: 3px solid #2F2C27; border-radius: 12px; padding: 15px; margin: 15px 0; background: white; }
+  .machine-label { font-weight: 700; font-size: 14px; background: #2F2C27; color: white; display: inline-block; padding: 3px 10px; border-radius: 4px; margin-bottom: 10px; }
+  .machine-sublabel { font-size: 12px; color: #9E9A94; margin-left: 8px; }
+
+  .process-group { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+  .process { border: 2px solid #B04A32; border-radius: 8px; padding: 8px 10px; background: #fff8f6; min-width: 120px; }
+  .process-name { font-weight: 600; font-size: 12px; color: #B04A32; }
+  .thread-row { display: flex; gap: 4px; margin-top: 6px; }
+  .thread { width: 28px; height: 28px; border-radius: 4px; display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; color: white; }
+  .thread-active { background: #B04A32; }
+  .thread-idle { background: #E2DFDA; color: #9E9A94; }
+
+  .pool-section { margin: 15px 0; padding: 12px; background: #f9f9f7; border-radius: 8px; border: 1px solid #E2DFDA; }
+  .pool-label { font-weight: 600; font-size: 13px; margin-bottom: 8px; }
+  .pool-slots { display: flex; gap: 4px; flex-wrap: wrap; }
+  .pool-slot { width: 32px; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; border: 2px solid; }
+  .slot-available { border-color: #22c55e; background: #f0fdf4; color: #22c55e; }
+  .slot-used { border-color: #B04A32; background: #fff8f6; color: #B04A32; }
+  .slot-missing { border-color: #dc2626; background: #fef2f2; color: #dc2626; border-style: dashed; }
+
+  .pgbouncer { border: 3px solid #6B6355; border-radius: 12px; padding: 15px; margin: 20px 0; background: #faf9f7; text-align: center; }
+  .pgbouncer-label { font-weight: 700; font-size: 14px; background: #6B6355; color: white; display: inline-block; padding: 3px 12px; border-radius: 4px; }
+
+  .database { border: 3px solid #1e40af; border-radius: 12px; padding: 15px; margin: 15px 0; background: #eff6ff; }
+  .db-label { font-weight: 700; font-size: 14px; background: #1e40af; color: white; display: inline-block; padding: 3px 10px; border-radius: 4px; margin-bottom: 8px; }
+  .db-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+  .db-item { padding: 8px; border-radius: 6px; text-align: center; font-size: 12px; font-weight: 600; }
+  .db-primary { background: #dbeafe; color: #1e40af; border: 1px solid #93c5fd; }
+  .db-cache { background: #e0e7ff; color: #4338ca; border: 1px solid #a5b4fc; }
+  .db-queue { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
+  .db-cable { background: #d1fae5; color: #065f46; border: 1px solid #6ee7b7; }
+
+  .arrow { text-align: center; font-size: 24px; color: #9E9A94; margin: 5px 0; }
+  .arrow-label { font-size: 11px; color: #9E9A94; }
+
+  .callout { padding: 15px; border-radius: 8px; margin: 15px 0; font-size: 14px; }
+  .callout-red { background: #fef2f2; border-left: 4px solid #dc2626; }
+  .callout-green { background: #f0fdf4; border-left: 4px solid #22c55e; }
+  .callout-blue { background: #eff6ff; border-left: 4px solid #3b82f6; }
+  .callout-amber { background: #fffbeb; border-left: 4px solid #f59e0b; }
+  .callout strong { color: #2F2C27; }
+
+  .analogy { background: #faf9f7; border: 1px solid #E2DFDA; border-radius: 10px; padding: 20px; margin: 20px 0; }
+  .analogy-title { font-weight: 700; font-size: 16px; margin-bottom: 10px; color: #B04A32; }
+  .analogy-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .analogy-col h4 { font-size: 13px; text-transform: uppercase; color: #9E9A94; margin-bottom: 8px; letter-spacing: 1px; }
+
+  .comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin: 20px 0; }
+  .comparison > div { padding: 20px; border-radius: 10px; }
+  .before { background: #fef2f2; border: 2px solid #fca5a5; }
+  .after { background: #f0fdf4; border: 2px solid #86efac; }
+
+  .side-by-side { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin: 15px 0; }
+
+  .bottleneck-diagram { display: flex; flex-direction: column; align-items: center; gap: 0; margin: 20px 0; }
+  .bottleneck-level { width: 100%; display: flex; align-items: center; justify-content: center; gap: 10px; padding: 8px 0; }
+  .bottleneck-label { font-size: 12px; font-weight: 600; color: #6B6355; width: 120px; text-align: right; }
+  .bottleneck-bar { height: 30px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; color: white; }
+
+  .legend { display: flex; gap: 15px; flex-wrap: wrap; margin: 15px 0; padding: 10px; background: #f9f9f7; border-radius: 6px; }
+  .legend-item { display: flex; align-items: center; gap: 5px; font-size: 12px; }
+  .legend-dot { width: 14px; height: 14px; border-radius: 3px; }
+
+  code { background: #f0ede9; padding: 2px 6px; border-radius: 3px; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<h1>Garry's List: How Digest Emails Get Generated</h1>
+<p style="color: #6B6355; margin-bottom: 10px;">Why staging workers were crashing, and what the fix looked like.</p>
+
+
+
+<h2>Staging Architecture (after this PR)</h2>
+
+<div class="legend">
+  <div class="legend-item"><div class="legend-dot" style="background: #3b82f6;"></div> Primary DB</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #d97706;"></div> Queue DB</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #B04A32;"></div> Active thread</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #E2DFDA;"></div> Idle</div>
+</div>
+
+<svg viewBox="0 0 1000 520" style="width: 100%; max-width: 1000px; margin: 20px auto; display: block; overflow: visible;">
+
+  <!-- ═══ STAGING: WEB MACHINE ═══ -->
+  <rect x="20" y="10" width="200" height="140" fill="white" stroke="#2F2C27" stroke-width="3" rx="10"/>
+  <rect x="20" y="10" width="140" height="24" rx="6" ry="6" fill="#2F2C27"/>
+  <text x="28" y="27" fill="white" font-size="11" font-weight="700">WEB MACHINE</text>
+  <text x="165" y="27" fill="#9E9A94" font-size="9">Falcon</text>
+  <text x="30" y="50" fill="#6B6355" font-size="10">Serves HTTP</text>
+  <text x="30" y="68" fill="#6B6355" font-size="8" font-weight="700">POOLS</text>
+  <rect x="30" y="74" width="42" height="22" rx="3" fill="#dbeafe" stroke="#93c5fd" stroke-width="1"/>
+  <text x="35" y="89" fill="#1e40af" font-size="8" font-weight="700">Pri: 5</text>
+  <rect x="76" y="74" width="42" height="22" rx="3" fill="#fef3c7" stroke="#fcd34d" stroke-width="1"/>
+  <text x="80" y="89" fill="#92400e" font-size="8" font-weight="700">Qu: 8</text>
+  <rect x="122" y="74" width="38" height="22" rx="3" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="126" y="89" fill="#4338ca" font-size="8" font-weight="700">Ca: 2</text>
+  <rect x="164" y="74" width="38" height="22" rx="3" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1"/>
+  <text x="168" y="89" fill="#065f46" font-size="8" font-weight="700">Cb: 3</text>
+  <text x="30" y="120" fill="#6B6355" font-size="10" font-weight="600">Total: 18 connections</text>
+
+  <!-- ═══ STAGING: WORKER MACHINE ═══ -->
+  <rect x="250" y="10" width="730" height="370" fill="white" stroke="#2F2C27" stroke-width="3" rx="10"/>
+  <rect x="250" y="10" width="190" height="24" rx="6" ry="6" fill="#2F2C27"/>
+  <text x="258" y="27" fill="white" font-size="11" font-weight="700">WORKER MACHINE</text>
+  <text x="445" y="27" fill="#9E9A94" font-size="9">SolidQueue</text>
+
+  <!-- Processes row — high,default on LEFT, low,bulk on RIGHT -->
+  <!-- Workers 1-2 (high,default) -->
+  <text x="265" y="52" fill="#6B6355" font-size="9" font-weight="700">Workers 1-2 (high,default)</text>
+  <rect x="265" y="58" width="120" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5"/>
+  <rect x="275" y="66" width="24" height="24" rx="3" fill="#fff8f6" stroke="#B04A32" stroke-width="1"/>
+  <text x="281" y="77" fill="#B04A32" font-size="7" font-weight="600">W1</text>
+  <rect x="278" y="82" width="8" height="6" rx="1" fill="#B04A32"/><rect x="288" y="82" width="8" height="6" rx="1" fill="#B04A32"/>
+  <rect x="309" y="66" width="24" height="24" rx="3" fill="#fff8f6" stroke="#B04A32" stroke-width="1"/>
+  <text x="315" y="77" fill="#B04A32" font-size="7" font-weight="600">W2</text>
+  <rect x="312" y="82" width="8" height="6" rx="1" fill="#B04A32"/><rect x="322" y="82" width="8" height="6" rx="1" fill="#B04A32"/>
+  <text x="275" y="102" fill="#B04A32" font-size="7">2 threads each</text>
+
+  <!-- Worker 3 (low,bulk) — digest -->
+  <text x="410" y="52" fill="#22c55e" font-size="9" font-weight="700">Worker 3 (low,bulk)</text>
+  <rect x="410" y="58" width="180" height="50" rx="5" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.5"/>
+  <rect x="420" y="66" width="28" height="28" rx="3" fill="#B04A32"/>
+  <text x="428" y="79" fill="white" font-size="8" font-weight="700">T1</text>
+  <rect x="453" y="66" width="28" height="28" rx="3" fill="#B04A32"/>
+  <text x="461" y="79" fill="white" font-size="8" font-weight="700">T2</text>
+  <rect x="486" y="66" width="28" height="28" rx="3" fill="#B04A32"/>
+  <text x="494" y="79" fill="white" font-size="8" font-weight="700">T3</text>
+  <rect x="519" y="66" width="28" height="28" rx="3" fill="#E2DFDA"/>
+  <text x="527" y="79" fill="#9E9A94" font-size="8" font-weight="700">T4</text>
+  <rect x="552" y="66" width="28" height="28" rx="3" fill="#E2DFDA"/>
+  <text x="560" y="79" fill="#9E9A94" font-size="8" font-weight="700">T5</text>
+  <text x="420" y="102" fill="#22c55e" font-size="7">DIGEST EMAILS (5 threads)</text>
+
+  <!-- Dispatcher -->
+  <text x="620" y="52" fill="#6B6355" font-size="9" font-weight="700">Dispatcher</text>
+  <rect x="620" y="58" width="75" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5"/>
+  <text x="628" y="78" fill="#B04A32" font-size="8">Moves jobs</text>
+  <text x="628" y="90" fill="#B04A32" font-size="8">to ready</text>
+  <text x="628" y="102" fill="#9E9A94" font-size="7">QUEUE ONLY</text>
+
+  <!-- Scheduler -->
+  <text x="720" y="52" fill="#6B6355" font-size="9" font-weight="700">Scheduler</text>
+  <rect x="720" y="58" width="75" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5"/>
+  <text x="728" y="78" fill="#B04A32" font-size="8">Triggers</text>
+  <text x="728" y="90" fill="#B04A32" font-size="8">cron jobs</text>
+  <text x="728" y="102" fill="#9E9A94" font-size="7">QUEUE ONLY</text>
+
+  <!-- Connection buses -->
+  <rect x="265" y="122" width="325" height="14" rx="3" fill="#dbeafe" stroke="#3b82f6" stroke-width="1"/>
+  <text x="272" y="133" fill="#1e40af" font-size="7" font-weight="700">all worker threads → Primary DB (do the actual work)</text>
+  <rect x="265" y="142" width="545" height="14" rx="3" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+  <text x="272" y="153" fill="#92400e" font-size="7" font-weight="700">all threads + Dispatcher + Scheduler → Queue DB (find, claim, complete jobs)</text>
+
+  <!-- Thread drops to buses -->
+  <line x1="289" y1="94" x2="289" y2="122" stroke="#3b82f6" stroke-width="1"/><line x1="293" y1="94" x2="293" y2="142" stroke="#d97706" stroke-width="1"/>
+  <line x1="323" y1="94" x2="323" y2="122" stroke="#3b82f6" stroke-width="1"/><line x1="327" y1="94" x2="327" y2="142" stroke="#d97706" stroke-width="1"/>
+  <line x1="434" y1="108" x2="434" y2="122" stroke="#3b82f6" stroke-width="1.5"/><line x1="438" y1="108" x2="438" y2="142" stroke="#d97706" stroke-width="1"/>
+  <line x1="467" y1="108" x2="467" y2="122" stroke="#3b82f6" stroke-width="1.5"/><line x1="471" y1="108" x2="471" y2="142" stroke="#d97706" stroke-width="1"/>
+  <line x1="500" y1="94" x2="500" y2="122" stroke="#3b82f6" stroke-width="1" stroke-dasharray="3 2"/><line x1="504" y1="94" x2="504" y2="142" stroke="#d97706" stroke-width="1" stroke-dasharray="3 2"/>
+  <line x1="657" y1="108" x2="657" y2="142" stroke="#d97706" stroke-width="1.5"/>
+  <line x1="757" y1="108" x2="757" y2="142" stroke="#d97706" stroke-width="1.5"/>
+
+  <!-- Buses to pools -->
+  <line x1="350" y1="136" x2="350" y2="210" stroke="#3b82f6" stroke-width="2"/>
+  <line x1="550" y1="156" x2="550" y2="210" stroke="#d97706" stroke-width="2"/>
+
+  <!-- Connection pools row -->
+  <text x="265" y="205" fill="#6B6355" font-size="8" font-weight="700" letter-spacing="1">CONNECTION POOLS</text>
+  <line x1="265" y1="208" x2="960" y2="208" stroke="#E2DFDA" stroke-width="1"/>
+
+  <rect x="265" y="215" width="120" height="50" rx="5" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+  <text x="275" y="235" fill="#1e40af" font-size="10" font-weight="700">Primary: 5</text>
+  <text x="275" y="250" fill="#22c55e" font-size="8" font-weight="600">OK</text>
+
+  <rect x="400" y="215" width="330" height="70" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text x="410" y="235" fill="#92400e" font-size="10" font-weight="700">Queue: 8</text>
+  <rect x="415" y="244" width="90" height="18" rx="3" fill="white" stroke="#d97706" stroke-width="1"/>
+  <text x="422" y="257" fill="#B04A32" font-size="8" font-weight="600">high queue</text>
+  <rect x="512" y="244" width="90" height="18" rx="3" fill="white" stroke="#d97706" stroke-width="1"/>
+  <text x="519" y="257" fill="#B04A32" font-size="8" font-weight="600">default queue</text>
+  <rect x="609" y="244" width="90" height="18" rx="3" fill="white" stroke="#22c55e" stroke-width="1"/>
+  <text x="616" y="257" fill="#22c55e" font-size="8" font-weight="600">bulk queue</text>
+  <text x="410" y="280" fill="#22c55e" font-size="8" font-weight="700">SolidQueue needs 7 conns. Pool is 8. ✅</text>
+
+  <rect x="750" y="215" width="60" height="50" rx="5" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="757" y="235" fill="#4338ca" font-size="9" font-weight="700">Cache: 2</text>
+
+  <rect x="825" y="215" width="60" height="50" rx="5" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1"/>
+  <text x="832" y="235" fill="#065f46" font-size="9" font-weight="700">Cable: 3</text>
+
+  <text x="265" y="315" fill="#6B6355" font-size="10" font-weight="600">Total: 5 + 8 + 2 + 3 = 18 connections from worker</text>
+
+  <!-- PgBouncer -->
+  <line x1="120" y1="150" x2="120" y2="350" stroke="#6B6355" stroke-width="2"/>
+  <line x1="600" y1="340" x2="600" y2="350" stroke="#6B6355" stroke-width="2"/>
+  <rect x="20" y="350" width="940" height="45" rx="8" fill="#faf9f7" stroke="#6B6355" stroke-width="2"/>
+  <text x="490" y="373" fill="#6B6355" font-size="12" font-weight="700" text-anchor="middle">PgBouncer (Starter Plan — ~25 real connections)</text>
+  <text x="30" y="388" fill="#22c55e" font-size="8" font-weight="600">18 + 18 = 36 incoming. PgBouncer multiplexes to ~25 real. ✅</text>
+
+  <!-- PostgreSQL -->
+  <line x1="490" y1="395" x2="490" y2="415" stroke="#1e40af" stroke-width="2"/>
+  <rect x="20" y="415" width="940" height="50" rx="8" fill="#eff6ff" stroke="#1e40af" stroke-width="2"/>
+  <text x="490" y="440" fill="#1e40af" font-size="12" font-weight="700" text-anchor="middle">PostgreSQL (Fly Managed, Starter Plan)</text>
+  <rect x="40" y="445" width="120" height="16" rx="3" fill="#dbeafe" stroke="#93c5fd"/>
+  <text x="100" y="457" fill="#1e40af" font-size="8" font-weight="600" text-anchor="middle">fly-db (Primary)</text>
+  <rect x="170" y="445" width="130" height="16" rx="3" fill="#fef3c7" stroke="#fcd34d"/>
+  <text x="235" y="457" fill="#92400e" font-size="8" font-weight="600" text-anchor="middle">garryslist_queue</text>
+  <rect x="310" y="445" width="80" height="16" rx="3" fill="#e0e7ff" stroke="#a5b4fc"/>
+  <text x="350" y="457" fill="#4338ca" font-size="8" font-weight="600" text-anchor="middle">Cache</text>
+  <rect x="400" y="445" width="80" height="16" rx="3" fill="#d1fae5" stroke="#6ee7b7"/>
+  <text x="440" y="457" fill="#065f46" font-size="8" font-weight="600" text-anchor="middle">Cable</text>
+
+  <!-- Status badge -->
+  <rect x="820" y="48" width="140" height="22" rx="6" fill="#f0fdf4" stroke="#22c55e" stroke-width="2"/>
+  <text x="840" y="63" fill="#22c55e" font-size="10" font-weight="700">✅ WORKING</text>
+</svg>
+
+<!-- ═══════════════════════════════════════ -->
+
+<h2>Production Architecture (current — broken)</h2>
+
+<div class="legend">
+  <div class="legend-item"><div class="legend-dot" style="background: #3b82f6;"></div> Primary DB</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #d97706;"></div> Queue DB</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #B04A32;"></div> Active thread</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #dc2626; border: 2px dashed #dc2626;"></div> Missing (the bug)</div>
+</div>
+
+<svg viewBox="0 0 1100 520" style="width: 100%; max-width: 1100px; margin: 20px auto; display: block; overflow: visible;">
+
+  <!-- ═══ PROD: WEB MACHINES (×6) ═══ -->
+  <rect x="20" y="10" width="200" height="140" fill="white" stroke="#2F2C27" stroke-width="3" rx="10"/>
+  <rect x="20" y="10" width="160" height="24" rx="6" ry="6" fill="#2F2C27"/>
+  <text x="28" y="27" fill="white" font-size="11" font-weight="700">WEB MACHINES ×6</text>
+  <text x="185" y="27" fill="#9E9A94" font-size="9">Falcon</text>
+  <text x="30" y="50" fill="#6B6355" font-size="10">Serves HTTP</text>
+  <text x="30" y="68" fill="#6B6355" font-size="8" font-weight="700">POOLS (each machine)</text>
+  <rect x="30" y="74" width="42" height="22" rx="3" fill="#dbeafe" stroke="#93c5fd" stroke-width="1"/>
+  <text x="34" y="89" fill="#1e40af" font-size="7" font-weight="700">Pri: 30</text>
+  <rect x="76" y="74" width="42" height="22" rx="3" fill="#fef3c7" stroke="#fcd34d" stroke-width="1"/>
+  <text x="80" y="89" fill="#92400e" font-size="7" font-weight="700">Qu: 20</text>
+  <rect x="122" y="74" width="38" height="22" rx="3" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="126" y="89" fill="#4338ca" font-size="7" font-weight="700">Ca: 5</text>
+  <rect x="164" y="74" width="42" height="22" rx="3" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1"/>
+  <text x="168" y="89" fill="#065f46" font-size="7" font-weight="700">Cb: 7</text>
+  <text x="30" y="115" fill="#6B6355" font-size="9" font-weight="600">62 per machine × 6 = 372</text>
+
+  <!-- ═══ PROD: WORKER MACHINES ×2 (STOPPED) ═══ -->
+  <rect x="250" y="10" width="830" height="370" fill="white" stroke="#dc2626" stroke-width="3" rx="10" stroke-dasharray="8 4"/>
+  <rect x="250" y="10" width="260" height="24" rx="6" ry="6" fill="#dc2626"/>
+  <text x="258" y="27" fill="white" font-size="11" font-weight="700">WORKER MACHINES ×2 — STOPPED</text>
+  <text x="515" y="27" fill="#fca5a5" font-size="9">SolidQueue</text>
+
+  <!-- Processes row — high,default LEFT, low,bulk RIGHT (matches staging order) -->
+  <!-- Worker (high,default) — 1 process × 3 threads -->
+  <text x="265" y="52" fill="#6B6355" font-size="9" font-weight="700">Worker (high,default)</text>
+  <rect x="265" y="58" width="130" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5" opacity="0.5"/>
+  <rect x="275" y="66" width="28" height="28" rx="3" fill="#9E9A94"/>
+  <text x="283" y="79" fill="white" font-size="8" font-weight="700">T1</text>
+  <rect x="308" y="66" width="28" height="28" rx="3" fill="#9E9A94"/>
+  <text x="316" y="79" fill="white" font-size="8" font-weight="700">T2</text>
+  <rect x="341" y="66" width="28" height="28" rx="3" fill="#9E9A94"/>
+  <text x="349" y="79" fill="white" font-size="8" font-weight="700">T3</text>
+  <text x="275" y="102" fill="#9E9A94" font-size="7">3 threads (never starts)</text>
+
+  <!-- Workers (low,bulk) — 2 processes × 20 threads each, shown as two boxes -->
+  <text x="420" y="52" fill="#22c55e" font-size="9" font-weight="700">Workers (low,bulk) — 2 processes × 20 threads</text>
+  <!-- Process 1 -->
+  <rect x="420" y="58" width="170" height="50" rx="5" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.5" opacity="0.5"/>
+  <text x="428" y="72" fill="#9E9A94" font-size="7" font-weight="600">Process 1</text>
+  <rect x="428" y="76" width="16" height="14" rx="2" fill="#9E9A94"/><text x="432" y="87" fill="white" font-size="6" font-weight="700">T1</text>
+  <rect x="448" y="76" width="16" height="14" rx="2" fill="#9E9A94"/><text x="452" y="87" fill="white" font-size="6" font-weight="700">T2</text>
+  <rect x="468" y="76" width="16" height="14" rx="2" fill="#9E9A94"/><text x="472" y="87" fill="white" font-size="6" font-weight="700">T3</text>
+  <text x="488" y="87" fill="#9E9A94" font-size="8">...</text>
+  <rect x="502" y="76" width="20" height="14" rx="2" fill="#9E9A94"/><text x="504" y="87" fill="white" font-size="6" font-weight="700">T20</text>
+  <text x="428" y="102" fill="#9E9A94" font-size="7">DIGEST EMAILS</text>
+  <!-- Process 2 -->
+  <rect x="600" y="58" width="170" height="50" rx="5" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.5" opacity="0.5"/>
+  <text x="608" y="72" fill="#9E9A94" font-size="7" font-weight="600">Process 2</text>
+  <rect x="608" y="76" width="16" height="14" rx="2" fill="#9E9A94"/><text x="612" y="87" fill="white" font-size="6" font-weight="700">T1</text>
+  <rect x="628" y="76" width="16" height="14" rx="2" fill="#9E9A94"/><text x="632" y="87" fill="white" font-size="6" font-weight="700">T2</text>
+  <rect x="648" y="76" width="16" height="14" rx="2" fill="#9E9A94"/><text x="652" y="87" fill="white" font-size="6" font-weight="700">T3</text>
+  <text x="668" y="87" fill="#9E9A94" font-size="8">...</text>
+  <rect x="682" y="76" width="20" height="14" rx="2" fill="#9E9A94"/><text x="684" y="87" fill="white" font-size="6" font-weight="700">T20</text>
+  <text x="608" y="102" fill="#9E9A94" font-size="7">DIGEST EMAILS</text>
+
+  <!-- Dispatcher -->
+  <text x="800" y="52" fill="#6B6355" font-size="9" font-weight="700">Dispatcher</text>
+  <rect x="800" y="58" width="75" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5" opacity="0.5"/>
+  <text x="808" y="80" fill="#9E9A94" font-size="8">Queue only</text>
+  <text x="808" y="102" fill="#9E9A94" font-size="7">(never starts)</text>
+
+  <!-- Scheduler -->
+  <text x="900" y="52" fill="#6B6355" font-size="9" font-weight="700">Scheduler</text>
+  <rect x="900" y="58" width="75" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5" opacity="0.5"/>
+  <text x="908" y="80" fill="#9E9A94" font-size="8">Queue only</text>
+  <text x="908" y="102" fill="#9E9A94" font-size="7">(never starts)</text>
+
+  <!-- No connection buses — nothing runs -->
+  <rect x="265" y="125" width="710" height="30" rx="5" fill="#fef2f2" stroke="#dc2626" stroke-width="2"/>
+  <text x="430" y="145" fill="#dc2626" font-size="11" font-weight="700">NOTHING RUNS — SolidQueue refuses to boot</text>
+
+  <!-- Connection pools row -->
+  <text x="265" y="185" fill="#6B6355" font-size="8" font-weight="700" letter-spacing="1">CONNECTION POOLS</text>
+  <line x1="265" y1="188" x2="960" y2="188" stroke="#E2DFDA" stroke-width="1"/>
+
+  <rect x="265" y="195" width="120" height="45" rx="5" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+  <text x="275" y="215" fill="#1e40af" font-size="10" font-weight="700">Primary: 30</text>
+  <text x="275" y="230" fill="#9E9A94" font-size="8">unused</text>
+
+  <rect x="400" y="195" width="340" height="75" rx="5" fill="#fef3c7" stroke="#dc2626" stroke-width="2"/>
+  <text x="410" y="215" fill="#92400e" font-size="10" font-weight="700">Queue: 20</text>
+  <rect x="415" y="224" width="90" height="18" rx="3" fill="white" stroke="#d97706" stroke-width="1"/>
+  <text x="422" y="237" fill="#B04A32" font-size="8" font-weight="600">high queue</text>
+  <rect x="512" y="224" width="90" height="18" rx="3" fill="white" stroke="#d97706" stroke-width="1"/>
+  <text x="519" y="237" fill="#B04A32" font-size="8" font-weight="600">default queue</text>
+  <rect x="609" y="224" width="90" height="18" rx="3" fill="white" stroke="#22c55e" stroke-width="1"/>
+  <text x="616" y="237" fill="#22c55e" font-size="8" font-weight="600">bulk queue</text>
+  <text x="410" y="262" fill="#dc2626" font-size="9" font-weight="700">BUG: SolidQueue needs max(3,20)+2 = 22 conns. Pool is 20. ❌</text>
+
+  <rect x="760" y="195" width="55" height="45" rx="5" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="767" y="215" fill="#4338ca" font-size="9" font-weight="700">Ca: 5</text>
+
+  <rect x="825" y="195" width="55" height="45" rx="5" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1"/>
+  <text x="832" y="215" fill="#065f46" font-size="9" font-weight="700">Cb: 7</text>
+
+  <text x="265" y="300" fill="#6B6355" font-size="10" font-weight="600">62 per machine × 2 = 124 (if they were running)</text>
+
+  <!-- PgBouncer -->
+  <line x1="120" y1="150" x2="120" y2="350" stroke="#6B6355" stroke-width="2"/>
+  <rect x="20" y="350" width="1050" height="45" rx="8" fill="#faf9f7" stroke="#6B6355" stroke-width="2"/>
+  <text x="540" y="373" fill="#6B6355" font-size="12" font-weight="700" text-anchor="middle">PgBouncer (max_client_connections=500)</text>
+  <text x="30" y="388" fill="#9E9A94" font-size="8">372 from web only. Workers never connect — they crash before opening any connections.</text>
+
+  <!-- PostgreSQL -->
+  <line x1="540" y1="395" x2="540" y2="415" stroke="#1e40af" stroke-width="2"/>
+  <rect x="20" y="415" width="1050" height="50" rx="8" fill="#eff6ff" stroke="#1e40af" stroke-width="2"/>
+  <text x="540" y="440" fill="#1e40af" font-size="12" font-weight="700" text-anchor="middle">PostgreSQL (Fly Managed)</text>
+  <rect x="40" y="445" width="120" height="16" rx="3" fill="#dbeafe" stroke="#93c5fd"/>
+  <text x="100" y="457" fill="#1e40af" font-size="8" font-weight="600" text-anchor="middle">fly-db (Primary)</text>
+  <rect x="170" y="445" width="130" height="16" rx="3" fill="#fef3c7" stroke="#fcd34d"/>
+  <text x="235" y="457" fill="#92400e" font-size="8" font-weight="600" text-anchor="middle">garryslist_queue</text>
+  <rect x="310" y="445" width="80" height="16" rx="3" fill="#e0e7ff" stroke="#a5b4fc"/>
+  <text x="350" y="457" fill="#4338ca" font-size="8" font-weight="600" text-anchor="middle">Cache</text>
+  <rect x="400" y="445" width="80" height="16" rx="3" fill="#d1fae5" stroke="#6ee7b7"/>
+  <text x="440" y="457" fill="#065f46" font-size="8" font-weight="600" text-anchor="middle">Cable</text>
+
+  <!-- Env var callout -->
+  <rect x="265" y="310" width="450" height="34" rx="5" fill="#fffbeb" stroke="#f59e0b" stroke-width="1"/>
+  <text x="275" y="325" fill="#92400e" font-size="9" font-weight="700">Root cause: Fly env vars override config defaults</text>
+  <text x="275" y="338" fill="#92400e" font-size="8">LOW_CONCURRENCY=20  JOB_CONCURRENCY=2  (config defaults are 5 and 1)</text>
+</svg>
+
+<!-- Connection budget table -->
+<h2>Connection Budget</h2>
+
+<div style="overflow-x: auto;">
+<table style="width: 100%; border-collapse: collapse; font-size: 13px; margin: 15px 0;">
+  <thead>
+    <tr style="background: #f5f3f0;">
+      <th style="padding: 8px; text-align: left; border-bottom: 2px solid #E2DFDA;">Machine</th>
+      <th style="padding: 8px; text-align: center; border-bottom: 2px solid #E2DFDA;">Primary</th>
+      <th style="padding: 8px; text-align: center; border-bottom: 2px solid #E2DFDA;">Cache</th>
+      <th style="padding: 8px; text-align: center; border-bottom: 2px solid #E2DFDA;">Queue</th>
+      <th style="padding: 8px; text-align: center; border-bottom: 2px solid #E2DFDA;">Cable</th>
+      <th style="padding: 8px; text-align: center; border-bottom: 2px solid #E2DFDA; font-weight: 700;">Total</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td style="padding: 8px; border-bottom: 1px solid #E2DFDA;">Web Machine</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">5</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">2</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">3</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">2</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA; font-weight: 700;">12</td>
+    </tr>
+    <tr style="background: #fef2f2;">
+      <td style="padding: 8px; border-bottom: 1px solid #E2DFDA;">Worker (Brad's: queue=3)</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">5</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">2</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA; color: #dc2626; font-weight: 700;">3 ❌</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">2</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA; font-weight: 700;">12</td>
+    </tr>
+    <tr style="background: #f0fdf4;">
+      <td style="padding: 8px; border-bottom: 1px solid #E2DFDA;">Worker (Fixed: queue=10)</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">5</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">2</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA; color: #22c55e; font-weight: 700;">10 ✅</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">2</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA; font-weight: 700;">19</td>
+    </tr>
+    <tr style="background: #f5f3f0; font-weight: 700;">
+      <td style="padding: 8px;" colspan="5">Grand Total (Brad's)</td>
+      <td style="padding: 8px; text-align: center;">24 fits under ~25</td>
+    </tr>
+    <tr style="background: #f5f3f0; font-weight: 700;">
+      <td style="padding: 8px;" colspan="5">Grand Total (Fixed)</td>
+      <td style="padding: 8px; text-align: center;">31 may exceed under load</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<div class="callout callout-amber">
+  <strong>The tradeoff:</strong> Brad's config was safe for PgBouncer (24 < 25) but broke SolidQueue. Our fix works for SolidQueue (10 > 7) but might exceed PgBouncer's limit under heavy load (31 > 25). The real fix: upgrade the Postgres plan or reduce SolidQueue's process count on staging.
+</div>
+
+<div style="display:none;">
+  <div class="machine">
+    <span class="machine-label">WEB MACHINE</span>
+    <span class="machine-sublabel">Falcon web server</span>
+    <p style="font-size: 13px; color: #6B6355; margin: 8px 0;">Serves HTTP requests. Each request uses a <span style="color: #1e40af; font-weight: 600;">primary DB</span> connection.</p>
+
+    <div class="pool-section">
+      <div class="pool-label">Connection Pools (this machine only)</div>
+      <div style="margin-bottom: 8px;">
+        <div style="font-size: 11px; font-weight: 600; color: #1e40af; margin-bottom: 4px;">Primary DB — pool: 5</div>
+        <div class="pool-slots">
+          <div class="pool-slot slot-used">1</div>
+          <div class="pool-slot slot-used">2</div>
+          <div class="pool-slot slot-available">3</div>
+          <div class="pool-slot slot-available">4</div>
+          <div class="pool-slot slot-available">5</div>
+        </div>
+        <div style="font-size: 10px; color: #9E9A94;">Used by web requests</div>
+      </div>
+      <div style="margin-bottom: 8px;">
+        <div style="font-size: 11px; font-weight: 600; color: #92400e; margin-bottom: 4px;">Queue DB — pool: 3</div>
+        <div class="pool-slots">
+          <div class="pool-slot slot-available">1</div>
+          <div class="pool-slot slot-available">2</div>
+          <div class="pool-slot slot-available">3</div>
+        </div>
+        <div style="font-size: 10px; color: #9E9A94;">Rarely used by web (only when enqueuing jobs)</div>
+      </div>
+      <div style="display: flex; gap: 20px;">
+        <div>
+          <div style="font-size: 11px; font-weight: 600; color: #4338ca; margin-bottom: 4px;">Cache — 2</div>
+          <div class="pool-slots"><div class="pool-slot slot-available" style="width: 24px; height: 24px; font-size: 9px;">1</div><div class="pool-slot slot-available" style="width: 24px; height: 24px; font-size: 9px;">2</div></div>
+        </div>
+        <div>
+          <div style="font-size: 11px; font-weight: 600; color: #065f46; margin-bottom: 4px;">Cable — 2</div>
+          <div class="pool-slots"><div class="pool-slot slot-available" style="width: 24px; height: 24px; font-size: 9px;">1</div><div class="pool-slot slot-available" style="width: 24px; height: 24px; font-size: 9px;">2</div></div>
+        </div>
+      </div>
+      <div style="font-size: 12px; font-weight: 600; margin-top: 10px; color: #6B6355;">Total: 12 max connections from this machine</div>
+    </div>
+  </div>
+
+  <!-- Worker Machine -->
+  <div class="machine">
+    <span class="machine-label">WORKER MACHINE</span>
+    <span class="machine-sublabel">SolidQueue</span>
+    <p style="font-size: 13px; color: #6B6355; margin: 8px 0;">Runs background jobs. SolidQueue coordinates via <span style="color: #92400e; font-weight: 600;">queue DB</span>. Jobs read/write <span style="color: #1e40af; font-weight: 600;">primary DB</span>.</p>
+
+    <div style="margin: 10px 0;">
+      <div style="font-size: 13px; font-weight: 600; margin-bottom: 5px;">SolidQueue Supervisor forks these processes:</div>
+      <div class="process-group">
+        <div class="process" style="min-width: 80px;">
+          <div class="process-name">Dispatcher</div>
+          <div style="font-size: 10px; color: #92400e;">1 queue DB conn</div>
+        </div>
+        <div class="process" style="min-width: 80px;">
+          <div class="process-name">Scheduler</div>
+          <div style="font-size: 10px; color: #92400e;">1 queue DB conn</div>
+        </div>
+      </div>
+      <div style="font-size: 12px; font-weight: 600; color: #6B6355; margin: 8px 0;">8 worker processes for high,default queue (2 threads each):</div>
+      <div class="process-group">
+        <div class="process" style="min-width: 70px; padding: 6px 8px;">
+          <div class="process-name" style="font-size: 10px;">Worker 1</div>
+          <div class="thread-row"><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T1</div><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T2</div></div>
+        </div>
+        <div class="process" style="min-width: 70px; padding: 6px 8px;">
+          <div class="process-name" style="font-size: 10px;">Worker 2</div>
+          <div class="thread-row"><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T1</div><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T2</div></div>
+        </div>
+        <div class="process" style="min-width: 70px; padding: 6px 8px;">
+          <div class="process-name" style="font-size: 10px;">Worker 3</div>
+          <div class="thread-row"><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T1</div><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T2</div></div>
+        </div>
+        <div class="process" style="min-width: 70px; padding: 6px 8px;">
+          <div class="process-name" style="font-size: 10px;">Worker 4</div>
+          <div class="thread-row"><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T1</div><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T2</div></div>
+        </div>
+        <div class="process" style="min-width: 70px; padding: 6px 8px;">
+          <div class="process-name" style="font-size: 10px;">Worker 5</div>
+          <div class="thread-row"><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T1</div><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T2</div></div>
+        </div>
+        <div class="process" style="min-width: 70px; padding: 6px 8px;">
+          <div class="process-name" style="font-size: 10px;">Worker 6</div>
+          <div class="thread-row"><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T1</div><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T2</div></div>
+        </div>
+        <div class="process" style="min-width: 70px; padding: 6px 8px;">
+          <div class="process-name" style="font-size: 10px;">Worker 7</div>
+          <div class="thread-row"><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T1</div><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T2</div></div>
+        </div>
+        <div class="process" style="min-width: 70px; padding: 6px 8px;">
+          <div class="process-name" style="font-size: 10px;">Worker 8</div>
+          <div class="thread-row"><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T1</div><div class="thread thread-active" style="width: 22px; height: 22px; font-size: 9px;">T2</div></div>
+        </div>
+      </div>
+      <div style="font-size: 10px; color: #9E9A94; margin: 2px 0 5px 4px;">Each process polls <span style="color: #92400e;">Queue DB</span> for jobs, runs them using <span style="color: #1e40af;">Primary DB</span></div>
+      <div class="process-group">
+        <div class="process" style="border-color: #22c55e;">
+          <div class="process-name" style="color: #22c55e;">Worker 9 (low,bulk) ← DIGEST JOBS</div>
+          <div style="font-size: 10px; color: #92400e;">~2 queue DB conns (polling)</div>
+          <div style="font-size: 10px; color: #1e40af;">+ primary DB conns (LLM calls)</div>
+          <div class="thread-row">
+            <div class="thread thread-active">T1</div>
+            <div class="thread thread-active">T2</div>
+            <div class="thread thread-active">T3</div>
+            <div class="thread thread-active">T4</div>
+            <div class="thread thread-active">T5</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pool-section" style="border-color: #fcd34d;">
+      <div class="pool-label" style="color: #92400e;">Queue DB Pool: <s>3</s> → 10</div>
+      <div style="font-size: 12px; margin-bottom: 8px; color: #6B6355;">SolidQueue infrastructure (dispatcher + scheduler + pollers) needs ~7 of these.</div>
+      <div style="display: flex; gap: 15px; align-items: start;">
+        <div>
+          <div style="font-size: 11px; color: #dc2626; font-weight: 600;">Before (3):</div>
+          <div class="pool-slots">
+            <div class="pool-slot slot-used" style="width: 24px; height: 24px; font-size: 9px;">1</div>
+            <div class="pool-slot slot-used" style="width: 24px; height: 24px; font-size: 9px;">2</div>
+            <div class="pool-slot slot-used" style="width: 24px; height: 24px; font-size: 9px;">3</div>
+            <div class="pool-slot slot-missing" style="width: 24px; height: 24px; font-size: 9px;">4</div>
+            <div class="pool-slot slot-missing" style="width: 24px; height: 24px; font-size: 9px;">5</div>
+            <div class="pool-slot slot-missing" style="width: 24px; height: 24px; font-size: 9px;">6</div>
+            <div class="pool-slot slot-missing" style="width: 24px; height: 24px; font-size: 9px;">7</div>
+          </div>
+          <div style="font-size: 10px; color: #dc2626;">❌ Exits</div>
+        </div>
+        <div>
+          <div style="font-size: 11px; color: #22c55e; font-weight: 600;">After (10):</div>
+          <div class="pool-slots">
+            <div class="pool-slot slot-used" style="width: 24px; height: 24px; font-size: 9px;">1</div>
+            <div class="pool-slot slot-used" style="width: 24px; height: 24px; font-size: 9px;">2</div>
+            <div class="pool-slot slot-used" style="width: 24px; height: 24px; font-size: 9px;">3</div>
+            <div class="pool-slot slot-used" style="width: 24px; height: 24px; font-size: 9px;">4</div>
+            <div class="pool-slot slot-used" style="width: 24px; height: 24px; font-size: 9px;">5</div>
+            <div class="pool-slot slot-used" style="width: 24px; height: 24px; font-size: 9px;">6</div>
+            <div class="pool-slot slot-used" style="width: 24px; height: 24px; font-size: 9px;">7</div>
+            <div class="pool-slot slot-available" style="width: 24px; height: 24px; font-size: 9px;">8</div>
+            <div class="pool-slot slot-available" style="width: 24px; height: 24px; font-size: 9px;">9</div>
+            <div class="pool-slot slot-available" style="width: 24px; height: 24px; font-size: 9px;">10</div>
+          </div>
+          <div style="font-size: 10px; color: #22c55e;">✅ Runs</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pool-section">
+      <div class="pool-label" style="color: #1e40af;">Primary DB Pool: 5</div>
+      <div style="font-size: 12px; margin-bottom: 8px; color: #6B6355;">Used by job threads when they actually do work (read user data, call LLM, save email).</div>
+      <div class="pool-slots">
+        <div class="pool-slot slot-available">1</div>
+        <div class="pool-slot slot-available">2</div>
+        <div class="pool-slot slot-available">3</div>
+        <div class="pool-slot slot-available">4</div>
+        <div class="pool-slot slot-available">5</div>
+      </div>
+      <div style="font-size: 10px; color: #9E9A94;">This pool was fine. Not the problem.</div>
+    </div>
+
+    <div style="font-size: 12px; font-weight: 600; color: #6B6355;">Total: 19 max connections from this machine (5+2+10+2)</div>
+  </div>
+
+</div>
+
+<!-- Both machines point down to PgBouncer -->
+<div style="display: flex; justify-content: center; gap: 200px; margin: 0;">
+  <div class="arrow">▼<br><span class="arrow-label">web connections</span></div>
+  <div class="arrow">▼<br><span class="arrow-label">worker connections</span></div>
+</div>
+
+<!-- PgBouncer -->
+<div class="pgbouncer">
+  <span class="pgbouncer-label">PgBouncer (Connection Multiplexer)</span>
+  <p style="font-size: 13px; color: #6B6355; margin: 10px 0;">Sits between ALL machines and the database. Both web and worker connect here independently.</p>
+  <div style="display: flex; justify-content: center; gap: 40px; margin: 15px 0;">
+    <div style="text-align: center;">
+      <div style="font-size: 12px; font-weight: 600; color: #6B6355;">Incoming connections<br>(from all machines)</div>
+      <div style="font-size: 28px; font-weight: 700; margin: 5px 0;">~31</div>
+      <div style="font-size: 11px; color: #9E9A94;">web(12) + worker(19)</div>
+    </div>
+    <div style="font-size: 40px; color: #9E9A94; display: flex; align-items: center;">→</div>
+    <div style="text-align: center;">
+      <div style="font-size: 12px; font-weight: 600; color: #6B6355;">Real connections<br>to PostgreSQL</div>
+      <div style="font-size: 28px; font-weight: 700; margin: 5px 0;">~25</div>
+      <div style="font-size: 11px; color: #9E9A94;">starter plan limit</div>
+    </div>
+  </div>
+  <div class="callout callout-amber" style="text-align: left;">
+    <strong>PgBouncer was NOT the problem here.</strong> SolidQueue died before it ever opened a connection. The Rails pool check happens inside the application, before any connection reaches PgBouncer. PgBouncer DID cause a separate problem on production earlier (rate limiter held connections too long, saturating PgBouncer's pool).
+  </div>
+</div>
+
+<div class="arrow">▼</div>
+
+<!-- PostgreSQL -->
+<div class="database">
+  <span class="db-label">PostgreSQL (Fly Managed Postgres, Starter Plan)</span>
+  <p style="font-size: 13px; margin: 8px 0;">Single Postgres instance with 4 logical databases. All share the same connection limit.</p>
+  <div class="db-grid">
+    <div class="db-item db-primary">
+      <strong>fly-db</strong><br>(Primary)
+      <div style="font-size: 11px; margin-top: 4px;">Users, posts, memberships, digest_runs, user_emails</div>
+    </div>
+    <div class="db-item db-queue">
+      <strong>garryslist_queue</strong><br>(Queue)
+      <div style="font-size: 11px; margin-top: 4px;">solid_queue_jobs, ready_executions, claimed_executions</div>
+    </div>
+    <div class="db-item db-cache">
+      <strong>garryslist_cache</strong><br>(Cache)
+      <div style="font-size: 11px; margin-top: 4px;">Rails cache entries</div>
+    </div>
+    <div class="db-item db-cable">
+      <strong>garryslist_cable</strong><br>(Cable)
+      <div style="font-size: 11px; margin-top: 4px;">ActionCable pub/sub</div>
+    </div>
+  </div>
+</div>
+
+<h2>The Connection Budget</h2>
+
+<table style="width: 100%; border-collapse: collapse; font-size: 13px; margin: 15px 0;">
+  <thead>
+    <tr style="background: #f5f3f0;">
+      <th style="padding: 8px; text-align: left; border-bottom: 2px solid #E2DFDA;">Machine</th>
+      <th style="padding: 8px; text-align: center; border-bottom: 2px solid #E2DFDA;">Primary</th>
+      <th style="padding: 8px; text-align: center; border-bottom: 2px solid #E2DFDA;">Cache</th>
+      <th style="padding: 8px; text-align: center; border-bottom: 2px solid #E2DFDA;">Queue</th>
+      <th style="padding: 8px; text-align: center; border-bottom: 2px solid #E2DFDA;">Cable</th>
+      <th style="padding: 8px; text-align: center; border-bottom: 2px solid #E2DFDA; font-weight: 700;">Total</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td style="padding: 8px; border-bottom: 1px solid #E2DFDA;">Web Machine</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">5</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">2</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">3</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">2</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA; font-weight: 700;">12</td>
+    </tr>
+    <tr style="background: #fef2f2;">
+      <td style="padding: 8px; border-bottom: 1px solid #E2DFDA;">Worker (Brad's: queue=3)</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">5</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">2</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA; color: #dc2626; font-weight: 700;">3 ❌</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">2</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA; font-weight: 700;">12</td>
+    </tr>
+    <tr style="background: #f0fdf4;">
+      <td style="padding: 8px; border-bottom: 1px solid #E2DFDA;">Worker (Fixed: queue=10)</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">5</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">2</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA; color: #22c55e; font-weight: 700;">10 ✅</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA;">2</td>
+      <td style="padding: 8px; text-align: center; border-bottom: 1px solid #E2DFDA; font-weight: 700;">19</td>
+    </tr>
+    <tr style="background: #f5f3f0; font-weight: 700;">
+      <td style="padding: 8px;" colspan="5">Grand Total (Brad's)</td>
+      <td style="padding: 8px; text-align: center;">24 ← fits under ~25</td>
+    </tr>
+    <tr style="background: #f5f3f0; font-weight: 700;">
+      <td style="padding: 8px;" colspan="5">Grand Total (Fixed)</td>
+      <td style="padding: 8px; text-align: center;">31 ← may exceed under load</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout callout-amber">
+  <strong>The tradeoff:</strong> Brad's config was safe for the connection budget (24 < 25) but broke SolidQueue. Our fix works for SolidQueue (10 > 7) but might exceed PgBouncer's limit under heavy load (31 > 25). The real fix is either upgrading the Postgres plan or reducing SolidQueue's process count on staging.
+</div>
+
+<h2>Job Flow: From Click to Email</h2>
+
+<div style="font-family: monospace; font-size: 13px; background: #2F2C27; color: #E2DFDA; padding: 20px; border-radius: 8px; line-height: 1.8; overflow-x: auto;">
+<span style="color: #9E9A94;">1.</span> Admin clicks <span style="color: #fcd34d;">"Generate Digest"</span> in browser<br>
+<span style="color: #9E9A94;">   │</span><br>
+<span style="color: #9E9A94;">2.</span> <span style="color: #93c5fd;">Web Machine</span> creates DigestRun + 20 UserEmails in <span style="color: #93c5fd;">Primary DB</span><br>
+<span style="color: #9E9A94;">   │</span>              enqueues 20 UserEmailGenerationJob in <span style="color: #fcd34d;">Queue DB</span><br>
+<span style="color: #9E9A94;">   │</span><br>
+<span style="color: #9E9A94;">   │</span>  <span style="color: #9E9A94;">(web machine and worker machine are SEPARATE — no connection between them)</span><br>
+<span style="color: #9E9A94;">   │</span>  <span style="color: #9E9A94;">(they only share the database, through PgBouncer)</span><br>
+<span style="color: #9E9A94;">   │</span><br>
+<span style="color: #9E9A94;">3.</span> <span style="color: #fca5a5;">Worker Machine</span> — SolidQueue polls <span style="color: #fcd34d;">Queue DB</span> every 0.5s<br>
+<span style="color: #9E9A94;">   │</span>                   sees 20 ready jobs on <span style="color: #fcd34d;">bulk</span> queue<br>
+<span style="color: #9E9A94;">   │</span>                   claims 5 (one per thread in the low/bulk worker)<br>
+<span style="color: #9E9A94;">   │</span><br>
+<span style="color: #9E9A94;">4.</span> Each thread (uses <span style="color: #93c5fd;">Primary DB</span> connections, through <span style="color: #6B6355;">PgBouncer</span>):<br>
+<span style="color: #9E9A94;">   │</span>  a. Loads UserEmail from <span style="color: #93c5fd;">Primary DB</span><br>
+<span style="color: #9E9A94;">   │</span>  b. Checks run.status == "generating" <span style="color: #9E9A94;">(if paused, returns)</span><br>
+<span style="color: #9E9A94;">   │</span>  c. Builds user context, loads posts from <span style="color: #93c5fd;">Primary DB</span><br>
+<span style="color: #9E9A94;">   │</span>  d. Calls <span style="color: #c084fc;">Anthropic API</span> (Claude writes the email) <span style="color: #9E9A94;">~1-3s</span><br>
+<span style="color: #9E9A94;">   │</span>  e. Saves generated email to <span style="color: #93c5fd;">Primary DB</span><br>
+<span style="color: #9E9A94;">   │</span>  f. Marks job finished in <span style="color: #fcd34d;">Queue DB</span><br>
+<span style="color: #9E9A94;">   │</span>  g. Grabs next job from <span style="color: #fcd34d;">Queue DB</span> → repeat<br>
+<span style="color: #9E9A94;">   │</span><br>
+<span style="color: #9E9A94;">5.</span> Last thread finishes → checks <span style="color: #93c5fd;">Primary DB</span>: all 20 done?<br>
+<span style="color: #9E9A94;">   │</span>  yes → DigestRun.status = <span style="color: #86efac;">ready_for_review</span><br>
+</div>
+
+<div class="callout callout-blue" style="margin-top: 20px;">
+  <strong>Notice:</strong> Each job uses TWO databases.
+</div>
+
+</div><!-- close page -->
+
+</body>
+</html>

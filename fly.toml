@@ -17,7 +17,7 @@ primary_region = 'sjc'
 [env]
   RAILS_LOG_TO_STDOUT = 'true'
   RAILS_SERVE_STATIC_FILES = 'true'
-  LOW_CONCURRENCY = '20'
+  LOW_CONCURRENCY = '17'
 
 # Give Solid Queue up to 45 min to drain long-running jobs during deploys.
 # SQ exits IMMEDIATELY when idle, so normal deploys are unaffected.

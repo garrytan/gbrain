@@ -60,6 +60,8 @@ module LlmEmailWriter
       "output_tokens" => extract_tokens(response, "output"),
       "llm_duration_ms" => elapsed_ms
     )
+  rescue Timeout::Error
+    raise # let job-level timeout handling mark the email as failed
   rescue StandardError => e
     log "[#{self.class.name}].call_email_llm - LLM error: #{e.class} #{e.message}" if respond_to?(:log, true)
     { error: "#{e.class}: #{e.message}" }

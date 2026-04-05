@@ -167,6 +167,16 @@ class UserEmailGenerationJobTest < ActiveSupport::TestCase
     assert_equal "pending", @digest_email.status, "Email should stay pending when run is not generating"
   end
 
+  test "times out hung LLM calls and marks email failed" do
+    DigestWriterService.any_instance.stubs(:generate!).raises(Timeout::Error, "digest generation exceeded 90s for email ##{@digest_email.id}")
+
+    UserEmailGenerationJob.perform_now(@digest_email.id)
+
+    @digest_email.reload
+    assert_equal "failed", @digest_email.status
+    assert_includes @digest_email.error_message, "exceeded 90s"
+  end
+
   test "rescue block increments failed_count and transitions run to ready_for_review when last email fails" do
     DigestWriterService.any_instance.stubs(:generate!).raises(StandardError, "LLM timeout")
 
