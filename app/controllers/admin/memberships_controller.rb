@@ -352,10 +352,17 @@ class Admin::MembershipsController < Admin::BaseController
       .where(outreach_conversation_id: nil)
       .where(membership_version: Membership::VERSION_CONVERSATIONAL)
     user_ids = memberships.map(&:user_id)
-    existing_user_ids = UserEmail.outreach.where(user_id: user_ids, outreach_step: "step_1").pluck(:user_id)
+    existing_user_ids = UserEmail.outreach
+      .where(user_id: user_ids, outreach_step: "step_1")
+      .where.not(status: %w[failed cancelled])
+      .pluck(:user_id)
     missing = memberships.reject { |m| existing_user_ids.include?(m.user_id) }
 
     missing.each do |m|
+      # Clean up failed/cancelled step_1 emails before regenerating
+      m.user.user_emails.outreach
+        .where(outreach_step: "step_1", status: %w[failed cancelled])
+        .destroy_all
       OutreachEmailGenerationJob.perform_later(m.user_id, step: "step_1")
     end
     render json: { queued: missing.size }

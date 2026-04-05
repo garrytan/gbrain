@@ -1818,6 +1818,36 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 0, json["queued"]
   end
 
+  test "batch_generate_outreach regenerates failed step_1 emails" do
+    @membership.update!(membership_version: Membership::VERSION_CONVERSATIONAL)
+    failed_email = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "failed", error_message: "Stuck in generating (auto-recovered)"
+    )
+
+    assert_enqueued_with(job: OutreachEmailGenerationJob, args: [@user.id, { step: "step_1" }]) do
+      post batch_generate_outreach_admin_memberships_path, as: :json
+    end
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal 1, json["queued"]
+    assert_not UserEmail.exists?(failed_email.id), "Failed email should be destroyed before regeneration"
+  end
+
+  test "batch_generate_outreach skips v2 memberships with generated step_1 email" do
+    @membership.update!(membership_version: Membership::VERSION_CONVERSATIONAL)
+    UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "generated", generated_subject: "Hello", generated_body: "Welcome"
+    )
+
+    assert_enqueued_jobs 0, only: OutreachEmailGenerationJob do
+      post batch_generate_outreach_admin_memberships_path, as: :json
+    end
+    json = JSON.parse(response.body)
+    assert_equal 0, json["queued"]
+  end
+
   test "batch_generate_welcome skips outreach users" do
     # Set up an outreach conversation on this membership
     @membership.update!(outreach_conversation_id: 999)

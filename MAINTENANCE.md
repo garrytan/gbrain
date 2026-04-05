@@ -52,25 +52,62 @@ fly scale vm performance-2x --process-group worker  # Upgrade worker VM
 
 ### Worker Concurrency
 
-Solid Queue workers are configured in `config/queue.yml`:
-- **processes**: Set by `JOB_CONCURRENCY` env var (default: 1)
-- **threads**: 3 per process
+SolidQueue workers are configured in `config/queue.yml`. Production has **two separate worker
+groups** that share a single queue DB connection pool. Getting this math wrong silently kills
+all background jobs.
 
-Total concurrent jobs = processes × threads
-
-```bash
-# Increase worker concurrency
-fly secrets set JOB_CONCURRENCY=2   # 2 processes × 3 threads = 6 jobs
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    QUEUE DB POOL = 20                        │
+│              (config/database.yml, production)               │
+│                                                             │
+│   ┌─────────────────────┐  ┌──────────────────────────────┐ │
+│   │  high/default worker│  │     low/bulk worker          │ │
+│   │  queues: high,      │  │  queues: low, bulk           │ │
+│   │         default     │  │  threads: LOW_CONCURRENCY    │ │
+│   │  threads: 3         │  │          (fly.toml, def: 5)  │ │
+│   │  processes: 1       │  │  processes: JOB_CONCURRENCY  │ │
+│   │                     │  │            (fly.toml, def: 1)│ │
+│   └─────────────────────┘  └──────────────────────────────┘ │
+│                                                             │
+│   RULE: 3 + LOW_CONCURRENCY <= 20 (pool)                    │
+│   SolidQueue refuses to start if violated.                  │
+│   on_start validation logs FATAL if pool < threads.         │
+└─────────────────────────────────────────────────────────────┘
 ```
 
-Recommended settings by machine type:
-| Machine | JOB_CONCURRENCY | Concurrent Jobs |
-|---------|-----------------|-----------------|
-| performance-1x (1 CPU) | 1 | 3 |
-| performance-2x (2 CPU) | 2 | 6 |
-| performance-4x (4 CPU) | 4 | 12 |
+**Where each value lives:**
+- `LOW_CONCURRENCY`: set in `fly.toml` `[env]` section, read by `config/queue.yml` via ERB
+- `JOB_CONCURRENCY`: same, controls how many processes run the low/bulk worker
+- Queue DB pool: `config/database.yml` production `queue:` section, `QUEUE_DB_POOL` env var (default: 20)
+- Staging has its own section in `queue.yml` (2+5=7 threads, pool=8)
 
-For full setup info: `bin/rails fly:setup`
+**What runs on which queue:**
+- `high/default`: web-triggered jobs (screening, mail delivery, user-facing responses)
+- `low`: email generation (welcome, outreach, digest), follow-up extraction, news scan, X sync, RAG, backups
+- `bulk`: long-running batch jobs (digest generation, RAG sync)
+
+**The constraint that matters:** SolidQueue checks `pool >= total_threads` at startup. If it
+fails, workers crash-loop with no obvious error in typical log output. The `SolidQueue.on_start`
+validation in `config/initializers/solid_queue.rb` now catches this and logs a FATAL message.
+
+**Changing concurrency safely:**
+1. Calculate: new `LOW_CONCURRENCY` + 3 (high/default threads) = total threads
+2. Verify: total threads <= `QUEUE_DB_POOL` (default: 20)
+3. Check PgBouncer budget: pool x machines. Current: 20 x 8 = 160 connections
+4. Update `fly.toml` `[env]` section (NOT fly secrets, NOT queue.yml directly)
+5. Deploy. Check `fly logs --process worker` for the "Pool check OK" log line
+
+**Incident (2026-04-04): Both production workers dead for unknown duration.**
+Someone set `LOW_CONCURRENCY=20` in `fly.toml`. Math: 3 + 20 = 23 threads > 20 pool.
+SolidQueue refused to start. Both worker machines crash-looped. Every job on the `:low`
+queue stopped processing: welcome emails, outreach emails, follow-up extraction, digests,
+news scans, X sync, backups. The StuckEmailRecoveryJob (which detects stuck emails) was
+itself on the `:low` queue, so the safety net was also dead. No alerting existed for
+worker health, so nobody noticed until membership applicants stopped getting emails.
+Fix: lowered to 17 (PR #792). Added pool validation initializer. Added ProcessFollowUpsJob
+to `recurring.yml` (was never a cron job, discovered during incident investigation).
+Fixed `batch_generate_outreach` to recover failed emails from the outage.
 
 ### Long-Running Tasks
 

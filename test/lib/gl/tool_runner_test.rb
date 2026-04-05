@@ -152,11 +152,13 @@ class Gl::ToolRunnerTest < ActiveSupport::TestCase
   end
 
   test "does not log when session_id is nil" do
+    before = Dir.glob(Rails.root.join("tmp", "gl_sessions", "*.jsonl"))
+
     runner = Gl::ToolRunner.new(user: @admin, session_id: nil)
     runner.call("admin_stats", { "category" => "members" })
 
-    # No session file should be created
-    assert_empty Dir.glob(Rails.root.join("tmp", "gl_sessions", "*.jsonl"))
+    after = Dir.glob(Rails.root.join("tmp", "gl_sessions", "*.jsonl"))
+    assert_equal before, after, "No new session file should be created when session_id is nil"
   end
 
   # --- PostWriterTool handling ---

@@ -22,6 +22,29 @@ Rails.application.config.solid_queue.shutdown_timeout = 45.minutes
 # Enable: production always, dev/test with SQ_WATCHDOG=1
 #
 SolidQueue.on_start do
+  # Pool validation: catch the exact misconfiguration that killed production workers.
+  # SolidQueue silently crash-loops when queue DB pool < total worker threads.
+  # LOW_CONCURRENCY=20 + 3 high/default threads = 23 > pool 20 = dead workers.
+  begin
+    queue_pool = ActiveRecord::Base.configurations
+      .configs_for(env_name: Rails.env, name: "queue")
+      &.pool || 5
+
+    queue_config = Rails.application.config_for(:queue)
+    total_threads = Array(queue_config[:workers]).sum { |w| (w[:threads] || 1) * (w[:processes] || 1) }
+
+    if queue_pool < total_threads
+      Rails.logger.error(
+        "[SolidQueue] FATAL: Queue DB pool (#{queue_pool}) < total worker threads (#{total_threads}). " \
+        "Workers will crash-loop. Increase pool in database.yml or reduce threads/processes in queue.yml."
+      )
+    else
+      Rails.logger.info "[SolidQueue] Pool check OK: pool=#{queue_pool} >= threads=#{total_threads}"
+    end
+  rescue => e
+    Rails.logger.warn "[SolidQueue] Pool validation skipped: #{e.message}"
+  end
+
   if Rails.env.production? || ENV["SQ_WATCHDOG"]
     polled_queues = %w[high default low bulk]
     $sq_watchdog = SolidQueueWatchdog.new(polled_queues: polled_queues)
