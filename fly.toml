@@ -29,7 +29,7 @@ kill_timeout = 2760
 [processes]
   web = 'bundle exec falcon serve -b http://0.0.0.0:3000 --count 2 --no-restart'
   # Worker needs bigger primary pool (20 job threads) and queue pool (>= SQ threads + headroom).
-  worker = 'DB_POOL=15 QUEUE_DB_POOL=25 CABLE_DB_POOL=2 bin/rails solid_queue:start'
+  worker = '/bin/bash -c "DB_POOL=15 QUEUE_DB_POOL=25 CABLE_DB_POOL=2 bin/rails solid_queue:start"'
 
 # Auto-restart worker if it exits (OOM, crash, etc.)
 [[restart]]
