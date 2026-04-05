@@ -136,24 +136,27 @@ production:
     <<: *default
     url: <%= ENV["DATABASE_URL"] %>
     adapter: postgis
-    # 30 connections × 8 machines = 240
-    pool: <%= ENV.fetch("DB_POOL") { 30 } %>
+    # Connection budget (PgBouncer max=500):
+    #   Web:    6 machines × 2 Falcon workers × (10+3+2+3) = 216
+    #   Worker: 2 machines × (15+3+25+2) = 90  (overrides in fly.toml)
+    #   Release: 1 × (2+1+1+1) = 5
+    #   Total: 311 / 500 (38% headroom)
+    pool: <%= ENV.fetch("DB_POOL") { 10 } %>
   cache:
     <<: *primary_production
     url: <%= ENV.fetch("CACHE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cache") } %>
     migrations_paths: db/cache_migrate
-    # 5 connections × 8 machines = 40
-    pool: <%= ENV.fetch("CACHE_DB_POOL") { 5 } %>
+    pool: <%= ENV.fetch("CACHE_DB_POOL") { 3 } %>
   queue:
     <<: *primary_production
     url: <%= ENV.fetch("QUEUE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_queue") } %>
     migrations_paths: db/queue_migrate
     schema_dump: false
-    # 20 connections × 8 machines = 160
-    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 20 } %>
+    # Must be >= SolidQueue total threads (3 high/default + LOW_CONCURRENCY bulk).
+    # Workers override via QUEUE_DB_POOL in fly.toml process command.
+    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 2 } %>
   cable:
     <<: *primary_production
     url: <%= ENV.fetch("CABLE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cable") } %>
     migrations_paths: db/cable_migrate
-    # 7 connections × 8 machines = 56
-    pool: <%= ENV.fetch("CABLE_DB_POOL") { 7 } %>
+    pool: <%= ENV.fetch("CABLE_DB_POOL") { 3 } %>
