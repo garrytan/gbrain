@@ -1,0 +1,53 @@
+<%# Server-rendered confirmation card for a PendingToolAction.
+    The LLM cannot generate, fake, or skip this card.
+    Locals: action (PendingToolAction) %>
+<div id="pending_action_<%= action.id %>" class="mt-3 p-3 rounded-lg border" style="border-color: var(--color-fog-dark); background: var(--color-fog-light);">
+  <div class="flex items-center gap-2 mb-2">
+    <svg class="w-4 h-4" style="color: var(--color-bridge);" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z" />
+    </svg>
+    <span class="text-sm font-medium" style="color: var(--color-earth-dark);">Proposed action — requires your confirmation</span>
+  </div>
+
+  <%# Non-technical summary %>
+  <div class="text-sm mb-3" style="color: var(--color-earth);">
+    <%= simple_format(action.preview_data["summary"].to_s, {}, wrapper_tag: "span") %>
+  </div>
+
+  <%# Technical detail (collapsible) %>
+  <% if action.preview_data["changes"].present? %>
+    <details class="mb-3">
+      <summary class="text-xs cursor-pointer" style="color: var(--color-hills);">Show exact changes</summary>
+      <div class="mt-2 text-xs font-mono p-2 rounded" style="background: white; border: 1px solid var(--color-fog-dark);">
+        <% Array(action.preview_data["changes"]).each do |change| %>
+          <div class="mb-2">
+            <span class="font-semibold"><%= change["action"] %></span>
+            <span style="color: var(--color-hills);"><%= change["table"] %></span>
+            <% if change["fields"].present? %>
+              <% change["fields"].each do |key, value| %>
+                <div class="pl-4">
+                  <span><%= key %>:</span>
+                  <span style="color: var(--color-earth);"><%= value.to_s.truncate(200) %></span>
+                </div>
+              <% end %>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+    </details>
+  <% end %>
+
+  <%# Confirm / Reject buttons — real HTML forms, not LLM-generated %>
+  <div class="flex gap-2">
+    <%= button_to "Confirm",
+        confirm_chat_pending_tool_action_path(action),
+        method: :post,
+        class: "px-3 py-1.5 text-xs font-medium rounded text-white cursor-pointer",
+        style: "background: var(--color-bridge);" %>
+    <%= button_to "Reject",
+        reject_chat_pending_tool_action_path(action),
+        method: :post,
+        class: "px-3 py-1.5 text-xs font-medium rounded cursor-pointer",
+        style: "background: var(--color-fog); color: var(--color-earth);" %>
+  </div>
+</div>

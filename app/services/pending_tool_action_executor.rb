@@ -1,0 +1,42 @@
+# Executes confirmed PendingToolAction writes.
+#
+# Each tool_name maps to an executor method. The executor reads from
+# action.proposal_data (never from request params) and performs the write.
+#
+# New confirmable tools register here by adding a case to execute!.
+#
+# Usage (called by PendingToolAction#confirm!, not directly):
+#   PendingToolActionExecutor.execute!(action, confirmed_by: admin)
+#
+class PendingToolActionExecutor
+  class UnknownToolError < StandardError; end
+
+  def self.execute!(action, confirmed_by:)
+    executor = EXECUTORS[action.tool_name]
+    raise UnknownToolError, "No executor registered for tool: #{action.tool_name}" unless executor
+
+    executor.call(action, confirmed_by)
+  end
+
+  def self.execute_meeting_tracking!(action, _confirmed_by)
+    data = action.proposal_data.with_indifferent_access
+
+    jurisdiction = Jurisdiction.find_or_create_by!(name: data[:jurisdiction_name]) do |j|
+      j.code = data[:jurisdiction_name].parameterize
+      j.jurisdiction_type = "municipal"
+    end
+
+    office = Office.find_or_create_by!(slug: data[:slug]) do |o|
+      o.title = data[:office_title]
+      o.jurisdiction = jurisdiction
+      o.level = data[:level] || "municipal"
+      o.meeting_ingestion_sources = data[:meeting_ingestion_sources] || {}
+    end
+
+    "Created Office: #{office.title} (#{jurisdiction.name})"
+  end
+
+  EXECUTORS = {
+    "meeting_tracking" => method(:execute_meeting_tracking!)
+  }.freeze
+end

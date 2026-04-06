@@ -1,9 +1,10 @@
 module Admin
   class StoryFinderController < Admin::BaseController
     def index
-      # Only cron scans (channel_id: nil) — they search ALL channels.
+      # Only cron scans (channel_id: nil, meeting_id: nil) — they search ALL channels.
       # Per-channel admin scans stay on their respective channel pages.
-      @recent_scans = NewsScan.complete.where(channel_id: nil).recent.limit(10)
+      # Meeting-sourced scans are excluded (they have meeting_id set).
+      @recent_scans = NewsScan.complete.where(channel_id: nil, meeting_id: nil).recent.limit(10)
       @selected_scan = if params[:scan_id].present?
         NewsScan.find_by(id: params[:scan_id]) || @recent_scans.first
       else
@@ -33,7 +34,7 @@ module Admin
       # Skip same-day scans to get meaningful day-over-day comparison.
       if @selected_scan
         selected_date = @selected_scan.created_at.in_time_zone(Time.zone).to_date
-        @previous_scan = NewsScan.complete.where(channel_id: nil)
+        @previous_scan = NewsScan.complete.where(channel_id: nil, meeting_id: nil)
           .where(created_at: ...selected_date.in_time_zone(Time.zone).beginning_of_day)
           .recent.first
         @previous_article_id_sets = if @previous_scan

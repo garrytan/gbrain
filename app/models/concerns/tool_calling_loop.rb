@@ -189,7 +189,8 @@ module ToolCallingLoop
 
     final_response.merge(
       tool_call_log: tool_call_log,
-      document_context_map: @_document_context_map.presence
+      document_context_map: @_document_context_map.presence,
+      pending_tool_action_ids: @pending_tool_action_ids.presence
     )
   end
 
@@ -215,7 +216,19 @@ module ToolCallingLoop
               block&.call({ type: :tool_progress, name: tool_use[:name], message: message })
             }
           end
-          tool_instance.call(tool_use[:input] || {})
+          raw_result = tool_instance.call(tool_use[:input] || {})
+
+          # Confirmation-required tools return a PendingToolAction.
+          # Store the action ID for the server-rendered confirmation card
+          # and return the preview text to the LLM instead of executing the write.
+          if raw_result.is_a?(PendingToolAction)
+            block&.call({ type: :pending_action, name: tool_use[:name], action_id: raw_result.id })
+            @pending_tool_action_ids ||= []
+            @pending_tool_action_ids << raw_result.id
+            raw_result.preview_data["summary"].to_s.presence || "Action proposed. Awaiting confirmation."
+          else
+            raw_result
+          end
         rescue => e
           is_error = true
           error_class_name = e.class.name
@@ -253,7 +266,12 @@ module ToolCallingLoop
   # Template method: construct a tool instance. Override in including class
   # to pass additional context (e.g., PostWriterTools need `post:`).
   def build_tool_instance(tool_class)
-    tool_class.new(user: loop_user)
+    kwargs = { user: loop_user }
+    # Pass conversation if the tool accepts it (ChatTools::BaseTool does; test stubs may not)
+    if tool_class.instance_method(:initialize).parameters.any? { |type, name| name == :conversation }
+      kwargs[:conversation] = respond_to?(:loop_conversation, true) ? loop_conversation : nil
+    end
+    tool_class.new(**kwargs)
   end
 
   def loop_max_iterations

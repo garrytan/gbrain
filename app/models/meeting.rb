@@ -15,7 +15,9 @@ class Meeting < ApplicationRecord
   # recap: text (nullable).
 
   belongs_to :office, optional: true
-  belongs_to :content_source, optional: true
+  belongs_to :content_source, optional: true  # legacy: agenda content source (used by AgendaIngestionService)
+  belongs_to :minutes_content_source, class_name: "ContentSource", optional: true
+  belongs_to :transcript_content_source, class_name: "ContentSource", optional: true
 
   has_one :meeting_broadcast, dependent: :destroy
   has_many :meeting_chat_messages
@@ -23,6 +25,8 @@ class Meeting < ApplicationRecord
   has_many :meeting_agenda_items, dependent: :destroy
   has_many :meeting_participants, dependent: :destroy
   has_many :people, through: :meeting_participants
+  has_many :news_scans
+  has_many :civic_alerts, dependent: :destroy
 
   validates :title, presence: true
   validates :status, inclusion: { in: %w[scheduled in_session adjourned] }

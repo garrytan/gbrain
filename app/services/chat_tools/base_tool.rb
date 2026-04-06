@@ -16,6 +16,14 @@ module ChatTools
     # Override in subclasses that produce a final result.
     def self.terminal? = false
 
+    # Confirmation-required tools create a PendingToolAction instead of executing
+    # immediately. The tool loop detects this flag and stores the action ID in
+    # message metadata. A server-rendered card with Confirm/Reject buttons appears
+    # in chat. The write only happens when the admin clicks Confirm.
+    #
+    # Override in subclasses that perform database writes needing human approval.
+    def self.confirmation_required? = false
+
     def self.to_tool_definition
       {
         name: name,
@@ -24,8 +32,9 @@ module ChatTools
       }
     end
 
-    def initialize(user:)
+    def initialize(user:, conversation: nil)
       @user = user
+      @conversation = conversation
       @district_lookup = DistrictLookup.for_user(user)
     end
 
@@ -35,6 +44,6 @@ module ChatTools
 
     private
 
-    attr_reader :user, :district_lookup
+    attr_reader :user, :conversation, :district_lookup
   end
 end

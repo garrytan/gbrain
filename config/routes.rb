@@ -194,6 +194,12 @@ Rails.application.routes.draw do
         end
       end
     end
+    resources :pending_tool_actions, only: [] do
+      member do
+        post :confirm
+        post :reject
+      end
+    end
   end
 
   # Admin-only operational endpoints (requires admin cookie, returns 404 for non-admins)
@@ -482,6 +488,7 @@ Rails.application.routes.draw do
       post "scan_all", action: :scan_all
       get "scan_status", action: :scan_status
     end
+    resources :civic_alerts, only: [:index]
     resources :channels, only: [:index, :show, :edit, :update] do
       member do
         post :regenerate_summary

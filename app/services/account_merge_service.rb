@@ -49,6 +49,8 @@ class AccountMergeService
     { model: "MeetingChatMessage",        fk: :user_id },
     { model: "ActionGroupTopic",           fk: :user_id },
     { model: "ActionGroupSuggestion",      fk: :user_id },
+    { model: "PendingToolAction",          fk: :user_id },
+    { model: "PendingToolAction",          fk: :confirmed_by_id },
   ].freeze
 
   # Tables with user_id FK AND a uniqueness constraint — must dedup before transfer

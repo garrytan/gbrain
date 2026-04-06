@@ -49,6 +49,19 @@
       <%= markdown_with_chat_embeds(message.content, message.cited_sources,
             citation_metadata: message.metadata&.dig("citation_metadata")) %>
     </div>
+    <%# Pending tool action confirmation cards (server-rendered, not LLM-generated) %>
+    <% Array(message.metadata&.dig("pending_tool_action_ids")).each do |pending_id| %>
+      <%# Batch-load all pending actions for this conversation on first hit (avoids N+1) %>
+      <% @_pending_actions_cache ||= PendingToolAction.where(chat_conversation_id: message.chat_conversation_id).index_by(&:id) %>
+      <% pending_action = @_pending_actions_cache[pending_id] %>
+      <% if pending_action %>
+        <% if pending_action.pending? %>
+          <%= render "chat/messages/pending_action_card", action: pending_action %>
+        <% else %>
+          <%= render "chat/messages/pending_action_result", action: pending_action %>
+        <% end %>
+      <% end %>
+    <% end %>
     <%# Citation footnotes — two rendering paths:
         API mode (citation_metadata present): render from source_map (unified numbering)
         Legacy mode: render from cited_sources_with_numbers + cited_urls %>

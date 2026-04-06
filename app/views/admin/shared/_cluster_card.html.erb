@@ -28,7 +28,11 @@
         <div class="font-medium text-sm"><%= cluster.headline %></div>
         <div class="text-xs text-muted">
           <% if cluster.angle.present? %><%= cluster.angle %> &middot; <% end %>
-          <%= cluster.article_ids.length %> sources
+          <% if cluster.news_scan&.meeting.present? %>
+            <span class="channel-badge-prominent" style="font-size: 10px; padding: 1px 5px;"><%= cluster.news_scan.meeting.body_name || "Meeting" %></span>
+          <% else %>
+            <%= cluster.article_ids.length %> sources
+          <% end %>
         </div>
       </div>
     </div>
@@ -47,20 +51,28 @@
   <%# Evidence preview (deduplicated by URL) %>
   <% if cluster.evidence_preview.present? %>
     <div style="margin-bottom: 4px;">
-      <% Array(cluster.evidence_preview).uniq { |e| e["url"] }.each do |evidence| %>
+      <% Array(cluster.evidence_preview).uniq { |e| e["url"] || e["title"] }.each do |evidence| %>
         <div class="evidence-item">
-          <button class="add-btn" style="width: 20px; height: 20px; font-size: 12px;"
-                  data-action="story-composer#addSingle"
-                  data-url="<%= evidence['url'] %>"
-                  title="Add this URL">+</button>
+          <% if evidence["url"].present? %>
+            <button class="add-btn" style="width: 20px; height: 20px; font-size: 12px;"
+                    data-action="story-composer#addSingle"
+                    data-url="<%= evidence['url'] %>"
+                    title="Add this URL">+</button>
+          <% end %>
           <div class="flex-1 min-w-0">
             <div class="text-xs font-medium">
-              <a href="<%= evidence['url'] %>" target="_blank" rel="noopener" class="link" style="color: var(--color-earth);"><%= evidence["title"]&.truncate(80) %></a>
+              <% if evidence["url"].present? %>
+                <a href="<%= evidence['url'] %>" target="_blank" rel="noopener" class="link" style="color: var(--color-earth);"><%= evidence["title"]&.truncate(80) %></a>
+              <% else %>
+                <span style="color: var(--color-earth);"><%= evidence["title"]&.truncate(80) %></span>
+              <% end %>
             </div>
-            <div class="evidence-domain">
-              <% begin %><%= URI.parse(evidence["url"].to_s).host&.sub(/\Awww\./, "") %><% rescue URI::InvalidURIError %><%= evidence["url"] %><% end %>
-              <% if evidence["date"].present? %> &middot; <%= evidence["date"] %><% end %>
-            </div>
+            <% if evidence["url"].present? %>
+              <div class="evidence-domain">
+                <% begin %><%= URI.parse(evidence["url"].to_s).host&.sub(/\Awww\./, "") %><% rescue URI::InvalidURIError %><%= evidence["url"] %><% end %>
+                <% if evidence["date"].present? %> &middot; <%= evidence["date"] %><% end %>
+              </div>
+            <% end %>
             <% if evidence["key_quote"].present? %>
               <div class="evidence-quote">"<%= evidence["key_quote"].truncate(150) %>"</div>
             <% end %>

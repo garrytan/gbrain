@@ -7,29 +7,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [1.29.2.0] - 2026-04-05
 
 ### Added
-- Voter guide scraper: imports endorsements from external orgs (GrowSF, Blueprint SF, Thrive LA, Vibrant LA) via Firecrawl + Haiku extraction with fuzzy candidate matching
-- AI race briefing service: per-race summaries via Sonnet with candidate recommendation, factoring in bios, Vote Smart ratings, and external endorsements
-- Org endorsement comparison grid on admin election race cards with clickable source links for verification
-- Auto-chain on approval: approving a race triggers enrichment + voter guide import as parallel SolidQueue jobs, both chain to race briefing generation
-- Race-level GL endorsement control with atomic transaction (one pick per race, DB-enforced via partial unique index)
-- AI candidate recommendation displayed below race summary
-- 3 cron backup jobs: daily auto-enrich, weekly voter guide re-import, daily stale briefing regeneration
-- Bay Area + LA County municipal jurisdictions seeded for expanded election discovery coverage
-- Concurrency limits on VoterGuideImportJob and RaceBriefingJob (prevents duplicate job storms)
-- Run ID column (#) on admin email runs page for easier debugging
-- Toggle switch for "generate first N" on digest creation form (replaces checkbox + number spinner)
-- Stimulus `limit_toggle_controller` for both digest and event modals
-- Accessibility: toggle switch has `role="switch"`, `aria-label`, screen-reader-only pattern
+- Government meeting pipeline: automated discovery, ingestion, and analysis of meeting documents (agendas, minutes, transcripts) for any government body in any city
+- Civic alerts: LLM extracts action-oriented alerts from meeting documents with scoring, dedup, and 60-day scoped admin view
+- Story extraction: meeting transcripts → scored story leads in Story Finder via TranscriptSummarizer + MeetingStoryExtractionService
+- LLM-guided document discovery via Exa web search + Haiku URL selection (no custom scrapers)
+- Multi-source transcript support: Granicus, YouTube, HTML pages, PDFs — all via UrlContentFetcher
+- Admin chat tool: `propose_meeting_tracking` creates PendingToolAction with server-rendered Confirm/Reject card (LLM cannot bypass)
+- PendingToolAction model with optimistic locking, expiry, and atomic confirm via `with_lock`
+- Daily cron job (GovMeetingSyncJob) for automated meeting document sync with per-office scheduling
+- MeetingClusterPersistenceService extracted from rake task for tested cluster persistence
+- TranscriptSpeakerExtractor shared module for RAG query building
+- 7 rake tasks: `gov:offices`, `gov:list`, `gov:ingest`, `gov:discover`, `gov:extract`, `gov:alerts`, `gov:status`
 
 ### Fixed
-- NULL guard on Organization.with_voter_guides scope (prevented crash on prod)
-- Row lock on endorsement writes (prevented concurrent data loss)
-- URL scheme validation on source links (XSS defense-in-depth)
-- Time.zone.parse for timezone-safe freshness checks
-- Pausing a digest run now discards its SolidQueue jobs so they don't clog the queue and block future runs
-- EmbeddingService hangs no longer block worker threads for 24+ minutes — added 30s HTTP timeout, reduced retries from 5 to 2 per key
-- Embedding timeouts now fail the digest job instead of silently generating an unpersonalized email
-- Production architecture diagram updated to match current state (correct env vars, workers running)
+- SSRF protection on MeetingDocumentDiscoveryService URL validation (reject private IPs, HEAD→GET fallback)
+- Granicus base_url validated against `*.granicus.com` pattern, removed hardcoded SF fallback
+- Stricter Granicus URL check in ingestion service (host-based, not string include)
+- Atomic confirm on PendingToolAction prevents double-execution race condition
+- Tool conversation lookup passes conversation from context instead of guessing most-recently-updated
+- Pending tool action IDs stored as array (supports multiple proposals per message)
+- Civic alert dedup by headline within meeting, capped at 20 per extraction
+- Non-greedy JSON regex in civic alert LLM response parsing
+- GovMeetingSyncJob queries bounded with `.limit(10)` and lower date bounds
+- Story extraction results now persisted by job (were previously discarded)
+- Migration `return` → `next` in block to prevent silent skip of future migration steps
+
+### Changed
+- All LLM-calling services accept dependency injection for adapters (adapter:/exa:/llm: params)
+- Civic alerts admin scoped to last 60 days for performance
+- GranicusTranscriptService `strip_html` extracted to proper class method (was using `allocate` hack)
+- Efficient transcript chunking uses `scan` regex instead of `chars.each_slice`
 
 ## [1.29.1.0] - 2026-04-05
 
@@ -2733,7 +2740,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `sizing_quality` eval criterion for story clustering judge (weight 0.10) — scores whether stories hit the 3-8 post sweet spot
 - `title_quality` eval criterion for story regeneration judge (weight 0.10) — penalizes titles that restate individual article headlines
 - `narrative_thread` field in clustering tool output for auditability
-### Changed
 - Story clustering prompt rewritten with narrative coherence "acid test", min-3 post requirement, max-8 cap, post overlap limits, trend-based title rules, and on-deck instructions
 - Story regeneration prompt updated with trend-based title rules — titles must capture developing patterns, not restate article headlines
 - Clustering service `apply_results` enforces min-3 posts (auto-redirects sub-threshold stories to on-deck)

@@ -7,6 +7,9 @@ class Office < ApplicationRecord
   # is_districted: boolean (nullable).
   # jurisdiction_id: integer.
   # level: string (nullable).
+  # meeting_ingestion_sources: jsonb. Config for automated meeting document sync.
+  #   { "transcript" => { "type" => "granicus", "view_id" => 10, "base_url" => "https://sanfrancisco.granicus.com" },
+  #     "schedule" => { "meeting_day" => "tuesday", "agenda_lead_days" => 2, "transcript_lag_days" => 1 } }
   # metadata: jsonb (nullable).
   # nonpartisan: boolean (nullable).
   # term_limit: integer (nullable).

@@ -59,6 +59,7 @@ class ChatResponderService
     ChatTools::ExportCsvTool,
     ChatTools::ApplicationQueueTool,
     ChatTools::ElectionDiscoveryTool,
+    ChatTools::ProposeMeetingTrackingTool,
   ].freeze
 
   # Post Writer tools: read-only planning tools for the Writer Chat "plan agent."
@@ -165,6 +166,11 @@ class ChatResponderService
     # Save assistant response with cited sources
     metadata = response[:metadata] || {}
     metadata[:tool_calls] = @tool_call_log if @tool_call_log.any?
+
+    # Store pending tool action IDs for server-rendered confirmation cards
+    if response[:pending_tool_action_ids]&.any?
+      metadata["pending_tool_action_ids"] = response[:pending_tool_action_ids]
+    end
 
     if AppConstants.citations_enabled? && api_citations.present?
       metadata[:citation_metadata] = api_citations.map { |c|
@@ -394,6 +400,10 @@ class ChatResponderService
 
   def loop_user
     @user
+  end
+
+  def loop_conversation
+    @conversation
   end
 
   def loop_max_iterations

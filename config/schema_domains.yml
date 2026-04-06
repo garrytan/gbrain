@@ -122,6 +122,7 @@ engagement_and_email:
 chat_and_ai:
   - ChatConversation
   - ChatMessage
+  - PendingToolAction
   - UserMemory
   - ApiUsageLog
   - CaptainApiLog
@@ -136,6 +137,7 @@ organizations_and_action:
   - UserOrganizationMatch
   - Event
   - EventMeetingGroup
+  - CivicAlert
   - Meeting
   - MeetingAgendaItem
   - MeetingAgendaItemInterest

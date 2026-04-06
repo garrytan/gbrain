@@ -1,0 +1,25 @@
+name: bos_mar24
+category: meeting_story_extraction
+description: "SF Board of Supervisors March 24, 2026 — verified against POC run with known good output"
+meeting_title: "Board of Supervisors — 03/24/26"
+# Transcript is loaded from file (too large for YAML)
+transcript_file: "tmp/bos_mar24_transcript.txt"
+expectations:
+  min_clusters: 4
+  max_clusters: 10
+  min_must_cover: 2  # score >= 80
+  # Headlines should be specific and named, not generic meeting summaries
+  headline_excludes:
+    - "BOS discusses"
+    - "Board reviews"
+    - "meeting recap"
+    - "supervisors talk about"
+  # These topics MUST appear in at least one cluster (verified from POC runs)
+  required_topics:
+    - potrero  # Potrero Yard housing story
+    - surveillance|tracking|flock|starchase  # SFPD surveillance story
+  quality_check:
+    - "Headlines name specific people (supervisors, commissioners) not just 'the Board'"
+    - "Editorial briefs include 'What we already know' sections when RAG context was available"
+    - "Evidence includes direct quotes attributed to named speakers"
+    - "Worthiness scores reflect actual newsworthiness, not just meeting order"

@@ -36,6 +36,7 @@ class NewsScan < ApplicationRecord
 
   belongs_to :channel, optional: true  # set = single-channel admin scan
   belongs_to :story, optional: true    # set = story-targeted scan
+  belongs_to :meeting, optional: true  # set = meeting-sourced story extraction
 
   has_many :news_scan_articles, dependent: :destroy
   has_many :news_scan_clusters, dependent: :destroy

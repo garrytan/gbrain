@@ -24,6 +24,7 @@ class AdminAuthorizationCoverageTest < ActiveSupport::TestCase
     Admin::CandidacyEnrichmentsController
     Admin::CaptainController
     Admin::ChannelsController
+    Admin::CivicAlertsController
     Admin::ChatsController
     Admin::CommentsController
     Admin::ContentBundlesController

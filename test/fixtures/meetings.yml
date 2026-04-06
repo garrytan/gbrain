@@ -4,6 +4,7 @@ scheduled_meeting:
   status: scheduled
   starts_at: <%= 1.day.from_now.to_fs(:db) %>
   agenda_url: "https://sfgovtv.org/agenda/planning-2026-03-20.pdf"
+  external_id: "planning-20260320"
   metadata: <%= {}.to_json %>
 
 adjourned_meeting:
@@ -13,6 +14,7 @@ adjourned_meeting:
   starts_at: <%= 2.days.ago.to_fs(:db) %>
   ends_at: <%= 2.days.ago.advance(hours: 3).to_fs(:db) %>
   office: sf_board_of_supervisors
+  external_id: "bos-adjourned"
   metadata: <%= {}.to_json %>
 
 live_meeting:
@@ -20,4 +22,5 @@ live_meeting:
   body_name: "Budget Committee"
   status: in_session
   starts_at: <%= 1.hour.ago.to_fs(:db) %>
+  external_id: "budget-live"
   metadata: <%= {}.to_json %>

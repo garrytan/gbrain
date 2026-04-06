@@ -1,0 +1,66 @@
+<% content_for :fullscreen, true %>
+<% content_for :fullscreen_title, "Civic Alerts" %>
+<% content_for :fullscreen_scrollable, true %>
+
+<div class="admin-panel min-h-screen p-4 md:p-6" style="height: 100%; overflow-y: auto;">
+  <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+    <div>
+      <h1 class="text-xl font-semibold">Civic Alerts</h1>
+      <p class="text-xs text-muted">Upcoming agenda items flagged for civic engagement</p>
+    </div>
+    <% if @jurisdictions.any? %>
+      <div class="flex gap-2">
+        <%= link_to "All", admin_civic_alerts_path,
+          class: "text-xs px-2 py-1 rounded #{params[:jurisdiction_id].blank? ? 'bg-earth text-white' : 'bg-fog'}" %>
+        <% @jurisdictions.each do |j| %>
+          <%= link_to j.name, admin_civic_alerts_path(jurisdiction_id: j.id),
+            class: "text-xs px-2 py-1 rounded #{params[:jurisdiction_id].to_s == j.id.to_s ? 'bg-earth text-white' : 'bg-fog'}" %>
+        <% end %>
+      </div>
+    <% end %>
+  </div>
+
+  <% if @alerts_by_meeting.empty? %>
+    <div class="text-center py-12 text-muted">
+      <p class="text-lg mb-2">No civic alerts yet</p>
+      <p class="text-sm">Run <code>rake gov:alerts[office-slug]</code> to extract alerts from upcoming agendas</p>
+    </div>
+  <% else %>
+    <% @alerts_by_meeting.each do |meeting, alerts| %>
+      <div class="mb-6">
+        <div class="flex items-center gap-2 mb-3 pb-2" style="border-bottom: 1px solid var(--color-fog-dark);">
+          <span class="font-medium text-sm"><%= meeting.office&.title || meeting.body_name %></span>
+          <span class="text-xs text-muted">
+            <%= meeting.starts_at&.strftime("%b %d, %Y") || "Date TBD" %>
+          </span>
+          <span class="text-xs text-muted">
+            &middot; <%= alerts.length %> alert<%= alerts.length == 1 ? '' : 's' %>
+          </span>
+        </div>
+
+        <% alerts.each do |alert| %>
+          <div class="mb-3 p-3 rounded" style="background: var(--color-fog-light);">
+            <div class="flex items-start gap-2 mb-1">
+              <span class="score-badge score-<%= alert.score && alert.score >= 80 ? 'green' : alert.score && alert.score >= 50 ? 'yellow' : 'dim' %>"
+                    style="font-size: 11px; padding: 1px 6px; flex-shrink: 0;">
+                <%= alert.score || '?' %>
+              </span>
+              <div>
+                <div class="font-medium text-sm"><%= alert.headline %></div>
+                <% if alert.channel %>
+                  <span class="channel-badge-prominent" style="font-size: 10px; padding: 1px 5px;"><%= alert.channel.display_name %></span>
+                <% end %>
+                <% if alert.meeting_agenda_item %>
+                  <span class="text-xs text-muted">Item <%= alert.meeting_agenda_item.number %></span>
+                <% end %>
+              </div>
+            </div>
+            <% if alert.summary.present? %>
+              <p class="text-sm mt-1" style="color: var(--color-earth-light);"><%= alert.summary %></p>
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+  <% end %>
+</div>

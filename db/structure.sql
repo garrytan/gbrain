@@ -718,7 +718,6 @@ CREATE TABLE public.channels (
     keywords jsonb DEFAULT '[]'::jsonb,
     metadata jsonb DEFAULT '{}'::jsonb,
     name character varying NOT NULL,
-    newsroom_id bigint,
     "position" integer DEFAULT 0,
     summary text,
     summary_generation_started_at timestamp(6) without time zone,
@@ -754,6 +753,22 @@ CREATE TABLE public.chat_messages (
     id BIGSERIAL PRIMARY KEY,
     metadata jsonb,
     role character varying,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+-- Name: civic_alerts; Type: TABLE
+
+CREATE TABLE public.civic_alerts (
+    channel_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    dismissed boolean DEFAULT false,
+    headline character varying NOT NULL,
+    id BIGSERIAL PRIMARY KEY,
+    meeting_agenda_item_id bigint,
+    meeting_id bigint NOT NULL,
+    metadata jsonb DEFAULT '{}'::jsonb,
+    score integer,
+    summary text,
     updated_at timestamp(6) without time zone NOT NULL
 );
 
@@ -817,7 +832,6 @@ CREATE TABLE public.content_bundles (
     merged_at timestamp(6) without time zone,
     merged_into_id bigint,
     metadata jsonb DEFAULT '{}'::jsonb,
-    newsroom_id bigint,
     post_worthy boolean,
     post_worthy_reasoning text,
     primary_author character varying,
@@ -999,8 +1013,8 @@ CREATE TABLE public.digest_runs (
 -- Name: discovery_sources; Type: TABLE
 
 CREATE TABLE public.discovery_sources (
-    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY (ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying]))),
     CONSTRAINT chk_discovery_sources_status CHECK (((status)::text = ANY (ARRAY['active'::character varying, 'inactive'::character varying, 'error'::character varying]))),
+    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY (ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying]))),
     created_at timestamp(6) without time zone NOT NULL,
     id BIGSERIAL PRIMARY KEY,
     last_checked_at timestamp(6) without time zone,
@@ -1553,14 +1567,20 @@ CREATE TABLE public.meetings (
     body_name character varying,
     content_source_id bigint,
     created_at timestamp(6) without time zone NOT NULL,
+    discovery_source character varying,
     ends_at timestamp(6) without time zone,
+    external_id character varying,
     id BIGSERIAL PRIMARY KEY,
     metadata jsonb DEFAULT '{}'::jsonb,
+    minutes_content_source_id bigint,
+    minutes_url character varying,
     office_id bigint,
     recap text,
     starts_at timestamp(6) without time zone,
     status character varying DEFAULT 'scheduled'::character varying NOT NULL,
     title character varying NOT NULL,
+    transcript_content_source_id bigint,
+    transcript_url character varying,
     updated_at timestamp(6) without time zone NOT NULL
 );
 
@@ -1655,6 +1675,7 @@ CREATE TABLE public.news_scans (
     duration_ms integer,
     error_message text,
     id BIGSERIAL PRIMARY KEY,
+    meeting_id bigint,
     search_completed_at timestamp(6) without time zone,
     started_at timestamp(6) without time zone,
     status character varying DEFAULT 'pending'::character varying NOT NULL,
@@ -1668,7 +1689,6 @@ CREATE TABLE public.newsroom_memberships (
     created_at timestamp(6) without time zone NOT NULL,
     id BIGSERIAL PRIMARY KEY,
     newsroom_id bigint NOT NULL,
-    onboarded_at timestamp(6) without time zone,
     role character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     user_id bigint NOT NULL
@@ -1740,6 +1760,7 @@ CREATE TABLE public.offices (
     is_districted boolean DEFAULT false,
     jurisdiction_id bigint NOT NULL,
     level character varying,
+    meeting_ingestion_sources jsonb DEFAULT '{}'::jsonb,
     metadata jsonb DEFAULT '{}'::jsonb,
     needs_classification boolean DEFAULT false NOT NULL,
     nonpartisan boolean DEFAULT false,
@@ -1798,6 +1819,26 @@ CREATE TABLE public.pdf_hosted_files (
     s3_key character varying NOT NULL,
     source_url character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL
+);
+
+-- Name: pending_tool_actions; Type: TABLE
+
+CREATE TABLE public.pending_tool_actions (
+    chat_conversation_id bigint NOT NULL,
+    chat_message_id bigint,
+    confirmed_at timestamp(6) without time zone,
+    confirmed_by_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    expires_at timestamp(6) without time zone,
+    id BIGSERIAL PRIMARY KEY,
+    lock_version integer DEFAULT 0,
+    preview_data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    proposal_data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    result_message text,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    tool_name character varying NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    user_id bigint NOT NULL
 );
 
 -- Name: people; Type: TABLE
@@ -2174,7 +2215,6 @@ CREATE TABLE public.stories (
     generation_status character varying DEFAULT 'idle'::character varying,
     id BIGSERIAL PRIMARY KEY,
     latest_post_at timestamp(6) without time zone,
-    newsroom_id bigint,
     "position" integer DEFAULT 0,
     post_count integer DEFAULT 0,
     representative_post_id bigint,
@@ -2629,16 +2669,6 @@ CREATE TABLE public.writing_voices (
     writer_x_username character varying
 );
 
--- Name: x_account_newsrooms; Type: TABLE
-
-CREATE TABLE public.x_account_newsrooms (
-    created_at timestamp(6) without time zone NOT NULL,
-    id BIGSERIAL PRIMARY KEY,
-    newsroom_id bigint NOT NULL,
-    updated_at timestamp(6) without time zone NOT NULL,
-    x_account_id bigint NOT NULL
-);
-
 -- Name: x_accounts; Type: TABLE
 
 CREATE TABLE public.x_accounts (
@@ -2653,7 +2683,7 @@ CREATE TABLE public.x_accounts (
     metadata jsonb DEFAULT '{}'::jsonb,
     organization_id bigint,
     updated_at timestamp(6) without time zone NOT NULL,
-    user_id bigint,
+    user_id character varying,
     username character varying NOT NULL,
     writer_id bigint
 );
@@ -2714,7 +2744,6 @@ CREATE TABLE public.x_threads (
     last_attempted_at timestamp(6) without time zone,
     last_error text,
     max_tweet_chars integer,
-    newsroom_id bigint,
     org_last_error text,
     org_posted_at timestamp(6) without time zone,
     org_root_tweet_id character varying,
@@ -3254,10 +3283,6 @@ CREATE INDEX index_channels_on_is_active ON public.channels USING btree (is_acti
 
 CREATE UNIQUE INDEX index_channels_on_name ON public.channels USING btree (name);
 
--- Name: index_channels_on_newsroom_id; Type: INDEX
-
-CREATE INDEX index_channels_on_newsroom_id ON public.channels USING btree (newsroom_id);
-
 -- Name: index_channels_on_summary_generation_status; Type: INDEX
 
 CREATE INDEX index_channels_on_summary_generation_status ON public.channels USING btree (summary_generation_status);
@@ -3285,6 +3310,18 @@ CREATE INDEX index_chat_messages_on_chat_conversation_id ON public.chat_messages
 -- Name: index_chat_messages_on_role_and_channel; Type: INDEX
 
 CREATE INDEX index_chat_messages_on_role_and_channel ON public.chat_messages USING btree (role, channel_id) WHERE (((role)::text = 'user'::text) AND (channel_id IS NOT NULL));
+
+-- Name: index_civic_alerts_on_channel_id; Type: INDEX
+
+CREATE INDEX index_civic_alerts_on_channel_id ON public.civic_alerts USING btree (channel_id);
+
+-- Name: index_civic_alerts_on_meeting_agenda_item_id; Type: INDEX
+
+CREATE INDEX index_civic_alerts_on_meeting_agenda_item_id ON public.civic_alerts USING btree (meeting_agenda_item_id);
+
+-- Name: index_civic_alerts_on_meeting_id; Type: INDEX
+
+CREATE INDEX index_civic_alerts_on_meeting_id ON public.civic_alerts USING btree (meeting_id);
 
 -- Name: index_comment_subscriptions_on_post_id; Type: INDEX
 
@@ -3341,10 +3378,6 @@ CREATE INDEX index_content_bundles_on_ingesting_x_account_id ON public.content_b
 -- Name: index_content_bundles_on_merged_into_id; Type: INDEX
 
 CREATE INDEX index_content_bundles_on_merged_into_id ON public.content_bundles USING btree (merged_into_id);
-
--- Name: index_content_bundles_on_newsroom_id; Type: INDEX
-
-CREATE INDEX index_content_bundles_on_newsroom_id ON public.content_bundles USING btree (newsroom_id);
 
 -- Name: index_content_bundles_on_post_worthy; Type: INDEX
 
@@ -3950,6 +3983,14 @@ CREATE INDEX index_meeting_vote_tallies_on_person_id ON public.meeting_vote_tall
 
 CREATE INDEX index_meetings_on_content_source_id ON public.meetings USING btree (content_source_id);
 
+-- Name: index_meetings_on_discovery_source_and_external_id; Type: INDEX
+
+CREATE UNIQUE INDEX index_meetings_on_discovery_source_and_external_id ON public.meetings USING btree (discovery_source, external_id);
+
+-- Name: index_meetings_on_minutes_content_source_id; Type: INDEX
+
+CREATE INDEX index_meetings_on_minutes_content_source_id ON public.meetings USING btree (minutes_content_source_id);
+
 -- Name: index_meetings_on_office_id; Type: INDEX
 
 CREATE INDEX index_meetings_on_office_id ON public.meetings USING btree (office_id);
@@ -3957,6 +3998,10 @@ CREATE INDEX index_meetings_on_office_id ON public.meetings USING btree (office_
 -- Name: index_meetings_on_status; Type: INDEX
 
 CREATE INDEX index_meetings_on_status ON public.meetings USING btree (status);
+
+-- Name: index_meetings_on_transcript_content_source_id; Type: INDEX
+
+CREATE INDEX index_meetings_on_transcript_content_source_id ON public.meetings USING btree (transcript_content_source_id);
 
 -- Name: index_memberships_on_approved_by_id; Type: INDEX
 
@@ -4041,6 +4086,10 @@ CREATE INDEX index_news_scans_on_channel_id ON public.news_scans USING btree (ch
 -- Name: index_news_scans_on_completed_at; Type: INDEX
 
 CREATE INDEX index_news_scans_on_completed_at ON public.news_scans USING btree (completed_at);
+
+-- Name: index_news_scans_on_meeting_id; Type: INDEX
+
+CREATE INDEX index_news_scans_on_meeting_id ON public.news_scans USING btree (meeting_id);
 
 -- Name: index_news_scans_on_status; Type: INDEX
 
@@ -4153,6 +4202,30 @@ CREATE UNIQUE INDEX index_pdf_hosted_files_on_s3_key ON public.pdf_hosted_files 
 -- Name: index_pdf_hosted_files_on_source_url; Type: INDEX
 
 CREATE INDEX index_pdf_hosted_files_on_source_url ON public.pdf_hosted_files USING btree (source_url);
+
+-- Name: index_pending_tool_actions_on_chat_conversation_id; Type: INDEX
+
+CREATE INDEX index_pending_tool_actions_on_chat_conversation_id ON public.pending_tool_actions USING btree (chat_conversation_id);
+
+-- Name: index_pending_tool_actions_on_chat_conversation_id_and_status; Type: INDEX
+
+CREATE INDEX index_pending_tool_actions_on_chat_conversation_id_and_status ON public.pending_tool_actions USING btree (chat_conversation_id, status);
+
+-- Name: index_pending_tool_actions_on_chat_message_id; Type: INDEX
+
+CREATE INDEX index_pending_tool_actions_on_chat_message_id ON public.pending_tool_actions USING btree (chat_message_id);
+
+-- Name: index_pending_tool_actions_on_confirmed_by_id; Type: INDEX
+
+CREATE INDEX index_pending_tool_actions_on_confirmed_by_id ON public.pending_tool_actions USING btree (confirmed_by_id);
+
+-- Name: index_pending_tool_actions_on_status; Type: INDEX
+
+CREATE INDEX index_pending_tool_actions_on_status ON public.pending_tool_actions USING btree (status);
+
+-- Name: index_pending_tool_actions_on_user_id; Type: INDEX
+
+CREATE INDEX index_pending_tool_actions_on_user_id ON public.pending_tool_actions USING btree (user_id);
 
 -- Name: index_people_on_slug; Type: INDEX
 
@@ -4505,10 +4578,6 @@ CREATE INDEX index_spam_tests_on_status ON public.spam_tests USING btree (status
 -- Name: index_stories_on_latest_post_at; Type: INDEX
 
 CREATE INDEX index_stories_on_latest_post_at ON public.stories USING btree (latest_post_at);
-
--- Name: index_stories_on_newsroom_id; Type: INDEX
-
-CREATE INDEX index_stories_on_newsroom_id ON public.stories USING btree (newsroom_id);
 
 -- Name: index_stories_on_representative_post_id; Type: INDEX
 
@@ -4898,18 +4967,6 @@ CREATE INDEX index_writing_voices_on_user_id_and_status ON public.writing_voices
 
 CREATE UNIQUE INDEX index_writing_voices_on_user_primary ON public.writing_voices USING btree (user_id, is_primary) WHERE (is_primary = true);
 
--- Name: index_x_account_newsrooms_on_newsroom_id; Type: INDEX
-
-CREATE INDEX index_x_account_newsrooms_on_newsroom_id ON public.x_account_newsrooms USING btree (newsroom_id);
-
--- Name: index_x_account_newsrooms_on_x_account_id; Type: INDEX
-
-CREATE INDEX index_x_account_newsrooms_on_x_account_id ON public.x_account_newsrooms USING btree (x_account_id);
-
--- Name: index_x_account_newsrooms_on_x_account_id_and_newsroom_id; Type: INDEX
-
-CREATE UNIQUE INDEX index_x_account_newsrooms_on_x_account_id_and_newsroom_id ON public.x_account_newsrooms USING btree (x_account_id, newsroom_id);
-
 -- Name: index_x_accounts_on_active; Type: INDEX
 
 CREATE INDEX index_x_accounts_on_active ON public.x_accounts USING btree (active);
@@ -4994,10 +5051,6 @@ CREATE INDEX index_x_posts_on_x_account_id_and_tweeted_at ON public.x_posts USIN
 
 CREATE INDEX index_x_threads_on_created_by_id ON public.x_threads USING btree (created_by_id);
 
--- Name: index_x_threads_on_newsroom_id; Type: INDEX
-
-CREATE INDEX index_x_threads_on_newsroom_id ON public.x_threads USING btree (newsroom_id);
-
 -- Name: index_x_threads_on_post_id; Type: INDEX
 
 CREATE INDEX index_x_threads_on_post_id ON public.x_threads USING btree (post_id);
@@ -5059,11 +5112,6 @@ ALTER TABLE ONLY public.voice_lab_runs
 
 ALTER TABLE ONLY public.action_group_memberships
     ADD CONSTRAINT fk_rails_0307dc9595 FOREIGN KEY (user_id) REFERENCES public.users(id);
-
--- Name: content_bundles fk_rails_03127289d0; Type: FK CONSTRAINT
-
-ALTER TABLE ONLY public.content_bundles
-    ADD CONSTRAINT fk_rails_03127289d0 FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
 
 -- Name: x_posts fk_rails_031c9f1f2c; Type: FK CONSTRAINT
 
@@ -5170,11 +5218,6 @@ ALTER TABLE ONLY public.writing_contexts
 ALTER TABLE ONLY public.user_emails
     ADD CONSTRAINT fk_rails_164a616cfb FOREIGN KEY (conversation_id) REFERENCES public.user_emails(id);
 
--- Name: stories fk_rails_1652e56ed5; Type: FK CONSTRAINT
-
-ALTER TABLE ONLY public.stories
-    ADD CONSTRAINT fk_rails_1652e56ed5 FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
-
 -- Name: processing_runs fk_rails_185eb3110c; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.processing_runs
@@ -5245,11 +5288,6 @@ ALTER TABLE ONLY public.post_notes
 ALTER TABLE ONLY public.news_scans
     ADD CONSTRAINT fk_rails_2836444518 FOREIGN KEY (story_id) REFERENCES public.stories(id);
 
--- Name: x_account_newsrooms fk_rails_289df947e2; Type: FK CONSTRAINT
-
-ALTER TABLE ONLY public.x_account_newsrooms
-    ADD CONSTRAINT fk_rails_289df947e2 FOREIGN KEY (x_account_id) REFERENCES public.x_accounts(id);
-
 -- Name: incumbents fk_rails_29a7079de7; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.incumbents
@@ -5294,6 +5332,11 @@ ALTER TABLE ONLY public.comments
 
 ALTER TABLE ONLY public.race_change_alerts
     ADD CONSTRAINT fk_rails_321442452c FOREIGN KEY (race_id) REFERENCES public.races(id);
+
+-- Name: meetings fk_rails_32288ad645; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.meetings
+    ADD CONSTRAINT fk_rails_32288ad645 FOREIGN KEY (transcript_content_source_id) REFERENCES public.content_sources(id);
 
 -- Name: article_figure_mentions fk_rails_324ce0c32a; Type: FK CONSTRAINT
 
@@ -5385,6 +5428,11 @@ ALTER TABLE ONLY public.voice_lab_runs
 ALTER TABLE ONLY public.content_sources
     ADD CONSTRAINT fk_rails_3e8a661022 FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
 
+-- Name: civic_alerts fk_rails_3fa0c558ed; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.civic_alerts
+    ADD CONSTRAINT fk_rails_3fa0c558ed FOREIGN KEY (meeting_agenda_item_id) REFERENCES public.meeting_agenda_items(id);
+
 -- Name: meeting_vote_tallies fk_rails_40bfaa37db; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.meeting_vote_tallies
@@ -5399,6 +5447,11 @@ ALTER TABLE ONLY public.block_list_matches
 
 ALTER TABLE ONLY public.article_views
     ADD CONSTRAINT fk_rails_40ea717882 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+-- Name: pending_tool_actions fk_rails_42c4f1d7eb; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.pending_tool_actions
+    ADD CONSTRAINT fk_rails_42c4f1d7eb FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 -- Name: bookmark_folder_notifiers fk_rails_4695a26732; Type: FK CONSTRAINT
 
@@ -5460,6 +5513,11 @@ ALTER TABLE ONLY public.meeting_participants
 ALTER TABLE ONLY public.bundle_merge_candidates
     ADD CONSTRAINT fk_rails_4d2ea7dbcd FOREIGN KEY (content_bundle_id) REFERENCES public.content_bundles(id);
 
+-- Name: meetings fk_rails_4d90beacec; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.meetings
+    ADD CONSTRAINT fk_rails_4d90beacec FOREIGN KEY (minutes_content_source_id) REFERENCES public.content_sources(id);
+
 -- Name: posts fk_rails_4f10afc4c1; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.posts
@@ -5479,6 +5537,11 @@ ALTER TABLE ONLY public.article_entity_mentions
 
 ALTER TABLE ONLY public.investigations
     ADD CONSTRAINT fk_rails_4fd4e9fe0b FOREIGN KEY (created_by_id) REFERENCES public.users(id);
+
+-- Name: pending_tool_actions fk_rails_51d9fa2a1c; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.pending_tool_actions
+    ADD CONSTRAINT fk_rails_51d9fa2a1c FOREIGN KEY (chat_message_id) REFERENCES public.chat_messages(id);
 
 -- Name: offices fk_rails_532c598edd; Type: FK CONSTRAINT
 
@@ -5509,6 +5572,11 @@ ALTER TABLE ONLY public.api_usage_logs
 
 ALTER TABLE ONLY public.event_meeting_emails
     ADD CONSTRAINT fk_rails_58d1d1b9a4 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+-- Name: civic_alerts fk_rails_5a1efe605c; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.civic_alerts
+    ADD CONSTRAINT fk_rails_5a1efe605c FOREIGN KEY (channel_id) REFERENCES public.channels(id);
 
 -- Name: meeting_chat_messages fk_rails_5f3d4bae0b; Type: FK CONSTRAINT
 
@@ -5554,6 +5622,11 @@ ALTER TABLE ONLY public.user_memories
 
 ALTER TABLE ONLY public.story_posts
     ADD CONSTRAINT fk_rails_67737c3054 FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+-- Name: pending_tool_actions fk_rails_67ffe48c34; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.pending_tool_actions
+    ADD CONSTRAINT fk_rails_67ffe48c34 FOREIGN KEY (chat_conversation_id) REFERENCES public.chat_conversations(id);
 
 -- Name: dedup_merge_logs fk_rails_687946b88c; Type: FK CONSTRAINT
 
@@ -5845,6 +5918,11 @@ ALTER TABLE ONLY public.event_invitations
 ALTER TABLE ONLY public.highlight_sets
     ADD CONSTRAINT fk_rails_9d5abd6600 FOREIGN KEY (content_media_id) REFERENCES public.content_media(id);
 
+-- Name: civic_alerts fk_rails_a0bca106d3; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.civic_alerts
+    ADD CONSTRAINT fk_rails_a0bca106d3 FOREIGN KEY (meeting_id) REFERENCES public.meetings(id);
+
 -- Name: user_emails fk_rails_a1c8de960c; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.user_emails
@@ -6105,6 +6183,11 @@ ALTER TABLE ONLY public.entities
 ALTER TABLE ONLY public.user_organization_matches
     ADD CONSTRAINT fk_rails_dc7825a01e FOREIGN KEY (organization_id) REFERENCES public.organizations(id);
 
+-- Name: news_scans fk_rails_dd197e679c; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.news_scans
+    ADD CONSTRAINT fk_rails_dd197e679c FOREIGN KEY (meeting_id) REFERENCES public.meetings(id);
+
 -- Name: posts fk_rails_dd8c66a5ce; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.posts
@@ -6139,6 +6222,11 @@ ALTER TABLE ONLY public.post_authors
 
 ALTER TABLE ONLY public.content_sources
     ADD CONSTRAINT fk_rails_e5a2ac97a6 FOREIGN KEY (publication_id) REFERENCES public.publications(id);
+
+-- Name: pending_tool_actions fk_rails_e5c8aa19f8; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.pending_tool_actions
+    ADD CONSTRAINT fk_rails_e5c8aa19f8 FOREIGN KEY (confirmed_by_id) REFERENCES public.users(id);
 
 -- Name: x_posts fk_rails_e6cd6b8bc2; Type: FK CONSTRAINT
 
@@ -6179,11 +6267,6 @@ ALTER TABLE ONLY public.news_scan_clusters
 
 ALTER TABLE ONLY public.x_threads
     ADD CONSTRAINT fk_rails_ed508ac5ad FOREIGN KEY (writing_voice_id) REFERENCES public.writing_voices(id);
-
--- Name: channels fk_rails_ed962732da; Type: FK CONSTRAINT
-
-ALTER TABLE ONLY public.channels
-    ADD CONSTRAINT fk_rails_ed962732da FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
 
 -- Name: oauth_access_tokens fk_rails_ee63f25419; Type: FK CONSTRAINT
 
@@ -6250,11 +6333,6 @@ ALTER TABLE ONLY public.processing_runs
 ALTER TABLE ONLY public.news_scan_articles
     ADD CONSTRAINT fk_rails_f749512830 FOREIGN KEY (channel_id) REFERENCES public.channels(id);
 
--- Name: x_threads fk_rails_f7b7813563; Type: FK CONSTRAINT
-
-ALTER TABLE ONLY public.x_threads
-    ADD CONSTRAINT fk_rails_f7b7813563 FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
-
 -- Name: event_invitations fk_rails_f85852b8c8; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.event_invitations
@@ -6279,11 +6357,6 @@ ALTER TABLE ONLY public.follow_ups
 
 ALTER TABLE ONLY public.writing_voices
     ADD CONSTRAINT fk_rails_fa63ba47e6 FOREIGN KEY (extraction_bundle_id) REFERENCES public.content_bundles(id);
-
--- Name: x_account_newsrooms fk_rails_fa99492809; Type: FK CONSTRAINT
-
-ALTER TABLE ONLY public.x_account_newsrooms
-    ADD CONSTRAINT fk_rails_fa99492809 FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
 
 -- Name: races fk_rails_fb2a4df63e; Type: FK CONSTRAINT
 
@@ -6702,13 +6775,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260323181645')
 ,('20260324045522')
 ,('20260325043144')
-,('20260325200000')
-,('20260325200100')
-,('20260325200200')
-,('20260325200300')
-,('20260325200400')
-,('20260325200500')
-,('20260325200600')
 ,('20260326193352')
 ,('20260327051040')
 ,('20260327201756')
@@ -6732,6 +6798,10 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260404173622')
 ,('20260404173623')
 ,('20260404180731')
+,('20260404195229')
+,('20260404222151')
+,('20260405025757')
+,('20260405182253')
 ,('20260405213815')
 ,('20260405231315')
 ;

@@ -1,0 +1,15 @@
+<%# Replaces the confirmation card after confirm/reject/expire.
+    Locals: action (PendingToolAction) %>
+<div id="pending_action_<%= action.id %>" class="mt-3 p-2 rounded-lg text-xs" style="background: var(--color-fog-light); color: var(--color-hills);">
+  <% case action.status %>
+  <% when "confirmed" %>
+    <span style="color: var(--color-earth-dark);">&#10003; Confirmed</span>
+    <% if action.result_message.present? %>
+      <span> — <%= action.result_message %></span>
+    <% end %>
+  <% when "rejected" %>
+    <span>&#10005; Rejected</span>
+  <% when "expired" %>
+    <span>&#9201; Expired</span>
+  <% end %>
+</div>
