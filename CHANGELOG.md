@@ -8,6 +8,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - Release DB connections during external API calls in post generation pipeline — LlmTextChunker.rechunk! no longer pins PgBouncer backends during Haiku/embedding calls, parallel futures in PostGenerationCore and FactCheckService now use with_connection to properly check out and return connections
+- Government meeting office seeding: original migration used wrong SF jurisdiction code (`ocd-division/...` vs `ca_sf`) and omitted Granicus `base_url` — all 7 SF bodies now properly configured
+- Granicus HTML parser: date extraction now works for both SF (`MM/DD/YY`) and Santa Monica (`Month DD, YYYY`) page formats
+- `GovMeetingSyncJob` now auto-discovers new meetings from Granicus before processing — previously only operated on meetings already in the DB
+- Race condition in meeting creation: `find_or_create_by!` now retries on `RecordNotUnique` (bounded retry)
+- Error isolation: one bad meeting record no longer blocks import of remaining meetings for that office
+- Migration uses `deep_merge` to preserve existing office config instead of overwriting
+
+### Added
+- `GranicusMeetingImportService`: shared service for meeting import, used by both cron job and rake tasks (eliminates DRY violation)
+- `gov:import[slug,count]` and `gov:import_all[count]` rake tasks for batch meeting import
+- Test coverage for meeting import service (date parsing, creation, idempotency, error isolation)
+- Government meeting tasks documented in MAINTENANCE.md
 
 ## [1.29.2.0] - 2026-04-05
 

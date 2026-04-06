@@ -183,6 +183,43 @@ namespace :gov do
     puts "=" * 70
   end
 
+  desc "Import last N meetings from Granicus for an office (creates Meeting records only)"
+  task :import, [:slug, :count] => :environment do |_, args|
+    abort "Usage: rake gov:import[sf-board-of-supervisors,5]" unless args[:slug]
+    count = (args[:count] || 5).to_i
+
+    office = Office.find_by!(slug: args[:slug])
+    meetings = GranicusMeetingImportService.new(office).import!(limit: count)
+
+    puts "Imported #{meetings.length} meetings for #{office.title}:"
+    meetings.each do |m|
+      status = m.previously_new_record? ? "CREATED" : "EXISTS"
+      puts "  #{status}: #{m.title} (starts_at: #{m.starts_at&.strftime('%Y-%m-%d') || 'unknown'})"
+    end
+  end
+
+  desc "Import last N meetings for ALL configured offices"
+  task :import_all, [:count] => :environment do |_, args|
+    count = (args[:count] || 5).to_i
+    offices = Office.where("meeting_ingestion_sources != '{}'").includes(:jurisdiction)
+    abort "No offices configured" if offices.empty?
+
+    offices.find_each do |office|
+      puts "\n#{'=' * 60}"
+      puts "#{office.title} (#{office.slug})"
+      puts '=' * 60
+      meetings = GranicusMeetingImportService.new(office).import!(limit: count)
+      meetings.each do |m|
+        status = m.previously_new_record? ? "CREATED" : "EXISTS"
+        puts "  #{status}: #{m.title} (starts_at: #{m.starts_at&.strftime('%Y-%m-%d') || 'unknown'})"
+      end
+    rescue => e
+      puts "  ERROR: #{e.message}"
+    end
+
+    puts "\nTotal meetings in DB: #{Meeting.count}"
+  end
+
   desc "Show meeting ingestion status for an office"
   task :status, [:slug] => :environment do |_, args|
     abort "Usage: rake gov:status[sf-board-of-supervisors]" unless args[:slug]
@@ -193,7 +230,7 @@ namespace :gov do
     puts "#{office.title} — #{meetings.count} meetings:"
     puts
     meetings.each do |m|
-      agenda = m.content_source.present? ? "✓" : "✗"
+      agenda = (m.content_source.present? || m.meeting_agenda_items.exists?) ? "✓" : "✗"
       minutes = m.minutes_content_source.present? ? "✓" : "✗"
       transcript = m.transcript_content_source.present? ? "✓" : "✗"
       items = m.meeting_agenda_items.count
@@ -206,24 +243,7 @@ namespace :gov do
   # ── Shared helpers (private-ish, used by multiple tasks) ──
 
   def find_or_create_meeting(office, meeting_data)
-    clip_id = meeting_data[:clip_id].to_s
-    Meeting.find_or_create_by!(discovery_source: "granicus", external_id: clip_id) do |m|
-      m.title = meeting_data[:title] || "#{office.title} — #{meeting_data[:date]}"
-      m.body_name = office.title
-      m.office = office
-      m.status = "adjourned"
-      m.starts_at = meeting_data[:date].present? ? Date.strptime(meeting_data[:date], "%m/%d/%y").to_datetime : nil
-      m.metadata = { granicus_clip_id: clip_id }
-    end
-  rescue Date::Error
-    # If date parsing fails, create without starts_at
-    Meeting.find_or_create_by!(discovery_source: "granicus", external_id: clip_id) do |m|
-      m.title = meeting_data[:title] || "#{office.title} — #{meeting_data[:date]}"
-      m.body_name = office.title
-      m.office = office
-      m.status = "adjourned"
-      m.metadata = { granicus_clip_id: clip_id }
-    end
+    GranicusMeetingImportService.new(office).find_or_create_meeting(meeting_data)
   end
 
   def print_clusters(clusters)

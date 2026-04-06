@@ -96,35 +96,41 @@ class GranicusTranscriptService
   # Each meeting row has links with clip_id in the URL.
   def parse_meeting_list(html)
     meetings = []
+    seen_clip_ids = Set.new
 
-    # Granicus meeting rows contain clip_id in MediaPlayer/TranscriptViewer URLs
-    # Pattern: clip_id=NNNNN in href, with date and duration in surrounding text
-    html.scan(/clip_id=(\d+)/).flatten.uniq.each do |clip_id|
-      # Extract the surrounding context for this clip_id to get date/title/duration
-      # The page has table rows with: date | duration | links
-      context_pattern = /#{Regexp.escape(clip_id)}.*?<\/tr>/m
-      row_match = html.match(/<tr[^>]*>(?:(?!<tr).)*clip_id=#{clip_id}.*?<\/tr>/m)
+    # Strategy: find each clip_id, then look backward in the HTML for the date
+    # Granicus puts date in a <td class="listItem"> before the clip_id link
+    html.scan(/clip_id=(\d+)/).flatten.each do |clip_id|
+      next if seen_clip_ids.include?(clip_id)
+      seen_clip_ids << clip_id
 
       meeting = { clip_id: clip_id }
 
-      if row_match
-        row_text = self.class.clean_granicus_html(row_match[0]).strip
-        # Date pattern: MM/DD/YY
-        if (date_match = row_text.match(%r{(\d{2}/\d{2}/\d{2})}))
-          meeting[:date] = date_match[1]
-        end
-        # Duration pattern: Xh XXm or XX:XX:XX
-        if (dur_match = row_text.match(/(\d+h\s*\d+m|\d+:\d+:\d+)/))
-          meeting[:duration] = dur_match[1]
-        end
+      # Look backward from the clip_id for date context (within ~1000 chars)
+      pos = html.index("clip_id=#{clip_id}")
+      context = pos ? html[[pos - 1000, 0].max..pos + 200] : ""
+
+      # SF format: MM/DD/YY (e.g., 03/24/26)
+      if (date_match = context.match(%r{(\d{2}/\d{2}/\d{2})}))
+        meeting[:date] = date_match[1]
+      end
+
+      # Santa Monica format: "Month DD, YYYY" (e.g., March 24, 2026)
+      if meeting[:date].nil? && (date_match = context.match(/((?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s*\d{4})/))
+        meeting[:date] = date_match[1]
+      end
+
+      # Duration: XXh XXm (with possible &nbsp;)
+      context_decoded = context.gsub("&nbsp;", " ")
+      if (dur_match = context_decoded.match(/(\d+h\s*\d+m|\d+:\d+:\d+)/))
+        meeting[:duration] = dur_match[1]
       end
 
       meeting[:title] = "#{body_name} — #{meeting[:date] || 'Unknown date'}"
       meetings << meeting
     end
 
-    # Deduplicate by clip_id (multiple links per meeting)
-    meetings.uniq { |m| m[:clip_id] }
+    meetings
   end
 
   # Strip HTML tags and clean up Granicus transcript text.

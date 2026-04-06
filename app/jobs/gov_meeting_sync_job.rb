@@ -49,6 +49,9 @@ class GovMeetingSyncJob < ApplicationJob
 
     Rails.logger.info("[GovMeetingSyncJob] Syncing #{office.slug} (schedule: #{schedule&.to_json || 'none'})")
 
+    # Import recent meetings from Granicus so we have records to process
+    discover_new_meetings(office)
+
     if should_check_agenda?(schedule, today)
       check_for_new_agendas(office)
     end
@@ -90,6 +93,15 @@ class GovMeetingSyncJob < ApplicationJob
     days_since = 7 if days_since == 0 # same day = meeting is today, transcript not ready yet
 
     days_since <= lag_days
+  end
+
+  def discover_new_meetings(office)
+    meetings = GranicusMeetingImportService.new(office).import!(limit: 5)
+    meetings.each do |m|
+      Rails.logger.info("[GovMeetingSyncJob] Meeting: #{m.title} (clip_id: #{m.external_id})")
+    end
+  rescue => e
+    Rails.logger.error("[GovMeetingSyncJob] Meeting discovery failed for #{office.slug}: #{e.message}")
   end
 
   # Find upcoming meetings without agendas. Discover + ingest + extract alerts.

@@ -146,6 +146,22 @@ Recurring tasks are defined in `config/recurring.yml` and managed by Solid Queue
 | `DigestGenerationJob` | Saturday 9pm | Generate weekly email digest |
 | `IpBlockReportJob` | Daily at 8am PT (16:00 UTC) | Daily IP block report email to admins |
 | `SolidQueue::Job.clear_finished_in_batches` | Every hour at :12 | Clean up completed jobs |
+| `GovMeetingSyncJob` | Daily at 7am PT | Import meetings from Granicus, discover documents, extract stories + civic alerts |
+
+### Government Meeting Tasks
+
+```bash
+rake gov:offices                          # List offices with meeting ingestion configured
+rake gov:list[sf-board-of-supervisors]    # List recent meetings from Granicus
+rake gov:import[sf-board-of-supervisors,5] # Import last N meetings (creates Meeting records only)
+rake gov:import_all[5]                    # Import last N meetings for ALL configured offices
+rake gov:ingest[sf-board-of-supervisors]  # Ingest agenda + minutes + transcript for most recent meeting
+rake gov:discover[sf-board-of-supervisors] # Discover agenda/minutes URLs via web search
+rake gov:extract[sf-board-of-supervisors] # Extract stories from most recent meeting transcript
+rake gov:extract_meeting[slug,clip_id]    # Extract stories from a specific meeting by clip_id
+rake gov:alerts[sf-board-of-supervisors]  # Extract civic alerts from upcoming meeting agenda
+rake gov:status[sf-board-of-supervisors]  # Show meeting ingestion status for an office
+```
 
 ### Queue Monitoring
 
