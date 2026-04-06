@@ -3,9 +3,9 @@ class EmbeddingService
   DIMENSIONS = 1536  # Using reduced dims for compatibility (large model supports this)
 
   # Retry configuration for rate limits
-  MAX_RETRIES_PER_KEY = 5    # Increased from 3 for more resilience
-  BASE_RETRY_DELAY = 4       # Increased from 2 for better backoff
-  MAX_RETRY_DELAY = 120      # Cap at 2 minutes
+  MAX_RETRIES_PER_KEY = 2
+  BASE_RETRY_DELAY = 2
+  MAX_RETRY_DELAY = 30
 
   # OpenAI text-embedding-3-large: $0.13 per 1M tokens
   EMBEDDING_COST_PER_MILLION = 0.13
@@ -184,7 +184,7 @@ class EmbeddingService
     end
 
     def build_client(api_key)
-      OpenAI::Client.new(access_token: api_key)
+      OpenAI::Client.new(access_token: api_key, request_timeout: 30)
     end
   end
 end

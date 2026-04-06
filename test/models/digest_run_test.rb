@@ -205,6 +205,37 @@ class DigestRunTest < ActiveSupport::TestCase
     assert_equal "paused", run.status
   end
 
+  test "pause! calls discard_pending_jobs!" do
+    run = digest_runs(:generating_run)
+    # Stub the private method to verify it's called — SQ tables live in queue DB, not test DB
+    called = false
+    run.define_singleton_method(:discard_pending_jobs!) { called = true }
+
+    run.pause!
+    assert called, "Expected discard_pending_jobs! to be called on pause"
+    assert_equal "paused", run.status
+  end
+
+  test "discard_pending_jobs! is a no-op when no pending emails" do
+    run = digest_runs(:generating_run)
+    # No pending emails for this run — method returns early before touching SQ
+    run.send(:discard_pending_jobs!)
+    # No error = success (no SQ tables touched)
+  end
+
+  test "resume! re-enqueues pending emails" do
+    run = digest_runs(:generating_run)
+    run.update!(status: "paused", total_count: 2, generated_count: 1, skipped_count: 0)
+    email = user_emails(:pending_email)
+    email.update!(digest_run_id: run.id, status: "pending")
+
+    # Verify perform_later is called for the pending email
+    UserEmailGenerationJob.expects(:perform_later).with(email.id)
+
+    run.resume!
+    assert_equal "generating", run.status
+  end
+
   test "pause! raises if not generating" do
     run = digest_runs(:sent_run)
     assert_raises(RuntimeError) { run.pause! }

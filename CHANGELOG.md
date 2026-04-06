@@ -16,12 +16,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - 3 cron backup jobs: daily auto-enrich, weekly voter guide re-import, daily stale briefing regeneration
 - Bay Area + LA County municipal jurisdictions seeded for expanded election discovery coverage
 - Concurrency limits on VoterGuideImportJob and RaceBriefingJob (prevents duplicate job storms)
+- Run ID column (#) on admin email runs page for easier debugging
+- Toggle switch for "generate first N" on digest creation form (replaces checkbox + number spinner)
+- Stimulus `limit_toggle_controller` for both digest and event modals
+- Accessibility: toggle switch has `role="switch"`, `aria-label`, screen-reader-only pattern
 
 ### Fixed
 - NULL guard on Organization.with_voter_guides scope (prevented crash on prod)
 - Row lock on endorsement writes (prevented concurrent data loss)
 - URL scheme validation on source links (XSS defense-in-depth)
 - Time.zone.parse for timezone-safe freshness checks
+- Pausing a digest run now discards its SolidQueue jobs so they don't clog the queue and block future runs
+- EmbeddingService hangs no longer block worker threads for 24+ minutes — added 30s HTTP timeout, reduced retries from 5 to 2 per key
+- Embedding timeouts now fail the digest job instead of silently generating an unpersonalized email
+- Production architecture diagram updated to match current state (correct env vars, workers running)
 
 ## [1.29.1.0] - 2026-04-05
 

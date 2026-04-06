@@ -369,7 +369,7 @@ test.describe('Digest Admin - Generate modal', () => {
     await expect(modal.locator('input[name="period_start"]')).toBeVisible();
     await expect(modal.locator('input[name="period_end"]')).toBeVisible();
     await expect(modal.locator('#digest-subscriber-count')).toBeVisible();
-    await expect(modal.locator('[data-limit-toggle="digest-limit-input"]')).toBeVisible();
+    await expect(modal.locator('[role="switch"][aria-label="Limit to first N subscribers"]')).toHaveCount(1);
     await expect(modal.locator('textarea[name="special_instructions"]')).toBeVisible();
 
     // Action buttons
@@ -384,21 +384,22 @@ test.describe('Digest Admin - Generate modal', () => {
     await expect(page.locator('#digest-modal')).toBeHidden();
   });
 
-  test('limit checkbox toggles limit input enabled state', async ({ page }) => {
+  test('limit toggle switches limit input enabled state', async ({ page }) => {
     await openDigestModal(page);
 
-    const checkbox = page.locator('[data-limit-toggle="digest-limit-input"]');
+    // The checkbox is SR-only (visually hidden); click the parent label to toggle
+    const toggle = page.locator('#digest-modal label:has([data-limit-toggle="digest-limit-input"])');
     const input = page.locator('#digest-limit-input');
 
     // Disabled by default
     await expect(input).toBeDisabled();
 
-    // Checking enables it
-    await checkbox.check();
+    // Clicking toggle enables it
+    await toggle.click();
     await expect(input).toBeEnabled();
 
-    // Unchecking disables it again
-    await checkbox.uncheck();
+    // Clicking again disables it
+    await toggle.click();
     await expect(input).toBeDisabled();
   });
 });

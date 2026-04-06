@@ -95,9 +95,9 @@ class EmbeddingServiceTest < ActiveSupport::TestCase
   end
 
   test "defines retry constants" do
-    assert_equal 5, EmbeddingService::MAX_RETRIES_PER_KEY
-    assert_equal 4, EmbeddingService::BASE_RETRY_DELAY
-    assert_equal 120, EmbeddingService::MAX_RETRY_DELAY
+    assert_equal 2, EmbeddingService::MAX_RETRIES_PER_KEY
+    assert_equal 2, EmbeddingService::BASE_RETRY_DELAY
+    assert_equal 30, EmbeddingService::MAX_RETRY_DELAY
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
@@ -136,14 +136,14 @@ class EmbeddingServiceTest < ActiveSupport::TestCase
   # ═══════════════════════════════════════════════════════════════════════════
 
   test "exponential_delay returns correct values" do
-    # BASE_RETRY_DELAY = 4, so: 4, 8, 16, 32, 64, 120 (capped at MAX_RETRY_DELAY=120)
-    assert_equal 4, EmbeddingService.send(:exponential_delay, 1)
-    assert_equal 8, EmbeddingService.send(:exponential_delay, 2)
-    assert_equal 16, EmbeddingService.send(:exponential_delay, 3)
-    assert_equal 32, EmbeddingService.send(:exponential_delay, 4)
-    assert_equal 64, EmbeddingService.send(:exponential_delay, 5)
-    assert_equal 120, EmbeddingService.send(:exponential_delay, 6)  # Capped
-    assert_equal 120, EmbeddingService.send(:exponential_delay, 10) # Still capped
+    # BASE_RETRY_DELAY = 2, so: 2, 4, 8, 16, 30 (capped at MAX_RETRY_DELAY=30)
+    assert_equal 2, EmbeddingService.send(:exponential_delay, 1)
+    assert_equal 4, EmbeddingService.send(:exponential_delay, 2)
+    assert_equal 8, EmbeddingService.send(:exponential_delay, 3)
+    assert_equal 16, EmbeddingService.send(:exponential_delay, 4)
+    assert_equal 30, EmbeddingService.send(:exponential_delay, 5)  # Capped
+    assert_equal 30, EmbeddingService.send(:exponential_delay, 6)  # Still capped
+    assert_equal 30, EmbeddingService.send(:exponential_delay, 10) # Still capped
   end
 
   test "embed handles rate limit error gracefully" do

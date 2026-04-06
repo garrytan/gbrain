@@ -60,7 +60,10 @@ class DigestRun < ApplicationRecord
 
   def pause!
     raise "Can only pause a generating run (current: #{status})" unless status == "generating"
-    update!(status: "paused")
+    transaction do
+      update!(status: "paused")
+      discard_pending_jobs!
+    end
   end
 
   def resume!
@@ -150,5 +153,22 @@ class DigestRun < ApplicationRecord
     end
 
     update!(status: "failed", error_message: msg&.truncate(500))
+  end
+
+  private
+
+  # Remove SolidQueue jobs for pending emails so they don't clog the queue.
+  # Jobs are re-enqueued fresh on resume! anyway. FK cascade on
+  # solid_queue_ready_executions handles execution cleanup.
+  def discard_pending_jobs!
+    email_ids = user_emails.where(status: "pending").pluck(:id)
+    return if email_ids.empty?
+
+    count = SolidQueue::Job
+      .where(class_name: "UserEmailGenerationJob", finished_at: nil)
+      .where.not(id: SolidQueue::ClaimedExecution.select(:job_id))
+      .where("(arguments::jsonb -> 'arguments' -> 0)::bigint IN (?)", email_ids)
+      .delete_all
+    Rails.logger.info("[DigestRun##{id}] Discarded #{count} SolidQueue jobs on pause")
   end
 end

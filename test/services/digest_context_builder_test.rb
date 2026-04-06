@@ -548,4 +548,32 @@ class DigestContextBuilderTest < ActiveSupport::TestCase
     # build_previous_subjects returns [], which build_user_context's .reject strips from the hash
     assert_nil subjects, "Subjects older than 14 days should be excluded (empty array stripped by context builder)"
   end
+
+  # ─── Relevance scoring error handling ──────────────────────
+
+  test "connection timeout in relevance scoring raises instead of silently degrading" do
+    # Stub has_interest_signals? to force compute_relevance_scores to call the API
+    DigestContextBuilder.any_instance.stubs(:has_interest_signals?).returns(true)
+    ContentRelevanceService.stubs(:for_user).raises(Faraday::TimeoutError.new("connection timed out"))
+
+    assert_raises(Faraday::TimeoutError) do
+      DigestContextBuilder.build(@user, @post_catalog)
+    end
+  end
+
+  test "rate limit in relevance scoring degrades gracefully" do
+    DigestContextBuilder.any_instance.stubs(:has_interest_signals?).returns(true)
+    ContentRelevanceService.stubs(:for_user).raises(Faraday::TooManyRequestsError.new(nil, { status: 429 }))
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    assert_not_nil result, "Should still build context when rate limited"
+  end
+
+  test "connection failure in relevance scoring degrades gracefully" do
+    DigestContextBuilder.any_instance.stubs(:has_interest_signals?).returns(true)
+    ContentRelevanceService.stubs(:for_user).raises(Faraday::ConnectionFailed.new("connection refused"))
+
+    result = DigestContextBuilder.build(@user, @post_catalog)
+    assert_not_nil result, "Should still build context when connection fails"
+  end
 end

@@ -113,6 +113,7 @@
         <thead>
           <tr>
             <th>Created</th>
+            <th>#</th>
             <th>Type</th>
             <th>Context</th>
             <th>Status</th>
@@ -126,6 +127,7 @@
           <% @runs.each do |run| %>
             <tr>
               <td><%= local_time(run.created_at, format: "%b %d, %Y %l:%M%P") %></td>
+              <td class="admin-text-muted" style="font-size: 12px;">#<%= run.id %></td>
               <td><%= type_badge.call(run) %></td>
               <td class="admin-text-muted" style="font-size: 13px;">
                 <% if run.event_admin_path(self) %>
@@ -210,7 +212,7 @@
           </div>
           <div class="flex items-center justify-between gap-2">
             <div>
-              <div style="font-size: 13px;"><%= local_time(run.created_at, format: "%b %d, %Y %l:%M%P") %></div>
+              <div style="font-size: 13px;"><%= local_time(run.created_at, format: "%b %d, %Y %l:%M%P") %> <span class="admin-text-muted">#<%= run.id %></span></div>
               <div class="admin-text-muted" style="font-size: 12px;">
                 <% if run.event_admin_path(self) %>
                   <%= link_to run.subtype_label, run.event_admin_path(self), class: "admin-link" %>
@@ -317,15 +319,19 @@
           <% end %>
         </select>
       </div>
-      <div style="margin-bottom: 12px;">
-        <label style="display: flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer;">
-          <input type="checkbox" data-limit-toggle="digest-limit-input">
-          Generate the first
-          <input type="number" id="digest-limit-input" name="limit" value="50" min="1" max="9999" disabled
-                 style="width: 70px; padding: 4px 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; text-align: center;">
-          only
-        </label>
-        <p style="font-size: 12px; color: var(--color-hills); margin: 4px 0 0 26px;">Generate a subset first to test quality.</p>
+      <div style="margin-bottom: 12px;" data-controller="limit-toggle">
+        <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 6px;">
+          <span style="font-size: 14px; color: var(--color-hills);">All</span>
+          <label style="position: relative; display: inline-block; width: 40px; height: 22px; cursor: pointer;">
+            <input type="checkbox" data-limit-toggle-target="checkbox" data-action="limit-toggle#toggle" data-limit-toggle="digest-limit-input" role="switch" aria-label="Limit to first N subscribers" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0);">
+            <span data-limit-toggle-target="track" style="position: absolute; inset: 0; background: var(--color-fog-dark); border-radius: 11px; transition: background 0.2s;"></span>
+            <span data-limit-toggle-target="knob" style="position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; background: white; border-radius: 50%; transition: transform 0.2s; box-shadow: 0 1px 2px rgba(0,0,0,0.15);"></span>
+          </label>
+          <span style="font-size: 14px;">First</span>
+          <input type="text" inputmode="numeric" pattern="[0-9]*" id="digest-limit-input" data-limit-toggle-target="input" name="limit" value="50" data-default="50" disabled
+                 style="width: 60px; padding: 4px 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; text-align: center; font-size: 14px; opacity: 0.4;">
+        </div>
+        <p style="font-size: 12px; color: var(--color-hills); margin: 0;">Generate a subset first to test quality.</p>
       </div>
       <div style="margin-bottom: 16px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Special Instructions (optional)</label>
@@ -390,15 +396,19 @@
           <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Special Instructions (optional)</label>
           <textarea name="special_instructions" rows="3" placeholder="Extra context for the AI" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; resize: vertical; background: white;"></textarea>
         </div>
-        <div style="margin-bottom: 16px;">
-          <label style="display: flex; align-items: center; gap: 6px; font-size: 14px; cursor: pointer;">
-            <input type="checkbox" data-limit-toggle="event-limit-input">
-            Generate the first
-            <input type="number" id="event-limit-input" name="limit" value="20" min="1" max="9999" disabled
-                   style="width: 70px; padding: 4px 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; text-align: center;">
-            only
-          </label>
-          <p style="font-size: 12px; color: var(--color-hills); margin: 4px 0 0 26px;">Generate a subset first to test quality.</p>
+        <div style="margin-bottom: 16px;" data-controller="limit-toggle">
+          <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 6px;">
+            <span style="font-size: 14px; color: var(--color-hills);">All</span>
+            <label style="position: relative; display: inline-block; width: 40px; height: 22px; cursor: pointer;">
+              <input type="checkbox" data-limit-toggle-target="checkbox" data-action="limit-toggle#toggle" role="switch" aria-label="Limit to first N invitees" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0);">
+              <span data-limit-toggle-target="track" style="position: absolute; inset: 0; background: var(--color-fog-dark); border-radius: 11px; transition: background 0.2s;"></span>
+              <span data-limit-toggle-target="knob" style="position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; background: white; border-radius: 50%; transition: transform 0.2s; box-shadow: 0 1px 2px rgba(0,0,0,0.15);"></span>
+            </label>
+            <span style="font-size: 14px;">First</span>
+            <input type="text" inputmode="numeric" pattern="[0-9]*" data-limit-toggle-target="input" name="limit" value="20" data-default="20" disabled
+                   style="width: 60px; padding: 4px 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; text-align: center; font-size: 14px; opacity: 0.4;">
+          </div>
+          <p style="font-size: 12px; color: var(--color-hills); margin: 0;">Generate a subset first to test quality.</p>
         </div>
         <div style="display: flex; justify-content: flex-end; gap: 8px;">
           <button type="button" data-hide-modal="event-email-modal" class="admin-btn">Cancel</button>
@@ -450,14 +460,7 @@
     });
   });
 
-  // Limit checkbox toggles
-  document.querySelectorAll('[data-limit-toggle]').forEach(function(cb) {
-    cb.addEventListener('change', function() {
-      var inp = document.getElementById(this.getAttribute('data-limit-toggle'));
-      inp.disabled = !this.checked;
-      if (!this.checked) inp.value = inp.getAttribute('value');
-    });
-  });
+  // Both modals now use Stimulus limit-toggle controller — no inline JS needed.
 
   // Event select — update form action and enable/disable invite types
   var eventSelect = document.getElementById('event-select');

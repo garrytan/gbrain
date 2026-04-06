@@ -185,8 +185,11 @@ class DigestContextBuilder
       scores[post_id] ||= 1.0 / (1 + rank)
     end
     scores
-  rescue => e
-    Rails.logger.warn("[DigestContextBuilder] Relevance scoring failed: #{e.message}")
+  rescue Faraday::TooManyRequestsError, Faraday::ServerError, Faraday::ConnectionFailed => e
+    # Re-raise timeouts — they indicate a stuck connection that should fail the job,
+    # not silently degrade. TimeoutError is a subclass of ServerError.
+    raise if e.is_a?(Faraday::TimeoutError)
+    Rails.logger.warn("[DigestContextBuilder] Relevance scoring failed (transient): #{e.message}")
     {}
   end
 

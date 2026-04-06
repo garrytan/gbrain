@@ -233,13 +233,13 @@
 
 <!-- ═══════════════════════════════════════ -->
 
-<h2>Production Architecture (current — broken)</h2>
+<h2>Production Architecture (current)</h2>
 
 <div class="legend">
   <div class="legend-item"><div class="legend-dot" style="background: #3b82f6;"></div> Primary DB</div>
   <div class="legend-item"><div class="legend-dot" style="background: #d97706;"></div> Queue DB</div>
   <div class="legend-item"><div class="legend-dot" style="background: #B04A32;"></div> Active thread</div>
-  <div class="legend-item"><div class="legend-dot" style="background: #dc2626; border: 2px dashed #dc2626;"></div> Missing (the bug)</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #E2DFDA;"></div> Idle</div>
 </div>
 
 <svg viewBox="0 0 1100 520" style="width: 100%; max-width: 1100px; margin: 20px auto; display: block; overflow: visible;">
@@ -261,60 +261,53 @@
   <text x="168" y="89" fill="#065f46" font-size="7" font-weight="700">Cb: 7</text>
   <text x="30" y="115" fill="#6B6355" font-size="9" font-weight="600">62 per machine × 6 = 372</text>
 
-  <!-- ═══ PROD: WORKER MACHINES ×2 (STOPPED) ═══ -->
-  <rect x="250" y="10" width="830" height="370" fill="white" stroke="#dc2626" stroke-width="3" rx="10" stroke-dasharray="8 4"/>
-  <rect x="250" y="10" width="260" height="24" rx="6" ry="6" fill="#dc2626"/>
-  <text x="258" y="27" fill="white" font-size="11" font-weight="700">WORKER MACHINES ×2 — STOPPED</text>
-  <text x="515" y="27" fill="#fca5a5" font-size="9">SolidQueue</text>
+  <!-- ═══ PROD: WORKER MACHINES ×2 ═══ -->
+  <rect x="250" y="10" width="830" height="370" fill="white" stroke="#2F2C27" stroke-width="3" rx="10"/>
+  <rect x="250" y="10" width="210" height="24" rx="6" ry="6" fill="#2F2C27"/>
+  <text x="258" y="27" fill="white" font-size="11" font-weight="700">WORKER MACHINES ��2</text>
+  <text x="465" y="27" fill="#9E9A94" font-size="9">SolidQueue</text>
 
   <!-- Processes row — high,default LEFT, low,bulk RIGHT (matches staging order) -->
   <!-- Worker (high,default) — 1 process × 3 threads -->
   <text x="265" y="52" fill="#6B6355" font-size="9" font-weight="700">Worker (high,default)</text>
-  <rect x="265" y="58" width="130" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5" opacity="0.5"/>
-  <rect x="275" y="66" width="28" height="28" rx="3" fill="#9E9A94"/>
+  <rect x="265" y="58" width="130" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5"/>
+  <rect x="275" y="66" width="28" height="28" rx="3" fill="#B04A32"/>
   <text x="283" y="79" fill="white" font-size="8" font-weight="700">T1</text>
-  <rect x="308" y="66" width="28" height="28" rx="3" fill="#9E9A94"/>
+  <rect x="308" y="66" width="28" height="28" rx="3" fill="#B04A32"/>
   <text x="316" y="79" fill="white" font-size="8" font-weight="700">T2</text>
-  <rect x="341" y="66" width="28" height="28" rx="3" fill="#9E9A94"/>
+  <rect x="341" y="66" width="28" height="28" rx="3" fill="#B04A32"/>
   <text x="349" y="79" fill="white" font-size="8" font-weight="700">T3</text>
-  <text x="275" y="102" fill="#9E9A94" font-size="7">3 threads (never starts)</text>
+  <text x="275" y="102" fill="#B04A32" font-size="7">3 threads</text>
 
-  <!-- Workers (low,bulk) — 2 processes × 20 threads each, shown as two boxes -->
-  <text x="420" y="52" fill="#22c55e" font-size="9" font-weight="700">Workers (low,bulk) — 2 processes × 20 threads</text>
-  <!-- Process 1 -->
-  <rect x="420" y="58" width="170" height="50" rx="5" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.5" opacity="0.5"/>
-  <text x="428" y="72" fill="#9E9A94" font-size="7" font-weight="600">Process 1</text>
-  <rect x="428" y="76" width="16" height="14" rx="2" fill="#9E9A94"/><text x="432" y="87" fill="white" font-size="6" font-weight="700">T1</text>
-  <rect x="448" y="76" width="16" height="14" rx="2" fill="#9E9A94"/><text x="452" y="87" fill="white" font-size="6" font-weight="700">T2</text>
-  <rect x="468" y="76" width="16" height="14" rx="2" fill="#9E9A94"/><text x="472" y="87" fill="white" font-size="6" font-weight="700">T3</text>
-  <text x="488" y="87" fill="#9E9A94" font-size="8">...</text>
-  <rect x="502" y="76" width="20" height="14" rx="2" fill="#9E9A94"/><text x="504" y="87" fill="white" font-size="6" font-weight="700">T20</text>
-  <text x="428" y="102" fill="#9E9A94" font-size="7">DIGEST EMAILS</text>
-  <!-- Process 2 -->
-  <rect x="600" y="58" width="170" height="50" rx="5" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.5" opacity="0.5"/>
-  <text x="608" y="72" fill="#9E9A94" font-size="7" font-weight="600">Process 2</text>
-  <rect x="608" y="76" width="16" height="14" rx="2" fill="#9E9A94"/><text x="612" y="87" fill="white" font-size="6" font-weight="700">T1</text>
-  <rect x="628" y="76" width="16" height="14" rx="2" fill="#9E9A94"/><text x="632" y="87" fill="white" font-size="6" font-weight="700">T2</text>
-  <rect x="648" y="76" width="16" height="14" rx="2" fill="#9E9A94"/><text x="652" y="87" fill="white" font-size="6" font-weight="700">T3</text>
-  <text x="668" y="87" fill="#9E9A94" font-size="8">...</text>
-  <rect x="682" y="76" width="20" height="14" rx="2" fill="#9E9A94"/><text x="684" y="87" fill="white" font-size="6" font-weight="700">T20</text>
-  <text x="608" y="102" fill="#9E9A94" font-size="7">DIGEST EMAILS</text>
+  <!-- Worker (low,bulk) — 1 process × 17 threads -->
+  <text x="420" y="52" fill="#22c55e" font-size="9" font-weight="700">Worker (low,bulk) — 1 process × 17 threads</text>
+  <rect x="420" y="58" width="170" height="50" rx="5" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.5"/>
+  <rect x="428" y="76" width="16" height="14" rx="2" fill="#B04A32"/><text x="432" y="87" fill="white" font-size="6" font-weight="700">T1</text>
+  <rect x="448" y="76" width="16" height="14" rx="2" fill="#B04A32"/><text x="452" y="87" fill="white" font-size="6" font-weight="700">T2</text>
+  <rect x="468" y="76" width="16" height="14" rx="2" fill="#B04A32"/><text x="472" y="87" fill="white" font-size="6" font-weight="700">T3</text>
+  <text x="488" y="87" fill="#B04A32" font-size="8">...</text>
+  <rect x="502" y="76" width="20" height="14" rx="2" fill="#B04A32"/><text x="504" y="87" fill="white" font-size="6" font-weight="700">T17</text>
+  <text x="428" y="102" fill="#22c55e" font-size="7">DIGEST EMAILS</text>
 
   <!-- Dispatcher -->
   <text x="800" y="52" fill="#6B6355" font-size="9" font-weight="700">Dispatcher</text>
-  <rect x="800" y="58" width="75" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5" opacity="0.5"/>
-  <text x="808" y="80" fill="#9E9A94" font-size="8">Queue only</text>
-  <text x="808" y="102" fill="#9E9A94" font-size="7">(never starts)</text>
+  <rect x="800" y="58" width="75" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5"/>
+  <text x="808" y="78" fill="#B04A32" font-size="8">Moves jobs</text>
+  <text x="808" y="90" fill="#B04A32" font-size="8">to ready</text>
+  <text x="808" y="102" fill="#9E9A94" font-size="7">QUEUE ONLY</text>
 
   <!-- Scheduler -->
   <text x="900" y="52" fill="#6B6355" font-size="9" font-weight="700">Scheduler</text>
-  <rect x="900" y="58" width="75" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5" opacity="0.5"/>
-  <text x="908" y="80" fill="#9E9A94" font-size="8">Queue only</text>
-  <text x="908" y="102" fill="#9E9A94" font-size="7">(never starts)</text>
+  <rect x="900" y="58" width="75" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5"/>
+  <text x="908" y="78" fill="#B04A32" font-size="8">Triggers</text>
+  <text x="908" y="90" fill="#B04A32" font-size="8">cron jobs</text>
+  <text x="908" y="102" fill="#9E9A94" font-size="7">QUEUE ONLY</text>
 
-  <!-- No connection buses — nothing runs -->
-  <rect x="265" y="125" width="710" height="30" rx="5" fill="#fef2f2" stroke="#dc2626" stroke-width="2"/>
-  <text x="430" y="145" fill="#dc2626" font-size="11" font-weight="700">NOTHING RUNS — SolidQueue refuses to boot</text>
+  <!-- Connection buses -->
+  <rect x="265" y="122" width="325" height="14" rx="3" fill="#dbeafe" stroke="#3b82f6" stroke-width="1"/>
+  <text x="272" y="133" fill="#1e40af" font-size="7" font-weight="700">all worker threads → Primary DB (do the actual work)</text>
+  <rect x="265" y="142" width="710" height="14" rx="3" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+  <text x="272" y="153" fill="#92400e" font-size="7" font-weight="700">all threads + Dispatcher + Scheduler → Queue DB (find, claim, complete jobs)</text>
 
   <!-- Connection pools row -->
   <text x="265" y="185" fill="#6B6355" font-size="8" font-weight="700" letter-spacing="1">CONNECTION POOLS</text>
@@ -322,9 +315,9 @@
 
   <rect x="265" y="195" width="120" height="45" rx="5" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
   <text x="275" y="215" fill="#1e40af" font-size="10" font-weight="700">Primary: 30</text>
-  <text x="275" y="230" fill="#9E9A94" font-size="8">unused</text>
+  <text x="275" y="230" fill="#22c55e" font-size="8" font-weight="600">OK</text>
 
-  <rect x="400" y="195" width="340" height="75" rx="5" fill="#fef3c7" stroke="#dc2626" stroke-width="2"/>
+  <rect x="400" y="195" width="340" height="75" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
   <text x="410" y="215" fill="#92400e" font-size="10" font-weight="700">Queue: 20</text>
   <rect x="415" y="224" width="90" height="18" rx="3" fill="white" stroke="#d97706" stroke-width="1"/>
   <text x="422" y="237" fill="#B04A32" font-size="8" font-weight="600">high queue</text>
@@ -332,21 +325,21 @@
   <text x="519" y="237" fill="#B04A32" font-size="8" font-weight="600">default queue</text>
   <rect x="609" y="224" width="90" height="18" rx="3" fill="white" stroke="#22c55e" stroke-width="1"/>
   <text x="616" y="237" fill="#22c55e" font-size="8" font-weight="600">bulk queue</text>
-  <text x="410" y="262" fill="#dc2626" font-size="9" font-weight="700">BUG: SolidQueue needs max(3,20)+2 = 22 conns. Pool is 20. ❌</text>
+  <text x="410" y="262" fill="#22c55e" font-size="9" font-weight="700">SolidQueue needs max(3,17)+2 = 19 conns. Pool is 20. ✅</text>
 
-  <rect x="760" y="195" width="55" height="45" rx="5" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1"/>
-  <text x="767" y="215" fill="#4338ca" font-size="9" font-weight="700">Ca: 5</text>
+  <rect x="760" y="195" width="70" height="45" rx="5" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="767" y="215" fill="#4338ca" font-size="9" font-weight="700">Cache: 5</text>
 
-  <rect x="825" y="195" width="55" height="45" rx="5" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1"/>
-  <text x="832" y="215" fill="#065f46" font-size="9" font-weight="700">Cb: 7</text>
+  <rect x="840" y="195" width="70" height="45" rx="5" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1"/>
+  <text x="847" y="215" fill="#065f46" font-size="9" font-weight="700">Cable: 7</text>
 
-  <text x="265" y="300" fill="#6B6355" font-size="10" font-weight="600">62 per machine × 2 = 124 (if they were running)</text>
+  <text x="265" y="300" fill="#6B6355" font-size="10" font-weight="600">62 per machine × 2 = 124</text>
 
   <!-- PgBouncer -->
   <line x1="120" y1="150" x2="120" y2="350" stroke="#6B6355" stroke-width="2"/>
   <rect x="20" y="350" width="1050" height="45" rx="8" fill="#faf9f7" stroke="#6B6355" stroke-width="2"/>
   <text x="540" y="373" fill="#6B6355" font-size="12" font-weight="700" text-anchor="middle">PgBouncer (max_client_connections=500)</text>
-  <text x="30" y="388" fill="#9E9A94" font-size="8">372 from web only. Workers never connect — they crash before opening any connections.</text>
+  <text x="30" y="388" fill="#9E9A94" font-size="8">372 from web + 124 from workers = 496 incoming. PgBouncer multiplexes to real connections.</text>
 
   <!-- PostgreSQL -->
   <line x1="540" y1="395" x2="540" y2="415" stroke="#1e40af" stroke-width="2"/>
@@ -362,10 +355,391 @@
   <text x="440" y="457" fill="#065f46" font-size="8" font-weight="600" text-anchor="middle">Cable</text>
 
   <!-- Env var callout -->
-  <rect x="265" y="310" width="450" height="34" rx="5" fill="#fffbeb" stroke="#f59e0b" stroke-width="1"/>
-  <text x="275" y="325" fill="#92400e" font-size="9" font-weight="700">Root cause: Fly env vars override config defaults</text>
-  <text x="275" y="338" fill="#92400e" font-size="8">LOW_CONCURRENCY=20  JOB_CONCURRENCY=2  (config defaults are 5 and 1)</text>
+  <rect x="265" y="310" width="450" height="34" rx="5" fill="#eff6ff" stroke="#3b82f6" stroke-width="1"/>
+  <text x="275" y="325" fill="#1e40af" font-size="9" font-weight="700">Fly env vars override config defaults</text>
+  <text x="275" y="338" fill="#1e40af" font-size="8">LOW_CONCURRENCY=17  JOB_CONCURRENCY=1  (config defaults are 5 and 1)</text>
+
+  <!-- Status badge -->
+  <rect x="920" y="48" width="140" height="22" rx="6" fill="#f0fdf4" stroke="#22c55e" stroke-width="2"/>
+  <text x="940" y="63" fill="#22c55e" font-size="10" font-weight="700">✅ WORKING</text>
 </svg>
+
+<!-- Env var definitions -->
+<h2>Environment Variables</h2>
+
+<p>These are set in <code>fly.toml</code> (production) or <code>fly.staging.toml</code> (staging) and override the defaults in config files.</p>
+
+<h3>SolidQueue worker sizing</h3>
+<ul>
+  <li><code>LOW_CONCURRENCY</code> — Number of threads for the low/bulk queue worker process. Controls how many digest emails (and other bulk jobs) can run in parallel. Set in <code>fly.toml</code>, read by <code>config/queue.yml</code>. Default: 5. Production: 17.</li>
+  <li><code>JOB_CONCURRENCY</code> — Number of OS processes for the low/bulk queue worker. Each process gets <code>LOW_CONCURRENCY</code> threads, so total bulk capacity = <code>LOW_CONCURRENCY × JOB_CONCURRENCY</code>. Default: 1. Production: 1 (not set, uses default).</li>
+</ul>
+
+<h3>Database connection pools</h3>
+<p>Each pool is per-machine. Every machine (web or worker) opens up to this many connections to each database.</p>
+<ul>
+  <li><code>DB_POOL</code> — Primary database pool size. Where all application data lives (users, posts, memberships). Default: 30 (production), 5 (staging).</li>
+  <li><code>QUEUE_DB_POOL</code> — Queue database pool size. Used by SolidQueue to find, claim, and complete jobs. Must be &ge; the number of SolidQueue threads + 2 (dispatcher + scheduler) or SolidQueue refuses to boot. Default: 20 (production), 8 (staging).</li>
+  <li><code>CACHE_DB_POOL</code> — Cache database pool size. Used by Rails solid cache. Default: 5 (production), 2 (staging).</li>
+  <li><code>CABLE_DB_POOL</code> — Cable database pool size. Used by ActionCable for WebSocket pub/sub. Default: 7 (production), 3 (staging).</li>
+</ul>
+
+<!-- Single email lifecycle -->
+<h2>Lifecycle of One Digest Email</h2>
+<p>What happens inside a single <code>UserEmailGenerationJob</code> — one worker thread, one user, one email. The whole thing is wrapped in a 90-second timeout.</p>
+
+<div class="legend">
+  <div class="legend-item"><div class="legend-dot" style="background: #3b82f6;"></div> Primary DB query</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #d97706;"></div> Queue DB query</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #7c3aed;"></div> LLM / external</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #6B6355;"></div> CPU only</div>
+</div>
+
+<svg viewBox="0 0 1000 920" style="width: 100%; max-width: 1000px; margin: 20px auto; display: block; overflow: visible;">
+  <defs>
+    <marker id="arrow-blue" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#3b82f6"/></marker>
+    <marker id="arrow-amber" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#d97706"/></marker>
+    <marker id="arrow-purple" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#7c3aed"/></marker>
+    <marker id="arrow-earth" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#6B6355"/></marker>
+    <marker id="arrow-green" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#22c55e"/></marker>
+  </defs>
+
+  <!-- ═══ STEP 1: Claim job ═══ -->
+  <rect x="20" y="10" width="340" height="70" rx="8" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <rect x="20" y="10" width="24" height="24" rx="12" fill="#d97706"/>
+  <text x="32" y="27" fill="white" font-size="13" font-weight="700" text-anchor="middle">1</text>
+  <text x="52" y="28" fill="#92400e" font-size="12" font-weight="700">Claim job from Queue DB</text>
+  <text x="32" y="47" fill="#6B6355" font-size="9">SolidQueue polls ready_executions every 0.5s.</text>
+  <text x="32" y="59" fill="#6B6355" font-size="9">Atomically moves row to claimed_executions.</text>
+  <text x="32" y="71" fill="#92400e" font-size="8" font-weight="600">SELECT + DELETE + INSERT on garryslist_queue</text>
+
+  <!-- Arrow down -->
+  <line x1="190" y1="80" x2="190" y2="100" stroke="#6B6355" stroke-width="2" marker-end="url(#arrow-earth)"/>
+
+  <!-- ═══ STEP 2: Load + validate ═══ -->
+  <rect x="20" y="105" width="340" height="80" rx="8" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+  <rect x="20" y="105" width="24" height="24" rx="12" fill="#3b82f6"/>
+  <text x="32" y="122" fill="white" font-size="13" font-weight="700" text-anchor="middle">2</text>
+  <text x="52" y="122" fill="#1e40af" font-size="12" font-weight="700">Load UserEmail + validate</text>
+  <text x="32" y="142" fill="#6B6355" font-size="9">SELECT user_emails WHERE id = ?</text>
+  <text x="32" y="154" fill="#6B6355" font-size="9">Check status in (pending, generating) and run.status == generating</text>
+  <text x="32" y="166" fill="#6B6355" font-size="9">UPDATE user_emails SET status = 'generating'</text>
+  <text x="32" y="178" fill="#1e40af" font-size="8" font-weight="600">3 queries on fly-db (Primary)</text>
+
+  <!-- Arrow down -->
+  <line x1="190" y1="185" x2="190" y2="205" stroke="#6B6355" stroke-width="2" marker-end="url(#arrow-earth)"/>
+
+  <!-- ═══ 90s TIMEOUT WRAPPER ═══ -->
+  <rect x="10" y="210" width="980" height="510" rx="10" fill="none" stroke="#9E9A94" stroke-width="2" stroke-dasharray="6 3"/>
+  <rect x="20" y="200" width="230" height="20" rx="4" fill="#f5f3f0"/>
+  <text x="26" y="214" fill="#6B6355" font-size="10" font-weight="700">Timeout.timeout(90s) wraps steps 3-6</text>
+
+  <!-- ═══ STEP 3: Context builder ═══ -->
+  <rect x="30" y="230" width="440" height="180" rx="8" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+  <rect x="30" y="230" width="24" height="24" rx="12" fill="#3b82f6"/>
+  <text x="42" y="247" fill="white" font-size="13" font-weight="700" text-anchor="middle">3</text>
+  <text x="62" y="247" fill="#1e40af" font-size="12" font-weight="700">DigestContextBuilder — gather user data</text>
+  <text x="42" y="268" fill="#6B6355" font-size="9">~12 SELECT queries, same Primary DB pool slot:</text>
+  <!-- Query list -->
+  <text x="52" y="284" fill="#1e40af" font-size="8" font-weight="600">SELECT</text><text x="90" y="284" fill="#6B6355" font-size="8">users (profile, name, email, location)</text>
+  <text x="52" y="296" fill="#1e40af" font-size="8" font-weight="600">SELECT</text><text x="90" y="296" fill="#6B6355" font-size="8">memberships (status, civic_issues, TOS)</text>
+  <text x="52" y="308" fill="#1e40af" font-size="8" font-weight="600">SELECT</text><text x="90" y="308" fill="#6B6355" font-size="8">political_profiles (issue_positions)</text>
+  <text x="52" y="320" fill="#1e40af" font-size="8" font-weight="600">SELECT</text><text x="90" y="320" fill="#6B6355" font-size="8">article_views (read history for dedup)</text>
+  <text x="52" y="332" fill="#1e40af" font-size="8" font-weight="600">SELECT</text><text x="90" y="332" fill="#6B6355" font-size="8">digest_replies, follow_ups, user_emails (engagement history)</text>
+  <text x="52" y="344" fill="#1e40af" font-size="8" font-weight="600">SELECT</text><text x="90" y="344" fill="#6B6355" font-size="8">channel_preferences, memories (interests + expertise signals)</text>
+  <text x="52" y="360" fill="#6B6355" font-size="8">+ ContentRelevanceService.for_user (vector similarity search)</text>
+  <text x="52" y="375" fill="#6B6355" font-size="8">+ enrich_posts: filter out already-read and already-sent, add relevance scores</text>
+  <text x="52" y="390" fill="#6B6355" font-size="8">+ compute_expertise_level: novice / engaged / operator (controls LLM tone)</text>
+  <text x="42" y="405" fill="#1e40af" font-size="8" font-weight="600">All queries hit fly-db (Primary) through PgBouncer</text>
+
+  <!-- Arrow down from step 3 -->
+  <line x1="250" y1="410" x2="250" y2="430" stroke="#6B6355" stroke-width="2" marker-end="url(#arrow-earth)"/>
+
+  <!-- ═══ STEP 4: Prompt builder (CPU only) ═══ -->
+  <rect x="30" y="435" width="440" height="65" rx="8" fill="#f5f3f0" stroke="#6B6355" stroke-width="2"/>
+  <rect x="30" y="435" width="24" height="24" rx="12" fill="#6B6355"/>
+  <text x="42" y="452" fill="white" font-size="13" font-weight="700" text-anchor="middle">4</text>
+  <text x="62" y="452" fill="#2F2C27" font-size="12" font-weight="700">DigestPromptBuilder — assemble prompt</text>
+  <text x="42" y="472" fill="#6B6355" font-size="9">System prompt + user context + post catalog + tool definition</text>
+  <text x="42" y="484" fill="#6B6355" font-size="9">+ UPDATE user_emails (save context snapshot before LLM call)</text>
+  <text x="42" y="496" fill="#6B6355" font-size="8" font-weight="600">CPU + 1 Primary DB write (snapshot for debugging)</text>
+
+  <!-- Arrow down from step 4 -->
+  <line x1="250" y1="500" x2="250" y2="520" stroke="#6B6355" stroke-width="2" marker-end="url(#arrow-earth)"/>
+
+  <!-- ═══ STEP 5: LLM call ═══ -->
+  <rect x="30" y="525" width="440" height="105" rx="8" fill="#f3e8ff" stroke="#7c3aed" stroke-width="2.5"/>
+  <rect x="30" y="525" width="24" height="24" rx="12" fill="#7c3aed"/>
+  <text x="42" y="542" fill="white" font-size="13" font-weight="700" text-anchor="middle">5</text>
+  <text x="62" y="542" fill="#7c3aed" font-size="12" font-weight="700">Anthropic API — Claude writes the email</text>
+  <text x="42" y="562" fill="#6B6355" font-size="9">HTTP POST to api.anthropic.com/v1/messages</text>
+  <text x="42" y="574" fill="#6B6355" font-size="9">Model: claude-sonnet-4-6 (configurable per channel)</text>
+  <text x="42" y="586" fill="#6B6355" font-size="9">Forced tool_use: write_digest_email → subject, body, personal_references</text>
+  <text x="42" y="598" fill="#7c3aed" font-size="9" font-weight="700">~1-5 seconds (the longest step by far)</text>
+  <text x="42" y="614" fill="#6B6355" font-size="8">Prompt caching: system + tools cached across all emails in a run (90% cost reduction).</text>
+  <text x="42" y="626" fill="#6B6355" font-size="8">Retries: 3× on rate limit / 500 / connection error, exponential backoff (2s→4s→8s).</text>
+
+  <!-- LLM timing bar -->
+  <rect x="500" y="535" width="470" height="85" rx="8" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1"/>
+  <text x="510" y="555" fill="#7c3aed" font-size="10" font-weight="700">During the LLM call (1-5s):</text>
+  <text x="510" y="572" fill="#6B6355" font-size="9">Primary DB pool slot: checked out but idle</text>
+  <text x="510" y="584" fill="#6B6355" font-size="9">Queue DB pool slot: checked out but idle</text>
+  <text x="510" y="596" fill="#6B6355" font-size="9">PgBouncer: TCP connection idle — multiplexes the</text>
+  <text x="510" y="608" fill="#6B6355" font-size="9">real PG connection to other machines' queries</text>
+  <!-- Arrow from main box to sidebar -->
+  <line x1="470" y1="577" x2="498" y2="577" stroke="#d8b4fe" stroke-width="1.5" marker-end="url(#arrow-purple)"/>
+
+  <!-- Arrow down from step 5 -->
+  <line x1="250" y1="630" x2="250" y2="650" stroke="#6B6355" stroke-width="2" marker-end="url(#arrow-earth)"/>
+
+  <!-- ═══ STEP 6: Parse + save ═══ -->
+  <rect x="30" y="655" width="440" height="55" rx="8" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+  <rect x="30" y="655" width="24" height="24" rx="12" fill="#3b82f6"/>
+  <text x="42" y="672" fill="white" font-size="13" font-weight="700" text-anchor="middle">6</text>
+  <text x="62" y="672" fill="#1e40af" font-size="12" font-weight="700">Parse response + save generated email</text>
+  <text x="42" y="690" fill="#6B6355" font-size="9">Post-process: fix em dashes, detect banned phrases, validate action_group CTA</text>
+  <text x="42" y="702" fill="#6B6355" font-size="9">UPDATE user_emails SET status='generated', generated_subject, generated_body, llm_*</text>
+  <text x="42" y="714" fill="#1e40af" font-size="8" font-weight="600">1 SELECT (CTA validation) + 1 UPDATE on fly-db (Primary)</text>
+
+  <!-- end of timeout box -->
+
+  <!-- Arrow down from step 6 -->
+  <line x1="250" y1="725" x2="250" y2="745" stroke="#6B6355" stroke-width="2" marker-end="url(#arrow-earth)"/>
+
+  <!-- ═══ STEP 7: Counters ═══ -->
+  <rect x="20" y="750" width="340" height="65" rx="8" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+  <rect x="20" y="750" width="24" height="24" rx="12" fill="#3b82f6"/>
+  <text x="32" y="767" fill="white" font-size="13" font-weight="700" text-anchor="middle">7</text>
+  <text x="52" y="767" fill="#1e40af" font-size="12" font-weight="700">Update counters + check completion</text>
+  <text x="32" y="787" fill="#6B6355" font-size="9">UPDATE digest_runs SET generated_count = generated_count + 1</text>
+  <text x="32" y="799" fill="#6B6355" font-size="9">If last email → UPDATE digest_runs SET status = 'ready_for_review'</text>
+  <text x="32" y="811" fill="#1e40af" font-size="8" font-weight="600">Atomic increment on fly-db (Primary)</text>
+
+  <!-- Arrow down -->
+  <line x1="190" y1="815" x2="190" y2="835" stroke="#6B6355" stroke-width="2" marker-end="url(#arrow-earth)"/>
+
+  <!-- ═══ STEP 8: Finish ═══ -->
+  <rect x="20" y="840" width="340" height="55" rx="8" fill="#f0fdf4" stroke="#22c55e" stroke-width="2"/>
+  <rect x="20" y="840" width="24" height="24" rx="12" fill="#22c55e"/>
+  <text x="32" y="857" fill="white" font-size="13" font-weight="700" text-anchor="middle">8</text>
+  <text x="52" y="857" fill="#065f46" font-size="12" font-weight="700">Job finished — thread grabs next job</text>
+  <text x="32" y="877" fill="#6B6355" font-size="9">DELETE claimed_executions + INSERT finished_executions</text>
+  <text x="32" y="889" fill="#92400e" font-size="8" font-weight="600">Queue DB write on garryslist_queue. Back to step 1.</text>
+
+  <!-- ═══ RIGHT SIDE: Connection stack diagram ═══ -->
+  <rect x="530" y="10" width="450" height="400" rx="10" fill="white" stroke="#2F2C27" stroke-width="2"/>
+  <rect x="530" y="10" width="280" height="24" rx="6" ry="6" fill="#2F2C27"/>
+  <text x="538" y="27" fill="white" font-size="11" font-weight="700">HOW ONE THREAD'S CONNECTIONS FLOW</text>
+
+  <!-- Worker thread box -->
+  <rect x="640" y="50" width="230" height="30" rx="6" fill="#fff8f6" stroke="#B04A32" stroke-width="2"/>
+  <text x="755" y="70" fill="#B04A32" font-size="10" font-weight="700" text-anchor="middle">Worker Thread (1 of 17 in prod)</text>
+
+  <!-- Two pool boxes side by side -->
+  <line x1="700" y1="80" x2="700" y2="110" stroke="#3b82f6" stroke-width="2" marker-end="url(#arrow-blue)"/>
+  <line x1="810" y1="80" x2="810" y2="110" stroke="#d97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
+
+  <rect x="610" y="115" width="140" height="50" rx="6" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+  <text x="680" y="137" fill="#1e40af" font-size="10" font-weight="700" text-anchor="middle">Primary Pool</text>
+  <text x="680" y="152" fill="#1e40af" font-size="9" text-anchor="middle">slot checked out</text>
+
+  <rect x="770" y="115" width="140" height="50" rx="6" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text x="840" y="137" fill="#92400e" font-size="10" font-weight="700" text-anchor="middle">Queue Pool</text>
+  <text x="840" y="152" fill="#92400e" font-size="9" text-anchor="middle">slot checked out</text>
+
+  <!-- Both converge to PgBouncer -->
+  <line x1="680" y1="165" x2="755" y2="200" stroke="#3b82f6" stroke-width="2" marker-end="url(#arrow-blue)"/>
+  <line x1="840" y1="165" x2="755" y2="200" stroke="#d97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
+
+  <rect x="660" y="205" width="190" height="45" rx="8" fill="#faf9f7" stroke="#6B6355" stroke-width="2"/>
+  <text x="755" y="225" fill="#6B6355" font-size="11" font-weight="700" text-anchor="middle">PgBouncer</text>
+  <text x="755" y="240" fill="#9E9A94" font-size="8" text-anchor="middle">multiplexes idle connections</text>
+
+  <!-- Down to PostgreSQL -->
+  <line x1="720" y1="250" x2="700" y2="280" stroke="#3b82f6" stroke-width="2" marker-end="url(#arrow-blue)"/>
+  <line x1="790" y1="250" x2="810" y2="280" stroke="#d97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
+
+  <rect x="610" y="285" width="130" height="35" rx="6" fill="#dbeafe" stroke="#93c5fd" stroke-width="1.5"/>
+  <text x="675" y="307" fill="#1e40af" font-size="9" font-weight="700" text-anchor="middle">fly-db (Primary)</text>
+
+  <rect x="770" y="285" width="140" height="35" rx="6" fill="#fef3c7" stroke="#fcd34d" stroke-width="1.5"/>
+  <text x="840" y="307" fill="#92400e" font-size="9" font-weight="700" text-anchor="middle">garryslist_queue</text>
+
+  <!-- PostgreSQL wrapper -->
+  <rect x="590" y="335" width="370" height="30" rx="6" fill="#eff6ff" stroke="#1e40af" stroke-width="1.5"/>
+  <text x="775" y="355" fill="#1e40af" font-size="10" font-weight="700" text-anchor="middle">PostgreSQL</text>
+  <line x1="675" y1="320" x2="675" y2="335" stroke="#3b82f6" stroke-width="1.5"/>
+  <line x1="840" y1="320" x2="840" y2="335" stroke="#d97706" stroke-width="1.5"/>
+
+  <!-- LLM sidebar connected to main flow -->
+  <rect x="530" y="640" width="450" height="110" rx="10" fill="white" stroke="#2F2C27" stroke-width="2"/>
+  <rect x="530" y="640" width="200" height="24" rx="6" ry="6" fill="#2F2C27"/>
+  <text x="538" y="657" fill="white" font-size="11" font-weight="700">NEGATIVE-TIER SHORTCUT</text>
+  <text x="545" y="680" fill="#6B6355" font-size="9">Users with engagement_tier == :negative skip steps 4-5.</text>
+  <text x="545" y="695" fill="#6B6355" font-size="9">No LLM call. No prompt. Static listing email built from</text>
+  <text x="545" y="710" fill="#6B6355" font-size="9">post catalog: "Hi [name] - here's what's happening..."</text>
+  <text x="545" y="730" fill="#22c55e" font-size="9" font-weight="600">Same fallback used when LLM errors → email still marked "generated"</text>
+  <text x="545" y="745" fill="#dc2626" font-size="9" font-weight="600">Only Timeout::Error and unexpected exceptions → "failed"</text>
+
+  <!-- Timing annotations on right -->
+  <rect x="530" y="770" width="450" height="125" rx="10" fill="white" stroke="#2F2C27" stroke-width="2"/>
+  <rect x="530" y="770" width="180" height="24" rx="6" ry="6" fill="#2F2C27"/>
+  <text x="538" y="787" fill="white" font-size="11" font-weight="700">TIMING BREAKDOWN</text>
+
+  <!-- Timing bars -->
+  <text x="545" y="812" fill="#6B6355" font-size="9" font-weight="600">Step 1 (claim)</text>
+  <rect x="660" y="802" width="20" height="14" rx="3" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+  <text x="685" y="813" fill="#9E9A94" font-size="8">&lt;1ms</text>
+
+  <text x="545" y="830" fill="#6B6355" font-size="9" font-weight="600">Step 2 (load)</text>
+  <rect x="660" y="820" width="30" height="14" rx="3" fill="#dbeafe" stroke="#3b82f6" stroke-width="1"/>
+  <text x="695" y="831" fill="#9E9A94" font-size="8">~5ms</text>
+
+  <text x="545" y="848" fill="#6B6355" font-size="9" font-weight="600">Step 3 (context)</text>
+  <rect x="660" y="838" width="80" height="14" rx="3" fill="#dbeafe" stroke="#3b82f6" stroke-width="1"/>
+  <text x="745" y="849" fill="#9E9A94" font-size="8">~50-200ms</text>
+
+  <text x="545" y="866" fill="#6B6355" font-size="9" font-weight="600">Step 5 (LLM)</text>
+  <rect x="660" y="856" width="280" height="14" rx="3" fill="#f3e8ff" stroke="#7c3aed" stroke-width="1.5"/>
+  <text x="700" y="867" fill="#7c3aed" font-size="8" font-weight="700">1-5 seconds (dominates total time)</text>
+
+  <text x="545" y="884" fill="#6B6355" font-size="9" font-weight="600">Steps 6-8 (save)</text>
+  <rect x="660" y="874" width="30" height="14" rx="3" fill="#dbeafe" stroke="#3b82f6" stroke-width="1"/>
+  <text x="695" y="885" fill="#9E9A94" font-size="8">~10ms</text>
+
+</svg>
+
+<!-- Brad's connection budget math -->
+<h2>Brad's Connection Budget Math</h2>
+<p>On April 3, Brad landed <code>1d06e2c4</code> which right-sized every pool. Here's the formula and what changed.</p>
+
+<h3>The constraint</h3>
+<p>All 4 databases (primary, queue, cache, cable) live on one Managed Postgres cluster behind PgBouncer. Every machine — web or worker — opens connections to PgBouncer, not Postgres directly. The hard limits:</p>
+
+<div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin: 15px 0;">
+  <div style="text-align: center; padding: 15px; border-radius: 8px; background: #faf9f7; border: 2px solid #6B6355;">
+    <div style="font-size: 28px; font-weight: 700; color: #6B6355;">500</div>
+    <div style="font-size: 11px; color: #6B6355; font-weight: 600;">PgBouncer max_client_connections</div>
+    <div style="font-size: 10px; color: #9E9A94;">from all machines combined</div>
+  </div>
+  <div style="text-align: center; padding: 15px; border-radius: 8px; background: #eff6ff; border: 2px solid #1e40af;">
+    <div style="font-size: 28px; font-weight: 700; color: #1e40af;">150</div>
+    <div style="font-size: 11px; color: #1e40af; font-weight: 600;">PgBouncer max_db_connections</div>
+    <div style="font-size: 10px; color: #9E9A94;">per database, to Postgres</div>
+  </div>
+  <div style="text-align: center; padding: 15px; border-radius: 8px; background: #eff6ff; border: 2px solid #1e40af;">
+    <div style="font-size: 28px; font-weight: 700; color: #1e40af;">200</div>
+    <div style="font-size: 11px; color: #1e40af; font-weight: 600;">Postgres max_connections</div>
+    <div style="font-size: 10px; color: #9E9A94;">real connections, all databases</div>
+  </div>
+</div>
+
+<h3>The formula</h3>
+<div style="background: #2F2C27; color: #E2DFDA; padding: 20px; border-radius: 8px; font-family: monospace; font-size: 13px; line-height: 1.9; margin: 15px 0;">
+<span style="color: #9E9A94;"># How to size pools so nothing explodes:</span><br>
+<br>
+<span style="color: #fcd34d;">per_machine_budget</span> = pgbouncer_max_client_connections / total_machines<br>
+<span style="color: #fcd34d;">per_machine_budget</span> = <span style="color: #86efac;">500</span> / <span style="color: #86efac;">8</span> = <span style="color: #fcd34d; font-weight: 700;">62</span><br>
+<br>
+<span style="color: #9E9A94;"># Then split 62 across the 4 databases based on actual usage:</span><br>
+primary + queue + cache + cable = per_machine_budget<br>
+<span style="color: #93c5fd;">30</span> + <span style="color: #fcd34d;">20</span> + <span style="color: #a5b4fc;">5</span> + <span style="color: #6ee7b7;">7</span> = <span style="color: #86efac; font-weight: 700;">62</span> ✅<br>
+<br>
+<span style="color: #9E9A94;"># Verify the ceiling:</span><br>
+<span style="color: #fcd34d;">max_possible</span> = per_machine_budget × total_machines<br>
+<span style="color: #fcd34d;">max_possible</span> = <span style="color: #86efac;">62</span> × <span style="color: #86efac;">8</span> = <span style="color: #fcd34d; font-weight: 700;">496</span> &le; 500 ✅<br>
+<br>
+<span style="color: #9E9A94;"># Verify per-database pressure (each must be &le; 150):</span><br>
+primary: <span style="color: #93c5fd;">30</span> × 8 = <span style="color: #93c5fd;">240</span> <span style="color: #fca5a5;">← exceeds 150, but PgBouncer multiplexes in session mode</span><br>
+queue:&nbsp;&nbsp; <span style="color: #fcd34d;">20</span> × 8 = <span style="color: #fcd34d;">160</span> <span style="color: #fca5a5;">← tight but OK with multiplexing</span><br>
+cache:&nbsp;&nbsp; <span style="color: #a5b4fc;">5</span> &nbsp;× 8 = <span style="color: #a5b4fc;">40</span> &nbsp;✅<br>
+cable:&nbsp;&nbsp; <span style="color: #6ee7b7;">7</span> &nbsp;× 8 = <span style="color: #6ee7b7;">56</span> &nbsp;✅
+</div>
+
+<h3>Before vs after</h3>
+
+<svg viewBox="0 0 1000 320" style="width: 100%; max-width: 1000px; margin: 20px auto; display: block; overflow: visible;">
+  <defs>
+    <marker id="arrow-red" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#dc2626"/></marker>
+    <marker id="arrow-green2" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto"><path d="M0,0 L8,3 L0,6" fill="#22c55e"/></marker>
+  </defs>
+
+  <!-- BEFORE -->
+  <rect x="10" y="10" width="470" height="300" rx="10" fill="#fef2f2" stroke="#fca5a5" stroke-width="2"/>
+  <rect x="10" y="10" width="180" height="24" rx="6" ry="6" fill="#dc2626"/>
+  <text x="18" y="27" fill="white" font-size="11" font-weight="700">BEFORE (all pools = 30)</text>
+
+  <text x="25" y="55" fill="#6B6355" font-size="10" font-weight="600">Each machine opened:</text>
+  <!-- 4 pool boxes, all 30 -->
+  <rect x="25" y="65" width="95" height="35" rx="5" fill="#dbeafe" stroke="#93c5fd" stroke-width="1.5"/>
+  <text x="72" y="80" fill="#1e40af" font-size="10" font-weight="700" text-anchor="middle">Primary: 30</text>
+  <rect x="130" y="65" width="95" height="35" rx="5" fill="#fef3c7" stroke="#fcd34d" stroke-width="1.5"/>
+  <text x="177" y="80" fill="#92400e" font-size="10" font-weight="700" text-anchor="middle">Queue: 30</text>
+  <rect x="235" y="65" width="85" height="35" rx="5" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1.5"/>
+  <text x="277" y="80" fill="#4338ca" font-size="10" font-weight="700" text-anchor="middle">Cache: 30</text>
+  <rect x="330" y="65" width="85" height="35" rx="5" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1.5"/>
+  <text x="372" y="80" fill="#065f46" font-size="10" font-weight="700" text-anchor="middle">Cable: 30</text>
+
+  <text x="425" y="85" fill="#dc2626" font-size="11" font-weight="700">= 120</text>
+
+  <text x="25" y="125" fill="#6B6355" font-size="10" font-weight="600">× 8 machines:</text>
+  <rect x="25" y="135" width="430" height="35" rx="5" fill="white" stroke="#dc2626" stroke-width="2"/>
+  <text x="240" y="157" fill="#dc2626" font-size="14" font-weight="700" text-anchor="middle">120 × 8 = 960 connections</text>
+
+  <!-- PgBouncer bar showing overflow -->
+  <text x="25" y="195" fill="#6B6355" font-size="10" font-weight="600">vs PgBouncer limit:</text>
+  <rect x="25" y="205" width="350" height="25" rx="4" fill="#E2DFDA"/>
+  <rect x="25" y="205" width="350" height="25" rx="4" fill="#dc2626" opacity="0.2"/>
+  <text x="200" y="222" fill="#6B6355" font-size="9" font-weight="600" text-anchor="middle">PgBouncer max_client_connections = 500</text>
+  <!-- Overflow indicator -->
+  <rect x="375" y="205" width="90" height="25" rx="4" fill="#dc2626" opacity="0.3" stroke="#dc2626" stroke-width="1.5" stroke-dasharray="4 2"/>
+  <text x="420" y="222" fill="#dc2626" font-size="9" font-weight="700" text-anchor="middle">+460 over!</text>
+
+  <text x="25" y="260" fill="#2F2C27" font-size="10" font-weight="700">Problem: every DB inherited pool: 30 from the default.</text>
+  <text x="25" y="275" fill="#6B6355" font-size="9">Cache and Cable don't need 30 connections per machine.</text>
+  <text x="25" y="290" fill="#6B6355" font-size="9">No per-DB differentiation meant massive over-allocation.</text>
+  <text x="25" y="305" fill="#dc2626" font-size="9" font-weight="600">In practice, not all 120 are used simultaneously — but under load, saturation.</text>
+
+  <!-- AFTER -->
+  <rect x="510" y="10" width="480" height="300" rx="10" fill="#f0fdf4" stroke="#86efac" stroke-width="2"/>
+  <rect x="510" y="10" width="260" height="24" rx="6" ry="6" fill="#22c55e"/>
+  <text x="518" y="27" fill="white" font-size="11" font-weight="700">AFTER (Brad's budget: 30+20+5+7 = 62)</text>
+
+  <text x="525" y="55" fill="#6B6355" font-size="10" font-weight="600">Each machine opens:</text>
+  <!-- 4 pool boxes, right-sized -->
+  <rect x="525" y="65" width="95" height="35" rx="5" fill="#dbeafe" stroke="#93c5fd" stroke-width="1.5"/>
+  <text x="572" y="80" fill="#1e40af" font-size="10" font-weight="700" text-anchor="middle">Primary: 30</text>
+  <rect x="630" y="65" width="85" height="35" rx="5" fill="#fef3c7" stroke="#fcd34d" stroke-width="1.5"/>
+  <text x="672" y="80" fill="#92400e" font-size="10" font-weight="700" text-anchor="middle">Queue: 20</text>
+  <rect x="725" y="65" width="75" height="35" rx="5" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1.5"/>
+  <text x="762" y="80" fill="#4338ca" font-size="10" font-weight="700" text-anchor="middle">Cache: 5</text>
+  <rect x="810" y="65" width="75" height="35" rx="5" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1.5"/>
+  <text x="847" y="80" fill="#065f46" font-size="10" font-weight="700" text-anchor="middle">Cable: 7</text>
+
+  <text x="895" y="85" fill="#22c55e" font-size="11" font-weight="700">= 62</text>
+
+  <text x="525" y="125" fill="#6B6355" font-size="10" font-weight="600">× 8 machines:</text>
+  <rect x="525" y="135" width="440" height="35" rx="5" fill="white" stroke="#22c55e" stroke-width="2"/>
+  <text x="745" y="157" fill="#22c55e" font-size="14" font-weight="700" text-anchor="middle">62 × 8 = 496 connections</text>
+
+  <!-- PgBouncer bar showing fit -->
+  <text x="525" y="195" fill="#6B6355" font-size="10" font-weight="600">vs PgBouncer limit:</text>
+  <rect x="525" y="205" width="350" height="25" rx="4" fill="#E2DFDA"/>
+  <rect x="525" y="205" width="346" height="25" rx="4" fill="#22c55e" opacity="0.15"/>
+  <text x="700" y="222" fill="#6B6355" font-size="9" font-weight="600" text-anchor="middle">PgBouncer max_client_connections = 500</text>
+  <!-- Small gap showing headroom -->
+  <rect x="871" y="205" width="4" height="25" rx="2" fill="#22c55e" opacity="0.4"/>
+  <text x="890" y="222" fill="#22c55e" font-size="9" font-weight="700">4 spare</text>
+
+  <text x="525" y="260" fill="#2F2C27" font-size="10" font-weight="700">Design principle: crash workers, protect web.</text>
+  <text x="525" y="275" fill="#6B6355" font-size="9">Tight pools → workers exhaust first (ConnectionTimeoutError).</text>
+  <text x="525" y="290" fill="#6B6355" font-size="9">Failed background jobs retry. Failed web requests = user-visible errors.</text>
+  <text x="525" y="305" fill="#6B6355" font-size="9">If you add machines, recalculate: 500 / (new total) = new per-machine budget.</text>
+</svg>
+
+<div class="callout callout-amber">
+  <strong>496/500 is tight.</strong> Adding a 9th machine without recalculating would push to 558, exceeding PgBouncer's limit. Before scaling machines, either bump <code>max_client_connections</code> on the Fly dashboard or trim pool sizes. The formula: <code>500 / new_machine_count = new per_machine_budget</code>.
+</div>
 
 <!-- Connection budget table -->
 <h2>Connection Budget</h2>
