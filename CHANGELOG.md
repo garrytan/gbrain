@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.3.0] - 2026-04-06
+
+### Fixed
+- Release DB connections during external API calls in post generation pipeline — LlmTextChunker.rechunk! no longer pins PgBouncer backends during Haiku/embedding calls, parallel futures in PostGenerationCore and FactCheckService now use with_connection to properly check out and return connections
+
 ## [1.29.2.0] - 2026-04-05
 
 ### Added

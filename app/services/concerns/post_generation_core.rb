@@ -173,38 +173,42 @@ module PostGenerationCore
 
     if has_rag
       rag_future = Concurrent::Promises.future do
-        rag_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        bundle_for_rag = ContentBundle.find(@bundle.id)
-        materialize_rag_discoveries_on(bundle_for_rag, research[:discovered_source_ids])
-        rag_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - rag_start) * 1000).round
-        { "rag_materialization" => { "duration_ms" => rag_ms, "sources" => research[:discovered_source_ids].length } }
+        ActiveRecord::Base.connection_pool.with_connection do
+          rag_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          bundle_for_rag = ContentBundle.find(@bundle.id)
+          materialize_rag_discoveries_on(bundle_for_rag, research[:discovered_source_ids])
+          rag_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - rag_start) * 1000).round
+          { "rag_materialization" => { "duration_ms" => rag_ms, "sources" => research[:discovered_source_ids].length } }
+        end
       end
     end
 
     briefing_future = Concurrent::Promises.future do
-      briefing_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      briefing_result = nil
-      begin
-        Timeout.timeout(300) do
-          briefing_service = ResearchBriefingService.new(
-            ContentBundle.find(@bundle.id),
-            research: research,
-            outline: outline,
-            associated_bundles: associated_bundles
-          )
-          briefing_result = briefing_service.generate!
+      ActiveRecord::Base.connection_pool.with_connection do
+        briefing_start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        briefing_result = nil
+        begin
+          Timeout.timeout(300) do
+            briefing_service = ResearchBriefingService.new(
+              ContentBundle.find(@bundle.id),
+              research: research,
+              outline: outline,
+              associated_bundles: associated_bundles
+            )
+            briefing_result = briefing_service.generate!
+          end
+        rescue Timeout::Error => e
+          log_warn "Phase 1b: Research briefing timed out after 300s (non-fatal)"
+          Sentry.capture_exception(e, extra: { bundle_id: bundle_id, post_id: post_id }) if defined?(Sentry)
+        rescue => e
+          log_warn "Phase 1b: Research briefing failed (non-fatal): #{e.class}: #{e.message}"
+          Sentry.capture_exception(e, extra: { bundle_id: bundle_id, post_id: post_id, phase: "research_briefing" }) if defined?(Sentry)
         end
-      rescue Timeout::Error => e
-        log_warn "Phase 1b: Research briefing timed out after 300s (non-fatal)"
-        Sentry.capture_exception(e, extra: { bundle_id: bundle_id, post_id: post_id }) if defined?(Sentry)
-      rescue => e
-        log_warn "Phase 1b: Research briefing failed (non-fatal): #{e.class}: #{e.message}"
-        Sentry.capture_exception(e, extra: { bundle_id: bundle_id, post_id: post_id, phase: "research_briefing" }) if defined?(Sentry)
+        briefing_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - briefing_start) * 1000).round
+        section_count = briefing_result&.dig("sections")&.length || 0
+        log_info "Phase 1b: Research briefing generated (#{section_count} sections)" if briefing_result
+        { result: briefing_result, timing: { "phase_1b_briefing" => { "duration_ms" => briefing_ms, "sections" => section_count } } }
       end
-      briefing_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - briefing_start) * 1000).round
-      section_count = briefing_result&.dig("sections")&.length || 0
-      log_info "Phase 1b: Research briefing generated (#{section_count} sections)" if briefing_result
-      { result: briefing_result, timing: { "phase_1b_briefing" => { "duration_ms" => briefing_ms, "sections" => section_count } } }
     end
 
     # Wait for both futures. RAG errors propagate; briefing errors are already rescued inside.
@@ -507,10 +511,12 @@ module PostGenerationCore
       futures = rechunk_candidates.map do |item|
         source = item.content_source
         Concurrent::Promises.future do
-          LlmTextChunker.rechunk!(source)
-          source.summarize_if_needed!
-        rescue => e
-          Rails.logger.warn "[PostGenerationCore] Failed to rechunk rag source #{source.id}: #{e.message}"
+          ActiveRecord::Base.connection_pool.with_connection do
+            LlmTextChunker.rechunk!(source)
+            source.summarize_if_needed!
+          rescue => e
+            Rails.logger.warn "[PostGenerationCore] Failed to rechunk rag source #{source.id}: #{e.message}"
+          end
         end
       end
       futures.each { |f| f.value!(120) }  # 2 min timeout per source

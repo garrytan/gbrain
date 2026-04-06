@@ -543,164 +543,166 @@ class FactCheckService
 
     futures = capped.map do |claim|
       Concurrent::Promises.future do
-        sources = []
-        embedded_tweet_count = 0
-        exa_searched = false
-        exa_count = 0
-        exa_diag = nil
-        captain_searched = false
-        captain_count = 0
-        grok_searched = false
-        grok_count = 0
-        perplexity_searched = false
-        perplexity_count = 0
-        perplexity_citations = 0
+        ActiveRecord::Base.connection_pool.with_connection do
+          sources = []
+          embedded_tweet_count = 0
+          exa_searched = false
+          exa_count = 0
+          exa_diag = nil
+          captain_searched = false
+          captain_count = 0
+          grok_searched = false
+          grok_count = 0
+          perplexity_searched = false
+          perplexity_count = 0
+          perplexity_citations = 0
 
-        # Embedded tweet injection: URL-only matching (primary source, score: 1.0)
-        embedded_tweets.each do |tweet_url, tweet_data|
-          if claim[:existing_link_url]&.include?(tweet_url)
-            sources << { title: "@#{tweet_data[:author]}", url: tweet_url,
-                         content: tweet_data[:text], score: 1.0, source: "embedded_tweet" }
-            embedded_tweet_count += 1
-          end
-        end
-
-        # Exa search
-        if WebSearchService.available?
-          exa_searched = true
-          begin
-            exa_result = WebSearchService.search(
-              build_search_query(claim), num_results: 3, include_content: true, category: "news"
-            )
-            raw_results = exa_result[:results] || []
-            after_blocked = raw_results.reject { |r| blocked.any? { |d| r[:url]&.include?(d) } }
-            after_dedup = after_blocked.reject { |r| @existing_urls.include?(r[:url]) }
-            exa_sources = after_dedup
-              .select { |r| r[:score].to_f >= min_score }
-              .map { |r| { title: r[:title], url: r[:url], content: r[:content], score: r[:score], source: "exa" } }
-            exa_count = exa_sources.size
-            exa_diag = { raw: raw_results.size, after_blocked: after_blocked.size, after_dedup: after_dedup.size, final: exa_count }
-            sources.concat(exa_sources)
-          rescue => e
-            log "[FactCheckService] Exa search failed for '#{claim[:text].truncate(50)}': #{e.message}"
-          end
-        end
-
-        # Captain search — only for high-value factual claim categories, national outlets only
-        captain_categories = %w[attribution statistic date_timeline entity]
-        if CaptainService.available? && CaptainService.within_daily_limit? && captain_categories.include?(claim[:category].to_s)
-          captain_searched = true
-          begin
-            raw_captain_query = build_search_query(claim)
-            optimized_query = CaptainQueryOptimizer.optimize_with_llm(raw_captain_query)
-            captain_result = CaptainService.search_all(
-              optimized_query,
-              limit_per_dataset: 1,
-              caller_name: "fact_check",
-              caller_context: "post_#{@post&.id}",
-              metadata: { pre_optimization_query: raw_captain_query }
-            )
-            captain_sources = (captain_result[:results] || []).map do |r|
-              { title: r[:title], url: r[:url], content: r[:snippet], score: 0.0, source: "captain" }
+          # Embedded tweet injection: URL-only matching (primary source, score: 1.0)
+          embedded_tweets.each do |tweet_url, tweet_data|
+            if claim[:existing_link_url]&.include?(tweet_url)
+              sources << { title: "@#{tweet_data[:author]}", url: tweet_url,
+                           content: tweet_data[:text], score: 1.0, source: "embedded_tweet" }
+              embedded_tweet_count += 1
             end
-            captain_count = captain_sources.size
-            sources.concat(captain_sources)
-          rescue => e
-            log "[FactCheckService] Captain search failed for '#{claim[:text].truncate(50)}': #{e.message}"
           end
-        end
 
-        # Grok x_search: attribution claims + claims linking to x.com/twitter.com
-        # Note: Grok's 30s http timeout > 15s blast_timeout — future.value(blast_timeout) caps it.
-        if grok && (claim[:category] == "attribution" || claim[:existing_link_url]&.match?(/x\.com|twitter\.com/))
-          grok_searched = true
-          begin
-            grok_results = grok.x_search(query: build_search_query(claim))
-            grok_sources = grok_results.map { |r|
-              { title: "@#{r[:author]}", url: r[:url], content: r[:text], score: 0.0, source: "grok" }
-            }
-            grok_count = grok_sources.size
-            sources.concat(grok_sources)
-          rescue => e
-            log "[FactCheckService] Grok search failed for '#{claim[:text].truncate(50)}': #{e.message}"
-          end
-        end
-
-        # Perplexity grounded verification (all claims — cheap + fast)
-        if PerplexityService.available?
-          perplexity_searched = true
-          begin
-            ppl_result = PerplexityService.verify_claim(claim[:text], context: claim[:context_sentence])
-            if ppl_result[:answer].present?
-              citation_url = ppl_result[:citations]&.first
-              sources << { title: ppl_result[:citations]&.first || "Perplexity", url: citation_url,
-                           content: ppl_result[:answer], score: 0.9, source: "perplexity" }
-              perplexity_count = 1
-              perplexity_citations = ppl_result[:citations]&.size || 0
+          # Exa search
+          if WebSearchService.available?
+            exa_searched = true
+            begin
+              exa_result = WebSearchService.search(
+                build_search_query(claim), num_results: 3, include_content: true, category: "news"
+              )
+              raw_results = exa_result[:results] || []
+              after_blocked = raw_results.reject { |r| blocked.any? { |d| r[:url]&.include?(d) } }
+              after_dedup = after_blocked.reject { |r| @existing_urls.include?(r[:url]) }
+              exa_sources = after_dedup
+                .select { |r| r[:score].to_f >= min_score }
+                .map { |r| { title: r[:title], url: r[:url], content: r[:content], score: r[:score], source: "exa" } }
+              exa_count = exa_sources.size
+              exa_diag = { raw: raw_results.size, after_blocked: after_blocked.size, after_dedup: after_dedup.size, final: exa_count }
+              sources.concat(exa_sources)
+            rescue => e
+              log "[FactCheckService] Exa search failed for '#{claim[:text].truncate(50)}': #{e.message}"
             end
-          rescue => e
-            log "[FactCheckService] Perplexity failed for '#{claim[:text].truncate(50)}': #{e.message}"
           end
-        end
 
-        # Bundle source cross-reference (local, no API — searches primary + associated bundles)
-        if @post&.all_bundles&.any?
-          begin
-            bundle_sources = search_bundle_sources(claim)
-            sources.concat(bundle_sources)
-          rescue => e
-            log "[FactCheckService] Bundle cross-ref failed for '#{claim[:text].truncate(50)}': #{e.message}"
-          end
-        end
-
-        # Cross-article consistency check (local DB, no API)
-        # Only for claims with specific numbers/dates/percentages to bound cost
-        if @post && claim[:text].match?(SPECIFICS_PATTERN)
-          begin
-            cross_sources = search_cross_article_evidence(claim)
-            sources.concat(cross_sources)
-          rescue => e
-            log "[FactCheckService] Cross-article search failed for '#{claim[:text].truncate(50)}': #{e.message}"
-          end
-        end
-
-        # Link validation for claims with existing links
-        # x.com/twitter.com status URLs: check local XPost DB first, then X API (HEAD returns 403)
-        # All other URLs: LinkValidatorService HEAD request
-        link_status = nil
-        if claim[:has_existing_link] && claim[:existing_link_url].present?
-          begin
-            tweet_id = XPost.extract_tweet_id(claim[:existing_link_url])
-            if tweet_id
-              xpost = XPost.find_by(tweet_id: tweet_id)
-              xpost ||= XPost.retrieve(tweet_id) rescue nil
-              link_status = xpost ? { reachable: true, status: 200 } : { reachable: false, status: 404 }
-            else
-              validation = LinkValidatorService.validate([claim[:existing_link_url]])
-              link_status = validation[claim[:existing_link_url]]
+          # Captain search — only for high-value factual claim categories, national outlets only
+          captain_categories = %w[attribution statistic date_timeline entity]
+          if CaptainService.available? && CaptainService.within_daily_limit? && captain_categories.include?(claim[:category].to_s)
+            captain_searched = true
+            begin
+              raw_captain_query = build_search_query(claim)
+              optimized_query = CaptainQueryOptimizer.optimize_with_llm(raw_captain_query)
+              captain_result = CaptainService.search_all(
+                optimized_query,
+                limit_per_dataset: 1,
+                caller_name: "fact_check",
+                caller_context: "post_#{@post&.id}",
+                metadata: { pre_optimization_query: raw_captain_query }
+              )
+              captain_sources = (captain_result[:results] || []).map do |r|
+                { title: r[:title], url: r[:url], content: r[:snippet], score: 0.0, source: "captain" }
+              end
+              captain_count = captain_sources.size
+              sources.concat(captain_sources)
+            rescue => e
+              log "[FactCheckService] Captain search failed for '#{claim[:text].truncate(50)}': #{e.message}"
             end
-          rescue => e
-            log "[FactCheckService] Link validation failed: #{e.message}"
           end
+
+          # Grok x_search: attribution claims + claims linking to x.com/twitter.com
+          # Note: Grok's 30s http timeout > 15s blast_timeout — future.value(blast_timeout) caps it.
+          if grok && (claim[:category] == "attribution" || claim[:existing_link_url]&.match?(/x\.com|twitter\.com/))
+            grok_searched = true
+            begin
+              grok_results = grok.x_search(query: build_search_query(claim))
+              grok_sources = grok_results.map { |r|
+                { title: "@#{r[:author]}", url: r[:url], content: r[:text], score: 0.0, source: "grok" }
+              }
+              grok_count = grok_sources.size
+              sources.concat(grok_sources)
+            rescue => e
+              log "[FactCheckService] Grok search failed for '#{claim[:text].truncate(50)}': #{e.message}"
+            end
+          end
+
+          # Perplexity grounded verification (all claims — cheap + fast)
+          if PerplexityService.available?
+            perplexity_searched = true
+            begin
+              ppl_result = PerplexityService.verify_claim(claim[:text], context: claim[:context_sentence])
+              if ppl_result[:answer].present?
+                citation_url = ppl_result[:citations]&.first
+                sources << { title: ppl_result[:citations]&.first || "Perplexity", url: citation_url,
+                             content: ppl_result[:answer], score: 0.9, source: "perplexity" }
+                perplexity_count = 1
+                perplexity_citations = ppl_result[:citations]&.size || 0
+              end
+            rescue => e
+              log "[FactCheckService] Perplexity failed for '#{claim[:text].truncate(50)}': #{e.message}"
+            end
+          end
+
+          # Bundle source cross-reference (local, no API — searches primary + associated bundles)
+          if @post&.all_bundles&.any?
+            begin
+              bundle_sources = search_bundle_sources(claim)
+              sources.concat(bundle_sources)
+            rescue => e
+              log "[FactCheckService] Bundle cross-ref failed for '#{claim[:text].truncate(50)}': #{e.message}"
+            end
+          end
+
+          # Cross-article consistency check (local DB, no API)
+          # Only for claims with specific numbers/dates/percentages to bound cost
+          if @post && claim[:text].match?(SPECIFICS_PATTERN)
+            begin
+              cross_sources = search_cross_article_evidence(claim)
+              sources.concat(cross_sources)
+            rescue => e
+              log "[FactCheckService] Cross-article search failed for '#{claim[:text].truncate(50)}': #{e.message}"
+            end
+          end
+
+          # Link validation for claims with existing links
+          # x.com/twitter.com status URLs: check local XPost DB first, then X API (HEAD returns 403)
+          # All other URLs: LinkValidatorService HEAD request
+          link_status = nil
+          if claim[:has_existing_link] && claim[:existing_link_url].present?
+            begin
+              tweet_id = XPost.extract_tweet_id(claim[:existing_link_url])
+              if tweet_id
+                xpost = XPost.find_by(tweet_id: tweet_id)
+                xpost ||= XPost.retrieve(tweet_id) rescue nil
+                link_status = xpost ? { reachable: true, status: 200 } : { reachable: false, status: 404 }
+              else
+                validation = LinkValidatorService.validate([claim[:existing_link_url]])
+                link_status = validation[claim[:existing_link_url]]
+              end
+            rescue => e
+              log "[FactCheckService] Link validation failed: #{e.message}"
+            end
+          end
+
+          perplexity_log = { "searched" => perplexity_searched, "results" => perplexity_count, "citations" => perplexity_citations }
+          if perplexity_searched && ppl_result && ppl_result[:answer].present?
+            perplexity_log["answer_preview"] = ppl_result[:answer].truncate(500)
+          end
+
+          claim_logs << {
+            "claim_id" => claim[:id], "claim_text" => claim[:text].truncate(100),
+            "embedded_tweet" => { "matched" => embedded_tweet_count },
+            "exa" => { "searched" => exa_searched, "results" => exa_count }.merge(exa_diag ? { "diag" => exa_diag } : {}),
+            "captain" => { "searched" => captain_searched, "results" => captain_count },
+            "grok" => { "searched" => grok_searched, "results" => grok_count },
+            "perplexity" => perplexity_log,
+            "link_validation" => link_status.present? ? "checked" : "skipped",
+            "total_sources" => sources.size
+          }
+
+          [claim[:id], { sources: sources, link_status: link_status }]
         end
-
-        perplexity_log = { "searched" => perplexity_searched, "results" => perplexity_count, "citations" => perplexity_citations }
-        if perplexity_searched && ppl_result && ppl_result[:answer].present?
-          perplexity_log["answer_preview"] = ppl_result[:answer].truncate(500)
-        end
-
-        claim_logs << {
-          "claim_id" => claim[:id], "claim_text" => claim[:text].truncate(100),
-          "embedded_tweet" => { "matched" => embedded_tweet_count },
-          "exa" => { "searched" => exa_searched, "results" => exa_count }.merge(exa_diag ? { "diag" => exa_diag } : {}),
-          "captain" => { "searched" => captain_searched, "results" => captain_count },
-          "grok" => { "searched" => grok_searched, "results" => grok_count },
-          "perplexity" => perplexity_log,
-          "link_validation" => link_status.present? ? "checked" : "skipped",
-          "total_sources" => sources.size
-        }
-
-        [claim[:id], { sources: sources, link_status: link_status }]
       end
     end
 

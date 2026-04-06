@@ -47,15 +47,19 @@ class LlmTextChunker
     end
 
     # Destroy existing chunks and re-chunk with LLM-guided boundaries.
-    # Wraps in transaction: if embedding fails, old chunks are preserved.
+    # External API calls (Haiku + embedding) run OUTSIDE the transaction
+    # so PgBouncer backends aren't pinned during long HTTP round-trips.
+    # The transaction only covers the fast DB swap (destroy old + create new).
     def rechunk!(source)
       return if source.raw_content.blank?
 
+      # External calls outside transaction — no PgBouncer backend pinned
+      chunks = chunk(source.raw_content)
+      embeddings = EmbeddingService.embed_batch(chunks)
+
+      # Fast DB-only transaction: swap old chunks for new
       ActiveRecord::Base.transaction do
         source.content_chunks.destroy_all
-
-        chunks = chunk(source.raw_content)
-        embeddings = EmbeddingService.embed_batch(chunks)
 
         chunks.each_with_index do |chunk_text, i|
           source.content_chunks.create!(

@@ -220,4 +220,66 @@ class LlmTextChunkerTest < ActiveSupport::TestCase
     result = LlmTextChunker.send(:merge_at_splits, candidates, [1, 3])
     assert_equal ["a", "bc", "de"], result
   end
+
+  # ─────────────────────────────────────────────────────────
+  # rechunk! tests
+  # ─────────────────────────────────────────────────────────
+
+  test "rechunk! replaces old chunks with new LLM-guided chunks" do
+    source = content_sources(:unscored_article)
+    source.update!(raw_content: "Topic A details. " * 20 + "Topic B details. " * 20)
+
+    # Seed an old chunk that should be destroyed
+    source.content_chunks.create!(chunk_text: "old chunk", chunk_position: 0, token_count: 2)
+    assert_equal 1, source.content_chunks.count
+
+    stub_chunks = ["chunk one", "chunk two"]
+    stub_embeddings = [[0.1] * 1536, [0.2] * 1536]
+
+    LlmTextChunker.stubs(:chunk).returns(stub_chunks)
+    EmbeddingService.stubs(:embed_batch).returns(stub_embeddings)
+
+    LlmTextChunker.rechunk!(source)
+
+    source.reload
+    assert_equal 2, source.content_chunks.count
+    assert_equal "chunk one", source.content_chunks.find_by(chunk_position: 0).chunk_text
+    assert_equal "chunk two", source.content_chunks.find_by(chunk_position: 1).chunk_text
+    assert source.content_chunks.all? { |c| c.embedded_at.present? }
+  end
+
+  test "rechunk! preserves old chunks when chunking fails" do
+    source = content_sources(:unscored_article)
+    source.update!(raw_content: "Some content here. " * 20)
+
+    source.content_chunks.create!(chunk_text: "old chunk", chunk_position: 0, token_count: 2)
+    assert_equal 1, source.content_chunks.count
+
+    LlmTextChunker.stubs(:chunk).raises(RuntimeError, "Haiku API down")
+
+    assert_raises(RuntimeError) { LlmTextChunker.rechunk!(source) }
+
+    source.reload
+    assert_equal 1, source.content_chunks.count
+    assert_equal "old chunk", source.content_chunks.first.chunk_text
+  end
+
+  test "rechunk! preserves old chunks when embedding fails" do
+    source = content_sources(:unscored_article)
+    source.update!(raw_content: "Some content here. " * 20)
+
+    # Seed old chunks
+    source.content_chunks.create!(chunk_text: "old chunk", chunk_position: 0, token_count: 2)
+    assert_equal 1, source.content_chunks.count
+
+    LlmTextChunker.stubs(:chunk).returns(["new chunk"])
+    EmbeddingService.stubs(:embed_batch).raises(RuntimeError, "Embedding API down")
+
+    assert_raises(RuntimeError) { LlmTextChunker.rechunk!(source) }
+
+    # Old chunks are preserved because the transaction (which destroys them) never ran
+    source.reload
+    assert_equal 1, source.content_chunks.count
+    assert_equal "old chunk", source.content_chunks.first.chunk_text
+  end
 end
