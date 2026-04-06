@@ -4,6 +4,25 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.2.0] - 2026-04-05
+
+### Added
+- Voter guide scraper: imports endorsements from external orgs (GrowSF, Blueprint SF, Thrive LA, Vibrant LA) via Firecrawl + Haiku extraction with fuzzy candidate matching
+- AI race briefing service: per-race summaries via Sonnet with candidate recommendation, factoring in bios, Vote Smart ratings, and external endorsements
+- Org endorsement comparison grid on admin election race cards with clickable source links for verification
+- Auto-chain on approval: approving a race triggers enrichment + voter guide import as parallel SolidQueue jobs, both chain to race briefing generation
+- Race-level GL endorsement control with atomic transaction (one pick per race, DB-enforced via partial unique index)
+- AI candidate recommendation displayed below race summary
+- 3 cron backup jobs: daily auto-enrich, weekly voter guide re-import, daily stale briefing regeneration
+- Bay Area + LA County municipal jurisdictions seeded for expanded election discovery coverage
+- Concurrency limits on VoterGuideImportJob and RaceBriefingJob (prevents duplicate job storms)
+
+### Fixed
+- NULL guard on Organization.with_voter_guides scope (prevented crash on prod)
+- Row lock on endorsement writes (prevented concurrent data loss)
+- URL scheme validation on source links (XSS defense-in-depth)
+- Time.zone.parse for timezone-safe freshness checks
+
 ## [1.29.1.0] - 2026-04-05
 
 ### Fixed

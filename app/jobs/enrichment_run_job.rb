@@ -30,7 +30,11 @@ class EnrichmentRunJob < ApplicationJob
       enrich_candidacy(candidacy, service)
     end
 
-    @run.mark_ready_for_review! if @run.reload.generation_complete?
+    if @run.reload.generation_complete?
+      @run.mark_ready_for_review!
+      # Chain: generate race briefings with enriched bio data
+      RaceBriefingJob.perform_later(@run.election_id, force: true)
+    end
   end
 
   private

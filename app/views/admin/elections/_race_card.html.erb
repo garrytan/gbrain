@@ -25,7 +25,107 @@
   </summary>
 
   <div>
-    <% race.candidacies.sort_by { |c| [c.gl_endorsement_endorsed? ? 0 : 1, c.person.name] }.each do |candidacy| %>
+    <% if race.ai_briefing.present? %>
+      <div style="padding: 12px; background: #f0f4ff; border-bottom: 1px solid #dde3f0;">
+        <% if race.ai_briefing["summary"].present? %>
+          <div style="font-size: 13px; color: #374151; line-height: 1.5; margin-bottom: 6px;">
+            <strong style="color: #4338ca;">AI Summary:</strong> <%= race.ai_briefing["summary"] %>
+          </div>
+        <% end %>
+        <% recommended = race.ai_briefing["recommended_candidate"] %>
+        <div style="font-size: 13px; margin-bottom: 8px;">
+          <strong style="color: #4338ca;">AI Recommendation:</strong>
+          <% if recommended.present? %>
+            <span style="color: #2E7D32; font-weight: 600;"><%= recommended %></span>
+          <% else %>
+            <span style="color: #9ca3af;">No clear pick</span>
+          <% end %>
+        </div>
+        <% org_positions = race.ai_briefing["org_positions"] || [] %>
+        <% if org_positions.any? %>
+          <%
+            # Build grid: orgs as columns, candidates as rows
+            org_names = org_positions.map { |p| p["org_name"] }.uniq
+            active_candidacies = race.candidacies.sort_by { |c| [c.gl_endorsement_endorsed? ? 0 : 1, c.person.name] }
+          %>
+          <table style="font-size: 12px; width: 100%; border-collapse: collapse;">
+            <thead>
+              <tr>
+                <th style="text-align: left; padding: 4px 8px; color: #6b7280; font-weight: 500;"></th>
+                <% org_names.each do |org_name| %>
+                  <th style="text-align: center; padding: 4px 6px; color: #6b7280; font-weight: 500; white-space: nowrap;"><%= org_name %></th>
+                <% end %>
+              </tr>
+            </thead>
+            <tbody>
+              <% active_candidacies.each do |candidacy| %>
+                <tr>
+                  <td style="padding: 3px 8px; font-weight: 500;"><%= candidacy.person.name %></td>
+                  <% org_names.each do |org_name| %>
+                    <%
+                      # Did this org endorse THIS candidate?
+                      is_endorsed = org_positions.any? { |p| p["org_name"] == org_name && p["candidate_name"] == candidacy.person.name && p["position"] == "endorsed" }
+                      # Did this org endorse ANYONE in this race?
+                      org_has_pick = org_positions.any? { |p| p["org_name"] == org_name && p["position"] == "endorsed" }
+                      # Source URL from the candidacy's endorsement data
+                      endorsement_entry = candidacy.endorsements&.find { |e| e["org_name"] == org_name }
+                      source_url = endorsement_entry&.dig("source_url")
+                      # Also check the endorsed candidate's source_url for "not endorsed" rows
+                      source_url ||= begin
+                        endorsed_pos = org_positions.find { |p| p["org_name"] == org_name && p["position"] == "endorsed" }
+                        if endorsed_pos
+                          endorsed_candidacy = active_candidacies.find { |c| c.person.name == endorsed_pos["candidate_name"] }
+                          endorsed_candidacy&.endorsements&.find { |e| e["org_name"] == org_name }&.dig("source_url")
+                        end
+                      end
+                    %>
+                    <td style="text-align: center; padding: 3px 6px; font-size: 11px; white-space: nowrap;">
+                      <% if is_endorsed %>
+                        &#x2705; <% if source_url.present? && source_url.start_with?("http") %><a href="<%= source_url %>" target="_blank" rel="noopener noreferrer" style="color: #6b7280; font-size: 10px;">source</a><% end %>
+                      <% elsif org_has_pick %>
+                        &#x274C;
+                      <% else %>
+                        &mdash;
+                      <% end %>
+                    </td>
+                  <% end %>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+          <div style="font-size: 10px; color: #9ca3af; margin-top: 4px;">
+            &#x2705; Endorsed &nbsp; &#x274C; Not endorsed &nbsp; &mdash; No data on this race
+            <% if race.ai_briefing["generated_at"].present? %>
+              &nbsp;&middot;&nbsp; Generated <%= time_ago_in_words(Time.zone.parse(race.ai_briefing["generated_at"])) %> ago
+            <% end %>
+          </div>
+        <% end %>
+      </div>
+    <% end %>
+
+    <%# GL Endorsement — one pick per race %>
+    <% sorted_candidacies = race.candidacies.sort_by { |c| [c.gl_endorsement_endorsed? ? 0 : 1, c.person.name] } %>
+    <% if sorted_candidacies.any? %>
+      <% endorsed = race.endorsed_candidate %>
+      <div style="padding: 12px; border-bottom: 1px solid var(--fog);">
+        <%= form_with url: set_endorsement_admin_election_race_path(election, race), method: :post do |f| %>
+          <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
+            <label style="font-size: 12px; font-weight: 600; color: var(--hills); white-space: nowrap;">GL Endorsement:</label>
+            <select name="endorsed_candidacy_id" class="form-input" style="max-width: 220px; font-size: 13px; padding: 4px 8px; font-weight: 500; color: <%= endorsed ? '#2E7D32' : 'var(--hills)' %>;">
+              <option value="" <%= "selected" unless endorsed %>>No Endorsement</option>
+              <% sorted_candidacies.each do |c| %>
+                <option value="<%= c.id %>" <%= "selected" if endorsed&.id == c.id %>><%= c.person.name %></option>
+              <% end %>
+            </select>
+            <%= f.submit "Save", class: "btn btn-primary", style: "font-size: 12px; padding: 4px 14px;" %>
+          </div>
+          <textarea name="gl_reasoning" rows="3" class="form-input" style="width: 100%; font-size: 13px; padding: 8px; resize: vertical; background: white;" placeholder="Why we endorse this candidate (3-4 sentences)..."><%= endorsed&.gl_reasoning %></textarea>
+        <% end %>
+      </div>
+    <% end %>
+
+    <%# Candidate detail rows (bio, Vote Smart, etc.) %>
+    <% sorted_candidacies.each do |candidacy| %>
       <%= render "admin/elections/candidacy_row", candidacy: candidacy, election: election %>
     <% end %>
     <% if race.candidacies.empty? %>

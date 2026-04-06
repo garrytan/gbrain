@@ -16,7 +16,12 @@ class Admin::BackgroundRunPresenter
     when ProcessingRun then ForProcessingRun
     when DigestRun then ForDigestRun
     when EventEmailRun then ForEventEmailRun
-    when EnrichmentRun then ForEnrichmentRun
+    when EnrichmentRun
+      case record.run_type
+      when "voter_guide_import" then ForVoterGuideImportRun
+      when "race_briefing" then ForRaceBriefingRun
+      else ForEnrichmentRun
+      end
     when CrawlRun then ForCrawlRun
     when VoiceLabRun then ForVoiceLabRun
     end
@@ -232,6 +237,80 @@ class Admin::BackgroundRunPresenter
 
     def started_at
       run.started_at || run.created_at
+    end
+  end
+
+  class ForVoterGuideImportRun < self
+    def type_label = "Voter Guide Import"
+    def type_badge = "badge-amber"
+
+    def progress_pct
+      return 0 if run.total_count.to_i.zero?
+      ((run.generated_count.to_i + run.skipped_count.to_i).to_f / run.total_count * 100).round
+    end
+
+    def progress_label
+      results = run.results || {}
+      imported = results["imported"].to_i
+      unmatched = results["unmatched"].to_i
+      errors = results["errors"]&.size || 0
+      parts = ["#{imported} imported"]
+      parts << "#{unmatched} unmatched" if unmatched > 0
+      parts << "#{errors} errors" if errors > 0
+      parts.join(", ")
+    end
+
+    def context_label
+      election = run.election
+      return "-" unless election
+      election.name.to_s.truncate(40)
+    end
+
+    def duration_display
+      return nil unless run.generation_started_at
+      end_time = run.generation_completed_at || Time.current
+      format_seconds(end_time - run.generation_started_at)
+    end
+
+    def started_at
+      run.generation_started_at || run.created_at
+    end
+  end
+
+  class ForRaceBriefingRun < self
+    def type_label = "Race Briefing"
+    def type_badge = "badge-purple"
+
+    def progress_pct
+      return 0 if run.total_count.to_i.zero?
+      ((run.generated_count.to_i + run.skipped_count.to_i).to_f / run.total_count * 100).round
+    end
+
+    def progress_label
+      results = run.results || {}
+      generated = results["generated"].to_i
+      skipped = results["skipped"].to_i
+      errors = results["errors"]&.size || 0
+      parts = ["#{generated} generated"]
+      parts << "#{skipped} skipped" if skipped > 0
+      parts << "#{errors} errors" if errors > 0
+      parts.join(", ")
+    end
+
+    def context_label
+      election = run.election
+      return "-" unless election
+      election.name.to_s.truncate(40)
+    end
+
+    def duration_display
+      return nil unless run.generation_started_at
+      end_time = run.generation_completed_at || Time.current
+      format_seconds(end_time - run.generation_started_at)
+    end
+
+    def started_at
+      run.generation_started_at || run.created_at
     end
   end
 

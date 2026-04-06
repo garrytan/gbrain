@@ -76,8 +76,9 @@ class Admin::ElectionsControllerTest < ActionDispatch::IntegrationTest
   test "show displays endorsement status" do
     get admin_election_path(@election)
     assert_response :success
-    assert_match "Endorsed", response.body
-    assert_match "Not Endorsed", response.body
+    # Race-level endorsement dropdown shows "No Endorsement" + candidate names
+    assert_match "GL Endorsement", response.body
+    assert_match "No Endorsement", response.body
   end
 
   test "show renders election with no races" do

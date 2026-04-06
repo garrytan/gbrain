@@ -23,27 +23,6 @@
 
   <div class="election-show-form" style="margin-top: 8px; padding: 12px; background: var(--fog); border-radius: 4px;">
     <%= form_with model: candidacy, url: admin_election_candidacy_path(election, candidacy), method: :patch do |f| %>
-      <%# GL Endorsement %>
-      <div style="margin-bottom: 10px;">
-        <label class="form-label">GL Endorsement</label>
-        <% color = case candidacy.gl_endorsement
-           when "endorsed" then "#2E7D32"
-           when "not_endorsed" then "#C62828"
-           else "var(--hills)"
-           end %>
-        <select name="candidacy[gl_endorsement]" data-auto-submit class="form-input" style="max-width: 200px; font-weight: 500; color: <%= color %>;">
-          <option value="no_position" <%= "selected" if candidacy.gl_endorsement_no_position? %>>No Position</option>
-          <option value="endorsed" <%= "selected" if candidacy.gl_endorsement_endorsed? %>>Endorsed</option>
-          <option value="not_endorsed" <%= "selected" if candidacy.gl_endorsement_not_endorsed? %>>Not Endorsed</option>
-        </select>
-      </div>
-
-      <%# GL Reasoning %>
-      <div style="margin-bottom: 10px;">
-        <label class="form-label">GL Reasoning</label>
-        <textarea name="candidacy[gl_reasoning]" rows="2" class="form-input" style="resize: vertical;"><%= candidacy.gl_reasoning %></textarea>
-      </div>
-
       <%# Bio %>
       <div style="margin-bottom: 10px;">
         <label class="form-label">Bio</label>

@@ -160,6 +160,24 @@ production: &production_jobs
     queue: low
     schedule: "0 10 */3 * *"  # 2am PT = 10:00 UTC, every 3 days
 
+  # Auto-enrich candidates in verified races missing bios - daily at 2am PT
+  election_auto_enrich:
+    class: ElectionAutoEnrichJob
+    queue: low
+    schedule: "0 10 * * *"  # 2am PT = 10:00 UTC
+
+  # Voter guide import - re-scrape endorsements weekly, Monday 1am PT
+  voter_guide_import:
+    class: VoterGuideImportCronJob
+    queue: low
+    schedule: "0 9 * * 1"  # Monday 1am PT = 09:00 UTC
+
+  # Race briefing regeneration - daily at 3am PT
+  race_briefing_generation:
+    class: RaceBriefingCronJob
+    queue: low
+    schedule: "0 11 * * *"  # 3am PT = 11:00 UTC
+
   # Race change monitor - detect candidate withdrawals/entries via Exa news search
   race_change_monitor:
     class: RaceChangeMonitorJob

@@ -111,7 +111,23 @@ class Admin::ElectionsController < Admin::BaseController
     race_count = @election.races.pending_review.update_all(verified: true)
     measure_count = @election.ballot_measures.pending_review.update_all(verified: true)
 
-    flash[:notice] = "Approved #{race_count} races and #{measure_count} measures."
+    # Auto-enrich all unenriched candidates across just-approved races
+    # Skip if an enrichment run is already active for this election
+    unless @election.enrichment_runs.where(status: %w[pending generating]).exists?
+      unenriched = @election.candidacies.joins(:race)
+        .where(races: { verified: true }, bio: nil)
+        .where(bio_status: [nil, "failed"])
+      if unenriched.any?
+        run = @election.enrichment_runs.create!(status: "pending", total_count: unenriched.size)
+        unenriched.update_all(enrichment_run_id: run.id, bio_status: "pending")
+        EnrichmentRunJob.perform_later(run.id)
+      end
+    end
+
+    # Auto-import voter guide endorsements
+    VoterGuideImportJob.perform_later(@election.id)
+
+    flash[:notice] = "Approved #{race_count} races and #{measure_count} measures. Enrichment and voter guide import started."
     redirect_to admin_election_path(@election)
   end
 

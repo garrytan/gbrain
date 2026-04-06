@@ -1485,5 +1485,8 @@ Quick ref: `bin/rails election_data:discover`, `bin/rails election_fixtures:chec
 - `bin/rails election_data:deduplicate` — Run post-discovery deduplication on election data. Optional: `ELECTION_ID=57`, `VERBOSE=1`.
 - `bin/rails election_data:monitor_changes` — Scan Exa news for candidate withdrawals/new entries in tracked races. Optional: `ELECTION_ID=57`.
 - `bin/rails election_data:status` — Show election data counts, API config, discovery status.
+- `bin/rails voter_guides:import[ELECTION_ID]` — Scrape voter guide pages for all tracked orgs, extract endorsements, match to candidacies. Orgs need `voter_guide_urls` set.
+- `bin/rails voter_guides:import_org[ELECTION_ID,ORG_ID]` — Import endorsements from a single org.
+- `bin/rails voter_guides:generate_briefings[ELECTION_ID]` — Generate AI race briefings (summary + org endorsement grid) for verified races. Optional: `FORCE=1` to regenerate fresh briefings.
 - `bin/rails ocd_ids:backfill_all` — Backfill OCD IDs for users (from Cicero districts), races, and ballot measures.
 - `bin/rails users:backfill_cicero_districts` — Re-lookup Cicero districts for users with coordinates but partial/missing data. Optional: `LIMIT=N`.

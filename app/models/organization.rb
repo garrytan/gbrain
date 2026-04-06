@@ -16,6 +16,9 @@ class Organization < ApplicationRecord
   # region: string (nullable).
   # slug: string.
   # url_patterns: jsonb (nullable).
+  # voter_guide_urls: jsonb (nullable).
+  #   Array of voter guide URL strings. NULL = not tracked. [] = tracked, no guides yet.
+  #   Scraped by VoterGuideScraperService to extract endorsement data.
   # website_url: string (nullable).
 
   GARRYS_LIST_SLUG = "garrys-list".freeze
@@ -29,7 +32,7 @@ class Organization < ApplicationRecord
 
   has_neighbors :profile_embedding
 
-  REGIONS = %w[sf bay_area california national].freeze
+  REGIONS = %w[sf bay_area la_county california national].freeze
   GROUP_TYPES = %w[advocacy pac nonprofit party_club coalition].freeze
 
   # Memoizes the org ID to avoid repeated slug lookups while keeping
@@ -66,6 +69,7 @@ class Organization < ApplicationRecord
   scope :weak_allies, -> { where("gl_affinity_score >= 25 AND gl_affinity_score < 50") }
   scope :neutral, -> { where("gl_affinity_score >= 0 AND gl_affinity_score < 25") }
   scope :by_affinity, -> { order(gl_affinity_score: :desc) }
+  scope :with_voter_guides, -> { where("voter_guide_urls IS NOT NULL AND jsonb_array_length(voter_guide_urls) > 0") }
 
   before_validation :generate_slug, if: -> { slug.blank? && name.present? }
   after_save :generate_embedding, if: :saved_change_to_description?

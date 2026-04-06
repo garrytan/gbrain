@@ -56,6 +56,11 @@ class Admin::RacesController < Admin::BaseController
     @race = @election.races.find(params[:id])
     @race.update!(verified: true)
 
+    # Auto-enrich unenriched candidates
+    auto_enrich_race(@race)
+    # Auto-import voter guide endorsements
+    VoterGuideImportJob.perform_later(@election.id)
+
     respond_to do |format|
       format.turbo_stream do
         races = @election.races.verified.includes(candidacies: :person).order(:name)
@@ -90,6 +95,53 @@ class Admin::RacesController < Admin::BaseController
       end
     end
   end
+
+  def set_endorsement
+    @election = Election.find(params[:election_id])
+    @race = @election.races.find(params[:id])
+    candidacy_id = params[:endorsed_candidacy_id].presence
+    reasoning = params[:gl_reasoning].presence
+
+    ActiveRecord::Base.transaction do
+      # Reset all candidacies in this race
+      @race.candidacies.update_all(gl_endorsement: :no_position, gl_reasoning: nil)
+
+      # Set the endorsed candidate if one was picked
+      if candidacy_id
+        candidacy = @race.candidacies.find(candidacy_id)
+        candidacy.update!(gl_endorsement: :endorsed, gl_reasoning: reasoning)
+      end
+    end
+
+    respond_to do |format|
+      format.turbo_stream do
+        render turbo_stream: turbo_stream.replace("race_#{@race.id}",
+          partial: "admin/elections/race_card",
+          locals: { race: @race.reload, election: @election })
+      end
+      format.html { redirect_to admin_election_path(@election), notice: "Endorsement updated." }
+    end
+  rescue ActiveRecord::RecordNotFound
+    redirect_to admin_election_path(@election), alert: "Candidate not found."
+  rescue ActiveRecord::RecordNotUnique
+    redirect_to admin_election_path(@election), alert: "Endorsement conflict — please try again."
+  end
+
+  private
+
+  def auto_enrich_race(race)
+    # Skip if an enrichment run is already active for this election
+    return if race.election.enrichment_runs.where(status: %w[pending generating]).exists?
+
+    unenriched = race.candidacies.where(bio: nil).where(bio_status: [nil, "failed"])
+    return if unenriched.empty?
+
+    run = race.election.enrichment_runs.create!(status: "pending", total_count: unenriched.size)
+    unenriched.update_all(enrichment_run_id: run.id, bio_status: "pending")
+    EnrichmentRunJob.perform_later(run.id)
+  end
+
+  public
 
   def destroy
     @election = Election.find(params[:election_id])

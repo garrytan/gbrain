@@ -23,6 +23,8 @@ class Race < ApplicationRecord
   # ballotpedia_url: string (nullable).
   # data_sources: jsonb (nullable).
   # ocd_id: string (nullable).
+  # ai_briefing: jsonb (nullable).
+  #   {summary: "race overview", org_positions: [{org_name, org_id, position, candidate_name}], generated_at: "ISO8601"}
 
   include MultiSourceEnrichable
   include Deduplicatable
