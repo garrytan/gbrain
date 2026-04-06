@@ -127,5 +127,3 @@ gem "sentry-ruby", "~> 6.5"
 gem "sentry-rails", "~> 6.5"
 
 gem "mission_control-jobs", "~> 1.1"
-gem "sitepress-rails", github: "sitepress/sitepress", branch: "multi-site-path-prefix", glob: "sitepress-rails/*.gemspec"
-gem "markdown-rails"
