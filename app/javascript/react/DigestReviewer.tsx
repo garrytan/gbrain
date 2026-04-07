@@ -1274,6 +1274,7 @@ function DigestReviewer({
           onChange={setDigestFilter}
           tabs={[
             { key: 'to_review', label: 'To Review' },
+            { key: 'failed', label: 'Failed' },
             { key: 'skipped', label: 'Skipped' },
             { key: 'sent', label: 'Sent' },
             { key: 'all', label: 'All' },

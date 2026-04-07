@@ -45,12 +45,15 @@ class DigestWriterService
       membership_status: context[:user_context][:membership_status]
     )
 
-    # Call LLM via shared concern
+    # Call LLM via shared concern — pass HTTP-level timeout so the SDK
+    # aborts before the job-level Timeout.timeout (which can't interrupt
+    # native socket reads). 5s headroom for cleanup.
     result = call_email_llm(
       prompt,
       tool_name: "write_digest_email",
       expected_fields: [:subject, :body, :personal_references, :article_selections, :action_group_cta],
-      channel: :digest
+      channel: :digest,
+      request_timeout: UserEmailGenerationJob::GENERATION_TIMEOUT - 5
     )
 
     if result["error"] || result[:error]

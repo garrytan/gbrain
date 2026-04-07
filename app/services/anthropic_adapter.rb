@@ -24,8 +24,9 @@ class AnthropicAdapter
 
   attr_reader :model
 
-  def initialize(model: nil)
+  def initialize(model: nil, max_request_timeout: nil)
     @model = model || MODEL_SONNET
+    @max_request_timeout = max_request_timeout
     api_key = Rails.application.credentials.anthropic&.fetch(:api_key, nil) || ENV["ANTHROPIC_API_KEY"]
     @client = Anthropic::Client.new(api_key: api_key)
   end
@@ -37,9 +38,9 @@ class AnthropicAdapter
 
   # Select model based on channel config from constants.yml.
   # Falls back to MODEL_SONNET if channel not configured.
-  def self.for_channel(channel)
+  def self.for_channel(channel, max_request_timeout: nil)
     model = AppConstants.channel_model(channel) || MODEL_SONNET
-    new(model: model)
+    new(model: model, max_request_timeout: max_request_timeout)
   end
 
   # Create adapter for a named tier (fast/standard/full).
@@ -164,6 +165,13 @@ class AnthropicAdapter
     begin
       create_opts = { request_options: { timeout: request_timeout(params) } }
       response = @client.messages.create(**params, **create_opts)
+    rescue Anthropic::Errors::APITimeoutError => e
+      # Timeout errors are NOT retryable — retrying 3x with backoff turns an 85s
+      # timeout into a 375s hang. Fail fast so the job can mark the email failed.
+      latency_ms = ((Time.current - start_time) * 1000).round
+      Rails.logger.error("AnthropicAdapter timeout after #{latency_ms}ms: #{e.message}")
+      track_api_usage(duration_ms: latency_ms, status: "error", error_class: e.class.name)
+      raise
     rescue Anthropic::Errors::RateLimitError, Anthropic::Errors::InternalServerError, Anthropic::Errors::APIConnectionError => e
       retries += 1
       if retries <= effective_max_retries
@@ -312,8 +320,13 @@ class AnthropicAdapter
           metadata[:latency_ms] = ((Time.current - start_time) * 1000).round
         end
       end
+    rescue Anthropic::Errors::APITimeoutError => e
+      latency_ms = ((Time.current - start_time) * 1000).round
+      Rails.logger.error("AnthropicAdapter stream timeout after #{latency_ms}ms: #{e.message}")
+      track_api_usage(duration_ms: latency_ms, status: "error", error_class: e.class.name)
+      raise
     rescue Anthropic::Errors::RateLimitError, Anthropic::Errors::InternalServerError,
-           Anthropic::Errors::APIConnectionError, Anthropic::Errors::APITimeoutError => e
+           Anthropic::Errors::APIConnectionError => e
       retries += 1
       if retries <= STREAM_MAX_RETRIES
         delay = BASE_RETRY_DELAY * (2 ** (retries - 1))
@@ -406,13 +419,14 @@ class AnthropicAdapter
   end
 
   def request_timeout(params)
-    if params[:thinking].present?
+    base = if params[:thinking].present?
       1200
     elsif params[:tools].present? && params[:max_tokens].to_i > 8192
       900
     else
       600
     end
+    @max_request_timeout ? [base, @max_request_timeout].min : base
   end
 
   def extract_thinking_blocks(response)

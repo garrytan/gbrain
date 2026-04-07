@@ -387,6 +387,43 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
     assert_equal 600, adapter.send(:request_timeout, { tools: [{ name: "t" }], max_tokens: 4096 })
   end
 
+  test "max_request_timeout caps the timeout" do
+    adapter = AnthropicAdapter.new(max_request_timeout: 85)
+    assert_equal 85, adapter.send(:request_timeout, { max_tokens: 4096 })
+    assert_equal 85, adapter.send(:request_timeout, { thinking: true }) # would be 1200 without cap
+  end
+
+  test "max_request_timeout does not increase timeout beyond base" do
+    adapter = AnthropicAdapter.new(max_request_timeout: 9999)
+    assert_equal 600, adapter.send(:request_timeout, { max_tokens: 4096 })
+  end
+
+  test "for_channel passes max_request_timeout to adapter" do
+    adapter = AnthropicAdapter.for_channel(:digest, max_request_timeout: 85)
+    assert_equal 85, adapter.send(:request_timeout, { max_tokens: 4096 })
+  end
+
+  test "single_response does not retry on APITimeoutError" do
+    adapter = AnthropicAdapter.new
+    call_count = 0
+
+    mock_messages = Object.new
+    mock_messages.define_singleton_method(:create) do |**_kwargs|
+      call_count += 1
+      raise Anthropic::Errors::APITimeoutError.new(url: nil, status: nil, body: nil, request: nil)
+    end
+
+    mock_client = Object.new
+    mock_client.define_singleton_method(:messages) { mock_messages }
+    adapter.instance_variable_set(:@client, mock_client)
+
+    assert_raises(Anthropic::Errors::APITimeoutError) do
+      adapter.send(:single_response, { max_tokens: 4096, messages: [], model: "claude-sonnet-4-6" })
+    end
+
+    assert_equal 1, call_count, "Timeout errors should not be retried"
+  end
+
   # ─────────────────────────────────────────────────────────
   # stream_response timeout + retry
   # ─────────────────────────────────────────────────────────
@@ -439,7 +476,7 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
     assert_equal "", result[:content]
   end
 
-  test "stream_response raises after STREAM_MAX_RETRIES exhausted" do
+  test "stream_response does not retry on APITimeoutError" do
     adapter = AnthropicAdapter.new
     call_count = 0
 
@@ -458,7 +495,7 @@ class AnthropicAdapterTest < ActiveSupport::TestCase
       adapter.send(:stream_response, { max_tokens: 4096, messages: [] }) { |_| }
     end
 
-    assert_equal AnthropicAdapter::STREAM_MAX_RETRIES + 1, call_count
+    assert_equal 1, call_count, "Timeout errors should not be retried"
   end
 
   test "stream_response resets state on retry" do

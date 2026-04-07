@@ -20,8 +20,8 @@ module LlmEmailWriter
   # tool_name: the tool_choice name to force
   # expected_fields: array of field names to extract from tool response
   # channel: which channel config to use for model selection (default: :digest)
-  def call_email_llm(prompt, tool_name:, expected_fields:, channel: :digest)
-    adapter = AnthropicAdapter.for_channel(channel)
+  def call_email_llm(prompt, tool_name:, expected_fields:, channel: :digest, request_timeout: nil)
+    adapter = AnthropicAdapter.for_channel(channel, max_request_timeout: request_timeout)
 
     start_time = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     full_prompt = prompt[:system] + "\n\n" + prompt[:user_message]

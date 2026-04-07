@@ -303,7 +303,7 @@ class DigestRunTest < ActiveSupport::TestCase
     run = digest_runs(:generating_run)
 
     email = user_emails(:pending_email)
-    email.update!(status: "generating", digest_run_id: run.id, updated_at: 5.minutes.ago)
+    email.update!(status: "generating", digest_run_id: run.id, updated_at: 1.minute.ago)
 
     swept = run.sweep_stale_generating_emails!
 

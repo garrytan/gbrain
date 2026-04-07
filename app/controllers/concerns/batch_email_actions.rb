@@ -22,7 +22,8 @@ module BatchEmailActions
 
     status_counts = base.group(:status).count
     counts = {
-      to_review: %w[pending generating generated approved sending].sum { |s| status_counts[s] || 0 },
+      to_review: %w[pending generating generated approved failed sending].sum { |s| status_counts[s] || 0 },
+      failed: status_counts["failed"] || 0,
       skipped: status_counts["skipped"] || 0,
       sent: status_counts["sent"] || 0,
       all: status_counts.values.sum
@@ -30,7 +31,9 @@ module BatchEmailActions
 
     scope = case params[:filter]
     when "to_review"
-      base.where(status: %w[pending generating generated approved sending])
+      base.where(status: %w[pending generating generated approved failed sending])
+    when "failed"
+      base.where(status: "failed")
     when "skipped"
       base.where(status: "skipped")
     when "sent"

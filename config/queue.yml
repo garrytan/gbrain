@@ -53,11 +53,11 @@ staging:
         - realtime
         - user_time_sensitive_and_site_critical  # transitional — drop after deploy quiesces
         - high                                    # transitional — drop after deploy quiesces
-      threads: 3
+      threads: 1
       processes: 1
       polling_interval: 0.1
     - queues: "*"
-      threads: 10
+      threads: 3   # staging DB_POOL=5 — keep threads ≤ pool to avoid ConnectionTimeoutError
       processes: 1
       polling_interval: 0.5
 
