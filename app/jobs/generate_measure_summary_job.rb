@@ -1,5 +1,5 @@
 class GenerateMeasureSummaryJob < ApplicationJob
-  queue_as :default
+  self.priority = Priority::Pipeline
 
   def perform(ballot_measure_id)
     ballot_measure = BallotMeasure.find(ballot_measure_id)

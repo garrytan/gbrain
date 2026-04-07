@@ -86,7 +86,7 @@
 
 
 
-<h2>Staging Architecture (after this PR)</h2>
+<h2>Staging Architecture (before — 4 queues)</h2>
 
 <div class="legend">
   <div class="legend-item"><div class="legend-dot" style="background: #3b82f6;"></div> Primary DB</div>
@@ -233,7 +233,145 @@
 
 <!-- ═══════════════════════════════════════ -->
 
-<h2>Production Architecture (current)</h2>
+<h2>Staging Architecture (after — 2 queues + priorities)</h2>
+
+<div class="legend">
+  <div class="legend-item"><div class="legend-dot" style="background: #3b82f6;"></div> Primary DB</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #d97706;"></div> Queue DB</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #B04A32;"></div> Active thread</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #E2DFDA;"></div> Idle</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #7c3aed;"></div> Priority level</div>
+</div>
+
+<svg viewBox="0 0 1000 540" style="width: 100%; max-width: 1000px; margin: 20px auto; display: block; overflow: visible;">
+
+  <!-- ═══ STAGING: WEB MACHINE ═══ -->
+  <rect x="20" y="10" width="200" height="140" fill="white" stroke="#2F2C27" stroke-width="3" rx="10"/>
+  <rect x="20" y="10" width="140" height="24" rx="6" ry="6" fill="#2F2C27"/>
+  <text x="28" y="27" fill="white" font-size="11" font-weight="700">WEB MACHINE</text>
+  <text x="165" y="27" fill="#9E9A94" font-size="9">Falcon</text>
+  <text x="30" y="50" fill="#6B6355" font-size="10">Serves HTTP</text>
+  <text x="30" y="68" fill="#6B6355" font-size="8" font-weight="700">POOLS</text>
+  <rect x="30" y="74" width="42" height="22" rx="3" fill="#dbeafe" stroke="#93c5fd" stroke-width="1"/>
+  <text x="35" y="89" fill="#1e40af" font-size="8" font-weight="700">Pri: 5</text>
+  <rect x="76" y="74" width="42" height="22" rx="3" fill="#fef3c7" stroke="#fcd34d" stroke-width="1"/>
+  <text x="80" y="89" fill="#92400e" font-size="8" font-weight="700">Qu: 15</text>
+  <rect x="122" y="74" width="38" height="22" rx="3" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="126" y="89" fill="#4338ca" font-size="8" font-weight="700">Ca: 2</text>
+  <rect x="164" y="74" width="38" height="22" rx="3" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1"/>
+  <text x="168" y="89" fill="#065f46" font-size="8" font-weight="700">Cb: 3</text>
+  <text x="30" y="120" fill="#6B6355" font-size="10" font-weight="600">Total: 25 connections</text>
+
+  <!-- ═══ STAGING: WORKER MACHINE ═══ -->
+  <rect x="250" y="10" width="730" height="390" fill="white" stroke="#2F2C27" stroke-width="3" rx="10"/>
+  <rect x="250" y="10" width="190" height="24" rx="6" ry="6" fill="#2F2C27"/>
+  <text x="258" y="27" fill="white" font-size="11" font-weight="700">WORKER MACHINE</text>
+  <text x="445" y="27" fill="#9E9A94" font-size="9">SolidQueue</text>
+
+  <!-- Pool 1: Critical queue (dedicated) -->
+  <text x="265" y="52" fill="#dc2626" font-size="9" font-weight="700">Pool 1: Critical (dedicated)</text>
+  <rect x="265" y="58" width="130" height="60" rx="5" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+  <rect x="275" y="66" width="24" height="24" rx="3" fill="#dc2626"/>
+  <text x="281" y="77" fill="white" font-size="7" font-weight="600">T1</text>
+  <rect x="303" y="66" width="24" height="24" rx="3" fill="#dc2626"/>
+  <text x="309" y="77" fill="white" font-size="7" font-weight="600">T2</text>
+  <rect x="331" y="66" width="24" height="24" rx="3" fill="#dc2626"/>
+  <text x="337" y="77" fill="white" font-size="7" font-weight="600">T3</text>
+  <text x="275" y="102" fill="#dc2626" font-size="7">3 threads, priority 0</text>
+  <text x="275" y="112" fill="#9E9A94" font-size="6">magic links, chat, login</text>
+
+  <!-- Pool 2: Wildcard (all queues, priority-sorted) -->
+  <text x="420" y="52" fill="#22c55e" font-size="9" font-weight="700">Pool 2: Wildcard * (priority-sorted)</text>
+  <rect x="420" y="58" width="270" height="60" rx="5" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.5"/>
+  <!-- Priority gradient blocks -->
+  <rect x="428" y="66" width="20" height="24" rx="3" fill="#7c3aed"/><text x="432" y="77" fill="white" font-size="6" font-weight="700">10</text>
+  <rect x="452" y="66" width="20" height="24" rx="3" fill="#7c3aed" opacity="0.8"/><text x="456" y="77" fill="white" font-size="6" font-weight="700">20</text>
+  <rect x="476" y="66" width="20" height="24" rx="3" fill="#7c3aed" opacity="0.6"/><text x="480" y="77" fill="white" font-size="6" font-weight="700">30</text>
+  <rect x="500" y="66" width="20" height="24" rx="3" fill="#7c3aed" opacity="0.4"/><text x="504" y="77" fill="white" font-size="6" font-weight="700">40</text>
+  <rect x="524" y="66" width="20" height="24" rx="3" fill="#7c3aed" opacity="0.4"/><text x="528" y="77" fill="white" font-size="6" font-weight="700">40</text>
+  <rect x="548" y="66" width="20" height="24" rx="3" fill="#E2DFDA"/><text x="552" y="77" fill="#9E9A94" font-size="6" font-weight="700">—</text>
+  <rect x="572" y="66" width="20" height="24" rx="3" fill="#E2DFDA"/><text x="576" y="77" fill="#9E9A94" font-size="6" font-weight="700">—</text>
+  <text x="600" y="77" fill="#6B6355" font-size="7">...</text>
+  <rect x="620" y="66" width="20" height="24" rx="3" fill="#E2DFDA"/><text x="624" y="77" fill="#9E9A94" font-size="6" font-weight="700">—</text>
+  <rect x="644" y="66" width="20" height="24" rx="3" fill="#E2DFDA"/><text x="648" y="77" fill="#9E9A94" font-size="6" font-weight="700">—</text>
+  <text x="428" y="102" fill="#22c55e" font-size="7">10 threads, dequeues by priority ASC</text>
+  <text x="428" y="112" fill="#9E9A94" font-size="6">also picks up critical queue as overflow</text>
+
+  <!-- Dispatcher -->
+  <text x="720" y="52" fill="#6B6355" font-size="9" font-weight="700">Dispatcher</text>
+  <rect x="720" y="58" width="75" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5"/>
+  <text x="728" y="78" fill="#B04A32" font-size="8">Moves jobs</text>
+  <text x="728" y="90" fill="#B04A32" font-size="8">to ready</text>
+
+  <!-- Scheduler -->
+  <text x="820" y="52" fill="#6B6355" font-size="9" font-weight="700">Scheduler</text>
+  <rect x="820" y="58" width="75" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5"/>
+  <text x="828" y="78" fill="#B04A32" font-size="8">Triggers</text>
+  <text x="828" y="90" fill="#B04A32" font-size="8">cron jobs</text>
+
+  <!-- Priority legend inside worker box -->
+  <rect x="265" y="130" width="425" height="38" rx="4" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1"/>
+  <text x="275" y="145" fill="#7c3aed" font-size="8" font-weight="700">Priority routing (lower = higher priority):</text>
+  <text x="275" y="160" fill="#6B6355" font-size="7">0: magic links, chat  |  10: welcome emails, digests  |  20: admin tools  |  30: experimental  |  40: AI/cron/bulk</text>
+
+  <!-- Connection buses -->
+  <rect x="265" y="180" width="325" height="14" rx="3" fill="#dbeafe" stroke="#3b82f6" stroke-width="1"/>
+  <text x="272" y="191" fill="#1e40af" font-size="7" font-weight="700">all worker threads → Primary DB (do the actual work)</text>
+  <rect x="265" y="200" width="630" height="14" rx="3" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+  <text x="272" y="211" fill="#92400e" font-size="7" font-weight="700">all threads + Dispatcher + Scheduler → Queue DB (find, claim, complete jobs)</text>
+
+  <!-- Connection pools row -->
+  <text x="265" y="250" fill="#6B6355" font-size="8" font-weight="700" letter-spacing="1">CONNECTION POOLS</text>
+  <line x1="265" y1="253" x2="960" y2="253" stroke="#E2DFDA" stroke-width="1"/>
+
+  <rect x="265" y="260" width="120" height="50" rx="5" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+  <text x="275" y="280" fill="#1e40af" font-size="10" font-weight="700">Primary: 5</text>
+  <text x="275" y="298" fill="#22c55e" font-size="8" font-weight="600">OK</text>
+
+  <rect x="400" y="260" width="310" height="70" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text x="410" y="280" fill="#92400e" font-size="10" font-weight="700">Queue: 15</text>
+  <rect x="415" y="290" width="120" height="18" rx="3" fill="white" stroke="#dc2626" stroke-width="1"/>
+  <text x="422" y="303" fill="#dc2626" font-size="8" font-weight="600">critical (3 threads)</text>
+  <rect x="542" y="290" width="150" height="18" rx="3" fill="white" stroke="#22c55e" stroke-width="1"/>
+  <text x="549" y="303" fill="#22c55e" font-size="8" font-weight="600">wildcard * (10 threads)</text>
+  <text x="410" y="325" fill="#22c55e" font-size="8" font-weight="700">SolidQueue needs 13 conns. Pool is 15. ✅</text>
+
+  <rect x="730" y="260" width="60" height="50" rx="5" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="737" y="280" fill="#4338ca" font-size="9" font-weight="700">Cache: 2</text>
+
+  <rect x="810" y="260" width="60" height="50" rx="5" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1"/>
+  <text x="817" y="280" fill="#065f46" font-size="9" font-weight="700">Cable: 3</text>
+
+  <text x="265" y="365" fill="#6B6355" font-size="10" font-weight="600">Total: 5 + 15 + 2 + 3 = 25 connections from worker</text>
+
+  <!-- PgBouncer -->
+  <line x1="120" y1="150" x2="120" y2="380" stroke="#6B6355" stroke-width="2"/>
+  <line x1="600" y1="370" x2="600" y2="380" stroke="#6B6355" stroke-width="2"/>
+  <rect x="20" y="380" width="940" height="45" rx="8" fill="#faf9f7" stroke="#6B6355" stroke-width="2"/>
+  <text x="490" y="403" fill="#6B6355" font-size="12" font-weight="700" text-anchor="middle">PgBouncer (Starter Plan — ~25 real connections)</text>
+  <text x="30" y="418" fill="#22c55e" font-size="8" font-weight="600">25 + 25 = 50 incoming. PgBouncer multiplexes to ~25 real. ✅</text>
+
+  <!-- PostgreSQL -->
+  <line x1="490" y1="425" x2="490" y2="445" stroke="#1e40af" stroke-width="2"/>
+  <rect x="20" y="445" width="940" height="50" rx="8" fill="#eff6ff" stroke="#1e40af" stroke-width="2"/>
+  <text x="490" y="470" fill="#1e40af" font-size="12" font-weight="700" text-anchor="middle">PostgreSQL (Fly Managed, Starter Plan)</text>
+  <rect x="40" y="475" width="120" height="16" rx="3" fill="#dbeafe" stroke="#93c5fd"/>
+  <text x="100" y="487" fill="#1e40af" font-size="8" font-weight="600" text-anchor="middle">fly-db (Primary)</text>
+  <rect x="170" y="475" width="130" height="16" rx="3" fill="#fef3c7" stroke="#fcd34d"/>
+  <text x="235" y="487" fill="#92400e" font-size="8" font-weight="600" text-anchor="middle">garryslist_queue</text>
+  <rect x="310" y="475" width="80" height="16" rx="3" fill="#e0e7ff" stroke="#a5b4fc"/>
+  <text x="350" y="487" fill="#4338ca" font-size="8" font-weight="600" text-anchor="middle">Cache</text>
+  <rect x="400" y="475" width="80" height="16" rx="3" fill="#d1fae5" stroke="#6ee7b7"/>
+  <text x="440" y="487" fill="#065f46" font-size="8" font-weight="600" text-anchor="middle">Cable</text>
+
+  <!-- Status badge -->
+  <rect x="820" y="48" width="140" height="22" rx="6" fill="#f0fdf4" stroke="#22c55e" stroke-width="2"/>
+  <text x="840" y="63" fill="#22c55e" font-size="10" font-weight="700">✅ v1.29.3.0</text>
+</svg>
+
+<!-- ═══════════════════════════════════════ -->
+
+<h2>Production Architecture (before — 4 queues)</h2>
 
 <div class="legend">
   <div class="legend-item"><div class="legend-dot" style="background: #3b82f6;"></div> Primary DB</div>
@@ -269,7 +407,7 @@
 
   <!-- Processes row — high,default LEFT, low,bulk RIGHT (matches staging order) -->
   <!-- Worker (high,default) — 1 process × 3 threads -->
-  <text x="265" y="52" fill="#6B6355" font-size="9" font-weight="700">Worker (high,default)</text>
+  <text x="265" y="52" fill="#6B6355" font-size="9" font-weight="700">Worker (high,default) — 1 process</text>
   <rect x="265" y="58" width="130" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5"/>
   <rect x="275" y="66" width="28" height="28" rx="3" fill="#B04A32"/>
   <text x="283" y="79" fill="white" font-size="8" font-weight="700">T1</text>
@@ -279,15 +417,28 @@
   <text x="349" y="79" fill="white" font-size="8" font-weight="700">T3</text>
   <text x="275" y="102" fill="#B04A32" font-size="7">3 threads</text>
 
-  <!-- Worker (low,bulk) — 1 process × 17 threads -->
-  <text x="420" y="52" fill="#22c55e" font-size="9" font-weight="700">Worker (low,bulk) — 1 process × 17 threads</text>
+  <!-- Worker (low,bulk) — 2 processes × 17 threads each = 34 threads -->
+  <text x="420" y="52" fill="#22c55e" font-size="9" font-weight="700">Workers (low,bulk) — 2 processes × 17 threads = 34</text>
+
+  <!-- Process 1 -->
   <rect x="420" y="58" width="170" height="50" rx="5" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.5"/>
+  <text x="425" y="70" fill="#22c55e" font-size="6" font-weight="700">Process 1</text>
   <rect x="428" y="76" width="16" height="14" rx="2" fill="#B04A32"/><text x="432" y="87" fill="white" font-size="6" font-weight="700">T1</text>
   <rect x="448" y="76" width="16" height="14" rx="2" fill="#B04A32"/><text x="452" y="87" fill="white" font-size="6" font-weight="700">T2</text>
   <rect x="468" y="76" width="16" height="14" rx="2" fill="#B04A32"/><text x="472" y="87" fill="white" font-size="6" font-weight="700">T3</text>
   <text x="488" y="87" fill="#B04A32" font-size="8">...</text>
   <rect x="502" y="76" width="20" height="14" rx="2" fill="#B04A32"/><text x="504" y="87" fill="white" font-size="6" font-weight="700">T17</text>
-  <text x="428" y="102" fill="#22c55e" font-size="7">DIGEST EMAILS</text>
+
+  <!-- Process 2 -->
+  <rect x="600" y="58" width="170" height="50" rx="5" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.5"/>
+  <text x="605" y="70" fill="#22c55e" font-size="6" font-weight="700">Process 2</text>
+  <rect x="608" y="76" width="16" height="14" rx="2" fill="#B04A32"/><text x="612" y="87" fill="white" font-size="6" font-weight="700">T1</text>
+  <rect x="628" y="76" width="16" height="14" rx="2" fill="#B04A32"/><text x="632" y="87" fill="white" font-size="6" font-weight="700">T2</text>
+  <rect x="648" y="76" width="16" height="14" rx="2" fill="#B04A32"/><text x="652" y="87" fill="white" font-size="6" font-weight="700">T3</text>
+  <text x="668" y="87" fill="#B04A32" font-size="8">...</text>
+  <rect x="682" y="76" width="20" height="14" rx="2" fill="#B04A32"/><text x="684" y="87" fill="white" font-size="6" font-weight="700">T17</text>
+
+  <text x="428" y="102" fill="#22c55e" font-size="7">DIGEST EMAILS + BULK</text>
 
   <!-- Dispatcher -->
   <text x="800" y="52" fill="#6B6355" font-size="9" font-weight="700">Dispatcher</text>
@@ -318,14 +469,14 @@
   <text x="275" y="230" fill="#22c55e" font-size="8" font-weight="600">OK</text>
 
   <rect x="400" y="195" width="340" height="75" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
-  <text x="410" y="215" fill="#92400e" font-size="10" font-weight="700">Queue: 20</text>
+  <text x="410" y="215" fill="#92400e" font-size="10" font-weight="700">Queue: 25</text>
   <rect x="415" y="224" width="90" height="18" rx="3" fill="white" stroke="#d97706" stroke-width="1"/>
   <text x="422" y="237" fill="#B04A32" font-size="8" font-weight="600">high queue</text>
   <rect x="512" y="224" width="90" height="18" rx="3" fill="white" stroke="#d97706" stroke-width="1"/>
   <text x="519" y="237" fill="#B04A32" font-size="8" font-weight="600">default queue</text>
   <rect x="609" y="224" width="90" height="18" rx="3" fill="white" stroke="#22c55e" stroke-width="1"/>
   <text x="616" y="237" fill="#22c55e" font-size="8" font-weight="600">bulk queue</text>
-  <text x="410" y="262" fill="#22c55e" font-size="9" font-weight="700">SolidQueue needs max(3,17)+2 = 19 conns. Pool is 20. ✅</text>
+  <text x="410" y="262" fill="#dc2626" font-size="9" font-weight="700">SolidQueue needs 37+2 = 39 conns. Pool is 25. ⚠️ Under-pooled (survived via PgBouncer)</text>
 
   <rect x="760" y="195" width="70" height="45" rx="5" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1"/>
   <text x="767" y="215" fill="#4338ca" font-size="9" font-weight="700">Cache: 5</text>
@@ -355,13 +506,161 @@
   <text x="440" y="457" fill="#065f46" font-size="8" font-weight="600" text-anchor="middle">Cable</text>
 
   <!-- Env var callout -->
-  <rect x="265" y="310" width="450" height="34" rx="5" fill="#eff6ff" stroke="#3b82f6" stroke-width="1"/>
+  <rect x="265" y="310" width="500" height="34" rx="5" fill="#eff6ff" stroke="#3b82f6" stroke-width="1"/>
   <text x="275" y="325" fill="#1e40af" font-size="9" font-weight="700">Fly env vars override config defaults</text>
-  <text x="275" y="338" fill="#1e40af" font-size="8">LOW_CONCURRENCY=17  JOB_CONCURRENCY=1  (config defaults are 5 and 1)</text>
+  <text x="275" y="338" fill="#1e40af" font-size="8">LOW_CONCURRENCY=17 (fly.toml)  JOB_CONCURRENCY=2 (Fly secret, not in repo)  QUEUE_DB_POOL=25</text>
 
   <!-- Status badge -->
   <rect x="920" y="48" width="140" height="22" rx="6" fill="#f0fdf4" stroke="#22c55e" stroke-width="2"/>
   <text x="940" y="63" fill="#22c55e" font-size="10" font-weight="700">✅ WORKING</text>
+</svg>
+
+<h2>Production Architecture (after — 2 queues + priorities)</h2>
+
+<div class="legend">
+  <div class="legend-item"><div class="legend-dot" style="background: #3b82f6;"></div> Primary DB</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #d97706;"></div> Queue DB</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #B04A32;"></div> Active thread</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #E2DFDA;"></div> Idle</div>
+  <div class="legend-item"><div class="legend-dot" style="background: #7c3aed;"></div> Priority level</div>
+</div>
+
+<svg viewBox="0 0 1100 540" style="width: 100%; max-width: 1100px; margin: 20px auto; display: block; overflow: visible;">
+
+  <!-- ═══ PROD: WEB MACHINES (×6) ═══ -->
+  <rect x="20" y="10" width="200" height="140" fill="white" stroke="#2F2C27" stroke-width="3" rx="10"/>
+  <rect x="20" y="10" width="160" height="24" rx="6" ry="6" fill="#2F2C27"/>
+  <text x="28" y="27" fill="white" font-size="11" font-weight="700">WEB MACHINES ×6</text>
+  <text x="185" y="27" fill="#9E9A94" font-size="9">Falcon</text>
+  <text x="30" y="50" fill="#6B6355" font-size="10">Serves HTTP</text>
+  <text x="30" y="68" fill="#6B6355" font-size="8" font-weight="700">POOLS (each machine)</text>
+  <rect x="30" y="74" width="42" height="22" rx="3" fill="#dbeafe" stroke="#93c5fd" stroke-width="1"/>
+  <text x="34" y="89" fill="#1e40af" font-size="7" font-weight="700">Pri: 30</text>
+  <rect x="76" y="74" width="42" height="22" rx="3" fill="#fef3c7" stroke="#fcd34d" stroke-width="1"/>
+  <text x="80" y="89" fill="#92400e" font-size="7" font-weight="700">Qu: 20</text>
+  <rect x="122" y="74" width="38" height="22" rx="3" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="126" y="89" fill="#4338ca" font-size="7" font-weight="700">Ca: 5</text>
+  <rect x="164" y="74" width="42" height="22" rx="3" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1"/>
+  <text x="168" y="89" fill="#065f46" font-size="7" font-weight="700">Cb: 7</text>
+  <text x="30" y="115" fill="#6B6355" font-size="9" font-weight="600">62 per machine × 6 = 372</text>
+
+  <!-- ═══ PROD: WORKER MACHINES ×2 ═══ -->
+  <rect x="250" y="10" width="830" height="390" fill="white" stroke="#2F2C27" stroke-width="3" rx="10"/>
+  <rect x="250" y="10" width="210" height="24" rx="6" ry="6" fill="#2F2C27"/>
+  <text x="258" y="27" fill="white" font-size="11" font-weight="700">WORKER MACHINES ×2</text>
+  <text x="465" y="27" fill="#9E9A94" font-size="9">SolidQueue</text>
+
+  <!-- Pool 1: Critical queue (dedicated) -->
+  <text x="265" y="52" fill="#dc2626" font-size="9" font-weight="700">Pool 1: Critical (dedicated)</text>
+  <rect x="265" y="58" width="160" height="60" rx="5" fill="#fef2f2" stroke="#dc2626" stroke-width="1.5"/>
+  <rect x="275" y="66" width="24" height="24" rx="3" fill="#dc2626"/>
+  <text x="281" y="77" fill="white" font-size="7" font-weight="600">T1</text>
+  <rect x="303" y="66" width="24" height="24" rx="3" fill="#dc2626"/>
+  <text x="309" y="77" fill="white" font-size="7" font-weight="600">T2</text>
+  <rect x="331" y="66" width="24" height="24" rx="3" fill="#dc2626"/>
+  <text x="337" y="77" fill="white" font-size="7" font-weight="600">T3</text>
+  <rect x="359" y="66" width="24" height="24" rx="3" fill="#dc2626"/>
+  <text x="365" y="77" fill="white" font-size="7" font-weight="600">T4</text>
+  <rect x="387" y="66" width="24" height="24" rx="3" fill="#dc2626"/>
+  <text x="393" y="77" fill="white" font-size="7" font-weight="600">T5</text>
+  <text x="275" y="102" fill="#dc2626" font-size="7">5 threads, priority 0 only</text>
+  <text x="275" y="112" fill="#9E9A94" font-size="6">magic links, chat, comments, login</text>
+
+  <!-- Pool 2: Wildcard (all queues, priority-sorted) -->
+  <text x="450" y="52" fill="#22c55e" font-size="9" font-weight="700">Pool 2: Wildcard * (32 threads, priority-sorted)</text>
+  <rect x="450" y="58" width="380" height="60" rx="5" fill="#f0fdf4" stroke="#22c55e" stroke-width="1.5"/>
+  <!-- Priority gradient blocks — showing priority ordering -->
+  <rect x="458" y="66" width="16" height="24" rx="2" fill="#7c3aed"/><text x="461" y="77" fill="white" font-size="5" font-weight="700">10</text>
+  <rect x="477" y="66" width="16" height="24" rx="2" fill="#7c3aed"/><text x="480" y="77" fill="white" font-size="5" font-weight="700">10</text>
+  <rect x="496" y="66" width="16" height="24" rx="2" fill="#7c3aed" opacity="0.8"/><text x="499" y="77" fill="white" font-size="5" font-weight="700">20</text>
+  <rect x="515" y="66" width="16" height="24" rx="2" fill="#7c3aed" opacity="0.8"/><text x="518" y="77" fill="white" font-size="5" font-weight="700">20</text>
+  <rect x="534" y="66" width="16" height="24" rx="2" fill="#7c3aed" opacity="0.6"/><text x="537" y="77" fill="white" font-size="5" font-weight="700">30</text>
+  <rect x="553" y="66" width="16" height="24" rx="2" fill="#7c3aed" opacity="0.4"/><text x="556" y="77" fill="white" font-size="5" font-weight="700">40</text>
+  <rect x="572" y="66" width="16" height="24" rx="2" fill="#7c3aed" opacity="0.4"/><text x="575" y="77" fill="white" font-size="5" font-weight="700">40</text>
+  <rect x="591" y="66" width="16" height="24" rx="2" fill="#7c3aed" opacity="0.4"/><text x="594" y="77" fill="white" font-size="5" font-weight="700">40</text>
+  <text x="613" y="77" fill="#6B6355" font-size="7">...</text>
+  <rect x="630" y="66" width="16" height="24" rx="2" fill="#E2DFDA"/><text x="634" y="77" fill="#9E9A94" font-size="5" font-weight="700">—</text>
+  <rect x="649" y="66" width="16" height="24" rx="2" fill="#E2DFDA"/><text x="653" y="77" fill="#9E9A94" font-size="5" font-weight="700">—</text>
+  <text x="670" y="77" fill="#6B6355" font-size="7">...</text>
+  <rect x="687" y="66" width="16" height="24" rx="2" fill="#E2DFDA"/><text x="691" y="77" fill="#9E9A94" font-size="5" font-weight="700">—</text>
+  <text x="710" y="77" fill="#6B6355" font-size="7">...</text>
+  <rect x="728" y="66" width="24" height="24" rx="3" fill="#E2DFDA"/><text x="735" y="77" fill="#9E9A94" font-size="6" font-weight="700">32</text>
+  <text x="458" y="102" fill="#22c55e" font-size="7">32 threads, dequeues by (priority ASC, job_id ASC)</text>
+  <text x="458" y="112" fill="#9E9A94" font-size="6">also picks up critical queue as overflow</text>
+
+  <!-- Dispatcher -->
+  <text x="860" y="52" fill="#6B6355" font-size="9" font-weight="700">Dispatcher</text>
+  <rect x="860" y="58" width="75" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5"/>
+  <text x="868" y="78" fill="#B04A32" font-size="8">Moves jobs</text>
+  <text x="868" y="90" fill="#B04A32" font-size="8">to ready</text>
+
+  <!-- Scheduler -->
+  <text x="955" y="52" fill="#6B6355" font-size="9" font-weight="700">Scheduler</text>
+  <rect x="955" y="58" width="75" height="50" rx="5" fill="#fff8f6" stroke="#B04A32" stroke-width="1.5"/>
+  <text x="963" y="78" fill="#B04A32" font-size="8">Triggers</text>
+  <text x="963" y="90" fill="#B04A32" font-size="8">cron jobs</text>
+
+  <!-- Priority legend inside worker box -->
+  <rect x="265" y="130" width="560" height="38" rx="4" fill="#faf5ff" stroke="#d8b4fe" stroke-width="1"/>
+  <text x="275" y="145" fill="#7c3aed" font-size="8" font-weight="700">Priority routing (lower = higher priority, single-query dequeue via index_solid_queue_poll_all):</text>
+  <text x="275" y="160" fill="#6B6355" font-size="7">0: magic links, chat  |  10: welcome emails, digest send  |  20: admin tools, digest gen  |  30: experimental  |  40: AI/cron/bulk</text>
+
+  <!-- Connection buses -->
+  <rect x="265" y="180" width="375" height="14" rx="3" fill="#dbeafe" stroke="#3b82f6" stroke-width="1"/>
+  <text x="272" y="191" fill="#1e40af" font-size="7" font-weight="700">all 37 worker threads → Primary DB (do the actual work)</text>
+  <rect x="265" y="200" width="770" height="14" rx="3" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+  <text x="272" y="211" fill="#92400e" font-size="7" font-weight="700">all 37 threads + Dispatcher + Scheduler → Queue DB (find, claim, complete jobs)</text>
+
+  <!-- Connection pools row -->
+  <text x="265" y="250" fill="#6B6355" font-size="8" font-weight="700" letter-spacing="1">CONNECTION POOLS</text>
+  <line x1="265" y1="253" x2="1060" y2="253" stroke="#E2DFDA" stroke-width="1"/>
+
+  <rect x="265" y="260" width="120" height="45" rx="5" fill="#dbeafe" stroke="#3b82f6" stroke-width="2"/>
+  <text x="275" y="280" fill="#1e40af" font-size="10" font-weight="700">Primary: 15</text>
+  <text x="275" y="295" fill="#22c55e" font-size="8" font-weight="600">OK</text>
+
+  <rect x="400" y="260" width="380" height="75" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+  <text x="410" y="280" fill="#92400e" font-size="10" font-weight="700">Queue: 45</text>
+  <rect x="415" y="290" width="140" height="18" rx="3" fill="white" stroke="#dc2626" stroke-width="1"/>
+  <text x="422" y="303" fill="#dc2626" font-size="8" font-weight="600">critical (5 threads)</text>
+  <rect x="562" y="290" width="195" height="18" rx="3" fill="white" stroke="#22c55e" stroke-width="1"/>
+  <text x="569" y="303" fill="#22c55e" font-size="8" font-weight="600">wildcard * (32 threads)</text>
+  <text x="410" y="325" fill="#22c55e" font-size="9" font-weight="700">SolidQueue needs 37+2 = 39 conns. Pool is 45. ✅</text>
+
+  <rect x="800" y="260" width="70" height="45" rx="5" fill="#e0e7ff" stroke="#a5b4fc" stroke-width="1"/>
+  <text x="807" y="280" fill="#4338ca" font-size="9" font-weight="700">Cache: 5</text>
+
+  <rect x="885" y="260" width="70" height="45" rx="5" fill="#d1fae5" stroke="#6ee7b7" stroke-width="1"/>
+  <text x="892" y="280" fill="#065f46" font-size="9" font-weight="700">Cable: 2</text>
+
+  <text x="265" y="365" fill="#6B6355" font-size="10" font-weight="600">Worker: 15 + 45 + 5 + 2 = 67 connections per machine × 2 = 134</text>
+
+  <!-- Env var callout -->
+  <rect x="265" y="375" width="480" height="18" rx="4" fill="#eff6ff" stroke="#3b82f6" stroke-width="1"/>
+  <text x="275" y="388" fill="#1e40af" font-size="8" font-weight="700">fly.toml: QUEUE_DB_POOL=45  WILDCARD_CONCURRENCY=32 (default)</text>
+
+  <!-- PgBouncer -->
+  <line x1="120" y1="150" x2="120" y2="410" stroke="#6B6355" stroke-width="2"/>
+  <rect x="20" y="410" width="1050" height="45" rx="8" fill="#faf9f7" stroke="#6B6355" stroke-width="2"/>
+  <text x="540" y="433" fill="#6B6355" font-size="12" font-weight="700" text-anchor="middle">PgBouncer (max_client_connections=500)</text>
+  <text x="30" y="448" fill="#9E9A94" font-size="8">372 from web + 134 from workers = 506 incoming. PgBouncer multiplexes to real connections.</text>
+
+  <!-- PostgreSQL -->
+  <line x1="540" y1="455" x2="540" y2="475" stroke="#1e40af" stroke-width="2"/>
+  <rect x="20" y="475" width="1050" height="50" rx="8" fill="#eff6ff" stroke="#1e40af" stroke-width="2"/>
+  <text x="540" y="500" fill="#1e40af" font-size="12" font-weight="700" text-anchor="middle">PostgreSQL (Fly Managed)</text>
+  <rect x="40" y="505" width="120" height="16" rx="3" fill="#dbeafe" stroke="#93c5fd"/>
+  <text x="100" y="517" fill="#1e40af" font-size="8" font-weight="600" text-anchor="middle">fly-db (Primary)</text>
+  <rect x="170" y="505" width="130" height="16" rx="3" fill="#fef3c7" stroke="#fcd34d"/>
+  <text x="235" y="517" fill="#92400e" font-size="8" font-weight="600" text-anchor="middle">garryslist_queue</text>
+  <rect x="310" y="505" width="80" height="16" rx="3" fill="#e0e7ff" stroke="#a5b4fc"/>
+  <text x="350" y="517" fill="#4338ca" font-size="8" font-weight="600" text-anchor="middle">Cache</text>
+  <rect x="400" y="505" width="80" height="16" rx="3" fill="#d1fae5" stroke="#6ee7b7"/>
+  <text x="440" y="517" fill="#065f46" font-size="8" font-weight="600" text-anchor="middle">Cable</text>
+
+  <!-- Status badge -->
+  <rect x="920" y="48" width="140" height="22" rx="6" fill="#f0fdf4" stroke="#22c55e" stroke-width="2"/>
+  <text x="940" y="63" fill="#22c55e" font-size="10" font-weight="700">✅ v1.29.3.0</text>
 </svg>
 
 <!-- Env var definitions -->
@@ -371,15 +670,16 @@
 
 <h3>SolidQueue worker sizing</h3>
 <ul>
-  <li><code>LOW_CONCURRENCY</code> — Number of threads for the low/bulk queue worker process. Controls how many digest emails (and other bulk jobs) can run in parallel. Set in <code>fly.toml</code>, read by <code>config/queue.yml</code>. Default: 5. Production: 17.</li>
-  <li><code>JOB_CONCURRENCY</code> — Number of OS processes for the low/bulk queue worker. Each process gets <code>LOW_CONCURRENCY</code> threads, so total bulk capacity = <code>LOW_CONCURRENCY × JOB_CONCURRENCY</code>. Default: 1. Production: 1 (not set, uses default).</li>
+  <li><code>WILDCARD_CONCURRENCY</code> — Number of threads for the wildcard (*) worker pool. Controls how many background jobs (digests, AI generation, cron, etc.) can run in parallel, dequeued by priority. Set in <code>fly.toml</code>, read by <code>config/queue.yml</code>. Default: 32. The critical queue pool is fixed at 5 threads (not configurable via env var).</li>
+  <li><s><code>LOW_CONCURRENCY</code></s> — <em>Deprecated.</em> Still set in fly.toml but no longer read by queue.yml. Was: threads for low/bulk worker. Replaced by <code>WILDCARD_CONCURRENCY</code>.</li>
+  <li><s><code>JOB_CONCURRENCY</code></s> — <em>Deprecated.</em> Was: number of OS processes for low/bulk worker. Set to 2 as a Fly secret (not in fly.toml or the repo), so production ran 2 × 17 = 34 low/bulk threads. The new layout uses 1 process per pool (no need for multiple processes).</li>
 </ul>
 
 <h3>Database connection pools</h3>
 <p>Each pool is per-machine. Every machine (web or worker) opens up to this many connections to each database.</p>
 <ul>
   <li><code>DB_POOL</code> — Primary database pool size. Where all application data lives (users, posts, memberships). Default: 30 (production), 5 (staging).</li>
-  <li><code>QUEUE_DB_POOL</code> — Queue database pool size. Used by SolidQueue to find, claim, and complete jobs. Must be &ge; the number of SolidQueue threads + 2 (dispatcher + scheduler) or SolidQueue refuses to boot. Default: 20 (production), 8 (staging).</li>
+  <li><code>QUEUE_DB_POOL</code> — Queue database pool size. Used by SolidQueue to find, claim, and complete jobs. Must be &ge; the number of SolidQueue threads + 2 (dispatcher + scheduler) or SolidQueue refuses to boot. Production: 45 (set in fly.toml worker command). Staging default: 15. Web default: 2.</li>
   <li><code>CACHE_DB_POOL</code> — Cache database pool size. Used by Rails solid cache. Default: 5 (production), 2 (staging).</li>
   <li><code>CABLE_DB_POOL</code> — Cable database pool size. Used by ActionCable for WebSocket pub/sub. Default: 7 (production), 3 (staging).</li>
 </ul>

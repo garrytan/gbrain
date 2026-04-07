@@ -3,7 +3,7 @@ class PublicationSyncJob < ApplicationJob
   include IngestLoggable
   include ArticleContentCleaner
 
-  queue_as :low
+  self.priority = Priority::Admin::Async
 
   def proctitle_description
     publication_id = arguments.first

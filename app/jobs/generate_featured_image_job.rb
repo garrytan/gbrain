@@ -25,7 +25,7 @@
 # Timeout: 5 minutes hard limit
 #
 class GenerateFeaturedImageJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
   limits_concurrency to: 1, key: ->(post_id) { "featured_image_#{post_id}" }
 
   def perform(post_id)

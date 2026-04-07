@@ -6,7 +6,7 @@
 # Expires in 10 minutes.
 #
 class GenerateConceptsJob < ApplicationJob
-  queue_as :high
+  self.priority = Priority::Admin::Waiting
 
   def perform(post_id, cache_key, section_text: nil)
     post = Post.find(post_id)

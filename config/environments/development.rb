@@ -48,7 +48,7 @@ Rails.application.configure do
   # OPEN_EMAILS=1 bin/dev → also opens HTML preview in browser (like letter_opener).
   config.action_mailer.delivery_method = :resend
   config.action_mailer.raise_delivery_errors = true
-  config.action_mailer.deliver_later_queue_name = :default
+  config.action_mailer.deliver_later_queue_name = :realtime
   Rails.application.config.after_initialize do
     ActionMailer::MailDeliveryJob.queue_adapter = :async
   end

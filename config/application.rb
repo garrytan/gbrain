@@ -29,6 +29,11 @@ module Garryslist
       Rails.autoloaders.main.push_dir(Rails.root.join("app/outlets"), namespace: Outlets)
     end
 
+    # Route ActionMailer deliver_later to the critical queue so magic link
+    # login emails, password resets, and event confirmations are never blocked
+    # by background jobs.
+    config.action_mailer.deliver_later_queue_name = :realtime
+
     # Use ImageMagick (mini_magick) instead of vips for image processing
     # vips has dependency issues with libhdf5 on macOS
     config.active_storage.variant_processor = :mini_magick

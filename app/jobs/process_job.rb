@@ -29,7 +29,7 @@ class ProcessJob < ApplicationJob
   include ProcessingRunnable
   include ParallelContentProcessor
 
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   # limits_concurrency ensures only one job runs per conversation
   # Pass conversation_id as argument to avoid DB query in lambda

@@ -1,7 +1,7 @@
 class StuckEmailRecoveryJob < ApplicationJob
   include CronRunnable
 
-  queue_as :low
+  self.priority = Priority::User::Async
 
   CRON_KEY = "stuck-email-recovery"
   CRON_MONITOR_INTERVAL = 10  # every 5 minutes

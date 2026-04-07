@@ -21,7 +21,7 @@ class GeneratePostFromBundleJobTest < ActiveSupport::TestCase
   end
 
   test "job is queued to high queue" do
-    assert_equal "high", GeneratePostFromBundleJob.new.queue_name
+    assert_equal "default", GeneratePostFromBundleJob.new.queue_name
   end
 
   test "skips if post already exists for bundle" do

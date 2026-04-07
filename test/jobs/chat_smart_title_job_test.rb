@@ -19,7 +19,8 @@ class ChatSmartTitleJobTest < ActiveJob::TestCase
     end
   end
 
-  test "enqueues on low priority queue" do
-    assert_equal "low", ChatSmartTitleJob.new.queue_name
+  test "enqueues on critical queue" do
+    assert_equal "realtime", ChatSmartTitleJob.new.queue_name
+    assert_equal Priority::User::Waiting, ChatSmartTitleJob.priority
   end
 end

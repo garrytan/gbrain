@@ -26,7 +26,7 @@
 class GenerateReminderJob < ApplicationJob
   include LlmEmailWriter
   include GarryVoiceConcern
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def perform(reminder_email_id)
     reminder = UserEmail.find(reminder_email_id)

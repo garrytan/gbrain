@@ -10,7 +10,7 @@
 #
 # Safe to call multiple times — .variant().processed is a no-op if variant exists.
 class PreprocessWebVariantJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Admin::Waiting
 
   def proctitle_description
     "PreprocessWebVariantJob(ContentMedia##{arguments.first})"

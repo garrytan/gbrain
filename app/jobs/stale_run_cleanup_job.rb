@@ -1,7 +1,7 @@
 class StaleRunCleanupJob < ApplicationJob
   include CronRunnable
 
-  queue_as :low
+  self.priority = Priority::Admin::Scheduled
 
   CRON_KEY = "stale-run-cleanup"
   CRON_MONITOR_INTERVAL = 20  # every 15 minutes

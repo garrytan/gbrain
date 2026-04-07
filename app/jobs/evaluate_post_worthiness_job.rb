@@ -1,7 +1,7 @@
 class EvaluatePostWorthinessJob < ApplicationJob
   include ProcessingRunnable
 
-  queue_as :high
+  self.priority = Priority::Pipeline
 
   retry_on StandardError, wait: :polynomially_longer, attempts: 3
 

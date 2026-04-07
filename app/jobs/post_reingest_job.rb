@@ -34,7 +34,7 @@ class PostReingestJob < ApplicationJob
   include ParallelContentProcessor
   include VerboseLogging
 
-  queue_as :high
+  self.priority = Priority::Pipeline
   limits_concurrency to: 1, key: ->(post_id, **) { "post_generation_#{post_id}" }, group: "PostContentJob"
 
   STANDARD_TIMEOUT = 10.minutes

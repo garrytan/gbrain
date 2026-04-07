@@ -3,8 +3,8 @@ require "test_helper"
 class ChannelSummariesDispatchJobTest < ActiveSupport::TestCase
   include ActiveJob::TestHelper
 
-  test "uses low queue" do
-    assert_equal "low", ChannelSummariesDispatchJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", ChannelSummariesDispatchJob.new.queue_name
   end
 
   test "enqueues ChannelSummaryJob for channels with published posts" do

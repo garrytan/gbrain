@@ -3,7 +3,7 @@
 class MediaAnalysisJob < ApplicationJob
   include ProcessingRunnable
 
-  queue_as :default
+  self.priority = Priority::Admin::Async
 
   def perform(content_media_id)
     @media = ContentMedia.unscoped.find(content_media_id)

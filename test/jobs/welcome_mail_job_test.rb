@@ -8,8 +8,8 @@ class WelcomeMailJobTest < ActiveSupport::TestCase
     @welcome_email.update!(status: "approved", approved_at: Time.current)
   end
 
-  test "uses low queue" do
-    assert_equal "low", WelcomeMailJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", WelcomeMailJob.new.queue_name
   end
 
   test "sends email and marks sent" do

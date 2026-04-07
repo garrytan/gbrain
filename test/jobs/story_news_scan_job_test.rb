@@ -6,8 +6,8 @@ class StoryNewsScanJobTest < ActiveSupport::TestCase
     @story2 = Story.create!(title: "Story 2", status: "on_deck", latest_post_at: 2.days.ago)
   end
 
-  test "uses low queue" do
-    assert_equal "low", StoryNewsScanJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", StoryNewsScanJob.new.queue_name
   end
 
   test "scans active stories" do

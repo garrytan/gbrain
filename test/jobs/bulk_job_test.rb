@@ -4,7 +4,7 @@ class BulkJobTest < ActiveSupport::TestCase
   include ActiveJob::TestHelper
 
   test "queue assignment is bulk" do
-    assert_equal "bulk", BulkJob.new.queue_name
+    assert_equal "default", BulkJob.new.queue_name
   end
 
   test "delegates to wrapped job class" do

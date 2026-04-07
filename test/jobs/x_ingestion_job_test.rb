@@ -140,7 +140,7 @@ class XIngestionJobTest < ActiveSupport::TestCase
   end
 
   test "job is queued to low queue" do
-    assert_equal "low", XIngestionJob.new.queue_name
+    assert_equal "default", XIngestionJob.new.queue_name
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

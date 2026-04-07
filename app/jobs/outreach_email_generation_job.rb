@@ -1,7 +1,7 @@
 # Generates an outreach email for conversational onboarding asynchronously.
 # Pattern: follows WelcomeEmailGenerationJob exactly.
 class OutreachEmailGenerationJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::User::Async
 
   limits_concurrency to: 1, key: ->(user_id, **) { "outreach_email_#{user_id}" }
 

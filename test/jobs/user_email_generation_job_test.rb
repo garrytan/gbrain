@@ -14,8 +14,8 @@ class UserEmailGenerationJobTest < ActiveSupport::TestCase
     )
   end
 
-  test "uses bulk queue" do
-    assert_equal "bulk", UserEmailGenerationJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", UserEmailGenerationJob.new.queue_name
   end
 
   test "generates email and updates status" do

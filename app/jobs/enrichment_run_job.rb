@@ -11,7 +11,7 @@
 class EnrichmentRunJob < ApplicationJob
   include AsyncStatusSafetyNet
 
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   REFUSAL_PATTERNS = ["I don't have", "I cannot", "I'm unable", "As an AI", "I apologize"].freeze
 

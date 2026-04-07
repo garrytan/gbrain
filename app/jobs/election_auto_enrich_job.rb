@@ -3,7 +3,7 @@
 class ElectionAutoEnrichJob < ApplicationJob
   include CronRunnable
 
-  queue_as :low
+  self.priority = Priority::Admin::Scheduled
 
   CRON_KEY = "election-auto-enrich"
   CRON_MONITOR_INTERVAL = 1440 # 24 hours

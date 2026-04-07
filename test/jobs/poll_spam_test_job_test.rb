@@ -8,8 +8,8 @@ class PollSpamTestJobTest < ActiveSupport::TestCase
     @spam_test = SpamTest.create!(status: "processing", mailreach_test_id: "test123")
   end
 
-  test "uses low queue" do
-    assert_equal "low", PollSpamTestJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", PollSpamTestJob.new.queue_name
   end
 
   test "marks completed with results when test is done" do

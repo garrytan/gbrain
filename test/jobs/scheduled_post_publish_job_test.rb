@@ -5,8 +5,9 @@ class ScheduledPostPublishJobTest < ActiveSupport::TestCase
     @post = posts(:draft_post)
   end
 
-  test "uses low queue" do
-    assert_equal "low", ScheduledPostPublishJob.new.queue_name
+  test "uses critical queue" do
+    assert_equal "realtime", ScheduledPostPublishJob.new.queue_name
+    assert_equal Priority::User::Waiting, ScheduledPostPublishJob.priority
   end
 
   test "exposes PUBLISH_LATENCY_MINUTES constant" do

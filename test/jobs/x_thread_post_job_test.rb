@@ -7,8 +7,8 @@ class XThreadPostJobTest < ActiveSupport::TestCase
     @thread = x_threads(:scheduled_thread)
   end
 
-  test "uses high queue" do
-    assert_equal "high", XThreadPostJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", XThreadPostJob.new.queue_name
   end
 
   test "calls XThreadPostingService#post!" do

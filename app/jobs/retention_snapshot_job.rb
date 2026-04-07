@@ -1,7 +1,7 @@
 class RetentionSnapshotJob < ApplicationJob
   include CronRunnable
 
-  queue_as :low
+  self.priority = Priority::Admin::Scheduled
   limits_concurrency to: 1, key: "retention-snapshot"
 
   CRON_KEY = "retention-snapshot"

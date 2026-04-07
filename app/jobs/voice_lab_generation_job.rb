@@ -4,7 +4,7 @@
 # Runs VoiceLabService to generate content through real prompt builders
 # with a forced WritingVoice.
 class VoiceLabGenerationJob < ApplicationJob
-  queue_as :default
+  self.priority = Priority::Admin::Async
 
   limits_concurrency to: 1, key: ->(run_id) { "voice_lab_#{run_id}" }
   def perform(run_id)

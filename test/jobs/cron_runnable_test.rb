@@ -5,8 +5,7 @@ require "test_helper"
 # Test job that includes CronRunnable
 class TestCronJob < ApplicationJob
   include CronRunnable
-
-  queue_as :low
+  self.priority = Priority::Admin::Scheduled
 
   CRON_KEY = "test-cron-job"
   CRON_MONITOR_INTERVAL = 60
@@ -29,8 +28,7 @@ end
 #   ArgumentError: wrong number of arguments (given 1, expected 0)
 class TestCronJobWithKwargs < ApplicationJob
   include CronRunnable
-
-  queue_as :low
+  self.priority = Priority::Admin::Scheduled
 
   CRON_KEY = "test-cron-kwargs"
   CRON_MONITOR_INTERVAL = 60

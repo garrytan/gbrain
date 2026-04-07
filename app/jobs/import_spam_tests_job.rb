@@ -1,5 +1,5 @@
 class ImportSpamTestsJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   MAX_PAGES = 100
   MAX_TESTS = 200 # Cap per sync import to avoid request timeout

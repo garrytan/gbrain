@@ -21,7 +21,7 @@ class ProcessUploadedPdfJobTest < ActiveJob::TestCase
   end
 
   test "is enqueued to high queue" do
-    assert_equal "high", ProcessUploadedPdfJob.new.queue_name
+    assert_equal "default", ProcessUploadedPdfJob.new.queue_name
   end
 
   test "calls PdfHostingService" do

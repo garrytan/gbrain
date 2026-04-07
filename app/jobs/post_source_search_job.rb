@@ -11,7 +11,7 @@
 #   NEVER: partial → failed (any results = complete eventually)
 #
 class PostSourceSearchJob < ApplicationJob
-  queue_as :high
+  self.priority = Priority::Admin::Waiting
 
   CACHE_TTL = 10.minutes
 

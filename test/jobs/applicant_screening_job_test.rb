@@ -25,6 +25,6 @@ class ApplicantScreeningJobTest < ActiveSupport::TestCase
   end
 
   test "job is queued on low queue" do
-    assert_equal "low", ApplicantScreeningJob.new.queue_name
+    assert_equal "default", ApplicantScreeningJob.new.queue_name
   end
 end

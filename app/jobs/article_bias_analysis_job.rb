@@ -16,7 +16,7 @@
 # Direct queuing:
 #   ArticleBiasAnalysisJob.perform_later(content_source_id)
 class ArticleBiasAnalysisJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Admin::Async
 
   # Category 10 (unlabeled_opinion) severity threshold for auto-escalation to dual
   CAT10_ESCALATION_THRESHOLD = 2

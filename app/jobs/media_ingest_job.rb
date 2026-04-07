@@ -8,7 +8,7 @@
 class MediaIngestJob < ApplicationJob
   include ProcessingRunnable
 
-  queue_as :default
+  self.priority = Priority::Admin::Async
   retry_on StandardError, wait: :polynomially_longer, attempts: 3
 
   TIMEOUT = 10.minutes

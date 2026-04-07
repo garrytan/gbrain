@@ -10,8 +10,8 @@ class ImportSpamTestsJobTest < ActiveSupport::TestCase
     Rails.stubs(:cache).returns(@cache)
   end
 
-  test "uses low queue" do
-    assert_equal "low", ImportSpamTestsJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", ImportSpamTestsJob.new.queue_name
   end
 
   test "imports completed tests from MailReach" do

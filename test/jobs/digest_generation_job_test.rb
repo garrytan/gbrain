@@ -1,8 +1,8 @@
 require "test_helper"
 
 class DigestGenerationJobTest < ActiveSupport::TestCase
-  test "uses low queue" do
-    assert_equal "low", DigestGenerationJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", DigestGenerationJob.new.queue_name
   end
 
   test "calls DigestGenerationService" do

@@ -5,7 +5,7 @@
 # The intelligence + auto-draft chain MUST run even if rescoring is skipped
 # (e.g., no screening exists yet). Downstream jobs have their own guards.
 class OutreachRescorerJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   limits_concurrency to: 1, key: ->(user_id) { "outreach_rescore_#{user_id}" }
 

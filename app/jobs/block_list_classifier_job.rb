@@ -1,5 +1,5 @@
 class BlockListClassifierJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def perform
     BlocklistSyncJob.update_pipeline_stage("classifying")

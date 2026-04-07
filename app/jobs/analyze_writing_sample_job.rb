@@ -5,7 +5,7 @@
 #
 # Enqueued by VoiceSampleIngester after creating ContentSource records.
 class AnalyzeWritingSampleJob < ApplicationJob
-  queue_as :default
+  self.priority = Priority::Admin::Async
 
   limits_concurrency to: 1, key: ->(source_id) { "analyze_sample_#{source_id}" }
   retry_on StandardError, wait: :polynomially_longer, attempts: 3

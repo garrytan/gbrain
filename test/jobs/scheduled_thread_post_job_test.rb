@@ -7,8 +7,9 @@ class ScheduledThreadPostJobTest < ActiveSupport::TestCase
     @scheduled_thread = x_threads(:scheduled_thread)
   end
 
-  test "uses low queue" do
-    assert_equal "low", ScheduledThreadPostJob.new.queue_name
+  test "uses critical queue" do
+    assert_equal "realtime", ScheduledThreadPostJob.new.queue_name
+    assert_equal Priority::User::Waiting, ScheduledThreadPostJob.priority
   end
 
   test "enqueues XThreadPostJob for threads ready to post" do

@@ -1,7 +1,7 @@
 class ApplicantScreeningJob < ApplicationJob
   include ProcessingRunnable
 
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   retry_on ApplicantScreeningService::Error, wait: :polynomially_longer, attempts: 3
   retry_on CrustDataService::RateLimitError, wait: 1.minute, attempts: 5

@@ -3,7 +3,7 @@
 class IpBlockReportJob < ApplicationJob
   include CronRunnable
 
-  queue_as :low
+  self.priority = Priority::Admin::Waiting
 
   CRON_KEY = "ip-block-report"
   CRON_MONITOR_INTERVAL = 1500  # daily (25 hours)

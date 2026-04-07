@@ -5,7 +5,7 @@
 #
 # Uses Opus (~$0.50/call) so retry attempts are capped at 2.
 class SynthesizeVoiceJob < ApplicationJob
-  queue_as :default
+  self.priority = Priority::Admin::Async
 
   limits_concurrency to: 1, key: ->(voice_id) { "synthesize_voice_#{voice_id}" }
   retry_on StandardError, wait: :polynomially_longer, attempts: 2

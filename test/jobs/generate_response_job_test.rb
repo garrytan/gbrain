@@ -5,8 +5,8 @@ class GenerateResponseJobTest < ActiveSupport::TestCase
     @reply = user_replies(:pending_reply)
   end
 
-  test "uses low queue" do
-    assert_equal "low", GenerateResponseJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", GenerateResponseJob.new.queue_name
   end
 
   test "calls ResponseGenerationService.generate!" do

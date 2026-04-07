@@ -38,7 +38,7 @@ class FactCheckJobTest < ActiveJob::TestCase
   # ═══════════════════════════════════════════════════════════════════════════
 
   test "is enqueued to high queue" do
-    assert_equal "high", FactCheckJob.new.queue_name
+    assert_equal "default", FactCheckJob.new.queue_name
   end
 
   test "can be enqueued with post id" do

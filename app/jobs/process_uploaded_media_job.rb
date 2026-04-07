@@ -10,7 +10,7 @@
 #            4. VideoTranscriber (Whisper)
 #
 class ProcessUploadedMediaJob < ApplicationJob
-  queue_as :high  # Fast feedback for user
+  self.priority = Priority::Admin::Waiting
 
   def proctitle_description
     media_id = arguments.first

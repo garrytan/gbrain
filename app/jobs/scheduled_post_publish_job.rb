@@ -4,7 +4,7 @@
 class ScheduledPostPublishJob < ApplicationJob
   include CronRunnable
 
-  queue_as :low
+  self.priority = Priority::User::Waiting
 
   # Cron interval in minutes - used in UI hints for scheduling latency
   PUBLISH_LATENCY_MINUTES = 5

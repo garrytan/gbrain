@@ -1,5 +1,5 @@
 class BallotpediaImportJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def perform(import_id)
     import = BallotpediaImport.find(import_id)

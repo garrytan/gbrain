@@ -1,4 +1,17 @@
 class ApplicationJob < ActiveJob::Base
+  # Queue is derived from priority — one source of truth.
+  # Priority 0 (user waiting) gets the dedicated realtime pool.
+  # Everything else goes to the default queue, ordered by priority ASC.
+  queue_as do
+    self.class.priority == Priority::User::Waiting ? :realtime : :default
+  end
+
+  # Timeout for critical-queue jobs (Priority::User::Waiting).
+  # These should be sub-second; 30s is a generous safety net.
+  # If a critical job hangs on an LLM API call, it holds 1 of 5 dedicated
+  # slots — three hangs = 60% capacity gone, magic links queue up.
+  CRITICAL_TIMEOUT = 30
+
   # Automatically retry jobs that encounter a deadlock (concurrent writes)
   retry_on ActiveRecord::Deadlocked, wait: :polynomially_longer, attempts: 3
 
@@ -43,13 +56,29 @@ class ApplicationJob < ActiveJob::Base
 
   # Show current job in process title (visible in `ps aux | grep ruby`)
   # Also stores job_id on Thread.current for ApiUsageLog correlation
+  # Critical-queue jobs get a hard timeout to prevent slot exhaustion.
   around_perform do |job, block|
     thread_id = Thread.current.object_id
     description = job.proctitle_description
 
     Thread.current[:active_job_id] = job.job_id
     ApplicationJob.register_active_job(thread_id, description)
-    block.call
+
+    if job.class.priority == Priority::User::Waiting
+      begin
+        Timeout.timeout(CRITICAL_TIMEOUT) { block.call }
+      rescue Timeout::Error
+        Rails.logger.error "[CriticalTimeout] #{job.class.name} exceeded #{CRITICAL_TIMEOUT}s — discarding to free slot"
+        Sentry.capture_message(
+          "Critical job timeout: #{job.class.name} exceeded #{CRITICAL_TIMEOUT}s",
+          level: :error,
+          extra: { job_class: job.class.name, job_id: job.job_id, timeout: CRITICAL_TIMEOUT }
+        ) if defined?(Sentry)
+        # Don't re-raise — job is discarded, critical slot freed immediately
+      end
+    else
+      block.call
+    end
   ensure
     ApplicationJob.unregister_active_job(thread_id)
     Thread.current[:active_job_id] = nil

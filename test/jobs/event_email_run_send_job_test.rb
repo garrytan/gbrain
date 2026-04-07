@@ -12,8 +12,8 @@ class EventEmailRunSendJobTest < ActiveSupport::TestCase
 
   # ─── queue ────────────────────────────────────────────────
 
-  test "uses bulk queue" do
-    assert_equal "bulk", EventEmailRunSendJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", EventEmailRunSendJob.new.queue_name
   end
 
   # ─── delegates to EventEmailRunSendService ────────────────

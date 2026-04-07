@@ -7,7 +7,7 @@
 # Queue: low (direct), bulk (when wrapped in BulkJob)
 #
 class ChunkMediaJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def proctitle_description
     "ChunkMediaJob(##{arguments.first})"

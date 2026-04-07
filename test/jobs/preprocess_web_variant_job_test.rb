@@ -14,7 +14,7 @@ class PreprocessWebVariantJobTest < ActiveJob::TestCase
   # ─────────────────────────────────────────────────────────
 
   test "is enqueued to low queue" do
-    assert_equal "low", PreprocessWebVariantJob.new.queue_name
+    assert_equal "default", PreprocessWebVariantJob.new.queue_name
   end
 
   test "can be enqueued with media id" do

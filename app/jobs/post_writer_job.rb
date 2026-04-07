@@ -28,7 +28,7 @@ class PostWriterJob < ApplicationJob
   include ProcessingRunnable
   include VerboseLogging
 
-  queue_as :high
+  self.priority = Priority::Pipeline
   limits_concurrency to: 1, key: ->(post_id, *, **) { "post_generation_#{post_id}" }, group: "PostContentJob"
 
   WRITER_TIMEOUT = 20.minutes

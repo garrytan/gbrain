@@ -1,7 +1,7 @@
 class DigestSendJob < ApplicationJob
   include CronRunnable
 
-  queue_as :low
+  self.priority = Priority::User::Async
 
   CRON_KEY = "weekly-digest-send"
   CRON_MONITOR_INTERVAL = 10200  # weekly (1 week + buffer)

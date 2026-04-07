@@ -4,7 +4,7 @@
 # Enqueued by MosaicSubmitService with 5-minute delay.
 # Re-enqueues itself every 30 seconds while run is still active.
 class MosaicPollStatusJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Admin::Async
 
   MAX_POLL_ATTEMPTS = 120  # 30s * 120 = 1 hour max
 

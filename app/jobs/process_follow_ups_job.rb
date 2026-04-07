@@ -17,7 +17,7 @@
 #
 class ProcessFollowUpsJob < ApplicationJob
   include VerboseLogging
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def perform
     log "[ProcessFollowUpsJob].perform - starting"

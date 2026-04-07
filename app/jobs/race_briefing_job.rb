@@ -1,5 +1,5 @@
 class RaceBriefingJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
   limits_concurrency to: 1, key: ->(election_id, **) { "race_briefing_#{election_id}" }
   discard_on ActiveRecord::RecordNotFound
   retry_on StandardError, wait: :polynomially_longer, attempts: 3

@@ -28,8 +28,8 @@ class WelcomeEmailGenerationJobTest < ActiveSupport::TestCase
     )
   end
 
-  test "uses low queue" do
-    assert_equal "low", WelcomeEmailGenerationJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", WelcomeEmailGenerationJob.new.queue_name
   end
 
   test "has limits_concurrency per user" do

@@ -1,5 +1,5 @@
 class BlockListScanJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def perform
     scan_start = Time.current

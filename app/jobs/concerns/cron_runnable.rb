@@ -8,7 +8,7 @@ module CronRunnable
   # Usage:
   #   class MyRecurringJob < ApplicationJob
   #     include CronRunnable
-  #     queue_as :low
+  #     self.priority = Priority::Admin::Scheduled
   #
   #     CRON_KEY = "my-recurring-task"
   #     CRON_MONITOR_INTERVAL = 60  # expected interval in minutes

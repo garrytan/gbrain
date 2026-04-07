@@ -1,6 +1,6 @@
 class ProcessUserReplyJob < ApplicationJob
   include MemoryExtractionConcern
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def perform(user_reply_id)
     reply = UserReply.find_by(id: user_reply_id)

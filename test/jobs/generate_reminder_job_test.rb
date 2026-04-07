@@ -32,8 +32,8 @@ class GenerateReminderJobTest < ActiveSupport::TestCase
     )
   end
 
-  test "uses low queue" do
-    assert_equal "low", GenerateReminderJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", GenerateReminderJob.new.queue_name
   end
 
   test "generates reminder body from LLM" do

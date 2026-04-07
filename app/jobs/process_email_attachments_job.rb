@@ -15,7 +15,7 @@
 #   ProcessUserReplyJob (memory extraction → AI response)
 #
 class ProcessEmailAttachmentsJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   MAX_ATTACHMENT_SIZE = 25.megabytes
 

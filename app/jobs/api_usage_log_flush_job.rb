@@ -1,7 +1,7 @@
 class ApiUsageLogFlushJob < ApplicationJob
   include CronRunnable
 
-  queue_as :default
+  self.priority = Priority::Admin::Scheduled
 
   CRON_KEY = "api-usage-log-flush"
   CRON_MONITOR_INTERVAL = 5 # minutes

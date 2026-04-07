@@ -13,7 +13,7 @@ class FactCheckJob < ApplicationJob
   include ProcessingRunnable
   include VerboseLogging
 
-  queue_as :high
+  self.priority = Priority::Admin::Waiting
   limits_concurrency to: 1, key: ->(post_id, **) { "post_generation_#{post_id}" }, group: "PostContentJob"
 
   TIMEOUT = 15.minutes

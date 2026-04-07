@@ -1,5 +1,5 @@
 class EventEmailRunSendJob < ApplicationJob
-  queue_as :bulk
+  self.priority = Priority::User::Async
 
   def perform(run_id)
     run = EventEmailRun.find_by(id: run_id)

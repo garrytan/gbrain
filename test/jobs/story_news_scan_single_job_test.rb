@@ -6,8 +6,8 @@ class StoryNewsScanSingleJobTest < ActiveSupport::TestCase
     @scan = NewsScan.create!(story: @story)
   end
 
-  test "uses low queue" do
-    assert_equal "low", StoryNewsScanSingleJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", StoryNewsScanSingleJob.new.queue_name
   end
 
   test "calls NewsScanService.run_for_story!" do

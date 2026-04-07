@@ -6,8 +6,8 @@ class NewsScanChannelJobTest < ActiveSupport::TestCase
     @scan = NewsScan.create!(status: "pending", channel: @channel)
   end
 
-  test "uses low queue" do
-    assert_equal "low", NewsScanChannelJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", NewsScanChannelJob.new.queue_name
   end
 
   test "calls NewsScanService.run_for_channel!" do

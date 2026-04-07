@@ -118,7 +118,7 @@ class PostSourceSearchJobTest < ActiveSupport::TestCase
   end
 
   test "runs on high queue" do
-    assert_equal "high", PostSourceSearchJob.new.queue_name
+    assert_equal "default", PostSourceSearchJob.new.queue_name
   end
 
   test "perform passes query parameter to PostSourceFinderService" do

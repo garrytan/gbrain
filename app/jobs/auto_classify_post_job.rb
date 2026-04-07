@@ -1,7 +1,7 @@
 # Auto-classifies manual posts (without content_bundle) into channels using Haiku LLM.
 # Generated posts get channels during generation; this handles admin-created manual posts.
 class AutoClassifyPostJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def perform(post_id)
     post = Post.find_by(id: post_id)

@@ -123,8 +123,8 @@ staging:
     url: <%= ENV.fetch("QUEUE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_queue_staging") } %>
     migrations_paths: db/queue_migrate
     schema_dump: false
-    # SolidQueue requires pool >= max worker threads (2 high/default + 5 bulk = 7); 8 for headroom
-    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 8 } %>
+    # SolidQueue requires pool >= max worker threads (3 critical + 10 wildcard = 13); 15 for headroom
+    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 15 } %>
   cable:
     <<: *primary_staging
     url: <%= ENV.fetch("CABLE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cable_staging") } %>
@@ -137,10 +137,12 @@ production:
     url: <%= ENV["DATABASE_URL"] %>
     adapter: postgis
     # Connection budget (PgBouncer max=500):
-    #   Web:    6 machines × 2 Falcon workers × (10+3+2+3) = 216
-    #   Worker: 2 machines × (15+3+25+2) = 90  (overrides in fly.toml)
+    #   Web:    6 machines × 2 Falcon workers × (15+3+2+3) = 276  (DB_POOL=15 post-#813)
+    #   Worker: 2 machines × 4 SQ processes × (15+25+2+3) = 360  (3 workers + 1 dispatcher, pool per process)
     #   Release: 1 × (2+1+1+1) = 5
-    #   Total: 311 / 500 (38% headroom)
+    #   Total: ~399 / 500 (20% headroom)
+    #   Note: actual connections << pool max (threads only use what they need).
+    #   Post-deploy: fly secrets unset JOB_CONCURRENCY (dead env var)
     pool: <%= ENV.fetch("DB_POOL") { 10 } %>
   cache:
     <<: *primary_production
@@ -152,7 +154,7 @@ production:
     url: <%= ENV.fetch("QUEUE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_queue") } %>
     migrations_paths: db/queue_migrate
     schema_dump: false
-    # Must be >= SolidQueue total threads (3 high/default + LOW_CONCURRENCY bulk).
+    # Must be >= SolidQueue total threads (5 critical + WILDCARD_CONCURRENCY + dispatcher/scheduler).
     # Workers override via QUEUE_DB_POOL in fly.toml process command.
     pool: <%= ENV.fetch("QUEUE_DB_POOL") { 2 } %>
   cable:

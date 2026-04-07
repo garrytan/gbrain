@@ -14,7 +14,7 @@
 class BundleResyncJob < ApplicationJob
   include ProcessingRunnable
 
-  queue_as :high
+  self.priority = Priority::Pipeline
   limits_concurrency to: 1, key: ->(bundle_id, _opts = {}) { "bundle_resync_#{bundle_id}" }
 
   def proctitle_description

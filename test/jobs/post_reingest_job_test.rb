@@ -41,7 +41,7 @@ class PostReingestJobTest < ActiveJob::TestCase
   # ═══════════════════════════════════════════════════════════════════════════
 
   test "is enqueued to high queue" do
-    assert_equal "high", PostReingestJob.new.queue_name
+    assert_equal "default", PostReingestJob.new.queue_name
   end
 
   test "can be enqueued with post id" do

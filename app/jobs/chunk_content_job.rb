@@ -9,7 +9,7 @@
 #   - Chunkable concern on create/update (when chunkable? returns true)
 #
 class ChunkContentJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def proctitle_description
     model_class, record_id = arguments

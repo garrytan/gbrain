@@ -5,7 +5,7 @@
 #
 # No retry — evals are expensive ($2-20 per run), manual retry preferred.
 class VoiceEvalJob < ApplicationJob
-  queue_as :default
+  self.priority = Priority::Admin::Async
 
   limits_concurrency to: 1, key: ->(_run_id) { "voice_eval_global" }
 

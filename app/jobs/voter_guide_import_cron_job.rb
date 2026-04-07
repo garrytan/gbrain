@@ -3,7 +3,7 @@
 class VoterGuideImportCronJob < ApplicationJob
   include CronRunnable
 
-  queue_as :low
+  self.priority = Priority::Admin::Scheduled
 
   CRON_KEY = "voter-guide-import"
   CRON_MONITOR_INTERVAL = 10080 # 7 days

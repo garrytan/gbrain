@@ -7,7 +7,7 @@
 # instead of a generic error message.
 #
 class GenerateImageJob < ApplicationJob
-  queue_as :high
+  self.priority = Priority::Admin::Waiting
 
   def perform(media_id, concept)
     media = ContentMedia.find(media_id)

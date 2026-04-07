@@ -6,20 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.29.3.0] - 2026-04-06
 
-### Fixed
-- Release DB connections during external API calls in post generation pipeline — LlmTextChunker.rechunk! no longer pins PgBouncer backends during Haiku/embedding calls, parallel futures in PostGenerationCore and FactCheckService now use with_connection to properly check out and return connections
-- Government meeting office seeding: original migration used wrong SF jurisdiction code (`ocd-division/...` vs `ca_sf`) and omitted Granicus `base_url` — all 7 SF bodies now properly configured
-- Granicus HTML parser: date extraction now works for both SF (`MM/DD/YY`) and Santa Monica (`Month DD, YYYY`) page formats
-- `GovMeetingSyncJob` now auto-discovers new meetings from Granicus before processing — previously only operated on meetings already in the DB
-- Race condition in meeting creation: `find_or_create_by!` now retries on `RecordNotUnique` (bounded retry)
-- Error isolation: one bad meeting record no longer blocks import of remaining meetings for that office
-- Migration uses `deep_merge` to preserve existing office config instead of overwriting
+### Changed
+- SolidQueue restructure: collapsed 4 queues (high/default/low/bulk) into 2 queues with priority-based scheduling
+- New `user_time_sensitive_and_site_critical` queue with dedicated 5-thread pool for magic links, chat, comments, and other sub-second jobs
+- New wildcard `*` worker (32 threads) processes all queues sorted by priority — no more idle threads while other pools are slammed
+- 5 priority constants in ApplicationJob: USER_TIME_SENSITIVE (0), ASYNC_END_USER_COMMS (10), ADMIN_ESSENTIAL (20), ADMIN_EXPERIMENTAL (30), AI_ASYNC_GEN (40)
+- Every job now has explicit `queue_as` and `self.priority` — self-documenting and enforced by QueueAssignmentTest (247 assertions)
+- ActionMailer delivers to critical queue (magic links, password resets near-instant)
+- ActiveStorage jobs patched to default queue with PRIORITY_ADMIN_ESSENTIAL
+- Bumped QUEUE_DB_POOL from 25 to 45 to match new thread count (37 threads + overhead)
+- Fixed staging QUEUE_DB_POOL (8→15) to prevent worker crash-loops
 
 ### Added
-- `GranicusMeetingImportService`: shared service for meeting import, used by both cron job and rake tasks (eliminates DRY violation)
-- `gov:import[slug,count]` and `gov:import_all[count]` rake tasks for batch meeting import
-- Test coverage for meeting import service (date parsing, creation, idempotency, error isolation)
-- Government meeting tasks documented in MAINTENANCE.md
+- QueueAssignmentTest: living documentation that maps every job to its queue and priority, catches regressions
+- ActiveStorage priority initializer for AnalyzeJob, TransformJob, PreviewImageJob
 
 ## [1.29.2.0] - 2026-04-05
 

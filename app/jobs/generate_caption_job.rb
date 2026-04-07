@@ -6,7 +6,7 @@
 # Expires in 10 minutes.
 #
 class GenerateCaptionJob < ApplicationJob
-  queue_as :high
+  self.priority = Priority::Admin::Waiting
 
   def perform(post_id, media_id, cache_key, section_text: nil)
     post = Post.find(post_id)

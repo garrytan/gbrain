@@ -1,5 +1,5 @@
 class ProcessCommentJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::User::Waiting
 
   def perform(comment_id)
     comment = Comment.find_by(id: comment_id)

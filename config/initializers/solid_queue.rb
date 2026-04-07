@@ -24,29 +24,34 @@ Rails.application.config.solid_queue.shutdown_timeout = 45.minutes
 SolidQueue.on_start do
   # Pool validation: catch the exact misconfiguration that killed production workers.
   # SolidQueue silently crash-loops when queue DB pool < total worker threads.
-  # LOW_CONCURRENCY=20 + 3 high/default threads = 23 > pool 20 = dead workers.
+  # WILDCARD_CONCURRENCY=32 + 5 critical threads = 37 > pool 20 = dead workers.
   begin
     queue_pool = ActiveRecord::Base.configurations
       .configs_for(env_name: Rails.env, name: "queue")
       &.pool || 5
 
     queue_config = Rails.application.config_for(:queue)
-    total_threads = Array(queue_config[:workers]).sum { |w| (w[:threads] || 1) * (w[:processes] || 1) }
+    # With multiple processes, each forked process gets its own pool.
+    # Check that pool >= max threads for any single worker (not total across all workers).
+    max_threads_per_worker = Array(queue_config[:workers]).map { |w| w[:threads] || 1 }.max || 1
 
-    if queue_pool < total_threads
+    if queue_pool < max_threads_per_worker
       Rails.logger.error(
-        "[SolidQueue] FATAL: Queue DB pool (#{queue_pool}) < total worker threads (#{total_threads}). " \
-        "Workers will crash-loop. Increase pool in database.yml or reduce threads/processes in queue.yml."
+        "[SolidQueue] FATAL: Queue DB pool (#{queue_pool}) < max worker threads (#{max_threads_per_worker}). " \
+        "Workers will crash-loop. Increase pool in database.yml or reduce threads in queue.yml."
       )
     else
-      Rails.logger.info "[SolidQueue] Pool check OK: pool=#{queue_pool} >= threads=#{total_threads}"
+      Rails.logger.info "[SolidQueue] Pool check OK: pool=#{queue_pool} >= max_threads=#{max_threads_per_worker}"
     end
   rescue => e
     Rails.logger.warn "[SolidQueue] Pool validation skipped: #{e.message}"
   end
 
   if Rails.env.production? || ENV["SQ_WATCHDOG"]
-    polled_queues = %w[high default low bulk]
+    # Include old queue names during rolling deploy — old web nodes may still
+    # enqueue to high/low/bulk/user_time_sensitive_and_site_critical.
+    # Drop the transitional names after deploy quiesces.
+    polled_queues = %w[realtime default user_time_sensitive_and_site_critical high low bulk]
     $sq_watchdog = SolidQueueWatchdog.new(polled_queues: polled_queues)
     $sq_watchdog.start
     Rails.logger.info "[SolidQueueWatchdog] Started monitoring queues: #{polled_queues.join(', ')}"

@@ -7,8 +7,8 @@ class DigestMailJobTest < ActiveSupport::TestCase
     @digest_email = user_emails(:approved_email)
   end
 
-  test "uses bulk queue" do
-    assert_equal "bulk", DigestMailJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", DigestMailJob.new.queue_name
   end
 
   test "sends email and updates status" do

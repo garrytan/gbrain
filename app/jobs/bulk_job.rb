@@ -2,7 +2,7 @@
 #
 # All jobs enqueued via BulkJob share a single concurrency pool (default: 2 slots).
 # This prevents backfill operations (x:ingest, x:reingest) from saturating all
-# worker threads and starving the low queue.
+# worker threads and starving higher-priority jobs.
 #
 # UniqueEnqueue prevents duplicates when "analyze all" is clicked multiple times —
 # a second perform_later with the same args is silently skipped.
@@ -15,7 +15,7 @@ class BulkJob < ApplicationJob
   include UniqueEnqueue
   unique_by_arguments!
 
-  queue_as :bulk
+  self.priority = Priority::Pipeline
   limits_concurrency to: ENV.fetch("BULK_CONCURRENCY", 2).to_i, key: "bulk_processing"
 
   def perform(job_class_name, *args)

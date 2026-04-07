@@ -7,8 +7,8 @@ class YouShouldMeetGenerateJobTest < ActiveSupport::TestCase
     @event = events(:launch_party)
   end
 
-  test "enqueues on low queue" do
-    assert_enqueued_with(job: YouShouldMeetGenerateJob, queue: "low") do
+  test "enqueues on default queue" do
+    assert_enqueued_with(job: YouShouldMeetGenerateJob, queue: "default") do
       YouShouldMeetGenerateJob.perform_later(@event.id)
     end
   end

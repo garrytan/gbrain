@@ -16,8 +16,8 @@ class SendSeedEmailsJobTest < ActiveSupport::TestCase
     })
   end
 
-  test "uses low queue" do
-    assert_equal "low", SendSeedEmailsJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", SendSeedEmailsJob.new.queue_name
   end
 
   test "sends emails and enqueues PollSpamTestJob" do

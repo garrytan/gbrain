@@ -1,5 +1,5 @@
 class CreateSpamTestJob < ApplicationJob
-  queue_as :default
+  self.priority = Priority::Pipeline
 
   def perform(spam_test_id)
     spam_test = SpamTest.find(spam_test_id)

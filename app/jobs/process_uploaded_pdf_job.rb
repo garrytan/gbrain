@@ -6,7 +6,7 @@
 #   3. Update source with extracted content
 #
 class ProcessUploadedPdfJob < ApplicationJob
-  queue_as :high
+  self.priority = Priority::Admin::Waiting
 
   def proctitle_description
     media_id = arguments.first

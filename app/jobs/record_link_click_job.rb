@@ -1,5 +1,5 @@
 class RecordLinkClickJob < ApplicationJob
-  queue_as :default
+  self.priority = Priority::Pipeline
 
   def perform(short_link_id, user_id, user_email_id, ip, user_agent, referrer)
     LinkClick.create!(

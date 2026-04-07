@@ -1,7 +1,7 @@
 class GeneratePostFromBundleJob < ApplicationJob
   include ProcessingRunnable
 
-  queue_as :high
+  self.priority = Priority::Pipeline
 
   # Only one post generation per bundle at a time
   limits_concurrency to: 1, key: ->(content_bundle_id, **) { "gen_post_#{content_bundle_id}" }

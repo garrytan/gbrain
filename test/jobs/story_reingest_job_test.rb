@@ -3,8 +3,8 @@ require "test_helper"
 class StoryReingestJobTest < ActiveSupport::TestCase
   include ActiveJob::TestHelper
 
-  test "uses low queue" do
-    assert_equal "low", StoryReingestJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", StoryReingestJob.new.queue_name
   end
 
   test "enqueues regeneration for stories with missing commentary" do

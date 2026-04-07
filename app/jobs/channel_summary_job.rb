@@ -1,7 +1,7 @@
 class ChannelSummaryJob < ApplicationJob
   include AsyncStatusSafetyNet
 
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def safety_net_record = @channel
   def safety_net_status_field = :summary_generation_status

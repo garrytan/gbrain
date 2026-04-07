@@ -1,5 +1,5 @@
 class SyncPostToRagJob < ApplicationJob
-  queue_as :high
+  self.priority = Priority::Pipeline
 
   # Prevent duplicate syncs for the same post
   limits_concurrency to: 1, key: ->(post_id, **) { "sync_post_rag_#{post_id}" }

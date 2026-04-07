@@ -9,7 +9,7 @@
 #
 # Broadcasts a Turbo Stream badge update when complete (for live UI updates).
 class ClassifyPostJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def perform(post_id)
     post = Post.find_by(id: post_id)

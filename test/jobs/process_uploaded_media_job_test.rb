@@ -20,7 +20,7 @@ class ProcessUploadedMediaJobTest < ActiveJob::TestCase
   end
 
   test "is enqueued to high queue" do
-    assert_equal "high", ProcessUploadedMediaJob.new.queue_name
+    assert_equal "default", ProcessUploadedMediaJob.new.queue_name
   end
 
   test "can be enqueued with media id" do

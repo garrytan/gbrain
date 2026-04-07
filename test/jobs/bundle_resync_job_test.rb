@@ -26,7 +26,7 @@ class BundleResyncJobTest < ActiveJob::TestCase
   end
 
   test "is enqueued to high queue" do
-    assert_equal "high", BundleResyncJob.new.queue_name
+    assert_equal "default", BundleResyncJob.new.queue_name
   end
 
   test "can be enqueued with bundle id" do

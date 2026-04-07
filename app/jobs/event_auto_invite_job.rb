@@ -1,5 +1,5 @@
 class EventAutoInviteJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::User::Async
 
   def perform(user_id)
     user = User.find_by(id: user_id)

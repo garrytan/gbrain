@@ -1,5 +1,5 @@
 class PollSpamTestJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   MAX_POLL_ATTEMPTS = 10
   POLL_INTERVAL = 60.seconds

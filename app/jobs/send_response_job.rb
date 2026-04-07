@@ -1,7 +1,7 @@
 # Sends an approved response email via UserMailer.
 class SendResponseJob < ApplicationJob
   include ResendRetryable
-  queue_as :high
+  self.priority = Priority::User::Async
 
   def perform(user_email_id)
     email = UserEmail.find(user_email_id)

@@ -6,7 +6,7 @@
 # Upgrades existing URL-only records (paywall_blocked) with full content.
 #
 class CaptainArticleIngestionJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Admin::Async
 
   def perform(url:, title: nil, author: nil, content: nil, metadata: {})
     source = ContentSource.find_by_url(url)

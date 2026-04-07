@@ -6,7 +6,7 @@
 # Direct queuing:
 #   PublicationInsightJob.perform_later(publication_id)
 class PublicationInsightJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Admin::Async
 
   def perform(publication_id)
     publication = Publication.find(publication_id)

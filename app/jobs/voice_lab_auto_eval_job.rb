@@ -3,7 +3,7 @@
 # Background job that runs auto-eval (PG + Berkeley persona judges) on
 # completed Quick Sample VoiceLabRuns. Chained from VoiceLabGenerationJob.
 class VoiceLabAutoEvalJob < ApplicationJob
-  queue_as :default
+  self.priority = Priority::Admin::Async
 
   def perform(run_id)
     run = VoiceLabRun.find(run_id)

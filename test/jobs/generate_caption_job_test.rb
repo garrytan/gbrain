@@ -13,8 +13,8 @@ class GenerateCaptionJobTest < ActiveSupport::TestCase
     Rails.cache = @old_cache
   end
 
-  test "uses high queue" do
-    assert_equal "high", GenerateCaptionJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", GenerateCaptionJob.new.queue_name
   end
 
   test "writes success result to cache" do

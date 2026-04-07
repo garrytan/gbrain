@@ -41,7 +41,7 @@ class PostRegenerationJobTest < ActiveJob::TestCase
   # ═══════════════════════════════════════════════════════════════════════════
 
   test "is enqueued to high queue" do
-    assert_equal "high", PostRegenerationJob.new.queue_name
+    assert_equal "default", PostRegenerationJob.new.queue_name
   end
 
   test "can be enqueued with post id" do

@@ -28,8 +28,8 @@ class EventEmailGenerationJobTest < ActiveSupport::TestCase
 
   # ─── queue ────────────────────────────────────────────────
 
-  test "uses bulk queue" do
-    assert_equal "bulk", EventEmailGenerationJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", EventEmailGenerationJob.new.queue_name
   end
 
   # ─── happy path: generates email + increments count ───────

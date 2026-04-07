@@ -1,7 +1,7 @@
 class XIngestionJob < ApplicationJob
   include ProcessingRunnable
 
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def proctitle_description
     x_account_id = arguments.first
@@ -227,7 +227,7 @@ class XIngestionJob < ApplicationJob
       job_count += 1
     end
 
-    queue_name = is_backfill ? "bulk (via BulkJob)" : "low (direct)"
+    queue_name = is_backfill ? "default (via BulkJob, priority 40)" : "default (direct, priority 40)"
     log "  Fan-out: #{job_count} ProcessJob(s) queued to #{queue_name}"
   end
 

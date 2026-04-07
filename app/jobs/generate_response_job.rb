@@ -1,7 +1,7 @@
 # Generates an AI response to a user's reply.
 # Queued after ProcessUserReplyJob extracts memories.
 class GenerateResponseJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Admin::Waiting
 
   def perform(reply_id, instructions: nil)
     reply = UserReply.find(reply_id)

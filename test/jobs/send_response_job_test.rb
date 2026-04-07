@@ -8,8 +8,8 @@ class SendResponseJobTest < ActiveSupport::TestCase
     @email.update!(email_type: "response")
   end
 
-  test "uses high queue" do
-    assert_equal "high", SendResponseJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", SendResponseJob.new.queue_name
   end
 
   test "sends email and transitions through sending to sent" do

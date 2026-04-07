@@ -7,7 +7,7 @@
 class XThreadAutoDesignJob < ApplicationJob
   include AsyncStatusSafetyNet
 
-  queue_as :high
+  self.priority = Priority::Admin::Waiting
 
   retry_on StandardError, wait: :polynomially_longer, attempts: 3
 

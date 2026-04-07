@@ -15,7 +15,7 @@ module ChatTools
         type: "object",
         properties: {
           action: { type: "string", description: "One of: #{ACTIONS.join(', ')}", enum: ACTIONS },
-          queue: { type: "string", description: "Optional queue filter (high, default, low, bulk)" },
+          queue: { type: "string", description: "Optional queue filter (realtime, default)" },
           limit: { type: "integer", description: "Max results (default: 10)" },
           job_id: { type: "integer", description: "Job ID for job_detail action" }
         },

@@ -15,7 +15,7 @@ class VideoGenProcessJob < ApplicationJob
   include GracefulShutdown
   include VerboseLogging
 
-  queue_as :high
+  self.priority = Priority::Pipeline
   limits_concurrency to: 1, key: ->(vg_id, **) { "video_gen_#{vg_id}" }
 
   TRANSCRIPTION_TIMEOUT = 300 # seconds per video

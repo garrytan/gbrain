@@ -2,7 +2,7 @@
 # Always sends — absence of email is itself the alert.
 class CronHealthReportJob < ApplicationJob
   include CronRunnable
-  queue_as :low
+  self.priority = Priority::Admin::Waiting
 
   CRON_KEY = "cron-health-report"
   CRON_MONITOR_INTERVAL = 1440  # once per day

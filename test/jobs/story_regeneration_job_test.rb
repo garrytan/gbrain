@@ -5,8 +5,8 @@ class StoryRegenerationJobTest < ActiveSupport::TestCase
     @story = stories(:wealth_tax)
   end
 
-  test "uses high queue" do
-    assert_equal "high", StoryRegenerationJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", StoryRegenerationJob.new.queue_name
   end
 
   test "calls StoryRegenerationService.regenerate!" do

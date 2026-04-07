@@ -1,7 +1,7 @@
 class NewsCrawlJob < ApplicationJob
   include CronRunnable
 
-  queue_as :low
+  self.priority = Priority::Admin::Scheduled
 
   CRON_KEY = "news-crawl"
   CRON_MONITOR_INTERVAL = 420  # every 6 hours (7h buffer)

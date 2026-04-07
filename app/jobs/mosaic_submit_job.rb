@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 class MosaicSubmitJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Admin::Async
   retry_on MosaicApiService::MosaicServerError, wait: :polynomially_longer, attempts: 3
   retry_on MosaicApiService::MosaicRateLimitError, wait: :polynomially_longer, attempts: 3
 

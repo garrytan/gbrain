@@ -1,7 +1,7 @@
 # Extracts structured profile data from conversation thread.
 # Chained from OutreachRescorerJob after rescoring completes.
 class ConversationIntelligenceJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   limits_concurrency to: 1, key: ->(user_id) { "conversation_intel_#{user_id}" }
 

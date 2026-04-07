@@ -1,5 +1,5 @@
 class ExtractFirstNameJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::User::Waiting
 
   def perform(user_id)
     user = User.find_by(id: user_id)

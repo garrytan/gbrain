@@ -3,7 +3,7 @@
 # limits_concurrency ensures only one generation runs per user at a time.
 # The job also skips if the email is already past the generating state (race guard).
 class WelcomeEmailGenerationJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::User::Async
 
   # Only one welcome email generation per user at a time.
   # If a second job is queued for the same user, Solid Queue blocks it

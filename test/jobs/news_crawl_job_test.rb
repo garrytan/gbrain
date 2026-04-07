@@ -9,8 +9,8 @@ class NewsCrawlJobTest < ActiveSupport::TestCase
     CronLog.delete_all
   end
 
-  test "uses low queue" do
-    assert_equal "low", NewsCrawlJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", NewsCrawlJob.new.queue_name
   end
 
   test "scheduled mode enqueues PublicationSyncJob for each firecrawl publication" do

@@ -7,7 +7,7 @@
 #   → frontend polls scan_status endpoint → reloads page on complete
 #
 class NewsScanChannelJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def perform(news_scan_id, channel_id)
     scan = NewsScan.find(news_scan_id)

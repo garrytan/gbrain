@@ -58,7 +58,8 @@ class ExtractFirstNameJobTest < ActiveSupport::TestCase
     assert_equal "Verified", user.first_name_extracted
   end
 
-  test "uses low queue" do
-    assert_equal "low", ExtractFirstNameJob.new.queue_name
+  test "uses critical queue" do
+    assert_equal "realtime", ExtractFirstNameJob.new.queue_name
+    assert_equal Priority::User::Waiting, ExtractFirstNameJob.priority
   end
 end

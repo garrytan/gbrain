@@ -32,8 +32,8 @@ class EventEmailMailJobTest < ActiveSupport::TestCase
 
   # ─── queue ────────────────────────────────────────────────
 
-  test "uses bulk queue" do
-    assert_equal "bulk", EventEmailMailJob.new.queue_name
+  test "uses default queue" do
+    assert_equal "default", EventEmailMailJob.new.queue_name
   end
 
   # ─── sends email + marks sent ─────────────────────────────

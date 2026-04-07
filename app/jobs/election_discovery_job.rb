@@ -1,7 +1,7 @@
 class ElectionDiscoveryJob < ApplicationJob
   include CronRunnable
 
-  queue_as :low
+  self.priority = Priority::Admin::Scheduled
 
   CRON_KEY = "election-discovery"
   CRON_MONITOR_INTERVAL = 4320 # 3 days in minutes

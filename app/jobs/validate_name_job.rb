@@ -1,5 +1,5 @@
 class ValidateNameJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::User::Waiting
 
   def perform(user_id, expected_name)
     user = User.find_by(id: user_id)

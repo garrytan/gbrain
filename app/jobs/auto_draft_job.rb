@@ -4,7 +4,7 @@
 #
 # Same concurrency key as OutreachEmailGenerationJob to prevent races.
 class AutoDraftJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   limits_concurrency to: 1, key: ->(user_id) { "outreach_email_#{user_id}" }
 

@@ -1,7 +1,7 @@
 class XSyncAllJob < ApplicationJob
   include CronRunnable
 
-  queue_as :low
+  self.priority = Priority::Admin::Scheduled
 
   CRON_KEY = "x-sync-hourly"
   CRON_MONITOR_INTERVAL = 60 # minutes

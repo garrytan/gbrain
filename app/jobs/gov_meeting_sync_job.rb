@@ -24,7 +24,7 @@ class GovMeetingSyncJob < ApplicationJob
   CRON_KEY = "gov-meeting-sync"
   CRON_MONITOR_INTERVAL = 1440 # daily
 
-  queue_as :low
+  self.priority = Priority::Admin::Scheduled
 
   def perform
     perform_with_cron_tracking

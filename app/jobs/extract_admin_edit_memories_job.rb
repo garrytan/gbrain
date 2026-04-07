@@ -1,5 +1,5 @@
 class ExtractAdminEditMemoriesJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def perform(user_email_id)
     email = UserEmail.find_by(id: user_email_id)

@@ -4,7 +4,7 @@
 class ScheduledThreadPostJob < ApplicationJob
   include CronRunnable
 
-  queue_as :low
+  self.priority = Priority::User::Waiting
 
   CRON_KEY = "scheduled-thread-post"
   CRON_MONITOR_INTERVAL = 10  # every 5 minutes

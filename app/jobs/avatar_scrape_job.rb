@@ -1,5 +1,5 @@
 class AvatarScrapeJob < ApplicationJob
-  queue_as :default
+  self.priority = Priority::Pipeline
 
   def perform(user_id)
     user = User.find_by(id: user_id)

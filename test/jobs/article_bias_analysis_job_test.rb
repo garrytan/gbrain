@@ -327,7 +327,7 @@ class ArticleBiasAnalysisJobTest < ActiveSupport::TestCase
   end
 
   test "queues on low queue" do
-    assert_equal "low", ArticleBiasAnalysisJob.new.queue_name
+    assert_equal "default", ArticleBiasAnalysisJob.new.queue_name
   end
 
   test "syncs publication_id via model callback" do

@@ -1,7 +1,7 @@
 class YouShouldMeetGenerateJob < ApplicationJob
   include AsyncStatusSafetyNet
 
-  queue_as :low
+  self.priority = Priority::Admin::Waiting
 
   def safety_net_record = @event
   def safety_net_status_field = :you_should_meet_status

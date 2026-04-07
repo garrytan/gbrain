@@ -7,7 +7,7 @@
 #   pending → enriching → enriched | failed
 #
 class ArticleIdeaEnrichmentJob < ApplicationJob
-  queue_as :default
+  self.priority = Priority::Pipeline
 
   def perform(article_idea_id)
     idea = ArticleIdea.find(article_idea_id)

@@ -1,7 +1,7 @@
 class RagSyncJob < ApplicationJob
   include CronRunnable
 
-  queue_as :bulk
+  self.priority = Priority::Admin::Scheduled
 
   CRON_KEY = "rag-sync-daily"
   CRON_MONITOR_INTERVAL = 1440 # 24 hours

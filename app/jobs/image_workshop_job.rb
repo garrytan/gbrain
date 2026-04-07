@@ -9,7 +9,7 @@
 # The synchronous tool already writes to conversation.working_draft on completion,
 # so this job just wraps it in a background context.
 class ImageWorkshopJob < ApplicationJob
-  queue_as :high
+  self.priority = Priority::Admin::Waiting
   limits_concurrency to: 1, key: ->(post_id, **) { "post_generation_#{post_id}" }, group: "PostContentJob"
 
   def perform(post_id, conversation_id:, concepts: nil)

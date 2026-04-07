@@ -1,5 +1,5 @@
 class EventEmailGenerationJob < ApplicationJob
-  queue_as :bulk
+  self.priority = Priority::Admin::Waiting
 
   def perform(user_email_id)
     user_email = UserEmail.find_by(id: user_email_id)

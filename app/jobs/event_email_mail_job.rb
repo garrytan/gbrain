@@ -1,6 +1,6 @@
 class EventEmailMailJob < ApplicationJob
   include ResendRetryable
-  queue_as :bulk
+  self.priority = Priority::User::Async
 
   def perform(user_email_id)
     user_email = UserEmail.find_by(id: user_email_id)

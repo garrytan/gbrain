@@ -1,86 +1,73 @@
+# Recurring job schedule for SolidQueue.
+# Queue and priority are set on each job class (see ApplicationJob::PRIORITY_* constants).
+# Only override queue here if a job needs a different queue than its class declares.
+#
 # examples:
 #   periodic_cleanup:
 #     class: CleanSoftDeletedRecordsJob
-#     queue: background
 #     args: [ 1000, { batch_size: 500 } ]
 #     schedule: every hour
-#   periodic_cleanup_with_command:
-#     command: "SoftDeletedRecord.due.delete_all"
-#     priority: 2
-#     schedule: at 5am every day
 
 production: &production_jobs
   clear_solid_queue_finished_jobs:
     command: "SolidQueue::Job.clear_finished_in_batches(sleep_between_batches: 0.3); CronLog.where('created_at < ?', 30.days.ago).delete_all"
-    queue: default
     schedule: every hour at minute 12
 
   # X account sync - sync all tracked X accounts every hour
   x_sync_hourly:
     class: XSyncAllJob
-    queue: low
     schedule: every hour at minute 0
 
   # News publication crawl - sync server-side (Firecrawl) publications every 6 hours
   news_crawl:
     class: NewsCrawlJob
-    queue: low
     schedule: every 6 hours at minute 30
 
   # Channel summaries - regenerate daily at 6am
   channel_summaries_daily:
     class: ChannelSummariesDispatchJob
-    queue: low
     schedule: at 6am every day
 
   # Database backup - daily at 3am with rotation (7 daily, 3 weekly, 12 monthly)
   db_backup_daily:
     class: DbBackupJob
-    queue: low
     schedule: at 3am every day
 
   # Funnel snapshots - upsert today's visitor/signup/application counts
   funnel_snapshot:
     class: FunnelSnapshotJob
-    queue: low
     schedule: every hour at minute 30
 
   # PostHog view counts - sync every 15 minutes
   posthog_view_sync:
     class: PosthogViewSyncJob
-    queue: low
     schedule: every 15 minutes
 
   # Block list sync - daily incremental sync at 5am
   blocklist_sync_daily:
     class: BlocklistSyncJob
-    queue: low
     schedule: at 5am every day
 
   # Reading behavior → channel preferences sync - daily at 2am
   reading_channel_sync:
     command: "ReadingChannelSyncService.new.sync_all; ReadingChannelSyncService.new.sync_digest_clicks"
-    queue: default
     schedule: at 2am every day
 
   # Daily digest generation - DISABLED (weekly now includes daily users)
   # daily_digest_generation:
   #   class: DigestGenerationJob
-  #   queue: low
   #   args: ["daily", "cron"]
   #   schedule: at 6am every day
 
   # Weekly digest generation - Sunday midnight PT (Garry reviews Monday, sends Tuesday)
   weekly_digest_generation:
     class: DigestGenerationJob
-    queue: low
     args: ["weekly", "cron"]
     schedule: "0 8 * * 0 America/Los_Angeles"
 
   # Weekly digest send - DISABLED (was Tuesday 7pm PT)
   # weekly_digest_send:
   #   class: DigestSendJob
-  #   queue: low
   #   args: [null, "weekly"]
   #   schedule: "0 19 * * 2 America/Los_Angeles"
 
@@ -88,100 +75,83 @@ production: &production_jobs
   # Runs after news crawl and channel summaries, so stories reflect latest content
   story_clustering_daily:
     class: StoryReingestJob
-    queue: low
     schedule: at 7am every day
 
   # Scheduled post publishing - check for posts due to publish every 5 minutes
   scheduled_post_publish:
     class: ScheduledPostPublishJob
-    queue: low
     schedule: every 5 minutes
 
   # Scheduled X thread posting - check for threads due to post every 5 minutes
   scheduled_thread_post:
     class: ScheduledThreadPostJob
-    queue: low
     schedule: every 5 minutes
 
   # Stuck email detection - recover emails/runs stuck in "sending" (defensive cron)
   stuck_email_recovery:
     class: StuckEmailRecoveryJob
-    queue: low
     schedule: every 5 minutes
 
   # Stale processing run cleanup - recover stuck jobs every 15 minutes
   stale_run_cleanup:
     class: StaleRunCleanupJob
-    queue: low
     schedule: every 15 minutes
 
   # RAG sync - daily maintenance at 4am (after db backup)
-  # Uses bulk queue so it doesn't starve low-queue work (runs 30+ min)
   rag_sync_daily:
     class: RagSyncJob
-    queue: bulk
     schedule: at 4am every day
 
   # GeoIP database refresh - download from MaxMind and upload to S3 weekly
   # MaxMind updates Tuesdays, so Wednesday gives a day buffer
   geoip_refresh_weekly:
     class: GeoipRefreshJob
-    queue: low
     schedule: every Wednesday at 2am
 
   # Daily IP block report - 8am PT (summarizes blocked traffic, false positives, block candidates)
   ip_block_report_daily:
     class: IpBlockReportJob
-    queue: low
     schedule: "0 16 * * *"  # 8am PT = 16:00 UTC
 
   # API usage log flush - flush Redis buffer to PostgreSQL every 5 minutes
   api_usage_log_flush:
     class: ApiUsageLogFlushJob
-    queue: default
     schedule: "*/5 * * * *"
 
   # Daily cron health report + API cost summary - 8am PT
   cron_health_report:
     class: CronHealthReportJob
-    queue: low
     schedule: "0 16 * * *"  # 8am PT = 16:00 UTC
 
   # Story-targeted news scan - 9am PT (after story clustering at 7am, staggered from channel scan at 6am)
   # Searches Exa per story title for top 5 active stories, clusters by story relevance.
   story_news_scan_daily:
     class: StoryNewsScanJob
-    queue: low
     schedule: "0 17 * * *"  # 9am PT = 17:00 UTC
 
   # Election auto-discovery - scan all sources every 3 days
   election_discovery:
     class: ElectionDiscoveryJob
-    queue: low
     schedule: "0 10 */3 * *"  # 2am PT = 10:00 UTC, every 3 days
 
   # Auto-enrich candidates in verified races missing bios - daily at 2am PT
   election_auto_enrich:
     class: ElectionAutoEnrichJob
-    queue: low
     schedule: "0 10 * * *"  # 2am PT = 10:00 UTC
 
   # Voter guide import - re-scrape endorsements weekly, Monday 1am PT
   voter_guide_import:
     class: VoterGuideImportCronJob
-    queue: low
     schedule: "0 9 * * 1"  # Monday 1am PT = 09:00 UTC
 
   # Race briefing regeneration - daily at 3am PT
   race_briefing_generation:
     class: RaceBriefingCronJob
-    queue: low
     schedule: "0 11 * * *"  # 3am PT = 11:00 UTC
 
   # Race change monitor - detect candidate withdrawals/entries via Exa news search
   race_change_monitor:
     class: RaceChangeMonitorJob
-    queue: low
     schedule: "0 16 */3 * *"  # 8am PT = 16:00 UTC, every 3 days (after discovery)
 
   # Story Finder daily news scan - 6am PT
@@ -189,26 +159,22 @@ production: &production_jobs
   # Sends Story Finder digest email to admins if clusters found.
   news_scan_daily:
     class: NewsScanJob
-    queue: low
     schedule: "0 14 * * *"  # 6am PT = 14:00 UTC
 
   # Retention snapshots - compute WAU sets for cohort retention matrix
   retention_snapshot_weekly:
     class: RetentionSnapshotJob
-    queue: low
     schedule: "0 1 * * 1 America/Los_Angeles"
 
   # Follow-up extraction - scan idle conversations and processed replies for follow-up opportunities
   process_follow_ups:
     class: ProcessFollowUpsJob
-    queue: low
     schedule: every hour at minute 45
 
   # Government meeting sync - check for new agendas + transcripts daily at 7am PT
   # Per-office schedule in meeting_ingestion_sources determines which offices get checked
   gov_meeting_sync:
     class: GovMeetingSyncJob
-    queue: low
     schedule: "0 15 * * *"  # 7am PT = 15:00 UTC (PDT) / 8am PT (PST)
 
 # Staging runs the same recurring jobs as production.

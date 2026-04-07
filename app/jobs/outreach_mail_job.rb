@@ -1,6 +1,6 @@
 class OutreachMailJob < ApplicationJob
   include ResendRetryable
-  queue_as :low
+  self.priority = Priority::User::Waiting
 
   def perform(user_email_id)
     user_email = UserEmail.find_by(id: user_email_id)

@@ -7,7 +7,7 @@
 class StoryRegenerationJob < ApplicationJob
   include AsyncStatusSafetyNet
 
-  queue_as :high
+  self.priority = Priority::Admin::Waiting
   limits_concurrency to: 1, key: ->(story_id, **) { "story_regen_#{story_id}" }
 
   def safety_net_record = @story

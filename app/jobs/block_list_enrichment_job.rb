@@ -1,5 +1,5 @@
 class BlockListEnrichmentJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   def perform
     # Enrichment disabled — fetching tweets for 43K+ blocked/muted accounts

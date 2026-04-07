@@ -10,7 +10,7 @@ require "json"
 #   CreateSpamTestJob → [SendSeedEmailsJob] → PollSpamTestJob
 #
 class SendSeedEmailsJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::Pipeline
 
   RESEND_API_URL = "https://api.resend.com/emails".freeze
   DELAY_BETWEEN_SENDS = 1 # seconds, to avoid Resend's 2 req/s rate limit

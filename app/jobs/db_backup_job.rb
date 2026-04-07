@@ -1,7 +1,7 @@
 class DbBackupJob < ApplicationJob
   include CronRunnable
 
-  queue_as :low
+  self.priority = Priority::Admin::Waiting
 
   CRON_KEY = "db-backup-daily"
   CRON_MONITOR_INTERVAL = 1440 # 24 hours

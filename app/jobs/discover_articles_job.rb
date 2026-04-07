@@ -4,7 +4,7 @@
 # Perplexity results are enriched via FirecrawlService for real titles/authors.
 # Stores results in writing_voices.discovery_results for polling.
 class DiscoverArticlesJob < ApplicationJob
-  queue_as :default
+  self.priority = Priority::Admin::Async
 
   limits_concurrency to: 1, key: ->(voice_id, _source) { "discover_#{voice_id}" }
 

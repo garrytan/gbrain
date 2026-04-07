@@ -1,5 +1,5 @@
 class ChatSmartTitleJob < ApplicationJob
-  queue_as :low
+  self.priority = Priority::User::Waiting
 
   def perform(conversation_id)
     conversation = ChatConversation.find_by(id: conversation_id)
