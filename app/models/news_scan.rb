@@ -53,6 +53,8 @@ class NewsScan < ApplicationRecord
   scope :active, -> { in_progress.not_stale }
   scope :for_channel, ->(channel) { where(channel: channel) }
   scope :for_story, ->(story) { where(story: story) }
+  scope :news_sourced, -> { where(channel_id: nil, meeting_id: nil) }
+  scope :meeting_sourced, -> { where.not(meeting_id: nil) }
 
   def stale?
     status.in?(%w[pending searching clustering]) && created_at < STALE_THRESHOLD.ago

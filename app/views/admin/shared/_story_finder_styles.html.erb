@@ -231,6 +231,15 @@
     font-size: 12px; font-weight: 700; color: var(--color-earth); margin: 8px 0 4px;
   }
 
+  /* Meeting brief — always visible, more prominent than toggle version */
+  .brief-content.meeting-brief {
+    margin-top: 10px;
+    font-size: 13px;
+    line-height: 1.7;
+    border-left: 3px solid var(--color-bridge);
+    background: #faf9f7;
+  }
+
   /* Article card (unclustered) */
   .article-card {
     display: flex;
@@ -360,6 +369,51 @@
   }
   .composer-toast.toast-success { background: #166534; color: #fff; }
   .composer-toast.toast-error { background: #991b1b; color: #fff; }
+
+  /* Source toggle (News / Meetings) */
+  .source-toggle {
+    display: flex;
+    gap: 0;
+    border-bottom: 2px solid var(--color-fog);
+    margin-bottom: 16px;
+  }
+  .source-toggle a {
+    padding: 6px 16px;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--color-water);
+    text-decoration: none;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -2px;
+    transition: all 0.15s;
+  }
+  .source-toggle a:hover { color: var(--color-earth); }
+  .source-toggle a.active {
+    color: var(--color-earth-dark);
+    border-bottom-color: var(--color-earth-dark);
+  }
+
+  /* Meeting pills (distinct from day pills — uses bridge accent) */
+  .meeting-pill {
+    display: inline-block;
+    font-size: 11px;
+    padding: 4px 10px;
+    border: 1px solid var(--color-fog-dark);
+    border-radius: 12px;
+    color: var(--color-water);
+    text-decoration: none;
+    white-space: nowrap;
+    transition: all 0.15s;
+    flex-shrink: 0;
+  }
+  .meeting-pill:hover { border-color: var(--color-bridge); color: var(--color-bridge); }
+  .meeting-pill.active {
+    background: var(--color-bridge);
+    color: #fff;
+    border-color: var(--color-bridge);
+  }
 
   /* Tabs (channel show page) */
   .channel-tabs { display: flex; gap: 0; border-bottom: 2px solid var(--color-fog); margin-bottom: 20px; }

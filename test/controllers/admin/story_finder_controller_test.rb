@@ -168,6 +168,88 @@ class Admin::StoryFinderControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ═══════════════════════════════════════════════════════════════
+  # Source Toggle: Meetings
+  # ═══════════════════════════════════════════════════════════════
+
+  test "source=meetings shows meeting-sourced scans" do
+    meeting_scan = create_meeting_scan("Climate Plan Gutted", 92)
+    get admin_story_finder_path(source: "meetings")
+    assert_response :success
+    assert_match "Climate Plan Gutted", response.body
+    assert_match "Meetings", response.body
+    # Meeting editorial brief renders inline (not behind toggle)
+    assert_match "meeting-brief", response.body
+    assert_match "WHAT HAPPENED", response.body
+  end
+
+  test "source=meetings excludes news scans" do
+    create_cron_scan_with_clusters
+    create_meeting_scan("Meeting Story", 80)
+    get admin_story_finder_path(source: "meetings")
+    assert_response :success
+    assert_match "Meeting Story", response.body
+    assert_no_match "Housing Boom", response.body
+  end
+
+  test "source=news excludes meeting scans" do
+    create_cron_scan_with_clusters
+    create_meeting_scan("Meeting Story", 80)
+    get admin_story_finder_path(source: "news")
+    assert_response :success
+    assert_match "Housing Boom", response.body
+    assert_no_match "Meeting Story", response.body
+  end
+
+  test "default source is news" do
+    create_cron_scan_with_clusters
+    create_meeting_scan("Meeting Story", 80)
+    get admin_story_finder_path
+    assert_response :success
+    assert_match "Housing Boom", response.body
+    assert_no_match "Meeting Story", response.body
+  end
+
+  test "invalid source param falls back to news" do
+    create_cron_scan_with_clusters
+    get admin_story_finder_path(source: "bogus")
+    assert_response :success
+    assert_match "Housing Boom", response.body
+  end
+
+  test "meetings empty state links to civic alerts" do
+    get admin_story_finder_path(source: "meetings")
+    assert_response :success
+    assert_match "No meeting transcripts processed yet", response.body
+    assert_match admin_civic_alerts_path, response.body
+  end
+
+  test "meeting pills show office title and date" do
+    create_meeting_scan("Meeting Story", 80)
+    get admin_story_finder_path(source: "meetings")
+    assert_response :success
+    assert_match "meeting-pill", response.body
+    assert_match "Board of Supervisors", response.body
+  end
+
+  test "meetings view hides channel filter and scan button" do
+    create_meeting_scan("Meeting Story", 80)
+    get admin_story_finder_path(source: "meetings")
+    assert_response :success
+    # Channel filter div should not be rendered (CSS class exists in styles, but not as a div)
+    assert_no_match '<div class="channel-filter">', response.body
+    assert_no_match "Scan All Channels", response.body
+  end
+
+  test "meeting scan_id selects specific meeting scan" do
+    scan1 = create_meeting_scan("First Meeting Story", 70)
+    scan2 = create_meeting_scan("Second Meeting Story", 85)
+    get admin_story_finder_path(source: "meetings", scan_id: scan1.id)
+    assert_response :success
+    assert_match "First Meeting Story", response.body
+    assert_no_match "Second Meeting Story", response.body
+  end
+
+  # ═══════════════════════════════════════════════════════════════
   # Scan All
   # ═══════════════════════════════════════════════════════════════
 
@@ -225,6 +307,22 @@ class Admin::StoryFinderControllerTest < ActionDispatch::IntegrationTest
       article_ids: [a2.id], why_interesting: "Crime stats down"
     )
     scan.update!(article_count: 2, cluster_count: 2)
+    scan
+  end
+
+  def create_meeting_scan(headline, worthiness)
+    meeting = meetings(:adjourned_meeting)
+    scan = NewsScan.create!(
+      status: "complete", started_at: 1.minute.ago, completed_at: Time.current,
+      meeting: meeting
+    )
+    scan.news_scan_clusters.create!(
+      headline: headline, worthiness_score: worthiness,
+      article_ids: [], why_interesting: "test meeting cluster",
+      editorial_brief: "**WHAT HAPPENED:** Test meeting editorial brief with RAG context.",
+      evidence_preview: [{ title: "Speaker Quote", key_quote: "This is important" }]
+    )
+    scan.update!(cluster_count: 1)
     scan
   end
 

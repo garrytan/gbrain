@@ -29,7 +29,8 @@
         <div class="text-xs text-muted">
           <% if cluster.angle.present? %><%= cluster.angle %> &middot; <% end %>
           <% if cluster.news_scan&.meeting.present? %>
-            <span class="channel-badge-prominent" style="font-size: 10px; padding: 1px 5px;"><%= cluster.news_scan.meeting.body_name || "Meeting" %></span>
+            <% mtg = cluster.news_scan.meeting %>
+            <span class="channel-badge-prominent" style="font-size: 10px; padding: 1px 5px;"><%= mtg.display_body_name %><% if mtg.starts_at %> &middot; <%= mtg.starts_at.strftime("%b %-d") %><% end %></span>
           <% else %>
             <%= cluster.article_ids.length %> sources
           <% end %>
@@ -82,11 +83,17 @@
     </div>
   <% end %>
 
-  <%# LLM Brief toggle — auto-expanded for high scores %>
+  <%# LLM Brief — always visible for meeting clusters (the brief IS the story),
+      toggled for news clusters (articles are the primary content there) %>
   <% if cluster.editorial_brief.present? %>
-    <details <%= 'open' if high_score %>>
-      <summary class="brief-toggle">&#9656; LLM Brief</summary>
-      <div class="brief-content"><%= markdown(cluster.editorial_brief) %></div>
-    </details>
+    <% is_meeting = cluster.news_scan&.meeting.present? %>
+    <% if is_meeting %>
+      <div class="brief-content meeting-brief"><%= markdown(cluster.editorial_brief) %></div>
+    <% else %>
+      <details <%= 'open' if high_score %>>
+        <summary class="brief-toggle">&#9656; LLM Brief</summary>
+        <div class="brief-content"><%= markdown(cluster.editorial_brief) %></div>
+      </details>
+    <% end %>
   <% end %>
 </div>

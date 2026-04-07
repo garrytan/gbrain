@@ -14,7 +14,9 @@
       <% if @selected_scan %>
         <div class="text-xs text-muted">
           <%= @selected_scan.created_at.strftime("%b %d %-I:%M%P") %> scan
-          &middot; <%= @selected_scan.article_count %> articles
+          <% if @source == "news" %>
+            &middot; <%= @selected_scan.article_count %> articles
+          <% end %>
           &middot; <%= @clusters.visible.count %> clusters
           <% if @selected_scan.error_message.present? %>
             <span style="color: var(--color-bridge);" title="<%= @selected_scan.error_message %>">&middot; partial errors</span>
@@ -22,70 +24,105 @@
         </div>
       <% end %>
     </div>
-    <div class="flex gap-2">
-      <% if @clusters.visible.count >= 3 %>
-        <button class="btn btn-tab" style="font-size: 12px; padding: 4px 12px;"
-                data-action="story-composer#generateTop3">
-          Generate Top 3
-        </button>
-      <% end %>
-      <div data-controller="poll-scan"
-           data-poll-scan-url-value="<%= admin_story_finder_scan_status_path %>"
-           data-poll-scan-active-value="<%= @active_scan.present? %>">
-        <span data-poll-scan-target="button">
-          <%= button_to "Scan All Channels", admin_story_finder_scan_all_path,
-                method: :post, class: "btn btn-primary",
-                style: "font-size: 12px; padding: 4px 12px;",
-                data: { turbo_confirm: "Run Exa scan for all channels? This makes real API calls." } %>
-        </span>
-        <span data-poll-scan-target="spinner" class="<%= @active_scan.present? ? '' : 'hidden' %>">
-          <span class="btn btn-primary" style="font-size: 12px; padding: 4px 12px; opacity: 0.7; pointer-events: none;">
-            <svg style="width: 14px; height: 14px; animation: spin 1s linear infinite; display: inline-block; vertical-align: middle; margin-right: 4px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/></svg>
-            Scanning...
+    <% if @source == "news" %>
+      <div class="flex gap-2">
+        <% if @clusters.present? && @clusters.visible.count >= 3 %>
+          <button class="btn btn-tab" style="font-size: 12px; padding: 4px 12px;"
+                  data-action="story-composer#generateTop3">
+            Generate Top 3
+          </button>
+        <% end %>
+        <div data-controller="poll-scan"
+             data-poll-scan-url-value="<%= admin_story_finder_scan_status_path %>"
+             data-poll-scan-active-value="<%= @active_scan.present? %>">
+          <span data-poll-scan-target="button">
+            <%= button_to "Scan All Channels", admin_story_finder_scan_all_path,
+                  method: :post, class: "btn btn-primary",
+                  style: "font-size: 12px; padding: 4px 12px;",
+                  data: { turbo_confirm: "Run Exa scan for all channels? This makes real API calls." } %>
           </span>
-        </span>
+          <span data-poll-scan-target="spinner" class="<%= @active_scan.present? ? '' : 'hidden' %>">
+            <span class="btn btn-primary" style="font-size: 12px; padding: 4px 12px; opacity: 0.7; pointer-events: none;">
+              <svg style="width: 14px; height: 14px; animation: spin 1s linear infinite; display: inline-block; vertical-align: middle; margin-right: 4px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/></svg>
+              Scanning...
+            </span>
+          </span>
+        </div>
       </div>
-    </div>
+    <% end %>
   </div>
 
-  <%# ─── Day Selector Pills (one per day, links to latest scan) ─── %>
-  <% if @scan_day_groups.any? %>
-    <div class="scan-selector">
-      <% @scan_day_groups.each do |date, scan| %>
-        <% day_label = if date == Date.current
-             "Today"
-           elsif date == Date.yesterday
-             "Yesterday"
-           else
-             date.strftime("%b %-d")
-           end %>
-        <%= link_to admin_story_finder_path(scan_id: scan.id, channel_id: params[:channel_id]),
-              class: "scan-pill #{'active' if scan == @selected_scan}" do %>
-          <%= day_label %> &middot; <%= scan.article_count || 0 %>a <%= scan.cluster_count || 0 %>c
+  <%# ─── Source Toggle ─── %>
+  <div class="source-toggle">
+    <%= link_to "News", admin_story_finder_path(source: "news"),
+          class: @source == "news" ? "active" : "" %>
+    <%= link_to "Meetings", admin_story_finder_path(source: "meetings"),
+          class: @source == "meetings" ? "active" : "" %>
+  </div>
+
+  <% if @source == "news" %>
+    <%# ─── Day Selector Pills (one per day, links to latest scan) ─── %>
+    <% if @scan_day_groups.any? %>
+      <div class="scan-selector">
+        <% @scan_day_groups.each do |date, scan| %>
+          <% day_label = if date == Date.current
+               "Today"
+             elsif date == Date.yesterday
+               "Yesterday"
+             else
+               date.strftime("%b %-d")
+             end %>
+          <%= link_to admin_story_finder_path(source: "news", scan_id: scan.id, channel_id: params[:channel_id]),
+                class: "scan-pill #{'active' if scan == @selected_scan}" do %>
+            <%= day_label %> &middot; <%= scan.article_count || 0 %>a <%= scan.cluster_count || 0 %>c
+          <% end %>
         <% end %>
-      <% end %>
-    </div>
+      </div>
+    <% end %>
+
+    <%# ─── Channel Filter Bar ─── %>
+    <% if @channels.any? %>
+      <div class="channel-filter">
+        <%= link_to "All",
+              admin_story_finder_path(source: "news", scan_id: params[:scan_id]),
+              class: params[:channel_id].blank? ? "active" : "" %>
+        <% @channels.each do |channel| %>
+          <%= link_to channel.display_name,
+                admin_story_finder_path(source: "news", scan_id: params[:scan_id], channel_id: channel.id),
+                class: params[:channel_id].to_s == channel.id.to_s ? "active" : "" %>
+        <% end %>
+      </div>
+    <% end %>
+
+  <% else %>
+    <%# ─── Meeting Selector Pills (one per meeting scan) ─── %>
+    <% if @meeting_scans&.any? %>
+      <div class="scan-selector">
+        <% @meeting_scans.each do |scan| %>
+          <% mtg = scan.meeting %>
+          <% pill_label = "#{mtg.display_body_name} #{mtg.starts_at&.strftime('%-m/%-d')}" %>
+          <%= link_to admin_story_finder_path(source: "meetings", scan_id: scan.id),
+                class: "meeting-pill #{'active' if scan == @selected_scan}" do %>
+            <%= pill_label %> &middot; <%= scan.cluster_count || 0 %>c
+          <% end %>
+        <% end %>
+      </div>
+    <% end %>
   <% end %>
 
-  <%# ─── Channel Filter Bar ─── %>
-  <% if @channels.any? %>
-    <div class="channel-filter">
-      <%= link_to "All",
-            admin_story_finder_path(scan_id: params[:scan_id]),
-            class: params[:channel_id].blank? ? "active" : "" %>
-      <% @channels.each do |channel| %>
-        <%= link_to channel.display_name,
-              admin_story_finder_path(scan_id: params[:scan_id], channel_id: channel.id),
-              class: params[:channel_id].to_s == channel.id.to_s ? "active" : "" %>
-      <% end %>
-    </div>
-  <% end %>
-
-  <% if @active_scan.present? && @clusters.none? %>
+  <% if @source == "news" && @active_scan.present? && @clusters.none? %>
     <%# Scanning in progress, no results yet %>
     <div class="text-center py-12">
       <svg style="width: 20px; height: 20px; animation: spin 1s linear infinite; display: inline-block; margin-bottom: 8px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v4m0 12v4m-7.07-3.93l2.83-2.83m8.48-8.48l2.83-2.83M2 12h4m12 0h4M4.93 4.93l2.83 2.83m8.48 8.48l2.83 2.83"/></svg>
       <p class="text-muted text-sm">Scanning all channels...</p>
+    </div>
+  <% elsif @source == "meetings" && @meeting_scans&.none? %>
+    <%# No meeting scans yet %>
+    <div class="text-center py-12">
+      <p class="text-muted text-sm mb-2">No meeting transcripts processed yet.</p>
+      <p class="text-muted text-xs">Meetings are extracted automatically when transcripts become available.</p>
+      <%= link_to "View upcoming civic alerts &rarr;".html_safe, admin_civic_alerts_path,
+            class: "text-xs", style: "color: var(--color-bridge);" %>
     </div>
   <% elsif @selected_scan.nil? %>
     <%# No scans yet %>
@@ -103,19 +140,19 @@
         <% visible_clusters = @clusters.where(dismissed: false) %>
         <% visible_clusters.each do |cluster| %>
           <%
-            # Compute freshness badge
+            # Compute freshness badge (news only — meetings don't have day-over-day comparison)
             badge = nil
-            if @previous_article_id_sets.present?
+            if @source == "news" && @previous_article_id_sets.present?
               current_ids = Set.new(cluster.article_ids || [])
               has_overlap = @previous_article_id_sets.any? { |prev_ids| (current_ids & Set.new(prev_ids || [])).any? }
               badge = has_overlap ? "developing" : "new"
-            elsif @previous_scan.nil?
+            elsif @source == "news" && @previous_scan.nil?
               badge = "new"
             end
           %>
           <%= render "admin/shared/cluster_card",
                 cluster: cluster,
-                show_channel: true,
+                show_channel: @source == "news",
                 new_badge: badge %>
         <% end %>
 
@@ -132,7 +169,7 @@
             </summary>
             <% dismissed.each do |cluster| %>
               <div style="opacity: 0.65;">
-                <%= render "admin/shared/cluster_card", cluster: cluster, show_channel: true %>
+                <%= render "admin/shared/cluster_card", cluster: cluster, show_channel: @source == "news" %>
               </div>
             <% end %>
           </details>

@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.4.0] - 2026-04-07
+
+### Added
+- Story Finder: News/Meetings source toggle — admins can now see meeting-sourced story leads alongside Exa news clusters
+- Meeting pills with office name + date (bridge-orange accent to distinguish from day pills)
+- Meeting editorial briefs render inline with RAG context (WHAT HAPPENED / WHAT WE ALREADY KNOW / THE CONNECTION) instead of behind a toggle
+- Empty state for Meetings tab links to civic alerts page
+- 9 new controller tests covering both source modes, regressions, edge cases
+
+### Changed
+- Refactored StoryFinderController into `load_news_scans` / `load_meeting_scans` with `source` param routing
+- Added `news_sourced` and `meeting_sourced` scopes to NewsScan model
+- Meeting cluster cards eager-load `news_scan: :meeting` to prevent N+1
+
 ## [1.29.3.0] - 2026-04-06
 
 ### Changed
