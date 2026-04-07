@@ -138,9 +138,6 @@
               </td>
               <td>
                 <%= status_badge.call(run.status) %>
-                <% if run.auto_send_scheduled? %>
-                  <div style="font-size: 10px; color: var(--color-hills); margin-top: 2px;">Auto-sends Tue 7pm PT</div>
-                <% end %>
               </td>
               <td><%= run.total_count %></td>
               <td>
@@ -188,9 +185,6 @@
             <div class="flex items-center gap-2 flex-wrap">
               <%= status_badge.call(run.status) %>
               <%= type_badge.call(run) %>
-              <% if run.auto_send_scheduled? %>
-                <span style="font-size: 10px; color: var(--color-hills);">Auto-sends Tue 7pm PT</span>
-              <% end %>
             </div>
             <div class="flex items-center gap-2">
               <% if @filter == "archived" && run.restore_path(self) %>
