@@ -71,6 +71,14 @@ class Story < ApplicationRecord
   scope :by_latest, -> { order(latest_post_at: :desc) }
   scope :by_position, -> { order(position: :asc) }
 
+  # Canonical preload tree for stories rendered on public listing pages.
+  # Mirrors Post.with_homepage_preloads — the representative_post needs the
+  # full Post::HOMEPAGE_INCLUDES tree to avoid N+1s on permaslugs and
+  # active_storage_attachments when rendered alongside posts.
+  scope :with_homepage_preloads, -> {
+    includes(:channels, representative_post: Post::HOMEPAGE_INCLUDES)
+  }
+
   after_commit :invalidate_homepage_cache, on: [:update, :destroy], if: :should_invalidate_homepage_cache?
 
   # ─────────────────────────────────────────────────────────

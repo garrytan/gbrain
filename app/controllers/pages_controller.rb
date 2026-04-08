@@ -92,24 +92,15 @@ class PagesController < ApplicationController
   private
 
   def load_homepage_content
-    base = Post.for_homepage
-    homepage_includes = [
-      :channels,
-      { featured_content_media: [
-        :content_source,
-        :highlight_set,
-        :duplicate_of,
-        { file_attachment: { blob: :variant_records } }
-      ] }
-    ]
+    base = Post.for_homepage.with_homepage_preloads
 
     # ── Step 1: FEATURED (pinned items from PagePosition) ────
     pinned_page_positions = PagePosition.where(page: "homepage").to_a
     pinned_post_ids = pinned_page_positions.select { |pp| pp.positionable_type == "Post" }.map(&:positionable_id)
     pinned_story_ids = pinned_page_positions.select { |pp| pp.positionable_type == "Story" }.map(&:positionable_id)
 
-    pinned_posts_by_id = pinned_post_ids.any? ? Post.where(id: pinned_post_ids).includes(*homepage_includes).index_by(&:id) : {}
-    pinned_stories_by_id = pinned_story_ids.any? ? Story.where(id: pinned_story_ids).includes(:channels, representative_post: { featured_content_media: [file_attachment: :blob] }).index_by(&:id) : {}
+    pinned_posts_by_id = pinned_post_ids.any? ? Post.where(id: pinned_post_ids).with_homepage_preloads.index_by(&:id) : {}
+    pinned_stories_by_id = pinned_story_ids.any? ? Story.where(id: pinned_story_ids).with_homepage_preloads.index_by(&:id) : {}
 
     pinned = {}
     pinned_page_positions.each do |pp|
@@ -124,10 +115,10 @@ class PagesController < ApplicationController
     @hero_post = pinned[1]
     unless @hero_post
       @hero_post = if has_view_data
-        base.except_ids(pinned_ids).with_featured_image.most_viewed_7d.includes(*homepage_includes).first ||
-          base.except_ids(pinned_ids).most_viewed_7d.includes(*homepage_includes).first
+        base.except_ids(pinned_ids).with_featured_image.most_viewed_7d.first ||
+          base.except_ids(pinned_ids).most_viewed_7d.first
       else
-        base.except_ids(pinned_ids).newest_first.includes(*homepage_includes).first
+        base.except_ids(pinned_ids).newest_first.first
       end
     end
 
@@ -139,15 +130,15 @@ class PagesController < ApplicationController
 
     # ── Step 2: MOST READ (left column) ──────────────────────
     @preview_posts = if has_view_data
-      base.with_featured_image.except_ids(featured_ids).most_viewed_7d.includes(*homepage_includes).limit(14).to_a
+      base.with_featured_image.except_ids(featured_ids).most_viewed_7d.limit(14).to_a
     else
-      base.with_featured_image.except_ids(featured_ids).newest_first.includes(*homepage_includes).limit(14).to_a
+      base.with_featured_image.except_ids(featured_ids).newest_first.limit(14).to_a
     end
 
     reserved_ids = (featured_ids + @preview_posts.map(&:id)).uniq
 
     # ── Step 3: LATEST (excluding featured + most read) ──────
-    all_latest = base.except_ids(reserved_ids).newest_first.includes(*homepage_includes).limit(50).to_a
+    all_latest = base.except_ids(reserved_ids).newest_first.limit(50).to_a
 
     # Fill unfilled featured headline slots (positions 2-3) from latest
     [2, 3].each do |pos|
@@ -172,7 +163,7 @@ class PagesController < ApplicationController
     # deduplicate by representative_post_id to avoid showing same image twice.
     top_story_candidates = Story.published.by_latest
       .where.not(id: pinned_story_ids)
-      .includes(:channels, representative_post: { featured_content_media: [file_attachment: :blob] })
+      .with_homepage_preloads
       .limit(10).to_a
 
     seen_rep_ids = Set.new
@@ -197,8 +188,7 @@ class PagesController < ApplicationController
       @featured_pair.filter_map { |i| i.id if i.is_a?(Post) } +
       @preview_posts.map(&:id) +
       [@latest_lead&.id] + @latest_posts.map(&:id)).compact.uniq
-    @more_posts = base.except_ids(all_used_ids).newest_first
-      .includes(*homepage_includes).limit(8).to_a
+    @more_posts = base.except_ids(all_used_ids).newest_first.limit(8).to_a
 
     # Legacy compatibility
     @featured_headline = @featured_headlines.first

@@ -202,6 +202,27 @@ class Post < ApplicationRecord
   scope :feed_eligible, -> { publicly_listed }
 
   # Homepage scopes
+  #
+  # HOMEPAGE_INCLUDES is the canonical preload tree for any post rendered on
+  # public listing pages (homepage, story pages, feeds). Anything that calls
+  # `to_param`, `featured_content_media.{card_url,web_url,display_image_url}`,
+  # or accesses channels needs this — otherwise you get N+1s on permaslugs and
+  # active_storage_attachments (the latter via ContentMedia#attached_file
+  # following `duplicate_of`). Reuse via `Post.with_homepage_preloads` or
+  # nest under another model's `includes(...)` as `Post::HOMEPAGE_INCLUDES`.
+  HOMEPAGE_INCLUDES = [
+    :channels,
+    :primary_permaslug,
+    { featured_content_media: [
+      :content_source,
+      :highlight_set,
+      { file_attachment: { blob: :variant_records } },
+      { duplicate_of: { file_attachment: { blob: :variant_records } } }
+    ] }
+  ].freeze
+
+  scope :with_homepage_preloads, -> { includes(*HOMEPAGE_INCLUDES) }
+
   scope :for_homepage, ->(newsroom = Current.newsroom) {
     published.where(newsroom: newsroom)
   }

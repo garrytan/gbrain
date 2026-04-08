@@ -26,7 +26,13 @@ kill_signal = 'SIGTERM'
 kill_timeout = 2760
 
 [processes]
-  web = 'bundle exec falcon serve -b http://0.0.0.0:3000 --count 2 --no-restart'
+  # DB_POOL=15: falcon is fiber-based; each fiber doing DB work checks out a
+  # connection. Default pool of 5 starves under burst (saw query_wait_timeout
+  # against PgBouncer when middleware/lazy loads checked out a 2nd connection
+  # while all 5 threads were mid-request). 15 gives 3x headroom over the prior
+  # ceiling. Math: 6 web VMs × 2 procs × (15 primary + 2 cache + 2 queue + 3
+  # cable) = 264, + worker 90 + release spike 5 = ~359 / 500 PgBouncer max.
+  web = '/bin/bash -c "DB_POOL=15 bundle exec falcon serve -b http://0.0.0.0:3000 --count 2 --no-restart"'
   # Worker pool sizing: each SQ forked process gets its own connection pool.
   # With 2×16 wildcard + 1×5 critical = 3 worker processes, each needs pool >= its thread count.
   # QUEUE_DB_POOL=25 covers the largest worker (16 threads) + dispatcher/scheduler + headroom.
