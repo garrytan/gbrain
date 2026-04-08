@@ -200,6 +200,64 @@ class OcdIdBuilder
     end
   end
 
+  # Build OCD ID for a race from an OCD base path directly (no lossy code translation).
+  # Use this when the caller already knows the OCD division (e.g. from URL derivation).
+  # nil district_type is treated as citywide (returns the base path unchanged).
+  def self.for_race_with_base(ocd_id_base:, district_type:, district_number: nil)
+    return nil if ocd_id_base.blank?
+    return ocd_id_base if district_type.nil?
+
+    dt = district_type.to_s.downcase.strip
+    num = district_number&.to_i
+
+    case dt
+    when "assembly"
+      num ? "#{STATE_BASE}/sldl:#{num}" : ocd_id_base
+    when "senate"
+      num ? "#{STATE_BASE}/sldu:#{num}" : ocd_id_base
+    when "congressional"
+      num ? "#{STATE_BASE}/cd:#{num}" : ocd_id_base
+    when "supervisor"
+      county_base = ocd_id_base.match?(%r{/county:}) ? ocd_id_base : nil
+      num && county_base ? "#{county_base}/council_district:#{num}" : ocd_id_base
+    when "council"
+      num && ocd_id_base ? "#{ocd_id_base}/council_district:#{num}" : ocd_id_base
+    when "bart"
+      num ? "#{PREFIX}/state:ca/special_district:bart/district:#{num}" : nil
+    when "school_board"
+      ocd_id_base
+    when "dccc"
+      nil
+    when "citywide", ""
+      ocd_id_base
+    else
+      ocd_id_base
+    end
+  end
+
+  # Reverse map an OCD base path to a jurisdiction code (for backward compat).
+  # "ocd-division/country:us/state:ca/county:san_mateo" → "ca_san_mateo"
+  # "ocd-division/country:us/state:ca/place:oakland" → "ca_oakland"
+  SLUG_EXPANSIONS_REVERSED = SLUG_EXPANSIONS.invert.freeze
+
+  def self.code_from_ocd_base(ocd_id_base)
+    return nil if ocd_id_base.blank?
+    return "us" if ocd_id_base == "#{PREFIX}"
+    return "ca" if ocd_id_base == "#{PREFIX}/state:ca"
+
+    # Strip district suffixes (cd:12, sldl:15, sldu:3, council_district:4, etc.)
+    # so we can match the jurisdiction-level place/county segment
+    base = ocd_id_base.sub(%r{/(cd|sldl|sldu|council_district|district|school_district|party|special_district):\w+(/.*)?$}, "")
+
+    # Match state:ca with any CA-level path as "ca"
+    return "ca" if base == "#{PREFIX}/state:ca"
+
+    if (m = base.match(%r{/state:ca/(?:place|county):(\w+)\z}))
+      slug = m[1]
+      SLUG_EXPANSIONS_REVERSED[slug] || "ca_#{slug}"
+    end
+  end
+
   # Build OCD ID for a ballot measure (jurisdiction-level only, no district).
   def self.for_ballot_measure(jurisdiction_code:)
     jurisdiction_base(jurisdiction_code)

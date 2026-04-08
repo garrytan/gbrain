@@ -11,13 +11,13 @@ class District < ApplicationRecord
   # name: string (nullable).
   # number: integer (nullable).
 
-  belongs_to :jurisdiction
+  belongs_to :jurisdiction, optional: true # DEPRECATED — transitional, will be removed
   has_many :races, dependent: :nullify
   has_many :incumbents, dependent: :nullify
 
   validates :district_type, presence: true
   validates :code, presence: true
-  validates :code, uniqueness: { scope: [:jurisdiction_id, :district_type] }
+  validates :code, uniqueness: { scope: [:ocd_id, :district_type] }
 
   DISTRICT_TYPES = %w[supervisor assembly senate congressional dccc bart school_board].freeze
   validates :district_type, inclusion: { in: DISTRICT_TYPES }

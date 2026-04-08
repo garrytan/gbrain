@@ -35,8 +35,15 @@ module DiscoveryStages
         "#{state_name} statewide elections #{year} site:ballotpedia.org"
       ]
 
-      Jurisdiction.where(jurisdiction_type: "municipal").find_each do |j|
-        queries << "#{j.name} #{state_name} elections #{year} site:ballotpedia.org"
+      # Use authoritative OCD place/county data instead of Jurisdiction table
+      (OcdIdBuilder::CA_PLACES + OcdIdBuilder::EXTRA_CA_PLACES).uniq.each do |slug|
+        city_name = slug.gsub("_", " ").split.map(&:capitalize).join(" ")
+        queries << "#{city_name} #{state_name} elections #{year} site:ballotpedia.org"
+      end
+
+      OcdIdBuilder::CA_COUNTIES.each do |slug|
+        county_name = slug.gsub("_", " ").split.map(&:capitalize).join(" ")
+        queries << "#{county_name} County #{state_name} elections #{year} site:ballotpedia.org"
       end
 
       queries.each { |q| search_and_record(q) }

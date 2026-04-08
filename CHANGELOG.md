@@ -4,6 +4,28 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.8.0] - 2026-04-08
+
+### Added
+- OCD ID column on Office and District models, replacing Jurisdiction table FK as the source of truth
+- `OcdIdBuilder.for_race_with_base` builds OCD IDs from base paths directly (no lossy code translation)
+- `OcdIdBuilder.code_from_ocd_base` reverse maps OCD base paths to jurisdiction codes
+- `derive_ocd_base_from_urls` returns full OCD paths (county:orange vs place:orange) instead of lossy jurisdiction codes
+- Partial unique indexes on (ocd_id, title) for offices and (ocd_id, district_type, code) for districts
+- County election discovery queries (previously only searched cities)
+
+### Changed
+- Admin election page uses OCD-backed jurisdiction dropdowns and filters
+- Voter-facing views use `office.jurisdiction_display` (derived from OCD ID) instead of FK lookup
+- Civic alerts filter by OCD ID instead of jurisdiction_id
+- Ballot measure creation form uses OCD ID for jurisdiction selection
+
+### Fixed
+- Orange County misclassification: county races no longer confused with City of Orange (place vs county ambiguity resolved)
+- Migration uses concurrent index creation to avoid table locks during deploy
+- `code_from_ocd_base` strips district suffixes to avoid silent fallback to San Francisco
+- Discovery stage includes CA counties alongside cities (was missing county election queries)
+
 ## [1.29.7.0] - 2026-04-08
 
 ### Fixed

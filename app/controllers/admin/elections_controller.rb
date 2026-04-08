@@ -19,8 +19,11 @@ class Admin::ElectionsController < Admin::BaseController
     @election = Election.find(params[:id])
     @races = @election.races.verified.includes(:office, candidacies: :person).order(:name)
     @ballot_measures = @election.ballot_measures.verified.by_identifier
-    @offices = Office.includes(:jurisdiction).order("jurisdictions.name, offices.title")
-    @jurisdictions = Jurisdiction.order(:name)
+    @offices = Office.includes(:jurisdiction).order(:title)
+    @jurisdiction_options = Office.where.not(ocd_id: nil).distinct.pluck(:ocd_id).filter_map { |id|
+      name = OcdIdBuilder.jurisdiction_name_from_ocd_id(id)
+      [name, id] if name
+    }.sort_by(&:first)
     @pending_races = @election.races.pending_review.includes(candidacies: :person).order(:name)
     @pending_measures = @election.ballot_measures.pending_review.by_identifier
     @pending_change_alerts = @election.race_change_alerts.pending.includes(:race, :candidacy, :person)

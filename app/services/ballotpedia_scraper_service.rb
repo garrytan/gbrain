@@ -403,13 +403,10 @@ class BallotpediaScraperService
         district_number = race_hash["district_number"]
         jcode = race_hash["jurisdiction_code"] || "ca_sf"
 
-        # Derive better jurisdiction code from URLs using OCD ID slug matching.
-        # Haiku's jurisdiction extraction is unreliable — URLs are more trustworthy.
-        # Try URL-based derivation when the code won't produce a valid OCD ID.
-        if OcdIdBuilder.jurisdiction_base(jcode).nil? || jcode == "ca_sf"
-          derived_jcode = derive_jurisdiction_code_from_urls(candidates, source_url)
-          jcode = derived_jcode if derived_jcode && OcdIdBuilder.jurisdiction_base(derived_jcode)
-        end
+        # Derive OCD base path from URLs — preserves county/place distinction.
+        # Haiku's jurisdiction_code is lossy (can't tell county from city for "orange").
+        # URL-derived OCD paths are authoritative when available.
+        ocd_id_base = derive_ocd_base_from_urls(candidates, source_url)
 
         race_election_type = race_hash["election_type"]
 
@@ -417,6 +414,7 @@ class BallotpediaScraperService
           election: election,
           office_title: office_title,
           jurisdiction_code: jcode,
+          ocd_id_base: ocd_id_base,
           district_number: district_number,
           status: "upcoming",
           ballotpedia_url: source_url,
@@ -743,14 +741,15 @@ class BallotpediaScraperService
     nil
   end
 
-  # Derive jurisdiction_code from URLs using OcdIdBuilder's authoritative
+  # Derive OCD base path from URLs using OcdIdBuilder's authoritative
   # place/county slug data loaded from the OCD divisions CSV.
-  # No hardcoded city maps — single source of truth.
-  # Cached sorted slug lists (sort once, not on every call)
+  # Returns a full OCD base path (e.g. ".../county:orange") instead of a flat
+  # jurisdiction code, preserving county/place distinction.
   CA_PLACES_BY_LENGTH = (OcdIdBuilder::CA_PLACES + OcdIdBuilder::EXTRA_CA_PLACES).sort_by { |s| -s.length }.freeze
   CA_COUNTIES_BY_LENGTH = OcdIdBuilder::CA_COUNTIES.sort_by { |s| -s.length }.freeze
 
-  def derive_jurisdiction_code_from_urls(candidates, source_url)
+  def derive_ocd_base_from_urls(candidates, source_url)
+    prefix = OcdIdBuilder::PREFIX
     urls = [source_url] + candidates.map { |c| c["ballotpedia_url"] }.compact
     urls.each do |url|
       next if url.blank?
@@ -758,31 +757,29 @@ class BallotpediaScraperService
 
       # If URL has county context (supervisor, county, board_of_supervisors),
       # check counties FIRST to avoid city/county ambiguity for places like
-      # Los Angeles, Fresno, Sacramento, etc.
+      # Los Angeles, Fresno, Sacramento, Orange County, etc.
       county_context = path.match?(/county|supervisor|board_of_supervisors/)
 
       if county_context
         CA_COUNTIES_BY_LENGTH.each do |slug|
           if path.match?(/#{Regexp.escape(slug)}[,_\/(\)\s]|#{Regexp.escape(slug)}\z/)
-            return "ca_#{slug}"
+            return "#{prefix}/state:ca/county:#{slug}"
           end
         end
       end
 
       # Check places (cities) — require path boundary context
-      # Skip place slugs that also match a county name when the URL contains county context
       CA_PLACES_BY_LENGTH.each do |slug|
         next if county_context && OcdIdBuilder::CA_COUNTIES.include?(slug)
         if path.match?(/#{Regexp.escape(slug)}[,_\/(\)\s]|#{Regexp.escape(slug)}\z/)
-          return "ca_#{slug}"
+          return "#{prefix}/state:ca/place:#{slug}"
         end
       end
 
       # Counties without explicit county context — require "_county" or "county:"
       unless county_context
         CA_COUNTIES_BY_LENGTH.each do |slug|
-          next if slug == "orange"
-          return "ca_#{slug}" if path.include?("#{slug}_county") || path.include?("county:#{slug}")
+          return "#{prefix}/state:ca/county:#{slug}" if path.include?("#{slug}_county") || path.include?("county:#{slug}")
         end
       end
     end

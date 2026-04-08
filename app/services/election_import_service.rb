@@ -17,10 +17,15 @@ class ElectionImportService
     # Import a race for an office.
     # verified: false for auto-discovery, true for manual admin imports (backward compat).
     # data_sources: hash merged into race.data_sources for provenance tracking.
-    def import_race(election:, office_title:, jurisdiction_code: nil, jurisdiction_name: nil, district_number: nil, district_type: nil, status: "completed", ballotpedia_url: nil, verified: true, data_sources: {})
+    def import_race(election:, office_title:, jurisdiction_code: nil, jurisdiction_name: nil, ocd_id_base: nil, district_number: nil, district_type: nil, status: "completed", ballotpedia_url: nil, verified: true, data_sources: {})
+      # Derive jurisdiction_code from ocd_id_base if not provided directly
+      jurisdiction_code ||= ocd_id_base ? OcdIdBuilder.code_from_ocd_base(ocd_id_base) : nil
       jurisdiction_code ||= "ca_sf"
+      # Compute the OCD base for the jurisdiction (used for Office.ocd_id)
+      jurisdiction_ocd_base = ocd_id_base || OcdIdBuilder.jurisdiction_base(jurisdiction_code)
+
       jurisdiction = find_or_create_jurisdiction!(jurisdiction_code, jurisdiction_name)
-      office = find_or_create_office!(office_title, jurisdiction, district_type: district_type)
+      office = find_or_create_office!(office_title, jurisdiction, district_type: district_type, ocd_id: jurisdiction_ocd_base)
 
       district = nil
       if district_number.present?
@@ -35,15 +40,28 @@ class ElectionImportService
 
       resolved_district_type = district_type || office.district_type || (district ? district.district_type : nil) || infer_district_type(office_title)
 
-      ocd_id = OcdIdBuilder.for_race(
-        jurisdiction_code: jurisdiction_code,
-        district_type: resolved_district_type,
-        district_number: district_number
-      )
+      # Prefer OCD base path (unambiguous) over jurisdiction code (lossy)
+      ocd_id = if ocd_id_base.present?
+        OcdIdBuilder.for_race_with_base(
+          ocd_id_base: ocd_id_base,
+          district_type: resolved_district_type,
+          district_number: district_number
+        )
+      else
+        OcdIdBuilder.for_race(
+          jurisdiction_code: jurisdiction_code,
+          district_type: resolved_district_type,
+          district_number: district_number
+        )
+      end
+
+      # Derive display name from OCD ID when available (authoritative), fall back to Jurisdiction model
+      jurisdiction_display = ocd_id ? OcdIdBuilder.jurisdiction_name_from_ocd_id(ocd_id) : nil
+      jurisdiction_display ||= jurisdiction.name
 
       race = Race.find_or_create_by!(find_attrs) do |r|
         r.name = district_number.present? ? "#{office_title} District #{district_number}" : office_title
-        r.jurisdiction = jurisdiction.name
+        r.jurisdiction = jurisdiction_display
         r.district_type = resolved_district_type
         r.district_number = district_number
         r.status = status
@@ -235,15 +253,21 @@ class ElectionImportService
       end
     end
 
-    def find_or_create_office!(title, jurisdiction, district_type: nil)
-      # First: try exact match
-      existing = Office.find_by(title: title, jurisdiction: jurisdiction)
+    def find_or_create_office!(title, jurisdiction, district_type: nil, ocd_id: nil)
+      # Compute ocd_id from jurisdiction if not provided
+      ocd_id ||= OcdIdBuilder.jurisdiction_base(jurisdiction.code) if jurisdiction
+
+      # First: try exact match by ocd_id (preferred) or jurisdiction FK (fallback)
+      existing = ocd_id ? Office.find_by(title: title, ocd_id: ocd_id) : nil
+      existing ||= Office.find_by(title: title, jurisdiction: jurisdiction) if jurisdiction
       return existing if existing
 
       # Second: try fuzzy match against existing offices in this jurisdiction
-      fuzzy_match = find_fuzzy_office_match(title, jurisdiction)
+      fuzzy_match = jurisdiction ? find_fuzzy_office_match(title, jurisdiction) : nil
       if fuzzy_match
         Rails.logger.info("[ElectionImportService] Fuzzy office match: '#{title}' → '#{fuzzy_match.title}'")
+        # Backfill ocd_id on fuzzy match if missing
+        fuzzy_match.update_column(:ocd_id, ocd_id) if ocd_id && fuzzy_match.ocd_id.blank?
         return fuzzy_match
       end
 
@@ -253,8 +277,9 @@ class ElectionImportService
 
       begin
         attempts ||= 0
-        Office.find_or_create_by!(title: title, jurisdiction: jurisdiction) do |o|
-          o.level = infer_office_level(jurisdiction.code)
+        Office.find_or_create_by!(title: title, ocd_id: ocd_id) do |o|
+          o.jurisdiction = jurisdiction
+          o.level = infer_office_level(jurisdiction&.code || "ca")
           o.district_type = inferred_dt
           o.needs_classification = needs_classification
         end

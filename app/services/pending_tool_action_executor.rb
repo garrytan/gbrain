@@ -21,19 +21,30 @@ class PendingToolActionExecutor
   def self.execute_meeting_tracking!(action, _confirmed_by)
     data = action.proposal_data.with_indifferent_access
 
-    jurisdiction = Jurisdiction.find_or_create_by!(name: data[:jurisdiction_name]) do |j|
-      j.code = data[:jurisdiction_name].parameterize
+    # Derive OCD base from jurisdiction name (e.g. "San Francisco" → place:san_francisco)
+    jurisdiction_name = data[:jurisdiction_name]
+    slug_name = jurisdiction_name.to_s.downcase.sub(/\s+county\z/, "").gsub(/[^a-z0-9\s]/, "").gsub(/\s+/, "_")
+    ocd_base = if OcdIdBuilder::CA_PLACES.include?(slug_name) || OcdIdBuilder::EXTRA_CA_PLACES.include?(slug_name)
+      "#{OcdIdBuilder::PREFIX}/state:ca/place:#{slug_name}"
+    elsif OcdIdBuilder::CA_COUNTIES.include?(slug_name)
+      "#{OcdIdBuilder::PREFIX}/state:ca/county:#{slug_name}"
+    end
+
+    # Still create Jurisdiction for backward compat during transition
+    jurisdiction = Jurisdiction.find_or_create_by!(name: jurisdiction_name) do |j|
+      j.code = jurisdiction_name.parameterize
       j.jurisdiction_type = "municipal"
     end
 
     office = Office.find_or_create_by!(slug: data[:slug]) do |o|
       o.title = data[:office_title]
       o.jurisdiction = jurisdiction
+      o.ocd_id = ocd_base
       o.level = data[:level] || "municipal"
       o.meeting_ingestion_sources = data[:meeting_ingestion_sources] || {}
     end
 
-    "Created Office: #{office.title} (#{jurisdiction.name})"
+    "Created Office: #{office.title} (#{office.jurisdiction_display || jurisdiction_name})"
   end
 
   EXECUTORS = {

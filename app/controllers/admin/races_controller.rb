@@ -12,7 +12,7 @@ class Admin::RacesController < Admin::BaseController
     @race = @election.races.build(
       office: office,
       name: name,
-      jurisdiction: office.jurisdiction.name,
+      jurisdiction: office.jurisdiction_display || office.jurisdiction&.name,
       race_type: params[:race][:race_type],
       status: "upcoming",
       district_number: params[:race][:district_number].presence&.to_i
@@ -33,10 +33,14 @@ class Admin::RacesController < Admin::BaseController
 
     if params[:race][:office_name].present?
       office_name = params[:race][:office_name].strip
-      jurisdiction = @race.office&.jurisdiction || Jurisdiction.find_by(code: "ca_sf")
-      office = Office.find_or_create_by!(title: office_name, jurisdiction: jurisdiction)
+      # Find or create office — prefer ocd_id-based lookup, fall back to jurisdiction FK
+      existing_office = @race.office
+      jurisdiction = existing_office&.jurisdiction || Jurisdiction.find_by(code: "ca_sf")
+      office = Office.find_or_create_by!(title: office_name, jurisdiction: jurisdiction) do |o|
+        o.ocd_id = existing_office&.ocd_id || OcdIdBuilder.jurisdiction_base("ca_sf")
+      end
       @race.office = office
-      @race.jurisdiction = jurisdiction.name
+      @race.jurisdiction = office.jurisdiction_display || jurisdiction.name
       district_num = params[:race][:district_number].presence&.to_i || @race.district_number
       @race.name = district_num.present? ? "#{office_name} District #{district_num}" : office_name
       @race.district_number = district_num

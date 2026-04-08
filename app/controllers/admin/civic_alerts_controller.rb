@@ -5,8 +5,8 @@ module Admin
         .joins(:meeting).where(meetings: { starts_at: 60.days.ago.. })
         .includes(meeting: :office, meeting_agenda_item: :channel, channel: [])
 
-      if params[:jurisdiction_id].present?
-        office_ids = Office.where(jurisdiction_id: params[:jurisdiction_id]).pluck(:id)
+      if params[:ocd_id].present?
+        office_ids = Office.where(ocd_id: params[:ocd_id]).pluck(:id)
         scope = scope.where(meetings: { office_id: office_ids })
       end
 
@@ -14,10 +14,12 @@ module Admin
         .sort_by { |meeting, _| meeting.starts_at || Time.at(0) }
         .reverse
 
-      @jurisdictions = Jurisdiction.joins(:offices)
-        .where.not(offices: { meeting_ingestion_sources: {} })
-        .distinct
-        .order(:name)
+      @jurisdiction_options = Office.where.not(meeting_ingestion_sources: {})
+        .where.not(ocd_id: nil)
+        .distinct.pluck(:ocd_id).filter_map { |id|
+          name = OcdIdBuilder.jurisdiction_name_from_ocd_id(id)
+          [name, id] if name
+        }.sort_by(&:first)
     end
   end
 end

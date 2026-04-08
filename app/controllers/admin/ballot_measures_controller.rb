@@ -100,6 +100,6 @@ class Admin::BallotMeasuresController < Admin::BaseController
   end
 
   def ballot_measure_create_params
-    params.require(:ballot_measure).permit(:identifier, :title, :jurisdiction_id, :measure_type, :status, :placed_by, :official_summary, :ballotpedia_url)
+    params.require(:ballot_measure).permit(:identifier, :title, :jurisdiction_id, :ocd_id, :measure_type, :status, :placed_by, :official_summary, :ballotpedia_url)
   end
 end

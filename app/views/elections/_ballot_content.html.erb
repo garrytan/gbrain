@@ -43,8 +43,8 @@
             <div class="flex-1 min-w-0">
               <p class="font-display text-lg font-bold text-earth-dark">
                 <%= race.to_s %>
-                <% if race.office&.jurisdiction %>
-                  <span class="text-xs font-semibold text-hills bg-fog px-1.5 py-0.5 rounded ml-1.5 align-middle"><%= race.office.jurisdiction.name %></span>
+                <% if race.office&.jurisdiction_display.present? %>
+                  <span class="text-xs font-semibold text-hills bg-fog px-1.5 py-0.5 rounded ml-1.5 align-middle"><%= race.office.jurisdiction_display %></span>
                 <% end %>
               </p>
               <div class="flex items-center gap-2 mt-0.5 text-sm text-hills flex-wrap">

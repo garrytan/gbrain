@@ -3,8 +3,8 @@
     <div>
       <p class="font-display text-lg text-earth-dark">
         <%= link_to race.to_s, election_race_path(race), class: "hover:text-bridge hover:underline" %>
-        <% if race.office&.jurisdiction %>
-          <span class="text-xs font-semibold text-hills bg-fog px-1.5 py-0.5 rounded ml-1.5 align-middle"><%= race.office.jurisdiction.name %></span>
+        <% if race.office&.jurisdiction_display.present? %>
+          <span class="text-xs font-semibold text-hills bg-fog px-1.5 py-0.5 rounded ml-1.5 align-middle"><%= race.office.jurisdiction_display %></span>
         <% end %>
       </p>
       <div class="flex items-center gap-2 mt-1 text-sm text-hills flex-wrap">

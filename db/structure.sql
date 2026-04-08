@@ -1038,6 +1038,7 @@ CREATE TABLE public.districts (
     metadata jsonb DEFAULT '{}'::jsonb,
     name character varying,
     number integer,
+    ocd_id character varying,
     updated_at timestamp(6) without time zone NOT NULL
 );
 
@@ -1764,6 +1765,7 @@ CREATE TABLE public.offices (
     metadata jsonb DEFAULT '{}'::jsonb,
     needs_classification boolean DEFAULT false NOT NULL,
     nonpartisan boolean DEFAULT false,
+    ocd_id character varying,
     slug character varying,
     term_limit integer,
     term_years integer,
@@ -3589,6 +3591,14 @@ CREATE INDEX index_districts_on_jurisdiction_id ON public.districts USING btree 
 
 CREATE UNIQUE INDEX index_districts_on_jurisdiction_id_and_district_type_and_code ON public.districts USING btree (jurisdiction_id, district_type, code);
 
+-- Name: index_districts_on_ocd_id; Type: INDEX
+
+CREATE INDEX index_districts_on_ocd_id ON public.districts USING btree (ocd_id);
+
+-- Name: index_districts_on_ocd_id_and_district_type_and_code; Type: INDEX
+
+CREATE UNIQUE INDEX index_districts_on_ocd_id_and_district_type_and_code ON public.districts USING btree (ocd_id, district_type, code) WHERE (ocd_id IS NOT NULL);
+
 -- Name: index_draft_comments_on_post_id; Type: INDEX
 
 CREATE INDEX index_draft_comments_on_post_id ON public.draft_comments USING btree (post_id);
@@ -4160,6 +4170,14 @@ CREATE INDEX index_offices_on_jurisdiction_id ON public.offices USING btree (jur
 -- Name: index_offices_on_jurisdiction_id_and_title; Type: INDEX
 
 CREATE UNIQUE INDEX index_offices_on_jurisdiction_id_and_title ON public.offices USING btree (jurisdiction_id, title);
+
+-- Name: index_offices_on_ocd_id; Type: INDEX
+
+CREATE INDEX index_offices_on_ocd_id ON public.offices USING btree (ocd_id);
+
+-- Name: index_offices_on_ocd_id_and_title; Type: INDEX
+
+CREATE UNIQUE INDEX index_offices_on_ocd_id_and_title ON public.offices USING btree (ocd_id, title) WHERE (ocd_id IS NOT NULL);
 
 -- Name: index_offices_on_slug; Type: INDEX
 
@@ -6813,6 +6831,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260406214831')
 ,('20260407200000')
 ,('20260408042708')
+,('20260408100000')
 ,('20260408160549')
 ;
 

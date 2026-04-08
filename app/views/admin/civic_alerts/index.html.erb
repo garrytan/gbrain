@@ -8,13 +8,13 @@
       <h1 class="text-xl font-semibold">Civic Alerts</h1>
       <p class="text-xs text-muted">Upcoming agenda items flagged for civic engagement</p>
     </div>
-    <% if @jurisdictions.any? %>
+    <% if @jurisdiction_options.any? %>
       <div class="flex gap-2">
         <%= link_to "All", admin_civic_alerts_path,
-          class: "text-xs px-2 py-1 rounded #{params[:jurisdiction_id].blank? ? 'bg-earth text-white' : 'bg-fog'}" %>
-        <% @jurisdictions.each do |j| %>
-          <%= link_to j.name, admin_civic_alerts_path(jurisdiction_id: j.id),
-            class: "text-xs px-2 py-1 rounded #{params[:jurisdiction_id].to_s == j.id.to_s ? 'bg-earth text-white' : 'bg-fog'}" %>
+          class: "text-xs px-2 py-1 rounded #{params[:ocd_id].blank? ? 'bg-earth text-white' : 'bg-fog'}" %>
+        <% @jurisdiction_options.each do |name, ocd_id| %>
+          <%= link_to name, admin_civic_alerts_path(ocd_id: ocd_id),
+            class: "text-xs px-2 py-1 rounded #{params[:ocd_id] == ocd_id ? 'bg-earth text-white' : 'bg-fog'}" %>
         <% end %>
       </div>
     <% end %>

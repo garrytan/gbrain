@@ -15,8 +15,8 @@
   <div class="mb-8">
     <h1 class="font-display text-3xl text-earth-dark" style="line-height: 1.1;"><%= @race %></h1>
     <div class="flex items-center gap-2 mt-3 text-sm text-hills flex-wrap">
-      <% if @race.office&.jurisdiction %>
-        <span class="font-medium"><%= @race.office.jurisdiction.name %></span>
+      <% if @race.office&.jurisdiction_display.present? %>
+        <span class="font-medium"><%= @race.office.jurisdiction_display %></span>
         <span class="text-fog-dark" aria-hidden="true">&middot;</span>
       <% end %>
       <span><%= @election.name %></span>
