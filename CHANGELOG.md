@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.7.0] - 2026-04-08
+
+### Fixed
+- **Orphan detector killing slow-queue digest emails** — `StuckEmailDetector#recover_orphaned_pending_emails!` was mass-transitioning pending emails to "generating" after 15 minutes, even when a SolidQueue job existed for them. The 2-minute stale sweep then killed them all. Caused 3,700+ failures on every 4K digest run. Fix: check SolidQueue for existing jobs before claiming an email as orphaned.
+- **Blank email sends from Retry Failed** — `ResendBatchSender.retry_failed!` was clearing `error_message` before retry, losing diagnostic info. Now preserves the previous error in `previous_error_message`.
+
+### Changed
+- **Staging worker config** — Added DB pool overrides to `fly.staging.toml` worker command (`DB_POOL=8 QUEUE_DB_POOL=12`), matching production's per-process pool pattern. Adjusted staging queue threads for the 100 max_connections Postgres limit.
+
 ## [1.29.6.0] - 2026-04-08
 
 ### Added

@@ -494,6 +494,7 @@ class ResendBatchSenderTest < ActiveSupport::TestCase
       email.reload
       assert_equal "sent", email.status
       assert_nil email.error_message
+      assert_equal "Previous error", email.previous_error_message
       assert_equal 0, email.retry_count
     end
   end

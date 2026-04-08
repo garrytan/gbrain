@@ -45,6 +45,7 @@ class UserEmail < ApplicationRecord
   # output_tokens: Integer. Token count for LLM output.
   # llm_duration_ms: Integer. LLM call duration in milliseconds.
   # error_message: String. Error details if status == "failed".
+  # previous_error_message: Text, nullable. Preserved error from before retry_failed! cleared it.
   # failed_stage: String, nullable. Which stage failed: "generation" (no content produced)
   #   or "sending" (content exists but delivery failed). NULL for legacy rows.
   #   Used to scope retry: only "sending" failures are retryable via Resend.

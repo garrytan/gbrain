@@ -57,7 +57,7 @@ staging:
       processes: 1
       polling_interval: 0.1
     - queues: "*"
-      threads: 3   # staging DB_POOL=5 — keep threads ≤ pool to avoid ConnectionTimeoutError
+      threads: 2
       processes: 1
       polling_interval: 0.5
 

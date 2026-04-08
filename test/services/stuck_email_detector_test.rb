@@ -298,6 +298,27 @@ class StuckEmailDetectorTest < ActiveSupport::TestCase
     end
   end
 
+  test "skips pending emails that already have a SolidQueue job (not orphaned, just slow)" do
+    run = digest_runs(:generating_run)
+    run.update!(status: "generating", created_at: 2.hours.ago, total_count: 2, generated_count: 0)
+
+    email = user_emails(:pending_email)
+    email.update!(status: "pending", digest_run_id: run.id, updated_at: 20.minutes.ago)
+
+    # Stub the job existence check to simulate a queued job for this email
+    original = @detector.method(:job_exists_for?)
+    @detector.define_singleton_method(:job_exists_for?) { |_job_class, _email_id| true }
+
+    assert_no_enqueued_jobs(only: UserEmailGenerationJob) do
+      @detector.detect_and_recover!
+    end
+
+    @detector.define_singleton_method(:job_exists_for?, original)
+
+    email.reload
+    assert_equal "pending", email.status, "Should remain pending — job exists, not orphaned"
+  end
+
   test "ignores pending emails on sent or ready_for_review runs" do
     run = digest_runs(:sent_run)
     run.update!(created_at: 2.hours.ago)

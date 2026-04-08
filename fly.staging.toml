@@ -26,7 +26,7 @@ kill_timeout = 2760
 
 [processes]
   web = 'bundle exec falcon serve -b http://0.0.0.0:3000 --count 2 --no-restart'
-  worker = 'bin/rails solid_queue:start'
+  worker = '/bin/bash -c "DB_POOL=8 QUEUE_DB_POOL=12 CABLE_DB_POOL=2 bin/rails solid_queue:start"'
 
 [[services]]
   internal_port = 3000

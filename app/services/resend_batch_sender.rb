@@ -45,7 +45,7 @@ class ResendBatchSender
     return { sent: 0, failed: 0, skipped: 0, errors: [] } if ids.empty?
 
     UserEmail.where(id: ids, failed_stage: "sending")
-      .update_all(status: "approved", error_message: nil, retry_count: 0, failed_stage: nil)
+      .update_all("previous_error_message = error_message, status = 'approved', error_message = NULL, retry_count = 0, failed_stage = NULL, updated_at = NOW()")
     new.send_batch!(UserEmail.where(id: ids), mailer_method: mailer_method, on_sent: on_sent)
   end
 

@@ -96,6 +96,12 @@ class StuckEmailDetector
     per_run_counts = Hash.new(0)
 
     orphaned.find_each do |email|
+      # Skip if a SolidQueue job already exists for this email — it's not orphaned,
+      # just waiting in the queue. Without this check, slow runs (e.g. 4K digests
+      # with low thread counts) get their pending emails claimed and then swept as
+      # "stale generating" before any thread picks them up.
+      next if job_exists_for?(job_class, email.id)
+
       # Atomically claim: pending→generating prevents duplicate enqueues
       # if the detector runs again before jobs start processing.
       rows = UserEmail.where(id: email.id, status: "pending")
@@ -259,6 +265,18 @@ class StuckEmailDetector
     end
 
     count
+  end
+
+  def job_exists_for?(job_class, email_id)
+    # Use a savepoint so that a failed query (e.g. queue DB not available in test)
+    # doesn't abort the outer transaction and break subsequent queries.
+    ActiveRecord::Base.transaction(requires_new: true) do
+      SolidQueue::Job.where(class_name: job_class.name, finished_at: nil)
+                     .where("arguments::jsonb ->> 'arguments' = ?", "[#{email_id}]")
+                     .exists?
+    end
+  rescue ActiveRecord::StatementInvalid
+    false # Queue DB not available (e.g. test environment)
   end
 
   # Auto-archive runs older than 7 days that were never sent.

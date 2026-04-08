@@ -2355,6 +2355,7 @@ CREATE TABLE public.user_emails (
     outreach_step character varying,
     personal_references jsonb DEFAULT '{}'::jsonb,
     post_data jsonb DEFAULT '{}'::jsonb,
+    previous_error_message text,
     reminder_for_email_id bigint,
     reply_token character varying,
     retry_count integer DEFAULT 0 NOT NULL,
@@ -6812,5 +6813,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260406214831')
 ,('20260407200000')
 ,('20260408042708')
+,('20260408160549')
 ;
 
