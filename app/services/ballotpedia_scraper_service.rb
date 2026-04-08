@@ -387,8 +387,30 @@ class BallotpediaScraperService
 
       begin
         office_title = race_hash["office_title"]
+        candidates = race_hash["candidates"] || []
+
+        # Fall back to parsing office name from candidate Ballotpedia URLs when Haiku returns nil/<UNKNOWN>
+        if office_title.blank? || office_title.include?("<UNKNOWN>")
+          office_title = parse_office_from_candidate_urls(candidates) || office_title
+        end
+
+        # If still unknown and we have candidate URLs, scrape the first candidate's
+        # Ballotpedia page to extract the office name
+        if (office_title.blank? || office_title.include?("<UNKNOWN>")) && candidates.any?
+          office_title = scrape_office_from_candidate_page(candidates) || office_title
+        end
+
         district_number = race_hash["district_number"]
         jcode = race_hash["jurisdiction_code"] || "ca_sf"
+
+        # Derive better jurisdiction code from URLs using OCD ID slug matching.
+        # Haiku's jurisdiction extraction is unreliable — URLs are more trustworthy.
+        # Try URL-based derivation when the code won't produce a valid OCD ID.
+        if OcdIdBuilder.jurisdiction_base(jcode).nil? || jcode == "ca_sf"
+          derived_jcode = derive_jurisdiction_code_from_urls(candidates, source_url)
+          jcode = derived_jcode if derived_jcode && OcdIdBuilder.jurisdiction_base(derived_jcode)
+        end
+
         race_election_type = race_hash["election_type"]
 
         race = ElectionImportService.import_race(
@@ -665,6 +687,108 @@ class BallotpediaScraperService
 
     enriched_fields
   end
+
+  # Parse office name from Ballotpedia candidate URL slugs when Haiku returns <UNKNOWN>.
+  # e.g. "Hector_Camacho_Jr._(San_Mateo_County_Superintendent_of_Schools,_California,_candidate_2026)"
+  #   → "San Mateo County Superintendent of Schools"
+  def parse_office_from_candidate_urls(candidates)
+    candidates.each do |cand|
+      url = cand["ballotpedia_url"]
+      next if url.blank?
+
+      # Extract the parenthetical from the URL slug: Name_(Office,_State,_candidate_YYYY)
+      if (m = url.match(/\((.+?),.*?candidate/))
+        office_part = m[1]
+        return office_part.gsub("_", " ") if office_part.present?
+      end
+    end
+    nil
+  end
+
+  # Scrape a candidate's Ballotpedia page to extract the office they're running for.
+  # Used when the race name is <UNKNOWN> and URL parsing didn't help.
+  def scrape_office_from_candidate_page(candidates)
+    # Limit to first candidate with a URL — don't hammer APIs for every candidate
+    candidates.first(1).each do |cand|
+      url = cand["ballotpedia_url"]
+      next if url.blank?
+
+      begin
+        result = FirecrawlService.scrape(url)
+        markdown = result[:content]
+        next if markdown.blank?
+
+        adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)
+        response = adapter.chat(
+          system: "Extract the political office this person is running for. Return ONLY the office title (e.g. 'City Controller', 'Mayor', 'Board of Supervisors District 4'). If you can't determine it, return null.",
+          messages: [{ role: :user, content: "What office is this candidate running for?\n\n#{markdown.truncate(5000)}" }],
+          tools: [{
+            name: "extract_office",
+            description: "Extract the office name",
+            input_schema: { type: "object", properties: { office_title: { type: ["string", "null"] } } }
+          }],
+          tool_choice: { type: "tool", name: "extract_office" },
+          max_tokens: 256
+        )
+
+        office = response.dig(:tool_use, 0, :input, "office_title")
+        if office.present? && !office.include?("UNKNOWN")
+          log "Extracted office '#{office}' from candidate page #{url}"
+          return office
+        end
+      rescue => e
+        Rails.logger.warn("[BallotpediaScraperService] Failed to scrape office from #{url}: #{e.message}")
+      end
+    end
+    nil
+  end
+
+  # Derive jurisdiction_code from URLs using OcdIdBuilder's authoritative
+  # place/county slug data loaded from the OCD divisions CSV.
+  # No hardcoded city maps — single source of truth.
+  # Cached sorted slug lists (sort once, not on every call)
+  CA_PLACES_BY_LENGTH = (OcdIdBuilder::CA_PLACES + OcdIdBuilder::EXTRA_CA_PLACES).sort_by { |s| -s.length }.freeze
+  CA_COUNTIES_BY_LENGTH = OcdIdBuilder::CA_COUNTIES.sort_by { |s| -s.length }.freeze
+
+  def derive_jurisdiction_code_from_urls(candidates, source_url)
+    urls = [source_url] + candidates.map { |c| c["ballotpedia_url"] }.compact
+    urls.each do |url|
+      next if url.blank?
+      path = url.downcase.split("ballotpedia.org/").last.to_s
+
+      # If URL has county context (supervisor, county, board_of_supervisors),
+      # check counties FIRST to avoid city/county ambiguity for places like
+      # Los Angeles, Fresno, Sacramento, etc.
+      county_context = path.match?(/county|supervisor|board_of_supervisors/)
+
+      if county_context
+        CA_COUNTIES_BY_LENGTH.each do |slug|
+          if path.match?(/#{Regexp.escape(slug)}[,_\/(\)\s]|#{Regexp.escape(slug)}\z/)
+            return "ca_#{slug}"
+          end
+        end
+      end
+
+      # Check places (cities) — require path boundary context
+      # Skip place slugs that also match a county name when the URL contains county context
+      CA_PLACES_BY_LENGTH.each do |slug|
+        next if county_context && OcdIdBuilder::CA_COUNTIES.include?(slug)
+        if path.match?(/#{Regexp.escape(slug)}[,_\/(\)\s]|#{Regexp.escape(slug)}\z/)
+          return "ca_#{slug}"
+        end
+      end
+
+      # Counties without explicit county context — require "_county" or "county:"
+      unless county_context
+        CA_COUNTIES_BY_LENGTH.each do |slug|
+          next if slug == "orange"
+          return "ca_#{slug}" if path.include?("#{slug}_county") || path.include?("county:#{slug}")
+        end
+      end
+    end
+    nil
+  end
+
 
   def extract_candidate_via_haiku(markdown, url)
     adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU)

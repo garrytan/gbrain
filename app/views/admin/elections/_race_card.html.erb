@@ -21,6 +21,9 @@
       <% if race.ballotpedia_url.present? %>
         <a href="<%= race.ballotpedia_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; text-decoration: none; color: inherit;">ballotpedia &#8599;</a>
       <% end %>
+      <%= button_to admin_election_race_path(election, race), method: :delete, style: "background: none; border: none; cursor: pointer; color: #C62828; font-size: 13px; padding: 2px 6px; line-height: 1;", title: "Delete race", data: { turbo_confirm: "Delete race \"#{race.to_s}\" and all its candidates?" } do %>
+        &#x2715;
+      <% end %>
     </div>
   </summary>
 
@@ -195,10 +198,5 @@
       </details>
     </div>
 
-    <div style="padding: 4px 12px 8px; text-align: right;">
-      <%= button_to admin_election_race_path(election, race), method: :delete, style: "background: none; border: none; cursor: pointer; color: #C62828; font-size: 11px; padding: 4px 8px;", data: { turbo_confirm: "Delete race \"#{race.to_s}\" and all its candidates?" } do %>
-        Delete Race
-      <% end %>
-    </div>
   </div>
 </details>

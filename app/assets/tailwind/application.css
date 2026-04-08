@@ -1608,6 +1608,9 @@ details.pending-race[open] summary .pending-arrow {
   transform: rotate(90deg);
   display: inline-block;
 }
+details[open] > summary .pending-section-arrow {
+  transform: rotate(90deg);
+}
 details.race-card summary { cursor: pointer; list-style: none; }
 details.race-card summary::-webkit-details-marker,
 details.race-card summary::marker { display: none; content: ""; }

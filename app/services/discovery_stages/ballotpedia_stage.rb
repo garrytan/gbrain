@@ -27,7 +27,12 @@ module DiscoveryStages
       queries = [
         "#{state_name} elections #{year} site:ballotpedia.org",
         "#{state_name} ballot measures #{year} site:ballotpedia.org",
-        "#{state_name} state legislature elections #{year} site:ballotpedia.org"
+        "#{state_name} state legislature elections #{year} site:ballotpedia.org",
+        "#{state_name} State Assembly elections #{year} site:ballotpedia.org",
+        "#{state_name} State Senate elections #{year} site:ballotpedia.org",
+        "#{state_name} Governor election #{year} site:ballotpedia.org",
+        "#{state_name} congressional district elections #{year} site:ballotpedia.org",
+        "#{state_name} statewide elections #{year} site:ballotpedia.org"
       ]
 
       Jurisdiction.where(jurisdiction_type: "municipal").find_each do |j|

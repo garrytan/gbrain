@@ -28,7 +28,8 @@
         <label class="form-label">Bio</label>
         <% bio = candidacy.bio.presence || candidacy.person.bio %>
         <% if bio.present? %>
-          <textarea name="candidacy[bio]" rows="3" class="form-input" style="resize: vertical;"><%= bio %></textarea>
+          <% bio_rows = [(bio.length / 80.0).ceil + 1, 10].min %>
+          <textarea name="candidacy[bio]" rows="<%= bio_rows %>" class="form-input" style="resize: vertical;"><%= bio %></textarea>
         <% else %>
           <div style="margin-bottom: 6px;">
             <% if local_assigns[:bio_result] && bio_result[:status] != :enriched %>

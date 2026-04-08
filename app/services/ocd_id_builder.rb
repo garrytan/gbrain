@@ -5,35 +5,83 @@
 # Users have an ocd_ids text[] array populated from Cicero; matching is:
 #   Race.where(ocd_id: user.ocd_ids)
 #
-# Mapping:
-#   jurisdiction_base(code)                         district_suffix(type, number)
-#   ┌──────────────────────────────────────┐       ┌──────────────────────────────┐
-#   │ "ca"     → .../state:ca             │       │ "assembly" + N  → sldl:N     │
-#   │ "ca_sf"  → .../state:ca/place:sf    │       │ "senate" + N    → sldu:N     │
-#   │ "ca_oak" → .../state:ca/place:oak   │       │ "congressional" → cd:N       │
-#   │ "us"     → nil (shows to all)       │       │ "supervisor" + N→ county:.../N│
-#   └──────────────────────────────────────┘       │ "bart" + N     → special_...  │
-#                                                   │ "school_board"  → school_... │
-#                                                   │ "citywide"/nil  → (no suffix)│
-#                                                   │ "dccc"          → nil        │
-#                                                   └──────────────────────────────┘
+# Place and county slugs are loaded from data/ca_ocd_divisions.csv (from
+# github.com/opencivicdata/ocd-division-ids) — the authoritative source for
+# all California local government OCD IDs.
 class OcdIdBuilder
   PREFIX = "ocd-division/country:us".freeze
+  STATE_BASE = "#{PREFIX}/state:ca".freeze
 
-  # Jurisdiction code → OCD base path (used for ballot measures and citywide races)
-  JURISDICTION_MAP = {
-    "ca" => "#{PREFIX}/state:ca",
-    "ca_sf" => "#{PREFIX}/state:ca/place:san_francisco",
-    "ca_oak" => "#{PREFIX}/state:ca/place:oakland",
-    "us" => nil
+  # Load valid place and county slugs from the OCD divisions CSV.
+  # These are the authoritative California city/county identifiers.
+  # Read the OCD CSV once, extract both places and counties in a single pass
+  _csv_lines = begin
+    path = Rails.root.join("data/ca_ocd_divisions.csv")
+    path.exist? ? File.readlines(path) : []
+  end
+
+  CA_PLACES = _csv_lines.filter_map { |l| l.match(%r{/place:([^/]+)})&.captures&.first }.uniq.freeze
+  CA_COUNTIES = _csv_lines.filter_map { |l| l.match(%r{/county:([^/]+)})&.captures&.first }.uniq.freeze
+
+  # Jurisdiction code → OCD base path.
+  # Built dynamically: "ca_sf" → place:san_francisco, "ca_la" → place:los_angeles, etc.
+  def self.jurisdiction_base(code)
+    return nil if code.blank?
+    return "#{PREFIX}/state:ca" if code == "ca"
+    return nil if code == "us"
+
+    # Strip "ca_" prefix to get the slug
+    slug = code.sub(/\Aca_/, "")
+    return nil if slug.blank?
+
+    # Check abbreviation expansions first
+    if (expanded = SLUG_EXPANSIONS[slug])
+      type = CA_PLACES.include?(expanded) || EXTRA_CA_PLACES.include?(expanded) ? "place" : "county"
+      return "#{PREFIX}/state:ca/#{type}:#{expanded}"
+    end
+
+    # Check places first (cities), then counties, then extra places
+    if CA_PLACES.include?(slug) || EXTRA_CA_PLACES.include?(slug)
+      "#{PREFIX}/state:ca/place:#{slug}"
+    elsif CA_COUNTIES.include?(slug)
+      "#{PREFIX}/state:ca/county:#{slug}"
+    else
+      # Try common abbreviation expansions
+      expanded = SLUG_EXPANSIONS[slug]
+      if expanded
+        place_or_county = CA_PLACES.include?(expanded) ? "place" : "county"
+        "#{PREFIX}/state:ca/#{place_or_county}:#{expanded}"
+      else
+        Rails.logger.warn("[OcdIdBuilder] Unknown jurisdiction slug: #{slug} (code: #{code})")
+        nil
+      end
+    end
+  end
+
+  # Common abbreviations used in jurisdiction codes → full OCD slugs
+  # Common abbreviations AND cities not in the OCD CSV (smaller cities
+  # without formally subdivided council districts)
+  SLUG_EXPANSIONS = {
+    "sf" => "san_francisco", "oak" => "oakland", "la" => "los_angeles",
+    "sj" => "san_jose", "lb" => "long_beach", "smc" => "san_mateo",
+    "cc" => "contra_costa", "sc" => "santa_clara"
   }.freeze
 
-  # State-level base for district suffixes (assembly, senate, congressional)
-  STATE_BASE = "#{PREFIX}/state:ca".freeze
+  # Cities not in the OCD CSV that we still need to recognize in URLs.
+  # These get treated as place: divisions even without council district entries.
+  # Cities not in the OCD CSV that we still need to recognize in URLs.
+  # EXCLUDES san_mateo and santa_clara — those are counties that share
+  # names with cities, and including them here would misclassify county
+  # races (Board of Supervisors) as city races.
+  EXTRA_CA_PLACES = %w[
+    richmond glendale burbank torrance pomona culver_city west_hollywood
+    inglewood palo_alto mountain_view sunnyvale hayward
+    san_francisco fremont daly_city redwood_city santa_monica
+  ].freeze
 
   # Build OCD ID for a race.
   #
-  # @param jurisdiction_code [String] e.g. "ca_sf", "ca", "us"
+  # @param jurisdiction_code [String] e.g. "ca_sf", "ca", "us", "ca_la"
   # @param district_type [String, nil] e.g. "supervisor", "assembly", "citywide"
   # @param district_number [Integer, nil] district number
   # @return [String, nil] OCD ID string, or nil if unmappable/national
@@ -42,42 +90,61 @@ class OcdIdBuilder
 
     dt = district_type.to_s.downcase.strip
     num = district_number&.to_i
+    base = jurisdiction_base(jurisdiction_code)
 
     case dt
     when "assembly"
-      num ? "#{STATE_BASE}/sldl:#{num}" : JURISDICTION_MAP[jurisdiction_code]
+      num ? "#{STATE_BASE}/sldl:#{num}" : base
     when "senate"
-      num ? "#{STATE_BASE}/sldu:#{num}" : JURISDICTION_MAP[jurisdiction_code]
+      num ? "#{STATE_BASE}/sldu:#{num}" : base
     when "congressional"
-      num ? "#{STATE_BASE}/cd:#{num}" : JURISDICTION_MAP[jurisdiction_code]
+      num ? "#{STATE_BASE}/cd:#{num}" : base
     when "supervisor"
-      num ? "#{PREFIX}/state:ca/county:san_francisco/council_district:#{num}" : JURISDICTION_MAP[jurisdiction_code]
+      # Supervisor districts are county-level: county:{name}/council_district:{N}
+      county_base = resolve_county_base(jurisdiction_code)
+      num && county_base ? "#{county_base}/council_district:#{num}" : base
+    when "council"
+      # City council districts: place:{name}/council_district:{N}
+      num && base ? "#{base}/council_district:#{num}" : base
     when "bart"
       num ? "#{PREFIX}/state:ca/special_district:bart/district:#{num}" : nil
     when "school_board"
-      num ? "#{PREFIX}/state:ca/school_district:san_francisco_unified/district:#{num}" : nil
+      # SF school board has a specific OCD ID
+      if jurisdiction_code == "ca_sf" && num
+        "#{PREFIX}/state:ca/school_district:san_francisco_unified/district:#{num}"
+      else
+        base
+      end
     when "dccc"
       nil
     when "citywide", ""
-      JURISDICTION_MAP[jurisdiction_code]
+      base
     else
-      # Unknown district type — fall back to jurisdiction base
-      Rails.logger.warn("[OcdIdBuilder] Unknown district_type=#{dt} for jurisdiction=#{jurisdiction_code}")
-      JURISDICTION_MAP[jurisdiction_code]
+      base
     end
   end
 
+  # Resolve the county-level OCD base for supervisor districts.
+  # "ca_sf" → "ocd-division/country:us/state:ca/county:san_francisco"
+  def self.resolve_county_base(jurisdiction_code)
+    slug = jurisdiction_code.sub(/\Aca_/, "")
+    expanded = SLUG_EXPANSIONS[slug] || slug
+
+    if CA_COUNTIES.include?(expanded)
+      "#{PREFIX}/state:ca/county:#{expanded}"
+    else
+      # Some places are also counties (SF is both a city and county)
+      "#{PREFIX}/state:ca/county:#{expanded}" if CA_PLACES.include?(expanded)
+    end
+  end
+  private_class_method :resolve_county_base
+
   # Build OCD ID for a Race record, mapping its jurisdiction string + district_type/number.
-  # Handles the mismatch between Race.jurisdiction (e.g. "San Francisco") and
-  # the jurisdiction_code format used by for_race (e.g. "ca_sf").
-  #
-  # @param race [Race] a Race record
-  # @return [String, nil] OCD ID string, or nil if unmappable
   def self.for_race_record(race)
     dt = race.district_type.to_s.downcase
     num = race.district_number
 
-    # Race-specific overrides that differ from for_race
+    # Race-specific overrides
     case dt
     when "school_board"
       return "#{PREFIX}/state:ca/place:san_francisco/school_district:sfusd" if race.jurisdiction&.downcase == "san francisco"
@@ -85,37 +152,60 @@ class OcdIdBuilder
       return "#{PREFIX}/state:ca/place:san_francisco/party:democratic/committee:dccc"
     end
 
-    # Delegate to for_race for all standard district types
     code = jurisdiction_code_from_race(race)
     return for_race(jurisdiction_code: code, district_type: dt, district_number: num) if code
 
     nil
   end
 
-  # Map Race.jurisdiction string to jurisdiction_code used by for_race.
+  # Map Race.jurisdiction display name to jurisdiction_code.
   def self.jurisdiction_code_from_race(race)
-    case race.jurisdiction&.downcase
-    when "san francisco" then "ca_sf"
+    name = race.jurisdiction&.downcase&.strip
+    return nil if name.blank?
+
+    case name
     when "california" then "ca"
-    when "oakland" then "ca_oak"
-    else nil
+    when "united states" then "us"
+    else
+      # Try to find a matching place or county slug
+      # Strip " county" suffix so "san mateo county" → "san_mateo" matches CA_COUNTIES
+      slug = name.sub(/\s+county\z/, "").gsub(/\s+/, "_")
+      if CA_PLACES.include?(slug)
+        "ca_#{slug}"
+      elsif CA_COUNTIES.include?(slug)
+        "ca_#{slug}"
+      else
+        # Try abbreviation lookup
+        SLUG_EXPANSIONS.each do |abbr, expanded|
+          return "ca_#{abbr}" if expanded == slug
+        end
+        nil
+      end
     end
   end
   private_class_method :jurisdiction_code_from_race
 
+  # Derive a human-readable jurisdiction name from an OCD ID.
+  def self.jurisdiction_name_from_ocd_id(ocd_id)
+    return nil if ocd_id.blank?
+
+    if (m = ocd_id.match(%r{/county:(\w+)}))
+      name = m[1].gsub("_", " ").titleize
+      has_subdivision = ocd_id.match?(%r{/county:\w+/\w+:})
+      has_subdivision ? name : "#{name} County"
+    elsif (m = ocd_id.match(%r{/place:(\w+)}))
+      m[1].gsub("_", " ").titleize
+    elsif ocd_id.match?(%r{/state:ca})
+      "California"
+    end
+  end
+
   # Build OCD ID for a ballot measure (jurisdiction-level only, no district).
-  #
-  # @param jurisdiction_code [String] e.g. "ca", "ca_sf"
-  # @return [String, nil] OCD ID string, or nil for national measures
   def self.for_ballot_measure(jurisdiction_code:)
-    JURISDICTION_MAP[jurisdiction_code]
+    jurisdiction_base(jurisdiction_code)
   end
 
   # Build OCD ID for a ballot measure from legacy scope_key/scope_value fields.
-  #
-  # @param scope_key [String, nil] e.g. "state_exec", "local_exec", "national_exec"
-  # @param scope_value [String, nil] e.g. "California", "San Francisco"
-  # @return [String, nil] OCD ID string, or nil if unmappable
   def self.from_scope(scope_key:, scope_value: nil)
     return nil if scope_key.blank?
 
@@ -132,12 +222,6 @@ class OcdIdBuilder
   end
 
   # Convert legacy Cicero-style district hash to OCD IDs.
-  # Used for backfilling users who have districts from the old Cicero API format.
-  #
-  # @param districts [Hash] e.g. { "us_congress" => "11", "ca_assembly" => "17" }
-  # @param city [String, nil] user's city
-  # @param state [String, nil] user's state (full name or abbreviation)
-  # @return [Array<String>] array of OCD ID strings
   def self.from_cicero_districts(districts, city: nil, state: nil)
     return [] if districts.blank?
 
@@ -164,8 +248,8 @@ class OcdIdBuilder
         ocd_ids << "#{PREFIX}/state:#{state_code}/place:#{place}"
       when "sf_supervisor", "local"
         city_name = city&.downcase&.gsub(/\s+/, "_")
-        if city_name == "san_francisco"
-          ocd_ids << "#{PREFIX}/state:ca/county:san_francisco/council_district:#{value}"
+        if city_name && CA_COUNTIES.include?(city_name)
+          ocd_ids << "#{PREFIX}/state:ca/county:#{city_name}/council_district:#{value}"
         end
       end
     end
@@ -173,16 +257,10 @@ class OcdIdBuilder
     ocd_ids.uniq
   end
 
-  # Normalize a state name/abbreviation to a 2-letter code.
-  #
-  # @param state [String, nil] full state name or abbreviation
-  # @param districts [Hash] district hash (used as fallback to extract state from keys)
-  # @return [String, nil] 2-letter state code or nil
   def self.normalize_state_code(state, districts = {})
     state_code = state&.downcase&.gsub(/\s+/, "_")
     state_code = STATE_ABBREVIATIONS[state_code] || state_code
 
-    # Fallback: extract state code from district keys like "pr_senate" or "ny_assembly"
     if state_code.nil? || state_code.length > 2
       district_prefix = districts.keys.find { |k| k.match?(/^[a-z]{2}_(senate|assembly)$/) }
       state_code = district_prefix[0..1] if district_prefix

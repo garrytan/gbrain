@@ -40,21 +40,24 @@
 
   <%# ── Pending Review ── %>
   <% if @pending_races.any? || @pending_measures.any? || @pending_change_alerts.any? %>
-    <div class="card mb-6" style="border: 2px solid #d97706; background: #fffbeb;">
-      <div style="padding: 12px 16px; display: flex; align-items: center; justify-content: space-between;">
-        <div>
+    <details class="card mb-6" style="border: 2px solid #d97706; background: #fffbeb;">
+      <summary style="padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; cursor: pointer;">
+        <div style="display: flex; align-items: center;">
+          <span class="pending-section-arrow" style="font-size: 9px; color: #92400e; margin-right: 6px; display: inline-block; transition: transform 0.15s;">&#9654;</span>
           <span style="font-weight: 600; color: #92400e;">Pending Review</span>
           <span style="font-size: 13px; color: #92400e; margin-left: 8px;">
             <%= @pending_races.size %> races, <%= @pending_measures.size %> measures discovered
           </span>
         </div>
-        <%= button_to "Approve All",
-              approve_all_pending_admin_election_path(@election),
-              method: :post,
-              class: "btn btn-primary",
-              style: "font-size: 12px; padding: 4px 12px;",
-              data: { turbo_submits_with: "Approving...", turbo_confirm: "Approve all #{@pending_races.size + @pending_measures.size} pending items?" } %>
-      </div>
+        <div data-controller="stop-propagation" data-action="click->stop-propagation#stop">
+          <%= button_to "Approve All",
+                approve_all_pending_admin_election_path(@election),
+                method: :post,
+                class: "btn btn-primary",
+                style: "font-size: 12px; padding: 4px 12px;",
+                data: { turbo_submits_with: "Approving...", turbo_confirm: "Approve all #{@pending_races.size + @pending_measures.size} pending items?" } %>
+        </div>
+      </summary>
 
       <% if @pending_races.any? %>
         <div style="padding: 8px 16px;">
@@ -65,6 +68,9 @@
                 <div>
                   <span class="pending-arrow" style="font-size: 9px; color: #78716c; margin-right: 4px; transition: transform 0.15s;">&#9654;</span>
                   <span style="font-size: 13px; font-weight: 500;"><%= race.to_s %></span>
+                  <% if race.jurisdiction.present? %>
+                    <span style="font-size: 11px; color: #92400e; margin-left: 4px;">(<%= race.jurisdiction %>)</span>
+                  <% end %>
                   <span style="font-size: 11px; color: #78716c; margin-left: 6px;"><%= race.candidacies.size %> candidates</span>
                   <% race.data_sources.each do |source, meta| %>
                     <% source_url = meta.is_a?(Hash) ? meta["source_url"] : nil %>
@@ -164,19 +170,7 @@
           <% end %>
         </div>
       <% end %>
-    </div>
-  <% end %>
-
-  <%# ── Dedup Summary ── %>
-  <% dedup_data = @election.metadata&.dig("last_dedup") %>
-  <% if dedup_data && dedup_data["removed_duplicates"].present? %>
-    <div class="mb-4" style="font-size: 12px; color: #6b7280; padding: 8px 12px; background: #f3f4f6; border-radius: 4px;">
-      <span style="font-weight: 600;">Duplicates removed (<%= dedup_data["removed_duplicates"].size %>):</span>
-      <%= dedup_data["removed_duplicates"].map { |d| "#{d['duplicate']} (same as #{d['type'] == 'BallotMeasure' ? 'measure' : d['type'].downcase} #{d['survivor']})" }.join(", ") %>
-      <span style="color: #9ca3af; margin-left: 8px;">
-        &mdash; <%= Time.parse(dedup_data["ran_at"]).strftime("%-m/%-d %l:%M%P") rescue dedup_data["ran_at"] %>
-      </span>
-    </div>
+    </details>
   <% end %>
 
   <%# ── Dedup Summary ── %>

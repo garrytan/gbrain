@@ -6,15 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.29.5.0] - 2026-04-07
 
-### Fixed
-- Anthropic SDK timeout errors no longer retried 3x — `APITimeoutError` inherits from `APIConnectionError` which was in the retryable list, turning an 85s timeout into a 375s hang
-- Digest email generation passes HTTP-level timeout (85s) to the SDK so socket-level timeout fires before Ruby's `Timeout.timeout` (90s), which can't interrupt native C socket reads
-- Failed digest emails now visible in admin "To Review" tab (were excluded from filter)
-
 ### Added
+- OCD ID builder uses authoritative California divisions CSV (data/ca_ocd_divisions.csv) from opencivicdata — covers 38 cities + 58 counties
+- Scrape candidate Ballotpedia pages to resolve `<UNKNOWN>` office names when Haiku extraction fails
+- Better Ballotpedia discovery search queries (Assembly, Senate, Governor, Congressional, statewide)
+- Jurisdiction derived from OCD ID and Ballotpedia URLs using path-boundary matching
 - "Failed" filter tab in digest review UI
 - `max_request_timeout` parameter for `AnthropicAdapter` — callers can cap the SDK's HTTP timeout
 - 5 new adapter tests: timeout no-retry (single + stream), max_request_timeout cap, for_channel passthrough
+
+### Changed
+- Bio textarea auto-sizes based on content length (max 10 rows)
+- Pending review section collapsed by default with expand arrow
+- Delete race button moved to header bar
+- Jurisdiction shown on pending race names
+
+### Fixed
+- Jurisdiction overwrite guard — only overwrite known-bad defaults, not admin-corrected values
+- URL slug matching uses path boundaries to prevent false positives (e.g. candidate named "Richmond")
+- OCD CSV read once at boot instead of 3 times
+- Sorted slug arrays cached as constants
+- Duplicate `jurisdiction_name_from_ocd_id` removed (uses OcdIdBuilder canonical version)
+- Anthropic SDK timeout errors no longer retried 3x — `APITimeoutError` inherits from `APIConnectionError` which was in the retryable list, turning an 85s timeout into a 375s hang
+- Digest email generation passes HTTP-level timeout (85s) to the SDK so socket-level timeout fires before Ruby's `Timeout.timeout` (90s), which can't interrupt native C socket reads
+- Failed digest emails now visible in admin "To Review" tab (were excluded from filter)
 
 ## [1.29.4.0] - 2026-04-07
 

@@ -59,6 +59,16 @@ class ElectionImportService
         race.enrich_from(source_name, ocd_id: ocd_id, ballotpedia_url: ballotpedia_url, source_meta: data_sources[source_name] || {})
       end
 
+      # Derive jurisdiction from OCD ID (authoritative) when the current value
+      # is blank or a known-bad default. Don't overwrite admin-corrected values.
+      overwritable = ["United States", "San Francisco", "City and County of San Francisco", "California"]
+      if race.ocd_id.present? && (race.jurisdiction.blank? || overwritable.include?(race.jurisdiction))
+        derived = OcdIdBuilder.jurisdiction_name_from_ocd_id(race.ocd_id)
+        if derived && derived != race.jurisdiction
+          race.update_column(:jurisdiction, derived)
+        end
+      end
+
       Rails.logger.info("[ElectionImportService] Created/found race: #{race.name}")
       race
     end
@@ -212,6 +222,8 @@ class ElectionImportService
     end
 
     private
+
+    # Jurisdiction name derivation delegated to OcdIdBuilder.jurisdiction_name_from_ocd_id
 
     def find_or_create_jurisdiction!(code, name = nil)
       raise ArgumentError, "Invalid jurisdiction code: #{code}" unless code.match?(/\A[a-z0-9_]+\z/)
