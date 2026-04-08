@@ -11,23 +11,39 @@ depends_on: bradgessler/newsroom/phase-b
 
 ## Design Decisions
 
-- **Author chooses newsrooms** — explicit pick, not auto-assign. After connecting X via OAuth, author sees checkboxes for their newsrooms (nothing pre-selected).
-- **Clean ownership** — one X account can feed multiple newsrooms, but each gets independent copies of ingested content. No shared bundles.
-- **Connect anywhere** — X OAuth UI in BOTH /account settings AND /newsroom.
+- **XAccount is global, follows are per-newsroom** — one row per `@handle` in `x_accounts`, a `newsroom_x_accounts` join table tracks who follows whom. Two newsrooms following the same handle share one XAccount record. (Decided 2026-04-08.)
+- **Bundles are shared raw material, not copied per newsroom** — one thread ingestion produces ONE `ContentBundle`. Every newsroom following that XAccount sees the same bundle in their scan results. Editorial decisions (which bundles become posts, how they're classified into channels, which stories they belong to) are what get tenant-scoped — not the raw material.
+- **Author chooses newsrooms** — explicit pick, not auto-assign. After connecting X via OAuth, author sees checkboxes for their newsrooms (nothing pre-selected). Each checkbox is a `newsroom_x_accounts` row.
+- **Connect anywhere** — X OAuth UI in BOTH `/account` settings AND `/newsrooms/:slug`.
 
 ## What ships
 
-### C1. X Accounts + newsroom assignment
-`Desk::XAccountsController` at `/newsroom/x_accounts`.
+### C1. X Accounts + newsroom_x_accounts join
+`Newsrooms::XAccountsController` at `/newsrooms/:slug/x_accounts`.
 
-- Migration: `create_x_account_newsrooms` join table (x_account_id, newsroom_id)
-- Newsroom-scoped view of X accounts feeding this newsroom
-- `/account` settings: "Connected Accounts → Newsroom Assignment" section
+- Migration: `create_newsroom_x_accounts` join (`newsroom_id`, `x_account_id`, unique index on pair)
+- Model: `NewsroomXAccount` with `belongs_to :newsroom, :x_account`. `Newsroom has_many :x_accounts, through:`. `XAccount has_many :newsrooms, through:`.
+- Backfill: every existing `XAccount` gets a join row to Garry's List (since today's single-tenant state implies GL follows everything).
+- Newsroom-scoped view lists only X accounts this newsroom follows. Adding a handle: `XAccount.find_or_create_by(username:)` + `NewsroomXAccount.find_or_create_by(...)`. Removing: destroys the join row only, never the XAccount.
+- `/account` settings: "Connected Accounts → Newsroom Assignment" section.
 
-### C2. Ingestion fan-out
-Modify `XIngestionJob` to create separate ContentBundle/Post per newsroom when an XAccount feeds multiple.
+### C2. Scan/feed scoping via the join
+No ingestion fan-out. Ingestion runs exactly once per XAccount globally. The newsroom-scoped feed query becomes:
 
-- Each newsroom gets its own independent copy — clean ownership, no shared bundles
+```ruby
+ContentBundle
+  .joins(ingesting_x_account: :newsroom_x_accounts)
+  .where(newsroom_x_accounts: { newsroom_id: current_newsroom.id })
+```
+
+Media, sources, and everything downstream of a bundle inherits scope through this same join.
+
+### C2b. Drop `content_bundles.newsroom_id` (follow-up to PR #700)
+The column added in PR #700 is dead weight under this model. Migration to remove:
+
+- `remove_column :content_bundles, :newsroom_id` (also removes the backfill callback on `ContentBundle`)
+- Audit all `.where(newsroom_id:)` call sites on `ContentBundle` and rewrite them to join through `ingesting_x_account → newsroom_x_accounts`
+- Leave `stories.newsroom_id` and `channels.newsroom_id` alone — those ARE tenant-owned (channels can be renamed per-newsroom, stories are editorial decisions)
 
 ### C3. X Threads + newsroom_id FK
 `Desk::XThreadsController` at `/newsroom/x_threads`. Decompose into sub-resources.

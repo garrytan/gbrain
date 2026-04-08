@@ -23,15 +23,17 @@ depends_on: bradgessler/newsroom/phase-a
 - Migration: `add_column :channels, :newsroom_id` + backfill + NOT NULL + index
 
 ### B3. Media (scoped view)
-`Desk::MediaController` at `/newsroom/media`. Scoped transitively through bundle chain.
+`Newsrooms::MediaController` at `/newsrooms/:slug/media`. Scoped transitively — NOT via a direct FK.
 
-- No migration needed. Media inherits newsroom through ContentSource → ContentBundle → Post.
+- No migration needed. Media scopes via `ingesting_x_account → newsroom_x_accounts` (see Phase C) for raw ingested media, and via `Post → newsroom_id` for attached media.
 
-### B4. ContentBundle newsroom_id FK
-Migration only — no new controller. Simplifies media scoping queries.
+### B4. ~~ContentBundle newsroom_id FK~~ → Superseded
 
-- Migration: `add_column :content_bundles, :newsroom_id` + backfill via Post FK + index
-- Fixes TODOS.md P2 (BundleMergeGroups scoping)
+**Decision (2026-04-08):** ContentBundles are **global raw material**, not tenant content. An X account followed by 3 newsrooms produces ONE bundle, visible to all 3 via the `newsroom_x_accounts` join table (Phase C). Do NOT add `newsroom_id` to `content_bundles`.
+
+The column was added in PR #700 as part of the schema-drift reconciliation and is currently nullable with a `Newsroom.first` default callback. It is **dead weight** and should be dropped in a follow-up migration after Phase C lands the join table. See decision rationale in overview.md's decision log.
+
+Rule of thumb: **editorial = tenant-scoped (posts, stories, channels), raw = global (bundles, sources, x_accounts).**
 
 ### B5. TODOS.md scoping fixes
 Fix remaining cross-newsroom bugs in admin controllers that won't migrate to /newsroom:

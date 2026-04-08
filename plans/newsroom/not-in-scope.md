@@ -31,11 +31,12 @@ These are ops/system-admin tools, not editorial workflow. They don't need /newsr
 
 ## Not needed (scoping inherits transitively)
 
-These models don't need `newsroom_id` — they inherit scope through their parent relationships:
+These models don't need `newsroom_id` — they inherit scope through their parent relationships. Raw ingested content (bundles, sources, media, x_posts) is **globally shared**; newsroom visibility is derived through the `newsroom_x_accounts` follow table (Phase C).
 
-- ContentMedia — scoped through ContentSource → ContentBundle(newsroom_id)
-- ContentSource — scoped through ContentBundle(newsroom_id)
-- XPost — scoped through ContentBundle(newsroom_id) → Post
+- ContentBundle — global raw material, newsroom visibility via `ingesting_x_account → newsroom_x_accounts`
+- ContentMedia — scoped through ContentSource → ContentBundle → XAccount follows
+- ContentSource — scoped through ContentBundle → XAccount follows
+- XPost — scoped through ContentBundle → XAccount follows, or through `Post.newsroom_id` once written
 - ProcessingRun — scoped via belongs_to :post
 - PostVersion — scoped via belongs_to :post
 - PostNote — scoped via belongs_to :post
