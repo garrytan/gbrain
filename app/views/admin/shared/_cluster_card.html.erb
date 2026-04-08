@@ -31,6 +31,23 @@
           <% if cluster.news_scan&.meeting.present? %>
             <% mtg = cluster.news_scan.meeting %>
             <span class="channel-badge-prominent" style="font-size: 10px; padding: 1px 5px;"><%= mtg.display_body_name %><% if mtg.starts_at %> &middot; <%= mtg.starts_at.strftime("%b %-d") %><% end %></span>
+            <span class="meeting-source-links">
+              <% if mtg.transcript_url.present? %>
+                <a href="<%= mtg.transcript_url %>" target="_blank" rel="noopener">Transcript</a>
+              <% else %>
+                <span class="disabled">Transcript</span>
+              <% end %>
+              <% if mtg.agenda_url.present? %>
+                <a href="<%= mtg.agenda_url %>" target="_blank" rel="noopener">Agenda</a>
+              <% else %>
+                <span class="disabled">Agenda</span>
+              <% end %>
+              <% if mtg.minutes_url.present? %>
+                <a href="<%= mtg.minutes_url %>" target="_blank" rel="noopener">Minutes</a>
+              <% else %>
+                <span class="disabled">Minutes</span>
+              <% end %>
+            </span>
           <% else %>
             <%= cluster.article_ids.length %> sources
           <% end %>
@@ -88,7 +105,10 @@
   <% if cluster.editorial_brief.present? %>
     <% is_meeting = cluster.news_scan&.meeting.present? %>
     <% if is_meeting %>
-      <div class="brief-content meeting-brief"><%= markdown(cluster.editorial_brief) %></div>
+      <details>
+        <summary class="brief-toggle">&#9656; Story Brief</summary>
+        <div class="brief-content meeting-brief"><%= markdown(cluster.editorial_brief) %></div>
+      </details>
     <% else %>
       <details <%= 'open' if high_score %>>
         <summary class="brief-toggle">&#9656; LLM Brief</summary>

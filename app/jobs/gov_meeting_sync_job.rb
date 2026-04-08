@@ -44,55 +44,19 @@ class GovMeetingSyncJob < ApplicationJob
   private
 
   def sync_office(office)
-    schedule = office.meeting_ingestion_sources.dig("schedule")
-    today = Date.current
-
-    Rails.logger.info("[GovMeetingSyncJob] Syncing #{office.slug} (schedule: #{schedule&.to_json || 'none'})")
+    Rails.logger.info("[GovMeetingSyncJob] Syncing #{office.slug}")
 
     # Import recent meetings from Granicus so we have records to process
     discover_new_meetings(office)
 
-    if should_check_agenda?(schedule, today)
-      check_for_new_agendas(office)
-    end
+    # Check for agendas on upcoming meetings
+    check_for_new_agendas(office)
 
-    if should_check_transcript?(schedule, today)
-      check_for_new_transcripts(office)
-    end
+    # Extract stories from adjourned meetings (transcript-first, minutes-fallback)
+    extract_stories(office)
 
+    # Backfill any recent meeting missing documents
     backfill_missing_docs(office)
-  end
-
-  # Check if we should look for agendas today.
-  # Returns true if a meeting is coming up within agenda_lead_days.
-  def should_check_agenda?(schedule, today)
-    return true unless schedule # no schedule = check daily
-    return true unless schedule["meeting_day"]
-
-    meeting_wday = Date::DAYNAMES.index(schedule["meeting_day"].capitalize)
-    return true unless meeting_wday
-
-    lead_days = (schedule["agenda_lead_days"] || 2).to_i
-    days_until = (meeting_wday - today.wday) % 7
-    return false if days_until == 0 # meeting is today — agenda should already be in
-
-    days_until <= lead_days
-  end
-
-  # Check if we should look for transcripts today.
-  # Returns true if a meeting happened within transcript_lag_days.
-  def should_check_transcript?(schedule, today)
-    return true unless schedule
-    return true unless schedule["meeting_day"]
-
-    meeting_wday = Date::DAYNAMES.index(schedule["meeting_day"].capitalize)
-    return true unless meeting_wday
-
-    lag_days = (schedule["transcript_lag_days"] || 1).to_i
-    days_since = (today.wday - meeting_wday) % 7
-    days_since = 7 if days_since == 0 # same day = meeting is today, transcript not ready yet
-
-    days_since <= lag_days
   end
 
   def discover_new_meetings(office)
@@ -123,38 +87,29 @@ class GovMeetingSyncJob < ApplicationJob
     end
   end
 
-  # Find recent past meetings without transcripts. Discover + ingest + summarize + extract.
-  def check_for_new_transcripts(office)
-    recent = office.meetings.where(status: "adjourned").where(starts_at: 5.days.ago..).limit(10)
+  # Find recent adjourned meetings and extract stories (transcript-first, minutes-fallback).
+  def extract_stories(office)
+    recent = office.meetings.where(status: "adjourned").where(starts_at: 30.days.ago..).limit(20)
 
     recent.each do |meeting|
-      next if meeting.transcript_content_source.present? # already have transcript
-
-      Rails.logger.info("[GovMeetingSyncJob] Checking transcript for #{meeting.title}")
+      Rails.logger.info("[GovMeetingSyncJob] Story pipeline for #{meeting.title}")
       MeetingDocumentDiscoveryService.new(meeting).discover!
       MeetingDocumentIngestionService.new(meeting).ingest!
+      meeting.reload
+      MeetingStoryPipeline.new(meeting).run!
 
-      if meeting.reload.transcript_content_source.present?
-        transcript = meeting.transcript_content_source.raw_content
-        next if transcript.blank?
-
-        summary = TranscriptSummarizer.new(transcript, meeting_title: meeting.title).summarize!
-        clusters = MeetingStoryExtractionService.new(text: summary, meeting_title: meeting.title).extract!
-        MeetingClusterPersistenceService.new(meeting).persist!(clusters)
-
-        # Re-run civic alerts with transcript context (updates existing alerts)
-        CivicAlertExtractionService.new(meeting).extract!
-      end
+      # Re-run civic alerts with any new document context
+      CivicAlertExtractionService.new(meeting).extract! if meeting.transcript_content_source.present?
     rescue => e
-      Rails.logger.error("[GovMeetingSyncJob] Transcript check failed for Meeting##{meeting.id}: #{e.message}")
+      Rails.logger.error("[GovMeetingSyncJob] Story extraction failed for Meeting##{meeting.id}: #{e.message}")
     end
   end
 
-  # Backfill: any meeting in last 7 days missing any document type.
+  # Backfill: any meeting in last 30 days missing any document type.
   def backfill_missing_docs(office)
-    recent = office.meetings.includes(:office).where(starts_at: 7.days.ago..).where(
+    recent = office.meetings.includes(:office).where(starts_at: 30.days.ago..).where(
       "agenda_url IS NULL OR minutes_url IS NULL OR transcript_url IS NULL"
-    ).limit(10)
+    ).limit(20)
 
     recent.each do |meeting|
       MeetingDocumentDiscoveryService.new(meeting).discover!

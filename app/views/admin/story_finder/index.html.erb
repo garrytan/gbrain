@@ -95,18 +95,28 @@
     <% end %>
 
   <% else %>
-    <%# ─── Meeting Selector Pills (one per meeting scan) ─── %>
-    <% if @meeting_scans&.any? %>
-      <div class="scan-selector">
-        <% @meeting_scans.each do |scan| %>
-          <% mtg = scan.meeting %>
-          <% pill_label = "#{mtg.display_body_name} #{mtg.starts_at&.strftime('%-m/%-d')}" %>
-          <%= link_to admin_story_finder_path(source: "meetings", scan_id: scan.id),
-                class: "meeting-pill #{'active' if scan == @selected_scan}" do %>
-            <%= pill_label %> &middot; <%= scan.cluster_count || 0 %>c
-          <% end %>
+    <%# ─── Office Selector (top row) ─── %>
+    <% if @offices_with_scans&.any? %>
+      <div class="channel-filter" style="margin-bottom: 8px;">
+        <% @offices_with_scans.each do |office, scans| %>
+          <%= link_to office.title,
+                admin_story_finder_path(source: "meetings", office_id: office.id),
+                class: office == @selected_office ? "active" : "" %>
         <% end %>
       </div>
+
+      <%# ─── Meeting Selector (second row, filtered by office) ─── %>
+      <% if @office_scans.any? %>
+        <div class="scan-selector">
+          <% @office_scans.each do |scan| %>
+            <% mtg = scan.meeting %>
+            <%= link_to admin_story_finder_path(source: "meetings", office_id: @selected_office&.id, scan_id: scan.id),
+                  class: "meeting-pill #{'active' if scan == @selected_scan}" do %>
+              <%= mtg.starts_at&.strftime("%b %-d, %Y") || "Unknown" %>
+            <% end %>
+          <% end %>
+        </div>
+      <% end %>
     <% end %>
   <% end %>
 

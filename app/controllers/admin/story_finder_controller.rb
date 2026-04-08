@@ -75,10 +75,25 @@ module Admin
         .includes(meeting: :office)
         .recent.limit(40)
 
+      # Group scans by office for two-level navigation: office pills → meeting pills
+      @offices_with_scans = @meeting_scans.group_by { |s| s.meeting.office }
+        .sort_by { |office, _| office.title }
+
+      # Select office: explicit param > inferred from scan_id > first alphabetically
+      @selected_office = if params[:office_id].present?
+        Office.find_by(id: params[:office_id])
+      elsif params[:scan_id].present?
+        # Resolve office from scan_id so bookmarked ?scan_id=X URLs land on the right office
+        @meeting_scans.find { |s| s.id == params[:scan_id].to_i }&.meeting&.office
+      end
+      @office_scans = @offices_with_scans.find { |o, _| o == @selected_office }&.last ||
+        @offices_with_scans.first&.last || []
+      @selected_office ||= @offices_with_scans.first&.first
+
       @selected_scan = if params[:scan_id].present?
-        @meeting_scans.find { |s| s.id == params[:scan_id].to_i } || @meeting_scans.first
+        @office_scans.find { |s| s.id == params[:scan_id].to_i } || @office_scans.first
       else
-        @meeting_scans.first
+        @office_scans.first
       end
 
       if @selected_scan

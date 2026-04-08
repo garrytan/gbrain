@@ -108,6 +108,14 @@ class MeetingDocumentIngestionService
       log "[DocIngestion] Fetching transcript from Granicus config (view_id: #{config['view_id']})"
       svc = GranicusTranscriptService.new(@meeting.office, verbose: @verbose)
       result = svc.fetch_transcript(@meeting.external_id)
+
+      # Save the Granicus URL so it's citable in Story Finder
+      unless @meeting.transcript_url.present?
+        granicus_url = "#{config['base_url']}/TranscriptViewer.php?view_id=#{config['view_id']}&clip_id=#{@meeting.external_id}"
+        @meeting.update!(transcript_url: granicus_url)
+        log "[DocIngestion]   → Saved transcript URL: #{granicus_url}"
+      end
+
       return result[:text]
     end
 

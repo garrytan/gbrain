@@ -37,54 +37,6 @@ class GovMeetingSyncJobTest < ActiveSupport::TestCase
     job.perform_cron
   end
 
-  # ── Schedule logic ──
-
-  test "should_check_agenda? returns true when meeting is within lead_days" do
-    job = GovMeetingSyncJob.new
-    schedule = { "meeting_day" => "thursday", "agenda_lead_days" => 2 }
-
-    # On Tuesday, Thursday is 2 days away → should check
-    result = job.send(:should_check_agenda?, schedule, Date.parse("2026-04-07")) # Tuesday
-    assert result, "Should check agenda on Tuesday for a Thursday meeting (2 days away)"
-  end
-
-  test "should_check_agenda? returns false when meeting is far away" do
-    job = GovMeetingSyncJob.new
-    schedule = { "meeting_day" => "thursday", "agenda_lead_days" => 2 }
-
-    # On Friday, Thursday is 6 days away → should not check
-    result = job.send(:should_check_agenda?, schedule, Date.parse("2026-04-10")) # Friday
-    refute result, "Should not check agenda on Friday for a Thursday meeting (6 days away)"
-  end
-
-  test "should_check_agenda? returns true when no schedule" do
-    job = GovMeetingSyncJob.new
-    assert job.send(:should_check_agenda?, nil, Date.current)
-  end
-
-  test "should_check_transcript? returns true when meeting was within lag_days" do
-    job = GovMeetingSyncJob.new
-    schedule = { "meeting_day" => "thursday", "transcript_lag_days" => 1 }
-
-    # On Friday, Thursday was 1 day ago → should check
-    result = job.send(:should_check_transcript?, schedule, Date.parse("2026-04-10")) # Friday
-    assert result, "Should check transcript on Friday for a Thursday meeting (1 day ago)"
-  end
-
-  test "should_check_transcript? returns false when meeting was long ago" do
-    job = GovMeetingSyncJob.new
-    schedule = { "meeting_day" => "thursday", "transcript_lag_days" => 1 }
-
-    # On Monday, Thursday was 4 days ago → should not check
-    result = job.send(:should_check_transcript?, schedule, Date.parse("2026-04-13")) # Monday
-    refute result, "Should not check transcript on Monday for a Thursday meeting (4 days ago)"
-  end
-
-  test "should_check_transcript? returns true when no schedule" do
-    job = GovMeetingSyncJob.new
-    assert job.send(:should_check_transcript?, nil, Date.current)
-  end
-
   # ── Agenda checks ──
 
   test "check_for_new_agendas skips meetings with existing agenda items" do
@@ -115,37 +67,21 @@ class GovMeetingSyncJobTest < ActiveSupport::TestCase
     job.send(:check_for_new_agendas, @office)
   end
 
-  # ── Transcript checks ──
+  # ── Story extraction ──
 
-  test "check_for_new_transcripts skips meetings with existing transcripts" do
-    source = ContentSource.create!(source_url: "test://transcript", source_type: "article", crawl_status: "crawl_complete")
+  test "extract_stories runs pipeline for adjourned meetings" do
     meeting = Meeting.create!(
       title: "BOS Past", status: "adjourned", office: @office,
-      starts_at: 1.day.ago, external_id: "transcript-skip-test",
-      discovery_source: "granicus", transcript_content_source: source,
-      agenda_url: "https://test.com/agenda", minutes_url: "https://test.com/minutes",
-      transcript_url: "https://test.com/transcript", metadata: {}
-    )
-
-    # Should not call discover for transcript (already have it)
-    # backfill also won't trigger because all URLs are set
-    job = GovMeetingSyncJob.new
-    job.send(:check_for_new_transcripts, @office)
-    # No expects(:never) — just verify it doesn't error
-  end
-
-  test "check_for_new_transcripts runs discovery for meetings without transcripts" do
-    meeting = Meeting.create!(
-      title: "BOS Past", status: "adjourned", office: @office,
-      starts_at: 1.day.ago, external_id: "transcript-check-test",
+      starts_at: 1.day.ago, external_id: "extract-test",
       discovery_source: "granicus", metadata: {}
     )
 
     MeetingDocumentDiscoveryService.any_instance.expects(:discover!).once
     MeetingDocumentIngestionService.any_instance.expects(:ingest!).once
+    MeetingStoryPipeline.any_instance.stubs(:run!).returns(false)
 
     job = GovMeetingSyncJob.new
-    job.send(:check_for_new_transcripts, @office)
+    job.send(:extract_stories, @office)
   end
 
   # ── Error handling ──

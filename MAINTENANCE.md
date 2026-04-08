@@ -161,6 +161,7 @@ rake gov:extract[sf-board-of-supervisors] # Extract stories from most recent mee
 rake gov:extract_meeting[slug,clip_id]    # Extract stories from a specific meeting by clip_id
 rake gov:alerts[sf-board-of-supervisors]  # Extract civic alerts from upcoming meeting agenda
 rake gov:status[sf-board-of-supervisors]  # Show meeting ingestion status for an office
+rake gov:backfill_all                     # Discover + ingest + extract stories for ALL adjourned meetings across all offices
 ```
 
 ### Queue Monitoring

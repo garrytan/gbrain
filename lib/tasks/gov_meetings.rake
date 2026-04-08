@@ -240,6 +240,24 @@ namespace :gov do
     end
   end
 
+  desc "Backfill all offices: discover docs + ingest + extract stories for ALL adjourned meetings"
+  task backfill_all: :environment do
+    result = MeetingStoryPipeline.backfill_all do |office, meeting, extracted, error|
+      if error
+        puts "  #{meeting.title} — ERROR: #{error.message}"
+      else
+        meeting.reload
+        agenda = meeting.agenda_url.present? ? "✓" : "✗"
+        minutes_ok = meeting.minutes_content_source.present? ? "✓" : "✗"
+        transcript = meeting.transcript_content_source.present? ? "✓" : "✗"
+        stories = extracted ? meeting.news_scans.last&.cluster_count.to_i : 0
+        puts "  #{meeting.title} — A:#{agenda} M:#{minutes_ok} T:#{transcript} stories:#{stories}"
+      end
+    end
+
+    puts "\nDone. #{result[:meetings]} meetings processed, #{result[:stories]} stories extracted."
+  end
+
   # ── Shared helpers (private-ish, used by multiple tasks) ──
 
   def find_or_create_meeting(office, meeting_data)

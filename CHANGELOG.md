@@ -6,18 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.29.6.0] - 2026-04-08
 
-### Fixed
-- "Retry Failed" button sent blank emails to 3,231 users — button didn't distinguish generation failures (no content) from send failures (has content)
-- Renamed "Retry Failed" → "Resend Failed" with explicit confirm dialog: "This will SEND N emails to real users"
-- All mailers (Digest, Welcome, Outreach, Response) now raise on blank body — defense-in-depth against blank sends
-- `filter_emails` in batch sender rejects blank-body emails before they reach the send pipeline
-- StuckEmailDetector and GenerateReminderJob now set `failed_stage` so failures are properly categorized
-
 ### Added
-- `failed_stage` column on `user_emails` — "generation" or "sending" — scopes retry to send failures only
-- `FAILED_STAGES` validation on UserEmail prevents typos in the 16+ call sites that set the column
-- Admin UI shows "send failed" and "gen failed" counts separately across all 4 reviewer UIs
-- 8 new tests: retry scope, body guard, mailer guards, NULL row exclusion
+- Per-source document adapters (sfbos, sfplanning, sfgov, exa) replace generic web search for meeting doc discovery
+- `MeetingStoryPipeline` orchestrator — transcript-first, minutes-fallback story extraction
+- Minutes-specific extraction prompt for structured records (votes, motions, dollar amounts)
+- Two-level Story Finder navigation: office pills → meeting date pills
+- Meeting cluster cards with body name badges and Transcript/Agenda/Minutes source links
+- Collapsible `▸ Story Brief` toggle on meeting clusters
+- `gov:backfill_all` rake task for bulk story extraction across all offices
+- Seed migration for 7 SF office document sources (BOS, Budget, Land Use, Rules, Govt Audit, Planning, Police)
+
+### Changed
+- `GovMeetingSyncJob` delegates to `MeetingStoryPipeline` instead of inline extraction
+- Backfill window expanded from 7 → 30 days for transcript/document discovery
+- Agenda parsing truncates large agendas (60k→20k chars) to prevent LLM overflow
+
+### Fixed
+- `MeetingClusterPersistenceService` called with wrong arity (2 args, expected 1) — clusters extracted but never persisted
+- Speaker name extraction noise words ("Noted", "Raised", "Calling") polluting RAG queries
 
 ## [1.29.5.0] - 2026-04-07
 

@@ -9,7 +9,17 @@
 #
 module TranscriptSpeakerExtractor
   TITLE_PATTERN = /(?:SUPERVISOR|COMMISSIONER|PRESIDENT|CHAIR|DIRECTOR)\s+([A-Z][A-Z]{2,})/i
-  NOISE_NAMES = %w[Present Absent Thank Thanks None Report].freeze
+
+  # Words that match the title pattern but aren't actual speaker names.
+  # Common verbs/adjectives that appear after titles in transcription noise,
+  # plus generic words that pollute RAG queries.
+  NOISE_NAMES = %w[
+    Present Absent Thank Thanks None Report
+    Noted Raised Calling Called Added Asked
+    Moved Seconded Continued Stated Mentioned
+    Requested Required Recommended Approved
+    Members Meeting Committee Motion Item
+  ].freeze
 
   def self.extract(text, limit: 10)
     text.scan(TITLE_PATTERN)

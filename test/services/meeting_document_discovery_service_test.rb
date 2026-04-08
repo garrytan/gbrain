@@ -129,21 +129,27 @@ class MeetingDocumentDiscoveryServiceTest < ActiveSupport::TestCase
     assert_nil @meeting.agenda_url
   end
 
-  test "discover! rejects URLs that fail validation" do
+  test "discover! rejects transcript URLs that fail validation" do
+    # Agenda/minutes now go through document source adapters; validation
+    # only applies to the transcript discovery path (Exa web search).
+    @meeting.update!(agenda_url: "https://sfbos.org/agenda", minutes_url: "https://sfbos.org/minutes")
+
     @exa.stubs(:search).returns([
-      { title: "BOS Agenda", url: "https://sfbos.org/broken-link", published_date: "2026-03-22" }
+      { title: "BOS Recording", url: "https://sfbos.org/broken-link", published_date: "2026-03-22" }
     ])
     @adapter.stubs(:chat).returns({ content: "https://sfbos.org/broken-link" })
 
-    service = MeetingDocumentDiscoveryService.new(@meeting)
-    service.instance_variable_set(:@exa, @exa)
-    service.instance_variable_set(:@adapter, @adapter)
+    # Remove Granicus config so transcript discovery uses Exa
+    @office.update!(meeting_ingestion_sources: {})
+    @meeting.update!(external_id: nil)
+
+    service = MeetingDocumentDiscoveryService.new(@meeting, exa: @exa, adapter: @adapter)
     service.stubs(:validate_url).returns(false)
 
     service.discover!
 
     @meeting.reload
-    assert_nil @meeting.agenda_url
+    assert_nil @meeting.transcript_url
   end
 
   test "discover! cleans up LLM response with extra text around URL" do
@@ -163,7 +169,11 @@ class MeetingDocumentDiscoveryServiceTest < ActiveSupport::TestCase
     assert_equal "https://sfbos.org/agenda.pdf", @meeting.agenda_url
   end
 
-  test "discover! searches for and populates transcript_url" do
+  test "discover! searches for and populates transcript_url when no Granicus config" do
+    # Remove Granicus config so transcript discovery uses Exa web search
+    @office.update!(meeting_ingestion_sources: {})
+    @meeting.update!(external_id: nil, agenda_url: "https://sfbos.org/agenda", minutes_url: "https://sfbos.org/minutes")
+
     exa_results = [
       { title: "BOS Meeting Mar 24 Recording", url: "https://www.youtube.com/watch?v=abc123", published_date: "2026-03-24" }
     ]
@@ -171,9 +181,7 @@ class MeetingDocumentDiscoveryServiceTest < ActiveSupport::TestCase
     @exa.stubs(:search).returns(exa_results)
     @adapter.stubs(:chat).returns({ content: "https://www.youtube.com/watch?v=abc123" })
 
-    service = MeetingDocumentDiscoveryService.new(@meeting)
-    service.instance_variable_set(:@exa, @exa)
-    service.instance_variable_set(:@adapter, @adapter)
+    service = MeetingDocumentDiscoveryService.new(@meeting, exa: @exa, adapter: @adapter)
     service.stubs(:validate_url).returns(true)
 
     service.discover!

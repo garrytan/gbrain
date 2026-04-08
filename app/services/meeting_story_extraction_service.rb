@@ -1,17 +1,21 @@
-# Extracts newsworthy story leads from a meeting transcript or summary.
+# Extracts newsworthy story leads from a meeting transcript, summary, or minutes.
 #
-# Takes text (typically output of TranscriptSummarizer), queries RAG for
-# background on speakers and organizations, then uses ClusterBriefingTool
-# to identify specific, named story angles.
+# Takes text and queries RAG for background on speakers and organizations,
+# then uses ClusterBriefingTool to identify specific, named story angles.
+#
+# Two source types:
+#   :transcript — dialogue from TranscriptSummarizer (debate, testimony, quotes)
+#   :minutes    — structured records (motions, votes, decisions) — skip summarization
 #
 # Pipeline position:
-#   GranicusTranscriptService → TranscriptSummarizer → [this service] → NewsScanCluster
+#   TranscriptSummarizer / Minutes → [this service] → NewsScanCluster
 #
 # Usage:
-#   summary = TranscriptSummarizer.new(transcript, meeting_title: "BOS Mar 24").summarize!
-#   service = MeetingStoryExtractionService.new(text: summary, meeting_title: "BOS Mar 24", verbose: true)
+#   # From transcript:
+#   service = MeetingStoryExtractionService.new(text: summary, meeting_title: "BOS Mar 24")
+#   # From minutes:
+#   service = MeetingStoryExtractionService.new(text: minutes_text, meeting_title: "BOS Mar 24", source_type: :minutes)
 #   clusters = service.extract!
-#   # => [{headline: "...", worthiness_score: 85, ...}, ...]
 #
 class MeetingStoryExtractionService
   include VerboseLogging
@@ -20,9 +24,10 @@ class MeetingStoryExtractionService
   RAG_QUERIES_PER_MEETING = 10
   RAG_RESULTS_PER_QUERY = 3
 
-  def initialize(text:, meeting_title:, llm: nil, verbose: false)
+  def initialize(text:, meeting_title:, source_type: :transcript, llm: nil, verbose: false)
     @text = text
     @meeting_title = meeting_title
+    @source_type = source_type
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
     @verbose = verbose
     self.verbose_logging = verbose
@@ -60,6 +65,10 @@ class MeetingStoryExtractionService
   private
 
   def build_prompt(rag_context)
+    @source_type == :minutes ? build_minutes_prompt(rag_context) : build_transcript_prompt(rag_context)
+  end
+
+  def build_transcript_prompt(rag_context)
     <<~PROMPT
       You are an editorial intelligence analyst for Garry's List, a civic
       engagement platform in San Francisco. You are analyzing a government
@@ -120,6 +129,69 @@ class MeetingStoryExtractionService
 
       A typical meeting yields 2-4 real stories and a lot of routine business.
       Score ruthlessly. Below 40 = auto-dismissed.
+
+      Use the produce_briefing tool to return your clusters.
+    PROMPT
+  end
+
+  def build_minutes_prompt(rag_context)
+    <<~PROMPT
+      You are an editorial intelligence analyst for Garry's List, a civic
+      engagement platform in San Francisco. You are analyzing official
+      meeting MINUTES to extract newsworthy story leads.
+
+      Minutes are structured records of what happened — motions, votes,
+      decisions, items tabled. They don't have debate or testimony, but
+      they have the OUTCOMES. Your job is to find the stories in the outcomes.
+
+      Bad: "Board approved consent calendar"
+      Good: "Board votes 7-4 to approve $2.1B budget with $47M in cuts to homeless services despite mayor's objection"
+
+      Bad: "Committee discussed zoning changes"
+      Good: "Planning Commission tables 200-unit Mission project for third time — developer threatens to sue"
+
+      ## Meeting: #{@meeting_title}
+
+      ## Minutes Content
+
+      #{@text}
+
+      #{rag_context_section(rag_context)}
+
+      ## What to Look For in Minutes
+
+      HIGH SCORE (newsworthy):
+      - Contested votes (not unanimous) — who voted no and why?
+      - Large dollar amounts ($1M+) — where is money going?
+      - Items tabled or continued — why was a decision deferred?
+      - Notable absences on important votes
+      - Motions that failed — what was proposed and rejected?
+      - Emergency items added to the agenda
+      - Public comment sections with high participation counts
+
+      LOW SCORE (routine):
+      - Unanimous consent calendar approvals
+      - Minutes approval from previous meeting
+      - Standard reports received and filed
+      - Adjournment motions
+
+      ## Instructions
+
+      Extract discrete story leads. For each:
+      1. Write a sharp, specific headline (name names, cite dollar amounts, vote counts)
+      2. Write an "angle" — the editorial framing (e.g., "follow the money", "contested vote")
+      3. Write "why_interesting" — 1-2 sentences for the admin card
+      4. Score worthiness 0-100 (80+ = must cover, <40 = routine)
+      5. Write "editorial_brief" — the full story angle:
+         - What was decided (the vote, the motion, the dollar amount)
+         - What we already know (from the background context)
+         - Why this decision matters for San Francisco residents
+         - Who the key players are (who proposed, who voted no)
+         - What to dig deeper on
+      6. Include evidence_preview with key items (exact vote counts, dollar figures, motion text)
+      7. article_ids should be empty []
+
+      Minutes typically yield 1-3 stories. Most items are routine. Score ruthlessly.
 
       Use the produce_briefing tool to return your clusters.
     PROMPT

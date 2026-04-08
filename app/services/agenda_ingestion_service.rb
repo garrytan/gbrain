@@ -44,15 +44,23 @@ class AgendaIngestionService
     content = source.ai_readable_content
     raise "No readable content extracted from agenda" if content.blank?
 
+    # Large agendas (>20k chars) overwhelm the LLM and produce truncated JSON.
+    # Truncate to first 20k chars — still captures all substantive agenda items.
+    # The tail is usually procedural (petitions, communications, committee lists).
+    truncated = content.truncate(20_000, omission: "\n\n[...remainder truncated]")
+
     response = @adapter.chat(
       system: parse_system_prompt,
-      messages: [{ role: "user", content: "Parse the following government meeting agenda into structured items:\n\n#{content}" }],
+      messages: [{ role: "user", content: "Parse the following government meeting agenda into structured items:\n\n#{truncated}" }],
       max_tokens: 4096
     )
 
     parsed = parse_llm_json(response[:content], default: [], symbolize_keys: true)
 
     unless parsed.is_a?(Array) && parsed.any?
+      Rails.logger.warn("[AgendaIngestion] Empty parse result for Meeting##{@meeting.id}. " \
+        "Content length: #{content.length}, truncated to: #{truncated.length}. " \
+        "LLM response (first 500): #{response[:content].to_s.truncate(500)}")
       raise "Failed to parse agenda items from LLM response"
     end
 

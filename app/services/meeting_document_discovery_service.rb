@@ -44,12 +44,48 @@ class MeetingDocumentDiscoveryService
     log "  Date: #{meeting_date_str}"
     log "═" * 60
 
-    discover_document!(:agenda_url, "agenda") unless @meeting.agenda_url.present?
-    discover_document!(:minutes_url, "minutes") unless @meeting.minutes_url.present?
-    discover_transcript! unless @meeting.transcript_url.present?
+    source = document_source_for(@office)
+    discover_with_source!(:agenda_url, source) unless @meeting.agenda_url.present?
+    discover_with_source!(:minutes_url, source) unless @meeting.minutes_url.present?
+    # Skip transcript URL discovery if office has Granicus config — the ingestion
+    # service fetches transcripts directly from Granicus using clip_id. No need
+    # to search the web for a URL we can construct ourselves.
+    granicus_config = @office&.meeting_ingestion_sources&.dig("transcript")
+    unless @meeting.transcript_url.present? || (granicus_config&.dig("type") == "granicus" && @meeting.external_id.present?)
+      discover_transcript!
+    end
   end
 
   private
+
+  def document_source_for(office)
+    config = office&.meeting_ingestion_sources&.dig("documents")
+    case config&.dig("type")
+    when "sfbos"      then DocumentSources::SfbosDocumentSource.new(config, verbose: @verbose)
+    when "sfplanning"  then DocumentSources::SfplanningDocumentSource.new(config, verbose: @verbose)
+    when "sfgov"       then DocumentSources::SfgovDocumentSource.new(config, exa: @exa, adapter: @adapter, verbose: @verbose)
+    else                    DocumentSources::ExaDocumentSource.new(exa: @exa, adapter: @adapter, verbose: @verbose)
+    end
+  end
+
+  def discover_with_source!(url_column, source)
+    doc_type = url_column.to_s.sub("_url", "")
+    log "[DocDiscovery] Searching for #{doc_type} via #{source.class.name.demodulize}..."
+
+    url = case doc_type
+          when "agenda"  then source.discover_agenda(@meeting)
+          when "minutes" then source.discover_minutes(@meeting)
+    end
+
+    if url
+      @meeting.update!(url_column => url)
+      log "[DocDiscovery]   → Found: #{url}"
+    else
+      log "[DocDiscovery]   → No #{doc_type} URL found"
+    end
+  rescue => e
+    log "[DocDiscovery]   ⚠ #{doc_type} discovery failed: #{e.message}"
+  end
 
   def discover_document!(url_column, document_type)
     log "[DocDiscovery] Searching for #{document_type}..."

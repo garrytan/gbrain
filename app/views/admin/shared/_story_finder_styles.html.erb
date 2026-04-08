@@ -240,6 +240,37 @@
     background: #faf9f7;
   }
 
+  /* Meeting source links (Transcript · Agenda · Minutes) */
+  .meeting-source-links {
+    display: inline-flex;
+    gap: 2px;
+    margin-left: 6px;
+    font-size: 10px;
+  }
+  .meeting-source-links a {
+    color: var(--color-bridge);
+    text-decoration: none;
+    padding: 1px 4px;
+    border-radius: 3px;
+    transition: all 0.15s;
+  }
+  .meeting-source-links a:hover {
+    background: var(--color-bridge);
+    color: #fff;
+  }
+  .meeting-source-links a + a::before,
+  .meeting-source-links .disabled + a::before,
+  .meeting-source-links a + .disabled::before,
+  .meeting-source-links .disabled + .disabled::before {
+    content: "·";
+    margin-right: 2px;
+    color: var(--color-fog-dark);
+  }
+  .meeting-source-links .disabled {
+    color: var(--color-fog-dark);
+    padding: 1px 4px;
+  }
+
   /* Article card (unclustered) */
   .article-card {
     display: flex;
