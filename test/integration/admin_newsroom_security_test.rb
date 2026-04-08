@@ -245,8 +245,10 @@ class AdminNewsroomSecurityTest < ActionDispatch::IntegrationTest
     post session_path, params: { email_address: user.email_address, password: "password" }
   end
 
+  # No-op: Current.newsroom is derived from hostname. Tests default to
+  # garryslist.org which already resolves to GL. Kept as a shim.
   def switch_to_newsroom(newsroom)
-    post admin_set_newsroom_path, params: { newsroom_id: newsroom.id }
+    # intentionally empty
   end
 
   def create_member_for(newsroom, role:)

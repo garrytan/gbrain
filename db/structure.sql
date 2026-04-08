@@ -635,7 +635,7 @@ CREATE TABLE public.bundle_merge_groups (
 -- Name: candidacies; Type: TABLE
 
 CREATE TABLE public.candidacies (
-    CONSTRAINT candidacies_bio_status_check CHECK (((bio_status IS NULL) OR ((bio_status)::text = ANY ((ARRAY['pending'::character varying, 'generating'::character varying, 'generated'::character varying, 'failed'::character varying, 'approved'::character varying])::text[])))),
+    CONSTRAINT candidacies_bio_status_check CHECK (((bio_status IS NULL) OR ((bio_status)::text = ANY (ARRAY['pending'::character varying, 'generating'::character varying, 'generated'::character varying, 'failed'::character varying, 'approved'::character varying])))),
     ballotpedia_url character varying,
     bio text,
     bio_status character varying,
@@ -1014,8 +1014,8 @@ CREATE TABLE public.digest_runs (
 -- Name: discovery_sources; Type: TABLE
 
 CREATE TABLE public.discovery_sources (
-    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY ((ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying])::text[]))),
-    CONSTRAINT chk_discovery_sources_status CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'inactive'::character varying, 'error'::character varying])::text[]))),
+    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY (ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying]))),
+    CONSTRAINT chk_discovery_sources_status CHECK (((status)::text = ANY (ARRAY['active'::character varying, 'inactive'::character varying, 'error'::character varying]))),
     created_at timestamp(6) without time zone NOT NULL,
     id BIGSERIAL PRIMARY KEY,
     last_checked_at timestamp(6) without time zone,
@@ -1039,6 +1039,7 @@ CREATE TABLE public.districts (
     metadata jsonb DEFAULT '{}'::jsonb,
     name character varying,
     number integer,
+    ocd_id character varying,
     updated_at timestamp(6) without time zone NOT NULL
 );
 
@@ -1121,7 +1122,7 @@ CREATE TABLE public.email_events (
 CREATE TABLE public.enrichment_runs (
     CONSTRAINT enrichment_runs_approved_count_non_negative CHECK ((approved_count >= 0)),
     CONSTRAINT enrichment_runs_total_count_non_negative CHECK ((total_count >= 0)),
-    CONSTRAINT enrichment_runs_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'generating'::character varying, 'ready_for_review'::character varying, 'failed'::character varying])::text[]))),
+    CONSTRAINT enrichment_runs_status_check CHECK (((status)::text = ANY (ARRAY['pending'::character varying, 'generating'::character varying, 'ready_for_review'::character varying, 'failed'::character varying]))),
     CONSTRAINT enrichment_runs_skipped_count_non_negative CHECK ((skipped_count >= 0)),
     CONSTRAINT enrichment_runs_sent_count_non_negative CHECK ((sent_count >= 0)),
     CONSTRAINT enrichment_runs_generated_count_non_negative CHECK ((generated_count >= 0)),
@@ -1781,6 +1782,7 @@ CREATE TABLE public.offices (
     metadata jsonb DEFAULT '{}'::jsonb,
     needs_classification boolean DEFAULT false NOT NULL,
     nonpartisan boolean DEFAULT false,
+    ocd_id character varying,
     slug character varying,
     term_limit integer,
     term_years integer,
@@ -2076,9 +2078,9 @@ CREATE TABLE public.publications (
 -- Name: race_change_alerts; Type: TABLE
 
 CREATE TABLE public.race_change_alerts (
-    CONSTRAINT chk_race_change_alerts_change_type CHECK (((change_type)::text = ANY ((ARRAY['withdrawal'::character varying, 'new_entry'::character varying])::text[]))),
-    CONSTRAINT chk_race_change_alerts_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'dismissed'::character varying])::text[]))),
-    CONSTRAINT chk_race_change_alerts_confidence CHECK (((confidence IS NULL) OR ((confidence)::text = ANY ((ARRAY['high'::character varying, 'medium'::character varying, 'low'::character varying])::text[])))),
+    CONSTRAINT chk_race_change_alerts_change_type CHECK (((change_type)::text = ANY (ARRAY['withdrawal'::character varying, 'new_entry'::character varying]))),
+    CONSTRAINT chk_race_change_alerts_status CHECK (((status)::text = ANY (ARRAY['pending'::character varying, 'approved'::character varying, 'dismissed'::character varying]))),
+    CONSTRAINT chk_race_change_alerts_confidence CHECK (((confidence IS NULL) OR ((confidence)::text = ANY (ARRAY['high'::character varying, 'medium'::character varying, 'low'::character varying])))),
     candidacy_id bigint,
     change_type character varying NOT NULL,
     confidence character varying,
@@ -2373,6 +2375,7 @@ CREATE TABLE public.user_emails (
     outreach_step character varying,
     personal_references jsonb DEFAULT '{}'::jsonb,
     post_data jsonb DEFAULT '{}'::jsonb,
+    previous_error_message text,
     reminder_for_email_id bigint,
     reply_token character varying,
     retry_count integer DEFAULT 0 NOT NULL,
@@ -3610,6 +3613,14 @@ CREATE INDEX index_districts_on_jurisdiction_id ON public.districts USING btree 
 
 CREATE UNIQUE INDEX index_districts_on_jurisdiction_id_and_district_type_and_code ON public.districts USING btree (jurisdiction_id, district_type, code);
 
+-- Name: index_districts_on_ocd_id; Type: INDEX
+
+CREATE INDEX index_districts_on_ocd_id ON public.districts USING btree (ocd_id);
+
+-- Name: index_districts_on_ocd_id_and_district_type_and_code; Type: INDEX
+
+CREATE UNIQUE INDEX index_districts_on_ocd_id_and_district_type_and_code ON public.districts USING btree (ocd_id, district_type, code) WHERE (ocd_id IS NOT NULL);
+
 -- Name: index_draft_comments_on_post_id; Type: INDEX
 
 CREATE INDEX index_draft_comments_on_post_id ON public.draft_comments USING btree (post_id);
@@ -4202,6 +4213,14 @@ CREATE INDEX index_offices_on_jurisdiction_id ON public.offices USING btree (jur
 
 CREATE UNIQUE INDEX index_offices_on_jurisdiction_id_and_title ON public.offices USING btree (jurisdiction_id, title);
 
+-- Name: index_offices_on_ocd_id; Type: INDEX
+
+CREATE INDEX index_offices_on_ocd_id ON public.offices USING btree (ocd_id);
+
+-- Name: index_offices_on_ocd_id_and_title; Type: INDEX
+
+CREATE UNIQUE INDEX index_offices_on_ocd_id_and_title ON public.offices USING btree (ocd_id, title) WHERE (ocd_id IS NOT NULL);
+
 -- Name: index_offices_on_slug; Type: INDEX
 
 CREATE UNIQUE INDEX index_offices_on_slug ON public.offices USING btree (slug);
@@ -4764,11 +4783,11 @@ CREATE INDEX index_user_emails_on_user_status_sent ON public.user_emails USING b
 
 -- Name: index_user_emails_unique_active_draft_per_reply; Type: INDEX
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY['sent'::character varying, 'bounced'::character varying])));
 
 -- Name: index_user_emails_unique_active_reminder_per_email; Type: INDEX
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY['sent'::character varying, 'bounced'::character varying])));
 
 -- Name: index_user_memories_on_channel_id; Type: INDEX
 
@@ -6884,7 +6903,9 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260406214831')
 ,('20260407200000')
 ,('20260408042708')
+,('20260408100000')
 ,('20260408120000')
 ,('20260408120001')
+,('20260408160549')
 ;
 

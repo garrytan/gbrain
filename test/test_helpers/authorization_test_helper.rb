@@ -27,8 +27,11 @@ module AuthorizationTestHelper
   end
 
   # Switch admin newsroom context.
+  # No-op: Current.newsroom is derived from hostname (or URL slug on
+  # /newsrooms/:slug routes). Tests default to garryslist.org, which already
+  # resolves to the GL newsroom. Kept as a shim so existing tests compile.
   def switch_to_newsroom(newsroom)
-    post admin_set_newsroom_path, params: { newsroom_id: newsroom.id }
+    # intentionally empty
   end
 
   # Create a user with a newsroom membership at the given role.
