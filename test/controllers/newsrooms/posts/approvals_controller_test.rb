@@ -4,11 +4,12 @@ class Newsrooms::Posts::ApprovalsControllerTest < ActionDispatch::IntegrationTes
   setup do
     @admin = users(:admin_user)
     sign_in_as(@admin)
-    @post = Post.create!(title: "Approval Test", status: "draft", visibility: "public", author: @admin, newsroom: newsrooms(:garrys_list), display_date: Time.current, generation_status: "generated")
+    @newsroom = newsrooms(:garrys_list)
+    @post = Post.create!(title: "Approval Test", status: "draft", visibility: "public", author: @admin, newsroom: @newsroom, display_date: Time.current, generation_status: "generated")
   end
 
   test "create approves (publishes) the post" do
-    post newsrooms_post_approval_path(@post)
+    post newsrooms_post_approval_path(@newsroom, @post)
     assert_response :redirect
     assert_equal "published", @post.reload.status
     assert @post.approved_at.present?
@@ -36,14 +37,14 @@ class Newsrooms::Posts::ApprovalsControllerTest < ActionDispatch::IntegrationTes
 
   test "destroy unapproves the post" do
     @post.update!(status: "published", published_at: Time.current, approved_at: Time.current)
-    delete newsrooms_post_approval_path(@post)
+    delete newsrooms_post_approval_path(@newsroom, @post)
     assert_response :redirect
     assert_equal "draft", @post.reload.status
   end
 
   test "requires auth" do
     delete session_path
-    post newsrooms_post_approval_path(@post)
+    post newsrooms_post_approval_path(@newsroom, @post)
     assert_redirected_to new_session_path
   end
 

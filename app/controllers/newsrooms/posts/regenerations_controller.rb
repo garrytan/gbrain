@@ -140,7 +140,7 @@ module Newsrooms
           message = "Cannot regenerate manual posts"
           respond_to do |format|
             format.json { render json: { error: message }, status: :unprocessable_entity }
-            format.html { redirect_to edit_newsrooms_post_path(@post), alert: message }
+            format.html { redirect_to edit_newsrooms_post_path(@newsroom, @post), alert: message }
           end
           return
         end
@@ -175,7 +175,7 @@ module Newsrooms
         if synthesis && @post.post_versions.count < 1
           respond_to do |format|
             format.json { render json: { error: "Need at least 1 past version for synthesis" }, status: :unprocessable_entity }
-            format.html { redirect_to edit_newsrooms_post_path(@post), alert: "Need at least 1 past version for MEGA ULTRA LFG" }
+            format.html { redirect_to edit_newsrooms_post_path(@newsroom, @post), alert: "Need at least 1 past version for MEGA ULTRA LFG" }
           end
           return
         end
@@ -183,7 +183,7 @@ module Newsrooms
         if revise && !@post.generated_at.present?
           respond_to do |format|
             format.json { render json: { error: "Need existing generated content for revise" }, status: :unprocessable_entity }
-            format.html { redirect_to edit_newsrooms_post_path(@post), alert: "Need existing generated content for Revise" }
+            format.html { redirect_to edit_newsrooms_post_path(@newsroom, @post), alert: "Need existing generated content for Revise" }
           end
           return
         end
@@ -209,7 +209,7 @@ module Newsrooms
 
         respond_to do |format|
           format.turbo_stream
-          format.html { redirect_to edit_newsrooms_post_path(@post), notice: notice }
+          format.html { redirect_to edit_newsrooms_post_path(@newsroom, @post), notice: notice }
         end
       end
     end

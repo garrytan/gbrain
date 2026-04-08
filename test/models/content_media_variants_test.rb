@@ -328,10 +328,11 @@ class ContentMediaVariantsTest < ActiveSupport::TestCase
       original_url: "https://example.com/a.jpg"
     )
 
-    # s3_url requires an attached file (uses ActiveStorage blob key)
+    # s3_url and cdn_url require an attached file (use ActiveStorage blob key).
+    # public_url falls back to original_url when nothing is attached.
     assert_nil media.s3_url
     assert_nil media.cdn_url
-    assert_nil media.public_url
+    assert_equal "https://example.com/a.jpg", media.public_url
   end
 
   test "s3_url uses ActiveStorage blob key for attached files" do

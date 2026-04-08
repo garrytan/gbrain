@@ -230,8 +230,8 @@ Rails.application.routes.draw do
   get  "invitations/:token", to: "invitation_acceptances#show", as: :accept_invitation
   post "invitations/:token", to: "invitation_acceptances#create"
 
-  # Newsroom (new RESTful admin controllers — Desk:: module, /newsroom URL, newsroom_* helpers)
-  namespace :desk, path: "newsroom", as: "newsroom" do
+  # Newsrooms (multi-tenant admin controllers — Newsrooms:: module, /newsrooms URL, newsrooms_* helpers)
+  namespace :newsrooms, path: "newsrooms", as: "newsrooms" do
     scope ":newsroom_slug" do
       root "dashboard#show"
 

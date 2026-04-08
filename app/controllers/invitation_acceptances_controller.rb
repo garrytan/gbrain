@@ -10,7 +10,7 @@ class InvitationAcceptancesController < ApplicationController
 
   def show
     if @invitation.accepted?
-      redirect_to newsroom_root_path(@invitation.newsroom), notice: "This invitation has already been accepted"
+      redirect_to newsrooms_root_path(@invitation.newsroom), notice: "This invitation has already been accepted"
     elsif @invitation.expired?
       render :expired
     end
@@ -19,7 +19,7 @@ class InvitationAcceptancesController < ApplicationController
 
   def create
     if @invitation.accept!(current_user)
-      redirect_to newsroom_root_path(@invitation.newsroom), notice: "Welcome to #{@invitation.newsroom.name}!"
+      redirect_to newsrooms_root_path(@invitation.newsroom), notice: "Welcome to #{@invitation.newsroom.name}!"
     else
       redirect_to accept_invitation_path(token: @invitation.token), alert: "Could not accept invitation"
     end

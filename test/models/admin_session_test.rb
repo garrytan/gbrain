@@ -5,7 +5,9 @@ require "test_helper"
 class AdminSessionTest < ActiveSupport::TestCase
   setup do
     @admin = users(:admin_user)
-    @regular = users(:regular_user)
+    # verified_user is used because they have no newsroom memberships in fixtures;
+    # regular_user already has an editor membership to garrys_list.
+    @regular = users(:verified_user)
     @gl = newsrooms(:garrys_list)
     @ra = newsrooms(:root_access)
   end

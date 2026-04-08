@@ -13,7 +13,7 @@ module Newsrooms
         if body.blank?
           respond_to do |format|
             format.json { render json: { error: "Post has no body to fact-check" }, status: :unprocessable_entity }
-            format.html { redirect_to edit_newsrooms_post_path(@post), alert: "Post has no body to fact-check" }
+            format.html { redirect_to edit_newsrooms_post_path(@newsroom, @post), alert: "Post has no body to fact-check" }
           end
           return
         end
@@ -36,7 +36,7 @@ module Newsrooms
 
         respond_to do |format|
           format.turbo_stream
-          format.html { redirect_to newsrooms_post_fact_check_path(@post), notice: "Fact-check started" }
+          format.html { redirect_to newsrooms_post_fact_check_path(@newsroom, @post), notice: "Fact-check started" }
         end
       end
 
@@ -57,7 +57,7 @@ module Newsrooms
           "Applied #{result.applied_count} of #{total_attempted} corrections (#{result.skipped_count} skipped)"
         end
 
-        redirect_to newsrooms_post_fact_check_path(@post), notice: notice
+        redirect_to newsrooms_post_fact_check_path(@newsroom, @post), notice: notice
       end
     end
   end

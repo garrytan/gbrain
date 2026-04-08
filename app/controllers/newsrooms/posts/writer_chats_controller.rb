@@ -9,7 +9,7 @@ module Newsrooms
 
       def show
         unless @post.structured_content.present?
-          redirect_to edit_newsrooms_post_path(@post), alert: "Post has no content yet — generate first."
+          redirect_to edit_newsrooms_post_path(@newsroom, @post), alert: "Post has no content yet — generate first."
           return
         end
 
@@ -96,7 +96,7 @@ module Newsrooms
 
         respond_to do |format|
           format.json { render json: { status: "executing", edits: plan["edits"]&.length || 0 } }
-          format.html { redirect_to edit_newsrooms_post_path(@post), notice: "Writer edits started — #{plan["edits"]&.length || 0} changes queued." }
+          format.html { redirect_to edit_newsrooms_post_path(@newsroom, @post), notice: "Writer edits started — #{plan["edits"]&.length || 0} changes queued." }
         end
       end
     end

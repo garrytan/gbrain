@@ -257,7 +257,7 @@ class Newsrooms::PostsController < Newsrooms::BaseController
       view_count_7d: post.view_count_7d,
       bookmarked: post.post_notes.any?,
       my_bookmark: post.bookmarked_by?(current_user),
-      edit_url: edit_newsrooms_post_path(post),
+      edit_url: edit_newsrooms_post_path(@newsroom, post),
       view_url: post_path(post)
     }
   end

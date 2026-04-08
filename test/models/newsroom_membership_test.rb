@@ -6,7 +6,10 @@ class NewsroomMembershipTest < ActiveSupport::TestCase
   # ── Validations ─────────────────────────────────────────
 
   test "valid membership" do
-    m = NewsroomMembership.new(user: users(:regular_user), newsroom: newsrooms(:garrys_list), role: "editor")
+    # verified_user has no fixture memberships; regular_user is already an
+    # editor on garrys_list (fixture editor_gl) so reusing it would trip
+    # the uniqueness validation.
+    m = NewsroomMembership.new(user: users(:verified_user), newsroom: newsrooms(:garrys_list), role: "editor")
     assert m.valid?
   end
 
@@ -29,11 +32,13 @@ class NewsroomMembershipTest < ActiveSupport::TestCase
   end
 
   test "same user can have memberships in different newsrooms" do
-    m = NewsroomMembership.new(user: users(:regular_user), newsroom: newsrooms(:garrys_list), role: "author")
+    # verified_user has no fixture memberships; regular_user already has an
+    # editor membership to garrys_list (fixture editor_gl).
+    m = NewsroomMembership.new(user: users(:verified_user), newsroom: newsrooms(:garrys_list), role: "author")
     assert m.valid?
     m.save!
 
-    m2 = NewsroomMembership.new(user: users(:regular_user), newsroom: newsrooms(:root_access), role: "author")
+    m2 = NewsroomMembership.new(user: users(:verified_user), newsroom: newsrooms(:root_access), role: "author")
     assert m2.valid?
   end
 

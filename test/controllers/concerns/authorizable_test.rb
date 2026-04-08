@@ -25,7 +25,9 @@ class AuthorizableTest < ActionDispatch::IntegrationTest
   end
 
   test "non-member is denied" do
-    sign_in_as users(:regular_user)
+    # verified_user has no newsroom memberships; regular_user now has a
+    # GL editor fixture (editor_gl), which would pass authz checks.
+    sign_in_as users(:verified_user)
     switch_to_newsroom @gl
 
     get admin_posts_path

@@ -705,7 +705,7 @@ module ApplicationHelper
     end
   end
 
-  # Generation status helpers for desk/posts editing
+  # Generation status helpers for newsrooms/posts editing
   GENERATION_STATUS_LABELS = {
     "generating" => "Generating",
     "reingesting" => "Reingesting",
