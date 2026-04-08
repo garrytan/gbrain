@@ -10,6 +10,7 @@ interface BatchBarProps {
   sentCount: number;
   ungeneratedCount: number;
   failedCount: number;
+  sendFailedCount: number;
   loadingAction: string | null;
   onBatchGenerate: () => void;
   onRetryStuckSending: () => void;
@@ -20,7 +21,7 @@ interface BatchBarProps {
 
 export function BatchBar({
   isMobile, approvedCount, skippedCount, bouncedCount, toReviewCount,
-  sendingCount, sentCount, ungeneratedCount, failedCount,
+  sendingCount, sentCount, ungeneratedCount, failedCount, sendFailedCount,
   loadingAction, onBatchGenerate, onRetryStuckSending,
   onSendQueued, onRetryFailed, onBatchGenerateOutreach,
 }: BatchBarProps) {
@@ -62,14 +63,14 @@ export function BatchBar({
         >
           {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
         </button>
-        {failedCount > 0 && (
+        {sendFailedCount > 0 && (
           <button
             onClick={onRetryFailed}
             disabled={loadingAction === 'retryFailed'}
             className={`${btnPad} ${btnText} rounded border-0 text-white font-medium bg-amber-600 cursor-pointer`}
             style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
           >
-            {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+            {loadingAction === 'retryFailed' ? 'Resending...' : `Resend ${sendFailedCount} Failed`}
           </button>
         )}
         {onBatchGenerateOutreach && (

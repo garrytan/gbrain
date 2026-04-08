@@ -24,7 +24,7 @@ class EventEmailGenerationJob < ApplicationJob
     run.mark_ready_for_review! if run.generation_complete?
   rescue => e
     Rails.logger.error("[EventEmailGenerationJob] Failed for email ##{user_email_id}: #{e.class} - #{e.message}")
-    user_email&.update!(status: "failed", error_message: "#{e.class}: #{e.message}".truncate(500))
+    user_email&.update!(status: "failed", failed_stage: "generation", error_message: "#{e.class}: #{e.message}".truncate(500))
     if user_email&.event_email_run_id
       EventEmailRun.increment_counter(:skipped_count, user_email.event_email_run_id)
       run = user_email.event_email_run

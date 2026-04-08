@@ -150,6 +150,8 @@ function buildListResponse(convs: Conversation[], overrideCounts?: Record<string
     sending: convs.filter(c => c.status === 'sending').length,
     sent: convs.filter(c => c.status === 'sent').length,
     failed: convs.filter(c => c.status === 'failed').length,
+    send_failed: 0,
+    generation_failed: 0,
     all: convs.length,
   };
   return { items, counts, page: 1, pages: 1, has_more: false };

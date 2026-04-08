@@ -26,6 +26,6 @@ class WelcomeEmailGenerationJob < ApplicationJob
   rescue => e
     Rails.logger.error "[WelcomeEmailGenerationJob] Failed for user #{user_id}: #{e.class} - #{e.message}"
     email = User.find_by(id: user_id)&.welcome_emails&.where(status: "generating")&.last
-    email&.update!(status: "failed", error_message: "#{e.class}: #{e.message}".truncate(500))
+    email&.update!(status: "failed", failed_stage: "generation", error_message: "#{e.class}: #{e.message}".truncate(500))
   end
 end

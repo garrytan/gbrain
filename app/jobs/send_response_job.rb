@@ -18,6 +18,6 @@ class SendResponseJob < ApplicationJob
     Rails.logger.warn "[SendResponseJob] UserEmail #{user_email_id} not found"
   rescue => e
     Rails.logger.error("[SendResponseJob] Failed for email ##{user_email_id}: #{e.class} - #{e.message}")
-    email&.update!(status: "failed", error_message: "#{e.class}: #{e.message}".truncate(500))
+    email&.update!(status: "failed", failed_stage: "sending", error_message: "#{e.class}: #{e.message}".truncate(500))
   end
 end

@@ -13,6 +13,7 @@ interface ReviewActionBarProps {
   canRegen: boolean;
   approvedCount: number;
   failedCount: number;
+  sendFailedCount: number;
   onSkipOrUnskip: () => void;
   onApproveAndQueue: () => void;
   onApproveOnly: () => void;
@@ -29,7 +30,7 @@ interface ReviewActionBarProps {
 export function ReviewActionBar({
   isMobile, isRejected, isSkipped, isArchived, isBlocked, loadingAction,
   canSkip, canUnskip, canQueue, canRegen,
-  approvedCount, failedCount,
+  approvedCount, failedCount, sendFailedCount,
   onSkipOrUnskip, onApproveAndQueue, onApproveOnly, onReject,
   onRegenerateWelcome, onSendQueued, onRetryFailed, onUnreject,
   onArchive, onUnarchive, onBlock,
@@ -150,14 +151,14 @@ export function ReviewActionBar({
           >
             {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
           </button>
-          {failedCount > 0 && (
+          {sendFailedCount > 0 && (
             <button
               onClick={onRetryFailed}
               disabled={loadingAction === 'retryFailed'}
               className={`${btnPad} ${btnText} rounded border-0 text-white font-medium bg-amber-600 cursor-pointer`}
               style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
             >
-              {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+              {loadingAction === 'retryFailed' ? 'Resending...' : `Resend ${sendFailedCount} Failed`}
             </button>
           )}
         </>

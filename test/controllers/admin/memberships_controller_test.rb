@@ -1321,7 +1321,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
   test "retry_failed_welcomes resets and resends failed emails" do
     failed = UserEmail.create!(
       user: @user, email_type: "welcome", status: "failed",
-      error_message: "RateLimitExceeded", retry_count: 5,
+      failed_stage: "sending", error_message: "RateLimitExceeded", retry_count: 5,
       generated_subject: "Welcome", generated_body: "Hi",
       user_context: "{}", post_data: "{}"
     )

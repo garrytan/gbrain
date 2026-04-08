@@ -50,7 +50,7 @@ class WelcomeEmailGenerator
 
     if result[:error] || result["error"]
       error_msg = result[:error] || result["error"]
-      email.mark_failed!(error_msg)
+      email.update!(status: "failed", failed_stage: "generation", error_message: error_msg.to_s.truncate(1000))
       return email
     end
 

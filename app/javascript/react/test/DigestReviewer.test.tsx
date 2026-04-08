@@ -118,7 +118,7 @@ function mockMatchMedia(matches = false) {
   return { mql, listeners };
 }
 
-const mockCounts = { to_review: 2, skipped: 0, sent: 0, all: 3 };
+const mockCounts = { to_review: 2, skipped: 0, sent: 0, all: 3, send_failed: 0, generation_failed: 0 };
 
 // Simulate server-side filtering for the list endpoint
 function filteredListResponse(url: string) {

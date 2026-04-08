@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.6.0] - 2026-04-08
+
+### Fixed
+- "Retry Failed" button sent blank emails to 3,231 users — button didn't distinguish generation failures (no content) from send failures (has content)
+- Renamed "Retry Failed" → "Resend Failed" with explicit confirm dialog: "This will SEND N emails to real users"
+- All mailers (Digest, Welcome, Outreach, Response) now raise on blank body — defense-in-depth against blank sends
+- `filter_emails` in batch sender rejects blank-body emails before they reach the send pipeline
+- StuckEmailDetector and GenerateReminderJob now set `failed_stage` so failures are properly categorized
+
+### Added
+- `failed_stage` column on `user_emails` — "generation" or "sending" — scopes retry to send failures only
+- `FAILED_STAGES` validation on UserEmail prevents typos in the 16+ call sites that set the column
+- Admin UI shows "send failed" and "gen failed" counts separately across all 4 reviewer UIs
+- 8 new tests: retry scope, body guard, mailer guards, NULL row exclusion
+
 ## [1.29.5.0] - 2026-04-07
 
 ### Added

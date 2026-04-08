@@ -328,7 +328,7 @@ function EventEmailReviewer({
   digestFilterRef.current = digestFilter;
   const [digestSearch, setDigestSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [counts, setCounts] = useState<Record<string, number>>({ to_review: 0, skipped: 0, sent: 0, all: 0 });
+  const [counts, setCounts] = useState<Record<string, number>>({ to_review: 0, skipped: 0, sent: 0, all: 0, send_failed: 0, generation_failed: 0 });
   const { toast: actionToast, showToast: showActionToast } = useToast();
 
   // Debounced search (300ms) — triggers server re-fetch
@@ -675,9 +675,10 @@ function EventEmailReviewer({
   };
 
   const handleRetryFailed = async () => {
-    if (!failedCount || !confirm(`Retry ${failedCount} failed emails?`)) return;
+    const sendFailedCount = counts.send_failed || 0;
+    if (!sendFailedCount || !confirm(`This will SEND ${sendFailedCount} emails to real users.\n\nThese are emails that were generated successfully but failed during delivery.\n\nContinue?`)) return;
     setLoadingAction('retryFailed');
-    showActionToast(`Retrying ${failedCount} failed emails...`);
+    showActionToast(`Resending ${sendFailedCount} failed emails...`);
     try {
       const res = await apiFetch(retryFailedUrl, csrfToken, { method: 'POST' });
       const data = await res.json();
@@ -866,7 +867,7 @@ function EventEmailReviewer({
           ]}
         />
         <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
-          {run.total_count} users | {approvedCount} queued | {counts.skipped || 0} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{(counts.sent || 0) > 0 ? ` | ${counts.sent} sent` : ''}{failedCount > 0 ? ` | ${failedCount} failed` : ''}
+          {run.total_count} users | {approvedCount} queued | {counts.skipped || 0} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{(counts.sent || 0) > 0 ? ` | ${counts.sent} sent` : ''}{(counts.send_failed || 0) > 0 ? ` | ${counts.send_failed} send failed` : ''}{(counts.generation_failed || 0) > 0 ? ` | ${counts.generation_failed} gen failed` : ''}
         </div>
         <SidebarSearch value={digestSearch} onChange={setDigestSearch} placeholder="Search by name or email..." />
       </div>
@@ -968,14 +969,14 @@ function EventEmailReviewer({
               >
                 {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
               </button>
-              {failedCount > 0 && (
+              {(counts.send_failed || 0) > 0 && (
                 <button
                   onClick={handleRetryFailed}
                   disabled={loadingAction === 'retryFailed'}
                   className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} rounded border-0 text-white bg-amber-600 cursor-pointer`}
                   style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
                 >
-                  {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                  {loadingAction === 'retryFailed' ? 'Resending...' : `Resend ${counts.send_failed} Failed`}
                 </button>
               )}
             </div>
@@ -1198,14 +1199,14 @@ function EventEmailReviewer({
                     >
                       {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
                     </button>
-                    {failedCount > 0 && (
+                    {(counts.send_failed || 0) > 0 && (
                       <button
                         onClick={handleRetryFailed}
                         disabled={loadingAction === 'retryFailed'}
                         className={`${btnPad} ${btnText} rounded border-0 text-white bg-amber-600 cursor-pointer`}
                         style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
                       >
-                        {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                        {loadingAction === 'retryFailed' ? 'Resending...' : `Resend ${counts.send_failed} Failed`}
                       </button>
                     )}
                   </>

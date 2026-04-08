@@ -917,10 +917,12 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     }
   }, [approvedCount, reviewUrl, csrfToken, refreshList]);
 
+  const sendFailedCount = counts.send_failed || 0;
+
   const handleRetryFailed = useCallback(async () => {
-    if (!failedCount || !confirm(`Retry ${failedCount} failed welcome emails?`)) return;
+    if (!sendFailedCount || !confirm(`This will SEND ${sendFailedCount} welcome emails to real users.\n\nThese are emails that were generated successfully but failed during delivery.\n\nContinue?`)) return;
     setLoadingAction('retryFailed');
-    showToast(`Retrying ${failedCount} failed emails...`);
+    showToast(`Resending ${sendFailedCount} failed emails...`);
     try {
       const url = reviewUrl.replace('/review.json', '/retry_failed_welcomes.json');
       const res = await apiFetch(url, csrfToken, { method: 'POST' });
@@ -929,7 +931,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     } finally {
       setLoadingAction(null);
     }
-  }, [failedCount, reviewUrl, csrfToken]);
+  }, [sendFailedCount, reviewUrl, csrfToken]);
 
   const handleRetryStuckSending = useCallback(async () => {
     if (!sendingCount || !confirm(`Retry ${sendingCount} stuck sending emails?`)) return;
@@ -1566,6 +1568,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                 sentCount={sentCount}
                 ungeneratedCount={isV2 ? 0 : ungeneratedCount}
                 failedCount={isV2 ? 0 : failedCount}
+                sendFailedCount={isV2 ? 0 : sendFailedCount}
                 loadingAction={loadingAction}
                 onBatchGenerate={handleBatchGenerate}
                 onRetryStuckSending={handleRetryStuckSending}
@@ -1613,6 +1616,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                           canRegen={canRegen}
                           approvedCount={approvedCount}
                           failedCount={failedCount}
+                          sendFailedCount={sendFailedCount}
                           onSkipOrUnskip={handleSkipOrUnskip}
                           onApproveAndQueue={handleApproveAndQueue}
                           onApproveOnly={handleApproveOnly}
@@ -1729,6 +1733,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                           canRegen={canRegen}
                           approvedCount={approvedCount}
                           failedCount={failedCount}
+                          sendFailedCount={sendFailedCount}
                           onSkipOrUnskip={handleSkipOrUnskip}
                           onApproveAndQueue={handleApproveAndQueue}
                           onApproveOnly={handleApproveOnly}
@@ -1813,6 +1818,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                     canRegen={canRegen}
                     approvedCount={approvedCount}
                     failedCount={failedCount}
+                    sendFailedCount={sendFailedCount}
                     onSkipOrUnskip={handleSkipOrUnskip}
                     onApproveAndQueue={handleApproveAndQueue}
                     onApproveOnly={handleApproveOnly}

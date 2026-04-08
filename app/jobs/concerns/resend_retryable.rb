@@ -62,6 +62,7 @@ module ResendRetryable
 
     attrs = {
       status: "failed",
+      failed_stage: "sending",
       error_message: "#{error.class}: #{error.message} (after #{executions} retries)".truncate(500)
     }
     attrs[:retry_count] = executions if email.class.column_names.include?("retry_count")

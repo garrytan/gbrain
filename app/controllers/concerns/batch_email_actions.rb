@@ -21,9 +21,15 @@ module BatchEmailActions
     base = batch_emails.includes(:user)
 
     status_counts = base.group(:status).count
+    failed_total = status_counts["failed"] || 0
+    send_failed = base.where(status: "failed", failed_stage: "sending").count
+    generation_failed = base.where(status: "failed", failed_stage: "generation").count
+
     counts = {
       to_review: %w[pending generating generated approved failed sending].sum { |s| status_counts[s] || 0 },
-      failed: status_counts["failed"] || 0,
+      failed: failed_total,
+      send_failed: send_failed,
+      generation_failed: generation_failed,
       skipped: status_counts["skipped"] || 0,
       sent: status_counts["sent"] || 0,
       all: status_counts.values.sum
@@ -242,6 +248,7 @@ module BatchEmailActions
       output_tokens: email.output_tokens,
       llm_duration_ms: email.llm_duration_ms,
       error_message: email.error_message,
+      failed_stage: email.failed_stage,
       generated_at: email.generated_at,
       approved_at: email.approved_at,
       sent_at: email.sent_at,

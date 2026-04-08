@@ -695,7 +695,7 @@ function DigestReviewer({
   digestFilterRef.current = digestFilter;
   const [digestSearch, setDigestSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [counts, setCounts] = useState<Record<string, number>>({ to_review: 0, skipped: 0, sent: 0, all: 0 });
+  const [counts, setCounts] = useState<Record<string, number>>({ to_review: 0, skipped: 0, sent: 0, all: 0, send_failed: 0, generation_failed: 0 });
   const [regenModalOpen, setRegenModalOpen] = useState(false);
   const { toast: actionToast, showToast: showActionToast } = useToast();
 
@@ -1059,9 +1059,10 @@ function DigestReviewer({
   };
 
   const handleRetryFailed = async () => {
-    if (!failedCount || !confirm(`Retry ${failedCount} failed emails?`)) return;
+    const sendFailedCount = counts.send_failed || 0;
+    if (!sendFailedCount || !confirm(`This will SEND ${sendFailedCount} emails to real users.\n\nThese are emails that were generated successfully but failed during delivery.\n\nContinue?`)) return;
     setLoadingAction('retryFailed');
-    showActionToast(`Retrying ${failedCount} failed emails...`);
+    showActionToast(`Resending ${sendFailedCount} failed emails...`);
     try {
       const res = await apiFetch(retryFailedUrl, csrfToken, { method: 'POST' });
       const data = await res.json();
@@ -1281,7 +1282,7 @@ function DigestReviewer({
           ]}
         />
         <div className="text-[11px] text-gray-400 mt-1 mb-1.5">
-          {run.total_count} users | {approvedCount} queued | {counts.skipped || 0} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{(counts.sent || 0) > 0 ? ` | ${counts.sent} sent` : ''}{failedCount > 0 ? ` | ${failedCount} failed` : ''}
+          {run.total_count} users | {approvedCount} queued | {counts.skipped || 0} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{(counts.sent || 0) > 0 ? ` | ${counts.sent} sent` : ''}{(counts.send_failed || 0) > 0 ? ` | ${counts.send_failed} send failed` : ''}{(counts.generation_failed || 0) > 0 ? ` | ${counts.generation_failed} gen failed` : ''}
         </div>
         <SidebarSearch value={digestSearch} onChange={setDigestSearch} placeholder="Search by name or email..." />
       </div>
@@ -1366,7 +1367,7 @@ function DigestReviewer({
           {/* Top bar */}
           <div className={`px-3 py-2 border-b border-[var(--fog-dark,#d1d5db)] flex items-center justify-between bg-[#fafafa] shrink-0 flex-wrap gap-1`}>
             <div className={`${isMobile ? 'text-[11px]' : 'text-[13px]'} text-gray-500`}>
-              {approvedCount} queued | {counts.skipped || 0} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{(counts.sent || 0) > 0 ? ` | ${counts.sent} sent` : ''}{failedCount > 0 ? ` | ${failedCount} failed` : ''}
+              {approvedCount} queued | {counts.skipped || 0} skipped | {pendingCount} to review{sendingCount > 0 ? ` | ${sendingCount} sending` : ''}{(counts.sent || 0) > 0 ? ` | ${counts.sent} sent` : ''}{(counts.send_failed || 0) > 0 ? ` | ${counts.send_failed} send failed` : ''}{(counts.generation_failed || 0) > 0 ? ` | ${counts.generation_failed} gen failed` : ''}
             </div>
             <div className={`flex ${isMobile ? 'gap-1.5' : 'gap-2'}`}>
               {generatedCount > 0 && (
@@ -1396,14 +1397,14 @@ function DigestReviewer({
               >
                 {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
               </button>
-              {failedCount > 0 && (
+              {(counts.send_failed || 0) > 0 && (
                 <button
                   onClick={handleRetryFailed}
                   disabled={loadingAction === 'retryFailed'}
                   className={`${isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]'} rounded border-0 text-white bg-amber-600 cursor-pointer`}
                   style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
                 >
-                  {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                  {loadingAction === 'retryFailed' ? 'Resending...' : `Resend ${counts.send_failed} Failed`}
                 </button>
               )}
             </div>
@@ -1639,14 +1640,14 @@ function DigestReviewer({
                     >
                       {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
                     </button>
-                    {failedCount > 0 && (
+                    {(counts.send_failed || 0) > 0 && (
                       <button
                         onClick={handleRetryFailed}
                         disabled={loadingAction === 'retryFailed'}
                         className={`${btnPad} ${btnText} rounded border-0 text-white bg-amber-600 cursor-pointer`}
                         style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
                       >
-                        {loadingAction === 'retryFailed' ? 'Retrying...' : `Retry ${failedCount} Failed`}
+                        {loadingAction === 'retryFailed' ? 'Resending...' : `Resend ${counts.send_failed} Failed`}
                       </button>
                     )}
                   </>

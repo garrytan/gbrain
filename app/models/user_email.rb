@@ -45,6 +45,9 @@ class UserEmail < ApplicationRecord
   # output_tokens: Integer. Token count for LLM output.
   # llm_duration_ms: Integer. LLM call duration in milliseconds.
   # error_message: String. Error details if status == "failed".
+  # failed_stage: String, nullable. Which stage failed: "generation" (no content produced)
+  #   or "sending" (content exists but delivery failed). NULL for legacy rows.
+  #   Used to scope retry: only "sending" failures are retryable via Resend.
   # outreach_step: String, nullable. Current step in outreach conversation.
   # reply_token: String. Unique token for tracking replies.
   # retry_count: Integer. Number of send retries.
@@ -69,6 +72,7 @@ class UserEmail < ApplicationRecord
   STATUSES = %w[pending generating generated approved sending sent skipped failed bounced cancelled].freeze
   EMAIL_TYPES = %w[digest welcome response outreach reminder event_invitation event_initial_invite event_follow_up event_you_should_meet event_save_the_date].freeze
   EVENT_EMAIL_TYPES = %w[event_initial_invite event_follow_up event_you_should_meet event_save_the_date].freeze
+  FAILED_STAGES = %w[generation sending].freeze
   SIGNOFF_PLACEHOLDER = "{{signoff}}"
 
   # Maps email_type → mailer_class tag (must match ApplicationMailer#tag_for_resend output).
@@ -98,6 +102,7 @@ class UserEmail < ApplicationRecord
 
   validates :status, inclusion: { in: STATUSES }
   validates :email_type, inclusion: { in: EMAIL_TYPES }
+  validates :failed_stage, inclusion: { in: FAILED_STAGES }, allow_nil: true
   validates :digest_run, presence: true, if: -> { email_type == "digest" }
   validates :event_email_run, presence: true, if: -> { email_type.in?(EVENT_EMAIL_TYPES) }
 
@@ -173,8 +178,8 @@ class UserEmail < ApplicationRecord
     update!(status: "bounced", error_message: reason)
   end
 
-  def mark_failed!(error)
-    update!(status: "failed", error_message: error.to_s.truncate(1000))
+  def mark_failed!(error, failed_stage: nil)
+    update!(status: "failed", failed_stage: failed_stage, error_message: error.to_s.truncate(1000))
   end
 
   # Reset edits back to generated text

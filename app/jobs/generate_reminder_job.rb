@@ -39,7 +39,7 @@ class GenerateReminderJob < ApplicationJob
     # Find last inbound reply in the conversation
     last_reply = thread.select { |m| m.is_a?(UserReply) }.last
     unless last_reply
-      reminder.mark_failed!("No replies in conversation to follow up on")
+      reminder.mark_failed!("No replies in conversation to follow up on", failed_stage: "generation")
       return
     end
 
@@ -67,7 +67,7 @@ class GenerateReminderJob < ApplicationJob
 
     if result[:error] || result["error"]
       error_msg = result[:error] || result["error"]
-      reminder.mark_failed!(error_msg)
+      reminder.mark_failed!(error_msg, failed_stage: "generation")
       return
     end
 
@@ -83,6 +83,6 @@ class GenerateReminderJob < ApplicationJob
     Rails.logger.warn "[GenerateReminderJob] Reminder email #{reminder_email_id} not found"
   rescue => e
     Rails.logger.error "[GenerateReminderJob] Failed for email #{reminder_email_id}: #{e.class} - #{e.message}"
-    reminder&.mark_failed!("#{e.class}: #{e.message}".truncate(500))
+    reminder&.mark_failed!("#{e.class}: #{e.message}".truncate(500), failed_stage: "generation")
   end
 end

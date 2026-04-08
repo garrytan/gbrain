@@ -8,6 +8,7 @@ class UserMailer < ApplicationMailer
     @user_email = user_email
     @magic_link_urls = build_magic_link_urls(user_email.user)
     @body = user_email.body
+    raise ArgumentError, "user_email.body is blank" if @body.blank?
 
     # Dynamic from-address: use the admin who approved the membership
     admin = user_email.user&.membership&.approved_by
@@ -28,6 +29,7 @@ class UserMailer < ApplicationMailer
     @user_email = user_email
     @magic_link_urls = build_magic_link_urls(user_email.user)
     @body = user_email.body
+    raise ArgumentError, "user_email.body is blank" if @body.blank?
 
     # Build RFC 2822 threading headers for Gmail conversation grouping.
     # References: full chain starting from thread root.
@@ -95,6 +97,7 @@ class UserMailer < ApplicationMailer
 
     # Safety net: resolve any remaining {{signoff}} placeholder
     @body = UserEmail.resolve_signoff_in(user_email.body, admin&.first_name || "Garry")
+    raise ArgumentError, "user_email.body is blank" if @body.blank?
 
     # Build quoted original for Gmail-style reply threading
     @reply = user_email.in_response_to_reply

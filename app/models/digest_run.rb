@@ -113,6 +113,7 @@ class DigestRun < ApplicationRecord
         rows = UserEmail.where(id: email.id, status: "generating")
                         .update_all(
                           status: "failed",
+                          failed_stage: "generation",
                           updated_at: Time.current,
                           error_message: "Timed out after #{STALE_EMAIL_THRESHOLD.inspect} — auto-recovered by polling sweep."
                         )

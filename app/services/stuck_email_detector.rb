@@ -144,6 +144,7 @@ class StuckEmailDetector
         rows = UserEmail.where(id: email.id, status: "generating")
                         .update_all(
                           status: "failed",
+                          failed_stage: "generation",
                           updated_at: Time.current,
                           error_message: "Stuck in generating for >#{GENERATING_EMAIL_THRESHOLD.inspect} (auto-recovered)"
                         )
@@ -252,7 +253,7 @@ class StuckEmailDetector
       else
         # Not delivered — mark failed
         Rails.logger.warn("[StuckEmailDetector] UserEmail ##{email.id} stuck in sending, marking failed")
-        email.mark_failed!("Stuck in sending for >#{USER_EMAIL_THRESHOLD.inspect} (auto-recovered)")
+        email.mark_failed!("Stuck in sending for >#{USER_EMAIL_THRESHOLD.inspect} (auto-recovered)", failed_stage: "sending")
       end
       count += 1
     end

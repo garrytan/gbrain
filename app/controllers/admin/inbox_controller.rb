@@ -384,7 +384,7 @@ class Admin::InboxController < Admin::BaseController
   end
 
   def compute_unified_counts
-    counts = { needs_review: 0, approved: 0, skipped: 0, sending: 0, sent: 0, failed: 0, all: 0 }
+    counts = { needs_review: 0, approved: 0, skipped: 0, sending: 0, sent: 0, failed: 0, send_failed: 0, generation_failed: 0, all: 0 }
 
     # Conversation counts (blocked users' conversations already forced to "skipped" in latest_conversation_statuses)
     latest_conversation_statuses.each_value do |display|
@@ -414,6 +414,11 @@ class Admin::InboxController < Admin::BaseController
         end
       end
     end
+
+    # Compute send vs generation failure counts for retry button visibility
+    response_failures = UserEmail.where(email_type: "response", status: "failed")
+    counts[:send_failed] = response_failures.where(failed_stage: "sending").count
+    counts[:generation_failed] = response_failures.where(failed_stage: "generation").count
 
     counts
   end

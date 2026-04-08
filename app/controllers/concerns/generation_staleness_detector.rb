@@ -58,6 +58,7 @@ module GenerationStalenessDetector
 
     updates = { status_field => failed_status }
     updates[error_field] = "Timed out after #{timeout.inspect} — please retry." if error_field
+    updates[:failed_stage] = "generation" if record.respond_to?(:failed_stage)
 
     # Atomic WHERE prevents TOCTOU race: if the job completed between our check
     # and this update, the WHERE clause won't match and rows will be 0.

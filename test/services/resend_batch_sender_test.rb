@@ -471,7 +471,7 @@ class ResendBatchSenderTest < ActiveSupport::TestCase
   # ─── retry_failed! class method ──────────────────────────────
 
   test "retry_failed! resets failed emails and re-sends" do
-    @emails.each { |e| e.update!(status: "failed", error_message: "Previous error", retry_count: 2) }
+    @emails.each { |e| e.update!(status: "failed", failed_stage: "sending", error_message: "Previous error", retry_count: 2) }
     failed_scope = UserEmail.where(id: @emails.map(&:id), status: "failed")
 
     data = @emails.map.with_index { |_, i| { id: "re_retry_#{i}" } }
@@ -547,5 +547,74 @@ class ResendBatchSenderTest < ActiveSupport::TestCase
     assert_equal 0, results[:sent]
     assert_equal 0, results[:failed]
     assert_equal 0, results[:skipped]
+  end
+
+  # ─── failed_stage scoping ──────────────────────────────────
+
+  test "retry_failed! only retries emails with failed_stage sending" do
+    gen_failed = @emails[0..1]
+    gen_failed.each { |e| e.update!(status: "failed", failed_stage: "generation", error_message: "LLM error") }
+
+    send_failed = @emails[2..4]
+    send_failed.each { |e| e.update!(status: "failed", failed_stage: "sending", error_message: "Resend error") }
+
+    failed_scope = UserEmail.where(id: @emails.map(&:id), status: "failed")
+
+    data = send_failed.map.with_index { |_, i| { id: "re_stage_#{i}" } }
+    ResendBatchSender.any_instance.stubs(:use_resend_batch?).returns(true)
+    @mock_mailer.stubs(:build_resend_params).returns({
+      to: [@user.email_address], subject: "Welcome", from: "test@example.com", html: "<p>Hi</p>"
+    })
+    Resend::Batch.stubs(:send).returns({ data: data, errors: [] })
+
+    mailer = ->(email) { Mail::Message.new(to: @user.email_address, subject: email.subject) }
+    results = ResendBatchSender.retry_failed!(failed_scope, mailer_method: mailer)
+
+    assert_equal 3, results[:sent], "Only the 3 send-failed emails should be retried"
+    gen_failed.each do |email|
+      email.reload
+      assert_equal "failed", email.status, "Generation-failed email should remain failed"
+      assert_equal "generation", email.failed_stage
+    end
+  end
+
+  test "retry_failed! ignores NULL failed_stage rows (legacy data)" do
+    @emails.each { |e| e.update!(status: "failed", failed_stage: nil, error_message: "Legacy error") }
+    failed_scope = UserEmail.where(id: @emails.map(&:id), status: "failed")
+
+    results = ResendBatchSender.retry_failed!(failed_scope, mailer_method: ->(_) { nil })
+
+    assert_equal 0, results[:sent], "NULL failed_stage rows should not be retried"
+    @emails.each { |e| assert_equal "failed", e.reload.status }
+  end
+
+  test "retry_failed! with only generation failures returns zeros" do
+    @emails.each { |e| e.update!(status: "failed", failed_stage: "generation", error_message: "LLM error") }
+    failed_scope = UserEmail.where(id: @emails.map(&:id), status: "failed")
+
+    results = ResendBatchSender.retry_failed!(failed_scope, mailer_method: ->(_) { nil })
+
+    assert_equal 0, results[:sent]
+  end
+
+  # ─── filter_emails body guard ──────────────────────────────
+
+  test "filter_emails rejects emails with blank body" do
+    blank_email = UserEmail.create!(
+      user: @user,
+      email_type: "welcome",
+      status: "approved",
+      approved_at: Time.current,
+      generated_subject: "Welcome",
+      generated_body: nil
+    )
+
+    filtered = @sender.send(:filter_emails, [blank_email])
+
+    assert_empty filtered, "Email with blank body should be filtered out"
+    blank_email.reload
+    assert_equal "failed", blank_email.status
+    assert_equal "generation", blank_email.failed_stage
+    assert_includes blank_email.error_message, "no email body"
   end
 end

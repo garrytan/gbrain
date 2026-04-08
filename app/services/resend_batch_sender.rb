@@ -38,10 +38,14 @@ class ResendBatchSender
   # @param on_sent [Proc|nil] optional per-email callback
   # @return [Hash] { sent:, failed:, skipped:, errors: [] }
   def self.retry_failed!(scope, mailer_method:, on_sent: nil)
-    ids = scope.pluck(:id)
+    # Only retry emails that failed during sending (have content).
+    # NULL failed_stage (legacy rows) and "generation" failures are excluded.
+    sendable_scope = scope.where(failed_stage: "sending")
+    ids = sendable_scope.pluck(:id)
     return { sent: 0, failed: 0, skipped: 0, errors: [] } if ids.empty?
 
-    UserEmail.where(id: ids).update_all(status: "approved", error_message: nil, retry_count: 0)
+    UserEmail.where(id: ids, failed_stage: "sending")
+      .update_all(status: "approved", error_message: nil, retry_count: 0, failed_stage: nil)
     new.send_batch!(UserEmail.where(id: ids), mailer_method: mailer_method, on_sent: on_sent)
   end
 
@@ -112,8 +116,9 @@ class ResendBatchSender
       on_sent&.call(email)
       results[:sent] += 1
     rescue => e
+      stage = e.is_a?(ArgumentError) && e.message.include?("body is blank") ? "generation" : "sending"
       Rails.logger.error("[ResendBatchSender] Failed to send email ##{email.id}: #{e.class}: #{e.message}")
-      email.update!(status: "failed", error_message: "#{e.class}: #{e.message}".truncate(500))
+      email.update!(status: "failed", failed_stage: stage, error_message: "#{e.class}: #{e.message}".truncate(500))
       results[:failed] += 1
     end
     results
@@ -126,6 +131,11 @@ class ResendBatchSender
     bounced = EmailEvent.currently_bounced_emails(addresses)
 
     emails.select do |email|
+      if email.body.blank?
+        email.update!(status: "failed", failed_stage: "generation",
+                      error_message: "Cannot send: no email body")
+        next false
+      end
       addr = email.user&.email_address
       unless addr
         email.update!(status: "skipped", error_message: "No email address")
@@ -156,8 +166,9 @@ class ResendBatchSender
       apply_staging_redirect!(params)
       { email: email, params: params, mail_message: mail_message }
     rescue => e
+      stage = e.is_a?(ArgumentError) && e.message.include?("body is blank") ? "generation" : "sending"
       Rails.logger.error("[ResendBatchSender] Failed to render email ##{email.id}: #{e.class}: #{e.message}")
-      email.update!(status: "failed", error_message: "Render error: #{e.class}: #{e.message}".truncate(500))
+      email.update!(status: "failed", failed_stage: stage, error_message: "Render error: #{e.class}: #{e.message}".truncate(500))
       nil
     end
   end
@@ -217,7 +228,7 @@ class ResendBatchSender
       idx = err[:index]
       next unless idx && idx < chunk.size
       email = chunk[idx][:email]
-      email.update!(status: "failed", error_message: "Batch validation: #{err[:message]}".truncate(500))
+      email.update!(status: "failed", failed_stage: "sending", error_message: "Batch validation: #{err[:message]}".truncate(500))
       results[:failed] += 1
     end
   end
@@ -233,7 +244,7 @@ class ResendBatchSender
 
   def mark_chunk_failed!(chunk, error, results)
     chunk.each do |item|
-      item[:email].update!(status: "failed", error_message: "#{error.class}: #{error.message}".truncate(500))
+      item[:email].update!(status: "failed", failed_stage: "sending", error_message: "#{error.class}: #{error.message}".truncate(500))
       results[:failed] += 1
     end
   end

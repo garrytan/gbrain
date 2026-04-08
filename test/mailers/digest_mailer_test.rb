@@ -125,4 +125,11 @@ class DigestMailerTest < ActionMailer::TestCase
     refute_includes text, "short.test"
     assert_includes text, "garryslist.org/posts/housing"
   end
+
+  # ─── Blank body guard ──────────────────────────────────────────
+
+  test "digest raises ArgumentError on blank body" do
+    @digest_email.update!(generated_body: nil, final_body: nil)
+    assert_raises(ArgumentError) { DigestMailer.digest(@digest_email).deliver_now }
+  end
 end

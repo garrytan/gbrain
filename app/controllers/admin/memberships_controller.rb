@@ -965,6 +965,8 @@ class Admin::MembershipsController < Admin::BaseController
       archived: tab_archived, all: base.size,
       queued: queued, skipped_only: skipped_only, bounced: bounced,
       sending: sending, failed: failed, ungenerated: ungenerated,
+      send_failed: UserEmail.welcomes.where(status: "failed", failed_stage: "sending").count,
+      generation_failed: UserEmail.welcomes.where(status: "failed", failed_stage: "generation").count,
       outreach_queued: UserEmail.outreach.where(status: "approved").count
     }
   end

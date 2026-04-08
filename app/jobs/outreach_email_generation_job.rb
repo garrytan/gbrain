@@ -14,6 +14,6 @@ class OutreachEmailGenerationJob < ApplicationJob
     Rails.logger.error "[OutreachEmailGenerationJob] Failed for user #{user_id} step #{step}: #{e.class} - #{e.message}"
     email = User.find_by(id: user_id)&.user_emails
       &.where(email_type: "outreach", outreach_step: step, status: "generating")&.last
-    email&.update!(status: "failed", error_message: "#{e.class}: #{e.message}".truncate(500))
+    email&.update!(status: "failed", failed_stage: "generation", error_message: "#{e.class}: #{e.message}".truncate(500))
   end
 end

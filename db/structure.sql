@@ -2333,6 +2333,7 @@ CREATE TABLE public.user_emails (
     error_message character varying,
     event_email_run_id bigint,
     event_invitation_id bigint,
+    failed_stage character varying,
     final_bcc jsonb DEFAULT '[]'::jsonb,
     final_body text,
     final_cc jsonb DEFAULT '[]'::jsonb,
@@ -4687,6 +4688,10 @@ CREATE INDEX index_user_emails_on_event_email_run_id ON public.user_emails USING
 
 CREATE INDEX index_user_emails_on_event_invitation_id ON public.user_emails USING btree (event_invitation_id);
 
+-- Name: index_user_emails_on_failed_stage; Type: INDEX
+
+CREATE INDEX index_user_emails_on_failed_stage ON public.user_emails USING btree (failed_stage) WHERE ((status)::text = 'failed'::text);
+
 -- Name: index_user_emails_on_reminder_for_email_id; Type: INDEX
 
 CREATE INDEX index_user_emails_on_reminder_for_email_id ON public.user_emails USING btree (reminder_for_email_id);
@@ -6805,5 +6810,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260405213815')
 ,('20260405231315')
 ,('20260406214831')
+,('20260408042708')
 ;
 

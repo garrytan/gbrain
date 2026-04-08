@@ -378,4 +378,31 @@ class UserMailerTest < ActionMailer::TestCase
     email = UserMailer.response(response)
     assert_nil email["List-Unsubscribe"], "Transactional email should not have List-Unsubscribe"
   end
+
+  # ─── Blank body guards ────────────────────────────────────────
+
+  test "welcome raises ArgumentError on blank body" do
+    welcome = UserEmail.create!(
+      user: @user, email_type: "welcome", status: "approved",
+      generated_subject: "Welcome!", generated_body: nil
+    )
+    assert_raises(ArgumentError) { UserMailer.welcome(welcome).deliver_now }
+  end
+
+  test "outreach raises ArgumentError on blank body" do
+    outreach = UserEmail.create!(
+      user: @user, email_type: "outreach", status: "approved",
+      generated_subject: "Check this out", generated_body: nil
+    )
+    assert_raises(ArgumentError) { UserMailer.outreach(outreach).deliver_now }
+  end
+
+  test "response raises ArgumentError on blank body" do
+    response = UserEmail.create!(
+      user: @user, email_type: "response", status: "approved",
+      generated_subject: "Re: Your question", generated_body: nil,
+      in_response_to_reply: @reply, conversation_id: @thread_root.id
+    )
+    assert_raises(ArgumentError) { UserMailer.response(response).deliver_now }
+  end
 end

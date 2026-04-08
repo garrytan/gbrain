@@ -17,6 +17,6 @@ class DigestMailJob < ApplicationJob
     raise # Let retry_on handle
   rescue => e
     Rails.logger.error("[DigestMailJob] Failed for email ##{user_email_id}: #{e.class} - #{e.message}")
-    user_email&.update!(status: "failed", error_message: "#{e.class}: #{e.message}".truncate(500))
+    user_email&.update!(status: "failed", failed_stage: "sending", error_message: "#{e.class}: #{e.message}".truncate(500))
   end
 end
