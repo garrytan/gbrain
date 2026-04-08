@@ -49,15 +49,7 @@ class ContentBundle < ApplicationRecord
 
   has_neighbors :embedding
 
-  belongs_to :newsroom
   belongs_to :root_content_source, class_name: "ContentSource", optional: true
-
-  # Default newsroom for backwards compatibility during multi-tenancy migration
-  before_validation :set_default_newsroom, on: :create
-
-  def set_default_newsroom
-    self.newsroom ||= Newsroom.first
-  end
   validates :root_content_source, presence: true, unless: :voice_extraction?
   belongs_to :promoted_by, class_name: "ContentBundle", optional: true
   belongs_to :ingesting_x_account, class_name: "XAccount", optional: true

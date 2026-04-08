@@ -27,11 +27,11 @@ depends_on: bradgessler/newsroom/phase-a
 
 - No migration needed. Media scopes via `ingesting_x_account → newsroom_x_accounts` (see Phase C) for raw ingested media, and via `Post → newsroom_id` for attached media.
 
-### B4. ~~ContentBundle newsroom_id FK~~ → Superseded
+### B4. ~~ContentBundle newsroom_id FK~~ → Rejected
 
-**Decision (2026-04-08):** ContentBundles are **global raw material**, not tenant content. An X account followed by 3 newsrooms produces ONE bundle, visible to all 3 via the `newsroom_x_accounts` join table (Phase C). Do NOT add `newsroom_id` to `content_bundles`.
+**Decision (2026-04-08):** ContentBundles are **global raw material**, not tenant content. An X account followed by 3 newsrooms produces ONE bundle, visible to all 3 via the `newsroom_x_accounts` join table (Phase C). `content_bundles` does NOT get a `newsroom_id` column.
 
-The column was added in PR #700 as part of the schema-drift reconciliation and is currently nullable with a `Newsroom.first` default callback. It is **dead weight** and should be dropped in a follow-up migration after Phase C lands the join table. See decision rationale in overview.md's decision log.
+The column was briefly added to PR #700 as part of schema-drift reconciliation, then removed in the same PR before merging once the architectural direction solidified. See decision rationale in overview.md's decision log.
 
 Rule of thumb: **editorial = tenant-scoped (posts, stories, channels), raw = global (bundles, sources, x_accounts).**
 

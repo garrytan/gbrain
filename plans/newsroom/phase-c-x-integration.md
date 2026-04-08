@@ -38,12 +38,11 @@ ContentBundle
 
 Media, sources, and everything downstream of a bundle inherits scope through this same join.
 
-### C2b. Drop `content_bundles.newsroom_id` (follow-up to PR #700)
-The column added in PR #700 is dead weight under this model. Migration to remove:
+### C2b. ~~Drop `content_bundles.newsroom_id`~~ → Already handled
 
-- `remove_column :content_bundles, :newsroom_id` (also removes the backfill callback on `ContentBundle`)
-- Audit all `.where(newsroom_id:)` call sites on `ContentBundle` and rewrite them to join through `ingesting_x_account → newsroom_x_accounts`
-- Leave `stories.newsroom_id` and `channels.newsroom_id` alone — those ARE tenant-owned (channels can be renamed per-newsroom, stories are editorial decisions)
+The column was removed in PR #700 before merging, once the architecture solidified. There is no `content_bundles.newsroom_id` column to drop. Newsroom-scoped bundle queries use the `newsroom_x_accounts` join directly.
+
+`stories.newsroom_id` and `channels.newsroom_id` remain — those are tenant-owned editorial content (channels can be renamed per-newsroom, stories are editorial decisions).
 
 ### C3. X Threads + newsroom_id FK
 `Desk::XThreadsController` at `/newsroom/x_threads`. Decompose into sub-resources.

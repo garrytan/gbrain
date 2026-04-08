@@ -833,7 +833,6 @@ CREATE TABLE public.content_bundles (
     merged_at timestamp(6) without time zone,
     merged_into_id bigint,
     metadata jsonb DEFAULT '{}'::jsonb,
-    newsroom_id bigint,
     post_worthy boolean,
     post_worthy_reasoning text,
     primary_author character varying,
@@ -3403,10 +3402,6 @@ CREATE INDEX index_content_bundles_on_ingesting_x_account_id ON public.content_b
 
 CREATE INDEX index_content_bundles_on_merged_into_id ON public.content_bundles USING btree (merged_into_id);
 
--- Name: index_content_bundles_on_newsroom_id; Type: INDEX
-
-CREATE INDEX index_content_bundles_on_newsroom_id ON public.content_bundles USING btree (newsroom_id);
-
 -- Name: index_content_bundles_on_post_worthy; Type: INDEX
 
 CREATE INDEX index_content_bundles_on_post_worthy ON public.content_bundles USING btree (post_worthy);
@@ -5169,11 +5164,6 @@ ALTER TABLE ONLY public.voice_lab_runs
 ALTER TABLE ONLY public.action_group_memberships
     ADD CONSTRAINT fk_rails_0307dc9595 FOREIGN KEY (user_id) REFERENCES public.users(id);
 
--- Name: content_bundles fk_rails_03127289d0; Type: FK CONSTRAINT
-
-ALTER TABLE ONLY public.content_bundles
-    ADD CONSTRAINT fk_rails_03127289d0 FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
-
 -- Name: x_posts fk_rails_031c9f1f2c; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.x_posts
@@ -6896,6 +6886,5 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260408042708')
 ,('20260408120000')
 ,('20260408120001')
-,('20260408120002')
 ;
 

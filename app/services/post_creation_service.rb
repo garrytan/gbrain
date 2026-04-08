@@ -49,10 +49,11 @@ class PostCreationService
         crawl_status: :crawl_complete
       )
 
-      # 2. Create a ContentBundle
+      # 2. Create a ContentBundle. Bundles are global raw material — newsroom
+      # scoping lives on the Post that wraps this bundle, not on the bundle
+      # itself. See plans/newsroom/overview.md (2026-04-08 decision).
       bundle = ContentBundle.create!(
         root_content_source: root_source,
-        newsroom: @newsroom,
         bundle_type: :single,
         completeness_status: :completeness_pending,
         post_worthy: true,
