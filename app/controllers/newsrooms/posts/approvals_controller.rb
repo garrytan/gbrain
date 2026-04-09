@@ -31,7 +31,14 @@ module Newsrooms
         is_scheduled = params[:publish_mode] == "schedule" && params[:published_at].present?
 
         if is_scheduled
-          schedule_time = Time.zone.parse(params[:published_at])
+          schedule_time = begin
+            Time.zone.parse(params[:published_at])
+          rescue ArgumentError
+            nil
+          end
+          unless schedule_time&.future?
+            return redirect_to new_newsrooms_post_approval_path(@newsroom, @post), alert: "Invalid or past scheduled time"
+          end
           @post.update!(
             status: "scheduled",
             publish_at: schedule_time,
@@ -55,6 +62,7 @@ module Newsrooms
         @post.update!(
           status: "draft",
           published_at: nil,
+          publish_at: nil,
           approved_at: nil,
           approved_by: nil
         )

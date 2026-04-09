@@ -58,7 +58,7 @@ class Story < ApplicationRecord
   before_validation :set_default_newsroom, on: :create
 
   def set_default_newsroom
-    self.newsroom ||= Newsroom.first
+    self.newsroom ||= Current.newsroom || Newsroom.first
   end
   has_many :story_posts, dependent: :destroy
   has_many :posts, through: :story_posts
