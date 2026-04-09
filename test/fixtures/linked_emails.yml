@@ -2,7 +2,6 @@
 regular_user_linked:
   user: regular_user
   email: regular_alt@example.com
-  canonical_email: regular_alt@example.com
   verified_at: <%= Time.current %>
   source: manual
 
@@ -10,7 +9,6 @@ regular_user_linked:
 verified_user_google:
   user: verified_user
   email: verified_google@example.com
-  canonical_email: verified_google@example.com
   provider: google
   uid: "google_linked_uid_123"
   verified_at: <%= Time.current %>
@@ -20,5 +18,4 @@ verified_user_google:
 regular_user_pending:
   user: regular_user
   email: pending@example.com
-  canonical_email: pending@example.com
   source: manual

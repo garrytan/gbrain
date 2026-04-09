@@ -27,7 +27,7 @@ class ApplicationsController < ApplicationController
       return
     end
 
-    existing_user = User.find_by_email_or_canonical(email)
+    existing_user = User.find_by(email_address: email)
 
     if existing_user
       handle_existing_user_quick_start(existing_user)
@@ -56,7 +56,7 @@ class ApplicationsController < ApplicationController
       return
     end
 
-    existing_user = User.find_by_email_or_canonical(email)
+    existing_user = User.find_by(email_address: email)
 
     if existing_user
       # Send magic link to resume — don't reveal account exists

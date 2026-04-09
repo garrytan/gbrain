@@ -69,30 +69,6 @@ class LinkedEmailTest < ActiveSupport::TestCase
     assert_not le.errors[:email].any? { |e| e.include?("already associated") }
   end
 
-  # ─── Canonical email ────────────────────────────────────────
-
-  test "sets canonical_email before validation" do
-    le = LinkedEmail.new(user: @user, email: "plus+tag@example.com", source: "manual")
-    le.valid?
-    assert_equal "plus@example.com", le.canonical_email
-  end
-
-  test "rejects linked email with canonical collision against another user primary" do
-    # other_user has email verified@example.com, canonical verified@example.com
-    le = LinkedEmail.new(user: @user, email: "verified+dup@example.com", source: "manual")
-    assert_not le.valid?
-    assert le.errors[:email].any? { |e| e.include?("too similar") }
-  end
-
-  test "allows linked email with canonical matching own user primary" do
-    # regular_user has email regular@example.com
-    le = LinkedEmail.new(user: @user, email: "regular+alt@example.com", source: "manual")
-    # This will fail on canonical_email uniqueness (same as primary's canonical),
-    # but the email_not_on_any_user check should NOT fire for own user
-    le.valid?
-    assert_not le.errors[:email].any? { |e| e.include?("another account") }
-  end
-
   # ─── Scopes ───────────────────────────────────────────────────
 
   test "verified scope excludes unverified" do

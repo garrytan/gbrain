@@ -10,7 +10,7 @@ class ContactDiscoveryService
     email = email.to_s.strip.downcase
     return nil if email.blank? || email.include?("garryslist")
 
-    User.find_by_email_or_canonical(email) || User.create!(
+    User.find_by(email_address: email) || User.create!(
       email_address: email,
       name: name,
       password: SecureRandom.hex(32),
@@ -21,6 +21,6 @@ class ContactDiscoveryService
       signup_metadata: { "signup_source" => "discovered_#{source}" }
     )
   rescue ActiveRecord::RecordNotUnique
-    User.find_by_email_or_canonical(email)
+    User.find_by(email_address: email)
   end
 end

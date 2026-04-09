@@ -58,15 +58,10 @@ class IdentityBlock < ApplicationRecord
     data = cached_lists
     matched_ids = []
 
-    # Email: exact + canonical case-insensitive match
+    # Email: exact case-insensitive match
     if user.email_address.present?
       email_down = user.email_address.downcase
       if (block_id = data[:emails][email_down])
-        matched_ids << block_id
-      end
-      # Canonical check: catches plus/dot variants (e.g., user+tag@gmail.com → user@gmail.com)
-      canonical = User.canonicalize_email(user.email_address)
-      if canonical != email_down && (block_id = data[:canonical_emails][canonical])
         matched_ids << block_id
       end
     end
@@ -139,20 +134,17 @@ class IdentityBlock < ApplicationRecord
   def self.cached_lists
     Rails.cache.fetch(CACHE_KEY, expires_in: CACHE_TTL) do
       emails_hash = {}
-      canonical_emails_hash = {}
       names_array = []
 
       find_each do |block|
         if block.email_block?
           emails_hash[block.value.downcase] = block.id
-          canonical = User.canonicalize_email(block.value)
-          canonical_emails_hash[canonical] = block.id if canonical
         else
           names_array << [block.value.downcase, block.id]
         end
       end
 
-      { emails: emails_hash, canonical_emails: canonical_emails_hash, names: names_array }
+      { emails: emails_hash, names: names_array }
     end
   end
   private_class_method :cached_lists

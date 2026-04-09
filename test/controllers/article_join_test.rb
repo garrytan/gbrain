@@ -202,7 +202,7 @@ class ArticleJoinTest < ActionDispatch::IntegrationTest
   # ─── Race condition ──────────────────────────────────────
 
   test "quick_start handles race condition when user created between find and save" do
-    User.stubs(:find_by_email_or_canonical).with("race@example.com").returns(nil).then.returns(@existing_user)
+    User.stubs(:find_by).with(email_address: "race@example.com").returns(nil).then.returns(@existing_user)
     User.any_instance.stubs(:save).raises(ActiveRecord::RecordNotUnique.new("duplicate"))
     User.stubs(:find_by!).with(email_address: "race@example.com").returns(@existing_user)
 

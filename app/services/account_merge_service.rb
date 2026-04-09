@@ -511,15 +511,11 @@ class AccountMergeService
     # Create linked_email for source's primary email on target (verified, since it was a real account).
     # Uses direct SQL insert to bypass the email_not_on_any_user validation — during merge,
     # the source user still exists in users.email_address (Phase 6 blocks them after this).
-    source_canonical = User.canonicalize_email(source_user.email_address)
     unless LinkedEmail.exists?(email: source_user.email_address) ||
-           LinkedEmail.exists?(canonical_email: source_canonical) ||
-           source_user.email_address == target_user.email_address ||
-           source_canonical == target_user.canonical_email
+           source_user.email_address == target_user.email_address
       LinkedEmail.insert!({
         user_id: target_user.id,
         email: source_user.email_address.strip.downcase,
-        canonical_email: User.canonicalize_email(source_user.email_address),
         verified_at: Time.current,
         source: "admin_merge",
         created_at: Time.current,
@@ -528,12 +524,9 @@ class AccountMergeService
       counts[:linked_email_created] = 1
     end
 
-    # Transfer source's linked_emails to target, deleting any that conflict (exact or canonical)
+    # Transfer source's linked_emails to target, deleting any that conflict
     target_emails = [target_user.email_address] + LinkedEmail.where(user_id: target_user.id).pluck(:email)
-    target_canonicals = [target_user.canonical_email] + LinkedEmail.where(user_id: target_user.id).pluck(:canonical_email)
-    LinkedEmail.where(user_id: source_user.id, email: target_emails)
-      .or(LinkedEmail.where(user_id: source_user.id, canonical_email: target_canonicals))
-      .delete_all
+    LinkedEmail.where(user_id: source_user.id, email: target_emails).delete_all
     counts[:linked_email] = LinkedEmail.where(user_id: source_user.id).count
     LinkedEmail.where(user_id: source_user.id).update_all(user_id: target_user.id)
 

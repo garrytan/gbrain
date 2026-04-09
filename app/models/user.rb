@@ -133,9 +133,6 @@ class User < ApplicationRecord
   generates_token_for :digest_auth, expires_in: 7.days
 
   normalizes :email_address, with: ->(e) { e.strip.downcase }
-  normalizes :canonical_email, with: ->(e) { e.strip.downcase }
-
-  before_validation :set_canonical_email
 
   # Phone number is write-once — only set if currently blank
   def phone_number=(value)
@@ -143,8 +140,6 @@ class User < ApplicationRecord
   end
 
   validates :email_address, presence: true, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }
-  validates :canonical_email, presence: true, uniqueness: true
-  validate :canonical_email_not_on_other_linked_emails
   validates :password, presence: true, length: { minimum: 8 }, if: :password_required?
   validates :name, presence: true, on: :update, if: -> { name.present? || membership&.active? }
 
@@ -293,8 +288,7 @@ class User < ApplicationRecord
     user = find_by(provider: auth_hash[:provider], uid: auth_hash[:uid])
     return user if user
 
-    user = find_by(email_address: auth_hash[:email]) ||
-           find_by(canonical_email: canonicalize_email(auth_hash[:email]))
+    user = find_by(email_address: auth_hash[:email])
     if user
       attrs = { provider: auth_hash[:provider], uid: auth_hash[:uid] }
       if user.discovered?
@@ -317,47 +311,14 @@ class User < ApplicationRecord
     )
   end
 
-  # Canonicalize an email address for dedup: strip +suffix (all providers),
-  # strip dots and fold googlemail.com → gmail.com (Gmail only).
-  #   "g.a.r.r.y+test@gmail.com" → "garry@gmail.com"
-  #   "user+tag@example.com"     → "user@example.com"
-  GMAIL_DOMAINS = %w[gmail.com googlemail.com].to_set.freeze
-
-  def self.canonicalize_email(email)
-    return nil if email.blank?
-    normalized = email.to_s.strip.downcase
-    local, domain = normalized.split("@", 2)
-    return normalized if domain.blank?
-
-    local = local.split("+", 2).first
-    if GMAIL_DOMAINS.include?(domain)
-      local = local.delete(".")
-      domain = "gmail.com"
-    end
-    "#{local}@#{domain}"
-  end
-
-  # Find a user by exact email or canonical match. Use for signup/create paths only.
-  # Login/auth paths (magic links, password reset) should use exact match.
-  def self.find_by_email_or_canonical(email)
-    normalized = email.to_s.strip.downcase
-    return nil if normalized.blank?
-
-    find_by(email_address: normalized) ||
-      find_by(canonical_email: canonicalize_email(normalized))
-  end
-
   # Find a user by any email address (primary or verified linked email).
   # Returns nil if no match found.
   def self.find_by_any_email(email)
     normalized = email.to_s.strip.downcase
     return nil if normalized.blank?
-    canonical = canonicalize_email(normalized)
 
     find_by(email_address: normalized) ||
-      find_by(canonical_email: canonical) ||
-      LinkedEmail.verified.find_by(email: normalized)&.user ||
-      LinkedEmail.verified.find_by(canonical_email: canonical)&.user
+      LinkedEmail.verified.find_by(email: normalized)&.user
   end
 
   # Find a user by OAuth provider+uid (primary or verified linked email).
@@ -478,19 +439,6 @@ class User < ApplicationRecord
   def validate_name_async
     return unless FeatureFlag.enabled?(:real_name_gate)
     ValidateNameJob.perform_later(id, name)
-  end
-
-  def set_canonical_email
-    self.canonical_email = self.class.canonicalize_email(email_address)
-  end
-
-  def canonical_email_not_on_other_linked_emails
-    return if canonical_email.blank?
-    # Skip for users being blocked/merged — their email is being transferred to another user
-    return if blocked_at.present? || merged_at.present?
-    if LinkedEmail.where(canonical_email: canonical_email).where.not(user_id: id).exists?
-      errors.add(:email_address, "is too similar to an email already associated with another account")
-    end
   end
 
   def password_required?
