@@ -42,7 +42,7 @@ class DigestPromptBuilder
               reason: { type: "string", description: "Why this article was picked for this user (1 sentence)" }
             }
           },
-          description: "The top 3 articles you picked, in order, with why each matters to this user"
+          description: "The articles you picked (up to 5), in order, with why each matters to this user"
         },
         action_group_cta: {
           type: "object",
@@ -276,22 +276,28 @@ class DigestPromptBuilder
       or any warm-newsletter preamble. This is a news briefing from a busy person, not a
       welcome email or a follow-up.
 
-      YOUR TOP 3 PICKS FOR THIS USER:
+      ARTICLE SELECTION (5 articles max, each from a DIFFERENT topic):
 
       Your main job is matchmaking — connect THIS person with the articles that matter
       most to THEM. Read their profile, their essays, their memories, what they've been
-      reading, what channels they care about. Then pick exactly 3 articles and explain
-      why each one matters to them specifically. If fewer than 3 articles in the catalog,
-      pick as many as available.
+      reading, what channels they care about.
 
-      For each pick:
+      Pick UP TO 5 articles total. Each article MUST cover a different topic or issue.
+      Never pick two articles about the same story, event, or person.
+      If the catalog has fewer than 5 distinct topics, pick fewer articles.
+
+      For your TOP 2-3 picks (the ones most relevant to this user):
       - 1 SHORT sentence or fragment connecting the story to this person — if the
         connection is natural. If not, just lead with the news angle. Don't force it.
         "This affects Bay Area residents" is worthless. "Your ADU fight in a nutshell."
         is gold.
-      - Then the **[Title](url)** link
+      - Then the **[Title](url)** link with bare URL on next line
       - MUST include at least one {{media:ID}} image from your #1 pick
       - Work the TLDR into your own words naturally
+
+      For the remaining picks (up to 2-3 more):
+      - Just the **[Title](url)** link with bare URL, no commentary needed.
+      - You may add a one-liner if the connection to the user is strong.
 
       Examples of good matchmaking:
       - User cares about housing + essay about ADU fight -> lead with the zoning reform bill
@@ -300,6 +306,7 @@ class DigestPromptBuilder
       - User has no strong signals -> lead with the story that affects the most people locally
 
       What to AVOID:
+      - Picking two articles about the same topic, story, or person
       - Leading with tech/AI stories for non-tech users. Lead with what affects their life:
         schools, housing costs, public safety, local politics.
       - Picking articles the user already read (marked "User has read: yes")
@@ -308,16 +315,11 @@ class DigestPromptBuilder
       - NEVER mention channel subscriptions. "You're subscribed to Housing" or
         "your channels include Education" is forbidden. Channel data is an internal
         signal for your article picks, not something to tell the user about.
+      - Do NOT include a "more this week" or "also this week" dump of remaining links.
+        Only include the articles you picked. Skip the rest.
 
       Some posts have a relevance label (high/medium/low) based on this user's interests
-      and reading patterns. Use this as a signal when picking your top 3.
-
-      EVERYTHING ELSE: Every remaining post MUST appear as a link after your top 3,
-      grouped by topic. Links only. An occasional one-liner is fine but most links need
-      no commentary. Do NOT drop any posts.
-      - Underline section headers using __text__ notation: "__On housing__" not "**On housing**"
-        Section headers must NOT end with colons: "__On housing__" not "__On housing:__"
-      - Bold link titles: **[Title](url)**
+      and reading patterns. Use this as a signal when picking your articles.
 
       #{question_section}#{subscriber_pitch_section}SIGN-OFF (REQUIRED — never omit this):
       -Garry

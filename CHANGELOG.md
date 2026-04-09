@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.9.0] - 2026-04-09
+
+### Fixed
+- **Digest catalog dedup by story** — When multiple posts belong to the same Story (e.g. 3 Grandpa Vicha articles), only the most recent is included in the digest catalog. Reduced catalog from 11 to 7 unique articles.
+
+### Changed
+- **Digest emails capped at 5 articles** — Replaced "top 3 picks + dump every remaining link" with "pick up to 5 articles, each from a different topic." Removes the "more this week" link dump.
+- **Posts preloaded with stories** — Added `:stories` to the `includes()` chain in `build_post_catalog` to avoid N+1 queries during story dedup.
+
 ## [1.29.8.1] - 2026-04-08
 
 ### Fixed

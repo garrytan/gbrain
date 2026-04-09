@@ -54,8 +54,8 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
 
-    assert_includes system, "YOUR TOP 3 PICKS FOR THIS USER"
-    assert_includes system, "MUST appear as a link"
+    assert_includes system, "ARTICLE SELECTION (5 articles max"
+    assert_includes system, "Pick UP TO 5 articles total"
     assert_includes system, "QUESTION (optional)"
     assert_includes system, "relevance label"
     assert_includes system, "-Garry"
@@ -205,9 +205,9 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
 
-    assert_includes system, "YOUR TOP 3 PICKS FOR THIS USER"
+    assert_includes system, "ARTICLE SELECTION (5 articles max"
     assert_includes system, "matchmaking"
-    assert_includes system, "EVERYTHING ELSE"
+    assert_includes system, "Pick UP TO 5 articles total"
   end
 
   test "handles minimal user context" do
@@ -276,10 +276,10 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
     assert_includes system, "**[Title](url)**"
   end
 
-  test "no colons in headers instruction" do
+  test "no duplicate topics instruction" do
     builder = DigestPromptBuilder.new(user_context: @user_context, posts: @posts)
     system = builder.build[:system]
-    assert_includes system, "NOT end with colons"
+    assert_includes system, "Each article MUST cover a different topic"
   end
 
   test "no self-corrections instruction" do
@@ -720,7 +720,7 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
 
     # WritingContext fixture has full content with template vars interpolated
     assert_includes system, "Garry Tan writing a daily personal email"
-    assert_includes system, "YOUR TOP 3 PICKS FOR THIS USER"
+    assert_includes system, "matchmaking"
     # Universal sections still present
     assert_includes system, "## Accuracy"
     assert_includes system, "## Format"
@@ -746,7 +746,7 @@ class DigestPromptBuilderTest < ActiveSupport::TestCase
 
     # Should use the hardcoded identity + structure + examples
     assert_includes system, "Garry Tan writing a daily personal email"
-    assert_includes system, "YOUR TOP 3 PICKS FOR THIS USER"
+    assert_includes system, "ARTICLE SELECTION (5 articles max"
     assert_includes system, "## Example emails"
   end
 

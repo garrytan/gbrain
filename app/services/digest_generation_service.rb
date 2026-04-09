@@ -134,7 +134,7 @@ class DigestGenerationService
 
     posts = Post.published
       .where(published_at: period_start..period_end)
-      .includes(:channels, :featured_content_media)
+      .includes(:channels, :featured_content_media, :stories)
       .order(published_at: :desc)
 
     # Production fallback: if still nothing, use most recent posts
@@ -152,14 +152,14 @@ class DigestGenerationService
 
       posts = Post.published
         .where.not(id: recent_catalog_ids)
-        .includes(:channels, :featured_content_media)
+        .includes(:channels, :featured_content_media, :stories)
         .order(published_at: :desc)
         .limit(20)
 
       # Final fallback: if nothing left after excluding recent, use all recent
       if posts.none?
         posts = Post.published
-          .includes(:channels, :featured_content_media)
+          .includes(:channels, :featured_content_media, :stories)
           .order(published_at: :desc)
           .limit(20)
       end
@@ -167,7 +167,24 @@ class DigestGenerationService
       log "[DigestGenerationService].build_post_catalog - no posts in window, falling back to #{posts.size} most recent"
     end
 
-    posts.map do |post|
+    # Deduplicate by story: when multiple posts belong to the same story,
+    # keep only the most recent one. Prevents 3 Vicha articles in one email.
+    posts_array = posts.to_a
+    posts_with_stories = posts_array.select { |p| p.story_ids.any? }
+    seen_story_ids = Set.new
+    dupes = Set.new
+
+    posts_with_stories.each do |post|
+      if post.story_ids.any? { |sid| seen_story_ids.include?(sid) }
+        dupes << post.id
+      else
+        seen_story_ids.merge(post.story_ids)
+      end
+    end
+
+    posts_array.reject! { |p| dupes.include?(p.id) }
+
+    posts_array.map do |post|
       {
         id: post.id,
         title: post.title,
