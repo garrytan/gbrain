@@ -1,1 +1,1 @@
-/Users/garrytan/conductor/workspaces/garryslist/madrid/.claude/skills/gstack/devex-review/SKILL.md
+/Users/garrytan/conductor/workspaces/garryslist/almaty/.claude/skills/gstack/devex-review/SKILL.md

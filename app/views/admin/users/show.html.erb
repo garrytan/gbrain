@@ -95,6 +95,12 @@
                   <span class="row-label">Email</span>
                   <span class="row-value" style="word-break: break-all;"><%= @user.email_address %></span>
                 </div>
+                <% if @user.canonical_email != @user.email_address %>
+                <div class="row">
+                  <span class="row-label">Canonical</span>
+                  <span class="row-value text-xs text-muted" style="word-break: break-all;"><%= @user.canonical_email %></span>
+                </div>
+                <% end %>
                 <div class="row">
                   <span class="row-label">Membership</span>
                   <span class="row-value">

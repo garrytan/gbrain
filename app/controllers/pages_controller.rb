@@ -78,7 +78,7 @@ class PagesController < ApplicationController
       return
     end
 
-    user = User.find_by(email_address: email)
+    user = User.find_by_email_or_canonical(email)
 
     if user
       # User already exists - send them to login

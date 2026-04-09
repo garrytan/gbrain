@@ -1,1 +1,1 @@
-/Users/garrytan/conductor/workspaces/garryslist/madrid/.claude/skills/gstack/health/SKILL.md
+/Users/garrytan/conductor/workspaces/garryslist/almaty/.claude/skills/gstack/health/SKILL.md

@@ -8,6 +8,8 @@ class DeviceFingerprintsController < ApplicationController
     return head :bad_request if device_id.blank?
 
     components = fingerprint_params[:components]&.to_h || {}
+    # Add User-Agent server-side (always available, even when JS fails)
+    components["user_agent"] = request.user_agent if request.user_agent.present?
     # Cap component size to prevent abuse
     return head :bad_request if components.to_json.bytesize > 4096
 

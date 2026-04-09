@@ -1,15 +1,31 @@
 <% password_digest = BCrypt::Password.create("password") %>
+<%
+# Compute canonical email for fixtures (mirrors User.canonicalize_email)
+def canonical(email)
+  local, domain = email.strip.downcase.split("@", 2)
+  return email if domain.nil?
+  local = local.split("+", 2).first
+  if %w[gmail.com googlemail.com].include?(domain)
+    local = local.delete(".")
+    domain = "gmail.com"
+  end
+  "#{local}@#{domain}"
+end
+%>
 
 one:
   email_address: one@example.com
+  canonical_email: one@example.com
   password_digest: <%= password_digest %>
 
 two:
   email_address: two@example.com
+  canonical_email: two@example.com
   password_digest: <%= password_digest %>
 
 regular_user:
   email_address: regular@example.com
+  canonical_email: regular@example.com
   password_digest: <%= password_digest %>
   name: Regular User
   admin: false
@@ -17,6 +33,7 @@ regular_user:
 
 verified_user:
   email_address: verified@example.com
+  canonical_email: verified@example.com
   password_digest: <%= password_digest %>
   name: Verified User
   admin: false
@@ -28,6 +45,7 @@ verified_user:
 
 admin_user:
   email_address: admin@garryslist.org
+  canonical_email: admin@garryslist.org
   password_digest: <%= password_digest %>
   name: Admin User
   admin: true
@@ -35,6 +53,7 @@ admin_user:
 
 garry_tan:
   email_address: garry@garryslist.org
+  canonical_email: garry@garryslist.org
   password_digest: <%= password_digest %>
   name: Garry Tan
   admin: true
@@ -43,11 +62,13 @@ garry_tan:
 
 passwordless_user:
   email_address: passwordless@example.com
+  canonical_email: passwordless@example.com
   name: Passwordless User
   admin: false
 
 applicant_user:
   email_address: applicant@example.com
+  canonical_email: applicant@example.com
   password_digest: <%= password_digest %>
   name: Applicant User
   admin: false
@@ -55,6 +76,7 @@ applicant_user:
 
 applicant_user_two:
   email_address: applicant2@example.com
+  canonical_email: applicant2@example.com
   password_digest: <%= password_digest %>
   name: "second applicant"
   admin: false
@@ -62,6 +84,7 @@ applicant_user_two:
 
 blocked_user:
   email_address: blocked@example.com
+  canonical_email: blocked@example.com
   password_digest: <%= password_digest %>
   name: Blocked Bot
   admin: false
@@ -70,6 +93,7 @@ blocked_user:
 
 negative_tier_user:
   email_address: negative@example.com
+  canonical_email: negative@example.com
   password_digest: <%= password_digest %>
   name: Low Rating User
   admin: false
@@ -77,6 +101,7 @@ negative_tier_user:
 
 v2_applicant:
   email_address: v2applicant@example.com
+  canonical_email: v2applicant@example.com
   password_digest: <%= password_digest %>
   name: V2 Applicant
   admin: false
@@ -84,6 +109,7 @@ v2_applicant:
 
 v2_awaiting_reply:
   email_address: v2awaiting@example.com
+  canonical_email: v2awaiting@example.com
   password_digest: <%= password_digest %>
   name: V2 Awaiting Reply
   admin: false

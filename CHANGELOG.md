@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.10.0] - 2026-04-08
+
+### Added
+- **Canonical email dedup** — Prevents unlimited account creation via plus-addressing (`garry+a@example.com`) and Gmail dot tricks (`g.a.r.r.y@gmail.com`). New `canonical_email` column with DB-level unique constraint on both `users` and `linked_emails`. Folds `googlemail.com` → `gmail.com`.
+- **Identity block canonical bypass fix** — Blocked users can no longer bypass identity blocks by signing up with a plus-addressed variant. Canonical forms cached for zero-DB-hit enforcement.
+- **Canonical email in admin UI** — Admin user detail page shows canonical email when it differs from the raw address, so admins can see through plus/dot tricks.
+- **Device fingerprint resilience** — Each fingerprint component now collected independently so one failure doesn't kill the entire POST. Throttled fallback POST when hashing fails entirely. User-Agent stored server-side as a always-available component.
+
+### Changed
+- **Duplicate finder uses canonical email** — `DuplicateUserFinderService` now groups by `canonical_email` instead of raw email prefix, catching plus/dot variants with medium-high confidence.
+- **Signup paths use canonical lookup** — Registration, application, OAuth, and homepage email capture now detect existing users by canonical email. Login paths (magic links, password reset) intentionally keep exact match.
+
+### Fixed
+- **9 pre-existing duplicate accounts resolved** — Migration backfill detected and merged 9 collision groups (mostly empty shell accounts created via plus-addressing).
+- **AccountMergeService canonical handling** — Merge service now includes `canonical_email` in direct inserts and handles canonical conflicts during linked email transfers.
+
 ## [1.29.9.0] - 2026-04-09
 
 ### Fixed
