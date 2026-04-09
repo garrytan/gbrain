@@ -1,8 +1,9 @@
 class PostGenerationService
   include PostGenerationCore
 
-  def initialize(content_bundle, llm: nil, processing_run: nil, thinking_mode: :standard)
+  def initialize(content_bundle, llm: nil, processing_run: nil, thinking_mode: :standard, newsroom: nil)
     @bundle = content_bundle
+    @newsroom = newsroom || Current.newsroom || derive_newsroom_from_bundle(content_bundle)
     @thinking_mode = thinking_mode
     model = thinking_mode == :max_thinking ? AnthropicAdapter::MODEL_OPUS : AnthropicAdapter::MODEL_SONNET
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: model))
@@ -28,6 +29,7 @@ class PostGenerationService
         post = Post.create!(
           content_bundle: @bundle,
           author: author,
+          newsroom: @newsroom,
           title: draft_title,
           status: :draft,
           generation_status: :generating,
@@ -169,5 +171,14 @@ class PostGenerationService
     return nil if x_account.writer.present? # has a linked User — use normal byline
 
     x_account.display_name.presence || "@#{x_account.username}"
+  end
+
+  def derive_newsroom_from_bundle(bundle)
+    # Try the channel's newsroom (channels belong_to :newsroom since multi-tenancy)
+    channel_newsroom = bundle.root_content_source&.channels&.where&.not(newsroom_id: nil)&.pick(:newsroom_id)
+    return Newsroom.find(channel_newsroom) if channel_newsroom
+
+    # Last resort: existing post on this bundle (regeneration case)
+    bundle.post&.newsroom
   end
 end

@@ -28,6 +28,12 @@ class Newsroom < ApplicationRecord
   validates :slug, presence: true, uniqueness: true
   validates :outlet_module, presence: true, uniqueness: true
 
+  # The default newsroom used when no Current.newsroom is set
+  # (background jobs, tests, console). Single-tenant transitional.
+  def self.default
+    find_by(slug: "garrys-list")
+  end
+
   # URL param uses slug for friendly URLs like /newsroom/garrys-list/posts
   def to_param
     slug

@@ -241,7 +241,10 @@ class Post < ApplicationRecord
     where.not(featured_content_media_id: nil)
   }
 
-  # Default to GL newsroom if none set
+
+  # Transitional: default to Current.newsroom so callers without explicit
+  # newsroom (tests, legacy jobs) don't hit the NOT NULL constraint.
+  # Remove once every Post.create!/new site passes newsroom: explicitly.
   before_validation :set_default_newsroom, on: :create
 
   # Auto-classify manual posts (without content_bundle) into channels via LLM
@@ -737,9 +740,6 @@ class Post < ApplicationRecord
     end
   end
 
-  def set_default_newsroom
-    self.newsroom ||= Current.newsroom || Newsroom.find_by(slug: "garrys-list")
-  end
 
   def sync_article_idea_status
     return unless article_idea
@@ -842,5 +842,9 @@ class Post < ApplicationRecord
 
   def capture_old_slug_for_cache
     @old_slug_for_cache = slug
+  end
+
+  def set_default_newsroom
+    self.newsroom ||= Current.newsroom || Newsroom.default
   end
 end

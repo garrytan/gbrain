@@ -57,7 +57,7 @@ class Admin::StoriesController < Admin::BaseController
   end
 
   def create
-    @story = Story.new(story_params.merge(status: "draft"))
+    @story = Story.new(story_params.merge(status: "draft", newsroom: Current.newsroom))
     if @story.save
       mark_admin_edited!
       redirect_to admin_story_path(@story), notice: "Story created."
