@@ -31,17 +31,23 @@ SolidQueue.on_start do
       &.pool || 5
 
     queue_config = Rails.application.config_for(:queue)
-    # With multiple processes, each forked process gets its own pool.
-    # Check that pool >= max threads for any single worker (not total across all workers).
-    max_threads_per_worker = Array(queue_config[:workers]).map { |w| w[:threads] || 1 }.max || 1
+    # Async workers share a single DB connection (fibers release between queries on Rails 7.2+).
+    # Thread workers need 1 connection per thread. Check pool >= max needed for any single worker.
+    max_connections_per_worker = Array(queue_config[:workers]).map { |w|
+      if w[:execution_mode]&.to_s&.in?(%w[async fiber])
+        1 # async fibers share one connection
+      else
+        w[:threads] || w[:capacity] || 1
+      end
+    }.max || 1
 
-    if queue_pool < max_threads_per_worker
+    if queue_pool < max_connections_per_worker
       Rails.logger.error(
-        "[SolidQueue] FATAL: Queue DB pool (#{queue_pool}) < max worker threads (#{max_threads_per_worker}). " \
-        "Workers will crash-loop. Increase pool in database.yml or reduce threads in queue.yml."
+        "[SolidQueue] FATAL: Queue DB pool (#{queue_pool}) < max worker connections (#{max_connections_per_worker}). " \
+        "Workers will crash-loop. Increase pool in database.yml or reduce capacity in queue.yml."
       )
     else
-      Rails.logger.info "[SolidQueue] Pool check OK: pool=#{queue_pool} >= max_threads=#{max_threads_per_worker}"
+      Rails.logger.info "[SolidQueue] Pool check OK: pool=#{queue_pool} >= max_connections=#{max_connections_per_worker}"
     end
   rescue => e
     Rails.logger.warn "[SolidQueue] Pool validation skipped: #{e.message}"

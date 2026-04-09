@@ -23,12 +23,14 @@ default: &default
         - realtime
         - user_time_sensitive_and_site_critical  # transitional — drop after deploy quiesces
         - high                                    # transitional — drop after deploy quiesces
-      threads: 5
+      execution_mode: async
+      capacity: 5
       processes: 1
       polling_interval: 0.1
     - queues: "*"
-      threads: 16
-      processes: 2    # 2×16 = 32 in-flight, half blast radius per OOM, two GVL slots
+      execution_mode: async
+      capacity: 32
+      processes: 1          # single process — fibers don't contend on the GVL
       polling_interval: 0.5
 
 development:
@@ -53,25 +55,15 @@ staging:
         - realtime
         - user_time_sensitive_and_site_critical  # transitional — drop after deploy quiesces
         - high                                    # transitional — drop after deploy quiesces
-      threads: 1
+      execution_mode: async
+      capacity: 1
       processes: 1
       polling_interval: 0.1
     - queues: "*"
-      threads: 2
+      execution_mode: async
+      capacity: 2
       processes: 1
       polling_interval: 0.5
 
 production:
   <<: *default
-  workers:
-    - queues:
-        - realtime
-        - user_time_sensitive_and_site_critical  # transitional — drop after deploy quiesces
-        - high                                    # transitional — drop after deploy quiesces
-      threads: 5
-      processes: 1
-      polling_interval: 0.1
-    - queues: "*"
-      threads: 16
-      processes: 2    # 2×16 = 32 in-flight, half blast radius per OOM, two GVL slots
-      polling_interval: 0.5

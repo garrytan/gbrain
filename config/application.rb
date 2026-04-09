@@ -11,6 +11,11 @@ module Garryslist
     # Initialize configuration defaults for originally generated Rails version.
     config.load_defaults 8.1
 
+    # Fiber-scoped execution state required for SolidQueue async worker mode.
+    # Fibers release DB connections between queries, reducing pool usage from
+    # 1-per-thread to 1-per-worker.
+    config.active_support.isolation_level = :fiber
+
     # Please, add to the `ignore` list any other `lib` subdirectories that do
     # not contain `.rb` files, or that should not be reloaded or eager loaded.
     # Common ones are `templates`, `generators`, or `middleware`, for example.
