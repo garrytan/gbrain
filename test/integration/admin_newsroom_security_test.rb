@@ -239,6 +239,51 @@ class AdminNewsroomSecurityTest < ActionDispatch::IntegrationTest
     assert_response :not_found
   end
 
+  # ── Symmetric isolation: Current.newsroom resolves from hostname ──
+  #
+  # The reverse direction of Bug 1: with the request host set to
+  # rootaccess.com, ApplicationController#set_current_outlet sets
+  # Current.newsroom = RA, so /admin/posts/<gl_post_id> must 404.
+  # Without this test, we only prove GL → RA denial; the inverse path
+  # is uncovered.
+
+  test "from RA hostname, cannot view a GL post via /admin" do
+    host! "rootaccess.com"
+    sign_in_as @admin
+    get edit_admin_post_path(@gl_post)
+    assert_response :not_found
+  end
+
+  test "from RA hostname, cannot update a GL post via /admin" do
+    host! "rootaccess.com"
+    sign_in_as @admin
+    patch admin_post_path(@gl_post), params: { post: { title: "Hacked" } }
+    assert_response :not_found
+    assert_equal "GL Security Test Post", @gl_post.reload.title
+  end
+
+  # ── /newsrooms/:slug isolation ────────────────────────────────────
+  #
+  # Newsrooms::BaseController#set_newsroom_from_slug overrides
+  # Current.newsroom from params[:newsroom_slug]. posts_scope must
+  # then deny cross-newsroom access regardless of which hostname the
+  # request came in on.
+
+  test "/newsrooms/garrys-list cannot reach an RA post by id" do
+    get newsrooms_post_path("garrys-list", @ra_post)
+    assert_response :not_found
+  end
+
+  test "/newsrooms/root-access cannot reach a GL post by id" do
+    get newsrooms_post_path("root-access", @gl_post)
+    assert_response :not_found
+  end
+
+  test "/newsrooms/<unknown-slug> 404s" do
+    get newsrooms_root_path("does-not-exist")
+    assert_response :not_found
+  end
+
   private
 
   def sign_in_as(user)
