@@ -59,7 +59,7 @@ module Newsrooms
           working_draft: @conversation.working_draft
         }
 
-        render layout: false
+        render "admin/posts/writer_chat", layout: false
       end
 
       def create

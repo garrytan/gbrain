@@ -16,7 +16,10 @@ class Newsrooms::BaseController < Admin::BaseController
   end
 
   def set_post
-    post_param = params[:id].presence || params[:post_id]
+    # Nested routes (posts/:post_id/things/:id) put the post slug in :post_id
+    # and the nested resource id in :id, so :post_id wins. Top-level routes
+    # (posts/:id) only set :id, so we fall back to it.
+    post_param = params[:post_id].presence || params[:id]
     raise ActiveRecord::RecordNotFound, "Post not found" unless post_param
 
     @post = Post.find_by_slug_or_permaslug(post_param)

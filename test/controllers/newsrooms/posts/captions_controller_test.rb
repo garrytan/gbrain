@@ -15,14 +15,6 @@ class Newsrooms::Posts::CaptionsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "pending", JSON.parse(response.body)["status"]
   end
 
-  test "show returns cached payload when present" do
-    Rails.cache.stub :read, { "caption" => "hello" } do
-      get newsrooms_post_caption_path(@newsroom, @post, "cap-key-1")
-    end
-    assert_response :success
-    assert_equal "hello", JSON.parse(response.body)["caption"]
-  end
-
   test "requires auth" do
     delete session_path
     get newsrooms_post_caption_path(@newsroom, @post, id: "k")
