@@ -15,6 +15,7 @@ class DigestGenerationService
   # fallback is never hit again.
   def self.default_period_start(period_end = Time.current, frequency: "daily")
     big_run_scope = DigestRun.where("sent_count >= ?", 100)
+      .where(deleted_at: nil)
       .where.not(period_end: nil)
       .order(period_end: :desc)
 

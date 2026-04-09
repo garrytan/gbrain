@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.8.1] - 2026-04-08
+
+### Fixed
+- **Archived digest runs now excluded from period calculation and dedup** — A bad send (e.g. blank emails) that gets archived no longer poisons the period window for subsequent runs. Previously, archiving a run still left it as the anchor for `default_period_start`, giving new runs a 24-hour article window instead of a full week. Also excludes archived runs from `previously_sent_post_ids` and `build_previous_subjects`.
+
+### Changed
+- **Post catalog sorted by relevance** — Posts in the digest prompt are now sorted by per-user relevance score (from ContentRelevanceService) so the LLM sees each user's most relevant articles first.
+
 ## [1.29.8.0] - 2026-04-08
 
 ### Added

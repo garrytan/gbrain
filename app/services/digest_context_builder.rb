@@ -129,11 +129,13 @@ class DigestContextBuilder
   # Passed to the LLM so it avoids repeating the same lead story.
   def build_previous_subjects
     @user.digest_emails
+      .joins(:digest_run)
       .where(status: "sent")
-      .where("sent_at > ?", 14.days.ago)
-      .order(sent_at: :desc)
+      .where("user_emails.sent_at > ?", 14.days.ago)
+      .where(digest_runs: { deleted_at: nil })
+      .order("user_emails.sent_at DESC")
       .limit(5)
-      .pluck(:generated_subject, :sent_at)
+      .pluck(:generated_subject, "user_emails.sent_at")
       .map { |subject, date| { subject: subject, date: date&.strftime("%b %d") } }
       .reject { |h| h[:subject].blank? || h[:date].blank? }
   end
@@ -151,7 +153,7 @@ class DigestContextBuilder
 
     relevance_scores = compute_relevance_scores
 
-    @post_catalog.filter_map do |post_data|
+    enriched = @post_catalog.filter_map do |post_data|
       post_data = post_data.dup
       post_id = post_data[:id] || post_data["id"]
 
@@ -167,6 +169,10 @@ class DigestContextBuilder
       post_data[:relevance_score] = relevance_scores[post_id] if relevance_scores[post_id]
       post_data
     end
+
+    # Sort by relevance so the LLM sees each user's most relevant articles first.
+    # Posts without a relevance score go to the end in original catalog order.
+    enriched.sort_by { |p| -(p[:relevance_score] || 0) }
   end
 
   # Use ContentRelevanceService to compute per-post relevance scores
@@ -198,12 +204,15 @@ class DigestContextBuilder
   end
 
   # Post IDs already emailed to this user in recent digests (7-day lookback).
-  # Covers both daily and weekly cadences.
+  # Covers both daily and weekly cadences. Excludes archived runs so that
+  # archiving a bad run (e.g. blank sends) removes its dedup effect.
   def previously_sent_post_ids
     @_previously_sent_post_ids ||= begin
       recent = @user.digest_emails
+        .joins(:digest_run)
         .where(status: "sent")
-        .where("sent_at > ?", 7.days.ago)
+        .where("user_emails.sent_at > ?", 7.days.ago)
+        .where(digest_runs: { deleted_at: nil })
 
       ids = Set.new
       recent.pluck(:post_data).each do |post_data|
