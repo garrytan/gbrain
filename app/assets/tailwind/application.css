@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@source "../../content/**/*.*";
 
 @source "../../views";
 @source "../../helpers";

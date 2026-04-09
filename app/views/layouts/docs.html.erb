@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title><%= current_page&.data&.fetch("title", "Docs") %> - Admin Docs</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <%= csrf_meta_tags %>
+    <%= csp_meta_tag %>
+
+    <link rel="icon" href="/icon.png" type="image/png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;1,9..144,400&family=Source+Sans+3:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+    <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
+    <%= stylesheet_link_tag "docs", "data-turbo-track": "reload" %>
+  </head>
+
+  <body class="docs-page">
+    <header class="docs-header">
+      <div class="docs-brand">
+        Garry's List <span>Admin Docs</span>
+      </div>
+      <a href="<%= admin_root_path %>">Back to Admin</a>
+    </header>
+
+    <div class="docs-layout">
+      <nav class="docs-sidebar">
+        <h3>Getting Started</h3>
+        <a href="<%= admin_docs_root_path %>" class="<%= current_page&.request_path == '/' ? 'active' : '' %>">Overview</a>
+
+        <%
+          top_pages = site.resources.glob("*.html*").reject { |p| p.request_path == "/index" || p.data["section"].blank? }
+          grouped = top_pages.group_by { |p| p.data["section"] }
+          section_order = ["Content", "Community", "System"]
+        %>
+        <% section_order.each do |section| %>
+          <% pages = (grouped[section] || []).sort_by { |p| [p.data.fetch("section_order", 99).to_i, p.data["title"].to_s] } %>
+          <% next if pages.empty? %>
+          <h3><%= section %></h3>
+          <% pages.each do |page| %>
+            <% slug = File.basename(page.request_path) %>
+            <% is_active = current_page&.request_path == page.request_path %>
+            <% sub_pages = site.resources.glob("#{slug}/*.html*").sort_by { |s| s.data.fetch("section_order", 99).to_i } %>
+            <% in_section = sub_pages.any? && current_page&.request_path&.start_with?("/#{slug}/") %>
+            <a href="<%= admin_doc_path(resource_path: page.request_path.delete_prefix("/")) %>" class="<%= is_active ? 'active' : '' %>">
+              <%= page.data.fetch("title", slug.titleize) %>
+            </a>
+            <% if sub_pages.any? && (is_active || in_section) %>
+              <div class="docs-subnav">
+                <% sub_pages.each do |sub| %>
+                  <a href="<%= admin_doc_path(resource_path: sub.request_path.delete_prefix("/")) %>" class="<%= current_page&.request_path == sub.request_path ? 'active' : '' %>">
+                    <%= sub.data.fetch("title", File.basename(sub.request_path).titleize) %>
+                  </a>
+                <% end %>
+              </div>
+            <% end %>
+          <% end %>
+        <% end %>
+      </nav>
+
+      <div class="docs-container">
+        <article class="prose">
+          <%= yield %>
+        </article>
+      </div>
+    </div>
+  </body>
+</html>

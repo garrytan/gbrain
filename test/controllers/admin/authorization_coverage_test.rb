@@ -35,6 +35,7 @@ class AdminAuthorizationCoverageTest < ActiveSupport::TestCase
     Admin::DeliverabilityController
     Admin::DeviceBlocksController
     Admin::DigestsController
+    Admin::DocsController
     Admin::DuplicatesController
     Admin::ElectionsController
     Admin::EmailRunsController
