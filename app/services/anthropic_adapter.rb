@@ -163,6 +163,7 @@ class AnthropicAdapter
     Rails.logger.debug("AnthropicAdapter request - model: #{params[:model]}, messages: #{params[:messages].length}, has_tools: #{params[:tools].present?}")
 
     begin
+      release_database_connection
       create_opts = { request_options: { timeout: request_timeout(params) } }
       response = @client.messages.create(**params, **create_opts)
     rescue Anthropic::Errors::APITimeoutError => e
@@ -254,6 +255,7 @@ class AnthropicAdapter
       in_thinking_block = false
       metadata = { model: @model }
 
+      release_database_connection
       stream = @client.messages.stream(**params, request_options: { timeout: timeout })
       stream.each do |event|
         case event.type
@@ -416,6 +418,14 @@ class AnthropicAdapter
       end
       result
     end
+  end
+
+  # Release the AR connection before blocking on LLM I/O. Fibers hold a
+  # connection lease until explicitly released — without this, concurrent
+  # fibers each pin a connection for 30-90s of pure HTTP wait, exhausting
+  # the pool. AR auto-checkouts on the next query after we resume.
+  def release_database_connection
+    ActiveRecord::Base.connection_pool.release_connection
   end
 
   def request_timeout(params)
