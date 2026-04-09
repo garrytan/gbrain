@@ -85,40 +85,6 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_includes data.keys, "complete"
     assert_includes data.keys, "generation_started_at"
     assert_includes data.keys, "last_email_completed_at"
-    assert_includes data.keys, "swept_count"
-    assert_equal 0, data["swept_count"]
-  end
-
-  test "generation_status sweeps stale generating emails" do
-    run = digest_runs(:generating_run)
-    run.update!(total_count: 3, generated_count: 1, skipped_count: 0)
-
-    email = user_emails(:pending_email)
-    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
-
-    get generation_status_admin_digest_path(run), as: :json
-    assert_response :success
-    data = JSON.parse(response.body)
-
-    assert_equal 1, data["swept_count"]
-    assert_equal "generating", data["status"]  # one more pending email remains
-    email.reload
-    assert_equal "failed", email.status
-  end
-
-  test "generation_status sweep transitions run to ready_for_review" do
-    run = digest_runs(:generating_run)
-    run.update!(total_count: 1, generated_count: 0, skipped_count: 0)
-
-    email = user_emails(:pending_email)
-    email.update!(status: "generating", digest_run_id: run.id, updated_at: 16.minutes.ago)
-
-    get generation_status_admin_digest_path(run), as: :json
-    assert_response :success
-    data = JSON.parse(response.body)
-
-    assert_equal "ready_for_review", data["status"]
-    assert_equal 1, data["swept_count"]
   end
 
   # ============================================
@@ -321,6 +287,34 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal({}, email.post_data)
   end
 
+
+  test "regenerate with scope failed only resets failed emails" do
+    run = digest_runs(:ready_for_review_run)
+    generated_email = run.digest_emails.first
+    failed_email = run.digest_emails.last
+
+    generated_email.update!(status: "generated", generated_subject: "Good subject", generated_body: "Good body")
+    failed_email.update!(status: "failed", error_message: "Timed out after 2 minutes")
+
+    assert_enqueued_with(job: UserEmailGenerationJob) do
+      post regenerate_admin_digest_path(run), params: { scope: "failed" }, as: :json
+    end
+
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "generating", data["status"]
+    assert_equal 1, data["regenerating"]
+
+    # Failed email was reset
+    failed_email.reload
+    assert_equal "pending", failed_email.status
+    assert_nil failed_email.error_message
+
+    # Generated email was NOT touched
+    generated_email.reload
+    assert_equal "generated", generated_email.status
+    assert_equal "Good subject", generated_email.generated_subject
+  end
 
   test "create with custom period dates" do
     stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")

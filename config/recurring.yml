@@ -87,10 +87,6 @@ production: &production_jobs
     class: ScheduledThreadPostJob
     schedule: every 5 minutes
 
-  # Stuck email detection - recover emails/runs stuck in "sending" (defensive cron)
-  stuck_email_recovery:
-    class: StuckEmailRecoveryJob
-    schedule: every 5 minutes
 
   # Stale processing run cleanup - recover stuck jobs every 15 minutes
   stale_run_cleanup:

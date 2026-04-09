@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.11.0] - 2026-04-09
+
+### Added
+- **"Failed only" regenerate option** — New radio button in the digest regenerate modal lets admins retry just the failed emails without touching successful generations. Shows the exact count of failures. Hidden when there are no failures.
+
+### Removed
+- **StuckEmailDetector + stale sweep** — Removed the automated recovery system that bulk-failed emails during normal slow processing (caused 3,700+ false failures on every large digest run). The `UserEmailGenerationJob` 90-second timeout + manual "Failed only" regenerate now handle all failure recovery. Sending-stuck detection and auto-archive also removed for simplicity.
+- **Swept count UI** — Removed the "Recovered N stuck emails" notification from the generation progress bar (no longer applicable).
+
+### Changed
+- **"May be stuck" message updated** — No longer promises auto-recovery; directs admins to regenerate failed emails instead.
+
 ## [1.29.10.0] - 2026-04-08
 
 ### Added

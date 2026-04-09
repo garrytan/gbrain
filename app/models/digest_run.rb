@@ -88,56 +88,6 @@ class DigestRun < ApplicationRecord
     end
   end
 
-  # Sweep UserEmails stuck in "generating" for this run and update counters.
-  # Called inline from the generation_status polling endpoint so the admin
-  # sees recovery without waiting for the StuckEmailRecoveryJob cron.
-  #
-  # Uses atomic WHERE to prevent TOCTOU race: if the job completes between
-  # detection and update, the WHERE clause won't match and we skip it.
-  #
-  # Returns the number of emails swept (used in tests and logging).
-  STALE_EMAIL_THRESHOLD = 2.minutes
-
-  def sweep_stale_generating_emails!
-    return 0 unless status == "generating"
-
-    stale = user_emails.where(status: "generating")
-                       .where("updated_at < ?", STALE_EMAIL_THRESHOLD.ago)
-
-    swept = 0
-    stale.find_each do |email|
-      # Transaction ensures update_all + increment_counter are atomic.
-      # Without this, a crash between the two leaves a "failed" email with
-      # no failed_count increment, permanently stranding the run.
-      DigestRun.transaction do
-        rows = UserEmail.where(id: email.id, status: "generating")
-                        .update_all(
-                          status: "failed",
-                          failed_stage: "generation",
-                          updated_at: Time.current,
-                          error_message: "Timed out after #{STALE_EMAIL_THRESHOLD.inspect} — auto-recovered by polling sweep."
-                        )
-        next unless rows > 0
-
-        # Increment failed_count so generation_complete? can detect all emails are done.
-        DigestRun.where(id: id).update_all("failed_count = failed_count + 1")
-        swept += 1
-        Rails.logger.warn("[DigestStaleSweep] Marked UserEmail ##{email.id} as failed for DigestRun ##{id}")
-      end
-    end
-
-    # Always check completion — even when swept == 0 — so that a prior sweep
-    # whose mark_ready_for_review! failed (transient DB error) can self-heal
-    # on the next poll instead of leaving the run stuck in "generating".
-    reload
-    if generation_complete? && status == "generating"
-      Rails.logger.info("[DigestStaleSweep] DigestRun ##{id} now complete, transitioning to ready_for_review")
-      mark_ready_for_review!
-    end
-
-    swept
-  end
-
   # Override BatchRunLifecycle#mark_failed! to use dedicated error_message column
   # instead of clobbering special_instructions.
   # When no explicit error is given, aggregates the most common child email error.

@@ -276,7 +276,6 @@ test.describe('Digest Admin - Generation progress', () => {
           complete: false,
           generation_started_at: new Date(Date.now() - 60_000).toISOString(),
           last_email_completed_at: new Date().toISOString(),
-          swept_count: 0,
         }),
       });
     });
@@ -305,7 +304,6 @@ test.describe('Digest Admin - Generation progress', () => {
           complete: false,
           generation_started_at: new Date(Date.now() - 300_000).toISOString(),
           last_email_completed_at: new Date(Date.now() - 200_000).toISOString(), // 3+ min ago
-          swept_count: 0,
         }),
       });
     });
@@ -316,31 +314,6 @@ test.describe('Digest Admin - Generation progress', () => {
     await expect(rv.getByText(/may be stuck/)).toBeVisible({ timeout: 10000 });
   });
 
-  test('shows swept recovery notification', async ({ page }) => {
-    await page.route('**/admin/digests/*/generation_status.json', async (route) => {
-      await route.fulfill({
-        contentType: 'application/json',
-        body: JSON.stringify({
-          status: 'generating',
-          total_count: 10,
-          generated_count: 5,
-          skipped_count: 3,
-          approved_count: 0,
-          sent_count: 0,
-          progress: 80.0,
-          complete: false,
-          generation_started_at: new Date(Date.now() - 120_000).toISOString(),
-          last_email_completed_at: new Date().toISOString(),
-          swept_count: 3,
-        }),
-      });
-    });
-
-    await navigateToGeneratingRun(page);
-    const rv = reviewer(page);
-
-    await expect(rv.getByText(/Recovered 3 stuck emails/)).toBeVisible({ timeout: 10000 });
-  });
 });
 
 // ─── Generate Modal ────────────────────────────────────────────

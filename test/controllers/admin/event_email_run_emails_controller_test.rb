@@ -209,7 +209,7 @@ class Admin::EventEmailRunEmailsControllerTest < ActionDispatch::IntegrationTest
   test "regenerate works on failed email" do
     @email_generated.update!(
       status: "failed",
-      error_message: "Stuck in generating for >15 minutes (auto-recovered)",
+      error_message: "LLM generation timed out",
       generated_subject: nil,
       generated_body: nil
     )
@@ -232,7 +232,7 @@ class Admin::EventEmailRunEmailsControllerTest < ActionDispatch::IntegrationTest
   test "skip works on failed email and clears error_message" do
     @email_generated.update!(
       status: "failed",
-      error_message: "Stuck in generating for >15 minutes (auto-recovered)"
+      error_message: "LLM generation timed out"
     )
 
     post skip_admin_event_email_run_email_path(@event, @run, @email_generated), as: :json

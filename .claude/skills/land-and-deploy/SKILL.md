@@ -1,1 +1,1 @@
-/Users/garrytan/conductor/workspaces/garryslist/almaty/.claude/skills/gstack/land-and-deploy/SKILL.md
+/Users/jmerc/Documents/gl-workspace/garryslist-1/.claude/skills/gstack/land-and-deploy/SKILL.md

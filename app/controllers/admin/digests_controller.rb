@@ -42,22 +42,6 @@ class Admin::DigestsController < Admin::BaseController
   end
 
   def generation_status
-    @digest_run.sweep_stale_generating_emails! unless @digest_run.status == "paused"
-
-    # Cumulative swept count (not per-poll) so the client can set directly
-    # without accumulation — prevents double-counting on retried polls.
-    # Matches both inline sweep ("auto-recovered by polling sweep") and
-    # cron safety net ("auto-recovered") error messages.
-    # Filter in Ruby to avoid leading-wildcard LIKE on the hot polling path.
-    total_swept = if @digest_run.generation_started_at
-      @digest_run.user_emails
-        .where(status: "failed")
-        .where("updated_at >= ?", @digest_run.generation_started_at)
-        .select { |e| e.error_message&.include?("auto-recovered") }.size
-    else
-      0
-    end
-
     render json: {
       status: @digest_run.status,
       total_count: @digest_run.total_count,
@@ -72,7 +56,6 @@ class Admin::DigestsController < Admin::BaseController
       last_email_completed_at: @digest_run.user_emails
         .where(status: %w[generated skipped failed])
         .maximum(:updated_at)&.iso8601,
-      swept_count: total_swept,
       paused: @digest_run.status == "paused"
     }
   end

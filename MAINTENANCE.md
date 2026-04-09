@@ -102,8 +102,7 @@ validation in `config/initializers/solid_queue.rb` now catches this and logs a F
 Someone set `LOW_CONCURRENCY=20` in `fly.toml`. Math: 3 + 20 = 23 threads > 20 pool.
 SolidQueue refused to start. Both worker machines crash-looped. Every job on the `:low`
 queue stopped processing: welcome emails, outreach emails, follow-up extraction, digests,
-news scans, X sync, backups. The StuckEmailRecoveryJob (which detects stuck emails) was
-itself on the `:low` queue, so the safety net was also dead. No alerting existed for
+news scans, X sync, backups (the automated recovery job was also on `:low`, so it was dead too). No alerting existed for
 worker health, so nobody noticed until membership applicants stopped getting emails.
 Fix: lowered to 17 (PR #792). Added pool validation initializer. Added ProcessFollowUpsJob
 to `recurring.yml` (was never a cron job, discovered during incident investigation).

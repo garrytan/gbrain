@@ -1822,7 +1822,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     @membership.update!(membership_version: Membership::VERSION_CONVERSATIONAL)
     failed_email = UserEmail.create!(
       user: @user, email_type: "outreach", outreach_step: "step_1",
-      status: "failed", error_message: "Stuck in generating (auto-recovered)"
+      status: "failed", error_message: "LLM generation timed out"
     )
 
     assert_enqueued_with(job: OutreachEmailGenerationJob, args: [@user.id, { step: "step_1" }]) do

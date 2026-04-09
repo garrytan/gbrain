@@ -36,7 +36,6 @@ interface DigestRun {
   generation_completed_at: string | null;
   sent_at: string | null;
   last_email_completed_at?: string | null;
-  swept_count?: number;
   writing_voice_name?: string | null;
 }
 
@@ -397,17 +396,19 @@ function ArticleSelectionPanel({ postData, personalReferences }: {
   );
 }
 
-function BulkRegenerateModal({ open, onClose, regenerateUrl, csrfToken, onSuccess }: {
+function BulkRegenerateModal({ open, onClose, regenerateUrl, csrfToken, onSuccess, failedCount }: {
   open: boolean;
   onClose: () => void;
   regenerateUrl: string;
   csrfToken: string;
   onSuccess: () => void;
+  failedCount: number;
 }) {
-  const [scope, setScope] = useState<'all' | 'generated' | 'generated_plus_n'>('generated');
+  const [scope, setScope] = useState<'all' | 'generated' | 'generated_plus_n' | 'failed'>('generated');
   const [additionalCount, setAdditionalCount] = useState(50);
   const [instructions, setInstructions] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
@@ -415,10 +416,16 @@ function BulkRegenerateModal({ open, onClose, regenerateUrl, csrfToken, onSucces
     return () => { if (textareaRef.current) autosize.destroy(textareaRef.current); };
   }, [open]);
 
+  // Reset scope if 'failed' is selected but no failures remain
+  useEffect(() => {
+    if (scope === 'failed' && failedCount === 0) setScope('generated');
+  }, [failedCount, scope]);
+
   if (!open) return null;
 
   const handleSubmit = async () => {
     setSubmitting(true);
+    setError(null);
     try {
       const body: Record<string, string | number> = { scope };
       if (instructions.trim()) body.special_instructions = instructions;
@@ -427,7 +434,7 @@ function BulkRegenerateModal({ open, onClose, regenerateUrl, csrfToken, onSucces
       onSuccess();
       onClose();
     } catch {
-      // Error handling — modal stays open
+      setError('Regeneration failed. Please try again.');
     } finally {
       setSubmitting(false);
     }
@@ -452,6 +459,12 @@ function BulkRegenerateModal({ open, onClose, regenerateUrl, csrfToken, onSucces
             <input type="radio" name="regen-scope" checked={scope === 'generated'} onChange={() => setScope('generated')} />
             Already generated — only generated/approved/skipped/failed
           </label>
+          {failedCount > 0 && (
+            <label className="flex items-center gap-2 mb-1.5 text-[13px] cursor-pointer">
+              <input type="radio" name="regen-scope" checked={scope === 'failed'} onChange={() => setScope('failed')} />
+              Failed only — retry {failedCount.toLocaleString()} failed {failedCount === 1 ? 'email' : 'emails'}
+            </label>
+          )}
           <label className="flex items-center gap-2 text-[13px] cursor-pointer">
             <input type="radio" name="regen-scope" checked={scope === 'generated_plus_n'} onChange={() => setScope('generated_plus_n')} />
             Generated and
@@ -480,6 +493,8 @@ function BulkRegenerateModal({ open, onClose, regenerateUrl, csrfToken, onSucces
             className="w-full p-2 border border-gray-300 rounded text-[13px] resize-none min-h-[60px] box-border"
           />
         </div>
+
+        {error && <div className="text-[13px] text-red-600 mb-2">{error}</div>}
 
         <div className="flex justify-end gap-2">
           <button onClick={onClose} className="px-3 py-1.5 text-[13px] border border-gray-300 rounded bg-white cursor-pointer">
@@ -518,7 +533,6 @@ function GenerationProgress({ run, statusUrl, togglePauseUrl, csrfToken, onCompl
   const intervalRef = useRef<number | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [errorCount, setErrorCount] = useState(0);
-  const [totalSwept, setTotalSwept] = useState(0);
   const completionLog = useRef<{ completed: number; time: number }[]>([]);
   const prevCompletedRef = useRef(run.generated_count + run.skipped_count + (run.failed_count ?? 0));
 
@@ -554,7 +568,6 @@ function GenerationProgress({ run, statusUrl, togglePauseUrl, csrfToken, onCompl
         }
         setStatus(updated);
         setErrorCount(0);
-        if ((data.swept_count ?? 0) > 0) setTotalSwept(prev => Math.max(prev, data.swept_count));
         if (data.status !== 'generating') {
           if (intervalRef.current) clearInterval(intervalRef.current);
           onComplete(updated);
@@ -642,14 +655,9 @@ function GenerationProgress({ run, statusUrl, togglePauseUrl, csrfToken, onCompl
         {!isPaused && etaText && <span>{etaText}</span>}
         {isPaused && <span className="text-blue-600">Paused — jobs will resume when you click Resume</span>}
       </div>
-      {totalSwept > 0 && (
-        <div className="text-[13px] text-amber-700 mt-1">
-          Recovered {totalSwept} stuck email{totalSwept === 1 ? '' : 's'}.
-        </div>
-      )}
       {mayBeStuck && (
         <div className="text-[13px] text-amber-800 bg-amber-100 rounded px-2 py-1 mt-2">
-          No emails have completed in the last 3 minutes. Generation may be stuck — the system will auto-recover, or you can regenerate.
+          No emails have completed in the last 3 minutes. Generation may be stuck — try regenerating failed emails.
         </div>
       )}
       {errorCount >= 3 && (
@@ -1338,6 +1346,7 @@ function DigestReviewer({
         onClose={() => setRegenModalOpen(false)}
         regenerateUrl={regenerateUrl}
         csrfToken={csrfToken}
+        failedCount={run.failed_count ?? 0}
         onSuccess={() => {
           setRun(prev => ({ ...prev, status: 'generating' }));
           setRefreshKey(k => k + 1);
