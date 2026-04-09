@@ -1014,8 +1014,8 @@ CREATE TABLE public.digest_runs (
 -- Name: discovery_sources; Type: TABLE
 
 CREATE TABLE public.discovery_sources (
-    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY (ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying]))),
     CONSTRAINT chk_discovery_sources_status CHECK (((status)::text = ANY (ARRAY['active'::character varying, 'inactive'::character varying, 'error'::character varying]))),
+    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY (ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying]))),
     created_at timestamp(6) without time zone NOT NULL,
     id BIGSERIAL PRIMARY KEY,
     last_checked_at timestamp(6) without time zone,
@@ -1435,6 +1435,7 @@ CREATE TABLE public.link_clicks (
 -- Name: linked_emails; Type: TABLE
 
 CREATE TABLE public.linked_emails (
+    canonical_email character varying NOT NULL,
     created_at timestamp(6) without time zone NOT NULL,
     email character varying NOT NULL,
     id BIGSERIAL PRIMARY KEY,
@@ -2487,6 +2488,7 @@ CREATE TABLE public.users (
     admin boolean DEFAULT false NOT NULL,
     blocked_at timestamp(6) without time zone,
     blocked_by_id bigint,
+    canonical_email character varying NOT NULL,
     city character varying,
     comment_notifications boolean DEFAULT true NOT NULL,
     comments_require_approval boolean DEFAULT false NOT NULL,
@@ -3909,6 +3911,10 @@ CREATE INDEX index_link_clicks_on_user_id ON public.link_clicks USING btree (use
 
 CREATE INDEX index_link_clicks_on_user_id_and_created_at ON public.link_clicks USING btree (user_id, created_at);
 
+-- Name: index_linked_emails_on_canonical_email; Type: INDEX
+
+CREATE UNIQUE INDEX index_linked_emails_on_canonical_email ON public.linked_emails USING btree (canonical_email);
+
 -- Name: index_linked_emails_on_email; Type: INDEX
 
 CREATE UNIQUE INDEX index_linked_emails_on_email ON public.linked_emails USING btree (email);
@@ -4884,6 +4890,10 @@ CREATE INDEX index_user_replies_on_user_id ON public.user_replies USING btree (u
 -- Name: index_users_on_blocked; Type: INDEX
 
 CREATE INDEX index_users_on_blocked ON public.users USING btree (blocked_at) WHERE (blocked_at IS NOT NULL);
+
+-- Name: index_users_on_canonical_email; Type: INDEX
+
+CREATE UNIQUE INDEX index_users_on_canonical_email ON public.users USING btree (canonical_email);
 
 -- Name: index_users_on_email_address; Type: INDEX
 
@@ -6903,6 +6913,9 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260406214831')
 ,('20260407200000')
 ,('20260408042708')
+,('20260408070000')
+,('20260408070001')
+,('20260408070002')
 ,('20260408100000')
 ,('20260408120000')
 ,('20260408120001')

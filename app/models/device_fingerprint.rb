@@ -102,7 +102,7 @@ class DeviceFingerprint < ApplicationRecord
 
   # Hash only hardware-stable components for dedup. Volatile settings like
   # language are stored in components but excluded from the identity hash.
-  HASH_EXCLUDE_KEYS = %w[language].to_set
+  HASH_EXCLUDE_KEYS = %w[language user_agent].to_set
 
   def self.compute_hash(components)
     stable = components.reject { |k, _| HASH_EXCLUDE_KEYS.include?(k.to_s) }

@@ -181,14 +181,14 @@ class ApplicationsControllerTest < ActionDispatch::IntegrationTest
 
     # First, stub find_by to return nil (simulating the race window)
     # then let save raise RecordNotUnique (another request won the race)
-    User.stubs(:find_by).with(email_address: email).returns(nil).then.returns(User.new(email_address: email))
+    User.stubs(:find_by_email_or_canonical).with(email).returns(nil).then.returns(User.new(email_address: email))
 
     # Create the user that the "winning" request would have created
     winner = User.create!(email_address: email)
     winner.create_membership!(status: "draft")
 
-    # Unstub find_by so the RecordNotUnique rescue can find the existing user
-    User.unstub(:find_by)
+    # Unstub find_by_email_or_canonical so the RecordNotUnique rescue can find the existing user
+    User.unstub(:find_by_email_or_canonical)
 
     # Stub User.new.save to raise RecordNotUnique (simulating the losing request)
     User.any_instance.stubs(:save).raises(ActiveRecord::RecordNotUnique.new("duplicate key"))

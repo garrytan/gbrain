@@ -5,7 +5,7 @@ class RegistrationsController < ApplicationController
 
   def new
     if params[:email].present?
-      @user = User.find_by(email_address: params[:email].strip.downcase)
+      @user = User.find_by_email_or_canonical(params[:email])
       @user ||= User.new(email_address: params[:email])
       @completing_signup = @user.persisted? && @user.needs_password?
     else
@@ -16,7 +16,7 @@ class RegistrationsController < ApplicationController
 
   def create
     email = user_params[:email_address]&.strip&.downcase
-    @user = User.find_by(email_address: email) if email.present?
+    @user = User.find_by_email_or_canonical(email) if email.present?
 
     if @user&.needs_password?
       # Completing signup for existing email-only user (or discovered user)

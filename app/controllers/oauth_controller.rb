@@ -74,7 +74,7 @@ class OauthController < ApplicationController
       # Found via primary or linked OAuth identity
       Rails.logger.info("[OAuth] Login via #{user.provider == 'google' && user.uid == user_info['id'] ? 'primary' : 'linked'} Google identity for user ##{user.id}")
     else
-      is_new_user = !User.exists?(email_address: user_info["email"]&.strip&.downcase)
+      is_new_user = User.find_by_email_or_canonical(user_info["email"]).nil?
 
       user = User.find_or_create_from_oauth(
         provider: "google",
@@ -138,7 +138,9 @@ class OauthController < ApplicationController
     end
 
     # Check if the email is already taken
-    if LinkedEmail.exists?(email: google_email) || (User.exists?(email_address: google_email) && User.find_by(email_address: google_email).id != current_user.id)
+    canonical = User.canonicalize_email(google_email)
+    existing_owner = User.find_by_email_or_canonical(google_email)
+    if LinkedEmail.exists?(email: google_email) || LinkedEmail.exists?(canonical_email: canonical) || (existing_owner && existing_owner.id != current_user.id)
       redirect_to account_path, alert: "The email #{google_email} is already associated with another account."
       return
     end

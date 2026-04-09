@@ -49,14 +49,14 @@ class ContactDiscoveryServiceTest < ActiveSupport::TestCase
     result1 = ContactDiscoveryService.find_or_discover("race@example.com")
     assert result1.present?
 
-    # Simulate race: stub find_by to return nil first time, then find_by returns the user
-    User.stubs(:find_by).with(email_address: "race@example.com").returns(nil).then.returns(result1)
+    # Simulate race: stub find_by_email_or_canonical to return nil first time, then return the user
+    User.stubs(:find_by_email_or_canonical).with("race@example.com").returns(nil).then.returns(result1)
     User.stubs(:create!).raises(ActiveRecord::RecordNotUnique)
 
     result2 = ContactDiscoveryService.find_or_discover("race@example.com")
     assert_equal result1.id, result2.id
   ensure
-    User.unstub(:find_by)
+    User.unstub(:find_by_email_or_canonical)
     User.unstub(:create!)
   end
 

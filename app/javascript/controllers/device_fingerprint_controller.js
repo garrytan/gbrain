@@ -5,7 +5,7 @@ import { Controller } from "@hotwired/stimulus"
 //
 // Attached to <body> — runs on every page load.
 //
-// Components collected:
+// Components collected (each independently — one failure doesn't kill the rest):
 //   - Screen resolution, depth, pixel ratio
 //   - Canvas hash (SHA-256 of canvas data URL, unique per GPU/font rendering)
 //   - WebGL renderer/vendor
@@ -21,65 +21,83 @@ export default class extends Controller {
       try { localStorage.setItem("gl_device_id", deviceId) } catch {}
     }
 
-    // Collect fingerprint components
-    const components = await this.collectComponents()
-    const hash = await this.hashComponents(components)
-
-    // Only POST if fingerprint changed
     try {
-      const storedHash = localStorage.getItem("gl_fp_hash")
-      if (storedHash === hash) return
-    } catch {}
+      // Collect fingerprint components
+      const components = await this.collectComponents()
+      const hash = await this.hashComponents(components)
 
-    // POST fingerprint to server
-    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
-    if (!csrfToken) return
+      // Only POST if fingerprint changed
+      try {
+        const storedHash = localStorage.getItem("gl_fp_hash")
+        if (storedHash === hash && Object.keys(components).length > 0) return
+      } catch {}
 
-    try {
-      const response = await fetch("/device_fingerprints", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-CSRF-Token": csrfToken
-        },
-        body: JSON.stringify({ components })
-      })
+      // POST fingerprint to server
+      const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
+      if (!csrfToken) return
 
-      if (response.ok || response.status === 204) {
-        try { localStorage.setItem("gl_fp_hash", hash) } catch {}
+      try {
+        const response = await fetch("/device_fingerprints", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrfToken
+          },
+          body: JSON.stringify({ components })
+        })
+
+        if (response.ok || response.status === 204) {
+          try { localStorage.setItem("gl_fp_hash", hash) } catch {}
+        }
+      } catch {
+        // Silently fail — fingerprinting is non-critical
       }
     } catch {
-      // Silently fail — fingerprinting is non-critical
+      // Last resort: try posting partial/empty components, but throttle to avoid spam
+      // (if hashing fails, we have no localStorage dedup, so limit to once per hour)
+      try {
+        const lastFail = localStorage.getItem("gl_fp_failed")
+        if (lastFail && Date.now() - parseInt(lastFail) < 3600000) return
+        localStorage.setItem("gl_fp_failed", Date.now().toString())
+      } catch {}
+      try {
+        const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
+        if (csrfToken) {
+          await fetch("/device_fingerprints", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+            body: JSON.stringify({ components: {} })
+          })
+        }
+      } catch {}
     }
   }
 
   async collectComponents() {
     const components = {}
 
-    // Screen
-    components.screen = `${screen.width}x${screen.height}`
-    components.screenDepth = screen.colorDepth
-    components.pixelRatio = window.devicePixelRatio
+    // Each component wrapped independently — one failure doesn't kill the rest
+    try { components.screen = `${screen.width}x${screen.height}` } catch {}
+    try { components.screenDepth = screen.colorDepth } catch {}
+    try { components.pixelRatio = window.devicePixelRatio } catch {}
+    try { components.platform = navigator.platform } catch {}
+    try { components.hardwareConcurrency = navigator.hardwareConcurrency } catch {}
+    try { components.maxTouchPoints = navigator.maxTouchPoints } catch {}
+    try { components.language = navigator.language } catch {}
+    try { components.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone } catch {}
 
-    // Platform & hardware
-    components.platform = navigator.platform
-    components.hardwareConcurrency = navigator.hardwareConcurrency
-    components.maxTouchPoints = navigator.maxTouchPoints
-    components.language = navigator.language
-    components.timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
-
-    // Canvas fingerprint (SHA-256 of canvas data URL for high entropy)
-    components.canvas = await this.canvasHash()
-
-    // WebGL
-    const gl = this.getWebGLContext()
-    if (gl) {
-      const dbg = gl.getExtension("WEBGL_debug_renderer_info")
-      if (dbg) {
-        components.webglRenderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)
-        components.webglVendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL)
+    // High-entropy components — failures expected in some browsers
+    try { components.canvas = await this.canvasHash() } catch {}
+    try {
+      const gl = this.getWebGLContext()
+      if (gl) {
+        const dbg = gl.getExtension("WEBGL_debug_renderer_info")
+        if (dbg) {
+          components.webglRenderer = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL)
+          components.webglVendor = gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL)
+        }
       }
-    }
+    } catch {}
 
     return components
   }

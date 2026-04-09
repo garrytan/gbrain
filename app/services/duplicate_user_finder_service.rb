@@ -96,13 +96,15 @@ class DuplicateUserFinderService
 
     def find_by_email_prefix
       excluded = excluded_user_ids
+      # Group by canonical_email for more accurate dedup (handles plus/dot variants)
       groups = User.not_blocked
         .where(merged_at: nil)
-        .group(Arel.sql("SPLIT_PART(email_address, '@', 1)"))
+        .where.not(canonical_email: nil)
+        .group(:canonical_email)
         .having("COUNT(*) > 1")
-        .pluck(Arel.sql("SPLIT_PART(email_address, '@', 1)"), Arel.sql("ARRAY_AGG(id)"))
+        .pluck(:canonical_email, Arel.sql("ARRAY_AGG(id)"))
 
-      groups.filter_map do |prefix, user_ids|
+      groups.filter_map do |canonical, user_ids|
         clean_ids = user_ids - excluded
         next if clean_ids.size < 2
 
@@ -110,9 +112,9 @@ class DuplicateUserFinderService
 
         {
           signal: :email_prefix,
-          confidence: :low,
+          confidence: :medium_high,
           users: users,
-          detail: "Same email prefix: #{prefix}@..."
+          detail: "Same canonical email: #{canonical}"
         }
       end
     end
