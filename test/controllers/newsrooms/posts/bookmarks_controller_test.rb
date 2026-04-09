@@ -34,6 +34,21 @@ class Newsrooms::Posts::BookmarksControllerTest < ActionDispatch::IntegrationTes
     assert_redirected_to new_session_path
   end
 
+  # Multi-tenant isolation: an editor of newsroom A must not be able to
+  # bookmark/mutate a post that belongs to newsroom B by smuggling B's post
+  # slug into A's URL. set_post's posts_scope check should reject the lookup.
+  test "cannot bookmark a post from a different newsroom via current newsroom URL" do
+    delete session_path
+    other_newsroom = newsrooms(:root_access)
+    other_post = Post.create!(title: "Other Newsroom Post", status: "draft", visibility: "public",
+      author: users(:admin_user), newsroom: other_newsroom, display_date: Time.current)
+    sign_in_as(users(:regular_user)) # editor of garrys_list, NOT root_access
+
+    post newsrooms_post_bookmark_path(@newsroom, other_post), params: { body: "exfil" }
+    assert_response :not_found
+    refute other_post.reload.bookmarked_by?(users(:regular_user))
+  end
+
   private
 
   def sign_in_as(user)

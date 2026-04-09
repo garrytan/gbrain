@@ -1,6 +1,19 @@
 class Newsrooms::BaseController < Admin::BaseController
   layout "newsrooms"
+
+  # Authorization MUST be checked against the URL-derived newsroom, not the
+  # hostname-derived one set by ApplicationController#set_current_outlet.
+  # Otherwise an editor of newsroom A could reach posts in newsroom B by
+  # visiting /newsrooms/B/... — auth would pass against A (the hostname),
+  # while data scoping (set_post) would run against B (the URL).
+  #
+  # We skip the inherited :enforce_permits, then re-add it AFTER
+  # :set_newsroom_from_slug overwrites Current.newsroom from the URL slug.
+  # See cross-newsroom isolation tests in versions_controller_test.rb /
+  # bookmarks_controller_test.rb.
+  skip_before_action :enforce_permits
   before_action :set_newsroom_from_slug
+  before_action :enforce_permits
 
   private
 
