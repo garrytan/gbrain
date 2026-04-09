@@ -143,7 +143,8 @@ class User < ApplicationRecord
   end
 
   validates :email_address, presence: true, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }
-  validates :canonical_email, presence: true, uniqueness: true
+  validates :canonical_email, presence: true
+  validates :canonical_email, uniqueness: true, unless: -> { blocked_at.present? || merged_at.present? }
   validate :canonical_email_not_on_other_linked_emails
   validates :password, presence: true, length: { minimum: 8 }, if: :password_required?
   validates :name, presence: true, on: :update, if: -> { name.present? || membership&.active? }

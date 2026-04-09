@@ -4893,7 +4893,7 @@ CREATE INDEX index_users_on_blocked ON public.users USING btree (blocked_at) WHE
 
 -- Name: index_users_on_canonical_email; Type: INDEX
 
-CREATE UNIQUE INDEX index_users_on_canonical_email ON public.users USING btree (canonical_email);
+CREATE UNIQUE INDEX index_users_on_canonical_email ON public.users USING btree (canonical_email) WHERE ((blocked_at IS NULL) AND (merged_at IS NULL));
 
 -- Name: index_users_on_email_address; Type: INDEX
 

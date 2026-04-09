@@ -69,6 +69,33 @@ class UserTest < ActiveSupport::TestCase
     assert new_user.errors[:canonical_email].any?
   end
 
+  test "blocked user can share canonical_email with active user" do
+    existing = users(:regular_user)
+    blocked = User.create!(
+      email_address: "blocked-shell-#{SecureRandom.hex(4)}@example.com",
+      password: "password123"
+    )
+    blocked.update_columns(
+      canonical_email: existing.canonical_email,
+      blocked_at: Time.current
+    )
+    assert blocked.valid?, "Blocked user with duplicate canonical_email should be valid"
+  end
+
+  test "merged user can share canonical_email with active user" do
+    existing = users(:regular_user)
+    merged = User.create!(
+      email_address: "merged-shell-#{SecureRandom.hex(4)}@example.com",
+      password: "password123"
+    )
+    merged.update_columns(
+      canonical_email: existing.canonical_email,
+      merged_at: Time.current,
+      merged_into_id: existing.id
+    )
+    assert merged.valid?, "Merged user with duplicate canonical_email should be valid"
+  end
+
   test "cross-table validation rejects canonical collision with linked email of another user" do
     other_user = users(:verified_user)
     LinkedEmail.create!(user: other_user, email: "crosstest@example.com", source: "manual")
