@@ -19,7 +19,7 @@ module Newsrooms
         @preview_snapshot = @version.content_snapshot
         @post_for_preview = @post
         @post_for_preview.assign_attributes(@preview_snapshot.slice(*PostVersion::SNAPSHOT_FIELDS))
-        render "admin/post_versions/preview"
+        render :preview
       end
     end
   end

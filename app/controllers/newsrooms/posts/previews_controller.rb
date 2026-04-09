@@ -7,7 +7,7 @@ module Newsrooms
       def show
         @post_for_preview = @post
         @draft_comments = @post.draft_comments.oldest_first.includes(user: { avatar_attachment: :blob })
-        render "admin/posts/preview", layout: "preview"
+        render layout: "preview"
       end
     end
   end

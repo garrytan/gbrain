@@ -1,0 +1,129 @@
+<% @post = @post_for_preview %>
+<% overall_comments = @draft_comments.select(&:overall?) %>
+<% inline_comments = @draft_comments.reject(&:overall?) %>
+
+<%= render "shared/draft_overall_comments", comments: overall_comments %>
+
+<div id="draft-preview-root">
+  <%= render "posts/show_body" %>
+</div>
+
+<% if inline_comments.any? %>
+  <script nonce="<%= content_security_policy_nonce %>" type="application/json" id="draft-comments-data">
+    <%= raw json_escape(inline_comments.map { |c|
+      {
+        id: c.id,
+        body: c.body,
+        highlighted_text: c.highlighted_text,
+        text_context: c.text_context,
+        paragraph_index: c.paragraph_index,
+        author_name: c.user&.name.presence || c.user&.email_address || "Unknown",
+        avatar_url: c.user&.avatar&.attached? ? url_for(c.user.avatar.variant(resize_to_fill: [56, 56])) : nil,
+        created_at: c.created_at.iso8601
+      }
+    }.to_json) %>
+  </script>
+
+  <style>
+    mark.draft-highlight {
+      background: rgba(176, 74, 50, 0.12);
+      border-bottom: 2px solid rgba(176, 74, 50, 0.4);
+      cursor: pointer;
+    }
+    mark.draft-highlight:hover {
+      background: rgba(176, 74, 50, 0.25);
+    }
+    .draft-preview-grid {
+      display: grid;
+      grid-template-columns: 1fr 260px;
+      gap: 20px;
+    }
+    .draft-annotations-col {
+      position: relative;
+    }
+  </style>
+
+  <%= javascript_include_tag "draft_annotations" %>
+  <script nonce="<%= content_security_policy_nonce %>">
+    try {
+      var DA = window.DraftAnnotations;
+      var dataEl = document.getElementById("draft-comments-data");
+      if (dataEl && DA) {
+        var comments = JSON.parse(dataEl.textContent);
+        // searchRoot: wider scope for findTextNode (includes title/subtitle/TLDR/captions)
+        var searchRoot = document.getElementById("draft-preview-root");
+        // body: narrower scope for grid wrapping (prose body only)
+        var body = searchRoot
+          ? (searchRoot.querySelector("[data-preview-section='body']") || searchRoot.querySelector(".prose"))
+          : null;
+
+        if (body && searchRoot && Array.isArray(comments) && comments.length > 0) {
+          // Wrap prose body content in a grid layout
+          var wrapper = document.createElement("div");
+          wrapper.className = "draft-preview-grid";
+
+          var articleCol = document.createElement("div");
+          while (body.firstChild) {
+            articleCol.appendChild(body.firstChild);
+          }
+          wrapper.appendChild(articleCol);
+
+          var annotationsCol = document.createElement("div");
+          annotationsCol.className = "draft-annotations-col";
+          wrapper.appendChild(annotationsCol);
+
+          body.appendChild(wrapper);
+
+          // Highlight text and create annotation cards using shared module
+          comments.forEach(function(comment) {
+            try {
+              // Search in searchRoot (wider scope) to find highlights in title/subtitle/TLDR/captions
+              var matchNode = DA.findTextNode(searchRoot, comment.highlighted_text);
+              var markEl = null;
+              if (matchNode) {
+                markEl = DA.wrapWithMark(matchNode.node, matchNode.startOffset, matchNode.endOffset, comment.id, { segments: matchNode.segments });
+              }
+
+              var card = DA.buildAnnotationCard(comment, {
+                onCardClick: function() {
+                  // Flash all mark segments for this comment
+                  var marks = searchRoot.querySelectorAll('mark[data-draft-comment-id="' + comment.id + '"]');
+                  if (marks.length) {
+                    marks.forEach(function(m) { m.style.background = "rgba(176, 74, 50, 0.3)"; });
+                    setTimeout(function() { marks.forEach(function(m) { m.style.background = "rgba(176, 74, 50, 0.12)"; }); }, 1000);
+                    marks[0].scrollIntoView({ behavior: "smooth", block: "center" });
+                  }
+                }
+              });
+              annotationsCol.appendChild(card);
+
+              // Position relative to searchRoot so title/header marks align correctly
+              DA.positionAnnotation(card, comment.id, searchRoot, annotationsCol);
+
+              // Click highlight to focus annotation card
+              if (markEl) {
+                markEl.addEventListener("click", function() {
+                  card.style.borderColor = "#B04A32";
+                  card.style.boxShadow = "0 2px 8px rgba(176, 74, 50, 0.15)";
+                  card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                });
+              }
+            } catch(e) {
+              // One bad comment shouldn't break others
+            }
+          });
+
+          // Resolve overlapping annotations
+          DA.resolveOverlaps(annotationsCol, searchRoot);
+
+          // Reposition when layout changes (images loading, fonts, lazy content)
+          new ResizeObserver(function() {
+            DA.resolveOverlaps(annotationsCol, searchRoot);
+          }).observe(searchRoot);
+        }
+      }
+    } catch(e) {
+      // Fail silently in preview
+    }
+  </script>
+<% end %>

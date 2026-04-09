@@ -1,0 +1,230 @@
+<%
+  # Check media types for conditional icon visibility
+  is_youtube = media.youtube? || media.content_source&.source_type == "youtube_video"
+  is_video = media.video? || is_youtube
+  is_native_video = media.video? && !is_youtube
+  is_photo = media.photo? || media.pdf_chart?
+  is_taken_down = media.taken_down?
+  display_url = media.display_image_url
+  embed_code = (media.respond_to?(:virtual_youtube?) && media.virtual_youtube?) ? "{{youtube:#{media.content_source&.source_url}}}" : "{{media:#{media.id}}}"
+%>
+<div
+  class="media-card"
+  style="text-align: center;"
+  data-controller="media-actions"
+  data-media-actions-media-id-value="<%= media.id %>"
+  data-media-actions-embed-code-value="<%= embed_code %>"
+  data-media-actions-post-id-value="<%= post.id %>"
+  <% if is_native_video && media.public_url.present? %>data-media-actions-video-url-value="<%= media.public_url %>"<% end %>
+  data-media-actions-featured-value="<%= is_featured %>"
+  data-media-actions-taken-down-value="<%= is_taken_down %>"
+  data-media-grid-target="card"
+  data-media-type="<%= media.media_type %>"
+  data-media-status="<%= media.processing_status %>"
+  data-media-id="<%= media.id %>"
+>
+  <%# ═══ Image Thumbnail — click opens dialog, hover shows preview ═══ %>
+  <div style="cursor: pointer;" data-action="click->media-actions#openDetail mouseenter->media-grid#showPreview mouseleave->media-grid#hidePreview">
+    <div class="media-card-container" style="position: relative; display: inline-block;">
+      <% border = is_taken_down ? '3px solid #DC2626' : (is_featured ? '3px solid #2E7D32' : '1px solid var(--fog-dark)') %>
+      <% if display_url.present? %>
+        <%= image_tag display_url,
+          class: "media-thumb-img",
+          style: "object-fit: cover; border-radius: 4px; border: #{border};",
+          loading: "lazy",
+          data: { action: "error->media-grid#onImageError" } %>
+      <% else %>
+        <div class="media-thumb-img" style="background: var(--fog); border-radius: 4px; display: flex; align-items: center; justify-content: center; border: #{border};">
+          <span style="color: var(--hills); font-size: 10px;">No preview</span>
+        </div>
+      <% end %>
+      <% if is_video %>
+        <div style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 48px; height: 48px; background: rgba(0,0,0,0.7); border-radius: 50%; display: flex; align-items: center; justify-content: center;">
+          <svg style="width: 24px; height: 24px; fill: white; margin-left: 3px;" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        </div>
+      <% end %>
+    </div>
+  </div>
+
+  <%# ═══ Media info line ═══ %>
+  <div class="media-card-info" style="font-size: 11px; color: var(--hills); margin-top: 4px;">
+    <span class="takedown-badge" style="color: #DC2626; font-weight: 600; <%= is_taken_down ? '' : 'display:none;' %>">TAKEDOWN &middot; </span>
+    <span class="featured-badge" style="color: #2E7D32; font-weight: 600; <%= is_featured ? '' : 'display:none;' %>">FEATURED &middot; </span>
+    <% if is_youtube %>
+      <span style="color: #FF0000;">YouTube</span>
+    <% elsif media.video? %>
+      <span style="color: #1DA1F2;">Video</span>
+    <% else %>
+      <span>Photo</span>
+    <% end %>
+    &middot; ID:<%= media.id %>
+    <% if is_photo %>
+      <% if media.metadata&.dig("width") && media.metadata&.dig("height") %>
+        &middot; <%= media.metadata["width"] %>x<%= media.metadata["height"] %>
+      <% elsif media.file.attached? && media.file.analyzed? %>
+        &middot; <%= media.file.metadata[:width] %>x<%= media.file.metadata[:height] %>
+      <% end %>
+    <% end %>
+    <% if media.metadata&.dig("source") == "manual_upload" %>
+      <span style="color: var(--bridge);">Uploaded</span>
+    <% end %>
+  </div>
+
+  <% if media.extracted_text.present? %>
+    <div class="media-card-ocr" style="font-size: 10px; color: var(--water); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="<%= media.extracted_text %>">
+      <% if is_video %>Transcript<% else %>OCR<% end %>: <%= media.extracted_text.truncate(40) %>
+    </div>
+  <% end %>
+
+  <%# ═══ Icon Action Bar (hover-visible) ═══ %>
+  <div class="media-card-actions" style="display: inline-flex; gap: 2px; margin-top: 6px; background: var(--fog, #E2DFDA); border-radius: 4px; padding: 2px;">
+    <%# Copy embed code — ALL media %>
+    <button type="button" data-action="click->media-actions#copy" title="Copy embed code"
+      style="background: none; border: none; padding: 5px 7px; cursor: pointer; color: var(--hills); border-radius: 3px; display: flex; align-items: center;"
+      class="hover-fog-dark">
+      <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
+    </button>
+
+    <%# Highlighter — photos only %>
+    <% if is_photo %>
+      <button type="button" data-action="click->media-actions#highlight" title="Highlight text"
+        style="background: none; border: none; padding: 5px 7px; cursor: pointer; color: var(--hills); border-radius: 3px; display: flex; align-items: center;"
+        class="hover-fog-dark">
+        <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
+      </button>
+    <% end %>
+
+    <%# Video thumbnail — native video only %>
+    <% if is_native_video && media.public_url.present? %>
+      <button type="button" data-action="click->media-actions#videoThumb" title="Set video thumbnail"
+        style="background: none; border: none; padding: 5px 7px; cursor: pointer; color: var(--hills); border-radius: 3px; display: flex; align-items: center;"
+        class="hover-fog-dark">
+        <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 4v16M17 4v16M3 8h4m10 0h4M3 12h18M3 16h4m10 0h4M4 20h16a1 1 0 001-1V5a1 1 0 00-1-1H4a1 1 0 00-1 1v14a1 1 0 001 1z"/></svg>
+      </button>
+    <% end %>
+
+    <%# Star / set featured — all displayable media %>
+    <% if media.displayable_as_image? %>
+      <button type="button" data-action="click->media-actions#setFeatured" title="Set as featured image"
+        style="background: none; border: none; padding: 5px 7px; cursor: pointer; color: <%= is_featured ? '#2E7D32' : 'var(--hills)' %>; border-radius: 3px; display: flex; align-items: center;"
+        class="hover-fog-dark">
+        <% if is_featured %>
+          <svg width="14" height="14" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+        <% else %>
+          <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z"/></svg>
+        <% end %>
+      </button>
+    <% end %>
+
+    <%# Takedown — all media types %>
+    <button type="button" data-action="click->media-actions#toggleTakedown" title="Takedown Everywhere"
+      style="background: none; border: none; padding: 5px 7px; cursor: pointer; color: <%= is_taken_down ? '#DC2626' : 'var(--hills)' %>; border-radius: 3px; display: flex; align-items: center;"
+      class="hover-fog-dark">
+      <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
+    </button>
+  </div>
+
+  <%# ═══ Media Detail Dialog ═══ %>
+  <dialog data-media-actions-target="dialog" class="media-detail-dialog">
+    <div class="media-detail-inner">
+      <%# ─── Close button ─── %>
+      <button type="button" data-action="click->media-actions#closeDetail" class="media-detail-close" aria-label="Close">
+        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+      </button>
+
+      <%# ─── Image hero ─── %>
+      <div class="media-detail-hero">
+        <% if display_url.present? %>
+          <%= image_tag display_url,
+            class: "media-detail-img",
+            loading: "lazy" %>
+        <% else %>
+          <div class="media-detail-no-preview">No preview available</div>
+        <% end %>
+      </div>
+
+      <%# ─── Metadata panel ─── %>
+      <div class="media-detail-meta">
+        <%# Top row: badges + ID %>
+        <div class="media-detail-meta-header">
+          <div class="media-detail-badges">
+            <% if is_taken_down %>
+              <span class="media-detail-badge media-detail-badge--danger">Takedown</span>
+            <% end %>
+            <% if is_featured %>
+              <span class="media-detail-badge media-detail-badge--success">Featured</span>
+            <% end %>
+            <% if is_youtube %>
+              <span class="media-detail-badge media-detail-badge--youtube">YouTube</span>
+            <% elsif media.video? %>
+              <span class="media-detail-badge media-detail-badge--video">Video</span>
+            <% elsif media.pdf_chart? %>
+              <span class="media-detail-badge media-detail-badge--pdf">PDF Chart</span>
+            <% else %>
+              <span class="media-detail-badge">Photo</span>
+            <% end %>
+          </div>
+          <span class="media-detail-id">#<%= media.id %></span>
+        </div>
+
+        <%# Detail grid %>
+        <div class="media-detail-grid">
+          <% if media.content_source&.title.present? %>
+            <div class="media-detail-row">
+              <span class="media-detail-label">Source</span>
+              <span class="media-detail-value"><%= media.content_source.title %></span>
+            </div>
+          <% end %>
+
+          <% if media.file.attached? %>
+            <div class="media-detail-row">
+              <span class="media-detail-label">File</span>
+              <span class="media-detail-value">
+                <%= media.file.content_type&.split('/')&.last&.upcase %>
+                <% if media.file.blob.byte_size %>
+                  <span class="media-detail-sep">/</span> <%= number_to_human_size(media.file.blob.byte_size) %>
+                <% end %>
+                <% if media.file.analyzed? && media.file.metadata[:width] %>
+                  <span class="media-detail-sep">/</span> <%= media.file.metadata[:width] %>&times;<%= media.file.metadata[:height] %>
+                <% end %>
+              </span>
+            </div>
+          <% elsif media.metadata&.dig("width") && media.metadata&.dig("height") %>
+            <div class="media-detail-row">
+              <span class="media-detail-label">Size</span>
+              <span class="media-detail-value"><%= media.metadata["width"] %>&times;<%= media.metadata["height"] %></span>
+            </div>
+          <% end %>
+
+          <% if media.original_url.present? %>
+            <div class="media-detail-row">
+              <span class="media-detail-label">URL</span>
+              <span class="media-detail-value"><%= link_to media.original_url.truncate(60), media.original_url, target: "_blank", class: "media-detail-link" %></span>
+            </div>
+          <% end %>
+
+          <% if media.content_source %>
+            <div class="media-detail-row">
+              <span class="media-detail-label">Type</span>
+              <span class="media-detail-value"><%= media.content_source.source_type.humanize %></span>
+            </div>
+          <% end %>
+        </div>
+
+        <% if media.visual_description.present? %>
+          <div class="media-detail-description">
+            <span class="media-detail-label">Description</span>
+            <p><%= media.visual_description %></p>
+          </div>
+        <% end %>
+
+        <% if media.extracted_text.present? %>
+          <div class="media-detail-description">
+            <span class="media-detail-label"><%= is_video ? 'Transcript' : 'OCR Text' %></span>
+            <p class="media-detail-ocr-text"><%= media.extracted_text.truncate(500) %></p>
+          </div>
+        <% end %>
+      </div>
+    </div>
+  </dialog>
+</div>

@@ -16,7 +16,7 @@ module Newsrooms
         end
 
         is_featured = @post.featured_content_media_id == media.id
-        render partial: "admin/posts/source_media", locals: { media: media, post: @post, is_featured: is_featured }
+        render partial: "newsrooms/posts/rendered_media/source_media", locals: { media: media, post: @post, is_featured: is_featured }
       end
     end
   end
