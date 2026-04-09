@@ -16,7 +16,7 @@ class Newsrooms::PostsController < Newsrooms::BaseController
   before_action :load_bookmark_metadata, only: [:index, :pending, :archived, :rejected, :published, :show, :edit]
 
   def index
-    posts = posts_scope.newest_first.includes(:author, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.newest_first.includes(:author, :channels, :page_positions, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
@@ -34,12 +34,12 @@ class Newsrooms::PostsController < Newsrooms::BaseController
   end
 
   def archived
-    posts = posts_scope.archived.newest_first.includes(:author, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.archived.newest_first.includes(:author, :channels, :page_positions, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
   def rejected
-    posts = posts_scope.rejected.newest_first.includes(:author, :channels, :content_bundle, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.rejected.newest_first.includes(:author, :channels, :content_bundle, :page_positions, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     if params[:author_id].present?
       @author_filter = User.find_by(id: params[:author_id].to_i)
       posts = posts.where(author_id: @author_filter.id) if @author_filter
@@ -48,7 +48,7 @@ class Newsrooms::PostsController < Newsrooms::BaseController
   end
 
   def generating_failed
-    posts = posts_scope.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.generating_or_failed.newest_first.includes(:author, :content_bundle, :channels, :page_positions, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
 
     # Auto-clear stale jobs so they show as "failed" with a Reingest button
@@ -64,7 +64,7 @@ class Newsrooms::PostsController < Newsrooms::BaseController
   end
 
   def published
-    posts = posts_scope.publicly_accessible.newest_first.includes(:author, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.publicly_accessible.newest_first.includes(:author, :channels, :page_positions, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
     @pagy, @posts = pagy(posts, limit: 20)
   end
 
@@ -206,7 +206,7 @@ class Newsrooms::PostsController < Newsrooms::BaseController
   end
 
   def pending_filtered_posts
-    posts = posts_scope.pending_review.or(posts_scope.scheduled).newest_first.includes(:author, :content_bundle, :channels, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
+    posts = posts_scope.pending_review.or(posts_scope.scheduled).newest_first.includes(:author, :content_bundle, :channels, :page_positions, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
 
     if params[:author_id].present?
       @author_filter = User.find_by(id: params[:author_id])
