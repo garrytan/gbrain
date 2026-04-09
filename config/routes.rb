@@ -226,6 +226,103 @@ Rails.application.routes.draw do
 
   # Dev email UI provided by resend_robot gem (auto-injected routes at /dev/email)
 
+  # Public invitation acceptance
+  get  "invitations/:token", to: "invitation_acceptances#show", as: :accept_invitation
+  post "invitations/:token", to: "invitation_acceptances#create"
+
+  # Newsrooms (multi-tenant admin controllers — Newsrooms:: module, /newsrooms URL, newsrooms_* helpers)
+  namespace :newsrooms, path: "newsrooms", as: "newsrooms" do
+    scope ":newsroom_slug" do
+      root "dashboard#show"
+
+      # Team management
+      resources :memberships, only: [:index, :edit, :update, :destroy]
+      resources :invitations, only: [:index, :new, :create, :show, :destroy]
+
+      resources :posts do
+        member do
+          get :generation_status
+        end
+
+      # Status transitions
+      resource :approval,       only: [:show, :new, :create, :edit, :destroy], controller: "posts/approvals"
+      resource :rejection,      only: [:new, :create, :destroy], controller: "posts/rejections"
+      resource :archive,        only: [:new, :create], controller: "posts/archives"
+      resource :visibility,     only: [:update], controller: "posts/visibilities"
+      resource :classification, only: [:create], controller: "posts/classifications"
+
+      # Bookmarks
+      resource :bookmark, only: [:create, :update, :destroy], controller: "posts/bookmarks"
+
+      # Pins
+      resource :pin, only: [:create, :destroy], controller: "posts/pins" do
+        get :positions, on: :collection
+      end
+
+      # Permalinks
+      resources :permaslugs, only: [:create, :destroy], controller: "posts/permaslugs" do
+        patch :promote, on: :member
+      end
+
+      # Featured media
+      resource :featured_media, only: [:update, :destroy], controller: "posts/featured_media"
+
+      # Media uploads
+      resources :media_uploads, only: [:create, :show], controller: "posts/media_uploads"
+
+      # Generation
+      resources :regenerations, only: [:create, :show], controller: "posts/regenerations"
+      resource  :reingest,      only: [:create], controller: "posts/reingests"
+
+      # Source search
+      resources :source_searches, only: [:create, :show], controller: "posts/source_searches"
+
+      # AI images
+      resources :image_concepts, only: [:create, :show], controller: "posts/image_concepts"
+      resources :images,         only: [:create], controller: "posts/images"
+      resources :captions,       only: [:show], controller: "posts/captions"
+
+      # Fact check
+      resource :fact_check, only: [:create, :show, :update], controller: "posts/fact_checks"
+
+      # Writer chat
+      resource :writer_chat, only: [:show, :create], controller: "posts/writer_chats"
+
+      # Revision instructions
+      resource :revision, only: [:update], controller: "posts/revisions"
+
+      # Preview / review link
+      resource :preview,     only: [:show], controller: "posts/previews"
+      resource :review_link, only: [:create], controller: "posts/review_links"
+
+      # Rendered media (for editor)
+      resources :rendered_media, only: [:show], controller: "posts/rendered_media"
+
+      # Versions
+      resources :versions, only: [:index], controller: "posts/versions" do
+        post :restore, on: :member
+        get  :preview, on: :member
+      end
+
+      collection do
+        get :pending
+        get :published
+        get :archived
+        get :rejected
+        get :generating_failed
+      end
+    end
+
+    # Collection-level actions
+    namespace :posts do
+      resources :syncs,         only: [:create]
+      resource  :bulk_reingest, only: [:create]
+      resource  :generation,    only: [:new, :create]
+      resource  :manual,        only: [:new, :create]
+    end
+    end # scope :newsroom_slug
+  end
+
   # Admin panel
   namespace :admin do
     root "dashboard#index"
@@ -235,7 +332,6 @@ Rails.application.routes.draw do
       get "/", to: "docs#show", as: :docs_root
       sitepress_pages controller: "/admin/docs", as: :doc
     end
-    post "set_newsroom", to: "base#set_newsroom", as: :set_newsroom
     resources :stuck_jobs, only: [:index] do
       post :clear, on: :member
     end

@@ -1,0 +1,21 @@
+<%# Shared table layout for post lists %>
+<% context ||= "all" %>
+<table class="w-full text-sm">
+  <thead>
+    <tr class="text-xs text-hills uppercase tracking-wide font-semibold">
+      <th class="text-left px-3 py-2 border-b border-fog">Story</th>
+      <th class="text-left px-3 py-2 border-b border-fog">Status</th>
+      <th class="text-left px-3 py-2 border-b border-fog">Date</th>
+      <th class="text-left px-3 py-2 border-b border-fog">Stats</th>
+      <th class="text-right px-3 py-2 border-b border-fog">Actions</th>
+    </tr>
+  </thead>
+  <tbody>
+    <% posts.each do |post| %>
+      <%= render "newsrooms/posts/post_row", post: post, context: context %>
+    <% end %>
+    <% if posts.empty? %>
+      <tr><td colspan="5" class="px-3 py-8 text-center text-hills">No posts found.</td></tr>
+    <% end %>
+  </tbody>
+</table>

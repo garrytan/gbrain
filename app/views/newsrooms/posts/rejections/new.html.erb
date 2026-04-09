@@ -1,0 +1,7 @@
+<%= render "newsrooms/shared/confirmation",
+  title: "Reject Post",
+  message: "Are you sure you want to reject \"#{@post.title}\"? This will remove it from the pending queue.",
+  confirm_path: newsrooms_post_rejection_path(@newsroom, @post),
+  confirm_method: :post,
+  confirm_text: "Reject",
+  cancel_path: edit_newsrooms_post_path(@newsroom, @post) %>

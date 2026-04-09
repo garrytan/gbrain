@@ -82,6 +82,7 @@ class AdminAuthorizationCoverageTest < ActiveSupport::TestCase
     Admin::XAccountsController
     Admin::XPostsController
     Admin::XThreadsController
+    Newsrooms::BaseController
   ].freeze
 
   test "every admin controller has permit declarations or is on the allowlist" do

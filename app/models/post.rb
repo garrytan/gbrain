@@ -188,9 +188,11 @@ class Post < ApplicationRecord
   scope :rejected, -> { where(status: "rejected") }
   scope :hidden, -> { where(status: "hidden") }
   # publicly_listed: appears in feeds (homepage, channel pages, RSS)
-  scope :publicly_listed, -> { published }
+  # Excludes scheduled posts (published_at in the future)
+  scope :publicly_listed, -> { published.where("published_at IS NULL OR published_at <= ?", Time.current) }
   # publicly_accessible: can view by direct URL (published or hidden)
-  scope :publicly_accessible, -> { where(status: %w[published hidden]) }
+  # Excludes scheduled posts (published_at in the future)
+  scope :publicly_accessible, -> { where(status: %w[published hidden]).where("published_at IS NULL OR published_at <= ?", Time.current) }
   scope :public_posts, -> { where(visibility: "public") }
   scope :pending_review, -> { where(generation_status: %w[generated edited], status: "draft") }
   scope :generating_or_failed, -> {
@@ -239,7 +241,10 @@ class Post < ApplicationRecord
     where.not(featured_content_media_id: nil)
   }
 
-  # Default to GL newsroom if none set
+
+  # Transitional: default to Current.newsroom so callers without explicit
+  # newsroom (tests, legacy jobs) don't hit the NOT NULL constraint.
+  # Remove once every Post.create!/new site passes newsroom: explicitly.
   before_validation :set_default_newsroom, on: :create
 
   # Auto-classify manual posts (without content_bundle) into channels via LLM
@@ -607,8 +612,21 @@ class Post < ApplicationRecord
   end
 
   # Admin bookmark helpers
-  def bookmarked_by?(user) = post_notes.exists?(author: user)
-  def bookmark_for(user) = post_notes.find_by(author: user)
+  def bookmarked_by?(user)
+    if post_notes.loaded?
+      post_notes.any? { |note| note.author_id == user.id }
+    else
+      post_notes.exists?(author: user)
+    end
+  end
+
+  def bookmark_for(user)
+    if post_notes.loaded?
+      post_notes.find { |note| note.author_id == user.id }
+    else
+      post_notes.find_by(author: user)
+    end
+  end
 
   # Find the root XPost for this post's bundle (if any)
   def root_xpost
@@ -722,9 +740,6 @@ class Post < ApplicationRecord
     end
   end
 
-  def set_default_newsroom
-    self.newsroom ||= Current.newsroom || Newsroom.find_by(slug: "garrys-list")
-  end
 
   def sync_article_idea_status
     return unless article_idea
@@ -827,5 +842,9 @@ class Post < ApplicationRecord
 
   def capture_old_slug_for_cache
     @old_slug_for_cache = slug
+  end
+
+  def set_default_newsroom
+    self.newsroom ||= Current.newsroom || Newsroom.default
   end
 end

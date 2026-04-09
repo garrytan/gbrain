@@ -57,7 +57,7 @@ class Admin::StoriesController < Admin::BaseController
   end
 
   def create
-    @story = Story.new(story_params.merge(status: "draft"))
+    @story = Story.new(story_params.merge(status: "draft", newsroom: Current.newsroom))
     if @story.save
       mark_admin_edited!
       redirect_to admin_story_path(@story), notice: "Story created."
@@ -196,6 +196,7 @@ class Admin::StoriesController < Admin::BaseController
 
   def add_post
     post = Post.find(params[:post_id])
+    raise ActiveRecord::RecordNotFound, "Post not found" unless posts_scope.exists?(id: post.id)
     @story.add_post!(post)
     mark_admin_edited!
 
@@ -209,6 +210,7 @@ class Admin::StoriesController < Admin::BaseController
 
   def remove_post
     post = Post.find(params[:post_id])
+    raise ActiveRecord::RecordNotFound, "Post not found" unless posts_scope.exists?(id: post.id)
     @story.remove_post!(post)
     mark_admin_edited!
     @story.update!(excluded_post_ids: (@story.excluded_post_ids || []) | [post.id])
@@ -223,6 +225,7 @@ class Admin::StoriesController < Admin::BaseController
 
   def set_representative
     post = Post.find(params[:post_id])
+    raise ActiveRecord::RecordNotFound, "Post not found" unless posts_scope.exists?(id: post.id)
     @story.update!(representative_post: post)
     mark_admin_edited!
     redirect_to admin_story_path(@story), notice: "Set \"#{post.title.truncate(30)}\" as primary post."
@@ -312,6 +315,12 @@ class Admin::StoriesController < Admin::BaseController
 
   def story_params
     params.require(:story).permit(:title, :tldr, :revision_instructions)
+  end
+
+  def posts_scope
+    scope = Post.where(newsroom: Current.newsroom)
+    scope = scope.where(author: current_user) if current_newsroom_membership&.author?
+    scope
   end
 
   # ─────────────────────────────────────────────────────────

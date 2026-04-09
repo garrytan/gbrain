@@ -51,7 +51,14 @@ class Story < ApplicationRecord
 
   STATUSES = %w[draft published archived on_deck].freeze
 
+  belongs_to :newsroom
   belongs_to :representative_post, class_name: "Post", optional: true
+
+  # Transitional: default to Current.newsroom so callers without explicit
+  # newsroom (tests, legacy jobs) don't hit the NOT NULL constraint.
+  # Remove once every Story.create!/new site passes newsroom: explicitly.
+  before_validation :set_default_newsroom, on: :create
+
   has_many :story_posts, dependent: :destroy
   has_many :posts, through: :story_posts
   has_many :story_channels, dependent: :destroy
@@ -224,5 +231,11 @@ class Story < ApplicationRecord
     Rails.cache.delete(StoriesController.show_cache_key(id))
   rescue => e
     Rails.logger.error("Story#invalidate_homepage_cache failed: #{e.message}")
+  end
+
+  private
+
+  def set_default_newsroom
+    self.newsroom ||= Current.newsroom || Newsroom.default
   end
 end

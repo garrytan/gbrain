@@ -1,0 +1,31 @@
+<%= turbo_frame_tag "main_content" do %>
+  <div class="max-w-lg mx-auto mt-12 p-6">
+    <h1 class="text-xl font-semibold text-earth-dark mb-2">Unpublish Post</h1>
+    <p class="text-earth mb-6">Are you sure you want to unpublish "<%= @post.title %>"?</p>
+
+    <div class="mb-6 p-4 rounded" style="background: #fef3c7; border: 1px solid #fcd34d;">
+      <p class="text-sm" style="color: #92400e;">
+        <strong>This will:</strong>
+      </p>
+      <ul class="mt-2 text-sm list-disc list-inside" style="color: #92400e;">
+        <li>Remove the post from public view</li>
+        <li>Move it back to draft status</li>
+        <li>Clear the published date</li>
+      </ul>
+      <p class="mt-2 text-sm" style="color: #92400e;">
+        You can republish it later with a new publish date.
+      </p>
+    </div>
+
+    <%= form_with url: newsrooms_post_approval_path(@newsroom, @post), method: :delete, data: { turbo: false } do |form| %>
+      <div class="flex gap-3">
+        <%= form.submit "Unpublish",
+            class: "px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 transition-colors cursor-pointer" %>
+
+        <%= link_to "Cancel",
+            edit_newsrooms_post_path(@newsroom, @post),
+            class: "px-4 py-2 bg-fog text-earth rounded hover:bg-fog-dark transition-colors" %>
+      </div>
+    <% end %>
+  </div>
+<% end %>

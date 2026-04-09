@@ -77,43 +77,35 @@ Current.newsroom = Newsroom.find_by!   ← Phase 2: DB record, owns content
      │
      ├──► AdminSession                  ← Phase 2: session/cookie state
      ├──► Authorization                 ← Phase 3: role checks + scoping
-     └──► Content scoping               ← Phase 4: newsroom_id on all content
+     └──► Content scoping               ← Phase 4: newsroom_id on editorial content
+                                          (posts/stories/channels); raw ingested
+                                          content scopes via newsroom_x_accounts
 ```
 
 ## Phases = Deploy Boundaries
 
-Each phase is a deployable unit. The mega PR on `bradgessler/features-and-roles`
-contains Phases 1-3. Phase 4 is future work (one PR per page).
-
-**Deploy order matters.** Each phase depends on the previous one. The commits
-on the branch should be split into separate deploys along these boundaries
-to derisk the rollout.
-
-| Phase | What | Status | Deploy Risk |
-|-------|------|--------|-------------|
-| [Phase 1](phase-1-multiple-frontends.md) | Outlet modules, hostname routing, RA views, theming | Ready to deploy | Fly proxy headers, CSS conflicts, view resolution |
-| [Phase 2](phase-2-newsroom-and-admin.md) | Newsroom model, newsroom_id on posts, admin switcher, AdminSession | Ready to deploy | Posts migration, admin access gate, session state |
-| [Phase 3](phase-3-authorization.md) | NewsroomMembership, BaseAuthorization, PostsAuthorization, Authorizable | Ready to deploy | Access control changes, role enforcement |
-| [Phase 4](phase-4-newsroom-scoping.md) | Page-by-page newsroom scoping (content FKs + people filtering) | Planned | Per-resource migrations, security regressions |
+| Phase | What | Status | Branch |
+|-------|------|--------|--------|
+| [Phase 1](phase-1-multiple-frontends.md) | Outlet modules, hostname routing, RA views, theming | ✅ Shipped | `bradgessler/features-and-roles` (merged to main) |
+| [Phase 2](phase-2-newsroom-and-admin.md) | Newsroom model, newsroom_id on posts, admin switcher | ✅ Shipped | `bradgessler/features-and-roles` (merged to main) |
+| [Phase 3](phase-3-authorization.md) | NewsroomMembership, Authorizable, permit declarations | ✅ Shipped | `bradgessler/features-and-roles` (merged to main) |
+| Posts decomposition | 28 RESTful controllers at /newsroom/posts | ✅ PR #635 | `worktree-newsroom-posts-decomposition` |
+| [Phase A](phase-a-get-people-in.md) | Memberships, invitations, dashboard, sidebar | 📋 Next | `bradgessler/newsroom/phase-a` |
+| [Phase B](phase-b-content-organization.md) | Stories, channels, media, scoping fixes | 📋 Planned | `bradgessler/newsroom/phase-b` |
+| [Phase C](phase-c-x-integration.md) | X accounts, ingestion fan-out, threads, onboarding | 📋 Planned | `bradgessler/newsroom/phase-c` |
 | — | [Deploy checklist](deploy-checklist.md) | Running SRE checklist | — |
 
-## Deploy Strategy
-
-Phases 1-3 ship as one mega PR on `bradgessler/features-and-roles` (~40 commits).
-Single deploy to staging, verified in phase order. Single deploy to prod.
+## Branch Strategy
 
 ```
-Staging verification (in order):
-  Phase 1 ─ both hostnames resolve, RA views render, GL unchanged
-  Phase 2 ─ posts migration ran, admin switcher works, newsroom scoping correct
-  Phase 3 ─ newsroom members can access admin, role checks enforced, system admin unchanged
-
-Prod deploy:
-  └─ One deploy after staging is fully verified
-  └─ Rollback: revert entire PR (migrations are additive, safe to roll back)
+main
+  └── bradgessler/newsroom              ← foundation (posts decomposition + plan docs)
+        └── bradgessler/newsroom/phase-a  ← PR: memberships, invitations, dashboard, sidebar
+              └── bradgessler/newsroom/phase-b  ← PR: stories, channels, media, scoping
+                    └── bradgessler/newsroom/phase-c  ← PR: X accounts, ingestion, threads
 ```
 
-Phase 4 (newsroom scoping) ships separately — one PR per admin page, after the mega PR lands.
+Stacked PRs — each phase branches off the previous. Merge order: newsroom → phase-a → phase-b → phase-c → main.
 
 ## Core Concepts
 
@@ -122,8 +114,9 @@ Config and presentation layer. Stateless modules: hostname, site name, branding,
 `Dir.glob` discovery, `for_host` lookup, fallback to GL.
 
 ### Newsroom (DB model, `newsrooms` table)
-Data layer. Owns content (posts, and eventually stories/channels/etc). `outlet_module` column
-binds to the Ruby module. Row-level scoping via `newsroom_id` FK on content tables.
+Data layer. Owns **editorial content** — posts, stories, channels, x_threads — via direct `newsroom_id` FK. `outlet_module` column binds to the Ruby module.
+
+**Raw ingested content** (content_bundles, content_sources, content_media, x_posts, x_accounts) is **globally shared** across newsrooms. Newsroom visibility is derived through the `newsroom_x_accounts` follow table: newsrooms follow X accounts, and see any bundle whose `ingesting_x_account` they follow. One ingestion pipeline serves all tenants.
 
 ### Authorization (Ruby classes, `app/authorizations/`)
 Each subclass answers: **enabled?** (feature gate), **action?** (role check), **scope** (record filter).
@@ -175,3 +168,6 @@ The outlet's `features` array controls visibility:
 | 2026-03-17 | Phase 4: direct FK on content tables (not inherited) | Simple, fast queries, clear ownership. One newsroom per record. |
 | 2026-03-17 | Phase 4: hard gate on people (not soft filter) | Non-system-admins only see their newsroom's users. No global browsing. |
 | 2026-03-17 | Phase 4: one PR per page | Easy to review, revert, bisect. Each ships independently. |
+| 2026-04-08 | **Editorial = tenant-scoped, raw = global** | Posts, stories, channels carry `newsroom_id` (editorial decisions differ per newsroom — e.g. one newsroom renames their "Housing" channel to "Houses"). Bundles, sources, x_accounts stay global — they're raw material any newsroom can draw from. |
+| 2026-04-08 | XAccount is global; follows via `newsroom_x_accounts` join | One `@handle` = one `XAccount` row. Newsrooms follow accounts via a join table. Ingestion runs once per account globally; newsroom feed queries join through the follow table. Avoids duplicate ingestion + lets newsroom #2 see all historical bundles for accounts they newly follow. |
+| 2026-04-08 | Reverted `content_bundles.newsroom_id` + killed `AdminSession` cookie | Column was briefly added to PR #700 during schema-drift reconciliation; removed in the same PR once editorial-vs-raw principle solidified. Also removed `AdminSession` + `admin_set_newsroom` cookie-based switcher — `Current.newsroom` is now derived entirely from request URL (hostname for public + admin, `params[:newsroom_slug]` for `/newsrooms/:slug`). No cross-request persistence, no switcher UI. |

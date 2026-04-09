@@ -1,0 +1,7 @@
+<%= render "newsrooms/shared/confirmation",
+  title: "Archive Post",
+  message: "Are you sure you want to archive \"#{@post.title}\"? It will be hidden from readers but can be restored later.",
+  confirm_path: newsrooms_post_archive_path(@newsroom, @post),
+  confirm_method: :post,
+  confirm_text: "Archive",
+  cancel_path: edit_newsrooms_post_path(@newsroom, @post) %>

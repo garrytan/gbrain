@@ -413,6 +413,7 @@ class ContentMedia < ApplicationRecord
   def s3_url
     return nil unless attached_file.attached?
     bucket = Rails.application.credentials.dig(:aws, :bucket)
+    return nil if bucket.blank?
     "https://#{bucket}.s3.amazonaws.com/#{attached_file.blob.key}"
   end
 
@@ -422,9 +423,9 @@ class ContentMedia < ApplicationRecord
     CdnUrlService.url(attached_file.blob.key)
   end
 
-  # Best available URL: CDN if configured, otherwise S3
+  # Best available URL: CDN if configured, otherwise S3, otherwise original
   def public_url
-    cdn_url || s3_url
+    cdn_url || s3_url || original_url
   end
 
   # Get media metadata (dimensions, alt_text, etc. from original)

@@ -190,14 +190,110 @@ class AdminNewsroomSecurityTest < ActionDispatch::IntegrationTest
     end
   end
 
+  # ── Bug 4: StoriesController cross-newsroom post attachment ──────────
+  #
+  # add_post, remove_post, set_representative use Post.find(params[:post_id])
+  # without newsroom scope. An admin in GL can attach/remove an RA post.
+
+  test "cannot add a post from another newsroom to a story" do
+    story = Story.create!(title: "GL Story", status: "draft")
+    switch_to_newsroom(@gl)
+
+    post add_post_admin_story_path(story), params: { post_id: @ra_post.id }
+    assert_response :not_found
+
+    assert_not story.posts.exists?(id: @ra_post.id)
+  end
+
+  test "cannot remove a post from another newsroom from a story" do
+    story = Story.create!(title: "GL Story", status: "draft")
+    story.add_post!(@ra_post) # Directly add for test setup
+    switch_to_newsroom(@gl)
+
+    delete remove_post_admin_story_path(story), params: { post_id: @ra_post.id }
+    assert_response :not_found
+
+    assert story.posts.exists?(id: @ra_post.id), "RA post should still be in story"
+  end
+
+  test "cannot set representative post from another newsroom" do
+    story = Story.create!(title: "GL Story", status: "draft")
+    story.add_post!(@gl_post)
+    switch_to_newsroom(@gl)
+
+    patch set_representative_admin_story_path(story), params: { post_id: @ra_post.id }
+    assert_response :not_found
+
+    story.reload
+    assert_not_equal @ra_post, story.representative_post
+  end
+
+  # ── Bug 5: PostVersionsController cross-newsroom access ────────────
+  #
+  # set_post loads by slug/id without newsroom scope check.
+
+  test "cannot view post versions from another newsroom" do
+    switch_to_newsroom(@gl)
+
+    get admin_post_post_versions_path(@ra_post)
+    assert_response :not_found
+  end
+
+  # ── Symmetric isolation: Current.newsroom resolves from hostname ──
+  #
+  # The reverse direction of Bug 1: with the request host set to
+  # rootaccess.com, ApplicationController#set_current_outlet sets
+  # Current.newsroom = RA, so /admin/posts/<gl_post_id> must 404.
+  # Without this test, we only prove GL → RA denial; the inverse path
+  # is uncovered.
+
+  test "from RA hostname, cannot view a GL post via /admin" do
+    host! "rootaccess.com"
+    sign_in_as @admin
+    get edit_admin_post_path(@gl_post)
+    assert_response :not_found
+  end
+
+  test "from RA hostname, cannot update a GL post via /admin" do
+    host! "rootaccess.com"
+    sign_in_as @admin
+    patch admin_post_path(@gl_post), params: { post: { title: "Hacked" } }
+    assert_response :not_found
+    assert_equal "GL Security Test Post", @gl_post.reload.title
+  end
+
+  # ── /newsrooms/:slug isolation ────────────────────────────────────
+  #
+  # Newsrooms::BaseController#set_newsroom_from_slug overrides
+  # Current.newsroom from params[:newsroom_slug]. posts_scope must
+  # then deny cross-newsroom access regardless of which hostname the
+  # request came in on.
+
+  test "/newsrooms/garrys-list cannot reach an RA post by id" do
+    get newsrooms_post_path("garrys-list", @ra_post)
+    assert_response :not_found
+  end
+
+  test "/newsrooms/root-access cannot reach a GL post by id" do
+    get newsrooms_post_path("root-access", @gl_post)
+    assert_response :not_found
+  end
+
+  test "/newsrooms/<unknown-slug> 404s" do
+    get newsrooms_root_path("does-not-exist")
+    assert_response :not_found
+  end
+
   private
 
   def sign_in_as(user)
     post session_path, params: { email_address: user.email_address, password: "password" }
   end
 
+  # No-op: Current.newsroom is derived from hostname. Tests default to
+  # garryslist.org which already resolves to GL. Kept as a shim.
   def switch_to_newsroom(newsroom)
-    post admin_set_newsroom_path, params: { newsroom_id: newsroom.id }
+    # intentionally empty
   end
 
   def create_member_for(newsroom, role:)

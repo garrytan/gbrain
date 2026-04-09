@@ -183,11 +183,13 @@ class StoryClusteringService
           updated += 1
           log "[StoryClusteringService].apply - merged into Story##{overlapping.id}: #{overlapping.title} (#{overlapping.post_ids.length} posts, overlap guard)"
         else
+          newsroom = Post.where(id: post_ids).pick(:newsroom_id)
           story = Story.create!(
             title: title,
             tldr: tldr,
             status: "published",
-            generated_at: Time.current
+            generated_at: Time.current,
+            newsroom_id: newsroom
           )
           story.post_ids = post_ids
           finalize_story!(story, touched_story_ids)
@@ -240,11 +242,13 @@ class StoryClusteringService
         story.post_ids = post_ids
         finalize_story!(story, touched_story_ids)
       else
+        newsroom = Post.where(id: post_ids).pick(:newsroom_id)
         story = Story.create!(
           title: title,
           tldr: tldr,
           status: "on_deck",
-          generated_at: Time.current
+          generated_at: Time.current,
+          newsroom_id: newsroom
         )
         story.post_ids = post_ids
         finalize_story!(story, touched_story_ids)

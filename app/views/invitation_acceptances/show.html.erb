@@ -1,0 +1,35 @@
+<div class="min-h-screen flex items-center justify-center p-4" style="background: var(--fog);">
+  <div class="w-full max-w-md">
+    <div class="rounded-lg border p-6" style="border-color: var(--fog-dark); background: white;">
+      <div class="text-center mb-6">
+        <h1 class="text-xl font-semibold mb-2" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+          You're Invited
+        </h1>
+        <p style="color: var(--hills);">
+          Join <strong><%= @invitation.newsroom.name %></strong> as <%= @invitation.role.titleize %>
+        </p>
+      </div>
+
+      <div class="rounded p-4 mb-6" style="background: var(--fog);">
+        <div class="text-sm" style="color: var(--hills);">
+          <strong><%= @invitation.invited_by.display_name %></strong> has invited you to join their newsroom team.
+        </div>
+        <% if @invitation.email.present? %>
+          <div class="text-xs mt-2" style="color: var(--water);">
+            This invitation is for <%= @invitation.email %>
+          </div>
+        <% end %>
+      </div>
+
+      <div class="space-y-3">
+        <%= button_to "Accept Invitation", accept_invitation_path(token: @invitation.token), method: :post, class: "w-full px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90 text-center", style: "background: var(--bridge);" %>
+
+        <%= link_to "Decline", root_path, class: "block w-full px-4 py-2 text-sm text-center rounded border transition-colors hover:bg-fog", style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
+      </div>
+    </div>
+
+    <p class="text-center text-xs mt-4" style="color: var(--water);">
+      Signed in as <%= current_user.email_address %>
+    </p>
+  </div>
+</div>

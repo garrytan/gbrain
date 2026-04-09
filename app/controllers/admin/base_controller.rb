@@ -1,35 +1,21 @@
 class Admin::BaseController < ApplicationController
   include Authorizable
 
-  before_action :build_admin_session
   before_action :require_admin_access
-  before_action :set_admin_newsroom
   before_action :set_nav_counts
   layout "admin"
 
   private
 
-  def build_admin_session
-    @admin_session = AdminSession.new(user: current_user, session: session)
-  end
-
+  # Admin access is granted to system admins OR any user with a newsroom membership.
+  # Current.newsroom is already set from hostname by ApplicationController#set_current_outlet,
+  # so no cookie-backed selection is needed — URL is the source of truth for tenant scoping.
   def require_admin_access
-    unless @admin_session.access?
-      redirect_to root_path, alert: "You are not authorized to access this page."
-    end
-  end
-
-  def set_admin_newsroom
-    Current.newsroom = @admin_session.newsroom
-    @newsrooms = @admin_session.newsrooms
+    return if current_user&.admin? || current_user&.newsroom_memberships&.any?
+    redirect_to root_path, alert: "You are not authorized to access this page."
   end
 
   public
-
-  def set_newsroom
-    @admin_session.switch_newsroom(Newsroom.find_by(id: params[:newsroom_id]))
-    redirect_back fallback_location: admin_root_path
-  end
 
   def bust_nav_cache
     Rails.cache.delete("admin/nav_counts")
