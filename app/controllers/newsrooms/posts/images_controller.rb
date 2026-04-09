@@ -1,7 +1,7 @@
 module Newsrooms
   module Posts
     class ImagesController < Newsrooms::BaseController
-      include Concerns::BundleCreation
+      include PostBundleCreation
 
       permit roles: [:author, :editor, :admin]
       before_action :set_post
@@ -43,7 +43,7 @@ module Newsrooms
         GenerateImageJob.perform_later(media.id, concept)
 
         render json: { media_id: media.id, caption_cache_key: caption_cache_key }
-      rescue => e
+      rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotFound => e
         Rails.logger.error("[generate_image] #{e.class}: #{e.message}")
         render json: { error: e.message }, status: :unprocessable_entity
       end

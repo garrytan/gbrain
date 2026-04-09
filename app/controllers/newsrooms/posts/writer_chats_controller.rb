@@ -2,7 +2,7 @@ module Newsrooms
   module Posts
     class WriterChatsController < Newsrooms::BaseController
       include GenerationStalenessDetector
-      include Concerns::StaleJobDetection
+      include PostStaleJobDetection
 
       permit roles: [:author, :editor, :admin]
       before_action :set_post
@@ -59,7 +59,7 @@ module Newsrooms
           working_draft: @conversation.working_draft
         }
 
-        render "admin/posts/writer_chat", layout: false
+        render layout: false
       end
 
       def create

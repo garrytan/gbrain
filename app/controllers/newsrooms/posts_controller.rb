@@ -1,6 +1,6 @@
 class Newsrooms::PostsController < Newsrooms::BaseController
   include GenerationStalenessDetector
-  include Newsrooms::Posts::Concerns::StaleJobDetection
+  include PostStaleJobDetection
 
   permit roles: [:admin]
   permit roles: [:editor, :admin], except: [:destroy]

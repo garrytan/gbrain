@@ -1,5 +1,7 @@
 class Admin::PostsController < Admin::BaseController
   include GenerationStalenessDetector
+  include PostStaleJobDetection
+  include PostBundleCreation
 
   permit roles: [:admin]
   permit roles: [:editor, :admin], except: [:destroy]
@@ -1198,51 +1200,6 @@ class Admin::PostsController < Admin::BaseController
     posts
   end
 
-  # Per-job-type timeouts for stale detection (used by GenerationStalenessDetector)
-  STALE_JOB_TIMEOUTS = {
-    "fact_checking" => 15.minutes,
-    "reingesting" => 45.minutes,
-    "writer_edit" => 20.minutes
-  }.freeze
-  STALE_JOB_DEFAULT_TIMEOUT = 45.minutes
-
-  # Post-specific active statuses — all PROCESSING_STATUSES from the React side
-  POST_ACTIVE_STATUSES = %w[
-    generating reingesting fact_checking comparing_versions
-    step_1_urls step_2_discovery step_3_parallel_io step_4_generation
-    phase_1_research phase_2_write phase_3_source_audit phase_3_fact_check
-  ].freeze
-
-  def clear_stale_async_job!(post)
-    timeout = STALE_JOB_TIMEOUTS[post.async_job_type] || STALE_JOB_DEFAULT_TIMEOUT
-
-    # Primary: admin-triggered jobs with async_job_started_at
-    clear_stale_generation!(post,
-      status_field: :generation_status,
-      active_values: POST_ACTIVE_STATUSES,
-      timeout: timeout,
-      started_field: :async_job_started_at,
-      failed_status: "failed",
-      on_stale: ->(p) {
-        # Mark the stuck processing run as timed out
-        stuck_run = p.processing_runs.where(status: "running").order(created_at: :desc).first
-        stuck_run&.timeout!(final_step: "admin_stale_sweep")
-        # Clear async job metadata
-        p.update_columns(async_job_type: nil, async_job_started_at: nil)
-      })
-
-    # Fallback: auto-gen posts without async_job_started_at
-    # (GeneratePostFromBundleJob never sets it, so clear_stale_generation! returns early)
-    # Uses atomic WHERE to prevent TOCTOU race, matching GenerationStalenessDetector pattern.
-    if post.async_job_started_at.nil? && POST_ACTIVE_STATUSES.include?(post.generation_status)
-      rows = Post.where(id: post.id, async_job_started_at: nil)
-        .where(generation_status: POST_ACTIVE_STATUSES)
-        .where("updated_at < ?", STALE_JOB_DEFAULT_TIMEOUT.ago)
-        .update_all(generation_status: "failed", async_job_type: nil)
-      post.reload if rows > 0
-    end
-  end
-
   # Shared flow for regenerate and reingest actions.
   #
   #   ┌────────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────────┐
@@ -1478,33 +1435,6 @@ class Admin::PostsController < Admin::BaseController
     return nil unless step_index
 
     { number: step_index + 1 + offset, total: total, label: steps[step_index][1] }
-  end
-
-  def create_bundle_for_post(post)
-    # Create a placeholder ContentSource for the bundle root
-    placeholder_source = ContentSource.create!(
-      source_type: :uploaded_image,
-      source_url: "upload://post-#{post.id}-#{SecureRandom.uuid}",
-      title: post.title.presence || "Manual upload bundle",
-      crawl_status: :crawl_complete
-    )
-
-    bundle = ContentBundle.create!(
-      root_content_source: placeholder_source,
-      bundle_type: :single,
-      completeness_status: :bundle_complete,
-      metadata: { "created_for" => "manual_upload", "post_id" => post.id }
-    )
-
-    # Add the placeholder as root item
-    bundle.content_bundle_items.create!(
-      content_source: placeholder_source,
-      role: :root,
-      position: 0
-    )
-
-    post.update!(content_bundle: bundle)
-    bundle
   end
 
   def posts_scope

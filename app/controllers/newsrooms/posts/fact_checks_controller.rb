@@ -2,7 +2,7 @@ module Newsrooms
   module Posts
     class FactChecksController < Newsrooms::BaseController
       include GenerationStalenessDetector
-      include Concerns::StaleJobDetection
+      include PostStaleJobDetection
 
       permit roles: [:author, :editor, :admin]
       before_action :set_post
@@ -29,7 +29,8 @@ module Newsrooms
 
         begin
           FactCheckJob.perform_later(@post.id, previous_status: previous_status)
-        rescue => e
+        rescue StandardError
+          # Compensating rollback if enqueue fails — re-raise so the caller sees the error.
           @post.update!(generation_status: previous_status, async_job_type: nil, async_job_started_at: nil)
           raise
         end

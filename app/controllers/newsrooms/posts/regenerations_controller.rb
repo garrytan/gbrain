@@ -2,7 +2,7 @@ module Newsrooms
   module Posts
     class RegenerationsController < Newsrooms::BaseController
       include GenerationStalenessDetector
-      include Concerns::StaleJobDetection
+      include PostStaleJobDetection
 
       permit roles: [:editor, :admin]
       before_action :set_post

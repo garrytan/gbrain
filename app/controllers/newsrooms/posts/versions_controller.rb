@@ -16,12 +16,9 @@ module Newsrooms
 
       def preview
         @version = @post.post_versions.find(params[:id])
-        @post_for_preview = @post
         @preview_snapshot = @version.content_snapshot
-        PostVersion::SNAPSHOT_FIELDS.each do |field|
-          next unless @preview_snapshot.key?(field)
-          @post_for_preview.send("#{field}=", @preview_snapshot[field])
-        end
+        @post_for_preview = @post
+        @post_for_preview.assign_attributes(@preview_snapshot.slice(*PostVersion::SNAPSHOT_FIELDS))
         render "admin/post_versions/preview"
       end
     end

@@ -1,7 +1,7 @@
 module Newsrooms
   module Posts
     class MediaUploadsController < Newsrooms::BaseController
-      include Concerns::BundleCreation
+      include PostBundleCreation
 
       permit roles: [:author, :editor, :admin]
       before_action :set_post
@@ -78,7 +78,7 @@ module Newsrooms
           url: media.file.attached? ? url_for(media.file) : nil,
           processing_status: media.processing_status
         }
-      rescue => e
+      rescue ActiveRecord::RecordInvalid, ActiveStorage::IntegrityError => e
         Rails.logger.error "[upload_media] #{e.class}: #{e.message}"
         render json: { error: e.message }, status: :unprocessable_entity
       end
