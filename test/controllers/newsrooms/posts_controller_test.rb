@@ -71,6 +71,25 @@ class Newsrooms::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_no_match @new_post.title, response.body
   end
 
+  # ─── Scheduled Posts ──────────────────────────────────────
+
+  test "pending includes scheduled posts with Scheduled badge" do
+    @new_post.update!(status: "scheduled", publish_at: 1.hour.from_now, generation_status: "generated")
+
+    get pending_newsrooms_posts_path(@newsroom)
+    assert_response :success
+    assert_match @new_post.title, response.body
+    assert_match "Scheduled", response.body
+  end
+
+  test "scheduled posts do not appear in published list" do
+    @new_post.update!(status: "scheduled", publish_at: 1.hour.from_now, generation_status: "generated")
+
+    get published_newsrooms_posts_path(@newsroom)
+    assert_response :success
+    assert_no_match @new_post.title, response.body
+  end
+
   # ─── Published ───────────────────────────────────────────
 
   test "published returns published posts" do
