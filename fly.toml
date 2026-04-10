@@ -31,12 +31,13 @@ kill_timeout = 2760
   # against PgBouncer when middleware/lazy loads checked out a 2nd connection
   # while all 5 threads were mid-request). 15 gives 3x headroom over the prior
   # ceiling. Math: 6 web VMs × 2 procs × (15 primary + 2 cache + 2 queue + 3
-  # cable) = 264, + worker 90 + release spike 5 = ~359 / 500 PgBouncer max.
+  # cable) = 264, + worker 82 + release spike 5 = ~351 / 500 PgBouncer max.
   web = '/bin/bash -c "DB_POOL=15 bundle exec falcon serve -b http://0.0.0.0:3000 --count 2 --no-restart"'
-  # Worker pool sizing: fibers release connections per-query (Rails 8.1 with_connection),
-  # so pool doesn't need to equal fiber count. DB_POOL=30 handles burst concurrent queries
-  # when many fibers start simultaneously. Math: 2 workers × (30+3+30+2) = 130 / 500 PgBouncer.
-  worker = '/bin/bash -c "DB_POOL=30 QUEUE_DB_POOL=30 CABLE_DB_POOL=2 bin/rails solid_queue:start"'
+  # Worker pool sizing: 1:1 with fiber count (50 fibers, 55 pool). Fibers don't reliably
+  # share connections during DB-heavy phases (context building, result saving). Proven on
+  # staging: 250 fibers / 8 pool = 26% failure rate, 50 fibers / 55 pool = 0.03%.
+  # Math: web 264 + worker (55 primary + 30 queue + 2 cable) = 87 + release 5 = ~356 / 500 PgBouncer.
+  worker = '/bin/bash -c "DB_POOL=55 QUEUE_DB_POOL=30 CABLE_DB_POOL=2 bin/rails solid_queue:start"'
 
 # Auto-restart worker if it exits (OOM, crash, etc.)
 [[restart]]

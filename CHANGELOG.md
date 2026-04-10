@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.12.1] - 2026-04-10
+
+### Fixed
+- **Staging digest generation failures** — Reduced staging SolidQueue fiber capacity from 250 to 50 and increased worker DB_POOL from 8 to 55 (1:1 with fiber count). 250 fibers competing for 8 primary DB connections caused `ActiveRecord::ConnectionTimeoutError`, failing ~1,000 of ~3,800 digest emails per run.
+- **Watchdog killing worker during digest generation** — Bumped `UserEmailGenerationJob.max_execution_time` from 2 to 3 minutes. LLM calls can legitimately take 90s + DB overhead, exceeding the 2-minute threshold. The watchdog reaped all claimed jobs, detected zero claimed count as a zombie, and sent SIGTERM to the entire SolidQueue process.
+
 ## [1.29.12.0] - 2026-04-09
 
 ### Added

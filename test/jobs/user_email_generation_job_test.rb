@@ -19,7 +19,7 @@ class UserEmailGenerationJobTest < ActiveSupport::TestCase
   end
 
   test "declares max_execution_time for watchdog reaper" do
-    assert_equal 2.minutes, UserEmailGenerationJob.max_execution_time
+    assert_equal 3.minutes, UserEmailGenerationJob.max_execution_time
   end
 
   test "generates email and updates status" do
