@@ -29,7 +29,7 @@ default: &default
       polling_interval: 0.1
     - queues: "*"
       execution_mode: async
-      capacity: 32
+      capacity: 1000
       processes: 1          # single process — fibers don't contend on the GVL
       polling_interval: 0.5
 
@@ -61,7 +61,7 @@ staging:
       polling_interval: 0.1
     - queues: "*"
       execution_mode: async
-      capacity: 2
+      capacity: 250
       processes: 1
       polling_interval: 0.5
 
