@@ -22,6 +22,10 @@ class SolidQueueWatchdog
 
   # Per-priority SLO thresholds. If the oldest ready job in a priority tier
   # exceeds this age, fire a Sentry warning. Pipeline has no SLO.
+  # Passive alert threshold for jobs without max_execution_time.
+  # Fires a Sentry warning so operators know to add max_execution_time.
+  STALE_CLAIMED_WARNING_THRESHOLD = 30.minutes
+
   STARVATION_THRESHOLDS = {
     Priority::User::Waiting    => 5.seconds,
     Priority::User::Async      => 5.minutes,
@@ -100,6 +104,7 @@ class SolidQueueWatchdog
     report_depth_metrics
     check_priority_starvation
     check_critical_claimed_duration
+    reap_stale_claimed_executions
   rescue => e
     # If the DB is down, we can't tell if workers are dead. Don't increment strikes.
     log "Error during health check: #{e.class}: #{e.message}"
@@ -224,6 +229,98 @@ class SolidQueueWatchdog
     end
   rescue => e
     log "Error checking critical claimed duration: #{e.class}: #{e.message}"
+  end
+
+  # Release claimed executions that exceed their job's max_execution_time.
+  # For partial hangs (some fibers free), released jobs get re-picked-up.
+  # For total hangs (all fibers blocked), triggers process restart.
+  def reap_stale_claimed_executions
+    claimed = SolidQueue::ClaimedExecution
+      .joins("JOIN solid_queue_jobs ON solid_queue_jobs.id = solid_queue_claimed_executions.job_id")
+      .select("solid_queue_claimed_executions.*, solid_queue_jobs.class_name, solid_queue_claimed_executions.created_at AS claimed_at")
+      .to_a
+
+    return if claimed.empty?
+
+    # Group by class, look up max_execution_time via safe_constantize
+    by_class = claimed.group_by(&:class_name)
+    reaped = []
+    stale_without_max = []
+
+    by_class.each do |class_name, executions|
+      job_class = class_name.safe_constantize
+      next unless job_class # Deleted/renamed class, skip gracefully
+
+      max_time = job_class.try(:max_execution_time)
+
+      if max_time
+        executions.each do |execution|
+          if execution.claimed_at < max_time.ago
+            begin
+              execution.release
+              reaped << { class_name: class_name, job_id: execution.job_id }
+              log "REAPED: class=#{class_name} job_id=#{execution.job_id} claimed_at=#{execution.claimed_at}"
+            rescue ActiveRecord::RecordNotFound
+              log "REAP SKIPPED (already completed): class=#{class_name} job_id=#{execution.job_id}"
+            end
+          end
+        end
+      else
+        # Passive alert for non-opted-in jobs that have been claimed too long
+        executions.each do |execution|
+          if execution.claimed_at < STALE_CLAIMED_WARNING_THRESHOLD.ago
+            stale_without_max << { class_name: class_name, job_id: execution.job_id }
+          end
+        end
+      end
+    end
+
+    # Aggregated Sentry alert for reaped executions (throttled)
+    if reaped.any?
+      classes = reaped.map { |r| r[:class_name] }.tally
+      summary = classes.map { |k, v| "#{k}(#{v})" }.join(", ")
+      log "REAP SUMMARY: #{reaped.size} executions released — #{summary}"
+
+      @reap_alert_at ||= nil
+      if defined?(Sentry) && (@reap_alert_at.nil? || @reap_alert_at < 5.minutes.ago)
+        @reap_alert_at = Time.current
+        Sentry.capture_message(
+          "Watchdog reaped #{reaped.size} stale claimed executions: #{summary}",
+          level: :warning,
+          extra: { reaped: reaped, classes: classes }
+        )
+      end
+    end
+
+    # Passive Sentry warning for non-opted-in jobs
+    if stale_without_max.any?
+      classes = stale_without_max.map { |r| r[:class_name] }.uniq.join(", ")
+      log "STALE WARNING: #{stale_without_max.size} claimed executions >#{STALE_CLAIMED_WARNING_THRESHOLD.to_i / 60}min without max_execution_time — #{classes}"
+
+      @stale_warning_at ||= nil
+      if defined?(Sentry) && (@stale_warning_at.nil? || @stale_warning_at < 5.minutes.ago)
+        @stale_warning_at = Time.current
+        Sentry.capture_message(
+          "#{stale_without_max.size} jobs claimed >#{STALE_CLAIMED_WARNING_THRESHOLD.to_i / 60}min without max_execution_time: #{classes}",
+          level: :warning,
+          extra: { jobs: stale_without_max }
+        )
+      end
+    end
+
+    # Total capacity exhaustion: if ALL claimed executions are stale (opted-in ones
+    # exceeded their max, non-opted-in ones exceeded the warning threshold), no fiber
+    # is making progress. Releasing alone won't help because the fibers are still
+    # blocked. Trigger a restart so Fly.io gives us a fresh process.
+    total_claimed = claimed.size
+    total_stale = reaped.size + stale_without_max.size
+    if total_claimed > 0 && total_stale == total_claimed
+      log "ALL #{total_claimed} claimed executions are stale — triggering restart"
+      trigger_restart!
+    end
+  rescue => e
+    log "Error during stale execution reaping: #{e.class}: #{e.message}"
+    Sentry.capture_exception(e) if defined?(Sentry)
   end
 
   def ready_count_for(queue)

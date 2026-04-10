@@ -1,1 +1,1 @@
-/Users/jmerc/Documents/gl-workspace/garryslist-1/.claude/skills/gstack/plan-devex-review/SKILL.md
+../gstack/plan-devex-review/SKILL.md

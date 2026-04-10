@@ -259,6 +259,8 @@ class DigestRunTest < ActiveSupport::TestCase
   test "resume! transitions to ready_for_review if all emails done" do
     run = digest_runs(:generating_run)
     run.update!(status: "paused", total_count: 1, generated_count: 1, skipped_count: 0)
+    # Create a user_email matching the counter (generation_complete? recounts from actual statuses)
+    run.user_emails.create!(user: users(:one), status: "generated", email_type: "digest")
     run.resume!
     assert_equal "ready_for_review", run.reload.status
   end

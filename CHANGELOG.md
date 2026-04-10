@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.12.0] - 2026-04-09
+
+### Added
+- **Per-job watchdog reaper** — Jobs can now declare `self.max_execution_time` and the SolidQueue watchdog will automatically release stale claimed executions back to the ready queue for retry. `UserEmailGenerationJob` opts in at 2 minutes.
+- **Priority starvation detection** — Watchdog monitors per-priority SLO thresholds (User::Waiting < 5s, Admin::Waiting < 1min, etc.) and fires Sentry alerts when any tier is starved. Proves the priority ordering system actually works in production.
+- **Critical queue claimed duration alerts** — Sentry error when any realtime-queue job is claimed for more than 30 seconds, catching hung slots before they cascade.
+- **Total queue depth alert** — Replaces per-queue >100 threshold (meaningless with single `:default` queue) with a gross total-depth warning at 1,000 jobs.
+
+### Changed
+- **`generation_complete?` recounts from actual email statuses** — Instead of trusting `increment_counter` totals (which can double-count when the watchdog reaper releases a stale job that later completes alongside its re-run), now queries `user_emails.where(status: %w[generated skipped failed]).count`. Immune to concurrent job execution races.
+- **`UserEmailGenerationJob` checks run status before generating** — Skips generation when the run is paused or no longer generating, leaving the email as pending for resume.
+- **`UserEmailGenerationJob` records `failed_stage: "generation"`** on failure for better triage.
+
 ## [1.29.11.1] - 2026-04-09
 
 ### Fixed

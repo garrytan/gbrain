@@ -1,1 +1,1 @@
-/Users/jmerc/Documents/gl-workspace/garryslist-1/.claude/skills/gstack/plan-ceo-review/SKILL.md
+../gstack/plan-ceo-review/SKILL.md

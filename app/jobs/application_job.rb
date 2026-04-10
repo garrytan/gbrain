@@ -12,6 +12,17 @@ class ApplicationJob < ActiveJob::Base
   # slots — three hangs = 60% capacity gone, magic links queue up.
   CRITICAL_TIMEOUT = 30
 
+  # Per-job maximum execution time for the watchdog reaper.
+  # When a claimed execution exceeds this duration, the watchdog releases it
+  # back to ready_executions so a fresh fiber can retry.
+  #
+  # Jobs opting in MUST be idempotent on re-entry — a released job may execute
+  # concurrently with the still-running original (the hung fiber isn't killed,
+  # only the queue row is moved). Check status guards before doing work.
+  #
+  # Set in subclasses: self.max_execution_time = 2.minutes
+  class_attribute :max_execution_time, default: nil
+
   # Automatically retry jobs that encounter a deadlock (concurrent writes)
   retry_on ActiveRecord::Deadlocked, wait: :polynomially_longer, attempts: 3
 

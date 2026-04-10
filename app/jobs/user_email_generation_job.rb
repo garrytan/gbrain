@@ -1,5 +1,6 @@
 class UserEmailGenerationJob < ApplicationJob
   self.priority = Priority::Admin::Waiting
+  self.max_execution_time = 2.minutes
 
   GENERATION_TIMEOUT = 90 # seconds — prevents hung LLM calls from blocking threads forever
 

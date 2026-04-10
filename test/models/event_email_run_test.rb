@@ -145,6 +145,12 @@ class EventEmailRunTest < ActiveSupport::TestCase
     run = event_email_runs(:generating_event_run)
     run.update!(total_count: 5, generated_count: 3, skipped_count: 2)
 
+    # Create user_emails matching the counter values (generation_complete? recounts from actual statuses)
+    user_email_type = "event_#{run.email_type}"
+    test_users = [users(:one), users(:two), users(:regular_user), users(:verified_user), users(:admin_user)]
+    3.times { |i| run.user_emails.create!(user: test_users[i], status: "generated", email_type: user_email_type) }
+    2.times { |i| run.user_emails.create!(user: test_users[i + 3], status: "skipped", email_type: user_email_type) }
+
     assert run.generation_complete?
   end
 

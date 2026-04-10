@@ -1,1 +1,1 @@
-/Users/jmerc/Documents/gl-workspace/garryslist-1/.claude/skills/gstack/learn/SKILL.md
+../gstack/learn/SKILL.md

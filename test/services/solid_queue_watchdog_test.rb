@@ -277,4 +277,145 @@ class SolidQueueWatchdogTest < ActiveSupport::TestCase
 
     @watchdog.send(:check_critical_claimed_duration)
   end
+
+  # -- Stale claimed execution reaper --
+
+  def stub_claimed_executions(executions)
+    # reap_stale_claimed_executions calls .to_a on the select result,
+    # so return the array directly — it responds to .empty?, .size, .group_by
+    SolidQueue::ClaimedExecution.stubs(:joins).returns(
+      stub(select: stub(to_a: executions))
+    )
+    executions
+  end
+
+  def make_claimed_execution(class_name:, job_id:, claimed_at:)
+    stub(
+      class_name: class_name,
+      job_id: job_id,
+      claimed_at: claimed_at,
+      release: true
+    )
+  end
+
+  test "reaper does nothing when no claimed executions exist" do
+    stub_claimed_executions([])
+
+    Sentry.expects(:capture_message).never
+    @watchdog.send(:reap_stale_claimed_executions)
+  end
+
+  test "reaper releases execution older than max_execution_time" do
+    execution = make_claimed_execution(
+      class_name: "UserEmailGenerationJob",
+      job_id: 42,
+      claimed_at: 5.minutes.ago
+    )
+    stub_claimed_executions([execution])
+    @watchdog.stubs(:trigger_restart!) # single execution = all stale, would trigger restart
+
+    execution.expects(:release).once
+    Sentry.expects(:capture_message).with(
+      regexp_matches(/Watchdog reaped 1 stale claimed/),
+      has_entries(level: :warning)
+    )
+
+    @watchdog.send(:reap_stale_claimed_executions)
+  end
+
+  test "reaper skips execution younger than max_execution_time" do
+    execution = make_claimed_execution(
+      class_name: "UserEmailGenerationJob",
+      job_id: 42,
+      claimed_at: 30.seconds.ago
+    )
+    stub_claimed_executions([execution])
+
+    execution.expects(:release).never
+    Sentry.expects(:capture_message).never
+
+    @watchdog.send(:reap_stale_claimed_executions)
+  end
+
+  test "reaper skips job class without max_execution_time" do
+    execution = make_claimed_execution(
+      class_name: "ProcessJob",
+      job_id: 99,
+      claimed_at: 5.minutes.ago
+    )
+    stub_claimed_executions([execution])
+
+    execution.expects(:release).never
+
+    @watchdog.send(:reap_stale_claimed_executions)
+  end
+
+  test "reaper skips gracefully when class_name cannot be constantized" do
+    execution = make_claimed_execution(
+      class_name: "DeletedJobClassThatNoLongerExists",
+      job_id: 77,
+      claimed_at: 1.hour.ago
+    )
+    stub_claimed_executions([execution])
+
+    execution.expects(:release).never
+    # Should not raise
+    @watchdog.send(:reap_stale_claimed_executions)
+  end
+
+  test "reaper rescues RecordNotFound and continues processing" do
+    completed_execution = make_claimed_execution(
+      class_name: "UserEmailGenerationJob",
+      job_id: 42,
+      claimed_at: 5.minutes.ago
+    )
+    completed_execution.stubs(:release).raises(ActiveRecord::RecordNotFound)
+
+    still_stuck_execution = make_claimed_execution(
+      class_name: "UserEmailGenerationJob",
+      job_id: 43,
+      claimed_at: 5.minutes.ago
+    )
+
+    stub_claimed_executions([completed_execution, still_stuck_execution])
+    @watchdog.stubs(:trigger_restart!) # all stale, would trigger restart
+
+    # The second execution should still be released despite the first raising
+    still_stuck_execution.expects(:release).once
+
+    @watchdog.send(:reap_stale_claimed_executions)
+  end
+
+  test "reaper triggers restart when all claimed executions are stale" do
+    executions = 3.times.map do |i|
+      make_claimed_execution(
+        class_name: "UserEmailGenerationJob",
+        job_id: i,
+        claimed_at: 5.minutes.ago
+      )
+    end
+    stub_claimed_executions(executions)
+
+    Process.expects(:kill).with("TERM", Process.pid).once
+
+    @watchdog.send(:reap_stale_claimed_executions)
+  end
+
+  test "reaper fires passive warning for non-opted-in jobs claimed over threshold" do
+    execution = make_claimed_execution(
+      class_name: "ProcessJob",
+      job_id: 99,
+      claimed_at: 35.minutes.ago
+    )
+    stub_claimed_executions([execution])
+    @watchdog.stubs(:trigger_restart!) # single execution = all stale, would trigger restart
+
+    execution.expects(:release).never
+    Sentry.expects(:capture_message).with(
+      regexp_matches(/1 jobs claimed >30min without max_execution_time/),
+      has_entries(level: :warning)
+    )
+
+    @watchdog.send(:reap_stale_claimed_executions)
+  end
 end

@@ -1,1 +1,1 @@
-/Users/jmerc/Documents/gl-workspace/garryslist-1/.claude/skills/gstack/autoplan/SKILL.md
+../gstack/autoplan/SKILL.md

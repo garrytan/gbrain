@@ -44,8 +44,18 @@ module BatchRunLifecycle
   end
 
   def generation_complete?
-    failed = respond_to?(:failed_count) ? failed_count : 0
-    generated_count + skipped_count + failed >= total_count && total_count > 0
+    return false unless total_count > 0
+    if persisted? && respond_to?(:user_emails)
+      # Recount from actual email statuses rather than trusting increment_counter
+      # totals. This is immune to double-increment from concurrent job executions
+      # (e.g. when the watchdog reaper releases a stale job that later completes
+      # alongside the re-run).
+      user_emails.where(status: %w[generated skipped failed]).count >= total_count
+    else
+      # Fallback for unsaved records and models without user_emails (e.g. EnrichmentRun)
+      failed = respond_to?(:failed_count) ? failed_count : 0
+      generated_count + skipped_count + failed >= total_count
+    end
   end
 
   def mark_generating!
