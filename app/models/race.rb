@@ -181,7 +181,14 @@ class Race < ApplicationRecord
 
   def dedup_key
     title = DiscoveryNormalizer.normalize_office_title(office&.title || name)
-    [title[:office_title]&.downcase&.strip, title[:district_number] || district_number]
+    # Include jurisdiction base from OCD ID so "BOS D2 SF" != "BOS D2 Riverside".
+    # Falls back to office's jurisdiction FK when OCD ID is missing (legacy data).
+    jurisdiction_key = if ocd_id.present?
+      ocd_id.sub(%r{/#{OcdIdBuilder::DISTRICT_SUFFIX_PATTERN}$}, "")
+    else
+      office&.jurisdiction_id
+    end
+    [title[:office_title]&.downcase&.strip, title[:district_number] || district_number, jurisdiction_key]
   end
 
   def format_for_dedup(index)
@@ -192,12 +199,21 @@ class Race < ApplicationRecord
 
   def merge_from!(other, reason:)
     ActiveRecord::Base.transaction do
-      other.candidacies.each do |candidacy|
-        if Candidacy.exists?(race_id: id, person_id: candidacy.person_id)
-          candidacy.destroy!
-        else
-          candidacy.update!(race_id: id)
+      if !verified || other.verified
+        # Safe to transfer: both verified, both unverified, or
+        # we're unverified absorbing a verified race's candidates.
+        other.candidacies.each do |candidacy|
+          if Candidacy.exists?(race_id: id, person_id: candidacy.person_id)
+            candidacy.destroy!
+          else
+            candidacy.update!(race_id: id)
+          end
         end
+      else
+        # Verified absorbing unverified: destroy the unverified candidacies
+        # rather than promoting them to the verified race.
+        Rails.logger.warn("[Race#merge_from!] Dropping unverified candidacies: #{other} → #{self}")
+        other.candidacies.destroy_all
       end
 
       merge_data_sources_from!(other)

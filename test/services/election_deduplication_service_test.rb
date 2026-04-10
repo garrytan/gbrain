@@ -42,8 +42,9 @@ class ElectionDeduplicationServiceTest < ActiveSupport::TestCase
     assert_equal 1, surviving_race.candidacies.count
   end
 
-  # T2: Pending race matches verified race → pending destroyed, verified survives
-  test "pending race matching verified race is destroyed" do
+  # T2: Pending race matches verified race → pending destroyed, verified survives,
+  #     but unverified candidacies are NOT promoted to the verified race.
+  test "pending race matching verified race is destroyed without promoting candidates" do
     office = find_or_create_office!("State Assembly Dedup", district_type: "assembly", level: "state")
 
     Race.create!(election: @election, name: "State Assembly District 19", office: office,
@@ -62,7 +63,7 @@ class ElectionDeduplicationServiceTest < ActiveSupport::TestCase
     assert_equal 1, @election.races.reload.count
     surviving = @election.races.first
     assert surviving.verified, "Verified race should survive"
-    assert_equal 1, surviving.candidacies.count, "Candidacy should be reassigned to survivor"
+    assert_equal 0, surviving.candidacies.count, "Unverified candidacies must not be promoted to verified race"
   end
 
   # T3: Ambiguous pair → stub LLM returns definite_duplicate → merge
@@ -264,5 +265,113 @@ class ElectionDeduplicationServiceTest < ActiveSupport::TestCase
     assert_equal 0, result[:stats][:people_merged]
     assert_equal 0, result[:stats][:measures_merged]
     assert_empty result[:removed_duplicates]
+  end
+
+  # T12: Same office title + district in different jurisdictions must NOT merge
+  test "does not merge same-named races from different jurisdictions" do
+    sf_jurisdiction = Jurisdiction.find_or_create_by!(code: "ca_sf", name: "San Francisco", jurisdiction_type: "municipal")
+    riverside_jurisdiction = Jurisdiction.find_or_create_by!(code: "ca_riverside", name: "Riverside", jurisdiction_type: "municipal")
+
+    sf_office = Office.find_or_create_by!(title: "Board of Supervisors", jurisdiction: sf_jurisdiction) do |o|
+      o.level = "municipal"
+      o.district_type = "supervisor"
+      o.ocd_id = "ocd-division/country:us/state:ca/county:san_francisco"
+    end
+    riverside_office = Office.find_or_create_by!(title: "Board of Supervisors", jurisdiction: riverside_jurisdiction) do |o|
+      o.level = "municipal"
+      o.district_type = "supervisor"
+      o.ocd_id = "ocd-division/country:us/state:ca/county:riverside"
+    end
+
+    sf_race = Race.create!(election: @election, name: "Board of Supervisors District 2", office: sf_office,
+                           jurisdiction: "San Francisco", district_number: 2, verified: true,
+                           ocd_id: "ocd-division/country:us/state:ca/county:san_francisco/council_district:2",
+                           data_sources: {})
+    riverside_race = Race.create!(election: @election, name: "Board of Supervisors District 2", office: riverside_office,
+                                  jurisdiction: "Riverside", district_number: 2, verified: false,
+                                  ocd_id: "ocd-division/country:us/state:ca/county:riverside/council_district:2",
+                                  data_sources: {})
+
+    sf_person = Person.find_or_create_by!(name: "Stephen Sherrill Dedup")
+    riverside_person = Person.find_or_create_by!(name: "Karen Spiegel Dedup")
+    Candidacy.create!(race: sf_race, person: sf_person)
+    Candidacy.create!(race: riverside_race, person: riverside_person)
+
+    result = ElectionDeduplicationService.new(verbose: false).deduplicate!(election: @election)
+
+    assert_equal 0, result[:stats][:races_merged], "Races from different jurisdictions must not merge"
+    assert_equal 2, @election.races.reload.count
+    assert_equal 1, sf_race.candidacies.reload.count
+    assert_equal 1, riverside_race.candidacies.reload.count
+  end
+
+  # T13: Merging unverified race into verified must not promote unverified candidacies
+  test "does not promote unverified candidacies into verified race" do
+    office = find_or_create_office!("State Assembly T13", district_type: "assembly", level: "state")
+
+    verified_race = Race.create!(election: @election, name: "State Assembly District 19", office: office,
+                                 jurisdiction: "San Francisco", district_number: 19, verified: true,
+                                 data_sources: {})
+    unverified_race = Race.create!(election: @election, name: "State Assembly D19", office: office,
+                                   jurisdiction: "San Francisco", district_number: 19, verified: false,
+                                   data_sources: {})
+
+    verified_person = Person.find_or_create_by!(name: "Real Candidate Dedup")
+    unverified_person = Person.find_or_create_by!(name: "Unreviewed Candidate Dedup")
+    Candidacy.create!(race: verified_race, person: verified_person)
+    Candidacy.create!(race: unverified_race, person: unverified_person)
+
+    result = ElectionDeduplicationService.new(verbose: false).deduplicate!(election: @election)
+
+    assert_equal 1, result[:stats][:races_merged]
+    assert_equal 1, @election.races.reload.count
+    surviving = @election.races.first
+    assert surviving.verified, "Verified race should survive"
+    assert_equal 1, surviving.candidacies.count, "Only the verified candidate should remain"
+    assert_equal "Real Candidate Dedup", surviving.candidacies.first.person.name
+  end
+
+  # T14: Two unverified races merge normally (candidacies transfer)
+  test "merging two unverified races transfers candidacies normally" do
+    office = find_or_create_office!("State Assembly T14", district_type: "assembly", level: "state")
+
+    race1 = Race.create!(election: @election, name: "State Assembly District 19", office: office,
+                         jurisdiction: "San Francisco", district_number: 19, verified: false,
+                         data_sources: { "vote_smart" => {} })
+    race2 = Race.create!(election: @election, name: "State Assembly D19", office: office,
+                         jurisdiction: "San Francisco", district_number: 19, verified: false,
+                         data_sources: { "ballotpedia" => {} })
+
+    person1 = Person.find_or_create_by!(name: "Zhang Wei Dedup")
+    person2 = Person.find_or_create_by!(name: "Maria Santos Dedup")
+    Candidacy.create!(race: race1, person: person1)
+    Candidacy.create!(race: race2, person: person2)
+
+    result = ElectionDeduplicationService.new(verbose: false).deduplicate!(election: @election)
+
+    assert_equal 1, result[:stats][:races_merged]
+    assert_equal 0, result[:stats][:people_merged], "Distinct people should not merge"
+    surviving = @election.races.reload.first
+    assert_equal 2, surviving.candidacies.count, "Both candidacies should transfer when both races unverified"
+  end
+
+  # T15: Race with OCD ID but no duplicates should not fall through to Phase 1
+  test "race with unique OCD ID is excluded from dedup_key grouping" do
+    office = find_or_create_office!("Board of Supervisors T15", district_type: "supervisor")
+
+    # Two races with same office/district but different OCD IDs (different jurisdictions)
+    Race.create!(election: @election, name: "Board of Supervisors District 5", office: office,
+                 jurisdiction: "San Francisco", district_number: 5, verified: true,
+                 ocd_id: "ocd-division/country:us/state:ca/county:san_francisco/council_district:5",
+                 data_sources: {})
+    Race.create!(election: @election, name: "Board of Supervisors District 5", office: office,
+                 jurisdiction: "Oakland", district_number: 5, verified: false,
+                 ocd_id: "ocd-division/country:us/state:ca/place:oakland/council_district:5",
+                 data_sources: {})
+
+    result = ElectionDeduplicationService.new(verbose: false).deduplicate!(election: @election)
+
+    assert_equal 0, result[:stats][:races_merged], "Races with different OCD IDs should never merge"
+    assert_equal 2, @election.races.reload.count
   end
 end

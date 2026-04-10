@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.13.0] - 2026-04-10
+
+### Fixed
+- **Election dedup no longer merges races across jurisdictions** — `Race#dedup_key` now includes jurisdiction context (OCD ID base or office jurisdiction FK), so "Board of Supervisors District 2" in SF and Riverside are correctly treated as different races. Previously, same-named races from different cities were merged, polluting verified SF races with 83 wrong candidates.
+- **Dedup service removes OCD-ID races from fallback pool** — Races with a unique OCD ID are now excluded from the jurisdiction-blind Phase 1 grouping, preventing cross-jurisdiction false matches.
+- **Unverified candidates no longer promoted to verified races** — When a verified race absorbs an unverified duplicate, the unverified candidacies are now dropped instead of transferred. Prevents auto-discovered, unreviewed candidates from appearing on admin-approved race pages.
+- **Cleanup migration** removes 83 incorrectly merged candidacies from SF BOS D2 and D4 races (production data fix from April 10 dedup incident).
+
+### Changed
+- Extracted `OcdIdBuilder::DISTRICT_SUFFIX_PATTERN` as shared constant for district-type OCD ID matching.
+
 ## [1.29.12.1] - 2026-04-10
 
 ### Fixed

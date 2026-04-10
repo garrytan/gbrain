@@ -12,6 +12,10 @@ class OcdIdBuilder
   PREFIX = "ocd-division/country:us".freeze
   STATE_BASE = "#{PREFIX}/state:ca".freeze
 
+  # District type suffixes in OCD IDs. Used by dedup to strip district-specific
+  # portions and compare jurisdiction bases, and to identify district-level races.
+  DISTRICT_SUFFIX_PATTERN = /(?:sldl|sldu|cd|council_district|district):\d+/.freeze
+
   # Load valid place and county slugs from the OCD divisions CSV.
   # These are the authoritative California city/county identifiers.
   # Read the OCD CSV once, extract both places and counties in a single pass

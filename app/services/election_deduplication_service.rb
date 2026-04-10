@@ -92,13 +92,19 @@ class ElectionDeduplicationService
     groups = []
     remaining = records.dup
 
-    # Phase 0 (races only): group by district-specific OCD ID
+    # Phase 0 (races only): group by district-specific OCD ID.
+    # Races whose OCD ID ends in a district suffix (council_district, sldl, etc.)
+    # are removed from `remaining` so they can only merge with an exact OCD-ID
+    # match and cannot fall through to the jurisdiction-blind Phase 1 grouping.
+    # Citywide/jurisdiction-level OCD IDs stay in `remaining`; the updated
+    # dedup_key (which includes jurisdiction base) prevents cross-jurisdiction
+    # grouping there.
     if entity_type == :race
-      with_district_ocd = remaining.select { |r| r.ocd_id.present? && r.ocd_id.match?(/(?:sldl|sldu|cd|council_district|district):\d+/) }
+      with_district_ocd = remaining.select { |r| r.ocd_id.present? && r.ocd_id.match?(OcdIdBuilder::DISTRICT_SUFFIX_PATTERN) }
       with_district_ocd.group_by(&:ocd_id).each do |_ocd_id, group|
+        remaining -= group
         next if group.size < 2
         groups << group
-        remaining -= group
       end
     end
 
