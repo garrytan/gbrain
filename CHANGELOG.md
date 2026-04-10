@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.13.1] - 2026-04-10
+
+### Fixed
+- **Prod digest generation PgBouncer exhaustion** — Reduced worker DB_POOL from 55 to 30. With 2 worker machines, DB_POOL=55 meant 110 primary connections competing for 100 Postgres backend slots behind PgBouncer, causing mass `query_wait_timeout` failures.
+
 ## [1.29.13.0] - 2026-04-10
 
 ### Fixed
