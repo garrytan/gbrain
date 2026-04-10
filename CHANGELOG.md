@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.11.1] - 2026-04-09
+
+### Fixed
+- **Race location visibility** — Approved races in admin elections now show their jurisdiction (e.g., "San Francisco") on the race card, matching how pending races already displayed it.
+- **Race grouping for county-based OCD IDs** — SF supervisor races use `county:san_francisco` in their OCD ID instead of `place:san_francisco`. The grouping logic now recognizes both, so races nest correctly under California → San Francisco instead of appearing flat under California.
+
 ## [1.29.11.0] - 2026-04-09
 
 ### Added

@@ -3,6 +3,9 @@
     <div style="display: flex; align-items: center;">
       <span class="race-arrow">&#9654;</span>
       <span class="font-medium text-primary"><%= race.to_s %></span>
+      <% if race.jurisdiction.present? %>
+        <span style="font-size: 11px; color: var(--hills); margin-left: 4px;">(<%= race.jurisdiction %>)</span>
+      <% end %>
       <% if race.verified? %>
         <span style="color: #059669; font-size: 11px; margin-left: 6px;" title="Verified">&#10003;</span>
       <% else %>

@@ -196,6 +196,11 @@ class RaceTest < ActiveSupport::TestCase
     assert_equal "San Francisco", race.place_group
   end
 
+  test "place_group returns San Francisco for county-based OCD ID" do
+    race = Race.new(ocd_id: "ocd-division/country:us/state:ca/county:san_francisco/council_district:2")
+    assert_equal "San Francisco", race.place_group
+  end
+
   test "place_group returns nil for state-level OCD ID" do
     race = Race.new(ocd_id: "ocd-division/country:us/state:ca/sldl:17")
     assert_nil race.place_group

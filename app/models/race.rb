@@ -170,9 +170,9 @@ class Race < ApplicationRecord
     end
   end
 
-  # Sub-group label for city/place level, nil if no place in OCD ID
+  # Sub-group label for city/place level, nil if no place or county in OCD ID
   def place_group
-    if ocd_id.present? && (m = ocd_id.match(/place:(\w+)/))
+    if ocd_id.present? && (m = ocd_id.match(/(?:place|county):(\w+)/))
       PLACE_NAMES[m[1]] || m[1].titleize
     end
   end
