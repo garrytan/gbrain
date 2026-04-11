@@ -38,7 +38,7 @@ class EventEmailGenerationService
     )
 
     # Bulk insert UserEmail records with dual FK (event_email_run + event_invitation)
-    invitations_by_user_id = email_type == "save_the_date" ? {} : event.event_invitations.index_by(&:user_id)
+    invitations_by_user_id = email_type.in?(%w[save_the_date waitlist_invite]) ? {} : event.event_invitations.index_by(&:user_id)
     now = Time.current
     attrs = users.map do |user|
       invitation = invitations_by_user_id[user.id]
@@ -53,7 +53,7 @@ class EventEmailGenerationService
         email_type: "event_#{email_type}",
         status: "pending",
         membership_status: user.membership&.status || "none",
-        user_context: save_the_date_user_context(user, email_type),
+        user_context: static_user_context(user, email_type),
         post_data: {},
         reply_token: reply_token,
         created_at: now,
@@ -76,9 +76,12 @@ class EventEmailGenerationService
 
   private
 
-  # For save_the_date, pre-tag thin-profile drafts with use_static so the writer
-  # service skips context building + LLM call entirely.
-  def save_the_date_user_context(user, email_type)
+  # Pre-tag emails that skip LLM: waitlist_invite (always static) and
+  # save_the_date thin profiles (no essay data for personalization).
+  def static_user_context(user, email_type)
+    # Waitlist invites are always static — no LLM personalization
+    return { "use_static" => true } if email_type == "waitlist_invite"
+
     return {} unless email_type == "save_the_date"
 
     membership = user.membership
@@ -166,6 +169,34 @@ class EventEmailGenerationService
         .where.not(user_id: already_sent_user_ids)
         .map(&:user)
         .compact
+    when "waitlist_invite"
+      already_sent_ids = UserEmail.where(email_type: "event_waitlist_invite")
+        .joins(:event_email_run).where(event_email_runs: { event_id: event.id })
+        .where(status: "sent").distinct.pluck(:user_id)
+
+      # Exclude applied users — they can't do anything (app is under review).
+      # Only target members (active/approved), drafts, and users with no membership.
+      scope = User.real.not_blocked
+        .left_joins(:membership)
+        .where.not(memberships: { status: %w[rejected expired applied] })
+        .or(User.real.not_blocked.left_joins(:membership).where(memberships: { id: nil }))
+        .includes(:membership)
+        .where.not(email_address: [nil, ""])
+        .where.not(id: already_sent_ids)
+        .where(member_of_press: false)
+
+      bounced = EmailEvent.bounced.select(:email_address).distinct
+      scope = scope.where.not(email_address: bounced)
+
+      case audience
+      when "members_only"
+        scope.where(memberships: { status: %w[active approved] })
+      when "non_members_only"
+        scope.where(memberships: { status: "draft" })
+      else
+        scope
+      end
+
     else
       []
     end

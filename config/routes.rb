@@ -79,6 +79,9 @@ Rails.application.routes.draw do
   get "rsvp/:token", to: "event_rsvps#show", as: :event_rsvp
   post "rsvp/:token", to: "event_rsvps#update"
 
+  # Event waitlist (token-based, no login required)
+  get "waitlist/:token", to: "event_waitlist#show", as: :event_waitlist
+
   # Public pages
   root "pages#home"
   post "join", to: "pages#capture_email", as: :capture_email

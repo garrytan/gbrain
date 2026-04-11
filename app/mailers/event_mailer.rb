@@ -46,6 +46,19 @@ class EventMailer < ApplicationMailer
       @apply_url = @magic_link_urls[:apply] unless @user.member?
     end
 
+    # Waitlist Invite: members get waitlist button, non-members get apply button
+    if @email_type == "event_waitlist_invite"
+      @unsubscribe_token = generate_unsubscribe_token(@user, "event")
+      @membership_status = @user.membership&.status || "none"
+      if @user.member?
+        @waitlist_url = event_waitlist_url(
+          token: EventWaitlistEntry.generate_waitlist_token(user_id: @user.id, event_id: @event.id)
+        )
+      else
+        @apply_url = @magic_link_urls[:apply]
+      end
+    end
+
     # YSM emails use a hybrid template: AI intro + structured group/member sections
     template = if @email_type == "event_you_should_meet"
       load_meeting_group_data

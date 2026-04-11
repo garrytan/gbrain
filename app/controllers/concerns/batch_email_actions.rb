@@ -262,7 +262,7 @@ module BatchEmailActions
   def server_rendered_preview(email)
     return nil unless email.body.present?
 
-    if email.email_type.in?(%w[event_you_should_meet event_initial_invite event_follow_up event_save_the_date])
+    if email.email_type.in?(%w[event_you_should_meet event_initial_invite event_follow_up event_save_the_date event_waitlist_invite])
       EventMailer.ai_event_email(email).html_part&.body&.to_s
     else
       helper = ApplicationController.helpers

@@ -27,3 +27,15 @@
 <% end %>
 
 <%= render "shared/email_popup", time_threshold: 0, scroll_threshold: 1, popup_bg: "bg-white", popup_subtitle: "Want to support the California boom loop? Join the list. We'll email you daily. Just the good stuff." %>
+
+<% if @show_waitlist_modal %>
+  <dialog data-controller="waitlist-modal" class="rounded-lg shadow-xl p-8 max-w-md backdrop:bg-black/50" style="margin: auto;">
+    <div class="text-center">
+      <p class="text-2xl font-display font-medium text-earth-dark mb-3">You're on the waitlist</p>
+      <p class="text-sm text-hills mb-6">We'll let you know if tickets become available. Space is extremely limited.</p>
+      <button data-action="click->waitlist-modal#close" class="px-6 py-2 bg-bridge text-white rounded-md text-sm font-medium hover:bg-bridge/90 transition-colors">
+        Got it
+      </button>
+    </div>
+  </dialog>
+<% end %>

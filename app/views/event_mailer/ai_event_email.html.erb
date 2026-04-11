@@ -4,28 +4,6 @@
 <body style="font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.5; color: #222; padding: 16px;">
   <%= body_to_html(@body, magic_link_urls: @magic_link_urls, shorten_links: true, link_user: @user_email.user, link_context: { user_email_id: @user_email.id }) %>
 
-  <% if @rsvp_url.present? %>
-    <div style="margin-top: 24px; margin-bottom: 16px;">
-      <a href="<%= @rsvp_url %>" style="display: inline-block; background-color: #b45309; color: white; padding: 10px 28px; border-radius: 6px; text-decoration: none; font-weight: 500; font-size: 14px;">
-        RSVP Now
-      </a>
-    </div>
-  <% end %>
-
-  <% if @email_type == "event_save_the_date" && @membership_status == "draft" %>
-    <p style="margin-top: 16px; color: #6B6355;">
-      This event is open to Garry's List members only. Your application has been started but not yet submitted.
-      Please complete your application to be considered for membership.
-    </p>
-    <div style="margin-top: 12px; margin-bottom: 16px;">
-      <a href="<%= @apply_url %>" style="display: inline-block; background-color: #A5432E; color: white; padding: 10px 28px; border-radius: 6px; text-decoration: none; font-weight: 500; font-size: 14px;">
-        Complete Your Application
-      </a>
-    </div>
-  <% elsif @email_type == "event_save_the_date" && @membership_status == "applied" %>
-    <p style="margin-top: 16px; color: #6B6355;">
-      This event is open to Garry's List members only. Your application is currently under review — we'll be in touch soon.
-    </p>
-  <% end %>
+  <%= render "event_mailer/email_cta" %>
 </body>
 </html>

@@ -578,4 +578,44 @@ class EventEmailGenerationServiceTest < ActiveSupport::TestCase
     assert_not_nil applicant_email
     assert_empty applicant_email.user_context
   end
+
+  # --- waitlist_invite: targets all non-rejected/expired users ---
+
+  test "waitlist_invite targets all non-rejected/expired users" do
+    event = Event.create!(name: "Waitlist Event", event_date: 30.days.from_now)
+
+    run = @service.generate!(event, email_type: "waitlist_invite")
+
+    user_ids = run.user_emails.pluck(:user_id)
+    assert user_ids.any?, "Should have eligible users"
+
+    run.user_emails.each do |email|
+      assert_nil email.event_invitation_id
+      assert_equal "event_waitlist_invite", email.email_type
+      assert_equal({ "use_static" => true }, email.user_context)
+    end
+  end
+
+  test "waitlist_invite excludes already-sent users" do
+    event = Event.create!(name: "Waitlist Event", event_date: 30.days.from_now)
+
+    # First run
+    run1 = @service.generate!(event, email_type: "waitlist_invite")
+    # Mark all as sent
+    run1.user_emails.update_all(status: "sent")
+
+    # Second run should find no one
+    assert_raises(RuntimeError, /No eligible users/) do
+      @service.generate!(event, email_type: "waitlist_invite")
+    end
+  end
+
+  test "waitlist_invite always sets use_static context" do
+    event = Event.create!(name: "Waitlist Event", event_date: 30.days.from_now)
+    run = @service.generate!(event, email_type: "waitlist_invite")
+
+    run.user_emails.each do |email|
+      assert_equal true, email.user_context["use_static"]
+    end
+  end
 end

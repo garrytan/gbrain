@@ -30,7 +30,7 @@ class EventEmailRun < ApplicationRecord
   include BatchRunLifecycle
 
   STATUSES = %w[pending generating ready_for_review sending sent failed].freeze
-  EMAIL_TYPES = %w[initial_invite follow_up you_should_meet save_the_date].freeze
+  EMAIL_TYPES = %w[initial_invite follow_up you_should_meet save_the_date waitlist_invite].freeze
   AUDIENCES = %w[all members_only non_members_only].freeze
 
   belongs_to :event

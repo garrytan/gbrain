@@ -1181,6 +1181,16 @@ CREATE TABLE public.event_email_runs (
     updated_at timestamp(6) without time zone NOT NULL
 );
 
+-- Name: event_waitlist_entries; Type: TABLE
+
+CREATE TABLE public.event_waitlist_entries (
+    created_at timestamp(6) without time zone NOT NULL,
+    event_id bigint NOT NULL,
+    id BIGSERIAL PRIMARY KEY,
+    updated_at timestamp(6) without time zone NOT NULL,
+    user_id bigint NOT NULL
+);
+
 -- Name: event_invitations; Type: TABLE
 
 CREATE TABLE public.event_invitations (
@@ -3710,6 +3720,18 @@ CREATE UNIQUE INDEX index_event_invitations_on_event_id_and_user_id ON public.ev
 -- Name: index_event_invitations_on_user_id; Type: INDEX
 
 CREATE INDEX index_event_invitations_on_user_id ON public.event_invitations USING btree (user_id);
+
+-- Name: index_event_waitlist_entries_on_event_id; Type: INDEX
+
+CREATE INDEX index_event_waitlist_entries_on_event_id ON public.event_waitlist_entries USING btree (event_id);
+
+-- Name: index_event_waitlist_entries_on_event_id_and_user_id; Type: INDEX
+
+CREATE UNIQUE INDEX index_event_waitlist_entries_on_event_id_and_user_id ON public.event_waitlist_entries USING btree (event_id, user_id);
+
+-- Name: index_event_waitlist_entries_on_user_id; Type: INDEX
+
+CREATE INDEX index_event_waitlist_entries_on_user_id ON public.event_waitlist_entries USING btree (user_id);
 
 -- Name: index_event_meeting_emails_on_event_id; Type: INDEX
 
@@ -6443,6 +6465,16 @@ ALTER TABLE ONLY public.news_scan_articles
 ALTER TABLE ONLY public.event_invitations
     ADD CONSTRAINT fk_rails_f85852b8c8 FOREIGN KEY (event_id) REFERENCES public.events(id);
 
+-- Name: event_waitlist_entries fk_rails_ewl_event; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.event_waitlist_entries
+    ADD CONSTRAINT fk_rails_ewl_event FOREIGN KEY (event_id) REFERENCES public.events(id);
+
+-- Name: event_waitlist_entries fk_rails_ewl_user; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.event_waitlist_entries
+    ADD CONSTRAINT fk_rails_ewl_user FOREIGN KEY (user_id) REFERENCES public.users(id);
+
 -- Name: content_media fk_rails_f95bb219cf; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.content_media
@@ -6920,6 +6952,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260408120000')
 ,('20260408120001')
 ,('20260408160549')
+,('20260410165047')
 ,('20260410170000')
 ;
 

@@ -20,7 +20,7 @@ class Admin::EventEmailRunsController < Admin::BaseController
       raise Admin::EventEmailRunsController::EventEmailRunError, "Invalid audience: #{audience}"
     end
 
-    # Gate invite-style emails behind confirmed time + venue address
+    # Gate invite-style emails behind confirmed time + venue address (waitlist_invite exempt — pre-logistics hype)
     invite_types = %w[initial_invite follow_up you_should_meet]
     if invite_types.include?(email_type) && !@event.ready_for_invite_emails?
       missing = []

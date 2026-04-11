@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.14.0] - 2026-04-10
+
+### Added
+- **Waitlist invite emails** — new static email type for building event hype. Members get "Add me to the waitlist" button (token-based, no login required, creates `EventWaitlistEntry` DB record). Non-members get "Complete Your Application" button. Applied users excluded (31 on prod, can't take action).
+- **EventWaitlistEntry model** — simple join table (event_id, user_id, unique index) with separate `event_waitlist` MessageVerifier for token generation. 30-day expiry.
+- **Waitlist join flow** — `GET /waitlist/:token` verifies token, creates entry (idempotent via `find_or_create_by`), starts session as side effect, redirects to homepage with centered confirmation modal.
+- **Admin UI** — "Waitlist Invite" option in EventEmailRun dropdown. Generates instantly (static, no LLM). Simplified form hides AI instructions and limit toggle. Server-rendered preview shows CTA buttons in reviewer.
+- **CTA partial extraction** — `_email_cta.html.erb` consolidates all event email CTA blocks (RSVP, save-the-date, waitlist) into a shared partial.
+
 ## [1.29.13.1] - 2026-04-10
 
 ### Fixed

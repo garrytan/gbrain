@@ -370,6 +370,7 @@
           <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Email Type</label>
           <select name="email_type" id="event-email-type-select" data-email-type-select style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
             <option value="save_the_date" selected>Save the Date</option>
+            <option value="waitlist_invite">Waitlist Invite</option>
             <option value="initial_invite" disabled>Initial Invite (requires time & venue)</option>
             <option value="follow_up" disabled>Follow-up (requires time & venue)</option>
             <option value="you_should_meet" disabled>You Should Meet (requires time & venue)</option>
@@ -386,11 +387,11 @@
             <option value="non_members_only">Non-Members Only (no press)</option>
           </select>
         </div>
-        <div style="margin-bottom: 12px;">
+        <div id="event-special-instructions" style="margin-bottom: 12px;">
           <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Special Instructions (optional)</label>
           <textarea name="special_instructions" rows="3" placeholder="Extra context for the AI" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; resize: vertical; background: white;"></textarea>
         </div>
-        <div style="margin-bottom: 16px;" data-controller="limit-toggle">
+        <div id="event-limit-toggle" style="margin-bottom: 16px;" data-controller="limit-toggle">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 6px;">
             <span style="font-size: 14px; color: var(--color-hills);">All</span>
             <label style="position: relative; display: inline-block; width: 40px; height: 22px; cursor: pointer;">
@@ -488,15 +489,23 @@
       } else {
         emailTypeSelect.value = 'save_the_date';
       }
-      audienceSelector.style.display = emailTypeSelect.value === 'save_the_date' ? 'block' : 'none';
+      audienceSelector.style.display = ['save_the_date', 'waitlist_invite'].indexOf(emailTypeSelect.value) >= 0 ? 'block' : 'none';
     });
   }
 
-  // Email type change — toggle audience visibility
+  // Email type change — toggle audience, special instructions, limit visibility
+  var specialInstructions = document.getElementById('event-special-instructions');
+  var limitToggle = document.getElementById('event-limit-toggle');
+  function updateEventEmailForm() {
+    var isWaitlist = emailTypeSelect.value === 'waitlist_invite';
+    var showAudience = ['save_the_date', 'waitlist_invite'].indexOf(emailTypeSelect.value) >= 0;
+    audienceSelector.style.display = showAudience ? 'block' : 'none';
+    if (specialInstructions) specialInstructions.style.display = isWaitlist ? 'none' : 'block';
+    if (limitToggle) limitToggle.style.display = isWaitlist ? 'none' : 'block';
+  }
   if (emailTypeSelect) {
-    emailTypeSelect.addEventListener('change', function() {
-      audienceSelector.style.display = this.value === 'save_the_date' ? 'block' : 'none';
-    });
+    emailTypeSelect.addEventListener('change', updateEventEmailForm);
+    updateEventEmailForm();
   }
 
   // Digest frequency → subscriber count

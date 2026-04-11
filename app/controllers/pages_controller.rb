@@ -4,6 +4,7 @@ class PagesController < ApplicationController
 
   def home
     @wide_layout = true
+    @show_waitlist_modal = params[:waitlisted].present?
     if current_user&.admin? || Current.outlet&.view_path
       load_homepage_content
     else

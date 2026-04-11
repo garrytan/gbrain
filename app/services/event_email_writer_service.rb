@@ -129,15 +129,39 @@ class EventEmailWriterService
     location = @event.location
     description = @event.description
 
+    subject, body = case @run.email_type
+    when "waitlist_invite"
+      build_waitlist_invite_static(first_name, event_name, event_date)
+    else
+      [
+        "Save the date: #{event_name}",
+        build_save_the_date_static_body(first_name, event_name, event_date, location, description)
+      ]
+    end
+
     @user_email.update!(
       status: "generated",
-      generated_subject: "Save the date: #{event_name}",
-      generated_body: build_save_the_date_static_body(first_name, event_name, event_date, location, description),
+      generated_subject: subject,
+      generated_body: body,
       metadata: (@user_email.metadata || {}).merge("generation_note" => reason),
       generated_at: Time.current
     )
 
     @user_email
+  end
+
+  def build_waitlist_invite_static(first_name, event_name, event_date)
+    subject = "Join the Waitlist - #{event_name}"
+
+    shared_body = [
+      "#{first_name},",
+      "",
+      "Tickets for our April 27th fireside chat with Garry Tan, Mayor Daniel Lurie, and SF Democratic Party Chair Nancy Tung are being released soon. Join the waitlist now and receive the purchase link on a first come, first served basis.",
+      "",
+      "-Garry\nFounder, garryslist.org"
+    ].join("\n")
+
+    [subject, shared_body]
   end
 
   def build_save_the_date_static_body(first_name, event_name, event_date, location, description)

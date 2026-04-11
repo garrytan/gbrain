@@ -390,4 +390,65 @@ class EventEmailWriterServiceTest < ActiveSupport::TestCase
 
     context
   end
+
+  # ─── Waitlist Invite: static body variants ──────────────
+
+  def create_waitlist_email(membership_status:)
+    wl_run = EventEmailRun.create!(
+      event: @event,
+      email_type: "waitlist_invite",
+      status: "generating",
+      total_count: 1,
+      generation_started_at: Time.current
+    )
+
+    UserEmail.create!(
+      event_email_run: wl_run,
+      user: @user,
+      email_type: "event_waitlist_invite",
+      status: "pending",
+      membership_status: membership_status,
+      user_context: { "use_static" => true }
+    )
+  end
+
+  test "waitlist_invite generates member hype copy" do
+    email = create_waitlist_email(membership_status: "active")
+
+    EventEmailContextBuilder.expects(:build).never
+    EventEmailWriterService.any_instance.expects(:call_email_llm).never
+
+    service = EventEmailWriterService.new(email)
+    service.generate!
+
+    email.reload
+    assert_equal "generated", email.status
+    assert_includes email.generated_subject, "Join the Waitlist"
+    assert_includes email.generated_body, "April 27th fireside chat"
+    assert_includes email.generated_body, "Mayor Daniel Lurie"
+    assert_includes email.generated_body, "-Garry"
+  end
+
+  test "waitlist_invite generates non-member draft copy" do
+    email = create_waitlist_email(membership_status: "draft")
+
+    service = EventEmailWriterService.new(email)
+    service.generate!
+
+    email.reload
+    assert_equal "generated", email.status
+    assert_includes email.generated_subject, "Join the Waitlist"
+    assert_includes email.generated_body, "April 27th fireside chat"
+    assert_includes email.generated_body, "-Garry"
+  end
+
+  test "waitlist_invite handles approved membership same as active" do
+    email = create_waitlist_email(membership_status: "approved")
+
+    service = EventEmailWriterService.new(email)
+    service.generate!
+
+    email.reload
+    assert_includes email.generated_subject, "Join the Waitlist"
+  end
 end

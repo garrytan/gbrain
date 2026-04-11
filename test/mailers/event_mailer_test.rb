@@ -384,4 +384,58 @@ class EventMailerTest < ActionMailer::TestCase
     assert email["List-Unsubscribe"].present?, "Save the Date should have List-Unsubscribe header"
     assert_includes email["List-Unsubscribe"].value, "/unsubscribe/one_click/"
   end
+
+  # ─── Waitlist Invite ──────────────────────────────────
+
+  def create_waitlist_invite_email(user:)
+    wl_run = EventEmailRun.create!(
+      event: @event,
+      email_type: "waitlist_invite",
+      status: "ready_for_review",
+      total_count: 1,
+      generated_count: 1,
+      triggered_by: "manual",
+      generation_started_at: 2.hours.ago
+    )
+
+    UserEmail.create!(
+      event_email_run: wl_run,
+      user: user,
+      email_type: "event_waitlist_invite",
+      status: "approved",
+      generated_subject: "You're on the short list - #{@event.name}",
+      generated_body: "Hi #{user.first_name} - special event coming up!\n\n-Garry\nFounder, garryslist.org"
+    )
+  end
+
+  test "ai_event_email waitlist_invite for member has waitlist button" do
+    user_email = create_waitlist_invite_email(user: @user)
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+
+    assert_match "Add me to the waitlist", html_body
+    assert_match %r{/waitlist/}, html_body
+    assert_no_match "Complete Your Application", html_body
+    assert_no_match "RSVP Now", html_body
+  end
+
+  test "ai_event_email waitlist_invite for draft user has Complete Your Application CTA" do
+    draft_user = User.create!(email_address: "wl_draft@example.com", name: "Draft WL Tester", password: "password123")
+    Membership.create!(user: draft_user, status: "draft")
+
+    user_email = create_waitlist_invite_email(user: draft_user)
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+
+    assert_match "Complete Your Application", html_body
+    assert_no_match "Add me to the waitlist", html_body
+    assert_no_match "RSVP Now", html_body
+  end
+
+  test "ai_event_email waitlist_invite includes List-Unsubscribe header" do
+    user_email = create_waitlist_invite_email(user: @user)
+    email = EventMailer.ai_event_email(user_email)
+
+    assert email["List-Unsubscribe"].present?, "Waitlist invite should have List-Unsubscribe header"
+  end
 end

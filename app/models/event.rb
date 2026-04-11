@@ -21,6 +21,7 @@ class Event < ApplicationRecord
 
   has_many :event_invitations, dependent: :destroy
   has_many :users, through: :event_invitations
+  has_many :event_waitlist_entries, dependent: :destroy
   has_many :event_meeting_groups, dependent: :destroy
   has_many :event_meeting_emails, dependent: :destroy
   has_many :event_email_runs, dependent: :destroy

@@ -1,0 +1,40 @@
+<% if @rsvp_url.present? %>
+  <div style="margin-top: 24px; margin-bottom: 16px;">
+    <a href="<%= @rsvp_url %>" style="display: inline-block; background-color: #b45309; color: white; padding: 10px 28px; border-radius: 6px; text-decoration: none; font-weight: 500; font-size: 14px;">
+      RSVP Now
+    </a>
+  </div>
+<% end %>
+
+<% if @email_type == "event_save_the_date" && @membership_status == "draft" %>
+  <p style="margin-top: 16px; color: #6B6355;">
+    This event is open to Garry's List members only. Your application has been started but not yet submitted.
+    Please complete your application to be considered for membership.
+  </p>
+  <div style="margin-top: 12px; margin-bottom: 16px;">
+    <a href="<%= @apply_url %>" style="display: inline-block; background-color: #A5432E; color: white; padding: 10px 28px; border-radius: 6px; text-decoration: none; font-weight: 500; font-size: 14px;">
+      Complete Your Application
+    </a>
+  </div>
+<% elsif @email_type == "event_save_the_date" && @membership_status == "applied" %>
+  <p style="margin-top: 16px; color: #6B6355;">
+    This event is open to Garry's List members only. Your application is currently under review — we'll be in touch soon.
+  </p>
+<% end %>
+
+<% if @email_type == "event_waitlist_invite" && @waitlist_url.present? %>
+  <div style="margin-top: 24px; margin-bottom: 16px;">
+    <a href="<%= @waitlist_url %>" style="display: inline-block; background-color: #b45309; color: white; padding: 10px 28px; border-radius: 6px; text-decoration: none; font-weight: 500; font-size: 14px;">
+      Add me to the waitlist
+    </a>
+  </div>
+<% elsif @email_type == "event_waitlist_invite" && !@waitlist_url.present? %>
+  <p style="margin-top: 16px; color: #6B6355;">
+    This event is for Garry's List Members only. Complete your application to join this waitlist.
+  </p>
+  <div style="margin-top: 12px; margin-bottom: 16px;">
+    <a href="<%= @apply_url %>" style="display: inline-block; background-color: #A5432E; color: white; padding: 10px 28px; border-radius: 6px; text-decoration: none; font-weight: 500; font-size: 14px;">
+      Complete Your Application
+    </a>
+  </div>
+<% end %>

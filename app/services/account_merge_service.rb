@@ -60,6 +60,7 @@ class AccountMergeService
     { model: "CommentSubscription",     fk: :user_id, unique_on: [:post_id] },
     { model: "DeviceSighting",          fk: :user_id, unique_on: [:device_fingerprint_id] },
     { model: "EventInvitation",         fk: :user_id, unique_on: [:event_id] },
+    { model: "EventWaitlistEntry",     fk: :user_id, unique_on: [:event_id] },
     { model: "PostAuthor",              fk: :user_id, unique_on: [:post_id] },
     { model: "UserChannelPreference",   fk: :user_id, unique_on: [:channel_id] },
     { model: "UserOrganizationMatch",   fk: :user_id, unique_on: [:organization_id] },
