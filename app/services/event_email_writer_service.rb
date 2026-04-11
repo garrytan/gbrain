@@ -152,9 +152,10 @@ class EventEmailWriterService
 
   def build_waitlist_invite_static(first_name, event_name, event_date)
     subject = "Join the Waitlist - #{event_name}"
+    greeting = first_name.present? && first_name != "there" ? "#{first_name}," : "Hi,"
 
     shared_body = [
-      "#{first_name},",
+      greeting,
       "",
       "Tickets for our April 27th fireside chat with Garry Tan, Mayor Daniel Lurie, and SF Democratic Party Chair Nancy Tung are being released soon. Join the waitlist now and receive the purchase link on a first come, first served basis.",
       "",

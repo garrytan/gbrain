@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.14.1] - 2026-04-10
+
+### Fixed
+- **Waitlist email greeting for nameless users** — 1,957 of 5,097 eligible recipients have no name. Previously got "there," as the greeting. Now gets "Hi," instead.
+
 ## [1.29.14.0] - 2026-04-10
 
 ### Added

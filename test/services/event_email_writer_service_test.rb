@@ -451,4 +451,23 @@ class EventEmailWriterServiceTest < ActiveSupport::TestCase
     email.reload
     assert_includes email.generated_subject, "Join the Waitlist"
   end
+
+  test "waitlist_invite uses Hi greeting when user has no name" do
+    nameless_user = User.create!(email_address: "noname_wl@example.com", password: "password123")
+    wl_run = EventEmailRun.create!(
+      event: @event, email_type: "waitlist_invite", status: "generating",
+      total_count: 1, generation_started_at: Time.current
+    )
+    email = UserEmail.create!(
+      event_email_run: wl_run, user: nameless_user,
+      email_type: "event_waitlist_invite", status: "pending",
+      membership_status: "none", user_context: { "use_static" => true }
+    )
+
+    EventEmailWriterService.new(email).generate!
+    email.reload
+
+    assert_match(/\AHi,/, email.generated_body)
+    refute_includes email.generated_body, "there,"
+  end
 end
