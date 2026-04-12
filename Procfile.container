@@ -1,4 +1,4 @@
 web: rm -f tmp/pids/server.pid && bin/rails server -p ${PORT:-3000} -b 0.0.0.0
 css: bin/rails tailwindcss:build && while true; do sleep 2 && bin/rails tailwindcss:build 2>/dev/null; done
 js: npx esbuild app/javascript/react/*.tsx --bundle --sourcemap --format=iife --outdir=app/assets/builds --loader:.tsx=tsx --watch=forever
-worker: EAGER_LOAD=true bin/rails solid_queue:start
+worker: bin/rails solid_queue:start

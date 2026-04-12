@@ -15,6 +15,12 @@
 default: &default
   adapter: postgis
   encoding: unicode
+  # libpq 17+ flipped gssencmode default to 'prefer', which loads Kerberos.framework
+  # on macOS. Kerberos init calls into Foundation (+[NSNumber initialize]), which is
+  # fork-unsafe — any Process.fork in a Ruby process that's touched pg then SIGABRTs
+  # the child the moment it calls into libpq. Disabling GSSAPI skips the whole path.
+  # Harmless in prod (Fly private networking, no Kerberos in play).
+  gssencmode: disable
   # Connection budget: all 4 databases share one PgBouncer (max_client_connections=500).
   # Budget per machine = 500 / 8 machines = 62, split per-DB in production/staging.
   # Default pool here applies to dev/test only.
