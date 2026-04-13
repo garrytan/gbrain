@@ -1,0 +1,81 @@
+x-app: &app
+  build:
+    context: .
+    dockerfile: Dockerfile
+    target: dev
+  volumes:
+    - ${CODE_VOLUME}:/workspace
+    - bundle_cache:/usr/local/bundle
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+  environment: &app-env
+    PGHOST: postgres
+    PGUSER: postgres
+    REDIS_URL: redis://redis:6379/0
+    RAILS_ENV: development
+    NODE_ENV: development
+    PORT: "3000"
+    BINDING: "0.0.0.0"
+
+services:
+  dev:
+    <<: *app
+    ports:
+      - "3000:3000"
+    command: bash -c "bundle install --quiet && rm -f tmp/pids/server.pid && bin/rails server -b 0.0.0.0 -p 3000"
+
+  css:
+    <<: *app
+    command: bin/rails tailwindcss:watch[always]
+    depends_on:
+      dev:
+        condition: service_started
+
+  js:
+    <<: *app
+    command: npx esbuild app/javascript/react/*.tsx --bundle --sourcemap --format=iife --outdir=app/assets/builds --loader:.tsx=tsx --watch=forever
+    depends_on:
+      dev:
+        condition: service_started
+
+  worker:
+    <<: *app
+    command: bundle exec bin/rails solid_queue:start
+    depends_on:
+      dev:
+        condition: service_started
+
+  postgres:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
+  bundle_cache:
