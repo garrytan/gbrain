@@ -1,0 +1,46 @@
+<div class="p-4 md:p-6 max-w-4xl">
+  <div class="flex items-center justify-between mb-6">
+    <div>
+      <h1 class="text-xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+        Byline
+      </h1>
+      <p class="text-sm mt-1" style="color: var(--hills);">
+        <%= @post.title.presence || "Untitled" %>
+      </p>
+    </div>
+    <%= link_to "Back to Post", edit_newsrooms_post_path(@newsroom, @post), class: "text-sm text-hills hover:underline" %>
+  </div>
+
+  <%= form_with url: newsrooms_post_byline_path(@newsroom, @post), method: :patch, class: "space-y-6" do |form| %>
+    <%# Authors %>
+    <div>
+      <label class="block text-sm font-medium mb-2" style="color: var(--hills);">Authors</label>
+      <p class="text-xs mb-3" style="color: var(--water);">Select one or more team members. Order determines byline display.</p>
+      <input type="hidden" name="author_ids" value="">
+      <div class="space-y-2">
+        <% @members.each do |member| %>
+          <label class="flex items-center gap-2 text-sm cursor-pointer" style="color: var(--earth-dark);">
+            <input type="checkbox" name="author_ids[]" value="<%= member.id %>"
+              <%= "checked" if @post_authors.any? { |pa| pa.user_id == member.id } %>
+              class="rounded">
+            <%= member.display_name %>
+            <% if member == @post.author %>
+              <span class="text-xs px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">original</span>
+            <% end %>
+          </label>
+        <% end %>
+      </div>
+    </div>
+
+    <%# Byline Override %>
+    <div>
+      <%= form.label "post[byline_override]", "Byline Override", class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
+      <%= form.text_field :byline_override, name: "post[byline_override]", value: @post.byline_override, placeholder: "e.g., Staff Report", class: "w-full px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
+      <p class="mt-1 text-xs" style="color: var(--water);">If set, this replaces the author names in the byline. Use for external contributors or staff reports.</p>
+    </div>
+
+    <div class="flex items-center gap-3 pt-2">
+      <%= form.submit "Save", class: "px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90", style: "background: var(--bridge);", data: { disable_with: "Saving..." } %>
+    </div>
+  <% end %>
+</div>

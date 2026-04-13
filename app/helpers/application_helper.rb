@@ -2,6 +2,8 @@ module ApplicationHelper
   def site = Current.outlet
   def newsroom = Current.newsroom
 
+
+
   def newsroom_feature?(name)
     features = Current.newsroom&.outlet&.features
     return true unless features # no newsroom selected → show everything

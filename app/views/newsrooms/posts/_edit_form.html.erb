@@ -1,4 +1,4 @@
-<%# Edit form — shown for manual/generated/edited posts that are ready to edit. %>
+<%# Edit form — focused on content editing. Sub-resources handle everything else. %>
 
 <div class="p-4 md:p-6 max-w-4xl">
   <div class="flex items-center justify-between mb-6">
@@ -7,13 +7,11 @@
         Edit Post
       </h1>
       <p class="text-sm mt-1" style="color: var(--hills);">
-        <%= post.status.titleize %> · <%= post.author&.display_name %>
+        <%= post.status.titleize %> · <%= post.byline_text %>
       </p>
     </div>
     <div class="flex items-center gap-2">
-      <%= link_to pending_newsrooms_posts_path(@newsroom), class: "px-3 py-1.5 text-sm rounded border transition-colors", style: "border-color: var(--fog-dark); color: var(--earth-dark);" do %>
-        Back to Posts
-      <% end %>
+      <%= link_to "Preview", newsrooms_post_preview_path(@newsroom, post), target: "_blank", class: "px-3 py-1.5 text-sm rounded border transition-colors", style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
 
       <%# Status Actions — context-dependent buttons based on post status %>
       <% if post.status == "draft" %>
@@ -33,7 +31,7 @@
     </div>
   </div>
 
-  <%= form_with model: post, url: newsrooms_post_path(@newsroom, post), method: :patch, data: { controller: "form-submit", turbo_frame: "main_content" } do |form| %>
+  <%= form_with model: post, url: newsrooms_post_path(@newsroom, post), method: :patch do |form| %>
     <%= form.hidden_field :lock_version %>
 
     <% if post.errors.any? %>
@@ -75,31 +73,6 @@
           <%= form.text_area :body, value: post.body, rows: 16, name: "post[structured_content][body]", class: "w-full px-3 py-2 text-sm rounded border bg-white font-mono", style: "border-color: var(--fog-dark); color: var(--earth-dark); min-height: 300px;", data: { controller: "autoresize" } %>
           <p class="mt-1 text-xs" style="color: var(--water);">Full post content in markdown format</p>
         </div>
-
-        <%# Call to Action %>
-        <details class="rounded border" style="border-color: var(--fog-dark); background: var(--fog);">
-          <summary class="px-3 py-2 text-sm font-medium cursor-pointer" style="color: var(--hills);">
-            Call to Action (Optional)
-          </summary>
-          <div class="p-3 pt-0 grid grid-cols-2 gap-3">
-            <div>
-              <label class="block text-xs font-medium mb-1" style="color: var(--hills);">Type</label>
-              <%= form.select :cta_type, [["Email", "email"], ["Attend", "attend"], ["Sign", "sign"], ["Call", "call"], ["Share", "share"]], { include_blank: "None", selected: post.call_to_action&.dig("type") }, class: "w-full px-2 py-1.5 text-sm rounded border bg-white", style: "border-color: var(--fog-dark);", name: "post[structured_content][call_to_action][type]" %>
-            </div>
-            <div>
-              <label class="block text-xs font-medium mb-1" style="color: var(--hills);">Action Text</label>
-              <%= form.text_field :cta_text, value: post.call_to_action&.dig("text"), placeholder: "e.g., Email the Board", class: "w-full px-2 py-1.5 text-sm rounded border bg-white", style: "border-color: var(--fog-dark);", name: "post[structured_content][call_to_action][text]" %>
-            </div>
-            <div>
-              <label class="block text-xs font-medium mb-1" style="color: var(--hills);">URL</label>
-              <%= form.text_field :cta_url, value: post.call_to_action&.dig("url"), placeholder: "https://...", class: "w-full px-2 py-1.5 text-sm rounded border bg-white", style: "border-color: var(--fog-dark);", name: "post[structured_content][call_to_action][url]" %>
-            </div>
-            <div>
-              <label class="block text-xs font-medium mb-1" style="color: var(--hills);">Deadline</label>
-              <%= form.text_field :cta_deadline, value: post.call_to_action&.dig("deadline"), placeholder: "e.g., January 30, 2026", class: "w-full px-2 py-1.5 text-sm rounded border bg-white", style: "border-color: var(--fog-dark);", name: "post[structured_content][call_to_action][deadline]" %>
-            </div>
-          </div>
-        </details>
       <% else %>
         <%# Rich text for manual posts %>
         <div>
@@ -108,41 +81,36 @@
         </div>
       <% end %>
 
-      <%# Status and Date %>
-      <div class="grid grid-cols-2 gap-4">
-        <div>
-          <%= form.label :status, class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
-          <%= form.select :status, Post::STATUSES.map { |s| [s.titleize, s] }, {}, class: "w-full px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark);" %>
-        </div>
-        <div>
-          <%= form.label :display_date, class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
-          <%= form.datetime_local_field :display_date, class: "w-full px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark);" %>
-        </div>
+      <%# Display Date %>
+      <div>
+        <%= form.label :display_date, class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
+        <%= form.datetime_local_field :display_date, class: "w-full max-w-xs px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark);" %>
       </div>
-
-      <%# Featured Image %>
-      <details class="rounded border" style="border-color: var(--fog-dark);">
-        <summary class="px-3 py-2 text-sm font-medium cursor-pointer" style="color: var(--hills);">
-          Featured Image
-        </summary>
-        <div class="p-3 pt-0 space-y-3">
-          <div>
-            <label class="block text-xs font-medium mb-1" style="color: var(--hills);">Caption</label>
-            <%= form.text_area :image_caption, rows: 3, placeholder: "Caption below featured image. Include photo credit.", class: "w-full px-2 py-1.5 text-sm rounded border bg-white", style: "border-color: var(--fog-dark);", data: { controller: "autoresize" } %>
-          </div>
-          <div>
-            <label class="block text-xs font-medium mb-1" style="color: var(--hills);">Source URL</label>
-            <%= form.text_field :featured_image_source_url, placeholder: "https://...", class: "w-full px-2 py-1.5 text-sm rounded border bg-white", style: "border-color: var(--fog-dark);" %>
-            <p class="mt-1 text-xs" style="color: var(--water);">Linked under "Source:" below image</p>
-          </div>
-        </div>
-      </details>
 
       <%# Submit %>
       <div class="flex items-center gap-3 pt-4" style="border-top: 1px solid var(--fog-dark);">
-        <%= form.submit "Save Changes", class: "px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90", style: "background: var(--bridge);", data: { form_submit_target: "button", disable_with: "Saving..." } %>
-        <%= link_to "Preview", newsrooms_post_preview_path(@newsroom, post), target: "_blank", class: "px-3 py-1.5 text-sm rounded border transition-colors", style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
+        <%= form.submit "Save Changes", class: "px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90", style: "background: var(--bridge);", data: { disable_with: "Saving..." } %>
       </div>
     </div>
   <% end %>
+
+  <%# Sub-resources %>
+  <div class="mt-8 space-y-2">
+    <% sub_resources = [
+      { label: "Channels", value: post.channels.any? ? post.channels.map(&:display_name).join(", ") : "None", path: newsrooms_post_channels_path(@newsroom, post) },
+      { label: "Featured Image", value: post.featured_image_url.present? ? "Set" : "None", path: newsrooms_post_featured_media_path(@newsroom, post) },
+      { label: "Call to Action", value: post.has_call_to_action? ? post.call_to_action["text"] : "None", path: newsrooms_post_call_to_action_path(@newsroom, post) },
+      { label: "Byline", value: post.byline_text, path: newsrooms_post_byline_path(@newsroom, post) },
+      { label: "URL Slug", value: post.primary_permaslug&.slug || post.to_param, path: newsrooms_post_permaslugs_path(@newsroom, post) },
+    ] %>
+    <% sub_resources.each do |sr| %>
+      <%= link_to sr[:path], class: "flex items-center justify-between rounded border px-3 py-2 text-sm hover:bg-gray-50 transition-colors", style: "border-color: var(--fog-dark);" do %>
+        <span class="font-medium" style="color: var(--earth-dark);"><%= sr[:label] %></span>
+        <span class="flex items-center gap-2">
+          <span style="color: var(--hills);"><%= truncate(sr[:value].to_s, length: 50) %></span>
+          <svg class="w-4 h-4" style="color: var(--hills);" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+        </span>
+      <% end %>
+    <% end %>
+  </div>
 </div>

@@ -7,7 +7,6 @@
   <% tabs.each do |tab| %>
     <% active = (controller_name == tab[:controller]) %>
     <%= link_to tab[:name], tab[:path],
-        class: "px-3 py-1.5 text-sm rounded-full transition-colors #{active ? 'bg-bridge text-white' : 'bg-fog hover:bg-fog-dark text-earth'}",
-        data: { turbo_frame: "main_content" } %>
+        class: "px-3 py-1.5 text-sm rounded-full transition-colors #{active ? 'bg-bridge text-white' : 'bg-fog hover:bg-fog-dark text-earth'}" %>
   <% end %>
 </nav>

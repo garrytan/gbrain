@@ -4,6 +4,9 @@ module Newsrooms
       permit roles: [:editor, :admin]
       before_action :set_post
 
+      def show
+      end
+
       def update
         bundle = @post.content_bundle
         raise ActiveRecord::RecordNotFound, "No bundle" unless bundle

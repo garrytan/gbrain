@@ -1,0 +1,61 @@
+<div class="p-4 md:p-6">
+  <div class="flex items-center justify-between mb-6">
+    <div>
+      <h1 class="text-2xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+        Channels
+      </h1>
+      <p class="text-sm mt-1" style="color: var(--hills);"><%= @channels.count %> channels</p>
+    </div>
+    <%= link_to new_newsrooms_channel_path(@newsroom), class: "px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: var(--bridge);" do %>
+      New Channel
+    <% end %>
+  </div>
+
+  <table class="w-full text-sm">
+    <thead>
+      <tr class="text-xs text-hills uppercase tracking-wide font-semibold">
+        <th class="text-left px-3 py-2 border-b border-fog">Channel</th>
+        <th class="text-left px-3 py-2 border-b border-fog">Type</th>
+        <th class="text-left px-3 py-2 border-b border-fog">Posts</th>
+        <th class="text-left px-3 py-2 border-b border-fog">Status</th>
+        <th class="text-right px-3 py-2 border-b border-fog">Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @channels.each do |channel| %>
+        <tr>
+          <td class="px-3 py-2.5 border-b border-fog align-top">
+            <%= link_to newsrooms_channel_path(@newsroom, channel), class: "font-semibold text-earth-dark hover:underline" do %>
+              <%= channel.display_name %>
+            <% end %>
+            <% if channel.description.present? %>
+              <div class="text-xs text-hills mt-0.5"><%= truncate(channel.description, length: 80) %></div>
+            <% end %>
+          </td>
+          <td class="px-3 py-2.5 border-b border-fog align-top">
+            <span class="text-xs px-2 py-1 rounded bg-gray-100 text-gray-700"><%= channel.channel_type.titleize %></span>
+          </td>
+          <td class="px-3 py-2.5 border-b border-fog align-top text-hills">
+            <%= channel.posts.count %>
+          </td>
+          <td class="px-3 py-2.5 border-b border-fog align-top">
+            <% if channel.is_active? %>
+              <span class="text-xs px-2 py-1 rounded bg-green-100 text-green-700">Active</span>
+            <% else %>
+              <span class="text-xs px-2 py-1 rounded bg-gray-100 text-gray-500">Inactive</span>
+            <% end %>
+          </td>
+          <td class="px-3 py-2.5 border-b border-fog align-top text-right">
+            <div class="flex items-center justify-end gap-2">
+              <%= link_to "Edit", edit_newsrooms_channel_path(@newsroom, channel), class: "text-xs px-2 py-1 rounded border border-fog-dark text-earth-dark" %>
+              <%= button_to "Delete", newsrooms_channel_path(@newsroom, channel), method: :delete, data: { turbo_confirm: "Delete #{channel.display_name}? Posts won't be deleted, just unclassified." }, class: "text-xs px-2 py-1 rounded border border-red-200 text-red-600 hover:bg-red-50" %>
+            </div>
+          </td>
+        </tr>
+      <% end %>
+      <% if @channels.empty? %>
+        <tr><td colspan="5" class="px-3 py-8 text-center text-hills">No channels yet. <%= link_to "Create one", new_newsrooms_channel_path(@newsroom), class: "text-bridge" %>.</td></tr>
+      <% end %>
+    </tbody>
+  </table>
+</div>

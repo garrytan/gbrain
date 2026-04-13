@@ -20,6 +20,7 @@ class Channel < ApplicationRecord
 
   has_many :post_classifications, dependent: :destroy
   has_many :posts, through: :post_classifications
+  has_many :meeting_agenda_items, dependent: :nullify
   has_many :user_channel_preferences, dependent: :destroy
   has_many :x_posts
   has_neighbors :embedding

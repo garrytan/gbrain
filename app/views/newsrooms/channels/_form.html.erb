@@ -1,0 +1,45 @@
+<%= form_with model: channel, url: url, method: method, class: "space-y-4" do |form| %>
+  <% if channel.errors.any? %>
+    <div class="rounded p-3 text-sm bg-red-50 text-red-700">
+      <% channel.errors.full_messages.each do |msg| %>
+        <p><%= msg %></p>
+      <% end %>
+    </div>
+  <% end %>
+
+  <div>
+    <%= form.label :display_name, "Display Name", class: "block text-sm font-medium mb-1", style: "color: var(--earth-dark);" %>
+    <%= form.text_field :display_name, class: "w-full rounded border px-3 py-2 text-sm bg-white", style: "border-color: var(--fog-dark);" %>
+  </div>
+
+  <div>
+    <%= form.label :name, "Slug", class: "block text-sm font-medium mb-1", style: "color: var(--earth-dark);" %>
+    <%= form.text_field :name, class: "w-full rounded border px-3 py-2 text-sm bg-white", style: "border-color: var(--fog-dark);" %>
+    <p class="text-xs mt-1" style="color: var(--hills);">URL-friendly identifier (e.g. "housing", "sf-mayor-2024")</p>
+  </div>
+
+  <div>
+    <%= form.label :channel_type, "Type", class: "block text-sm font-medium mb-1", style: "color: var(--earth-dark);" %>
+    <%= form.select :channel_type, Channel::CHANNEL_TYPES.reject { |t| t == "system" }.map { |t| [t.titleize, t] }, {}, class: "w-full rounded border px-3 py-2 text-sm bg-white", style: "border-color: var(--fog-dark);" %>
+  </div>
+
+  <div>
+    <%= form.label :description, class: "block text-sm font-medium mb-1", style: "color: var(--earth-dark);" %>
+    <%= form.text_area :description, rows: 3, class: "w-full rounded border px-3 py-2 text-sm bg-white", style: "border-color: var(--fog-dark);" %>
+  </div>
+
+  <div>
+    <%= form.label :position, "Sort Position", class: "block text-sm font-medium mb-1", style: "color: var(--earth-dark);" %>
+    <%= form.number_field :position, class: "w-24 rounded border px-3 py-2 text-sm bg-white", style: "border-color: var(--fog-dark);" %>
+  </div>
+
+  <div class="flex items-center gap-2">
+    <%= form.check_box :is_active, class: "rounded" %>
+    <%= form.label :is_active, "Active", class: "text-sm", style: "color: var(--earth-dark);" %>
+  </div>
+
+  <div class="flex items-center gap-3 pt-2">
+    <%= form.submit class: "px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90", style: "background: var(--bridge);", data: { disable_with: "Saving..." } %>
+    <%= link_to "Cancel", newsrooms_channels_path(@newsroom), class: "text-sm text-hills hover:underline" %>
+  </div>
+<% end %>

@@ -27,4 +27,15 @@ class Newsrooms::DashboardControllerTest < ActionDispatch::IntegrationTest
     get newsrooms_root_path(@newsroom)
     assert_response :redirect
   end
+
+  test "renders theme CSS for the newsroom" do
+    get newsrooms_root_path(@newsroom)
+    assert_response :success
+    assert_select "style", /--admin-sidebar-bg/
+
+    ra = newsrooms(:root_access)
+    get newsrooms_root_path(ra)
+    assert_response :success
+    assert_select "style", /--admin-sidebar-bg:\s*#0a0a0a/
+  end
 end

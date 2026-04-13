@@ -1,0 +1,52 @@
+<div class="p-4 md:p-6">
+  <div class="flex items-center justify-between mb-6">
+    <div>
+      <h1 class="text-2xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+        <%= @channel.display_name %>
+      </h1>
+      <p class="text-sm mt-1" style="color: var(--hills);">
+        <%= @channel.channel_type.titleize %> &middot; <%= @posts.count %> posts
+      </p>
+    </div>
+    <div class="flex items-center gap-2">
+      <%= link_to "Edit", edit_newsrooms_channel_path(@newsroom, @channel), class: "px-4 py-2 text-sm font-medium rounded border border-fog-dark text-earth-dark" %>
+      <%= link_to "All Channels", newsrooms_channels_path(@newsroom), class: "text-sm text-hills hover:underline" %>
+    </div>
+  </div>
+
+  <% if @channel.description.present? %>
+    <p class="text-sm mb-6" style="color: var(--hills);"><%= @channel.description %></p>
+  <% end %>
+
+  <table class="w-full text-sm">
+    <thead>
+      <tr class="text-xs text-hills uppercase tracking-wide font-semibold">
+        <th class="text-left px-3 py-2 border-b border-fog">Post</th>
+        <th class="text-left px-3 py-2 border-b border-fog">Status</th>
+        <th class="text-left px-3 py-2 border-b border-fog">Date</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @posts.each do |post| %>
+        <tr>
+          <td class="px-3 py-2.5 border-b border-fog align-top">
+            <%= link_to edit_newsrooms_post_path(@newsroom, post), class: "font-semibold text-earth-dark hover:underline" do %>
+              <%= post.title.presence || "Untitled" %>
+            <% end %>
+          </td>
+          <td class="px-3 py-2.5 border-b border-fog align-top">
+            <span class="text-xs px-2 py-1 rounded <%= post.published? ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700' %>">
+              <%= post.status.titleize %>
+            </span>
+          </td>
+          <td class="px-3 py-2.5 border-b border-fog align-top text-hills text-xs">
+            <%= post.created_at.strftime("%b %d, %Y") %>
+          </td>
+        </tr>
+      <% end %>
+      <% if @posts.empty? %>
+        <tr><td colspan="3" class="px-3 py-8 text-center text-hills">No posts in this channel yet.</td></tr>
+      <% end %>
+    </tbody>
+  </table>
+</div>

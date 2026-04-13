@@ -1,4 +1,4 @@
-<div class="min-h-screen flex items-center justify-center p-4" style="background: var(--fog);">
+<div class="min-h-screen flex items-center justify-center p-4">
   <div class="w-full max-w-md">
     <div class="rounded-lg border p-6" style="border-color: var(--fog-dark); background: white;">
       <div class="text-center mb-6">
@@ -22,7 +22,7 @@
       </div>
 
       <div class="space-y-3">
-        <%= button_to "Accept Invitation", accept_invitation_path(token: @invitation.token), method: :post, class: "w-full px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90 text-center", style: "background: var(--bridge);" %>
+        <%= button_to "Accept Invitation", newsrooms_guest_invitation_path(@newsroom, @invitation.token), method: :patch, class: "w-full px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90 text-center", style: "background: var(--bridge);" %>
 
         <%= link_to "Decline", root_path, class: "block w-full px-4 py-2 text-sm text-center rounded border transition-colors hover:bg-fog", style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
       </div>

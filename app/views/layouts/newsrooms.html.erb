@@ -19,7 +19,6 @@
         <%= @newsroom.theme.to_admin_css.html_safe %>
       <% end %>
       :root {
-        /* Map legacy variables to theme — views use these, theme provides values */
         --bridge: var(--admin-accent, #B04A32);
         --bridge-dark: color-mix(in srgb, var(--admin-accent, #B04A32) 80%, black);
         --fog: var(--admin-neutral-bg, #E2DFDA);
@@ -48,7 +47,6 @@
 
       .newsroom-main { background: var(--admin-content-bg, #f5f3f0); min-height: 100vh; }
 
-      /* Flash messages */
       .newsroom-flash {
         position: fixed; top: 16px; right: 16px; z-index: 1000;
         max-width: 400px; padding: 12px 16px; border-radius: 6px;
@@ -111,9 +109,15 @@
           <div class="nav-separator"></div>
 
           <!-- Posts -->
-          <%= link_to pending_newsrooms_posts_path(@newsroom), class: "nav-item #{controller_path.start_with?('newsrooms/posts') ? 'active' : ''}" do %>
+          <%= link_to newsrooms_posts_path(@newsroom), class: "nav-item #{controller_path.start_with?('newsrooms/posts') ? 'active' : ''}" do %>
             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z"/></svg>
             Posts
+          <% end %>
+
+          <!-- Channels -->
+          <%= link_to newsrooms_channels_path(@newsroom), class: "nav-item #{controller_name == 'channels' ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 20l4-16m2 16l4-16M6 9h14M4 15h14"/></svg>
+            Channels
           <% end %>
 
           <!-- Team -->
@@ -124,21 +128,17 @@
         </nav>
 
         <!-- Footer -->
-        <div class="p-4" style="border-top: 1px solid var(--admin-border, #4A4840);">
-          <% if current_user&.admin? %>
-            <%= link_to admin_root_path, class: "text-water text-xs hover:text-white transition-colors" do %>
-              &larr; Back to Admin
-            <% end %>
+        <div class="nav-separator"></div>
+        <div class="p-4 pt-0">
+          <%= link_to newsrooms_home_path, class: "text-water text-xs block hover:text-white transition-colors" do %>
+            Switch Newsroom
           <% end %>
-          <div class="text-water text-xs mt-2"><%= current_user&.display_name %></div>
         </div>
       </aside>
 
       <!-- Main content -->
       <main class="newsroom-main">
-        <%= turbo_frame_tag "main_content", data: { turbo_action: "advance" } do %>
-          <%= yield %>
-        <% end %>
+        <%= yield %>
       </main>
     </div>
   </body>

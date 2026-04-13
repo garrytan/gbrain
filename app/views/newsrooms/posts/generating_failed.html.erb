@@ -1,65 +1,63 @@
-<%= turbo_frame_tag "main_content" do %>
-  <div class="p-4 md:p-6">
-    <div class="flex items-center justify-between mb-6">
-      <div>
-        <h1 class="text-2xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
-          Posts
-        </h1>
-        <p class="text-sm mt-1" style="color: var(--hills);"><%= @pagy.count %> stuck or failed</p>
-      </div>
-      <div class="flex items-center gap-2">
-        <%= button_to "Reingest All Failed", newsrooms_posts_bulk_reingest_path(@newsroom), method: :post, class: "px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: #ea580c;", data: { turbo_confirm: "Reingest all stuck/failed posts?", turbo_submits_with: "Reingesting..." } %>
-        <%= link_to new_newsrooms_post_path(@newsroom), class: "px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: var(--bridge);" do %>
-          New Post
-        <% end %>
-      </div>
+<div class="p-4 md:p-6">
+  <div class="flex items-center justify-between mb-6">
+    <div>
+      <h1 class="text-2xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+        Posts
+      </h1>
+      <p class="text-sm mt-1" style="color: var(--hills);"><%= @pagy.count %> stuck or failed</p>
     </div>
-
-    <%= render "newsrooms/posts/tabs" %>
-
-    <table class="w-full text-sm">
-      <thead>
-        <tr class="text-xs text-hills uppercase tracking-wide font-semibold">
-          <th class="text-left px-3 py-2 border-b border-fog">Title</th>
-          <th class="text-left px-3 py-2 border-b border-fog">Status</th>
-          <th class="text-left px-3 py-2 border-b border-fog">Error</th>
-          <th class="text-left px-3 py-2 border-b border-fog">Date</th>
-          <th class="text-right px-3 py-2 border-b border-fog">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        <% @posts.each do |post| %>
-          <tr id="post_row_<%= post.id %>">
-            <td class="px-3 py-2.5 border-b border-fog align-top">
-              <%= link_to post.title || "Untitled", edit_newsrooms_post_path(@newsroom, post), class: "text-bridge hover:underline font-medium" %>
-            </td>
-            <td class="px-3 py-2.5 border-b border-fog align-top">
-              <span class="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded"><%= post.generation_status %></span>
-            </td>
-            <td class="px-3 py-2.5 border-b border-fog align-top text-xs text-red-600 font-mono" style="max-width: 300px; word-break: break-all;">
-              <% if (err = @post_errors[post.id]) %>
-                <span class="font-semibold"><%= err.error_class %>:</span> <%= err.error_message&.truncate(120) %>
-              <% end %>
-            </td>
-            <td class="px-3 py-2.5 border-b border-fog align-top text-hills text-xs">
-              <%= post.display_date&.strftime("%b %d, %Y") || "-" %>
-            </td>
-            <td class="px-3 py-2.5 border-b border-fog align-top text-right">
-              <div class="flex items-center justify-end gap-2">
-                <%= link_to "Edit", edit_newsrooms_post_path(@newsroom, post), class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-fog text-earth-mid border border-fog-dark rounded hover:bg-fog-dark transition-colors" %>
-                <%= button_to "Reingest", newsrooms_post_reingest_path(@newsroom, post), method: :post, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-orange-500 text-white rounded hover:bg-orange-600 transition-colors", data: { turbo_confirm: "Reingest this post?", turbo_submits_with: "Reingesting..." } %>
-              </div>
-            </td>
-          </tr>
-        <% end %>
-        <% if @posts.empty? %>
-          <tr><td colspan="5" class="px-3 py-8 text-center text-hills">No stuck or failed posts.</td></tr>
-        <% end %>
-      </tbody>
-    </table>
-
-    <% if @pagy.last > 1 %>
-      <div class="mt-6"><%== @pagy.series_nav %></div>
-    <% end %>
+    <div class="flex items-center gap-2">
+      <%= button_to "Reingest All Failed", newsrooms_posts_bulk_reingest_path(@newsroom), method: :post, class: "px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: #ea580c;", data: { turbo_confirm: "Reingest all stuck/failed posts?", turbo_submits_with: "Reingesting..." } %>
+      <%= link_to new_newsrooms_post_path(@newsroom), class: "px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: var(--bridge);" do %>
+        New Post
+      <% end %>
+    </div>
   </div>
-<% end %>
+
+  <%= render "newsrooms/posts/tabs" %>
+
+  <table class="w-full text-sm">
+    <thead>
+      <tr class="text-xs text-hills uppercase tracking-wide font-semibold">
+        <th class="text-left px-3 py-2 border-b border-fog">Title</th>
+        <th class="text-left px-3 py-2 border-b border-fog">Status</th>
+        <th class="text-left px-3 py-2 border-b border-fog">Error</th>
+        <th class="text-left px-3 py-2 border-b border-fog">Date</th>
+        <th class="text-right px-3 py-2 border-b border-fog">Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @posts.each do |post| %>
+        <tr id="post_row_<%= post.id %>">
+          <td class="px-3 py-2.5 border-b border-fog align-top">
+            <%= link_to post.title || "Untitled", edit_newsrooms_post_path(@newsroom, post), class: "text-bridge hover:underline font-medium" %>
+          </td>
+          <td class="px-3 py-2.5 border-b border-fog align-top">
+            <span class="inline-block px-2 py-0.5 text-xs font-medium bg-red-100 text-red-700 rounded"><%= post.generation_status %></span>
+          </td>
+          <td class="px-3 py-2.5 border-b border-fog align-top text-xs text-red-600 font-mono" style="max-width: 300px; word-break: break-all;">
+            <% if (err = @post_errors[post.id]) %>
+              <span class="font-semibold"><%= err.error_class %>:</span> <%= err.error_message&.truncate(120) %>
+            <% end %>
+          </td>
+          <td class="px-3 py-2.5 border-b border-fog align-top text-hills text-xs">
+            <%= post.display_date&.strftime("%b %d, %Y") || "-" %>
+          </td>
+          <td class="px-3 py-2.5 border-b border-fog align-top text-right">
+            <div class="flex items-center justify-end gap-2">
+              <%= link_to "Edit", edit_newsrooms_post_path(@newsroom, post), class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-fog text-earth-mid border border-fog-dark rounded hover:bg-fog-dark transition-colors" %>
+              <%= button_to "Reingest", newsrooms_post_reingest_path(@newsroom, post), method: :post, class: "inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-orange-500 text-white rounded hover:bg-orange-600 transition-colors", data: { turbo_confirm: "Reingest this post?", turbo_submits_with: "Reingesting..." } %>
+            </div>
+          </td>
+        </tr>
+      <% end %>
+      <% if @posts.empty? %>
+        <tr><td colspan="5" class="px-3 py-8 text-center text-hills">No stuck or failed posts.</td></tr>
+      <% end %>
+    </tbody>
+  </table>
+
+  <% if @pagy.last > 1 %>
+    <div class="mt-6"><%== @pagy.series_nav %></div>
+  <% end %>
+</div>

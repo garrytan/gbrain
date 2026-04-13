@@ -229,14 +229,22 @@ Rails.application.routes.draw do
 
   # Dev email UI provided by resend_robot gem (auto-injected routes at /dev/email)
 
-  # Public invitation acceptance
-  get  "invitations/:token", to: "invitation_acceptances#show", as: :accept_invitation
-  post "invitations/:token", to: "invitation_acceptances#create"
 
   # Newsrooms (multi-tenant admin controllers — Newsrooms:: module, /newsrooms URL, newsrooms_* helpers)
   namespace :newsrooms, path: "newsrooms", as: "newsrooms" do
+    # Guest-facing controllers (logged-in users, no membership required)
+    # Home lives at /newsrooms (no /guest prefix in URL)
+    get "/", to: "guest/home#show", as: :home
+
     scope ":newsroom_slug" do
       root "dashboard#show"
+
+      namespace :guest do
+        resources :invitations, only: [:show, :update]
+      end
+
+      # Channels
+      resources :channels
 
       # Team management
       resources :memberships, only: [:index, :edit, :update, :destroy]
@@ -253,6 +261,7 @@ Rails.application.routes.draw do
       resource :archive,        only: [:new, :create], controller: "posts/archives"
       resource :visibility,     only: [:update], controller: "posts/visibilities"
       resource :classification, only: [:create], controller: "posts/classifications"
+      resources :channels, only: [:index, :create, :destroy], controller: "posts/channels"
 
       # Bookmarks
       resource :bookmark, only: [:create, :update, :destroy], controller: "posts/bookmarks"
@@ -268,7 +277,13 @@ Rails.application.routes.draw do
       end
 
       # Featured media
-      resource :featured_media, only: [:update, :destroy], controller: "posts/featured_media"
+      resource :featured_media, only: [:show, :update, :destroy], controller: "posts/featured_media"
+
+      # Call to action
+      resource :call_to_action, only: [:show, :update, :destroy], controller: "posts/call_to_actions"
+
+      # Byline (authors + override)
+      resource :byline, only: [:show, :update], controller: "posts/bylines"
 
       # Media uploads
       resources :media_uploads, only: [:create, :show], controller: "posts/media_uploads"

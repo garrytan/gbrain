@@ -1,0 +1,7 @@
+<div class="p-4 md:p-6">
+  <h1 class="text-2xl font-semibold mb-6" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+    Edit <%= @channel.display_name %>
+  </h1>
+
+  <%= render "form", channel: @channel, url: newsrooms_channel_path(@newsroom, @channel), method: :patch %>
+</div>

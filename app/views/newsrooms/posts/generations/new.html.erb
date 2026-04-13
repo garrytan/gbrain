@@ -1,105 +1,103 @@
-<%= turbo_frame_tag "main_content" do %>
 <div class="p-4 md:p-6 max-w-3xl">
-  <a href="<%= new_newsrooms_post_path(@newsroom) %>" class="text-sm text-hills hover:text-earth-dark mb-4 inline-block">← Back</a>
+<a href="<%= new_newsrooms_post_path(@newsroom) %>" class="text-sm text-hills hover:text-earth-dark mb-4 inline-block">← Back</a>
 
-  <h1 class="text-2xl font-display font-semibold text-earth-dark mb-6">Generate with AI</h1>
+<h1 class="text-2xl font-display font-semibold text-earth-dark mb-6">Generate with AI</h1>
 
-  <%= form_with url: newsrooms_posts_generation_path(@newsroom), method: :post, data: { turbo_frame: "_top" }, class: "space-y-6" do |f| %>
-    <div>
-      <label class="block text-sm font-medium text-earth-dark mb-2">Instructions (+ optional URLs)</label>
-      <textarea name="prompt" rows="6" required
-        class="w-full px-3 py-2 border border-fog-dark rounded-md bg-white text-earth-dark placeholder-hills focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent"
-        placeholder="Write about the new housing policy. Focus on the zoning reform angle and compare with last week's Board vote.
+<%= form_with url: newsrooms_posts_generation_path(@newsroom), method: :post, data: { turbo_frame: "_top" }, class: "space-y-6" do |f| %>
+  <div>
+    <label class="block text-sm font-medium text-earth-dark mb-2">Instructions (+ optional URLs)</label>
+    <textarea name="prompt" rows="6" required
+      class="w-full px-3 py-2 border border-fog-dark rounded-md bg-white text-earth-dark placeholder-hills focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent"
+      placeholder="Write about the new housing policy. Focus on the zoning reform angle and compare with last week's Board vote.
 
 https://x.com/garrytan/status/1234567890
 https://sfchronicle.com/housing/article/new-zoning-law.html
 https://youtube.com/watch?v=abc123"></textarea>
-      <p class="text-xs text-hills mt-1">Describe what you want to write about. Optionally paste URLs — tweets, articles, YouTube, PDFs. No URLs? AI will research via search.</p>
+    <p class="text-xs text-hills mt-1">Describe what you want to write about. Optionally paste URLs — tweets, articles, YouTube, PDFs. No URLs? AI will research via search.</p>
+  </div>
+
+  <div>
+    <label class="block text-sm font-medium text-earth-dark mb-3">Model</label>
+    <div class="flex gap-3">
+      <label class="flex-1 cursor-pointer">
+        <input type="radio" name="tier" value="quick" checked class="sr-only peer">
+        <div class="p-4 border border-fog-dark rounded-md peer-checked:border-bridge peer-checked:bg-fog/30 transition-colors">
+          <div class="font-medium text-earth-dark">Quick</div>
+          <div class="text-sm text-hills">Sonnet 4.6</div>
+        </div>
+      </label>
+      <label class="flex-1 cursor-pointer">
+        <input type="radio" name="tier" value="lfg" class="sr-only peer">
+        <div class="p-4 border border-fog-dark rounded-md peer-checked:border-bridge peer-checked:bg-fog/30 transition-colors">
+          <div class="font-medium text-earth-dark">LFG</div>
+          <div class="text-sm text-hills">Opus 4.6 Max Thinking</div>
+        </div>
+      </label>
+    </div>
+  </div>
+
+  <div class="grid grid-cols-2 gap-4">
+    <div>
+      <label class="block text-sm font-medium text-earth-dark mb-2">Voice</label>
+      <select name="writing_voice_id" class="w-full px-3 py-2 border border-fog-dark rounded-md bg-white text-earth-dark focus:outline-none focus:ring-2 focus:ring-bridge">
+        <option value="">Auto (primary voice)</option>
+        <% @writing_voices.each do |voice| %>
+          <option value="<%= voice.id %>"><%= voice.name %></option>
+        <% end %>
+      </select>
     </div>
 
     <div>
-      <label class="block text-sm font-medium text-earth-dark mb-3">Model</label>
-      <div class="flex gap-3">
-        <label class="flex-1 cursor-pointer">
-          <input type="radio" name="tier" value="quick" checked class="sr-only peer">
-          <div class="p-4 border border-fog-dark rounded-md peer-checked:border-bridge peer-checked:bg-fog/30 transition-colors">
-            <div class="font-medium text-earth-dark">Quick</div>
-            <div class="text-sm text-hills">Sonnet 4.6</div>
-          </div>
-        </label>
-        <label class="flex-1 cursor-pointer">
-          <input type="radio" name="tier" value="lfg" class="sr-only peer">
-          <div class="p-4 border border-fog-dark rounded-md peer-checked:border-bridge peer-checked:bg-fog/30 transition-colors">
-            <div class="font-medium text-earth-dark">LFG</div>
-            <div class="text-sm text-hills">Opus 4.6 Max Thinking</div>
-          </div>
-        </label>
-      </div>
+      <label class="block text-sm font-medium text-earth-dark mb-2">Context</label>
+      <select name="writing_context_id" class="w-full px-3 py-2 border border-fog-dark rounded-md bg-white text-earth-dark focus:outline-none focus:ring-2 focus:ring-bridge">
+        <option value="">Auto-detect from content</option>
+        <% @writing_contexts.each do |ctx| %>
+          <option value="<%= ctx.id %>"><%= ctx.name.titleize %></option>
+        <% end %>
+      </select>
     </div>
+  </div>
 
-    <div class="grid grid-cols-2 gap-4">
+  <div class="space-y-3">
+    <label class="flex items-start gap-3 cursor-pointer">
+      <input type="checkbox" name="outline_only" value="1" class="mt-1 rounded border-fog-dark text-bridge focus:ring-bridge">
       <div>
-        <label class="block text-sm font-medium text-earth-dark mb-2">Voice</label>
-        <select name="writing_voice_id" class="w-full px-3 py-2 border border-fog-dark rounded-md bg-white text-earth-dark focus:outline-none focus:ring-2 focus:ring-bridge">
-          <option value="">Auto (primary voice)</option>
-          <% @writing_voices.each do |voice| %>
-            <option value="<%= voice.id %>"><%= voice.name %></option>
-          <% end %>
-        </select>
+        <div class="text-sm font-medium text-earth-dark">Outline only</div>
+        <div class="text-xs text-hills">Generate research outline without writing body. You'll review the outline and write it yourself.</div>
       </div>
+    </label>
 
+    <label class="flex items-start gap-3 cursor-pointer">
+      <input type="checkbox" name="skip_discovery" value="1" class="mt-1 rounded border-fog-dark text-bridge focus:ring-bridge">
       <div>
-        <label class="block text-sm font-medium text-earth-dark mb-2">Context</label>
-        <select name="writing_context_id" class="w-full px-3 py-2 border border-fog-dark rounded-md bg-white text-earth-dark focus:outline-none focus:ring-2 focus:ring-bridge">
-          <option value="">Auto-detect from content</option>
-          <% @writing_contexts.each do |ctx| %>
-            <option value="<%= ctx.id %>"><%= ctx.name.titleize %></option>
-          <% end %>
-        </select>
+        <div class="text-sm font-medium text-earth-dark">Skip discovery</div>
+        <div class="text-xs text-hills">Don't search for additional sources beyond what's provided. Useful when you've given all the URLs needed.</div>
       </div>
-    </div>
+    </label>
+  </div>
 
-    <div class="space-y-3">
-      <label class="flex items-start gap-3 cursor-pointer">
-        <input type="checkbox" name="outline_only" value="1" class="mt-1 rounded border-fog-dark text-bridge focus:ring-bridge">
-        <div>
-          <div class="text-sm font-medium text-earth-dark">Outline only</div>
-          <div class="text-xs text-hills">Generate research outline without writing body. You'll review the outline and write it yourself.</div>
-        </div>
-      </label>
+  <div class="flex items-center gap-2 text-sm text-hills py-4">
+    <span class="inline-flex items-center justify-center w-6 h-6 rounded-full border border-fog-dark text-xs">1</span>
+    <span>Crawl</span>
+    <span class="w-6 border-t border-fog-dark"></span>
+    <span class="inline-flex items-center justify-center w-6 h-6 rounded-full border border-fog-dark text-xs">2</span>
+    <span>Transcribe</span>
+    <span class="w-6 border-t border-fog-dark"></span>
+    <span class="inline-flex items-center justify-center w-6 h-6 rounded-full border border-fog-dark text-xs">3</span>
+    <span>Research</span>
+    <span class="w-6 border-t border-fog-dark"></span>
+    <span class="inline-flex items-center justify-center w-6 h-6 rounded-full border border-fog-dark text-xs">4</span>
+    <span>Draft</span>
+  </div>
+  <p class="text-xs text-hills -mt-2">URLs crawled · media transcribed · RAG research · draft generated. Takes 1-3 min.</p>
 
-      <label class="flex items-start gap-3 cursor-pointer">
-        <input type="checkbox" name="skip_discovery" value="1" class="mt-1 rounded border-fog-dark text-bridge focus:ring-bridge">
-        <div>
-          <div class="text-sm font-medium text-earth-dark">Skip discovery</div>
-          <div class="text-xs text-hills">Don't search for additional sources beyond what's provided. Useful when you've given all the URLs needed.</div>
-        </div>
-      </label>
-    </div>
-
-    <div class="flex items-center gap-2 text-sm text-hills py-4">
-      <span class="inline-flex items-center justify-center w-6 h-6 rounded-full border border-fog-dark text-xs">1</span>
-      <span>Crawl</span>
-      <span class="w-6 border-t border-fog-dark"></span>
-      <span class="inline-flex items-center justify-center w-6 h-6 rounded-full border border-fog-dark text-xs">2</span>
-      <span>Transcribe</span>
-      <span class="w-6 border-t border-fog-dark"></span>
-      <span class="inline-flex items-center justify-center w-6 h-6 rounded-full border border-fog-dark text-xs">3</span>
-      <span>Research</span>
-      <span class="w-6 border-t border-fog-dark"></span>
-      <span class="inline-flex items-center justify-center w-6 h-6 rounded-full border border-fog-dark text-xs">4</span>
-      <span>Draft</span>
-    </div>
-    <p class="text-xs text-hills -mt-2">URLs crawled · media transcribed · RAG research · draft generated. Takes 1-3 min.</p>
-
-    <div class="flex gap-3 pt-2">
-      <button type="submit" class="px-6 py-2 bg-bridge text-white rounded-md hover:bg-bridge/90 font-medium">
-        Generate Post
-      </button>
-      <a href="<%= new_newsrooms_post_path(@newsroom) %>" class="px-6 py-2 border border-fog-dark text-earth-dark rounded-md hover:bg-fog/30">
-        Cancel
-      </a>
-    </div>
-  <% end %>
-</div>
+  <div class="flex gap-3 pt-2">
+    <button type="submit" class="px-6 py-2 bg-bridge text-white rounded-md hover:bg-bridge/90 font-medium">
+      Generate Post
+    </button>
+    <a href="<%= new_newsrooms_post_path(@newsroom) %>" class="px-6 py-2 border border-fog-dark text-earth-dark rounded-md hover:bg-fog/30">
+      Cancel
+    </a>
+  </div>
 <% end %>
+</div>

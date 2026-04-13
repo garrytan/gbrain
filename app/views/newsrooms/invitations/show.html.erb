@@ -1,62 +1,60 @@
-<%= turbo_frame_tag "main_content" do %>
-  <div class="p-4 md:p-6 max-w-lg">
-    <div class="mb-6">
-      <h1 class="text-xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
-        Invitation Link
-      </h1>
-      <p class="text-sm mt-1" style="color: var(--hills);">
-        <%= @invitation.role.titleize %> invitation for <%= @newsroom.name %>
+<div class="p-4 md:p-6 max-w-lg">
+  <div class="mb-6">
+    <h1 class="text-xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+      Invitation Link
+    </h1>
+    <p class="text-sm mt-1" style="color: var(--hills);">
+      <%= @invitation.role.titleize %> invitation for <%= @newsroom.name %>
+    </p>
+  </div>
+
+  <% if @invitation.pending? %>
+    <div class="rounded border p-4 mb-4" style="border-color: var(--fog-dark); background: white;">
+      <label class="block text-sm font-medium mb-2" style="color: var(--hills);">Share this link</label>
+      <div class="flex gap-2" data-controller="clipboard">
+        <input type="text" readonly value="<%= newsrooms_guest_invitation_url(@newsroom, @invitation.token) %>"
+               data-clipboard-target="source"
+               class="flex-1 px-3 py-2 text-sm rounded border bg-gray-50 font-mono"
+               style="border-color: var(--fog-dark); color: var(--earth-dark);">
+        <button type="button" data-action="click->clipboard#copy"
+                class="px-3 py-2 text-sm rounded border transition-colors hover:bg-fog"
+                style="border-color: var(--fog-dark); color: var(--earth-dark);">
+          Copy
+        </button>
+      </div>
+      <p class="text-xs mt-2" style="color: var(--water);">
+        <% if @invitation.email.present? %>
+          Only <%= @invitation.email %> can use this link.
+        <% else %>
+          Anyone with this link can join as <%= @invitation.role %>.
+        <% end %>
+        Expires <%= time_ago_in_words(@invitation.expires_at) %> from now.
       </p>
     </div>
 
-    <% if @invitation.pending? %>
-      <div class="rounded border p-4 mb-4" style="border-color: var(--fog-dark); background: white;">
-        <label class="block text-sm font-medium mb-2" style="color: var(--hills);">Share this link</label>
-        <div class="flex gap-2" data-controller="clipboard">
-          <input type="text" readonly value="<%= accept_invitation_url(token: @invitation.token) %>"
-                 data-clipboard-target="source"
-                 class="flex-1 px-3 py-2 text-sm rounded border bg-gray-50 font-mono"
-                 style="border-color: var(--fog-dark); color: var(--earth-dark);">
-          <button type="button" data-action="click->clipboard#copy"
-                  class="px-3 py-2 text-sm rounded border transition-colors hover:bg-fog"
-                  style="border-color: var(--fog-dark); color: var(--earth-dark);">
-            Copy
-          </button>
-        </div>
-        <p class="text-xs mt-2" style="color: var(--water);">
-          <% if @invitation.email.present? %>
-            Only <%= @invitation.email %> can use this link.
-          <% else %>
-            Anyone with this link can join as <%= @invitation.role %>.
-          <% end %>
-          Expires <%= time_ago_in_words(@invitation.expires_at) %> from now.
-        </p>
-      </div>
-
-      <div class="flex items-center gap-3">
-        <%= link_to newsrooms_invitations_path(@newsroom), class: "px-3 py-1.5 text-sm rounded border", style: "border-color: var(--fog-dark); color: var(--earth-dark);" do %>
-          &larr; All Invitations
-        <% end %>
-        <%= button_to "Revoke", newsrooms_invitation_path(@newsroom, @invitation), method: :delete, data: { turbo_confirm: "Revoke this invitation?" }, class: "text-sm px-3 py-1.5 rounded border border-red-200 text-red-600 hover:bg-red-50" %>
-      </div>
-    <% elsif @invitation.accepted? %>
-      <div class="rounded border p-4 mb-4" style="border-color: var(--fog-dark); background: #d1fae5;">
-        <div class="font-medium text-green-800">Invitation Accepted</div>
-        <p class="text-sm text-green-700 mt-1">
-          <%= @invitation.accepted_by&.display_name %> accepted this invitation <%= time_ago_in_words(@invitation.accepted_at) %> ago.
-        </p>
-      </div>
-      <%= link_to newsrooms_invitations_path(@newsroom), class: "text-sm", style: "color: var(--bridge);" do %>
+    <div class="flex items-center gap-3">
+      <%= link_to newsrooms_invitations_path(@newsroom), class: "px-3 py-1.5 text-sm rounded border", style: "border-color: var(--fog-dark); color: var(--earth-dark);" do %>
         &larr; All Invitations
       <% end %>
-    <% else %>
-      <div class="rounded border p-4 mb-4" style="border-color: var(--fog-dark); background: #fee2e2;">
-        <div class="font-medium text-red-800">Invitation Expired</div>
-        <p class="text-sm text-red-700 mt-1">
-          This invitation expired <%= time_ago_in_words(@invitation.expires_at) %> ago.
-        </p>
-      </div>
-      <%= link_to "Create New Invitation", new_newsrooms_invitation_path(@newsroom), class: "text-sm", style: "color: var(--bridge);" %>
+      <%= button_to "Revoke", newsrooms_invitation_path(@newsroom, @invitation), method: :delete, data: { turbo_confirm: "Revoke this invitation?" }, class: "text-sm px-3 py-1.5 rounded border border-red-200 text-red-600 hover:bg-red-50" %>
+    </div>
+  <% elsif @invitation.accepted? %>
+    <div class="rounded border p-4 mb-4" style="border-color: var(--fog-dark); background: #d1fae5;">
+      <div class="font-medium text-green-800">Invitation Accepted</div>
+      <p class="text-sm text-green-700 mt-1">
+        <%= @invitation.accepted_by&.display_name %> accepted this invitation <%= time_ago_in_words(@invitation.accepted_at) %> ago.
+      </p>
+    </div>
+    <%= link_to newsrooms_invitations_path(@newsroom), class: "text-sm", style: "color: var(--bridge);" do %>
+      &larr; All Invitations
     <% end %>
-  </div>
-<% end %>
+  <% else %>
+    <div class="rounded border p-4 mb-4" style="border-color: var(--fog-dark); background: #fee2e2;">
+      <div class="font-medium text-red-800">Invitation Expired</div>
+      <p class="text-sm text-red-700 mt-1">
+        This invitation expired <%= time_ago_in_words(@invitation.expires_at) %> ago.
+      </p>
+    </div>
+    <%= link_to "Create New Invitation", new_newsrooms_invitation_path(@newsroom), class: "text-sm", style: "color: var(--bridge);" %>
+  <% end %>
+</div>

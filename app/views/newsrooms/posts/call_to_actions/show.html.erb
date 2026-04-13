@@ -1,0 +1,43 @@
+<div class="p-4 md:p-6 max-w-4xl">
+  <div class="flex items-center justify-between mb-6">
+    <div>
+      <h1 class="text-xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+        Call to Action
+      </h1>
+      <p class="text-sm mt-1" style="color: var(--hills);">
+        <%= @post.title.presence || "Untitled" %>
+      </p>
+    </div>
+    <%= link_to "Back to Post", edit_newsrooms_post_path(@newsroom, @post), class: "text-sm text-hills hover:underline" %>
+  </div>
+
+  <%= form_with url: newsrooms_post_call_to_action_path(@newsroom, @post), method: :patch, scope: :call_to_action, class: "space-y-4" do |form| %>
+    <div class="grid grid-cols-2 gap-4">
+      <div>
+        <%= form.label :type, class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
+        <%= form.select :type, [["Email", "email"], ["Attend", "attend"], ["Sign", "sign"], ["Call", "call"], ["Share", "share"]], { include_blank: "None", selected: @cta["type"] }, class: "w-full px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark);" %>
+      </div>
+      <div>
+        <%= form.label :text, "Action Text", class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
+        <%= form.text_field :text, value: @cta["text"], placeholder: "e.g., Email the Board", class: "w-full px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
+      </div>
+    </div>
+
+    <div>
+      <%= form.label :url, "URL", class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
+      <%= form.text_field :url, value: @cta["url"], placeholder: "https://...", class: "w-full px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
+    </div>
+
+    <div>
+      <%= form.label :deadline, class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
+      <%= form.text_field :deadline, value: @cta["deadline"], placeholder: "e.g., January 30, 2026", class: "w-full px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
+    </div>
+
+    <div class="flex items-center gap-3 pt-2">
+      <%= form.submit "Save", class: "px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90", style: "background: var(--bridge);", data: { disable_with: "Saving..." } %>
+      <% if @cta.present? %>
+        <%= button_to "Remove", newsrooms_post_call_to_action_path(@newsroom, @post), method: :delete, class: "text-sm text-red-600 hover:underline cursor-pointer", data: { turbo_confirm: "Remove call to action?" } %>
+      <% end %>
+    </div>
+  <% end %>
+</div>

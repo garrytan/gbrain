@@ -67,7 +67,7 @@ class NewsroomInvitation < ApplicationRecord
   end
 
   def invitation_url
-    Rails.application.routes.url_helpers.accept_invitation_url(token: token, host: newsroom.outlet.host)
+    Rails.application.routes.url_helpers.newsrooms_guest_invitation_url(newsroom.slug, token, host: newsroom.outlet.host)
   end
 
   private

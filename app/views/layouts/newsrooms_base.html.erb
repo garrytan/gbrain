@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>Newsroom - <%= @newsroom&.name || "Garry's List" %></title>
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+    <%= csrf_meta_tags %>
+    <%= csp_meta_tag %>
+    <%= action_cable_meta_tag %>
+
+    <link rel="icon" href="/icon.png" type="image/png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;1,9..144,400&family=Source+Sans+3:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
+    <%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
+    <%= javascript_importmap_tags %>
+
+    <style>
+      <% if @newsroom&.theme %>
+        <%= @newsroom.theme.to_admin_css.html_safe %>
+      <% end %>
+      :root {
+        --bridge: var(--admin-accent, #B04A32);
+        --bridge-dark: color-mix(in srgb, var(--admin-accent, #B04A32) 80%, black);
+        --fog: var(--admin-neutral-bg, #E2DFDA);
+        --fog-dark: var(--admin-border, #C9C5C0);
+        --water: var(--admin-text-muted, #9E9A94);
+        --earth-dark: var(--admin-text-primary, #2F2C27);
+        --earth-mid: var(--admin-text-secondary, #4A4840);
+        --hills: var(--admin-text-muted, #7A7570);
+      }
+
+      .newsroom-sidebar {
+        background: var(--admin-sidebar-bg, #2F2C27);
+        font-family: 'Source Sans 3', -apple-system, sans-serif;
+      }
+      .newsroom-sidebar .nav-item {
+        display: flex; align-items: center; padding: 8px 16px;
+        color: rgba(255,255,255,0.7); font-size: 14px; font-weight: 500;
+        transition: all 0.15s; border-left: 3px solid transparent;
+        text-decoration: none;
+      }
+      .newsroom-sidebar .nav-item:hover { background: rgba(255,255,255,0.05); color: white; }
+      .newsroom-sidebar .nav-item.active { background: var(--admin-accent-subtle, rgba(176,74,50,0.15)); color: white; border-left-color: var(--admin-accent, #B04A32); }
+      .newsroom-sidebar .nav-item svg { width: 18px; height: 18px; margin-right: 10px; opacity: 0.8; }
+      .newsroom-sidebar .nav-item:hover svg, .newsroom-sidebar .nav-item.active svg { opacity: 1; }
+      .newsroom-sidebar .nav-separator { height: 1px; background: var(--admin-border, #4A4840); margin: 12px 16px; opacity: 0.5; }
+
+      .newsroom-main { background: var(--admin-content-bg, #f5f3f0); min-height: 100vh; }
+
+      .newsroom-flash {
+        position: fixed; top: 16px; right: 16px; z-index: 1000;
+        max-width: 400px; padding: 12px 16px; border-radius: 6px;
+        font-size: 14px; animation: slideIn 0.3s ease;
+      }
+      .newsroom-flash.notice { background: #d1fae5; color: #065f46; border: 1px solid #a7f3d0; }
+      .newsroom-flash.alert { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
+      @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+    </style>
+  </head>
+
+  <body class="min-h-screen" style="background: var(--admin-content-bg, #f5f3f0);">
+    <% if flash[:notice] || flash[:alert] %>
+      <div class="newsroom-flash <%= flash[:notice] ? 'notice' : 'alert' %>" data-controller="auto-dismiss">
+        <%= flash[:notice] || flash[:alert] %>
+      </div>
+    <% end %>
+
+    <%= yield %>
+  </body>
+</html>
