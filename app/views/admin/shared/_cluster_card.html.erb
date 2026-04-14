@@ -63,53 +63,88 @@
   </div>
 
   <% if cluster.why_interesting.present? %>
-    <p style="font-size: 13px; color: var(--color-earth-light); margin-bottom: 8px;"><%= cluster.why_interesting %></p>
+    <p style="font-size: 13px; color: var(--color-earth-light); margin-bottom: 8px; font-weight: 600;"><%= cluster.why_interesting %></p>
   <% end %>
 
-  <%# Evidence preview (deduplicated by URL) %>
-  <% if cluster.evidence_preview.present? %>
-    <div style="margin-bottom: 4px;">
-      <% Array(cluster.evidence_preview).uniq { |e| e["url"] || e["title"] }.each do |evidence| %>
-        <div class="evidence-item">
-          <% if evidence["url"].present? %>
-            <button class="add-btn" style="width: 20px; height: 20px; font-size: 12px;"
-                    data-action="story-composer#addSingle"
-                    data-url="<%= evidence['url'] %>"
-                    title="Add this URL">+</button>
-          <% end %>
-          <div class="flex-1 min-w-0">
-            <div class="text-xs font-medium">
+  <% is_meeting = cluster.news_scan&.meeting.present? %>
+
+  <% if is_meeting %>
+    <%# Meeting clusters: brief shown directly, evidence in dropdown %>
+    <% if cluster.editorial_brief.present? %>
+      <div class="brief-content meeting-brief" style="margin-bottom: 8px;"><%= markdown(cluster.editorial_brief) %></div>
+    <% end %>
+
+    <% if cluster.evidence_preview.present? %>
+      <details>
+        <summary class="brief-toggle">&#9656; Quotes &amp; Sources (<%= Array(cluster.evidence_preview).uniq { |e| e["url"] || e["title"] }.length %>)</summary>
+        <div style="margin-top: 4px;">
+          <% Array(cluster.evidence_preview).uniq { |e| e["url"] || e["title"] }.each do |evidence| %>
+            <div class="evidence-item">
               <% if evidence["url"].present? %>
-                <a href="<%= evidence['url'] %>" target="_blank" rel="noopener" class="link" style="color: var(--color-earth);"><%= evidence["title"]&.truncate(80) %></a>
-              <% else %>
-                <span style="color: var(--color-earth);"><%= evidence["title"]&.truncate(80) %></span>
+                <button class="add-btn" style="width: 20px; height: 20px; font-size: 12px;"
+                        data-action="story-composer#addSingle"
+                        data-url="<%= evidence['url'] %>"
+                        title="Add this URL">+</button>
+              <% end %>
+              <div class="flex-1 min-w-0">
+                <div class="text-xs font-medium">
+                  <% if evidence["url"].present? %>
+                    <a href="<%= evidence['url'] %>" target="_blank" rel="noopener" class="link" style="color: var(--color-earth);"><%= evidence["title"]&.truncate(80) %></a>
+                  <% else %>
+                    <span style="color: var(--color-earth);"><%= evidence["title"]&.truncate(80) %></span>
+                  <% end %>
+                </div>
+                <% if evidence["url"].present? %>
+                  <div class="evidence-domain">
+                    <% begin %><%= URI.parse(evidence["url"].to_s).host&.sub(/\Awww\./, "") %><% rescue URI::InvalidURIError %><%= evidence["url"] %><% end %>
+                    <% if evidence["date"].present? %> &middot; <%= evidence["date"] %><% end %>
+                  </div>
+                <% end %>
+                <% if evidence["key_quote"].present? %>
+                  <div class="evidence-quote">"<%= evidence["key_quote"].truncate(150) %>"</div>
+                <% end %>
+              </div>
+            </div>
+          <% end %>
+        </div>
+      </details>
+    <% end %>
+  <% else %>
+    <%# News clusters: evidence visible, brief in dropdown %>
+    <% if cluster.evidence_preview.present? %>
+      <div style="margin-bottom: 4px;">
+        <% Array(cluster.evidence_preview).uniq { |e| e["url"] || e["title"] }.each do |evidence| %>
+          <div class="evidence-item">
+            <% if evidence["url"].present? %>
+              <button class="add-btn" style="width: 20px; height: 20px; font-size: 12px;"
+                      data-action="story-composer#addSingle"
+                      data-url="<%= evidence['url'] %>"
+                      title="Add this URL">+</button>
+            <% end %>
+            <div class="flex-1 min-w-0">
+              <div class="text-xs font-medium">
+                <% if evidence["url"].present? %>
+                  <a href="<%= evidence['url'] %>" target="_blank" rel="noopener" class="link" style="color: var(--color-earth);"><%= evidence["title"]&.truncate(80) %></a>
+                <% else %>
+                  <span style="color: var(--color-earth);"><%= evidence["title"]&.truncate(80) %></span>
+                <% end %>
+              </div>
+              <% if evidence["url"].present? %>
+                <div class="evidence-domain">
+                  <% begin %><%= URI.parse(evidence["url"].to_s).host&.sub(/\Awww\./, "") %><% rescue URI::InvalidURIError %><%= evidence["url"] %><% end %>
+                  <% if evidence["date"].present? %> &middot; <%= evidence["date"] %><% end %>
+                </div>
+              <% end %>
+              <% if evidence["key_quote"].present? %>
+                <div class="evidence-quote">"<%= evidence["key_quote"].truncate(150) %>"</div>
               <% end %>
             </div>
-            <% if evidence["url"].present? %>
-              <div class="evidence-domain">
-                <% begin %><%= URI.parse(evidence["url"].to_s).host&.sub(/\Awww\./, "") %><% rescue URI::InvalidURIError %><%= evidence["url"] %><% end %>
-                <% if evidence["date"].present? %> &middot; <%= evidence["date"] %><% end %>
-              </div>
-            <% end %>
-            <% if evidence["key_quote"].present? %>
-              <div class="evidence-quote">"<%= evidence["key_quote"].truncate(150) %>"</div>
-            <% end %>
           </div>
-        </div>
-      <% end %>
-    </div>
-  <% end %>
+        <% end %>
+      </div>
+    <% end %>
 
-  <%# LLM Brief — always visible for meeting clusters (the brief IS the story),
-      toggled for news clusters (articles are the primary content there) %>
-  <% if cluster.editorial_brief.present? %>
-    <% is_meeting = cluster.news_scan&.meeting.present? %>
-    <% if is_meeting %>
-      <details>
-        <summary class="brief-toggle">&#9656; Story Brief</summary>
-        <div class="brief-content meeting-brief"><%= markdown(cluster.editorial_brief) %></div>
-      </details>
-    <% else %>
+    <% if cluster.editorial_brief.present? %>
       <details <%= 'open' if high_score %>>
         <summary class="brief-toggle">&#9656; LLM Brief</summary>
         <div class="brief-content"><%= markdown(cluster.editorial_brief) %></div>

@@ -39,4 +39,16 @@ class CivicAlert < ApplicationRecord
   scope :visible, -> { where(dismissed: false) }
   scope :by_score, -> { order(score: :desc) }
   scope :upcoming, -> { joins(:meeting).where(meetings: { status: "scheduled" }) }
+  scope :actionable, -> { visible.where("action_deadline > ?", Time.current) }
+  scope :expiring_soon, -> { actionable.where(action_deadline: ..7.days.from_now) }
+  scope :by_deadline, -> { order(Arel.sql("action_deadline ASC NULLS LAST")) }
+
+  def expired?
+    action_deadline.present? && action_deadline < Time.current
+  end
+
+  def days_until_deadline
+    return nil unless action_deadline
+    (action_deadline.to_date - Date.current).to_i
+  end
 end

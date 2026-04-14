@@ -1,0 +1,31 @@
+name: planning_mar19
+category: civic_alert_extraction
+description: >
+  REAL USE CASE (Jamie, 2026-04-08): Planning Commission March 19, 2026.
+  Transcript discusses citywide housing element alternatives and a housing project
+  near Van Ness/Market. Should produce forward-looking CTAs with deadlines.
+meeting_title: "Planning Commission — 03/19/26"
+meeting_date: "2026-03-19"
+# Transcript loaded from file (no agenda items available for this meeting)
+transcript_file: "tmp/planning_mar19_transcript.txt"
+expectations:
+  min_alerts: 1
+  max_alerts: 5
+  # Every alert must be forward-looking (future deadline + action)
+  all_forward_looking: true
+  # At least one alert must mention housing element / alternative plan / RHNA
+  required_topics:
+    - housing.*element|alternative.*plan|rhna|housing.*goal
+    - van.ness|market.*st|housing.*project
+  # No backward-looking news summaries
+  headline_excludes:
+    - "approved"
+    - "passed"
+    - "voted"
+    - "signed into law"
+  # All alerts must have these structured fields
+  required_fields:
+    - action_deadline
+    - cta_text
+    - issue_framing
+  quality_check: true

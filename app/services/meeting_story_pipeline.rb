@@ -41,8 +41,12 @@ class MeetingStoryPipeline
       log "[StoryPipeline] #{@meeting.title}: extracting from minutes (no transcript)"
       extract_from_minutes!
       true
+    elsif agenda_items_available?
+      log "[StoryPipeline] #{@meeting.title}: extracting from agenda items (no transcript or minutes)"
+      extract_from_agenda_items!
+      true
     else
-      log "[StoryPipeline] #{@meeting.title}: no transcript or minutes — skipping"
+      log "[StoryPipeline] #{@meeting.title}: no transcript, minutes, or agenda items — skipping"
       false
     end
   end
@@ -61,6 +65,10 @@ class MeetingStoryPipeline
     @meeting.minutes_content_source&.raw_content.present?
   end
 
+  def agenda_items_available?
+    @meeting.meeting_agenda_items.any?
+  end
+
   def extract_from_transcript!
     transcript = @meeting.transcript_content_source.raw_content
     summary = TranscriptSummarizer.new(transcript, meeting_title: @meeting.title, verbose: @verbose).summarize!
@@ -74,6 +82,21 @@ class MeetingStoryPipeline
     text = @meeting.minutes_content_source.raw_content
     clusters = MeetingStoryExtractionService.new(
       text: text, meeting_title: @meeting.title, source_type: :minutes, verbose: @verbose
+    ).extract!
+    MeetingClusterPersistenceService.new(@meeting).persist!(clusters)
+  end
+
+  def extract_from_agenda_items!
+    text = @meeting.meeting_agenda_items.map do |item|
+      lines = ["## Item #{item.number}: #{item.title}"]
+      lines << item.description if item.description.present?
+      lines << "Summary: #{item.summary}" if item.summary.present?
+      lines << "Channel: #{item.channel&.display_name}" if item.channel
+      lines.join("\n")
+    end.join("\n\n")
+
+    clusters = MeetingStoryExtractionService.new(
+      text: text, meeting_title: @meeting.title, source_type: :agenda, verbose: @verbose
     ).extract!
     MeetingClusterPersistenceService.new(@meeting).persist!(clusters)
   end

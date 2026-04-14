@@ -1,0 +1,29 @@
+name: negative_backward
+category: civic_alert_extraction
+description: >
+  NEGATIVE CASE: Meeting content is entirely backward-looking.
+  Everything already happened, no future actions or deadlines.
+  Should produce 0 civic alerts.
+meeting_title: "Board of Supervisors — Backward-Looking Only"
+meeting_date: "2026-03-10"
+content_inline: |
+  ## Official Minutes
+
+  The Board of Supervisors met on March 10, 2026. The following actions were taken:
+
+  1. The Board approved Resolution 26-0312 authorizing the Department of Public Works
+     to accept and expend a grant of $2.5 million from the Federal Highway Administration.
+     Vote: 11-0.
+
+  2. The Board passed on second reading Ordinance 26-0045 amending the Administrative Code
+     to update procurement thresholds. Vote: 10-1, Supervisor Walton dissenting.
+
+  3. The Board approved the Mayor's appointment of Jennifer Lee as Director of the
+     Department of Building Inspection. Vote: 11-0.
+
+  4. The Board received a presentation from the Controller's Office on Q2 revenue projections.
+     No action taken.
+
+  5. Meeting adjourned at 3:45 PM.
+expectations:
+  max_alerts: 0  # Nothing forward-looking, should produce no alerts

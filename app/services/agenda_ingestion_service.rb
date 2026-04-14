@@ -35,6 +35,12 @@ class AgendaIngestionService
   private
 
   def fetch_content
+    # Use existing content source if already set (e.g., by MeetingDocumentIngestionService
+    # which may have followed a PDF link from a thin HTML page).
+    if @meeting.content_source.present? && @meeting.content_source.ai_readable_content.present?
+      return @meeting.content_source
+    end
+
     source = UrlContentFetcher.fetch(@meeting.agenda_url, verbose: true)
     @meeting.update!(content_source: source)
     source

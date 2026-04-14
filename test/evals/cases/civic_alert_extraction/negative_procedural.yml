@@ -1,0 +1,33 @@
+name: negative_procedural
+category: civic_alert_extraction
+description: >
+  NEGATIVE CASE: Purely procedural consent calendar meeting.
+  Should produce 0 civic alerts — nothing forward-looking or actionable.
+meeting_title: "Budget and Finance Committee — Consent Calendar Only"
+meeting_date: "2026-03-20"
+# Inline content simulating a procedural meeting with only consent calendar items
+content_inline: |
+  ## Agenda Items (5 items)
+
+  [Item 1] Call to Order
+    Description: Meeting called to order at 10:00 AM by Chair.
+    Status: voted
+
+  [Item 2] Roll Call
+    Description: All members present.
+    Status: voted
+
+  [Item 3] Approval of Minutes — February 25, 2026
+    Description: Approval of the minutes of the February 25, 2026 meeting.
+    Status: voted
+
+  [Item 4] Consent Calendar — Routine Contract Renewals
+    Description: Routine contract renewals for office supplies and janitorial services.
+    All items previously reviewed by committee staff.
+    Status: voted
+
+  [Item 5] Adjournment
+    Description: Meeting adjourned at 10:15 AM.
+    Status: voted
+expectations:
+  max_alerts: 0  # Should produce no alerts

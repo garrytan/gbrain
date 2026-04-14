@@ -158,4 +158,57 @@ class MeetingDocumentIngestionServiceTest < ActiveSupport::TestCase
     service = MeetingDocumentIngestionService.new(@meeting)
     service.ingest!
   end
+
+  test "extract_agenda_pdf_url finds PDF link in thin HTML" do
+    html = '[Skip to main content](https://sfmta.com#main) [Agenda PDF](https://sfmta.com/media/44780/download?inline "2026-04-07 MTAB Agenda.pdf")'
+    service = MeetingDocumentIngestionService.new(@meeting)
+    url = service.send(:extract_agenda_pdf_url, html, "https://sfmta.com/reports/agenda")
+    assert_equal "https://sfmta.com/media/44780/download?inline", url
+  end
+
+  test "extract_agenda_pdf_url resolves relative URLs" do
+    html = '[Agenda PDF](/media/123/download)'
+    service = MeetingDocumentIngestionService.new(@meeting)
+    url = service.send(:extract_agenda_pdf_url, html, "https://sfmta.com/reports/agenda")
+    assert_equal "https://sfmta.com/media/123/download", url
+  end
+
+  test "extract_agenda_pdf_url returns nil when no PDF link" do
+    html = '[Board Homepage](https://sfbos.org) Some regular text'
+    service = MeetingDocumentIngestionService.new(@meeting)
+    url = service.send(:extract_agenda_pdf_url, html, "https://sfbos.org")
+    assert_nil url
+  end
+
+  test "ingest_agenda follows PDF link when content is thin" do
+    thin_source = ContentSource.create!(
+      source_url: @meeting.agenda_url, source_type: "article",
+      raw_content: '[Agenda PDF](https://sfmta.com/media/44780/download?inline "Agenda.pdf")',
+      word_count: 10, crawl_status: "crawl_complete"
+    )
+    pdf_source = ContentSource.create!(
+      source_url: "https://sfmta.com/media/44780/download?inline", source_type: "pdf_document",
+      raw_content: "AGENDA\n1. Budget\n2. Housing\n3. Transit", word_count: 500,
+      crawl_status: "crawl_complete"
+    )
+
+    call_count = 0
+    UrlContentFetcher.stubs(:fetch).with { |url, **_|
+      call_count += 1
+      true
+    }.returns(thin_source, pdf_source)
+
+    UrlContentFetcher.stubs(:fetch).with(@meeting.minutes_url, verbose: false).returns(
+      ContentSource.create!(source_url: @meeting.minutes_url, source_type: "pdf_document", crawl_status: "crawl_complete")
+    )
+    GranicusTranscriptService.any_instance.stubs(:fetch_transcript).returns({ text: "HELLO", clip_id: "1", char_count: 5, word_count: 1 })
+    AgendaIngestionService.any_instance.stubs(:ingest!).returns([])
+    ContentIngestionService.any_instance.stubs(:ingest)
+
+    service = MeetingDocumentIngestionService.new(@meeting)
+    service.ingest!
+
+    @meeting.reload
+    assert_equal pdf_source, @meeting.content_source
+  end
 end

@@ -1,9 +1,14 @@
 module Admin
   class CivicAlertsController < Admin::BaseController
     def index
-      scope = CivicAlert.visible.by_score
+      scope = CivicAlert.visible.by_deadline
         .joins(:meeting).where(meetings: { starts_at: 60.days.ago.. })
         .includes(meeting: :office, meeting_agenda_item: :channel, channel: [])
+
+      # Hide expired alerts by default
+      unless params[:show_expired]
+        scope = scope.where("civic_alerts.action_deadline > ? OR civic_alerts.action_deadline IS NULL", Time.current)
+      end
 
       if params[:ocd_id].present?
         office_ids = Office.where(ocd_id: params[:ocd_id]).pluck(:id)

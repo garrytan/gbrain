@@ -4,97 +4,36 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.29.14.1] - 2026-04-10
-
-### Fixed
-- **Waitlist email greeting for nameless users** — 1,957 of 5,097 eligible recipients have no name. Previously got "there," as the greeting. Now gets "Hi," instead.
-
-## [1.29.14.0] - 2026-04-10
+## [1.29.15.0] - 2026-04-13
 
 ### Added
-- **Waitlist invite emails** — new static email type for building event hype. Members get "Add me to the waitlist" button (token-based, no login required, creates `EventWaitlistEntry` DB record). Non-members get "Complete Your Application" button. Applied users excluded (31 on prod, can't take action).
-- **EventWaitlistEntry model** — simple join table (event_id, user_id, unique index) with separate `event_waitlist` MessageVerifier for token generation. 30-day expiry.
-- **Waitlist join flow** — `GET /waitlist/:token` verifies token, creates entry (idempotent via `find_or_create_by`), starts session as side effect, redirects to homepage with centered confirmation modal.
-- **Admin UI** — "Waitlist Invite" option in EventEmailRun dropdown. Generates instantly (static, no LLM). Simplified form hides AI instructions and limit toggle. Server-rendered preview shows CTA buttons in reviewer.
-- **CTA partial extraction** — `_email_cta.html.erb` consolidates all event email CTA blocks (RSVP, save-the-date, waitlist) into a shared partial.
-
-## [1.29.13.1] - 2026-04-10
-
-### Fixed
-- **Prod digest generation PgBouncer exhaustion** — Reduced worker DB_POOL from 55 to 30. With 2 worker machines, DB_POOL=55 meant 110 primary connections competing for 100 Postgres backend slots behind PgBouncer, causing mass `query_wait_timeout` failures.
-
-## [1.29.13.0] - 2026-04-10
-
-### Fixed
-- **Election dedup no longer merges races across jurisdictions** — `Race#dedup_key` now includes jurisdiction context (OCD ID base or office jurisdiction FK), so "Board of Supervisors District 2" in SF and Riverside are correctly treated as different races. Previously, same-named races from different cities were merged, polluting verified SF races with 83 wrong candidates.
-- **Dedup service removes OCD-ID races from fallback pool** — Races with a unique OCD ID are now excluded from the jurisdiction-blind Phase 1 grouping, preventing cross-jurisdiction false matches.
-- **Unverified candidates no longer promoted to verified races** — When a verified race absorbs an unverified duplicate, the unverified candidacies are now dropped instead of transferred. Prevents auto-discovered, unreviewed candidates from appearing on admin-approved race pages.
-- **Cleanup migration** removes 83 incorrectly merged candidacies from SF BOS D2 and D4 races (production data fix from April 10 dedup incident).
+- **Story extraction from agenda items** — MeetingStoryPipeline can now extract stories when only agenda items exist (no transcript or minutes needed). Third fallback path so no meeting is skipped.
+- **Agenda PDF follow-through** — MeetingDocumentIngestionService detects thin HTML landing pages (<200 words) and follows embedded PDF links. Fixes SFMTA agendas (1 item → 20).
 
 ### Changed
-- Extracted `OcdIdBuilder::DISTRICT_SUFFIX_PATTERN` as shared constant for district-type OCD ID matching.
-
-## [1.29.12.1] - 2026-04-10
+- **GovMeetingSyncJob full pipeline** — Daily job now runs discover → ingest → stories → civic alerts for every meeting with any content. Previously only extracted stories from meetings with transcripts, and only ran civic alerts for scheduled meetings in a narrow time window.
+- **Widened agenda check window** — `check_for_new_agendas` now checks all meetings in last 30 days (was: scheduled-only in 7-day window). Agendas published after adjournment now get ingested.
+- **Backfill runs full pipeline** — `backfill_missing_docs` now also runs story extraction and civic alerts, not just document discovery.
+- **Meeting cluster card UI** — Story briefs show directly (not in dropdown). Quotes & sources moved to collapsed dropdown. "Why interesting" summary bolded.
 
 ### Fixed
-- **Staging digest generation failures** — Reduced staging SolidQueue fiber capacity from 250 to 50 and increased worker DB_POOL from 8 to 55 (1:1 with fiber count). 250 fibers competing for 8 primary DB connections caused `ActiveRecord::ConnectionTimeoutError`, failing ~1,000 of ~3,800 digest emails per run.
-- **Watchdog killing worker during digest generation** — Bumped `UserEmailGenerationJob.max_execution_time` from 2 to 3 minutes. LLM calls can legitimately take 90s + DB overhead, exceeding the 2-minute threshold. The watchdog reaped all claimed jobs, detected zero claimed count as a zombie, and sent SIGTERM to the entire SolidQueue process.
+- **Past-deadline alerts skipped** — Alerts with LLM-returned past dates are now rejected instead of persisted with nil deadline.
+- **Cross-office civic alert dedup** — Dedup checks all offices globally (was: same meeting only). Same-deadline fuzzy matching catches semantic duplicates with different wording.
+- **Timezone-safe dedup** — Uses date-only comparison instead of `all_day` range for same-deadline matching.
+- **PDF URL cleanup** — Strips trailing quoted filenames from extracted PDF URLs.
+- **AgendaIngestionService respects existing content** — Uses pre-set content_source instead of re-fetching and overwriting good PDF data.
 
-## [1.29.12.0] - 2026-04-09
+## [1.29.9.0] - 2026-04-08
 
 ### Added
-- **Per-job watchdog reaper** — Jobs can now declare `self.max_execution_time` and the SolidQueue watchdog will automatically release stale claimed executions back to the ready queue for retry. `UserEmailGenerationJob` opts in at 2 minutes.
-- **Priority starvation detection** — Watchdog monitors per-priority SLO thresholds (User::Waiting < 5s, Admin::Waiting < 1min, etc.) and fires Sentry alerts when any tier is starved. Proves the priority ordering system actually works in production.
-- **Critical queue claimed duration alerts** — Sentry error when any realtime-queue job is claimed for more than 30 seconds, catching hung slots before they cascade.
-- **Total queue depth alert** — Replaces per-queue >100 threshold (meaningless with single `:default` queue) with a gross total-depth warning at 1,000 jobs.
+- **Civic Alerts V2 — forward-looking CTAs only** — Rewrites civic alert extraction to produce only forward-looking calls to action with future deadlines, concrete actions (attend/email/call), and issue framing explaining why it matters. Backward-looking "news" items are no longer generated.
+- **Exa discovery for upcoming hearings** — After processing a meeting, searches the web for upcoming public hearings related to topics discussed. Catches events not mentioned in transcripts (e.g., SFMTA April 21 budget hearing found via sfmta.com).
+- **SFMTA Board as tracked office** — Added Municipal Transportation Agency Board (Granicus view_id=55) to meeting ingestion pipeline.
+- **Civic alert eval suite** — 5 eval cases (3 real use cases + 2 negative) with LLM-as-judge scoring forward-looking quality, actionability, deadline specificity, and hallucination risk.
 
 ### Changed
-- **`generation_complete?` recounts from actual email statuses** — Instead of trusting `increment_counter` totals (which can double-count when the watchdog reaper releases a stale job that later completes alongside its re-run), now queries `user_emails.where(status: %w[generated skipped failed]).count`. Immune to concurrent job execution races.
-- **`UserEmailGenerationJob` checks run status before generating** — Skips generation when the run is paused or no longer generating, leaving the email as pending for resume.
-- **`UserEmailGenerationJob` records `failed_stage: "generation"`** on failure for better triage.
-
-## [1.29.11.1] - 2026-04-09
-
-### Fixed
-- **Race location visibility** — Approved races in admin elections now show their jurisdiction (e.g., "San Francisco") on the race card, matching how pending races already displayed it.
-- **Race grouping for county-based OCD IDs** — SF supervisor races use `county:san_francisco` in their OCD ID instead of `place:san_francisco`. The grouping logic now recognizes both, so races nest correctly under California → San Francisco instead of appearing flat under California.
-
-## [1.29.11.0] - 2026-04-09
-
-### Added
-- **"Failed only" regenerate option** — New radio button in the digest regenerate modal lets admins retry just the failed emails without touching successful generations. Shows the exact count of failures. Hidden when there are no failures.
-
-### Removed
-- **StuckEmailDetector + stale sweep** — Removed the automated recovery system that bulk-failed emails during normal slow processing (caused 3,700+ false failures on every large digest run). The `UserEmailGenerationJob` 90-second timeout + manual "Failed only" regenerate now handle all failure recovery. Sending-stuck detection and auto-archive also removed for simplicity.
-- **Swept count UI** — Removed the "Recovered N stuck emails" notification from the generation progress bar (no longer applicable).
-
-### Changed
-- **"May be stuck" message updated** — No longer promises auto-recovery; directs admins to regenerate failed emails instead.
-
-## [1.29.10.0] - 2026-04-08
-
-### Added
-- **Canonical email dedup** — Prevents unlimited account creation via plus-addressing (`garry+a@example.com`) and Gmail dot tricks (`g.a.r.r.y@gmail.com`). New `canonical_email` column with DB-level unique constraint on both `users` and `linked_emails`. Folds `googlemail.com` → `gmail.com`.
-- **Identity block canonical bypass fix** — Blocked users can no longer bypass identity blocks by signing up with a plus-addressed variant. Canonical forms cached for zero-DB-hit enforcement.
-- **Canonical email in admin UI** — Admin user detail page shows canonical email when it differs from the raw address, so admins can see through plus/dot tricks.
-- **Device fingerprint resilience** — Each fingerprint component now collected independently so one failure doesn't kill the entire POST. Throttled fallback POST when hashing fails entirely. User-Agent stored server-side as a always-available component.
-
-### Changed
-- **Duplicate finder uses canonical email** — `DuplicateUserFinderService` now groups by `canonical_email` instead of raw email prefix, catching plus/dot variants with medium-high confidence.
-- **Signup paths use canonical lookup** — Registration, application, OAuth, and homepage email capture now detect existing users by canonical email. Login paths (magic links, password reset) intentionally keep exact match.
-
-### Fixed
-- **9 pre-existing duplicate accounts resolved** — Migration backfill detected and merged 9 collision groups (mostly empty shell accounts created via plus-addressing).
-- **AccountMergeService canonical handling** — Merge service now includes `canonical_email` in direct inserts and handles canonical conflicts during linked email transfers.
-
-## [1.29.9.0] - 2026-04-09
-
-### Fixed
-- **Digest catalog dedup by story** — When multiple posts belong to the same Story (e.g. 3 Grandpa Vicha articles), only the most recent is included in the digest catalog. Reduced catalog from 11 to 7 unique articles.
-
-### Changed
-- **Digest emails capped at 5 articles** — Replaced "top 3 picks + dump every remaining link" with "pick up to 5 articles, each from a different topic." Removes the "more this week" link dump.
-- **Posts preloaded with stories** — Added `:stories` to the `includes()` chain in `build_post_catalog` to avoid N+1 queries during story dedup.
+- **Civic alert admin UI** — Deadline badges (red < 3 days, yellow < 7 days), "What to do" CTA cards, issue framing display. Sorted by deadline (soonest first), expired alerts hidden by default.
+- **New civic_alerts columns** — `action_deadline` (datetime), `cta_text` (text), `issue_framing` (text) with index on action_deadline.
 
 ## [1.29.8.1] - 2026-04-08
 

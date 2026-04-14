@@ -45,8 +45,17 @@
                     style="font-size: 11px; padding: 1px 6px; flex-shrink: 0;">
                 <%= alert.score || '?' %>
               </span>
-              <div>
-                <div class="font-medium text-sm"><%= alert.headline %></div>
+              <div class="flex-1">
+                <div class="flex items-center gap-2 mb-1">
+                  <div class="font-medium text-sm"><%= alert.headline %></div>
+                  <% if alert.action_deadline %>
+                    <% days = alert.days_until_deadline %>
+                    <span class="text-xs px-2 py-0.5 rounded-full font-medium
+                      <%= days && days < 3 ? 'bg-red-100 text-red-700' : days && days < 7 ? 'bg-yellow-100 text-yellow-700' : 'bg-fog text-earth-light' %>">
+                      Act by <%= alert.action_deadline.strftime("%b %d") %>
+                    </span>
+                  <% end %>
+                </div>
                 <% if alert.channel %>
                   <span class="channel-badge-prominent" style="font-size: 10px; padding: 1px 5px;"><%= alert.channel.display_name %></span>
                 <% end %>
@@ -57,6 +66,15 @@
             </div>
             <% if alert.summary.present? %>
               <p class="text-sm mt-1" style="color: var(--color-earth-light);"><%= alert.summary %></p>
+            <% end %>
+            <% if alert.cta_text.present? %>
+              <div class="text-sm mt-2 p-2 rounded" style="background: var(--color-fog); border-left: 3px solid var(--color-bridge);">
+                <span class="font-medium text-xs" style="color: var(--color-bridge);">What to do:</span>
+                <p class="mt-0.5"><%= alert.cta_text %></p>
+              </div>
+            <% end %>
+            <% if alert.issue_framing.present? %>
+              <p class="text-xs mt-2 text-muted italic"><%= alert.issue_framing %></p>
             <% end %>
           </div>
         <% end %>

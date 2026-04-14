@@ -43,10 +43,45 @@ class MeetingDocumentIngestionService
 
     log "[DocIngestion] Fetching agenda: #{@meeting.agenda_url}"
     source = UrlContentFetcher.fetch(@meeting.agenda_url, verbose: @verbose)
+
+    # If the fetched content is thin (e.g., JS-rendered page shell), look for a PDF link
+    # in the raw content. Common on SFMTA and other gov sites that post agendas as PDFs.
+    if source.word_count.to_i < 200 && source.raw_content.present?
+      pdf_url = extract_agenda_pdf_url(source.raw_content, @meeting.agenda_url)
+      if pdf_url
+        log "[DocIngestion]   Content too thin (#{source.word_count} words), following PDF link: #{pdf_url}"
+        source = UrlContentFetcher.fetch(pdf_url, verbose: @verbose)
+      end
+    end
+
     @meeting.update!(content_source: source)
     log "[DocIngestion]   → #{source.source_type}, #{source.word_count || 0} words"
   rescue => e
     log "[DocIngestion]   ⚠ Agenda fetch failed: #{e.message}"
+  end
+
+  # Extract a PDF URL from thin HTML content. Looks for links containing "agenda"
+  # and ending in common PDF patterns (download, .pdf).
+  def extract_agenda_pdf_url(html, base_url)
+    # Match markdown-style links: [text](url) or HTML href="url"
+    links = html.scan(/\[([^\]]*)\]\(([^)]+)\)/) + html.scan(/href=["']([^"']+)["'][^>]*>([^<]*)/i).map(&:reverse)
+
+    pdf_link = links.find do |text, url|
+      text_and_url = "#{text} #{url}".downcase
+      text_and_url.include?("agenda") && (text_and_url.include?("pdf") || text_and_url.include?("download"))
+    end
+
+    return nil unless pdf_link
+
+    url = pdf_link[1]
+    # Strip trailing quoted filenames (e.g., `download?inline "MTAB Agenda.pdf"`)
+    url = url.split('"').first.strip
+    # Resolve relative URLs
+    if url.start_with?("/")
+      uri = URI.parse(base_url)
+      url = "#{uri.scheme}://#{uri.host}#{url}"
+    end
+    url
   end
 
   def ingest_minutes!

@@ -21,10 +21,11 @@ class CivicAlertExtractionServiceTest < ActiveSupport::TestCase
   end
 
   test "extract! creates CivicAlert records from agenda items" do
+    future_date = 14.days.from_now.strftime("%Y-%m-%d")
     llm_response = {
       content: [
-        { action: "create", agenda_item_number: "1", headline: "D5 Zoning Overhaul Could Fast-Track 500 Units", summary: "Residents should attend", score: 85 },
-        { action: "create", agenda_item_number: "3", headline: "$15M Police Budget Shift Without Debate", summary: "Overtime vs hiring", score: 72 }
+        { action: "create", agenda_item_number: "1", headline: "D5 Zoning Overhaul Could Fast-Track 500 Units", summary: "Residents should attend", score: 85, cta_text: "Attend hearing", issue_framing: "Housing production", action_deadline: future_date },
+        { action: "create", agenda_item_number: "3", headline: "$15M Police Budget Shift Without Debate", summary: "Overtime vs hiring", score: 72, cta_text: "Contact supervisor", issue_framing: "Public safety spending", action_deadline: future_date }
       ].to_json
     }
 
@@ -36,7 +37,7 @@ class CivicAlertExtractionServiceTest < ActiveSupport::TestCase
 
     assert_difference "CivicAlert.count", 2 do
       alerts = service.extract!
-      assert_equal 2, alerts.length
+      assert_equal 2, alerts.compact.length
     end
 
     alert = CivicAlert.find_by(headline: "D5 Zoning Overhaul Could Fast-Track 500 Units")
@@ -44,6 +45,9 @@ class CivicAlertExtractionServiceTest < ActiveSupport::TestCase
     assert_equal 85, alert.score
     assert_equal channels(:housing), alert.channel
     assert_equal "1", alert.meeting_agenda_item.number
+    assert_equal "Attend hearing", alert.cta_text
+    assert_equal "Housing production", alert.issue_framing
+    assert alert.action_deadline.present?
   end
 
   test "extract! reads from minutes and transcript when available" do
@@ -63,7 +67,7 @@ class CivicAlertExtractionServiceTest < ActiveSupport::TestCase
     @adapter.stubs(:chat).with { |kwargs|
       captured_prompt = kwargs[:messages].first[:content]
       true
-    }.returns({ content: [{ action: "create", headline: "Test", summary: "Test", score: 80 }].to_json })
+    }.returns({ content: [{ action: "create", headline: "Test", summary: "Test", score: 80, cta_text: "Attend", issue_framing: "Test", action_deadline: 14.days.from_now.strftime("%Y-%m-%d") }].to_json })
     ContentChunk.stubs(:search).returns([])
 
     service = CivicAlertExtractionService.new(@meeting)
@@ -88,7 +92,7 @@ class CivicAlertExtractionServiceTest < ActiveSupport::TestCase
 
     llm_response = {
       content: [
-        { action: "update", existing_alert_id: existing.id, headline: "Housing Overlay Vote Tuesday — Chan Warns of 200 Displaced Families", summary: "Updated with transcript context", score: 90 }
+        { action: "update", existing_alert_id: existing.id, headline: "Housing Overlay Vote Tuesday — Chan Warns of 200 Displaced Families", summary: "Updated with transcript context", score: 90, action_deadline: 14.days.from_now.strftime("%Y-%m-%d") }
       ].to_json
     }
 
@@ -111,10 +115,11 @@ class CivicAlertExtractionServiceTest < ActiveSupport::TestCase
   test "extract! handles mix of creates and updates" do
     existing = @meeting.civic_alerts.create!(headline: "Old Alert", summary: "Old", score: 60)
 
+    future_date = 14.days.from_now.strftime("%Y-%m-%d")
     llm_response = {
       content: [
-        { action: "update", existing_alert_id: existing.id, headline: "Updated Alert", summary: "New info", score: 70 },
-        { action: "create", headline: "Brand New Alert", summary: "From transcript", score: 85, agenda_item_number: "3" }
+        { action: "update", existing_alert_id: existing.id, headline: "Updated Alert", summary: "New info", score: 70, action_deadline: future_date },
+        { action: "create", headline: "Brand New Alert", summary: "From transcript", score: 85, agenda_item_number: "3", cta_text: "Attend", issue_framing: "Budget", action_deadline: future_date }
       ].to_json
     }
 
@@ -137,7 +142,7 @@ class CivicAlertExtractionServiceTest < ActiveSupport::TestCase
   test "extract! falls back to create when update references nonexistent alert" do
     llm_response = {
       content: [
-        { action: "update", existing_alert_id: 99999, headline: "Orphaned Update", summary: "Test", score: 70 }
+        { action: "update", existing_alert_id: 99999, headline: "Orphaned Update", summary: "Test", score: 70, cta_text: "Attend", issue_framing: "Test", action_deadline: 14.days.from_now.strftime("%Y-%m-%d") }
       ].to_json
     }
 
@@ -191,9 +196,54 @@ class CivicAlertExtractionServiceTest < ActiveSupport::TestCase
     assert_equal [], alerts
   end
 
+  test "extract! skips alerts with past deadlines" do
+    llm_response = {
+      content: [{ action: "create", headline: "Past Event", summary: "Already happened", score: 85, cta_text: "Attend", issue_framing: "Budget", action_deadline: 3.days.ago.strftime("%Y-%m-%d") }].to_json
+    }
+
+    @adapter.stubs(:chat).returns(llm_response)
+    ContentChunk.stubs(:search).returns([])
+
+    service = CivicAlertExtractionService.new(@meeting)
+    service.instance_variable_set(:@adapter, @adapter)
+
+    assert_no_difference "CivicAlert.count" do
+      alerts = service.extract!
+      assert_equal 0, alerts.compact.length
+    end
+  end
+
+  test "extract! deduplicates across offices by headline" do
+    other_meeting = meetings(:adjourned_meeting)
+    future_date = 14.days.from_now.strftime("%Y-%m-%d")
+    other_meeting.civic_alerts.create!(
+      headline: "Budget Vote April 21", summary: "Existing", score: 80,
+      cta_text: "Attend", action_deadline: 14.days.from_now
+    )
+
+    llm_response = {
+      content: [{ action: "create", headline: "Budget Vote April 21", summary: "Same event different meeting", score: 90, cta_text: "Attend hearing", issue_framing: "Budget", action_deadline: future_date }].to_json
+    }
+
+    @adapter.stubs(:chat).returns(llm_response)
+    ContentChunk.stubs(:search).returns([])
+
+    service = CivicAlertExtractionService.new(@meeting)
+    service.instance_variable_set(:@adapter, @adapter)
+
+    assert_no_difference "CivicAlert.count" do
+      alerts = service.extract!
+      assert_equal 1, alerts.compact.length
+    end
+
+    # Score should be updated to the higher value
+    other_meeting.civic_alerts.first.reload
+    assert_equal 90, other_meeting.civic_alerts.first.score
+  end
+
   test "extract! dismisses low-score alerts" do
     llm_response = {
-      content: [{ action: "create", agenda_item_number: "2", headline: "Standard Roll Call", summary: "Routine", score: 20 }].to_json
+      content: [{ action: "create", agenda_item_number: "2", headline: "Standard Roll Call", summary: "Routine", score: 20, cta_text: "None", issue_framing: "None", action_deadline: 14.days.from_now.strftime("%Y-%m-%d") }].to_json
     }
 
     @adapter.stubs(:chat).returns(llm_response)
@@ -209,7 +259,7 @@ class CivicAlertExtractionServiceTest < ActiveSupport::TestCase
 
   test "extract! handles RAG search failure gracefully" do
     llm_response = {
-      content: [{ action: "create", headline: "Test Alert", summary: "Test", score: 80, agenda_item_number: "1" }].to_json
+      content: [{ action: "create", headline: "Test Alert", summary: "Test", score: 80, agenda_item_number: "1", cta_text: "Attend", issue_framing: "Test", action_deadline: 14.days.from_now.strftime("%Y-%m-%d") }].to_json
     }
 
     @adapter.stubs(:chat).returns(llm_response)

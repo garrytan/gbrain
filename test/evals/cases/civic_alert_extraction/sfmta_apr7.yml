@@ -1,0 +1,31 @@
+name: sfmta_apr7
+category: civic_alert_extraction
+description: >
+  REAL USE CASE (Jamie, 2026-04-08): SFMTA Board April 7, 2026.
+  Transcript should mention upcoming meetings or public comment opportunities.
+  The system must catch that there's another SFMTA meeting coming up and
+  flag it as a forward-looking CTA.
+meeting_title: "Municipal Transportation Agency (SFMTA) Board — 04/07/26"
+meeting_date: "2026-04-07"
+office_title: "Municipal Transportation Agency (SFMTA) Board"
+# Transcript loaded from file (agenda was minimal — 1 item, 98 chars)
+transcript_file: "tmp/sfmta_apr7_transcript.txt"
+# Exa discovery needed to find April 21 budget hearing (not in transcript)
+exa_discovery: true
+expectations:
+  min_alerts: 1
+  max_alerts: 5
+  all_forward_looking: true
+  # Must catch the April 21 budget hearing (found via Exa, not in transcript)
+  required_topics:
+    - april.*21|budget.*hearing|budget.*deficit|fy.*2027
+  headline_excludes:
+    - "approved"
+    - "passed"
+    - "voted"
+    - "signed into law"
+  required_fields:
+    - action_deadline
+    - cta_text
+    - issue_framing
+  quality_check: true

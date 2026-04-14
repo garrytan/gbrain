@@ -68,11 +68,13 @@ class GovMeetingSyncJob < ApplicationJob
     Rails.logger.error("[GovMeetingSyncJob] Meeting discovery failed for #{office.slug}: #{e.message}")
   end
 
-  # Find upcoming meetings without agendas. Discover + ingest + extract alerts.
+  # Find meetings without agendas. Discover + ingest + extract alerts.
+  # Checks both scheduled (upcoming) and recently adjourned meetings so agendas
+  # published after the meeting still get ingested.
   def check_for_new_agendas(office)
-    upcoming = office.meetings.where(status: "scheduled").where(starts_at: 7.days.ago..3.days.from_now).limit(10)
+    candidates = office.meetings.where(starts_at: 30.days.ago..3.days.from_now).limit(20)
 
-    upcoming.each do |meeting|
+    candidates.each do |meeting|
       next if meeting.meeting_agenda_items.any? # already ingested
 
       Rails.logger.info("[GovMeetingSyncJob] Checking agenda for #{meeting.title}")
@@ -87,33 +89,49 @@ class GovMeetingSyncJob < ApplicationJob
     end
   end
 
-  # Find recent adjourned meetings and extract stories (transcript-first, minutes-fallback).
+  # Find recent adjourned meetings, discover + ingest all docs, extract stories and civic alerts.
+  # Runs the full pipeline regardless of which content is available (transcript, minutes, or agenda).
   def extract_stories(office)
     recent = office.meetings.where(status: "adjourned").where(starts_at: 30.days.ago..).limit(20)
 
     recent.each do |meeting|
-      Rails.logger.info("[GovMeetingSyncJob] Story pipeline for #{meeting.title}")
+      Rails.logger.info("[GovMeetingSyncJob] Full pipeline for #{meeting.title}")
       MeetingDocumentDiscoveryService.new(meeting).discover!
       MeetingDocumentIngestionService.new(meeting).ingest!
       meeting.reload
       MeetingStoryPipeline.new(meeting).run!
 
-      # Re-run civic alerts with any new document context
-      CivicAlertExtractionService.new(meeting).extract! if meeting.transcript_content_source.present?
+      # Run civic alerts if any content exists (agenda items, minutes, or transcript)
+      has_content = meeting.meeting_agenda_items.any? ||
+                    meeting.minutes_content_source.present? ||
+                    meeting.transcript_content_source.present?
+      CivicAlertExtractionService.new(meeting).extract! if has_content
     rescue => e
-      Rails.logger.error("[GovMeetingSyncJob] Story extraction failed for Meeting##{meeting.id}: #{e.message}")
+      Rails.logger.error("[GovMeetingSyncJob] Pipeline failed for Meeting##{meeting.id}: #{e.message}")
     end
   end
 
-  # Backfill: any meeting in last 30 days missing any document type.
+  # Backfill: any meeting in last 30 days missing documents OR missing story scans.
+  # Runs the full pipeline so meetings that were missed on earlier runs get caught up.
   def backfill_missing_docs(office)
-    recent = office.meetings.includes(:office).where(starts_at: 30.days.ago..).where(
-      "agenda_url IS NULL OR minutes_url IS NULL OR transcript_url IS NULL"
-    ).limit(20)
+    recent = office.meetings.includes(:office).where(starts_at: 30.days.ago..).limit(20)
 
     recent.each do |meeting|
+      # Skip meetings that already have a completed scan AND civic alerts
+      next if meeting.news_scans.where(status: "complete").any? && meeting.civic_alerts.where(dismissed: false).any?
+
       MeetingDocumentDiscoveryService.new(meeting).discover!
       MeetingDocumentIngestionService.new(meeting).ingest!
+      meeting.reload
+
+      # Run story extraction if no scan exists yet
+      MeetingStoryPipeline.new(meeting).run! unless meeting.news_scans.where(status: "complete").any?
+
+      # Run civic alerts if any content exists and no alerts yet
+      has_content = meeting.meeting_agenda_items.any? ||
+                    meeting.minutes_content_source.present? ||
+                    meeting.transcript_content_source.present?
+      CivicAlertExtractionService.new(meeting).extract! if has_content && meeting.civic_alerts.where(dismissed: false).empty?
     rescue => e
       Rails.logger.error("[GovMeetingSyncJob] Backfill failed for Meeting##{meeting.id}: #{e.message}")
     end

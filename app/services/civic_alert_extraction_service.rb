@@ -1,5 +1,8 @@
-# Extracts proactive civic alerts from all available meeting documents:
-# agenda items, minutes, and transcript.
+# Extracts forward-looking civic alerts from government meeting content.
+#
+# Sources: agenda items, minutes, transcript, AND Exa-discovered upcoming hearings.
+# Rule: every alert MUST have a future deadline and concrete action.
+# Backward-looking items ("Board approved X") are filtered out.
 #
 # Idempotent: when run multiple times (e.g., agenda first, transcript later),
 # passes existing alerts to the LLM so it can update them with new info or
@@ -15,6 +18,7 @@ class CivicAlertExtractionService
 
   RAG_QUERIES_PER_MEETING = 5
   RAG_RESULTS_PER_QUERY = 3
+  EXA_RESULTS_PER_OFFICE = 5
 
   MAX_ALERTS_PER_EXTRACTION = 20
 
@@ -41,10 +45,13 @@ class CivicAlertExtractionService
     rag_context = fetch_rag_context
     log "  RAG context: #{rag_context.length} chars" if rag_context.present?
 
+    upcoming_hearings = fetch_upcoming_hearings
+    log "  Upcoming hearings (Exa): #{upcoming_hearings.length} chars" if upcoming_hearings.present?
+
     existing_alerts = @meeting.civic_alerts.where(dismissed: false).to_a
     log "  Existing alerts: #{existing_alerts.length}" if existing_alerts.any?
 
-    prompt = build_prompt(meeting_content, rag_context, existing_alerts)
+    prompt = build_prompt(meeting_content, rag_context, existing_alerts, upcoming_hearings)
     alerts_data = call_llm(prompt)
 
     unless alerts_data
@@ -98,7 +105,7 @@ class CivicAlertExtractionService
     sources.any? ? sources.join(", ") : "none"
   end
 
-  def build_prompt(meeting_content, rag_context, existing_alerts)
+  def build_prompt(meeting_content, rag_context, existing_alerts, upcoming_hearings = "")
     existing_section = if existing_alerts.any?
       alerts_text = existing_alerts.map do |a|
         "[Alert ##{a.id}] #{a.headline} (score: #{a.score})\n  #{a.summary}"
@@ -121,12 +128,35 @@ class CivicAlertExtractionService
 
     <<~PROMPT
       You are a civic action strategist for Garry's List, a 501(c)(4) civic
-      engagement platform. Your job is to identify items from government meetings
-      that our members should ACT on — not just know about.
+      engagement platform in San Francisco. Your ONLY job is to find things
+      that haven't happened yet that our members can influence.
 
-      Garry's List members care about: crime and public safety, drug policy,
-      city budgets and spending, fraud and government waste, housing and zoning,
-      public transit, taxes, and startup/tech innovation policy.
+      ## CRITICAL RULE: Forward-looking ONLY
+
+      TODAY'S DATE IS #{Date.current.strftime('%B %d, %Y')}. Only return alerts with
+      deadlines AFTER today. Any date on or before today is in the past — skip it.
+
+      Every alert you return MUST have:
+      1. A FUTURE deadline (a date AFTER #{Date.current.strftime('%B %d, %Y')})
+      2. A concrete action members can take (attend, email, call, submit comment)
+      3. A reason why this matters for civic engagement
+
+      Do NOT return alerts about things that already happened. "Board approved X" is
+      news, not a civic alert. "Board will vote on X next Tuesday" IS a civic alert.
+      The meeting you are analyzing may itself be in the past — that's fine, but only
+      flag FUTURE events mentioned in it.
+
+      If a past meeting discusses an UPCOMING event (e.g., "public comment period
+      opens next month" or "next meeting on April 28"), that upcoming event IS a
+      valid civic alert. Extract the future date and action.
+
+      If there is NOTHING forward-looking in the content, return an empty array: []
+
+      ## Garry's List core issues
+
+      Only flag items related to: crime and public safety, drug policy, city budgets
+      and spending, fraud and government waste, housing and zoning, public transit,
+      taxes, and startup/tech innovation policy.
 
       ## Meeting: #{@meeting.title}
       ## Date: #{@meeting.starts_at&.strftime('%B %d, %Y') || 'TBD'}
@@ -138,67 +168,42 @@ class CivicAlertExtractionService
 
       #{rag_context.present? ? "## What We Already Know\n\nBackground from our archives on the people and topics in this meeting:\n\n#{rag_context}" : ""}
 
-      ## What Makes a Good Civic Alert
+      #{upcoming_hearings.present? ? "## Upcoming Events for This Body (from web search)\n\nThese are upcoming meetings and hearings we found for this government body. If any are relevant to GL's core issues, flag them as civic alerts.\n\n#{upcoming_hearings}" : ""}
 
-      A civic alert is NOT a news summary. It's a CALL TO ACTION. Every alert must
-      answer: "What should a Garry's List member DO about this?"
+      ## Examples
 
-      Good alert:
-        Headline: "Planning Commission Voting on 541-Unit Tower at Van Ness Thursday"
-        Summary: "The 1 Oak project would add 541 homes at a key transit hub that's
-        sat empty for years. One commissioner is expected to oppose. Show up to the
-        hearing Thursday at noon at City Hall Room 400 to support housing production,
-        or submit written comment to CPC@sfgov.org before Wednesday."
+      GOOD civic alert (forward-looking, has deadline, has action):
+      {
+        "headline": "Show Up April 22: SFMTA Board Taking Public Comment on FY27 Budget",
+        "summary": "The SFMTA Board is holding a public hearing on the FY2027 operating budget.",
+        "cta_text": "Attend the hearing at 1 South Van Ness, 7th Floor at 1pm on April 22. Or submit written comment to MTABoard@sfmta.com by April 21.",
+        "issue_framing": "Fare enforcement directly reduces Muni's operating deficit and improves rider safety.",
+        "action_deadline": "2026-04-22",
+        "score": 90
+      }
 
-      Bad alert:
-        Headline: "541-Unit Tower Approved 5-1"
-        Summary: "The commission approved the project with one dissent."
-        (This is news, not a call to action. Too late to act.)
-
-      ## Scoring (only flag items relevant to GL's core issues)
-
-      90-100: Direct vote on a core GL issue. Members can influence the outcome
-              by showing up, submitting comment, or contacting officials.
-      70-89:  Policy discussion on a core GL issue. Worth watching, worth knowing
-              which officials are on which side.
-      50-69:  Tangentially related to GL issues. Notable but no clear action.
-      <50:    Not relevant to GL's core issues OR purely procedural. Skip these.
-
-      ## For UPCOMING meetings (status: scheduled)
-
-      Focus on: "This is happening soon. Here's what you can do BEFORE it happens."
-      - Attend the hearing (include date, time, location if available)
-      - Submit public comment (include email/deadline if known)
-      - Contact specific commissioners/supervisors
-      - Spread awareness to neighbors who'd be affected
-
-      ## For PAST meetings (status: adjourned)
-
-      Focus on: "This already happened. Here's what it means and what's next."
-      - Follow-up votes at the full Board (if committee approved something)
-      - Implementation timelines that members should track
-      - Officials who took notable positions (for future accountability)
+      BAD (backward-looking, no future action):
+      {
+        "headline": "Board Approved GPS Trackers for SFPD 9-1",
+        "summary": "The policy was approved with one dissent."
+      }
+      This is NEWS, not a civic alert. Do NOT return this.
 
       ## Output Format
 
-      For each alert, return:
-      1. "action": "create" for new alerts, "update" for existing ones with new info
-      2. "existing_alert_id": the ID from the existing alerts list (only for "update")
-      3. "headline": action-oriented (e.g., "Show Up Thursday: Planning Commission
-         Voting on 541-Unit Tower" not "Tower Project Discussed")
-      4. "summary": what's at stake + what to do about it. Be specific: name the
-         date, the room, the email address, the official to contact.
-      5. "score": 0-100 per the scoring criteria above
-      6. "agenda_item_number": related agenda item number if applicable
+      Return a JSON array. Each alert MUST have ALL of these fields:
+      - "action": "create" for new alerts, "update" for existing ones with new info
+      - "existing_alert_id": the ID from the existing alerts list (only for "update")
+      - "headline": action-oriented, names the date and topic
+      - "summary": what's at stake (2-3 sentences)
+      - "cta_text": exactly what to do — attend where, email whom, call whom, by when
+      - "issue_framing": why this matters for the specific GL issue area (1-2 sentences)
+      - "action_deadline": ISO date of the deadline (YYYY-MM-DD format)
+      - "score": 0-100 (90+ = members can directly influence, 70-89 = worth tracking, <70 = skip)
+      - "agenda_item_number": related agenda item number if applicable (optional)
 
-      ONLY flag items relevant to Garry's List core issues (crime, drugs, budgets,
-      fraud, housing, transit, taxes, startup innovation). Skip everything else.
-
-      Return a JSON array:
-      [{"action": "create", "headline": "...", "summary": "...", "score": N, "agenda_item_number": "..."},
-       {"action": "update", "existing_alert_id": 123, "headline": "...", "summary": "...", "score": N}]
-
-      Return ONLY the JSON array, no other text.
+      Only return alerts scoring 70+. Return ONLY the JSON array, no other text.
+      If nothing qualifies, return: []
     PROMPT
   end
 
@@ -209,8 +214,10 @@ class CivicAlertExtractionService
     )
 
     content = response[:content]
-    # Match "[{" to find the start of a JSON array of objects — avoids capturing
-    # explanatory brackets like "[3 items]" that appear before the actual JSON.
+    # Handle empty array response
+    return [] if content.strip == "[]"
+
+    # Match "[{" to find the start of a JSON array of objects
     json_match = content.match(/(\[\s*\{.*\])\s*\z/m) || content.match(/(\[\s*\{.*\])/m)
     return nil unless json_match
 
@@ -250,10 +257,22 @@ class CivicAlertExtractionService
     end
 
     score = data[:score].to_i.clamp(0, 100)
+    deadline = parse_deadline(data[:action_deadline])
+
+    # If the updated deadline is now past, dismiss the alert
+    if deadline.nil? && alert.action_deadline.present? && alert.action_deadline <= Time.current
+      alert.update!(dismissed: true)
+      log "    #{score} ✗ #{alert.headline} (dismissed — deadline passed)"
+      return alert
+    end
+
     alert.update!(
       headline: data[:headline].to_s.strip,
       summary: data[:summary].to_s.strip.presence,
       score: score,
+      cta_text: data[:cta_text].to_s.strip.presence,
+      issue_framing: data[:issue_framing].to_s.strip.presence,
+      action_deadline: deadline || alert.action_deadline,
       dismissed: score < 40
     )
 
@@ -265,12 +284,52 @@ class CivicAlertExtractionService
     agenda_item = items_by_number[data[:agenda_item_number].to_s]
     score = data[:score].to_i.clamp(0, 100)
     headline = data[:headline].to_s.strip
+    deadline = parse_deadline(data[:action_deadline])
 
-    # Dedup: if an alert with the same headline already exists for this meeting, update it
-    existing = @meeting.civic_alerts.find_by(headline: headline)
+    # Reject alerts with no future deadline — if the LLM returned a past date,
+    # parse_deadline returns nil. An alert with no actionable deadline is useless.
+    if deadline.nil?
+      log "    #{score} ✗ #{headline} (skipped — no future deadline)"
+      return nil
+    end
+
+    # Dedup: check ALL non-dismissed alerts globally, not just this meeting/office.
+    # Different bodies often reference the same upcoming event (e.g., BOS committee
+    # and full board both mention the same vote; multiple meetings reference the same hearing).
+    all_active = CivicAlert.where(dismissed: false)
+
+    # Exact headline match (any office)
+    existing = all_active.find_by(headline: headline)
+
+    # Same-deadline fuzzy match: alerts with identical deadline and overlapping topic words
+    if existing.nil? && deadline.present?
+      deadline_date = deadline.to_date
+      same_deadline = all_active.where("action_deadline::date = ?", deadline_date)
+      # Extract key topic words (skip common prefixes like "Attend", "Act Before", dates)
+      topic_words = headline.gsub(/\b(attend|act before|weigh in|track|full board|votes?|hearing|comment|april|may|june|july|before|on|sf|san francisco)\b/i, "")
+        .split(/\W+/).select { |w| w.length > 3 }.first(4)
+      if topic_words.any?
+        same_deadline.each do |candidate|
+          match_count = topic_words.count { |w| candidate.headline.downcase.include?(w.downcase) }
+          if match_count >= 2
+            existing = candidate
+            break
+          end
+        end
+      end
+    end
+
     if existing
-      existing.update!(summary: data[:summary].to_s.strip.presence, score: score, dismissed: score < 40)
-      log "    #{score} ↻ #{headline} (dedup-updated)"
+      # Keep the higher score and update with any new info
+      existing.update!(
+        summary: data[:summary].to_s.strip.presence || existing.summary,
+        score: [score, existing.score.to_i].max,
+        cta_text: data[:cta_text].to_s.strip.presence || existing.cta_text,
+        issue_framing: data[:issue_framing].to_s.strip.presence || existing.issue_framing,
+        action_deadline: deadline,
+        dismissed: [score, existing.score.to_i].max < 40
+      )
+      log "    #{score} ↻ #{headline} (dedup-updated, kept on meeting ##{existing.meeting_id})"
       return existing
     end
 
@@ -278,6 +337,9 @@ class CivicAlertExtractionService
       headline: headline,
       summary: data[:summary].to_s.strip.presence,
       score: score,
+      cta_text: data[:cta_text].to_s.strip.presence,
+      issue_framing: data[:issue_framing].to_s.strip.presence,
+      action_deadline: deadline,
       meeting_agenda_item: agenda_item,
       channel: agenda_item&.channel,
       dismissed: score < 40
@@ -285,6 +347,88 @@ class CivicAlertExtractionService
 
     log "    #{score} + #{alert.headline} (new)#{' [dismissed]' if alert.dismissed?}"
     alert
+  end
+
+  def parse_deadline(value)
+    return nil if value.blank?
+    parsed = Time.zone.parse(value.to_s)
+    # Reject past deadlines — civic alerts must be forward-looking
+    parsed > Time.current ? parsed : nil
+  rescue ArgumentError, TypeError
+    nil
+  end
+
+  # Search Exa for upcoming public hearings/meetings for this office.
+  # Catches events not mentioned in the meeting transcript itself.
+  # Runs 2 searches: one generic for the office, one topic-specific based on meeting content.
+  def fetch_upcoming_hearings
+    office = @meeting.office
+    return "" unless office&.title.present?
+
+    exa = ExaService.new
+    all_results = []
+
+    # Search 1: generic upcoming meetings for this office
+    generic_query = "#{office.title} upcoming meeting #{Date.current.year}"
+    log "  Exa search 1: #{generic_query}"
+    all_results += exa.search(query: generic_query, num_results: 3, category: "government")
+
+    # Search 2: topic-specific based on what was discussed
+    # Extract key topics from agenda items or first 500 chars of transcript
+    topics = extract_meeting_topics
+    if topics.present?
+      topic_query = "#{office.title} #{topics} upcoming public hearing #{Date.current.year}"
+      log "  Exa search 2: #{topic_query}"
+      all_results += exa.search(query: topic_query, num_results: 3, category: "government")
+    end
+
+    # Dedup by URL
+    all_results.uniq! { |r| r[:url] }
+    return "" if all_results.empty?
+
+    text = all_results.first(EXA_RESULTS_PER_OFFICE).map do |r|
+      title = r[:title].to_s.strip
+      url = r[:url].to_s.strip
+      summary = r[:summary].to_s.strip
+      content = r[:text].to_s.strip.truncate(500)
+      lines = ["[#{title}](#{url})"]
+      lines << summary if summary.present?
+      lines << content if content.present? && content != summary
+      lines.join("\n")
+    end.join("\n\n")
+
+    log "  Exa results: #{all_results.length} upcoming hearings found"
+    text
+  rescue => e
+    log "  ⚠ Exa search failed: #{e.message} — proceeding without upcoming hearings"
+    ""
+  end
+
+  # Extract key topic words from the meeting for targeted Exa search.
+  # Scans transcript and agenda for GL-relevant keywords.
+  def extract_meeting_topics
+    text = ""
+
+    # Collect text from agenda items + transcript for keyword detection.
+    # Scan full transcript — budget/housing discussions often start 15+ min in,
+    # well past the first 10K chars of procedural items and roll call.
+    text += @agenda_items.map { |i| "#{i.title} #{i.description} #{i.summary}" }.join(" ")
+    if @meeting.transcript_content_source&.ai_readable_content.present?
+      text += " " + @meeting.transcript_content_source.ai_readable_content
+    end
+
+    return nil if text.blank?
+
+    text = text.downcase
+    keywords = []
+    keywords << "budget" if text.include?("budget")
+    keywords << "fare" if text.include?("fare")
+    keywords << "transit" if text.include?("transit") || text.include?("muni")
+    keywords << "housing" if text.include?("housing") || text.include?("zoning")
+    keywords << "safety" if text.include?("safety") || text.include?("crime") || text.include?("vision zero")
+    keywords << "tax" if text.include?("tax")
+
+    keywords.any? ? keywords.first(3).join(" ") : nil
   end
 
   def fetch_rag_context

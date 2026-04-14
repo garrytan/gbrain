@@ -125,7 +125,7 @@ CREATE TABLE public.posts (
     async_job_type character varying,
     author_id bigint NOT NULL,
     byline_override character varying,
-    cached_cost_cents numeric(10,4) DEFAULT 0.0,
+    cached_cost_cents numeric(10,4),
     category character varying,
     content_bundle_id bigint,
     created_at timestamp(6) without time zone NOT NULL,
@@ -760,11 +760,14 @@ CREATE TABLE public.chat_messages (
 -- Name: civic_alerts; Type: TABLE
 
 CREATE TABLE public.civic_alerts (
+    action_deadline timestamp(6) without time zone,
     channel_id bigint,
     created_at timestamp(6) without time zone NOT NULL,
+    cta_text text,
     dismissed boolean DEFAULT false,
     headline character varying NOT NULL,
     id BIGSERIAL PRIMARY KEY,
+    issue_framing text,
     meeting_agenda_item_id bigint,
     meeting_id bigint NOT NULL,
     metadata jsonb DEFAULT '{}'::jsonb,
@@ -1181,16 +1184,6 @@ CREATE TABLE public.event_email_runs (
     updated_at timestamp(6) without time zone NOT NULL
 );
 
--- Name: event_waitlist_entries; Type: TABLE
-
-CREATE TABLE public.event_waitlist_entries (
-    created_at timestamp(6) without time zone NOT NULL,
-    event_id bigint NOT NULL,
-    id BIGSERIAL PRIMARY KEY,
-    updated_at timestamp(6) without time zone NOT NULL,
-    user_id bigint NOT NULL
-);
-
 -- Name: event_invitations; Type: TABLE
 
 CREATE TABLE public.event_invitations (
@@ -1235,6 +1228,16 @@ CREATE TABLE public.event_meeting_groups (
     "position" integer DEFAULT 0,
     talking_points jsonb DEFAULT '[]'::jsonb,
     updated_at timestamp(6) without time zone NOT NULL
+);
+
+-- Name: event_waitlist_entries; Type: TABLE
+
+CREATE TABLE public.event_waitlist_entries (
+    created_at timestamp(6) without time zone NOT NULL,
+    event_id bigint NOT NULL,
+    id BIGSERIAL PRIMARY KEY,
+    updated_at timestamp(6) without time zone NOT NULL,
+    user_id bigint NOT NULL
 );
 
 -- Name: events; Type: TABLE
@@ -3349,6 +3352,10 @@ CREATE INDEX index_chat_messages_on_chat_conversation_id ON public.chat_messages
 
 CREATE INDEX index_chat_messages_on_role_and_channel ON public.chat_messages USING btree (role, channel_id) WHERE (((role)::text = 'user'::text) AND (channel_id IS NOT NULL));
 
+-- Name: index_civic_alerts_on_action_deadline; Type: INDEX
+
+CREATE INDEX index_civic_alerts_on_action_deadline ON public.civic_alerts USING btree (action_deadline);
+
 -- Name: index_civic_alerts_on_channel_id; Type: INDEX
 
 CREATE INDEX index_civic_alerts_on_channel_id ON public.civic_alerts USING btree (channel_id);
@@ -3721,18 +3728,6 @@ CREATE UNIQUE INDEX index_event_invitations_on_event_id_and_user_id ON public.ev
 
 CREATE INDEX index_event_invitations_on_user_id ON public.event_invitations USING btree (user_id);
 
--- Name: index_event_waitlist_entries_on_event_id; Type: INDEX
-
-CREATE INDEX index_event_waitlist_entries_on_event_id ON public.event_waitlist_entries USING btree (event_id);
-
--- Name: index_event_waitlist_entries_on_event_id_and_user_id; Type: INDEX
-
-CREATE UNIQUE INDEX index_event_waitlist_entries_on_event_id_and_user_id ON public.event_waitlist_entries USING btree (event_id, user_id);
-
--- Name: index_event_waitlist_entries_on_user_id; Type: INDEX
-
-CREATE INDEX index_event_waitlist_entries_on_user_id ON public.event_waitlist_entries USING btree (user_id);
-
 -- Name: index_event_meeting_emails_on_event_id; Type: INDEX
 
 CREATE INDEX index_event_meeting_emails_on_event_id ON public.event_meeting_emails USING btree (event_id);
@@ -3748,6 +3743,18 @@ CREATE INDEX index_event_meeting_emails_on_user_id ON public.event_meeting_email
 -- Name: index_event_meeting_groups_on_event_id; Type: INDEX
 
 CREATE INDEX index_event_meeting_groups_on_event_id ON public.event_meeting_groups USING btree (event_id);
+
+-- Name: index_event_waitlist_entries_on_event_id; Type: INDEX
+
+CREATE INDEX index_event_waitlist_entries_on_event_id ON public.event_waitlist_entries USING btree (event_id);
+
+-- Name: index_event_waitlist_entries_on_event_id_and_user_id; Type: INDEX
+
+CREATE UNIQUE INDEX index_event_waitlist_entries_on_event_id_and_user_id ON public.event_waitlist_entries USING btree (event_id, user_id);
+
+-- Name: index_event_waitlist_entries_on_user_id; Type: INDEX
+
+CREATE INDEX index_event_waitlist_entries_on_user_id ON public.event_waitlist_entries USING btree (user_id);
 
 -- Name: index_events_on_name; Type: INDEX
 
@@ -6420,6 +6427,16 @@ ALTER TABLE ONLY public.x_threads
 ALTER TABLE ONLY public.voice_lab_runs
     ADD CONSTRAINT fk_rails_efcf4e1eed FOREIGN KEY (content_bundle_id) REFERENCES public.content_bundles(id);
 
+-- Name: event_waitlist_entries fk_rails_ewl_event; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.event_waitlist_entries
+    ADD CONSTRAINT fk_rails_ewl_event FOREIGN KEY (event_id) REFERENCES public.events(id);
+
+-- Name: event_waitlist_entries fk_rails_ewl_user; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.event_waitlist_entries
+    ADD CONSTRAINT fk_rails_ewl_user FOREIGN KEY (user_id) REFERENCES public.users(id);
+
 -- Name: x_posts fk_rails_f01835d19a; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.x_posts
@@ -6464,16 +6481,6 @@ ALTER TABLE ONLY public.news_scan_articles
 
 ALTER TABLE ONLY public.event_invitations
     ADD CONSTRAINT fk_rails_f85852b8c8 FOREIGN KEY (event_id) REFERENCES public.events(id);
-
--- Name: event_waitlist_entries fk_rails_ewl_event; Type: FK CONSTRAINT
-
-ALTER TABLE ONLY public.event_waitlist_entries
-    ADD CONSTRAINT fk_rails_ewl_event FOREIGN KEY (event_id) REFERENCES public.events(id);
-
--- Name: event_waitlist_entries fk_rails_ewl_user; Type: FK CONSTRAINT
-
-ALTER TABLE ONLY public.event_waitlist_entries
-    ADD CONSTRAINT fk_rails_ewl_user FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 -- Name: content_media fk_rails_f95bb219cf; Type: FK CONSTRAINT
 
@@ -6952,6 +6959,8 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260408120000')
 ,('20260408120001')
 ,('20260408160549')
+,('20260408222314')
+,('20260408223223')
 ,('20260410165047')
 ,('20260410170000')
 ;
