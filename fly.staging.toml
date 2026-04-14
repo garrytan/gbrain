@@ -26,7 +26,8 @@ kill_timeout = 2760
 
 # Staging DB limits: 100 Postgres connections, 300 PgBouncer inputs (Jamie confirmed, Fly.io metrics tab, 4/10/26).
 [processes]
-  web = 'bundle exec falcon serve -b http://0.0.0.0:3000 --count 2 --no-restart'
+  # QUEUE_DB_POOL=3: web enqueues jobs (link clicks, OG images, analytics). Default of 2 starved under burst.
+  web = '/bin/bash -c "QUEUE_DB_POOL=3 bundle exec falcon serve -b http://0.0.0.0:3000 --count 2 --no-restart"'
   worker = '/bin/bash -c "DB_POOL=55 QUEUE_DB_POOL=12 CABLE_DB_POOL=2 bin/rails solid_queue:start"'
 
 [[services]]

@@ -30,14 +30,18 @@ kill_timeout = 2760
   # connection. Default pool of 5 starves under burst (saw query_wait_timeout
   # against PgBouncer when middleware/lazy loads checked out a 2nd connection
   # while all 5 threads were mid-request). 15 gives 3x headroom over the prior
-  # ceiling. Math: 6 web VMs × 2 procs × (15 primary + 2 cache + 2 queue + 3
-  # cable) = 264, + 2 workers × 62 = 124 + release spike 5 = ~393 / 500 PgBouncer max.
-  web = '/bin/bash -c "DB_POOL=15 bundle exec falcon serve -b http://0.0.0.0:3000 --count 2 --no-restart"'
+  # ceiling.
+  # QUEUE_DB_POOL=5: web enqueues jobs (link clicks, OG images, analytics).
+  # Default of 2 starved under burst — Sentry showed ConnectionTimeoutError on
+  # OgImagesController and SolidQueue::Job::EnqueueError on link-click paths.
+  # Math: 6 web VMs × 2 procs × (15 primary + 2 cache + 5 queue + 3 cable) = 300,
+  # + 2 workers × 62 = 124 + release spike 5 = ~429 / 500 PgBouncer max.
+  web = '/bin/bash -c "DB_POOL=15 QUEUE_DB_POOL=5 bundle exec falcon serve -b http://0.0.0.0:3000 --count 2 --no-restart"'
   # Worker pool sizing: DB_POOL=30 × 2 workers = 60 primary connections to PgBouncer.
   # Postgres backend limit is 100 connections — 100 fibers doing concurrent DB work
   # (context building, RAG search, result saving) saturates 100 backends even with
   # PgBouncer multiplexing. 30 per worker keeps total primary under backend limit.
-  # Math: web 264 + 2 × worker (30 primary + 30 queue + 2 cable) = 264 + 124 + release 5 = ~393 / 500 PgBouncer.
+  # Math: web 300 + 2 × worker (30 primary + 30 queue + 2 cable) = 300 + 124 + release 5 = ~429 / 500 PgBouncer.
   worker = '/bin/bash -c "DB_POOL=30 QUEUE_DB_POOL=30 CABLE_DB_POOL=2 bin/rails solid_queue:start"'
 
 # Auto-restart worker if it exits (OOM, crash, etc.)

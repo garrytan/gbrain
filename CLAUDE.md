@@ -161,64 +161,7 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 - Tests over console experiments
 - Setup instructions must be `bin/rails db:migrate` — no manual steps
 
-**structure.sql decision tree — MANDATORY before ANY `git checkout` of this file:**
-
-⚠️ **THIS HAS BROKEN PRODUCTION THREE TIMES.** Do not skim this. Do not skip the first check.
-
-```
-structure.sql has uncommitted changes. What do I do?
-
-  STEP 1 (ALWAYS DO THIS FIRST — no exceptions):
-  │
-  │   Run: ls db/migrate/
-  │   Are there migration files on this branch?
-  │
-  ├─ YES → Read the diff. Classify the changes:
-  │   │
-  │   │   FUNCTIONAL CHANGES (MUST commit — these are your schema):
-  │   │   - CREATE TABLE / DROP TABLE
-  │   │   - ADD COLUMN / DROP COLUMN / ALTER COLUMN
-  │   │   - CREATE INDEX / DROP INDEX
-  │   │   - New entries in schema_migrations (INSERT INTO)
-  │   │   - Foreign key additions/removals
-  │   │   - Sequence additions (CREATE SEQUENCE)
-  │   │
-  │   │   COSMETIC CHANGES (safe to ignore, but harmless to include):
-  │   │   - Array cast syntax: ARRAY['x'::varchar]::text[] vs ARRAY[('x'::varchar)::text]
-  │   │   - Whitespace / line reordering within existing definitions
-  │   │   - Comment changes (-- Name: ...)
-  │   │
-  │   │   If the diff has ANY functional changes → COMMIT THE WHOLE FILE.
-  │   │   Don't try to cherry-pick — structure.sql is generated, commit it all.
-  │   │   Cosmetic noise mixed in with real changes is NOT a reason to discard.
-  │   │
-  │   │   If the diff is ONLY cosmetic (no new columns/tables/indexes) →
-  │   │   This means an earlier commit forgot to include structure.sql.
-  │   │   Run `bin/rails db:migrate` to regenerate from scratch, then commit.
-  │   │   If the regenerated file has no diff, safe to discard.
-  │   │
-  │   │   Incident history:
-  │   │   - PR #404: structure.sql discarded after rebase, CI failed
-  │   │   - PR #472: voice_guide column drop was silently reverted
-  │   │   - PR #558: dedup schema discarded because cosmetic diffs were mixed in
-  │   │
-  ├─ NO migrations on this branch:
-  │   │
-  │   ├─ Changes from a local DB restore (e.g., prod backup)?
-  │   │   YES → Safe to discard: `git checkout -- db/structure.sql`
-  │   │
-  │   └─ Not from a restore?
-  │       → Investigate. Run `git diff db/structure.sql` and understand every line.
-  │         Flag to Garry if unclear.
-```
-
-**How to read the diff — it's obvious if you look:**
-- `+CREATE TABLE public.bundle_merge_groups` → new table from your migration. **REAL.**
-- `+    merged_into_id bigint` → new column from your migration. **REAL.**
-- `-ARRAY['sent'::character varying]` / `+ARRAY[('sent'::character varying)::text]` → Postgres version syntax. **COSMETIC.**
-- If you see REAL changes, commit. If you only see cosmetic, investigate why (usually a prior commit forgot to include structure.sql — regenerate with `bin/rails db:migrate`).
-
-**Rebase structure.sql rule:** `structure.sql` is a generated file — never hand-merge it. On conflict: `git checkout origin/main -- db/structure.sql`, then **always** run `bin/rails db:migrate` to regenerate it from the actual DB with all migrations (main's + branch's) applied. Commit the result. Skipping the migrate step causes CI to fail with "Migrations are pending." (This caused a production-impacting miss on PR #404.)
+**structure.sql — MANDATORY read before ANY `git checkout` of this file.** Full decision tree, classification rules (functional vs cosmetic), rebase rule, and incident history in [docs/STRUCTURE_SQL.md](docs/STRUCTURE_SQL.md). ⚠️ Has broken production three times (PRs #404, #472, #558).
 
 ### Workspaces & Database
 > **Full setup docs:** See [MAINTENANCE.md](MAINTENANCE.md#workspace-management)
@@ -233,77 +176,9 @@ Quick ref: `bin/setup-workspace`, `CONFIRM_RESTORE=1 bin/rails "db:backup:restor
 
 ### Long Mode
 
-Long Mode is for when Garry wants Claude to work autonomously on bigger features with minimal intervention. Think: delegating to a trusted senior engineer who works independently for hours and comes back with a complete, tested, documented PR.
+Autonomous work mode for bigger features. **Activation:** "GO LONG MODE" (creates `.context/LONG_MODE`). **Deactivation:** "SHORT MODE" / "STOP" / PR merge.
 
-**Activation:** Say "GO LONG MODE" (or "LONG MODE", "go long").
-- Claude creates `.context/LONG_MODE` with the task description + timestamp
-- At session start, if `.context/LONG_MODE` exists, Claude reads it and resumes Long Mode automatically
-- Deactivated by "SHORT MODE" / "STOP" / PR merge (NOT PR creation — stays active through review cycle)
-- On deactivation, Claude deletes `.context/LONG_MODE` and archives `.context/long_mode_decisions.md`
-
-**Safety rails that are NEVER relaxed, even in Long Mode:**
-- Fly.io production protection (verify `--app` before destructive commands)
-- S3/CloudFront URL rules (always `public_url` or `cdn_url`)
-- Database mutation protection (no ad-hoc `rails runner` to modify data)
-- Mandatory doc reading before coding (docs/TESTING.md, docs/EVALS.md, etc.)
-- All tests must pass before PR (all 5 suites: test-lane, npm test, e2e, evals, smoke)
-- Full eval suite for prompt changes (not partial runs)
-- Never rename or delete branches
-- Thin rake task pattern (business logic in services)
-- structure.sql must match prod
-
-**Approval gates that become autonomous in Long Mode:**
-
-| Gate | Default Mode | Long Mode |
-|------|-------------|-----------|
-| Commit | Ask every time | Commit autonomously, log to decision log |
-| Push | Ask every time | Push after tests pass |
-| Branch creation | Ask first | Create `$GITHUB_USERNAME/<slug>` autonomously (never rename/delete) |
-| Changeset >10 files | Propose boundaries, wait | Decide boundaries autonomously, log rationale |
-| Pre-commit step 3 | "Ready to commit?" — WAIT | Skip the wait; still do steps 1-2 (verify, docs) |
-| "Is this over-engineered?" | Ask at plan end | Self-evaluate, log the assessment |
-| Scope expansion | Check with Garry | Auto-expand if needed, log it |
-
-**Decision log** — write to `.context/long_mode_decisions.md`:
-- Architecture decisions with options considered + rationale
-- Scope expansions beyond original request (what was added and why)
-- Commit boundary rationale (when >10 files)
-- Test result summaries
-- Assumptions made
-- Checkpoint entries (timestamped)
-- Persist until PR merge; append on resume (don't overwrite)
-- Embed full decision log in PR description
-
-**Hard blockers (ALWAYS stop and ask, even in Long Mode):**
-- **Ambiguity about WHAT to build** — heuristic: if the request could reasonably produce two features with different user-visible behavior, stop and clarify. Example: "improve the admin dashboard" is ambiguous (perf? UI? new features?). "Add notification preferences to user settings" is clear.
-- **Irreversible prod actions** — fly commands, destructive migrations (dropping columns/tables)
-- **External API cost >$50** — confirm before kicking off expensive batch jobs
-- **Breaking changes to user-visible behavior** not explicitly in scope
-- **Security decisions** — new auth endpoints, permission changes, data exposure
-- **Tests failing 3+ times on same issue** — architecture may be wrong, stop and discuss
-
-**Scope expansion rules:**
-- **Auto-expand (log it, keep going):** missing dependencies (models, migrations, routes, views), test fixtures, service extraction, doc updates, bug fixes <20 LOC
-- **Stop and ask:** scope >2x original LOC estimate, prompt/eval changes, new external API integrations, auth/permission changes
-
-**Autonomous workflow:**
-1. Code the feature
-2. Run all test suites (`bin/test-lane` + `npm run test` + `bin/e2e` + evals if applicable)
-3. If pass: break into bisectable commits, commit, push, create PR
-4. If fail: fix + retry (up to 3 attempts, then stop and ask)
-5. PR body includes decision log + test results + commit summary
-
-**Three natural checkpoints (inform + log, don't gate):**
-1. After planning: "Building X. Starting now." → write to decision log
-2. After tests pass: "All tests pass. Creating commits and pushing." → write to decision log
-3. After PR creation: "PR ready: [URL]. Decision log summary: [highlights]." → write to decision log
-
-**Session history logging:**
-At Long Mode deactivation (merge, SHORT MODE, or STOP):
-1. Write comprehensive session JSON to `~/.claude/long_mode_history/long-mode-{username}-{date}-{branch}.json`
-2. Upload to S3 via `bin/rails runner "LongModeSessionStorage.upload('/path/to/file.json')"`
-3. JSON includes: session metadata, all decisions with reasoning, checkpoints, test results, commits, PR info, file change stats, duration
-4. Log the S3 URL for reference
+At session start, if `.context/LONG_MODE` exists, read [docs/LONG_MODE.md](docs/LONG_MODE.md) and operate per that spec: safety rails (never relaxed), approval gates (autonomous), decision log at `.context/long_mode_decisions.md`, hard blockers, scope expansion rules, autonomous workflow, and session history upload.
 
 ### UX Preferences
 - **Stay in context** - After actions (delete, approve, reject), redirect back to where user was. Use `redirect_back fallback_location:` or pass page/context params.
@@ -374,30 +249,7 @@ At Long Mode deactivation (merge, SHORT MODE, or STOP):
 
 ### Bash Guidelines
 
-**Background task output persistence:** When running long commands (test suites, evals, builds) in the background, ALWAYS use `script -q` to force unbuffered PTY output. Ruby and Python block-buffer stdout when it's not a TTY — pipes and redirects (`> file 2>&1`, `| tee`) will eat the test summary line and make `grep "Finished"` fail even after the process exits.
-```bash
-# CORRECT — unbuffered, greppable output:
-script -q tmp/last_rails_test.log bin/test-lane
-script -q tmp/last_npm_test.log npm run test
-
-# WRONG — output gets block-buffered, summary line lost:
-bin/test-lane 2>&1 | tee tmp/last_rails_test.log    # ← NEVER DO THIS
-bin/test-lane > tmp/last_rails_test.log 2>&1         # ← NEVER DO THIS
-script -q tmp/last_rails_test.log bin/test-lane 2>&1 | tail -5  # ← NEVER DO THIS (piping script kills output)
-```
-- Store in `tmp/` (gitignored, survives session)
-- Use `tmp/last_rails_test.log`, `tmp/last_npm_test.log`, `tmp/last_e2e_test.log`, `tmp/last_eval_test.log`
-- When a background task completes but the task ID is no longer accessible, read the log file instead of re-running the suite
-- NEVER say "that task is no longer accessible, let me re-run" — the log file has the results
-- To check progress of a running background task, read the log file directly with `tail -5 tmp/last_rails_test.log` — do NOT pipe the original command through `tail`
-
-**Avoid output buffering issues:**
-- NEVER pipe `script` output — `script -q file cmd | tail`, `script -q file cmd | grep`, etc. are ALL wrong. The pipe re-buffers stdout, producing 0 bytes of captured output and making background tasks look hung (which gets them killed). `script` writes to the log file; read the log file separately.
-- NEVER use `| tee`, `| tail`, `| head`, `| less`, `| more` with test commands — they cause block buffering
-- NEVER use `> file 2>&1` with Ruby/Python commands — same problem
-- ALWAYS use `script -q <logfile> <command>` with NO pipes for any command whose output you need to grep or monitor
-- To check progress: read the log file directly (`tail -5 tmp/last_rails_test.log`)
-- Use command-specific flags for limiting output (`git log -n 10` not `git log | head -10`)
+**See [docs/BASH.md](docs/BASH.md) for the full rules on background tasks and output buffering.** TL;DR: For any long-running test/eval/build command whose output you need to grep or monitor, ALWAYS use `script -q tmp/<log> <cmd>` with NO pipes — NEVER `| tee`, `> file`, or pipe `script` output. Read the log file directly (`tail -5 tmp/last_rails_test.log`) to check progress. Logs live at `tmp/last_{rails,npm,e2e,eval}_test.log`.
 
 ## gstack
 
@@ -419,49 +271,30 @@ script -q tmp/last_rails_test.log bin/test-lane 2>&1 | tail -5  # ← NEVER DO T
 
 ## CLI Tools (`bin/gl`)
 
-`bin/gl` exposes all admin chat tools + investigation tools to the terminal and Claude Code.
+`bin/gl` exposes all admin chat tools + investigation tools to the terminal and Claude Code. **Full architecture, HTTP API, auth, and investigation patterns: [docs/designs/CLI.md](docs/designs/CLI.md).**
 
-**Discovery:** `bin/gl --tools-json` lists all tools with schemas and examples (JSON).
-**Call any tool:** `bin/gl call <tool_name> '<json_input>'`
-**Shortcuts:** `bin/gl sql`, `bin/gl user`, `bin/gl schema`, `bin/gl stats`, `bin/gl search`, `bin/gl fact-check`
-**Pipe mode:** `cat commands.jsonl | bin/gl pipe` (persistent process, boots Rails once)
-**Session logging:** `GL_SESSION=housing-analysis bin/gl call ...` logs to `tmp/gl_sessions/`
-**Write safety:** Write tools disabled by default. Use `--allow-writes` to enable.
-**Admin user:** Set `GL_ADMIN_EMAIL` or the first admin user in the DB is used.
-**Prod DB:** `bin/gl --prod sql "SELECT ..."` connects to production via the read-only proxy. Requires `bin/rails db:prod:start` first.
-**HTTP API modes:** Skip Rails boot entirely (<100ms). Three targets with per-environment auth:
+**Common usage:**
+- Discovery: `bin/gl --tools-json` — all tools with schemas (JSON)
+- Call any tool: `bin/gl call <tool_name> '<json_input>'`
+- Shortcuts: `bin/gl sql|user|schema|stats|search|fact-check`
+- Prod DB: `bin/gl --prod sql "..."` (read-only; needs `bin/rails db:prod:start`)
+- HTTP API (skip Rails boot): `--dev-api` / `--staging-api` / `--prod-api`. One-time: `bin/gl login {dev,prod}`.
+- Environment: `bin/gl env [dev|staging|prod]` (persists in `~/.gstack/config.yaml` as `gl_env`; default `prod`)
+- Write safety: disabled by default; `--allow-writes` to enable. Over API, only `ingest_url` is writable.
 
-| Flag | Target | Default URL |
-|------|--------|-------------|
-| `--dev-api` | Local dev server | `http://localhost:${CONDUCTOR_PORT:-3000}` |
-| `--staging-api` | Staging | `https://garryslist.dev` |
-| `--prod-api` | Production | `https://garryslist.org` |
-
-**Setup (one-time per environment):**
-1. Generate a key: `bin/rails gl:generate_api_key` (adds to credentials automatically)
-2. Login: `bin/gl login dev` (auto-retrieves key from server) or `bin/gl login prod` (auto-retrieves via `fly ssh`)
-
-Keys stored in `~/.garryslist/credentials/{dev,staging,prod}.key`. `GL_API_KEY` env var overrides saved keys. `GL_API_URL` overrides target default.
-
-**Environment switching:** `bin/gl env` shows current environment. `bin/gl env dev` switches to dev. Persists in `~/.gstack/config.yaml` as `gl_env`. Default is `prod`.
-
-**Skill environment awareness (MANDATORY):** All skills that call `bin/gl` MUST detect the current environment and use the correct flag. At the start of any skill that uses `bin/gl`, run:
+**Skill environment awareness (MANDATORY):** All skills that call `bin/gl` MUST detect the current environment and use the correct flag. Run at skill start:
 ```bash
 _GL_ENV=$(~/.claude/skills/gstack/bin/gstack-config get gl_env 2>/dev/null || echo "prod")
 echo "GL_ENV: $_GL_ENV"
 ```
-Then construct the command prefix:
-- If `GL_ENV` is `prod`: use `bin/gl --prod-api`
-- If `GL_ENV` is `staging`: use `bin/gl --staging-api`
-- If `GL_ENV` is `dev`: use `bin/gl --dev-api`
-- **Always print the environment** at the top of skill output: `"Running against: PRODUCTION"` / `"Running against: STAGING"` / `"Running against: DEV"`
+Use `bin/gl --{prod,staging,dev}-api` accordingly and print `"Running against: PRODUCTION|STAGING|DEV"` at the top of skill output.
 
-**Write safety over API:** Only `ingest_url` is writable (`--allow-writes`). Member-facing write tools (`set_address`, `set_user_name`) are blocked server-side.
-**Data queries:** Use `/data` for structured data queries — reads schema docs, builds SQL, queries via `bin/gl sql`, interprets results. Suggest this whenever the user asks a question about the data ("how many active members...", "show me posts that...", "what's the bounce rate..."). Logs experiments to `~/.garryslist/experiments/`.
-**Schema maintenance:** Use `/schema-update` after adding migrations or new models — detects annotation drift, adds missing documentation, regenerates `docs/schema/*.md`. The drift test (`test/docs/schema_annotation_test.rb`) enforces that every AR model has annotations.
-**Investigations:** Use `/data-investigation` for complex multi-step investigations — chains SQL queries, RAG search, user lookups, writer profiling into structured reports with session logging.
-**Self-improvement:** Run `/data-investigation-self-improve` to analyze past investigation sessions and improve schema docs, templates, and query patterns based on real usage.
-**Journalist bias investigation:** Use `/journo-extract-all` to build a complete corpus of articles by a journalist (searches Captain + Exa, ingests URLs, triggers analysis). Then use `/journo-audit` to diarize every article against specific hypotheses and synthesize a defensible bias report. See [docs/designs/NEWS_BIAS_V2.md](docs/designs/NEWS_BIAS_V2.md).
+**Related skills:**
+- `/data` — structured data queries (suggest whenever user asks about data)
+- `/schema-update` — run after migrations; maintains `docs/schema/*.md`
+- `/data-investigation` — multi-step investigations with session logging
+- `/data-investigation-self-improve` — analyzes past sessions to improve docs/templates
+- `/journo-extract-all` + `/journo-audit` — journalist bias pipeline (see [docs/designs/NEWS_BIAS_V2.md](docs/designs/NEWS_BIAS_V2.md))
 
 ## MCP Server
 
