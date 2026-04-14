@@ -127,6 +127,9 @@ Rails.application.routes.draw do
 
   # Mosaic webhooks (video processing events)
   post "webhooks/mosaic", to: "mosaic_webhooks#create"
+
+  # ActBlue webhooks (event ticket payments)
+  post "webhooks/actblue", to: "actblue_webhooks#create"
   get "webhooks/meta/status", to: "meta_webhooks#status", as: :webhooks_meta_status
 
   # OG image redirect (for social crawlers that need .jpg extension)
@@ -701,6 +704,7 @@ Rails.application.routes.draw do
         post :batch_invite_above_threshold
         patch :update_invitation_status
       end
+      resources :actblue_csv_imports, only: [:create]
       resources :email_runs, controller: "event_email_runs", only: [:index, :show, :create] do
         member do
           get :generation_status
@@ -791,6 +795,12 @@ Rails.application.routes.draw do
 
     resource :captain, only: [:show], controller: "captain" do
       post :test_query, on: :member
+    end
+
+    resources :actblue_webhook_events, only: [:index, :show] do
+      member do
+        post :resolve
+      end
     end
 
     # Odo Workbench: voice + context management
@@ -911,6 +921,11 @@ Rails.application.routes.draw do
   if Rails.env.development?
     get "flash", to: "dev/flash#index", as: :flash_preview
     post "flash/trigger", to: "dev/flash#trigger", as: :flash_trigger
+
+    # Mockups — UI prototypes (no backend)
+    get "mockups/event_tickets", to: "mockups#event_tickets", as: :mockup_event_tickets
+    post "mockups/event_tickets/purchase", to: "mockups#purchase_ticket", as: :mockup_purchase_ticket
+    get "mockups/event_tickets_admin", to: "mockups#event_tickets_admin", as: :mockup_event_tickets_admin
   end
 
   # Dev toolbar quick-login (also enabled for E2E tests via DEV_TOOLBAR env var)

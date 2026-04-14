@@ -195,6 +195,29 @@ BEGIN
 END
 $$;
 
+-- Name: actblue_webhook_events; Type: TABLE
+
+CREATE TABLE public.actblue_webhook_events (
+    amount_cents integer,
+    auth_ok boolean DEFAULT false NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    donor_email character varying,
+    donor_name character varying,
+    error_message text,
+    event_id bigint,
+    event_invitation_id bigint,
+    id BIGSERIAL PRIMARY KEY,
+    match_status character varying NOT NULL,
+    processed_at timestamp(6) without time zone,
+    raw_payload jsonb DEFAULT '{}'::jsonb NOT NULL,
+    receipt_id character varying,
+    received_at timestamp(6) without time zone NOT NULL,
+    request_headers jsonb DEFAULT '{}'::jsonb NOT NULL,
+    resolved_at timestamp(6) without time zone,
+    resolved_by_id bigint,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
 -- Name: action_group_memberships; Type: TABLE
 
 CREATE TABLE public.action_group_memberships (
@@ -635,7 +658,7 @@ CREATE TABLE public.bundle_merge_groups (
 -- Name: candidacies; Type: TABLE
 
 CREATE TABLE public.candidacies (
-    CONSTRAINT candidacies_bio_status_check CHECK (((bio_status IS NULL) OR ((bio_status)::text = ANY (ARRAY['pending'::character varying, 'generating'::character varying, 'generated'::character varying, 'failed'::character varying, 'approved'::character varying])))),
+    CONSTRAINT candidacies_bio_status_check CHECK (((bio_status IS NULL) OR ((bio_status)::text = ANY ((ARRAY['pending'::character varying, 'generating'::character varying, 'generated'::character varying, 'failed'::character varying, 'approved'::character varying])::text[])))),
     ballotpedia_url character varying,
     bio text,
     bio_status character varying,
@@ -836,6 +859,7 @@ CREATE TABLE public.content_bundles (
     merged_at timestamp(6) without time zone,
     merged_into_id bigint,
     metadata jsonb DEFAULT '{}'::jsonb,
+    newsroom_id bigint,
     post_worthy boolean,
     post_worthy_reasoning text,
     primary_author character varying,
@@ -1017,8 +1041,8 @@ CREATE TABLE public.digest_runs (
 -- Name: discovery_sources; Type: TABLE
 
 CREATE TABLE public.discovery_sources (
-    CONSTRAINT chk_discovery_sources_status CHECK (((status)::text = ANY (ARRAY['active'::character varying, 'inactive'::character varying, 'error'::character varying]))),
-    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY (ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying]))),
+    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY ((ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying])::text[]))),
+    CONSTRAINT chk_discovery_sources_status CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'inactive'::character varying, 'error'::character varying])::text[]))),
     created_at timestamp(6) without time zone NOT NULL,
     id BIGSERIAL PRIMARY KEY,
     last_checked_at timestamp(6) without time zone,
@@ -1125,7 +1149,7 @@ CREATE TABLE public.email_events (
 CREATE TABLE public.enrichment_runs (
     CONSTRAINT enrichment_runs_approved_count_non_negative CHECK ((approved_count >= 0)),
     CONSTRAINT enrichment_runs_total_count_non_negative CHECK ((total_count >= 0)),
-    CONSTRAINT enrichment_runs_status_check CHECK (((status)::text = ANY (ARRAY['pending'::character varying, 'generating'::character varying, 'ready_for_review'::character varying, 'failed'::character varying]))),
+    CONSTRAINT enrichment_runs_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'generating'::character varying, 'ready_for_review'::character varying, 'failed'::character varying])::text[]))),
     CONSTRAINT enrichment_runs_skipped_count_non_negative CHECK ((skipped_count >= 0)),
     CONSTRAINT enrichment_runs_sent_count_non_negative CHECK ((sent_count >= 0)),
     CONSTRAINT enrichment_runs_generated_count_non_negative CHECK ((generated_count >= 0)),
@@ -1189,12 +1213,17 @@ CREATE TABLE public.event_email_runs (
 -- Name: event_invitations; Type: TABLE
 
 CREATE TABLE public.event_invitations (
+    actblue_receipt_id character varying,
+    actblue_tier_name character varying,
+    amount_cents integer,
     confirmed_at timestamp(6) without time zone,
     created_at timestamp(6) without time zone NOT NULL,
     declined_at timestamp(6) without time zone,
     event_id bigint NOT NULL,
     id BIGSERIAL PRIMARY KEY,
     invited_at timestamp(6) without time zone,
+    paid_at timestamp(6) without time zone,
+    payment_status character varying DEFAULT 'unpaid'::character varying NOT NULL,
     responded_at timestamp(6) without time zone,
     status character varying DEFAULT 'awaiting_reply'::character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
@@ -1245,6 +1274,8 @@ CREATE TABLE public.event_waitlist_entries (
 -- Name: events; Type: TABLE
 
 CREATE TABLE public.events (
+    actblue_form_slug character varying,
+    actblue_form_url character varying,
     auto_invite_enabled boolean DEFAULT false NOT NULL,
     capacity integer DEFAULT 888,
     created_at timestamp(6) without time zone NOT NULL,
@@ -1256,6 +1287,8 @@ CREATE TABLE public.events (
     location_confirmed boolean DEFAULT false NOT NULL,
     name character varying NOT NULL,
     score_threshold integer,
+    ticket_tiers jsonb DEFAULT '[]'::jsonb NOT NULL,
+    ticketing_mode character varying DEFAULT 'free'::character varying NOT NULL,
     time_tbd boolean DEFAULT false NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     you_should_meet_generated_at timestamp(6) without time zone,
@@ -1723,6 +1756,7 @@ CREATE TABLE public.newsroom_memberships (
     created_at timestamp(6) without time zone NOT NULL,
     id BIGSERIAL PRIMARY KEY,
     newsroom_id bigint NOT NULL,
+    onboarded_at timestamp(6) without time zone,
     role character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     user_id bigint NOT NULL
@@ -2094,9 +2128,9 @@ CREATE TABLE public.publications (
 -- Name: race_change_alerts; Type: TABLE
 
 CREATE TABLE public.race_change_alerts (
-    CONSTRAINT chk_race_change_alerts_change_type CHECK (((change_type)::text = ANY (ARRAY['withdrawal'::character varying, 'new_entry'::character varying]))),
-    CONSTRAINT chk_race_change_alerts_status CHECK (((status)::text = ANY (ARRAY['pending'::character varying, 'approved'::character varying, 'dismissed'::character varying]))),
-    CONSTRAINT chk_race_change_alerts_confidence CHECK (((confidence IS NULL) OR ((confidence)::text = ANY (ARRAY['high'::character varying, 'medium'::character varying, 'low'::character varying])))),
+    CONSTRAINT chk_race_change_alerts_change_type CHECK (((change_type)::text = ANY ((ARRAY['withdrawal'::character varying, 'new_entry'::character varying])::text[]))),
+    CONSTRAINT chk_race_change_alerts_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'dismissed'::character varying])::text[]))),
+    CONSTRAINT chk_race_change_alerts_confidence CHECK (((confidence IS NULL) OR ((confidence)::text = ANY ((ARRAY['high'::character varying, 'medium'::character varying, 'low'::character varying])::text[])))),
     candidacy_id bigint,
     change_type character varying NOT NULL,
     confidence character varying,
@@ -2708,6 +2742,16 @@ CREATE TABLE public.writing_voices (
     writer_x_username character varying
 );
 
+-- Name: x_account_newsrooms; Type: TABLE
+
+CREATE TABLE public.x_account_newsrooms (
+    created_at timestamp(6) without time zone NOT NULL,
+    id BIGSERIAL PRIMARY KEY,
+    newsroom_id bigint NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    x_account_id bigint NOT NULL
+);
+
 -- Name: x_accounts; Type: TABLE
 
 CREATE TABLE public.x_accounts (
@@ -2722,7 +2766,7 @@ CREATE TABLE public.x_accounts (
     metadata jsonb DEFAULT '{}'::jsonb,
     organization_id bigint,
     updated_at timestamp(6) without time zone NOT NULL,
-    user_id character varying,
+    user_id bigint,
     username character varying NOT NULL,
     writer_id bigint
 );
@@ -2783,6 +2827,7 @@ CREATE TABLE public.x_threads (
     last_attempted_at timestamp(6) without time zone,
     last_error text,
     max_tweet_chars integer,
+    newsroom_id bigint,
     org_last_error text,
     org_posted_at timestamp(6) without time zone,
     org_root_tweet_id character varying,
@@ -2941,6 +2986,26 @@ CREATE UNIQUE INDEX idx_vgs_unique ON public.video_gen_sources USING btree (vide
 -- Name: idx_worthy_needs_bundle; Type: INDEX
 
 CREATE INDEX idx_worthy_needs_bundle ON public.x_posts USING btree (garrylist_worthy, content_bundle_id) WHERE ((garrylist_worthy = true) AND (content_bundle_id IS NULL));
+
+-- Name: index_actblue_webhook_events_on_event_id; Type: INDEX
+
+CREATE INDEX index_actblue_webhook_events_on_event_id ON public.actblue_webhook_events USING btree (event_id);
+
+-- Name: index_actblue_webhook_events_on_event_invitation_id; Type: INDEX
+
+CREATE INDEX index_actblue_webhook_events_on_event_invitation_id ON public.actblue_webhook_events USING btree (event_invitation_id);
+
+-- Name: index_actblue_webhook_events_on_match_status; Type: INDEX
+
+CREATE INDEX index_actblue_webhook_events_on_match_status ON public.actblue_webhook_events USING btree (match_status);
+
+-- Name: index_actblue_webhook_events_on_receipt_id; Type: INDEX
+
+CREATE INDEX index_actblue_webhook_events_on_receipt_id ON public.actblue_webhook_events USING btree (receipt_id);
+
+-- Name: index_actblue_webhook_events_on_received_at; Type: INDEX
+
+CREATE INDEX index_actblue_webhook_events_on_received_at ON public.actblue_webhook_events USING btree (received_at);
 
 -- Name: index_action_group_memberships_on_action_group_id; Type: INDEX
 
@@ -3426,6 +3491,10 @@ CREATE INDEX index_content_bundles_on_ingesting_x_account_id ON public.content_b
 
 CREATE INDEX index_content_bundles_on_merged_into_id ON public.content_bundles USING btree (merged_into_id);
 
+-- Name: index_content_bundles_on_newsroom_id; Type: INDEX
+
+CREATE INDEX index_content_bundles_on_newsroom_id ON public.content_bundles USING btree (newsroom_id);
+
 -- Name: index_content_bundles_on_post_worthy; Type: INDEX
 
 CREATE INDEX index_content_bundles_on_post_worthy ON public.content_bundles USING btree (post_worthy);
@@ -3638,10 +3707,6 @@ CREATE UNIQUE INDEX index_districts_on_jurisdiction_id_and_district_type_and_cod
 
 CREATE INDEX index_districts_on_ocd_id ON public.districts USING btree (ocd_id);
 
--- Name: index_districts_on_ocd_id_and_district_type_and_code; Type: INDEX
-
-CREATE UNIQUE INDEX index_districts_on_ocd_id_and_district_type_and_code ON public.districts USING btree (ocd_id, district_type, code) WHERE (ocd_id IS NOT NULL);
-
 -- Name: index_draft_comments_on_post_id; Type: INDEX
 
 CREATE INDEX index_draft_comments_on_post_id ON public.draft_comments USING btree (post_id);
@@ -3714,6 +3779,10 @@ CREATE UNIQUE INDEX index_entities_on_slug ON public.entities USING btree (slug)
 
 CREATE INDEX index_event_email_runs_on_event_id ON public.event_email_runs USING btree (event_id);
 
+-- Name: index_event_invitations_on_actblue_receipt_id; Type: INDEX
+
+CREATE UNIQUE INDEX index_event_invitations_on_actblue_receipt_id ON public.event_invitations USING btree (actblue_receipt_id) WHERE (actblue_receipt_id IS NOT NULL);
+
 -- Name: index_event_invitations_on_event_id; Type: INDEX
 
 CREATE INDEX index_event_invitations_on_event_id ON public.event_invitations USING btree (event_id);
@@ -3757,6 +3826,10 @@ CREATE UNIQUE INDEX index_event_waitlist_entries_on_event_id_and_user_id ON publ
 -- Name: index_event_waitlist_entries_on_user_id; Type: INDEX
 
 CREATE INDEX index_event_waitlist_entries_on_user_id ON public.event_waitlist_entries USING btree (user_id);
+
+-- Name: index_events_on_actblue_form_slug; Type: INDEX
+
+CREATE UNIQUE INDEX index_events_on_actblue_form_slug ON public.events USING btree (actblue_form_slug) WHERE (actblue_form_slug IS NOT NULL);
 
 -- Name: index_events_on_name; Type: INDEX
 
@@ -4253,10 +4326,6 @@ CREATE UNIQUE INDEX index_offices_on_jurisdiction_id_and_title ON public.offices
 -- Name: index_offices_on_ocd_id; Type: INDEX
 
 CREATE INDEX index_offices_on_ocd_id ON public.offices USING btree (ocd_id);
-
--- Name: index_offices_on_ocd_id_and_title; Type: INDEX
-
-CREATE UNIQUE INDEX index_offices_on_ocd_id_and_title ON public.offices USING btree (ocd_id, title) WHERE (ocd_id IS NOT NULL);
 
 -- Name: index_offices_on_slug; Type: INDEX
 
@@ -4820,11 +4889,11 @@ CREATE INDEX index_user_emails_on_user_status_sent ON public.user_emails USING b
 
 -- Name: index_user_emails_unique_active_draft_per_reply; Type: INDEX
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY['sent'::character varying, 'bounced'::character varying])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
 
 -- Name: index_user_emails_unique_active_reminder_per_email; Type: INDEX
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY['sent'::character varying, 'bounced'::character varying])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
 
 -- Name: index_user_memories_on_channel_id; Type: INDEX
 
@@ -5078,6 +5147,18 @@ CREATE INDEX index_writing_voices_on_user_id_and_status ON public.writing_voices
 
 CREATE UNIQUE INDEX index_writing_voices_on_user_primary ON public.writing_voices USING btree (user_id, is_primary) WHERE (is_primary = true);
 
+-- Name: index_x_account_newsrooms_on_newsroom_id; Type: INDEX
+
+CREATE INDEX index_x_account_newsrooms_on_newsroom_id ON public.x_account_newsrooms USING btree (newsroom_id);
+
+-- Name: index_x_account_newsrooms_on_x_account_id; Type: INDEX
+
+CREATE INDEX index_x_account_newsrooms_on_x_account_id ON public.x_account_newsrooms USING btree (x_account_id);
+
+-- Name: index_x_account_newsrooms_on_x_account_id_and_newsroom_id; Type: INDEX
+
+CREATE UNIQUE INDEX index_x_account_newsrooms_on_x_account_id_and_newsroom_id ON public.x_account_newsrooms USING btree (x_account_id, newsroom_id);
+
 -- Name: index_x_accounts_on_active; Type: INDEX
 
 CREATE INDEX index_x_accounts_on_active ON public.x_accounts USING btree (active);
@@ -5162,6 +5243,10 @@ CREATE INDEX index_x_posts_on_x_account_id_and_tweeted_at ON public.x_posts USIN
 
 CREATE INDEX index_x_threads_on_created_by_id ON public.x_threads USING btree (created_by_id);
 
+-- Name: index_x_threads_on_newsroom_id; Type: INDEX
+
+CREATE INDEX index_x_threads_on_newsroom_id ON public.x_threads USING btree (newsroom_id);
+
 -- Name: index_x_threads_on_post_id; Type: INDEX
 
 CREATE INDEX index_x_threads_on_post_id ON public.x_threads USING btree (post_id);
@@ -5223,6 +5308,11 @@ ALTER TABLE ONLY public.voice_lab_runs
 
 ALTER TABLE ONLY public.action_group_memberships
     ADD CONSTRAINT fk_rails_0307dc9595 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+-- Name: content_bundles fk_rails_03127289d0; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.content_bundles
+    ADD CONSTRAINT fk_rails_03127289d0 FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
 
 -- Name: x_posts fk_rails_031c9f1f2c; Type: FK CONSTRAINT
 
@@ -5403,6 +5493,11 @@ ALTER TABLE ONLY public.post_notes
 
 ALTER TABLE ONLY public.news_scans
     ADD CONSTRAINT fk_rails_2836444518 FOREIGN KEY (story_id) REFERENCES public.stories(id);
+
+-- Name: x_account_newsrooms fk_rails_289df947e2; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.x_account_newsrooms
+    ADD CONSTRAINT fk_rails_289df947e2 FOREIGN KEY (x_account_id) REFERENCES public.x_accounts(id);
 
 -- Name: incumbents fk_rails_29a7079de7; Type: FK CONSTRAINT
 
@@ -5994,6 +6089,11 @@ ALTER TABLE ONLY public.content_sources
 ALTER TABLE ONLY public.news_scan_articles
     ADD CONSTRAINT fk_rails_97c16ed23c FOREIGN KEY (news_scan_id) REFERENCES public.news_scans(id);
 
+-- Name: actblue_webhook_events fk_rails_9846b033fd; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.actblue_webhook_events
+    ADD CONSTRAINT fk_rails_9846b033fd FOREIGN KEY (event_invitation_id) REFERENCES public.event_invitations(id);
+
 -- Name: tweet_links fk_rails_98a4f49e22; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.tweet_links
@@ -6223,6 +6323,11 @@ ALTER TABLE ONLY public.admin_audit_events
 
 ALTER TABLE ONLY public.event_email_runs
     ADD CONSTRAINT fk_rails_c80b7e30bb FOREIGN KEY (event_id) REFERENCES public.events(id);
+
+-- Name: actblue_webhook_events fk_rails_c8bf98abd2; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.actblue_webhook_events
+    ADD CONSTRAINT fk_rails_c8bf98abd2 FOREIGN KEY (event_id) REFERENCES public.events(id);
 
 -- Name: newsroom_invitations fk_rails_cad500932d; Type: FK CONSTRAINT
 
@@ -6479,6 +6584,11 @@ ALTER TABLE ONLY public.processing_runs
 ALTER TABLE ONLY public.news_scan_articles
     ADD CONSTRAINT fk_rails_f749512830 FOREIGN KEY (channel_id) REFERENCES public.channels(id);
 
+-- Name: x_threads fk_rails_f7b7813563; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.x_threads
+    ADD CONSTRAINT fk_rails_f7b7813563 FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
+
 -- Name: event_invitations fk_rails_f85852b8c8; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.event_invitations
@@ -6503,6 +6613,11 @@ ALTER TABLE ONLY public.follow_ups
 
 ALTER TABLE ONLY public.writing_voices
     ADD CONSTRAINT fk_rails_fa63ba47e6 FOREIGN KEY (extraction_bundle_id) REFERENCES public.content_bundles(id);
+
+-- Name: x_account_newsrooms fk_rails_fa99492809; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.x_account_newsrooms
+    ADD CONSTRAINT fk_rails_fa99492809 FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
 
 -- Name: races fk_rails_fb2a4df63e; Type: FK CONSTRAINT
 
@@ -6921,7 +7036,15 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260323181645')
 ,('20260324045522')
 ,('20260325043144')
+,('20260325200000')
+,('20260325200100')
+,('20260325200200')
+,('20260325200300')
+,('20260325200400')
+,('20260325200500')
+,('20260325200600')
 ,('20260326193352')
+,('20260326233101')
 ,('20260327051040')
 ,('20260327154033')
 ,('20260327201756')
@@ -6965,6 +7088,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260408223223')
 ,('20260410165047')
 ,('20260410170000')
+,('20260413000100')
 ,('20260413213001')
 ,('20260413213002')
 ;

@@ -13,8 +13,14 @@ class EventInvitation < ApplicationRecord
   # responded_at: datetime (nullable).
   # confirmed_at: datetime (nullable).
   # declined_at: datetime (nullable).
+  # payment_status: string — "unpaid" | "paid" | "refunded" for ticketed events. Defaults to "unpaid".
+  # actblue_receipt_id: string (nullable, unique) — ActBlue orderNumber, backs payment idempotency.
+  # actblue_tier_name: string (nullable) — resolved tier name at time of payment, or "Custom" for unmatched amounts.
+  # paid_at: datetime (nullable) — when mark_paid! recorded the ActBlue contribution.
+  # amount_cents: integer (nullable) — dollar amount in cents, copied from lineitems[0].amount on the webhook.
 
   STATUSES = %w[awaiting_reply confirmed declined].freeze
+  PAYMENT_STATUSES = %w[unpaid paid refunded].freeze
   RSVP_TOKEN_EXPIRY = 30.days
 
   belongs_to :event
@@ -22,10 +28,26 @@ class EventInvitation < ApplicationRecord
   has_many :user_emails, dependent: :nullify
 
   validates :status, inclusion: { in: STATUSES }
+  validates :payment_status, inclusion: { in: PAYMENT_STATUSES }
 
   scope :awaiting_reply, -> { where(status: "awaiting_reply") }
   scope :confirmed, -> { where(status: "confirmed") }
   scope :declined, -> { where(status: "declined") }
+  scope :paid, -> { where(payment_status: "paid") }
+
+  def paid?
+    payment_status == "paid"
+  end
+
+  def mark_paid!(receipt_id:, amount_cents:, tier_name: nil)
+    update!(
+      payment_status: "paid",
+      actblue_receipt_id: receipt_id,
+      amount_cents: amount_cents,
+      actblue_tier_name: tier_name,
+      paid_at: Time.current
+    )
+  end
 
   def confirm!
     return if status == "confirmed"
@@ -71,7 +93,7 @@ class EventInvitation < ApplicationRecord
 
   # Verify and decode a token. Returns {user_id:, event_id:} hash or nil.
   def self.verify_rsvp_token(token)
-    payload = verifier.verified(token, purpose: nil)
+    payload = verifier.verified(token)
     return nil unless payload.is_a?(Hash) && payload["user_id"] && payload["event_id"]
     { user_id: payload["user_id"], event_id: payload["event_id"] }
   rescue ActiveSupport::MessageVerifier::InvalidSignature

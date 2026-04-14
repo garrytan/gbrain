@@ -107,6 +107,39 @@
       <p class="form-hint">Maximum number of confirmed attendees</p>
     </div>
 
+    <div style="margin-bottom: 16px; padding: 12px; border: 1px solid var(--fog-dark, #C9C5C0); border-radius: 4px;">
+      <label class="form-label" style="margin-bottom: 8px;">Ticketing</label>
+      <div style="margin-bottom: 8px;">
+        <%= form.select :ticketing_mode, [["Free (RSVP only)", "free"], ["ActBlue (paid tickets)", "actblue"]], {}, class: "form-input", id: "ticketing_mode_select" %>
+      </div>
+      <div id="actblue-fields" style="<%= 'display: none;' unless event.ticketed? %>">
+        <%= form.label :actblue_form_url, "ActBlue Form URL", class: "form-label" %>
+        <%= form.text_field :actblue_form_url, class: "form-input", placeholder: "https://secure.actblue.com/donate/your-event" %>
+        <p class="form-hint">Webhook matches by the slug (last path segment) — derived automatically on save.</p>
+
+        <div style="margin-top: 12px;">
+          <label class="form-label" style="margin-bottom: 4px;">Ticket tiers</label>
+          <p class="form-hint" style="margin-bottom: 8px;">Enter one tier per line as <code>Name | amount in dollars</code>. Webhooks map by exact dollar amount.</p>
+          <%= text_area_tag "event[ticket_tiers_text]",
+                event.ticket_tiers_text,
+                rows: 4,
+                class: "form-input font-mono",
+                placeholder: "Reserved Seat (GA) | 100&#10;Standing Room Only | 50" %>
+        </div>
+      </div>
+    </div>
+
+    <script nonce="<%= content_security_policy_nonce %>">
+      (function() {
+        var select = document.getElementById('ticketing_mode_select');
+        var fields = document.getElementById('actblue-fields');
+        if (!select || !fields) return;
+        select.addEventListener('change', function() {
+          fields.style.display = this.value === 'actblue' ? '' : 'none';
+        });
+      })();
+    </script>
+
     <div class="flex gap-3">
       <%= form.submit class: "btn btn-primary" %>
       <%= link_to "Cancel", admin_events_path, class: "btn btn-secondary" %>

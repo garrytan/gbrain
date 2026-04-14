@@ -346,4 +346,79 @@ class EventRsvpsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_match "press", response.body.downcase
   end
+
+  # ─── Ticketed event (ActBlue) ──────────────────────────
+
+  test "ticketed event shows Get Tickets button instead of RSVP form" do
+    @event.update!(ticketing_mode: "actblue", actblue_form_url: "https://secure.actblue.com/donate/test-event")
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_match "Get Tickets", response.body
+    assert_match "secure.actblue.com/donate/test-event", response.body
+    assert_match @token, response.body # refcode in URL
+    assert_no_match(/Yes, I/, response.body) # No RSVP yes button
+  end
+
+  test "ticketed event still allows decline" do
+    @event.update!(ticketing_mode: "actblue", actblue_form_url: "https://secure.actblue.com/donate/test-event")
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_match "can't make it", response.body
+  end
+
+  test "ticketed event shows payment confirmation when paid" do
+    @event.update!(ticketing_mode: "actblue", actblue_form_url: "https://secure.actblue.com/donate/test-event")
+    @invitation.mark_paid!(receipt_id: "AB-999", amount_cents: 5000, tier_name: "General Admission")
+    @invitation.confirm!
+
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_match "ticket", response.body.downcase
+    assert_match "General Admission", response.body
+    assert_match "$50.00", response.body
+  end
+
+  test "free event is unchanged — no Get Tickets button" do
+    assert_equal "free", @event.ticketing_mode
+    get event_rsvp_path(token: @token)
+    assert_response :success
+    assert_no_match(/Get Tickets/, response.body)
+    assert_match "Yes, I", response.body
+  end
+
+  # ─── Free-ticket bypass guard (CRITICAL) ───
+  # Without a backend check, anyone with a ticketed-event RSVP token could
+  # POST response=confirm and get a confirmed invitation + confirmation email
+  # without ever paying on ActBlue. The UI hides the confirm button, but the
+  # endpoint must also refuse the request.
+  test "ticketed event rejects direct confirm without paid payment_status" do
+    @event.update!(ticketing_mode: "actblue", actblue_form_url: "https://secure.actblue.com/donate/bypass-test")
+    assert_equal "unpaid", @invitation.payment_status
+
+    post event_rsvp_path(token: @token), params: { response: "confirm" }
+
+    assert_response :unprocessable_entity
+    @invitation.reload
+    assert_equal "awaiting_reply", @invitation.status
+    assert_nil @invitation.confirmed_at
+  end
+
+  test "ticketed event allows confirm when invitation is already paid" do
+    @event.update!(ticketing_mode: "actblue", actblue_form_url: "https://secure.actblue.com/donate/paid-test")
+    @invitation.mark_paid!(receipt_id: "AB-TEST-9999", amount_cents: 5000, tier_name: "GA")
+
+    post event_rsvp_path(token: @token), params: { response: "confirm" }
+
+    assert_response :success
+    assert_equal "confirmed", @invitation.reload.status
+  end
+
+  test "ticketed event still allows decline via POST endpoint" do
+    @event.update!(ticketing_mode: "actblue", actblue_form_url: "https://secure.actblue.com/donate/decline-test")
+
+    post event_rsvp_path(token: @token), params: { response: "decline" }
+
+    assert_response :success
+    assert_equal "declined", @invitation.reload.status
+  end
 end

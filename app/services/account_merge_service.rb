@@ -154,7 +154,8 @@ class AccountMergeService
     "link_clicks.user_email_id"         => "user_emails",
     "user_replies.user_email_id"        => "user_emails",
     # FKs pointing at event_invitations (deleted in Phase 3 dedup)
-    "user_emails.event_invitation_id"   => "event_invitations",
+    "user_emails.event_invitation_id"         => "event_invitations",
+    "actblue_webhook_events.event_invitation_id" => "event_invitations",
   }.freeze
 
   # Tables that get delete_all during merge (for drift detection)

@@ -233,4 +233,138 @@ class EventTest < ActiveSupport::TestCase
     event.valid?
     assert_equal "Monday, April 27, 2026", event.formatted_date
   end
+
+  # ─── Event#tier_for ─────────────────────────────────────────────────────
+
+  test "tier_for returns the matching tier hash" do
+    event = ticketed_event_with_tiers
+    tier = event.tier_for(10000)
+    assert_equal "Reserved Seat (GA)", tier["name"]
+    assert_equal 10000, tier["amount_cents"]
+  end
+
+  test "tier_for returns nil for an unknown amount" do
+    event = ticketed_event_with_tiers
+    assert_nil event.tier_for(7500)
+  end
+
+  test "tier_for returns nil for nil input" do
+    event = ticketed_event_with_tiers
+    assert_nil event.tier_for(nil)
+  end
+
+  test "tier_for returns nil when ticket_tiers is empty" do
+    event = Event.create!(
+      name: "Tier Empty",
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/tier-empty"
+    )
+    assert_nil event.tier_for(10000)
+  end
+
+  test "tier_for still matches after a DB round-trip" do
+    event = Event.create!(
+      name: "Tier String Coerce",
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/tier-coerce",
+      ticket_tiers: [{ "name" => "GA", "amount_cents" => 5000 }]
+    )
+    event.reload
+    assert_equal "GA", event.tier_for(5000)["name"]
+  end
+
+  # ─── derive_actblue_form_slug ───────────────────────────────────────────
+
+  test "derive_actblue_form_slug populates slug from URL on save" do
+    event = Event.create!(
+      name: "Slug Derive",
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/slug-derive-test"
+    )
+    assert_equal "slug-derive-test", event.actblue_form_slug
+  end
+
+  test "derive_actblue_form_slug handles trailing slash" do
+    event = Event.new(
+      name: "Slug Trailing",
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/slug-trailing/"
+    )
+    event.valid?
+    assert_equal "slug-trailing", event.actblue_form_slug
+  end
+
+  test "derive_actblue_form_slug sets slug to nil when URL is blank" do
+    event = Event.new(
+      name: "Slug Nil",
+      ticketing_mode: "free",
+      actblue_form_url: ""
+    )
+    event.valid?
+    assert_nil event.actblue_form_slug
+  end
+
+  # ─── ticket_tiers validation ────────────────────────────────────────────
+
+  test "ticket_tiers validates structure — rejects missing name" do
+    event = Event.new(
+      name: "Tiers Bad",
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/tiers-bad",
+      ticket_tiers: [{ "name" => "", "amount_cents" => 5000 }]
+    )
+    assert_not event.valid?
+    assert_match(/array of \{name, amount_cents\}/, event.errors[:ticket_tiers].first)
+  end
+
+  test "ticket_tiers validates structure — rejects non-integer amount" do
+    event = Event.new(
+      name: "Tiers Non Int",
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/tiers-nonint",
+      ticket_tiers: [{ "name" => "GA", "amount_cents" => "fifty" }]
+    )
+    assert_not event.valid?
+  end
+
+  test "ticket_tiers validates uniqueness — rejects duplicate amounts" do
+    event = Event.new(
+      name: "Tiers Dup",
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/tiers-dup",
+      ticket_tiers: [
+        { "name" => "GA", "amount_cents" => 5000 },
+        { "name" => "VIP", "amount_cents" => 5000 }
+      ]
+    )
+    assert_not event.valid?
+    assert_match(/unique/, event.errors[:ticket_tiers].first)
+  end
+
+  test "ticket_tiers_text setter parses human text into the jsonb structure" do
+    event = Event.new(
+      name: "Round Trip",
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/round-trip"
+    )
+    event.ticket_tiers_text = "GA | 100\nStanding | 50"
+    assert_equal [
+      { "name" => "GA", "amount_cents" => 10000 },
+      { "name" => "Standing", "amount_cents" => 5000 }
+    ], event.ticket_tiers
+  end
+
+  private
+
+  def ticketed_event_with_tiers
+    Event.create!(
+      name: "Ticketed Tier Test #{SecureRandom.hex(4)}",
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/tier-test-#{SecureRandom.hex(4)}",
+      ticket_tiers: [
+        { "name" => "Reserved Seat (GA)", "amount_cents" => 10000 },
+        { "name" => "Standing Room Only", "amount_cents" => 5000 }
+      ]
+    )
+  end
 end

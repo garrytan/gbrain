@@ -114,6 +114,7 @@ engagement_and_email:
   - EventMeetingEmail
   - EventInvitation
   - EventWaitlistEntry
+  - ActblueWebhookEvent
   - FollowUp
   - ApplicantScreening
   - BookmarkFolder

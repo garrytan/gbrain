@@ -1,0 +1,29 @@
+<div style="max-width: 480px; width: 100%; padding: 40px 20px; font-family: 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif; color: #334155;">
+  <div style="text-align: center; margin-bottom: 32px;">
+    <%= image_tag "logo.png", alt: "Garry's List", style: "height: 40px; width: auto;" %>
+  </div>
+
+  <% if flash[:notice] %>
+    <div style="background: #D1FAE5; color: #065F46; padding: 12px 16px; border-radius: 6px; font-size: 14px; margin-bottom: 24px;">
+      <%= flash[:notice] %>
+    </div>
+  <% end %>
+
+  <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 8px;">You're invited</h1>
+  <h2 style="font-family: 'Fraunces', serif; font-size: 28px; font-weight: 500; margin-bottom: 16px; color: #1e293b;"><%= @event_name %></h2>
+
+  <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;"><%= @event_date %></p>
+  <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;">San Francisco &mdash; exact venue revealed after RSVP</p>
+
+  <p style="font-size: 15px; line-height: 1.6; margin-bottom: 32px;"><%= @event_description %></p>
+
+  <%= form_tag(mockup_purchase_ticket_path, method: :post) do %>
+    <button type="submit" style="background-color: #B04A32; color: white; padding: 14px 32px; border-radius: 6px; border: none; cursor: pointer; font-weight: 600; font-size: 16px; font-family: 'Source Sans 3', sans-serif; width: 100%;">
+      Get Tickets on ActBlue
+    </button>
+  <% end %>
+
+  <div style="margin-top: 24px; text-align: center;">
+    <a href="#" style="font-size: 14px; color: #64748b; text-decoration: underline;">No, can't make it</a>
+  </div>
+</div>

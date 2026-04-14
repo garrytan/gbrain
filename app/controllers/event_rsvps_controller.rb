@@ -68,6 +68,16 @@ class EventRsvpsController < ApplicationController
 
     case params[:response]
     when "confirm"
+      # Ticketed events may only be confirmed by the ActBlue webhook after
+      # real payment lands. The RSVP page hides the confirm button for
+      # ticketed events, but this endpoint is directly reachable — anyone
+      # with the token URL could otherwise POST response=confirm and get
+      # a free confirmed invitation.
+      if @event.ticketed? && @invitation.payment_status != "paid"
+        @error = :payment_required
+        return render :show, status: :unprocessable_entity
+      end
+
       if @event.at_capacity? && @invitation.status != "confirmed"
         @error = :at_capacity
         return render :show, status: :unprocessable_entity

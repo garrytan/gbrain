@@ -1,0 +1,79 @@
+<% content_for :title, "Webhook ##{@webhook_event.id}" %>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex items-center gap-3 mb-4">
+    <%= link_to "← Back", admin_actblue_webhook_events_path, class: "link text-sm" %>
+    <h1 class="text-xl font-semibold">Webhook #<%= @webhook_event.id %></h1>
+    <span class="px-2 py-0.5 rounded text-xs font-mono <%= status_badge_class(@webhook_event.match_status) %>">
+      <%= @webhook_event.match_status %>
+    </span>
+  </div>
+
+  <div class="grid md:grid-cols-2 gap-4 mb-4">
+    <div class="card p-4">
+      <h2 class="text-sm font-semibold mb-3 text-muted uppercase tracking-wide">Donor</h2>
+      <dl class="text-sm space-y-1">
+        <div class="flex"><dt class="w-28 text-muted">Name</dt><dd><%= @webhook_event.donor_name.presence || "—" %></dd></div>
+        <div class="flex"><dt class="w-28 text-muted">Email</dt><dd><%= @webhook_event.donor_email.presence || "—" %></dd></div>
+        <div class="flex"><dt class="w-28 text-muted">Amount</dt><dd class="font-mono"><%= @webhook_event.amount_cents ? number_to_currency(@webhook_event.amount_cents / 100.0) : "—" %></dd></div>
+        <div class="flex"><dt class="w-28 text-muted">Receipt</dt><dd class="font-mono text-xs"><%= @webhook_event.receipt_id.presence || "—" %></dd></div>
+      </dl>
+    </div>
+
+    <div class="card p-4">
+      <h2 class="text-sm font-semibold mb-3 text-muted uppercase tracking-wide">Match</h2>
+      <dl class="text-sm space-y-1">
+        <div class="flex"><dt class="w-28 text-muted">Event</dt><dd>
+          <% if @webhook_event.event %>
+            <%= link_to @webhook_event.event.name, admin_event_path(@webhook_event.event), class: "link" %>
+          <% else %>
+            —
+          <% end %>
+        </dd></div>
+        <div class="flex"><dt class="w-28 text-muted">Invitation</dt><dd>
+          <% if @webhook_event.event_invitation %>
+            #<%= @webhook_event.event_invitation.id %>
+            — <%= @webhook_event.event_invitation.user&.email_address %>
+          <% else %>
+            —
+          <% end %>
+        </dd></div>
+        <div class="flex"><dt class="w-28 text-muted">Auth</dt><dd><%= @webhook_event.auth_ok ? "✓ ok" : "✗ failed" %></dd></div>
+        <div class="flex"><dt class="w-28 text-muted">Received</dt><dd class="text-xs"><%= webhook_time_pt(@webhook_event.received_at) %></dd></div>
+        <% if @webhook_event.processed_at %>
+          <div class="flex"><dt class="w-28 text-muted">Processed</dt><dd class="text-xs"><%= webhook_time_pt(@webhook_event.processed_at) %></dd></div>
+        <% end %>
+        <% if @webhook_event.resolved? %>
+          <div class="flex"><dt class="w-28 text-muted">Resolved</dt><dd class="text-xs"><%= webhook_time_pt(@webhook_event.resolved_at) %> by <%= @webhook_event.resolved_by&.email_address %></dd></div>
+        <% end %>
+      </dl>
+    </div>
+  </div>
+
+  <% if @webhook_event.error_message.present? %>
+    <div class="card p-4 mb-4 border-l-4 border-bridge">
+      <h2 class="text-sm font-semibold mb-2 text-bridge uppercase tracking-wide">Error</h2>
+      <pre class="text-xs whitespace-pre-wrap"><%= @webhook_event.error_message %></pre>
+    </div>
+  <% end %>
+
+  <div class="card p-4 mb-4">
+    <h2 class="text-sm font-semibold mb-2 text-muted uppercase tracking-wide">Raw payload</h2>
+    <pre class="text-xs font-mono overflow-x-auto bg-fog-light p-3 rounded"><%= JSON.pretty_generate(@webhook_event.raw_payload) %></pre>
+  </div>
+
+  <div class="card p-4 mb-4">
+    <h2 class="text-sm font-semibold mb-2 text-muted uppercase tracking-wide">Request headers</h2>
+    <pre class="text-xs font-mono overflow-x-auto bg-fog-light p-3 rounded"><%= JSON.pretty_generate(@webhook_event.request_headers) %></pre>
+  </div>
+
+  <% unless @webhook_event.resolved? || @webhook_event.benign? %>
+    <div class="flex justify-end">
+      <%= button_to "Mark resolved",
+            resolve_admin_actblue_webhook_event_path(@webhook_event),
+            method: :post,
+            class: "btn btn-primary",
+            data: { turbo_confirm: "Mark this webhook as resolved? (This just clears it from the inbox — it does not create users or tickets.)" } %>
+    </div>
+  <% end %>
+</div>

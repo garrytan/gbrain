@@ -1,7 +1,7 @@
 <%= body_to_text(@body, magic_link_urls: @magic_link_urls) %>
 <% if @rsvp_url.present? %>
 
-RSVP: <%= @rsvp_url %>
+<%= @event.ticketed? ? "Get Tickets" : "RSVP" %>: <%= @rsvp_url %>
 <% end %>
 <% if @email_type == "event_save_the_date" && @membership_status == "draft" %>
 

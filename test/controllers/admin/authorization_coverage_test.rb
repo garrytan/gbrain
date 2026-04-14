@@ -8,6 +8,8 @@ class AdminAuthorizationCoverageTest < ActiveSupport::TestCase
   # When opening a controller to non-super-admin roles, remove it from
   # this list and add `permit` declarations instead.
   ADMIN_ONLY_CONTROLLERS = %w[
+    Admin::ActblueCsvImportsController
+    Admin::ActblueWebhookEventsController
     Admin::ActionGroupsController
     Admin::ActionGroupSuggestionsController
     Admin::ActionGroupTopicsController

@@ -33,6 +33,18 @@
       Sorry, this event is at capacity. We'll let you know if a spot opens up.
     </p>
 
+  <% elsif @invitation&.paid? && @event.ticketed? %>
+    <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 16px;">You're in!</h1>
+    <p style="font-size: 15px; line-height: 1.6; margin-bottom: 8px;">
+      Your ticket for <strong><%= @event.name %></strong> is confirmed.
+    </p>
+    <% if @invitation.actblue_tier_name.present? %>
+      <p style="font-size: 14px; color: #64748b; margin-bottom: 4px;">Tier: <%= @invitation.actblue_tier_name %></p>
+    <% end %>
+    <% if @invitation.amount_cents.present? && @invitation.amount_cents > 0 %>
+      <p style="font-size: 14px; color: #64748b; margin-bottom: 8px;">Amount: $<%= format("%.2f", @invitation.amount_cents / 100.0) %></p>
+    <% end %>
+
   <% elsif @confirmed == true %>
     <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 16px;">You're in!</h1>
     <p style="font-size: 15px; line-height: 1.6; margin-bottom: 8px;">
@@ -59,9 +71,13 @@
     </p>
     <p style="font-size: 14px; color: #64748b;">
       Changed your mind?
-      <%= form_tag(event_rsvp_path(token: @token), method: :post, style: "display: inline;", data: { turbo: false }) do %>
-        <%= hidden_field_tag :response, "confirm" %>
-        <%= submit_tag "RSVP Yes", style: "background: none; border: none; color: #b45309; text-decoration: underline; cursor: pointer; font-size: 14px; padding: 0;" %>
+      <% if @event.ticketed? %>
+        <a href="<%= @event.actblue_form_url %>?refcode=<%= @token %>" style="color: #b45309; text-decoration: underline; font-size: 14px;">Get Tickets</a>
+      <% else %>
+        <%= form_tag(event_rsvp_path(token: @token), method: :post, style: "display: inline;", data: { turbo: false }) do %>
+          <%= hidden_field_tag :response, "confirm" %>
+          <%= submit_tag "RSVP Yes", style: "background: none; border: none; color: #b45309; text-decoration: underline; cursor: pointer; font-size: 14px; padding: 0;" %>
+        <% end %>
       <% end %>
     </p>
 
@@ -91,14 +107,45 @@
     </p>
     <p style="font-size: 14px; color: #64748b;">
       Changed your mind?
-      <%= form_tag(event_rsvp_path(token: @token), method: :post, style: "display: inline;", data: { turbo: false }) do %>
-        <%= hidden_field_tag :response, "confirm" %>
-        <%= submit_tag "RSVP Yes", style: "background: none; border: none; color: #b45309; text-decoration: underline; cursor: pointer; font-size: 14px; padding: 0;" %>
+      <% if @event.ticketed? %>
+        <a href="<%= @event.actblue_form_url %>?refcode=<%= @token %>" style="color: #b45309; text-decoration: underline; font-size: 14px;">Get Tickets</a>
+      <% else %>
+        <%= form_tag(event_rsvp_path(token: @token), method: :post, style: "display: inline;", data: { turbo: false }) do %>
+          <%= hidden_field_tag :response, "confirm" %>
+          <%= submit_tag "RSVP Yes", style: "background: none; border: none; color: #b45309; text-decoration: underline; cursor: pointer; font-size: 14px; padding: 0;" %>
+        <% end %>
       <% end %>
     </p>
 
+  <% elsif @event.ticketed? %>
+    <%# Ticketed event: Get Tickets button linking to ActBlue %>
+    <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 8px;">You're invited</h1>
+    <h2 style="font-family: 'Fraunces', serif; font-size: 28px; font-weight: 500; margin-bottom: 16px; color: #1e293b;"><%= @event.name %></h2>
+
+    <% if @event.event_date %>
+      <p style="font-size: 15px; color: #64748b; margin-bottom: 8px;"><%= @event.formatted_date %></p>
+    <% end %>
+
+    <% if @event.description.present? %>
+      <p style="font-size: 15px; line-height: 1.6; margin-bottom: 32px;"><%= simple_format(@event.description, {}, wrapper_tag: "span") %></p>
+    <% end %>
+
+    <div style="display: flex; gap: 12px; margin-bottom: 32px;">
+      <a href="<%= @event.actblue_form_url %>?refcode=<%= @token %>"
+         style="display: inline-block; background-color: #b45309; color: white; padding: 12px 28px; border-radius: 6px; text-decoration: none; font-weight: 500; font-size: 15px;">
+        Get Tickets
+      </a>
+      <%= form_tag(event_rsvp_path(token: @token), method: :post, style: "display: inline;", data: { turbo: false }) do %>
+        <%= hidden_field_tag :response, "decline" %>
+        <button type="submit"
+          style="background-color: white; color: #334155; padding: 12px 28px; border-radius: 6px; border: 1px solid #d1d5db; cursor: pointer; font-weight: 500; font-size: 15px;">
+          No, can't make it
+        </button>
+      <% end %>
+    </div>
+
   <% else %>
-    <%# Default: landing page with event details + Yes/No buttons %>
+    <%# Default: free event landing page with Yes/No buttons %>
     <h1 style="font-family: 'Fraunces', serif; font-size: 22px; font-weight: 500; margin-bottom: 8px;">You're invited</h1>
     <h2 style="font-family: 'Fraunces', serif; font-size: 28px; font-weight: 500; margin-bottom: 16px; color: #1e293b;"><%= @event.name %></h2>
 

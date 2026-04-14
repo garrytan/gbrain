@@ -1,7 +1,7 @@
 <% if @rsvp_url.present? %>
   <div style="margin-top: 24px; margin-bottom: 16px;">
     <a href="<%= @rsvp_url %>" style="display: inline-block; background-color: #b45309; color: white; padding: 10px 28px; border-radius: 6px; text-decoration: none; font-weight: 500; font-size: 14px;">
-      RSVP Now
+      <%= @event&.ticketed? ? "Get Tickets" : "RSVP Now" %>
     </a>
   </div>
 <% end %>

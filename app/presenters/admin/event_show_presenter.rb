@@ -57,6 +57,18 @@ class Admin::EventShowPresenter
     @eligible_count ||= event.score_threshold.present? ? event.auto_invite_eligible_users.count : 0
   end
 
+  def paid_count
+    @paid_count ||= event.event_invitations.paid.count
+  end
+
+  def total_revenue_cents
+    @total_revenue_cents ||= event.event_invitations.paid.sum(:amount_cents)
+  end
+
+  def total_revenue
+    format("$%.2f", total_revenue_cents.to_i / 100.0)
+  end
+
   private
 
   def sent_initial_invite_user_ids
@@ -101,6 +113,9 @@ class Admin::EventShowPresenter
         "event_invitations.status AS invitation_status",
         "event_invitations.responded_at AS invitation_responded_at",
         "event_invitations.confirmed_at AS invitation_confirmed_at",
+        "event_invitations.payment_status AS invitation_payment_status",
+        "event_invitations.amount_cents AS invitation_amount_cents",
+        "event_invitations.actblue_tier_name AS invitation_tier_name",
         "#{initial_invite_subquery} AS initial_invite_count",
         "#{follow_up_subquery} AS follow_up_count",
         "#{ysm_subquery} AS ysm_count"

@@ -1,0 +1,63 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <div>
+      <h1 class="text-xl font-semibold"><%= @event_name %></h1>
+      <p class="text-muted text-sm"><%= @event_date %></p>
+    </div>
+  </div>
+
+  <%# ═══ Stats Bar ═══ %>
+  <div class="grid grid-cols-3 sm:grid-cols-6 gap-3 mb-4">
+    <div class="stat-card">
+      <div class="stat-label">Total Attendees</div>
+      <div class="stat-value success"><%= @total_attendees %></div>
+    </div>
+    <% @tiers.each do |tier| %>
+      <div class="stat-card">
+        <div class="stat-label"><%= tier[:name] %> (<%= tier[:price] %>)</div>
+        <div class="stat-value">
+          <%= tier[:sold] %><% if tier[:capacity] %><span class="text-muted" style="font-size: 12px; font-family: 'Source Sans 3', sans-serif;"> / <%= tier[:capacity] %></span><% end %>
+        </div>
+      </div>
+    <% end %>
+  </div>
+
+  <%# ═══ Revenue Card ═══ %>
+  <% revenue_by_tier = @tiers.map { |t| { name: t[:name], price: t[:price], sold: t[:sold], revenue: t[:sold] * t[:price].delete("$").to_i } } %>
+  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+    <div class="card p-4">
+      <h2 class="text-sm font-semibold mb-3" style="color: var(--earth-mid, #4A4840);">Revenue by Tier</h2>
+      <table style="width: 100%; font-size: 13px;">
+        <thead>
+          <tr>
+            <th style="text-align: left; padding: 4px 0; color: var(--earth-light, #6B6355); font-weight: 500;">Tier</th>
+            <th style="text-align: right; padding: 4px 0; color: var(--earth-light, #6B6355); font-weight: 500;">Sold</th>
+            <th style="text-align: right; padding: 4px 0; color: var(--earth-light, #6B6355); font-weight: 500;">Revenue</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% revenue_by_tier.each do |tier| %>
+            <tr>
+              <td style="padding: 4px 0;"><%= tier[:name] %> (<%= tier[:price] %>)</td>
+              <td style="text-align: right; padding: 4px 0;"><%= tier[:sold] %></td>
+              <td style="text-align: right; padding: 4px 0; font-weight: 600;">$<%= number_with_delimiter(tier[:revenue]) %></td>
+            </tr>
+          <% end %>
+        </tbody>
+        <tfoot>
+          <tr style="border-top: 1px solid var(--fog, #E2DFDA);">
+            <td style="padding: 6px 0; font-weight: 600;">Total</td>
+            <td style="text-align: right; padding: 6px 0; font-weight: 600;"><%= @total_attendees %></td>
+            <td style="text-align: right; padding: 6px 0; font-weight: 600;">$<%= number_with_delimiter(revenue_by_tier.sum { |t| t[:revenue] }) %></td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
+
+    <div class="card p-4">
+      <h2 class="text-sm font-semibold mb-2" style="color: var(--earth-mid, #4A4840);">ActBlue Sync</h2>
+      <p class="text-xs text-muted mb-3">Upload an ActBlue CSV export to reconcile payments manually.</p>
+      <button class="btn btn-secondary btn-sm" disabled style="opacity: 0.6;">Upload CSV (coming soon)</button>
+    </div>
+  </div>
+</div>

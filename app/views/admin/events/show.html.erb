@@ -39,6 +39,112 @@
     </div>
   </div>
 
+  <% if @event.ticketed? %>
+    <%# ═══ Revenue Stats ═══ %>
+    <%
+      needs_attention_count = ActblueWebhookEvent.needs_attention.where(event: @event).count
+    %>
+    <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
+      <div class="stat-card">
+        <div class="stat-label">Paid</div>
+        <div class="stat-value success"><%= @presenter.paid_count %></div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Revenue</div>
+        <div class="stat-value"><%= @presenter.total_revenue %></div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Ticketing</div>
+        <div class="stat-value" style="font-size: 13px;">ActBlue</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Needs review</div>
+        <div class="stat-value <%= needs_attention_count > 0 ? 'warning' : '' %>" style="font-size: 13px;">
+          <%= needs_attention_count %> webhook<%= 's' if needs_attention_count != 1 %>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">CSV Import</div>
+        <div class="stat-value" style="font-size: 13px;">
+          <%= form_tag(admin_event_actblue_csv_imports_path(@event), multipart: true, style: "display: inline;") do %>
+            <label style="cursor: pointer; color: var(--bridge, #B04A32); text-decoration: underline;">
+              Upload
+              <input type="file" name="csv_file" accept=".csv" style="display: none;" data-controller="auto-submit" data-action="change->auto-submit#submit">
+            </label>
+          <% end %>
+        </div>
+      </div>
+    </div>
+
+    <% if @event.ticket_tiers.present? %>
+      <div class="card p-3 mb-4">
+        <div class="text-xs text-muted uppercase tracking-wide mb-1">Configured ticket tiers</div>
+        <div class="flex flex-wrap gap-3 text-sm">
+          <% @event.ticket_tiers.each do |tier| %>
+            <div><span class="font-medium"><%= tier["name"] %></span> <span class="text-muted">·</span> <span class="font-mono"><%= number_to_currency(tier["amount_cents"].to_i / 100.0) %></span></div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
+    <%# ═══ ActBlue webhook review inbox (per event) ═══ %>
+    <%
+      review_rows = ActblueWebhookEvent
+                      .needs_attention
+                      .where(event: @event)
+                      .recent
+                      .includes(:event_invitation)
+                      .limit(50)
+    %>
+    <% if review_rows.any? %>
+      <div class="card p-4 mb-4 border-l-4" style="border-left-color: var(--bridge, #B04A32);">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-semibold uppercase tracking-wide" style="color: var(--bridge, #B04A32);">
+            Needs review · <%= needs_attention_count %>
+          </h2>
+          <%= link_to "Open inbox →", admin_actblue_webhook_events_path(filter: "needs_attention"), class: "link text-xs" %>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm">
+            <thead>
+              <tr class="text-xs text-muted border-b border-fog-dark">
+                <th class="text-left px-2 py-1">Status</th>
+                <th class="text-left px-2 py-1">Donor</th>
+                <th class="text-left px-2 py-1">Amount</th>
+                <th class="text-left px-2 py-1">Received</th>
+                <th class="text-right px-2 py-1"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <% review_rows.each do |row| %>
+                <tr class="border-b border-fog-light">
+                  <td class="px-2 py-1">
+                    <span class="px-2 py-0.5 rounded text-xs font-mono <%= status_badge_class(row.match_status) %>">
+                      <%= row.match_status %>
+                    </span>
+                  </td>
+                  <td class="px-2 py-1">
+                    <div class="font-medium"><%= row.donor_name.presence || "—" %></div>
+                    <div class="text-xs text-muted"><%= row.donor_email.presence || "—" %></div>
+                  </td>
+                  <td class="px-2 py-1 font-mono">
+                    <%= row.amount_cents ? number_to_currency(row.amount_cents / 100.0) : "—" %>
+                  </td>
+                  <td class="px-2 py-1 text-xs text-muted">
+                    <%= webhook_time_pt(row.received_at) %>
+                  </td>
+                  <td class="px-2 py-1 text-right">
+                    <%= link_to "View", admin_actblue_webhook_event_path(row), class: "link text-xs" %>
+                  </td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    <% end %>
+  <% end %>
+
   <%# ═══ Action Cards ═══ %>
   <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
     <%# Invite List %>
@@ -151,6 +257,11 @@
             <th>Confirm</th>
             <th>Follow-ups</th>
             <th>YSM</th>
+            <% if @event.ticketed? %>
+              <th>Payment</th>
+              <th>Tier</th>
+              <th>Amount</th>
+            <% end %>
             <th>Responded</th>
             <th></th>
           </tr>
@@ -215,6 +326,23 @@
                   <span class="text-light">--</span>
                 <% end %>
               </td>
+              <% if @event.ticketed? %>
+                <td>
+                  <% pstatus = member.try(:invitation_payment_status) %>
+                  <% if pstatus == "paid" %>
+                    <span class="badge" style="background: #D1FAE5; color: #065F46; font-size: 11px;">Paid</span>
+                  <% elsif pstatus == "refunded" %>
+                    <span class="badge" style="background: #FEE2E2; color: #991B1B; font-size: 11px;">Refunded</span>
+                  <% elsif member.try(:invitation_status) %>
+                    <span class="text-light">Unpaid</span>
+                  <% end %>
+                </td>
+                <td class="text-muted"><%= member.try(:invitation_tier_name) %></td>
+                <td class="text-muted">
+                  <% amt = member.try(:invitation_amount_cents) %>
+                  <%= amt.to_i > 0 ? "$#{format('%.2f', amt / 100.0)}" : "" %>
+                </td>
+              <% end %>
               <td class="text-muted">
                 <% responded = member.try(:invitation_responded_at) %>
                 <%= admin_date(responded) %>

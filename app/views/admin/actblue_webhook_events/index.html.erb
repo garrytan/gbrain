@@ -1,0 +1,85 @@
+<% content_for :title, "ActBlue Webhooks" %>
+
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <div class="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 mb-4">
+    <h1 class="text-xl font-semibold">ActBlue Webhooks</h1>
+    <span class="text-xs text-light"><%= @events.size %> shown (capped at 200)</span>
+  </div>
+
+  <%# Filter tabs %>
+  <div class="filter-card mb-4">
+    <div class="flex flex-wrap gap-2 text-sm">
+      <% tabs = [
+        ["needs_attention", "Needs attention", @counts[:needs_attention]],
+        ["processed",       "Processed",       @counts[:processed]],
+        ["resolved",        "Resolved",        @counts[:resolved]],
+        ["all",             "All",             @counts[:all]]
+      ] %>
+      <% tabs.each do |key, label, count| %>
+        <%= link_to admin_actblue_webhook_events_path(filter: key),
+              class: "px-3 py-1 rounded-full border #{@filter == key ? 'bg-earth text-white border-earth' : 'border-fog-dark text-earth hover:bg-fog-light'}" do %>
+          <%= label %> <span class="opacity-70">(<%= count %>)</span>
+        <% end %>
+      <% end %>
+    </div>
+  </div>
+
+  <% if @events.empty? %>
+    <div class="card p-8 text-center">
+      <p class="text-light">
+        <% if @filter == "needs_attention" %>
+          Inbox zero. Nothing needs admin review.
+        <% else %>
+          No webhook events recorded in this view.
+        <% end %>
+      </p>
+    </div>
+  <% else %>
+    <div class="card overflow-x-auto">
+      <table class="w-full text-sm">
+        <thead>
+          <tr class="text-xs text-muted border-b border-fog-dark">
+            <th class="text-left px-3 py-2">Status</th>
+            <th class="text-left px-3 py-2">Donor</th>
+            <th class="text-left px-3 py-2">Amount</th>
+            <th class="text-left px-3 py-2">Event</th>
+            <th class="text-left px-3 py-2">Receipt</th>
+            <th class="text-left px-3 py-2">Received</th>
+            <th class="text-left px-3 py-2"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @events.each do |e| %>
+            <tr class="border-b border-fog-light hover:bg-fog-light">
+              <td class="px-3 py-2">
+                <span class="px-2 py-0.5 rounded text-xs font-mono <%= status_badge_class(e.match_status) %>">
+                  <%= e.match_status %>
+                </span>
+                <% if e.resolved? %>
+                  <span class="text-xs text-muted ml-1">✓ resolved</span>
+                <% end %>
+              </td>
+              <td class="px-3 py-2">
+                <div class="font-medium"><%= e.donor_name.presence || "—" %></div>
+                <div class="text-xs text-muted"><%= e.donor_email.presence || "—" %></div>
+              </td>
+              <td class="px-3 py-2 font-mono">
+                <%= e.amount_cents ? number_to_currency(e.amount_cents / 100.0) : "—" %>
+              </td>
+              <td class="px-3 py-2">
+                <%= e.event&.name || "—" %>
+              </td>
+              <td class="px-3 py-2 font-mono text-xs"><%= e.receipt_id.presence || "—" %></td>
+              <td class="px-3 py-2 text-xs text-muted">
+                <%= webhook_time_pt(e.received_at) %>
+              </td>
+              <td class="px-3 py-2 text-right">
+                <%= link_to "View", admin_actblue_webhook_event_path(e), class: "link text-xs" %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</div>

@@ -116,7 +116,7 @@ class Admin::EventsController < Admin::BaseController
   end
 
   def event_params
-    params.require(:event).permit(:name, :description, :event_date_date, :event_time, :capacity, :location, :location_confirmed)
+    params.require(:event).permit(:name, :description, :event_date_date, :event_time, :capacity, :location, :location_confirmed, :ticketing_mode, :actblue_form_url, :ticket_tiers_text)
   end
 
   def campaign_settings_params
