@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.17.0] - 2026-04-14
+
+### Changed
+- **Admin sidebar reorg** — Consolidated Background Runs / Jobs / Stuck Jobs under one "Runs & Jobs" entry with a shared tab strip. Consolidated RAG Sources / Media / X Posts under one "Sources" entry with a shared tab strip. Moved Organizations and Highlighter into the Content group. Nested Takedowns as a sub-item under Blocks. Tab partials use plain `link_to` anchors — zero new JavaScript.
+- **Story Finder sidebars restored** — Removed fullscreen override so the admin sidebar (and internal composer sidebar) is visible again.
+
+### Added
+- **Deprecation banners** — Red banner on admin Channels, Content Bundles, and X Threads (index + show) asking for feedback by Friday April 17th before removal.
+
+### Removed
+- **Team admin UI** — Deleted `admin/team_members` controller, views, and routes. `TeamMember` model retained for public `/team` page.
+
+### Fixed
+- **structure.sql FK drift** — Synced `event_waitlist_entries` foreign key constraints (event_id → events, user_id → users) that were missing from committed structure.sql.
+
 ## [1.29.16.0] - 2026-04-13
 
 ### Added

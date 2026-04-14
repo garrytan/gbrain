@@ -2,24 +2,20 @@ import { test, expect } from '@playwright/test';
 import { signInAsAdmin } from './helpers/auth';
 
 test.describe('Story Finder layout', () => {
-  test('renders fullscreen with Back to Admin bar and no sidebar', async ({ page }) => {
+  test('renders with admin sidebar and no fullscreen bar', async ({ page }) => {
     await signInAsAdmin(page);
     await page.goto('/admin/story_finder');
 
-    // Fullscreen back bar should be visible
-    const backLink = page.locator('.admin-fullscreen-bar a', { hasText: 'Back to Admin' });
-    await expect(backLink).toBeVisible({ timeout: 10000 });
+    // Admin sidebar should be present (fullscreen override was removed)
+    await expect(page.locator('aside.admin-sidebar').first()).toBeVisible({ timeout: 10000 });
 
-    // Page title in the bar
-    await expect(page.locator('.admin-fullscreen-bar .page-title')).toHaveText('Story Finder');
-
-    // Admin sidebar should NOT be present
-    await expect(page.locator('aside.admin-sidebar')).toHaveCount(0);
+    // Fullscreen back bar should NOT render
+    await expect(page.locator('.admin-fullscreen-bar')).toHaveCount(0);
   });
 
   test('fullscreen scrollable flag sets overflow auto on main', async ({ page }) => {
     await signInAsAdmin(page);
-    await page.goto('/admin/story_finder');
+    await page.goto('/admin/civic_alerts');
 
     const main = page.locator('main.admin-main');
     await expect(main).toBeVisible({ timeout: 10000 });

@@ -6009,6 +6009,11 @@ ALTER TABLE ONLY public.tweet_links
 ALTER TABLE ONLY public.races
     ADD CONSTRAINT fk_rails_899b7797c6 FOREIGN KEY (office_id) REFERENCES public.offices(id);
 
+-- Name: event_waitlist_entries fk_rails_8a4f379f66; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.event_waitlist_entries
+    ADD CONSTRAINT fk_rails_8a4f379f66 FOREIGN KEY (event_id) REFERENCES public.events(id);
+
 -- Name: content_bundle_items fk_rails_8b1ab78546; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.content_bundle_items
@@ -6243,6 +6248,11 @@ ALTER TABLE ONLY public.action_group_topic_votes
 
 ALTER TABLE ONLY public.user_deletions
     ADD CONSTRAINT fk_rails_b4cab9ef72 FOREIGN KEY (deleted_by_id) REFERENCES public.users(id);
+
+-- Name: event_waitlist_entries fk_rails_b616cd5997; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.event_waitlist_entries
+    ADD CONSTRAINT fk_rails_b616cd5997 FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 -- Name: meeting_agenda_items fk_rails_ba8b0bfedb; Type: FK CONSTRAINT
 

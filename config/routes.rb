@@ -528,7 +528,6 @@ Rails.application.routes.draw do
         post :simulate_reply
       end
     end
-    resources :team_members
     resources :content_sources, only: %i[index show destroy] do
       collection do
         post :sync_blog_posts
@@ -685,7 +684,7 @@ Rails.application.routes.draw do
         post :ingest_url
       end
     end
-    resources :takedowns, only: [:index, :destroy]
+    resources :takedowns, only: [:destroy]
     resources :action_groups do
       resources :topics, controller: "action_group_topics", only: [:destroy]
       collection do

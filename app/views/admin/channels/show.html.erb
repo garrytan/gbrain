@@ -1,6 +1,7 @@
 <%= render "admin/shared/story_finder_styles" %>
 
 <div class="admin-panel min-h-screen p-4 md:p-6">
+  <%= render "admin/shared/deprecation_banner" %>
   <%# ─── Header ─── %>
   <div class="flex items-center gap-4 mb-1">
     <%= link_to "← Channels", admin_channels_path, class: "link text-sm" %>
