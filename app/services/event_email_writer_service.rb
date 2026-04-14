@@ -132,6 +132,8 @@ class EventEmailWriterService
     subject, body = case @run.email_type
     when "waitlist_invite"
       build_waitlist_invite_static(first_name, event_name, event_date)
+    when "static_content"
+      build_static_content(first_name, event_name, event_date, location)
     else
       [
         "Save the date: #{event_name}",
@@ -150,14 +152,43 @@ class EventEmailWriterService
     @user_email
   end
 
+  # Static content: admin authored subject + body on the EventEmailRun, with
+  # {{token}} placeholders replaced per-recipient. No LLM, no prompt builder.
+  # Keep the token list in sync with EventEmailRun::STATIC_CONTENT_TOKENS.
+  #
+  # Nameless users get "Hi" as the first_name substitution rather than the
+  # generic "there" fallback that apply_static_fallback passes in. A typical
+  # admin template starts with "{{first_name},\n\n..." — substituting "Hi"
+  # produces a natural "Hi," greeting instead of the robotic "there,".
+  # Matches the greeting pattern in build_waitlist_invite_static.
+  def build_static_content(first_name, event_name, event_date, event_location)
+    first_name_token = first_name.present? && first_name != "there" ? first_name : "Hi"
+    tokens = {
+      "first_name" => first_name_token,
+      "event_name" => event_name.to_s,
+      "event_date" => event_date.to_s,
+      "event_location" => event_location.to_s
+    }
+    [
+      interpolate_tokens(@run.static_subject.to_s, tokens),
+      interpolate_tokens(@run.static_body.to_s, tokens)
+    ]
+  end
+
+  def interpolate_tokens(text, tokens)
+    text.gsub(/\{\{(\w+)\}\}/) { |match| tokens.fetch($1, match) }
+  end
+
   def build_waitlist_invite_static(first_name, event_name, event_date)
     subject = "Join the Waitlist - #{event_name}"
     greeting = first_name.present? && first_name != "there" ? "#{first_name}," : "Hi,"
 
+    date_phrase = event_date.present? ? "on #{event_date}" : "soon"
+
     shared_body = [
       greeting,
       "",
-      "Tickets for our April 27th fireside chat with Garry Tan, Mayor Daniel Lurie, and SF Democratic Party Chair Nancy Tung are being released soon. Join the waitlist now and receive the purchase link on a first come, first served basis.",
+      "Tickets for #{event_name} #{date_phrase} are being released soon. Join the waitlist now and receive the purchase link on a first come, first served basis.",
       "",
       "-Garry\nFounder, garryslist.org"
     ].join("\n")

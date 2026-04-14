@@ -22,7 +22,10 @@ class EventMailerTest < ActionMailer::TestCase
     html_body = email.html_part.body.to_s
 
     assert_match @event.name, html_body
-    assert_match @event.event_date.strftime("%B %d, %Y"), html_body
+    # Event dates render in Pacific Time, not UTC. Use the same zone the
+    # mailer template uses so this test is stable across Time.zone defaults.
+    expected_date = @event.event_date.in_time_zone(Event::TIMEZONE).strftime("%B %d, %Y")
+    assert_match expected_date, html_body
     assert_match @user.name.split.first, html_body
   end
 
@@ -437,5 +440,64 @@ class EventMailerTest < ActionMailer::TestCase
     email = EventMailer.ai_event_email(user_email)
 
     assert email["List-Unsubscribe"].present?, "Waitlist invite should have List-Unsubscribe header"
+  end
+
+  # ─── Static Content ──────────────────────────────────
+
+  def create_static_content_email(user:, subject: "Tickets live", body: "Tickets are live.\nhttps://secure.actblue.com/donate/test\n\n-Garry")
+    run = EventEmailRun.create!(
+      event: @event,
+      email_type: "static_content",
+      status: "ready_for_review",
+      static_subject: subject,
+      static_body: body,
+      total_count: 1,
+      generated_count: 1,
+      triggered_by: "manual",
+      generation_started_at: 2.hours.ago
+    )
+
+    UserEmail.create!(
+      event_email_run: run,
+      user: user,
+      email_type: "event_static_content",
+      status: "approved",
+      generated_subject: subject,
+      generated_body: body
+    )
+  end
+
+  test "ai_event_email static_content includes List-Unsubscribe header (CAN-SPAM)" do
+    user_email = create_static_content_email(user: @user)
+    email = EventMailer.ai_event_email(user_email)
+
+    assert email["List-Unsubscribe"].present?, "Static content must have List-Unsubscribe header for CAN-SPAM compliance"
+    assert_includes email["List-Unsubscribe"].value, "/unsubscribe/one_click/"
+  end
+
+  test "ai_event_email static_content renders no CTA button" do
+    user_email = create_static_content_email(user: @user)
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+
+    # Admin embeds any call-to-action in the body text itself, so none of the
+    # templated CTAs should render.
+    assert_no_match "Add me to the waitlist", html_body
+    assert_no_match "RSVP Now", html_body
+    assert_no_match "Complete Your Application", html_body
+    assert_no_match "Get Tickets", html_body
+  end
+
+  test "ai_event_email static_content renders the admin-authored body verbatim" do
+    user_email = create_static_content_email(
+      user: @user,
+      subject: "Announce",
+      body: "Hello,\n\nAnnouncement text.\n\n-Garry"
+    )
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+
+    assert_equal "Announce", email.subject
+    assert_includes html_body, "Announcement text."
   end
 end

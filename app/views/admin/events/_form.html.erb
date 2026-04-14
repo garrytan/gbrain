@@ -77,15 +77,16 @@
       <%= form.text_area :description, rows: 4, class: "form-input", placeholder: "Event description..." %>
     </div>
 
+    <% event_pt = event.event_date&.in_time_zone(Event::TIMEZONE) %>
     <div style="margin-bottom: 16px;">
       <label class="form-label">Date</label>
-      <%= form.date_field :event_date_date, class: "form-input", value: event.event_date&.to_date %>
+      <%= form.date_field :event_date_date, class: "form-input", value: event_pt&.to_date %>
     </div>
 
     <div style="margin-bottom: 16px;">
       <label class="form-label">Time (optional)</label>
-      <%= form.time_field :event_time, class: "form-input", value: (event.event_date && !event.time_tbd ? event.event_date.strftime("%H:%M") : nil) %>
-      <p class="form-hint">Leave blank if time is not yet confirmed (save-the-date)</p>
+      <%= form.time_field :event_time, class: "form-input", value: (event_pt && !event.time_tbd ? event_pt.strftime("%H:%M") : nil) %>
+      <p class="form-hint">Time is in Pacific Time. Leave blank if not yet confirmed (save-the-date)</p>
     </div>
 
     <div style="margin-bottom: 16px;">

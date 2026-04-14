@@ -75,15 +75,39 @@ class EventTest < ActiveSupport::TestCase
   end
 
   test "formatted_date omits time when time_tbd" do
-    @event.event_date = Time.zone.parse("2026-04-27 00:00")
+    @event.event_date = ActiveSupport::TimeZone[Event::TIMEZONE].parse("2026-04-27 00:00")
     @event.time_tbd = true
     assert_equal "Monday, April 27, 2026", @event.formatted_date
   end
 
   test "formatted_date includes time when not time_tbd" do
-    @event.event_date = Time.zone.parse("2026-04-27 18:30")
+    @event.event_date = ActiveSupport::TimeZone[Event::TIMEZONE].parse("2026-04-27 18:30")
     @event.time_tbd = false
     assert_equal "Monday, April 27, 2026 at 6:30 PM", @event.formatted_date
+  end
+
+  test "formatted_date renders in Pacific Time regardless of app Time.zone" do
+    # Store a UTC timestamp that represents midnight Pacific on April 27.
+    # 00:00 PDT = 07:00 UTC.
+    @event.event_date = Time.utc(2026, 4, 27, 7, 0, 0)
+    @event.time_tbd = true
+
+    Time.use_zone("UTC") do
+      assert_equal "Monday, April 27, 2026", @event.formatted_date
+    end
+    Time.use_zone("Eastern Time (US & Canada)") do
+      assert_equal "Monday, April 27, 2026", @event.formatted_date
+    end
+  end
+
+  test "formatted_date with time renders in Pacific Time regardless of app Time.zone" do
+    # 6:30 PM PDT on April 27 = 01:30 UTC on April 28.
+    @event.event_date = Time.utc(2026, 4, 28, 1, 30, 0)
+    @event.time_tbd = false
+
+    Time.use_zone("UTC") do
+      assert_equal "Monday, April 27, 2026 at 6:30 PM", @event.formatted_date
+    end
   end
 
   # ─── has_confirmed_time? ──────────────────────────────────
@@ -151,15 +175,23 @@ class EventTest < ActiveSupport::TestCase
   end
 
   # ─── Virtual attribute date/time combining ────────────────
+  #
+  # These tests verify that admin input is interpreted as Pacific Time.
+  # If the admin enters "2026-04-27 at 18:30", the stored moment should
+  # represent 6:30 PM in Los Angeles, NOT 6:30 PM UTC.
 
-  test "virtual attrs combine date and time into event_date" do
+  test "virtual attrs combine date and time into event_date in Pacific Time" do
     event = Event.new(name: "Test")
     event.event_date_date = "2026-04-27"
     event.event_time = "18:30"
     event.valid?
     assert_equal false, event.time_tbd
-    assert_equal 18, event.event_date.hour
-    assert_equal 30, event.event_date.min
+    pt = event.event_date.in_time_zone(Event::TIMEZONE)
+    assert_equal 2026, pt.year
+    assert_equal 4, pt.month
+    assert_equal 27, pt.day
+    assert_equal 18, pt.hour
+    assert_equal 30, pt.min
   end
 
   test "virtual attrs set time_tbd when time is blank" do
@@ -168,15 +200,37 @@ class EventTest < ActiveSupport::TestCase
     event.event_time = ""
     event.valid?
     assert_equal true, event.time_tbd
-    assert_equal 0, event.event_date.hour
+    pt = event.event_date.in_time_zone(Event::TIMEZONE)
+    assert_equal 27, pt.day
+    assert_equal 0, pt.hour
   end
 
   test "editing TBD event to add time flips time_tbd to false" do
-    event = Event.create!(name: "Flip Test", event_date: Time.zone.parse("2026-04-27 00:00"), time_tbd: true)
+    event = Event.create!(
+      name: "Flip Test",
+      event_date: ActiveSupport::TimeZone[Event::TIMEZONE].parse("2026-04-27 00:00"),
+      time_tbd: true
+    )
     event.event_date_date = "2026-04-27"
     event.event_time = "19:00"
     event.valid?
     assert_equal false, event.time_tbd
-    assert_equal 19, event.event_date.hour
+    assert_equal 19, event.event_date.in_time_zone(Event::TIMEZONE).hour
+  end
+
+  test "round-trip: admin enters Pacific wall clock, formatted_date reads it back unchanged" do
+    event = Event.new(name: "Round Trip")
+    event.event_date_date = "2026-04-27"
+    event.event_time = "18:30"
+    event.valid?
+    assert_equal "Monday, April 27, 2026 at 6:30 PM", event.formatted_date
+  end
+
+  test "round-trip TBD: admin enters date only, formatted_date reads date back unchanged" do
+    event = Event.new(name: "Round Trip TBD")
+    event.event_date_date = "2026-04-27"
+    event.event_time = ""
+    event.valid?
+    assert_equal "Monday, April 27, 2026", event.formatted_date
   end
 end

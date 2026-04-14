@@ -424,9 +424,11 @@ class EventEmailWriterServiceTest < ActiveSupport::TestCase
     email.reload
     assert_equal "generated", email.status
     assert_includes email.generated_subject, "Join the Waitlist"
-    assert_includes email.generated_body, "April 27th fireside chat"
-    assert_includes email.generated_body, "Mayor Daniel Lurie"
+    assert_includes email.generated_body, @event.name
+    assert_includes email.generated_body, "waitlist"
     assert_includes email.generated_body, "-Garry"
+    # Regression: must not contain the previously-hardcoded literal date.
+    refute_includes email.generated_body, "April 27th"
   end
 
   test "waitlist_invite generates non-member draft copy" do
@@ -438,8 +440,28 @@ class EventEmailWriterServiceTest < ActiveSupport::TestCase
     email.reload
     assert_equal "generated", email.status
     assert_includes email.generated_subject, "Join the Waitlist"
-    assert_includes email.generated_body, "April 27th fireside chat"
+    assert_includes email.generated_body, @event.name
     assert_includes email.generated_body, "-Garry"
+    refute_includes email.generated_body, "April 27th"
+  end
+
+  test "waitlist_invite body uses the event's formatted date, not a hardcoded string" do
+    # Set the event to a date far from April 27 and assert the body reflects it.
+    # This is the regression test for the PR #404/472/... pattern of hardcoded strings.
+    @event.update!(
+      name: "Future Chat",
+      event_date: ActiveSupport::TimeZone[Event::TIMEZONE].parse("2027-09-15 00:00"),
+      time_tbd: true
+    )
+    email = create_waitlist_email(membership_status: "active")
+
+    EventEmailWriterService.new(email).generate!
+    email.reload
+
+    assert_includes email.generated_body, "Future Chat"
+    assert_includes email.generated_body, "September 15, 2027"
+    refute_includes email.generated_body, "April 27th"
+    refute_includes email.generated_body, "Mayor Daniel Lurie"
   end
 
   test "waitlist_invite handles approved membership same as active" do
@@ -469,5 +491,112 @@ class EventEmailWriterServiceTest < ActiveSupport::TestCase
 
     assert_match(/\AHi,/, email.generated_body)
     refute_includes email.generated_body, "there,"
+  end
+
+  # ─── Static Content ────────────────────────────────────
+
+  def create_static_content_email(subject:, body:, user: nil)
+    user ||= @user
+    run = EventEmailRun.create!(
+      event: @event,
+      email_type: "static_content",
+      status: "generating",
+      static_subject: subject,
+      static_body: body,
+      total_count: 1,
+      generation_started_at: Time.current
+    )
+    UserEmail.create!(
+      event_email_run: run,
+      user: user,
+      email_type: "event_static_content",
+      status: "pending",
+      user_context: { "use_static" => true }
+    )
+  end
+
+  test "static_content interpolates all supported tokens without calling LLM" do
+    @event.update!(
+      name: "Lurie Fireside",
+      location: "The Pearl, SF",
+      event_date: ActiveSupport::TimeZone[Event::TIMEZONE].parse("2026-04-27 00:00"),
+      time_tbd: true
+    )
+
+    EventEmailContextBuilder.expects(:build).never
+    EventEmailWriterService.any_instance.expects(:call_email_llm).never
+
+    email = create_static_content_email(
+      subject: "Tickets for {{event_name}}",
+      body: "{{first_name}}, tickets for {{event_name}} on {{event_date}} at {{event_location}} are live. https://secure.actblue.com/donate/lurie -Garry"
+    )
+
+    EventEmailWriterService.new(email).generate!
+    email.reload
+
+    assert_equal "generated", email.status
+    assert_equal "Tickets for Lurie Fireside", email.generated_subject
+    assert_includes email.generated_body, "Verified,"  # first_name from fixture
+    assert_includes email.generated_body, "Lurie Fireside"
+    assert_includes email.generated_body, "Monday, April 27, 2026"
+    assert_includes email.generated_body, "The Pearl, SF"
+    assert_includes email.generated_body, "https://secure.actblue.com/donate/lurie"
+  end
+
+  test "static_content without any tokens renders verbatim" do
+    email = create_static_content_email(
+      subject: "Announcement",
+      body: "Hello everyone,\n\nNo tokens here.\n\n-Garry"
+    )
+
+    EventEmailWriterService.new(email).generate!
+    email.reload
+
+    assert_equal "Announcement", email.generated_subject
+    assert_equal "Hello everyone,\n\nNo tokens here.\n\n-Garry", email.generated_body
+  end
+
+  test "static_content with nameless user substitutes 'Hi' for first_name" do
+    # Nameless users would otherwise get the generic "there" upstream fallback.
+    # For static content, "there," as a greeting reads as robotic; swap to "Hi,"
+    # to match the waitlist invite's greeting pattern.
+    nameless_user = User.create!(email_address: "noname_sc@example.com", password: "password123")
+    email = create_static_content_email(
+      subject: "Announce",
+      body: "{{first_name}}, welcome.",
+      user: nameless_user
+    )
+
+    EventEmailWriterService.new(email).generate!
+    email.reload
+
+    assert_equal "Hi, welcome.", email.generated_body
+    refute_includes email.generated_body, "there"
+  end
+
+  test "static_content preserves unknown tokens unchanged" do
+    email = create_static_content_email(
+      subject: "Hi",
+      body: "Hello {{first_name}}, this {{unknown_token}} stays."
+    )
+
+    EventEmailWriterService.new(email).generate!
+    email.reload
+
+    assert_includes email.generated_body, "{{unknown_token}}"
+    assert_includes email.generated_body, "Verified"
+  end
+
+  test "static_content repeated tokens all interpolate" do
+    email = create_static_content_email(
+      subject: "{{first_name}} and {{first_name}}",
+      body: "{{first_name}} {{first_name}} {{first_name}}"
+    )
+
+    EventEmailWriterService.new(email).generate!
+    email.reload
+
+    assert_equal "Verified and Verified", email.generated_subject
+    assert_equal "Verified Verified Verified", email.generated_body
   end
 end

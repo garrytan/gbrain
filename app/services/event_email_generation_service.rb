@@ -6,11 +6,16 @@ class EventEmailGenerationService
   # Generate a batch of AI event emails.
   # Creates an EventEmailRun, finds eligible users, bulk-inserts UserEmail records,
   # and fans out EventEmailGenerationJob per email.
-  def generate!(event, email_type:, audience: "all", special_instructions: nil, triggered_by: "manual", limit: nil)
+  def generate!(event, email_type:, audience: "all", special_instructions: nil, triggered_by: "manual", limit: nil, static_subject: nil, static_body: nil)
     log "[EventEmailGenerationService].generate! - event=#{event.name} type=#{email_type} audience=#{audience} limit=#{limit || 'none'}"
 
     cutoff = event.time_tbd ? event.event_date.end_of_day : event.event_date
     raise "This event has already occurred. Emails cannot be generated for past events." if event.event_date.present? && cutoff < Time.current
+
+    if email_type == "static_content"
+      raise "Static content requires a subject." if static_subject.blank?
+      raise "Static content requires a body." if static_body.blank?
+    end
 
     users = eligible_users(event, email_type, audience: audience)
     users = users.first(limit.to_i) if limit.present? && limit.to_i > 0
@@ -19,6 +24,8 @@ class EventEmailGenerationService
     if users.empty?
       if email_type == "save_the_date"
         raise "No eligible users for Save the Date. All users may have already received this email."
+      elsif email_type == "static_content"
+        raise "No eligible users for Static Content. Adjust the audience or invite users first."
       elsif event.event_invitations.none?
         raise "No users have been invited to this event yet. Invite users first, then generate emails."
       else
@@ -32,13 +39,16 @@ class EventEmailGenerationService
       audience: audience,
       status: "generating",
       special_instructions: special_instructions,
+      static_subject: static_subject,
+      static_body: static_body,
       triggered_by: triggered_by,
       total_count: users.size,
       generation_started_at: Time.current
     )
 
     # Bulk insert UserEmail records with dual FK (event_email_run + event_invitation)
-    invitations_by_user_id = email_type.in?(%w[save_the_date waitlist_invite]) ? {} : event.event_invitations.index_by(&:user_id)
+    audience_only_types = %w[save_the_date waitlist_invite static_content]
+    invitations_by_user_id = email_type.in?(audience_only_types) ? {} : event.event_invitations.index_by(&:user_id)
     now = Time.current
     attrs = users.map do |user|
       invitation = invitations_by_user_id[user.id]
@@ -76,11 +86,12 @@ class EventEmailGenerationService
 
   private
 
-  # Pre-tag emails that skip LLM: waitlist_invite (always static) and
-  # save_the_date thin profiles (no essay data for personalization).
+  # Pre-tag emails that skip LLM: waitlist_invite (always static),
+  # static_content (admin-authored verbatim), and save_the_date thin profiles
+  # (no essay data for personalization).
   def static_user_context(user, email_type)
-    # Waitlist invites are always static — no LLM personalization
-    return { "use_static" => true } if email_type == "waitlist_invite"
+    # Waitlist invites and static content are always static — no LLM personalization
+    return { "use_static" => true } if email_type.in?(%w[waitlist_invite static_content])
 
     return {} unless email_type == "save_the_date"
 
@@ -193,6 +204,30 @@ class EventEmailGenerationService
         scope.where(memberships: { status: %w[active approved] })
       when "non_members_only"
         scope.where(memberships: { status: "draft" })
+      else
+        scope
+      end
+
+    when "static_content"
+      # Static content emails can be re-sent to the same user across runs
+      # (different announcements over time), so we don't exclude previously
+      # sent recipients. Audience filter is the only gate.
+      scope = User.real.not_blocked
+        .left_joins(:membership)
+        .where.not(memberships: { status: %w[rejected expired] })
+        .or(User.real.not_blocked.left_joins(:membership).where(memberships: { id: nil }))
+        .includes(:membership)
+        .where.not(email_address: [nil, ""])
+        .where(member_of_press: false)
+
+      bounced = EmailEvent.bounced.select(:email_address).distinct
+      scope = scope.where.not(email_address: bounced)
+
+      case audience
+      when "members_only"
+        scope.where(memberships: { status: %w[active approved] })
+      when "non_members_only"
+        scope.where(memberships: { status: %w[draft applied] })
       else
         scope
       end

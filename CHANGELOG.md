@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.16.0] - 2026-04-13
+
+### Added
+- **Static content email type** — New `EventEmailRun` email type `static_content` where the admin writes a subject + body once and every recipient gets the same copy verbatim with per-recipient `{{first_name}}`, `{{event_name}}`, `{{event_date}}`, `{{event_location}}` substitution. No LLM, no prompt builder. First use case: ActBlue ticket invites for events where the body is a paragraph plus a donation URL. CAN-SPAM unsubscribe footer wired up via the mailer; no CTA button renders since the admin embeds any link directly in the body. Length caps enforced (subject ≤200, body ≤20k). Nameless users get "Hi" instead of "there" as the greeting fallback.
+- **Event timezone localization** — Event model now parses admin input and renders dates in Pacific Time via `Event::TIMEZONE`. Fixes the admin UI off-by-one (stored UTC midnight displayed as the previous day in PDT).
+
+### Fixed
+- **Event date off-by-one in admin UI** — Caused by storing admin-entered calendar dates as UTC under the app's default `Time.zone = UTC`. Data migration `ReinterpretEventDatesAsPacificTime` shifts existing event rows so their stored UTC moments match the authorial PT wall clock. `formatted_date` now renders via `in_time_zone(Event::TIMEZONE)` so it's stable regardless of the app's global `Time.zone`.
+- **Hardcoded "April 27th" in waitlist invite body** — `build_waitlist_invite_static` baked a literal date into the email, making the waitlist path unreusable for future events. Now uses `@event.name` + `@event.formatted_date` dynamically, with a regression test.
+
 ## [1.29.15.0] - 2026-04-13
 
 ### Added

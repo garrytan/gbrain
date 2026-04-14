@@ -29,8 +29,57 @@ class EventEmailRunTest < ActiveSupport::TestCase
     run = event_email_runs(:generating_event_run)
     EventEmailRun::EMAIL_TYPES.each do |type|
       run.email_type = type
-      assert run.valid?, "Expected #{type} to be valid"
+      # static_content has additional presence validations on subject + body
+      run.static_subject = "Test subject" if type == "static_content"
+      run.static_body = "Test body" if type == "static_content"
+      assert run.valid?, "Expected #{type} to be valid: #{run.errors.full_messages.join(', ')}"
     end
+  end
+
+  # ─── Static Content ─────────────────────────────────────
+
+  test "static_content requires static_subject and static_body" do
+    run = event_email_runs(:generating_event_run)
+    run.email_type = "static_content"
+    run.static_subject = nil
+    run.static_body = nil
+    refute run.valid?
+    assert_includes run.errors[:static_subject], "can't be blank"
+    assert_includes run.errors[:static_body], "can't be blank"
+  end
+
+  test "static_content? helper" do
+    run = event_email_runs(:generating_event_run)
+    run.email_type = "static_content"
+    assert run.static_content?
+    run.email_type = "save_the_date"
+    refute run.static_content?
+  end
+
+  test "static_content caps subject length at STATIC_SUBJECT_MAX" do
+    run = event_email_runs(:generating_event_run)
+    run.email_type = "static_content"
+    run.static_body = "ok"
+    run.static_subject = "x" * (EventEmailRun::STATIC_SUBJECT_MAX + 1)
+    refute run.valid?
+    assert_includes run.errors[:static_subject].join, "too long"
+  end
+
+  test "static_content caps body length at STATIC_BODY_MAX" do
+    run = event_email_runs(:generating_event_run)
+    run.email_type = "static_content"
+    run.static_subject = "ok"
+    run.static_body = "x" * (EventEmailRun::STATIC_BODY_MAX + 1)
+    refute run.valid?
+    assert_includes run.errors[:static_body].join, "too long"
+  end
+
+  test "static_content accepts subject and body at the maximum length" do
+    run = event_email_runs(:generating_event_run)
+    run.email_type = "static_content"
+    run.static_subject = "x" * EventEmailRun::STATIC_SUBJECT_MAX
+    run.static_body = "x" * EventEmailRun::STATIC_BODY_MAX
+    assert run.valid?, "Expected run at maximum lengths to be valid: #{run.errors.full_messages.join(', ')}"
   end
 
   # ─── Associations ────────────────────────────────────────

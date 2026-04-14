@@ -69,7 +69,10 @@ class EventEmailContextBuilderTest < ActiveSupport::TestCase
   end
 
   test "formats date without time when event time_tbd is true" do
-    @event.update!(time_tbd: true, event_date: Time.zone.parse("2026-04-27 00:00"))
+    @event.update!(
+      time_tbd: true,
+      event_date: ActiveSupport::TimeZone[Event::TIMEZONE].parse("2026-04-27 00:00")
+    )
     result = EventEmailContextBuilder.build(@user, @event, @email_type)
     assert_equal "Monday, April 27, 2026", result[:event_date]
   end

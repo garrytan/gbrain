@@ -40,6 +40,8 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
       email_type: "initial_invite",
       audience: "all",
       special_instructions: "Be friendly",
+      static_subject: nil,
+      static_body: nil,
       triggered_by: "manual",
       limit: nil
     ).returns(mock_run)
@@ -98,6 +100,63 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
     data = JSON.parse(response.body)
     assert_equal "Past event", data["error"]
+  end
+
+  # ─── Create (Static Content) ────────────────────────────
+
+  test "create passes static_subject and static_body for static_content" do
+    mock_run = EventEmailRun.create!(
+      event: @event,
+      email_type: "static_content",
+      status: "generating",
+      static_subject: "Tickets live for {{event_name}}",
+      static_body: "{{first_name}}, tickets are live.",
+      total_count: 10,
+      triggered_by: "manual",
+      generation_started_at: Time.current
+    )
+    @mock_gen_service.expects(:generate!).with(
+      @event,
+      email_type: "static_content",
+      audience: "all",
+      special_instructions: nil,
+      static_subject: "Tickets live for {{event_name}}",
+      static_body: "{{first_name}}, tickets are live.",
+      triggered_by: "manual",
+      limit: nil
+    ).returns(mock_run)
+
+    post admin_event_email_runs_path(@event), params: {
+      email_type: "static_content",
+      static_subject: "Tickets live for {{event_name}}",
+      static_body: "{{first_name}}, tickets are live."
+    }
+
+    assert_redirected_to admin_event_email_run_path(@event, mock_run)
+  end
+
+  test "create rejects static_content without subject" do
+    @mock_gen_service.expects(:generate!).never
+
+    post admin_event_email_runs_path(@event), params: {
+      email_type: "static_content",
+      static_body: "body only"
+    }
+
+    assert_redirected_to admin_email_runs_path(type: "event_email", event_id: @event.id)
+    assert_match(/Subject is required/, flash[:alert])
+  end
+
+  test "create rejects static_content without body" do
+    @mock_gen_service.expects(:generate!).never
+
+    post admin_event_email_runs_path(@event), params: {
+      email_type: "static_content",
+      static_subject: "subject only"
+    }
+
+    assert_redirected_to admin_email_runs_path(type: "event_email", event_id: @event.id)
+    assert_match(/Body is required/, flash[:alert])
   end
 
   # ─── Show ──────────────────────────────────────────────

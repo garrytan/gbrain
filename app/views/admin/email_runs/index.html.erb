@@ -371,6 +371,7 @@
           <select name="email_type" id="event-email-type-select" data-email-type-select style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
             <option value="save_the_date" selected>Save the Date</option>
             <option value="waitlist_invite">Waitlist Invite</option>
+            <option value="static_content">Static Content (write once, send verbatim)</option>
             <option value="initial_invite" disabled>Initial Invite (requires time & venue)</option>
             <option value="follow_up" disabled>Follow-up (requires time & venue)</option>
             <option value="you_should_meet" disabled>You Should Meet (requires time & venue)</option>
@@ -390,6 +391,19 @@
         <div id="event-special-instructions" style="margin-bottom: 12px;">
           <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Special Instructions (optional)</label>
           <textarea name="special_instructions" rows="3" placeholder="Extra context for the AI" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; resize: vertical; background: white;"></textarea>
+        </div>
+        <div id="event-static-content-fields" style="display: none; margin-bottom: 12px;">
+          <div style="margin-bottom: 12px;">
+            <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Subject</label>
+            <input type="text" name="static_subject" placeholder="e.g. Tickets are live for {{event_name}}" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; background: white;">
+          </div>
+          <div style="margin-bottom: 6px;">
+            <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Body</label>
+            <textarea name="static_body" rows="10" placeholder="{{first_name}},&#10;&#10;Tickets for {{event_name}} on {{event_date}} are now live:&#10;https://secure.actblue.com/donate/your-form&#10;&#10;-Garry" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; resize: vertical; background: white; font-family: inherit;"></textarea>
+          </div>
+          <p style="font-size: 12px; color: var(--color-hills); margin: 0;">
+            Tokens: <code>{{first_name}}</code>, <code>{{event_name}}</code>, <code>{{event_date}}</code>, <code>{{event_location}}</code>. Paste URLs directly into the body (ActBlue, external links). Only <code>garryslist.org</code> URLs are click-tracked.
+          </p>
         </div>
         <div id="event-limit-toggle" style="margin-bottom: 16px;" data-controller="limit-toggle">
           <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 6px;">
@@ -496,12 +510,16 @@
   // Email type change — toggle audience, special instructions, limit visibility
   var specialInstructions = document.getElementById('event-special-instructions');
   var limitToggle = document.getElementById('event-limit-toggle');
+  var staticContentFields = document.getElementById('event-static-content-fields');
   function updateEventEmailForm() {
-    var isWaitlist = emailTypeSelect.value === 'waitlist_invite';
-    var showAudience = ['save_the_date', 'waitlist_invite'].indexOf(emailTypeSelect.value) >= 0;
+    var type = emailTypeSelect.value;
+    var isWaitlist = type === 'waitlist_invite';
+    var isStatic = type === 'static_content';
+    var showAudience = ['save_the_date', 'waitlist_invite', 'static_content'].indexOf(type) >= 0;
     audienceSelector.style.display = showAudience ? 'block' : 'none';
-    if (specialInstructions) specialInstructions.style.display = isWaitlist ? 'none' : 'block';
+    if (specialInstructions) specialInstructions.style.display = (isWaitlist || isStatic) ? 'none' : 'block';
     if (limitToggle) limitToggle.style.display = isWaitlist ? 'none' : 'block';
+    if (staticContentFields) staticContentFields.style.display = isStatic ? 'block' : 'none';
   }
   if (emailTypeSelect) {
     emailTypeSelect.addEventListener('change', updateEventEmailForm);

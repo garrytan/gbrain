@@ -59,6 +59,12 @@ class EventMailer < ApplicationMailer
       end
     end
 
+    # Static Content: admin-authored body, no CTA button, unsubscribe required.
+    # The admin embeds any links (e.g. ActBlue) directly in the body text.
+    if @email_type == "event_static_content"
+      @unsubscribe_token = generate_unsubscribe_token(@user, "event")
+    end
+
     # YSM emails use a hybrid template: AI intro + structured group/member sections
     template = if @email_type == "event_you_should_meet"
       load_meeting_group_data

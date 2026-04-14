@@ -71,8 +71,8 @@ class UserEmail < ApplicationRecord
   self.table_name = "user_emails"
 
   STATUSES = %w[pending generating generated approved sending sent skipped failed bounced cancelled].freeze
-  EMAIL_TYPES = %w[digest welcome response outreach reminder event_invitation event_initial_invite event_follow_up event_you_should_meet event_save_the_date event_waitlist_invite].freeze
-  EVENT_EMAIL_TYPES = %w[event_initial_invite event_follow_up event_you_should_meet event_save_the_date event_waitlist_invite].freeze
+  EMAIL_TYPES = %w[digest welcome response outreach reminder event_invitation event_initial_invite event_follow_up event_you_should_meet event_save_the_date event_waitlist_invite event_static_content].freeze
+  EVENT_EMAIL_TYPES = %w[event_initial_invite event_follow_up event_you_should_meet event_save_the_date event_waitlist_invite event_static_content].freeze
   FAILED_STAGES = %w[generation sending].freeze
   SIGNOFF_PLACEHOLDER = "{{signoff}}"
 
@@ -88,6 +88,7 @@ class UserEmail < ApplicationRecord
     "event_you_should_meet" => "EventMailer_ai_ysm_email",
     "event_save_the_date" => "EventMailer_ai_event_email",
     "event_waitlist_invite" => "EventMailer_ai_event_email",
+    "event_static_content" => "EventMailer_ai_event_email",
     "outreach" => "UserMailer_outreach",
     "reminder" => "UserMailer_response"
   }.freeze

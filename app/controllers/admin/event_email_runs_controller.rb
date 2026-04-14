@@ -14,6 +14,8 @@ class Admin::EventEmailRunsController < Admin::BaseController
     email_type = params[:email_type]
     special_instructions = params[:special_instructions]
     limit = params[:limit].present? ? params[:limit].to_i : nil
+    static_subject = params[:static_subject].presence
+    static_body = params[:static_body].presence
 
     audience = params[:audience] || "all"
     unless EventEmailRun::AUDIENCES.include?(audience)
@@ -29,11 +31,18 @@ class Admin::EventEmailRunsController < Admin::BaseController
       raise Admin::EventEmailRunsController::EventEmailRunError, "Cannot send #{email_type.titleize} emails without #{missing.join(' and ')}. Update the event details first."
     end
 
+    if email_type == "static_content"
+      raise Admin::EventEmailRunsController::EventEmailRunError, "Subject is required for Static Content." if static_subject.blank?
+      raise Admin::EventEmailRunsController::EventEmailRunError, "Body is required for Static Content." if static_body.blank?
+    end
+
     run = EventEmailGenerationService.new.generate!(
       @event,
       email_type: email_type,
       audience: audience,
       special_instructions: special_instructions,
+      static_subject: static_subject,
+      static_body: static_body,
       triggered_by: "manual",
       limit: limit
     )

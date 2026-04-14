@@ -1178,6 +1178,8 @@ CREATE TABLE public.event_email_runs (
     sent_count integer DEFAULT 0 NOT NULL,
     skipped_count integer DEFAULT 0 NOT NULL,
     special_instructions text,
+    static_body text,
+    static_subject text,
     status character varying DEFAULT 'pending'::character varying NOT NULL,
     total_count integer DEFAULT 0 NOT NULL,
     triggered_by character varying,
@@ -6963,5 +6965,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260408223223')
 ,('20260410165047')
 ,('20260410170000')
+,('20260413213001')
+,('20260413213002')
 ;
 

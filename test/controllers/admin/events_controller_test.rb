@@ -241,19 +241,51 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     end
     event = Event.last
     refute event.time_tbd
-    assert_equal 18, event.event_date.hour
-    assert_equal 30, event.event_date.min
+    # Admin input is interpreted as Pacific Time — assert against the PT wall clock.
+    pt = event.event_date.in_time_zone(Event::TIMEZONE)
+    assert_equal 18, pt.hour
+    assert_equal 30, pt.min
   end
 
   test "update TBD event with time flips time_tbd to false" do
-    @event.update!(time_tbd: true, event_date: Time.zone.parse("2026-04-27 00:00"))
+    @event.update!(
+      time_tbd: true,
+      event_date: ActiveSupport::TimeZone[Event::TIMEZONE].parse("2026-04-27 00:00")
+    )
     patch admin_event_path(@event), params: {
       event: { event_date_date: "2026-04-27", event_time: "19:00" }
     }
     assert_redirected_to admin_event_path(@event)
     @event.reload
     refute @event.time_tbd
-    assert_equal 19, @event.event_date.hour
+    assert_equal 19, @event.event_date.in_time_zone(Event::TIMEZONE).hour
+  end
+
+  test "edit form renders date and time in Pacific Time" do
+    # Event stored as a PT wall clock: March 4, 2026 at 7:00 PM Pacific.
+    # In UTC this is 2026-03-05 03:00 (PST = UTC-8 in March).
+    @event.update!(
+      event_date: ActiveSupport::TimeZone[Event::TIMEZONE].parse("2026-03-04 19:00"),
+      time_tbd: false
+    )
+
+    get edit_admin_event_path(@event)
+    assert_response :success
+    # The form date + time fields must reflect the admin's original PT input,
+    # not the raw UTC representation (which would be "2026-03-05" and "03:00").
+    assert_select "input[name='event[event_date_date]'][value='2026-03-04']"
+    assert_select "input[name='event[event_time]'][value='19:00']"
+  end
+
+  test "edit form for TBD event renders the PT calendar date" do
+    @event.update!(
+      event_date: ActiveSupport::TimeZone[Event::TIMEZONE].parse("2026-04-27 00:00"),
+      time_tbd: true
+    )
+
+    get edit_admin_event_path(@event)
+    assert_response :success
+    assert_select "input[name='event[event_date_date]'][value='2026-04-27']"
   end
 
   test "create with location_confirmed checkbox" do

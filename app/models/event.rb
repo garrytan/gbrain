@@ -26,6 +26,12 @@ class Event < ApplicationRecord
   has_many :event_meeting_emails, dependent: :destroy
   has_many :event_email_runs, dependent: :destroy
 
+  # Events are authored and consumed in Pacific Time. The app's global
+  # Time.zone is UTC, so Event explicitly parses and formats wall clocks in
+  # this zone. Storage is UTC (Rails default) — the zone only governs how
+  # the admin's input strings are interpreted and how dates are displayed.
+  TIMEZONE = "Pacific Time (US & Canada)".freeze
+
   attr_writer :event_date_date, :event_time
 
   validates :name, presence: true, uniqueness: true
@@ -33,15 +39,17 @@ class Event < ApplicationRecord
 
   before_validation :combine_date_and_time
 
-  # Single source of truth for event date display.
+  # Single source of truth for event date display. Always renders in
+  # Pacific Time regardless of the app's global Time.zone.
   # Returns "Monday, April 27, 2026" when time TBD,
   # or "Monday, April 27, 2026 at 6:30 PM" when time is set.
   def formatted_date
     return nil unless event_date
+    pt = event_date.in_time_zone(TIMEZONE)
     if time_tbd
-      event_date.strftime("%A, %B %d, %Y")
+      pt.strftime("%A, %B %d, %Y")
     else
-      event_date.strftime("%A, %B %d, %Y at %-l:%M %p")
+      pt.strftime("%A, %B %d, %Y at %-l:%M %p")
     end
   end
 
@@ -78,11 +86,12 @@ class Event < ApplicationRecord
 
   def combine_date_and_time
     return unless @event_date_date.present?
+    zone = ActiveSupport::TimeZone[TIMEZONE]
     if @event_time.present?
-      self.event_date = Time.zone.parse("#{@event_date_date} #{@event_time}")
+      self.event_date = zone.parse("#{@event_date_date} #{@event_time}")
       self.time_tbd = false
     else
-      self.event_date = Time.zone.parse("#{@event_date_date} 00:00")
+      self.event_date = zone.parse("#{@event_date_date} 00:00")
       self.time_tbd = true
     end
   end
