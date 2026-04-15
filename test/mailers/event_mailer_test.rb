@@ -264,6 +264,144 @@ class EventMailerTest < ActionMailer::TestCase
     assert_equal "Join us at Launch Party", email.subject
   end
 
+  # ─── Ticketed (ActBlue) ──────────────────────────────
+
+  test "ai_event_email ticketed initial_invite renders raw ActBlue link and no RSVP button" do
+    @event.update!(
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/lurie-fireside-chat"
+    )
+
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ready_event_run),
+      user: users(:verified_user),
+      email_type: "event_initial_invite",
+      status: "approved",
+      generated_subject: "Fireside chat with Mayor Lurie",
+      generated_body: "Hi there - you should come.\n\n-Garry\nFounder, garryslist.org"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+    text_body = email.text_part.body.to_s
+
+    assert_match "https://secure.actblue.com/donate/lurie-fireside-chat", html_body
+    assert_match "Tickets:", html_body
+    assert_no_match "RSVP Now", html_body
+    assert_no_match %r{/rsvp/}, html_body
+
+    assert_match "Tickets: https://secure.actblue.com/donate/lurie-fireside-chat", text_body
+    assert_no_match %r{/rsvp/}, text_body
+  end
+
+  test "ai_event_email ticketed follow_up renders raw ActBlue link and no RSVP button" do
+    @event.update!(
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/lurie-fireside-chat"
+    )
+
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ready_event_run),
+      user: users(:verified_user),
+      email_type: "event_follow_up",
+      status: "approved",
+      generated_subject: "Reminder: fireside chat",
+      generated_body: "Quick reminder.\n\n-Garry"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+    text_body = email.text_part.body.to_s
+
+    assert_match "https://secure.actblue.com/donate/lurie-fireside-chat", html_body
+    assert_no_match "RSVP Now", html_body
+    assert_no_match %r{/rsvp/}, html_body
+
+    assert_match "Tickets: https://secure.actblue.com/donate/lurie-fireside-chat", text_body
+    assert_no_match %r{/rsvp/}, text_body
+  end
+
+  test "ai_event_email ticketed initial_invite includes List-Unsubscribe header" do
+    @event.update!(
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/lurie-fireside-chat"
+    )
+
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ready_event_run),
+      user: users(:verified_user),
+      email_type: "event_initial_invite",
+      status: "approved",
+      generated_subject: "Fireside chat with Mayor Lurie",
+      generated_body: "Hi there - come join us.\n\n-Garry"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+
+    assert email["List-Unsubscribe"].present?, "Ticketed invite must have List-Unsubscribe header"
+    assert_includes email["List-Unsubscribe"].value, "/unsubscribe/one_click/"
+    assert_equal "List-Unsubscribe=One-Click", email["List-Unsubscribe-Post"].value
+  end
+
+  test "ai_event_email ticketed but blank actblue_form_url falls back to RSVP token" do
+    # Bypass model validation to simulate the edge case where an admin marked an
+    # event as ticketed but never entered the URL (or update_columns bypassed the
+    # presence validation). The mailer must fall back to the signed RSVP token so
+    # the recipient never gets an email with zero CTA.
+    @event.update_columns(ticketing_mode: "actblue", actblue_form_url: nil)
+
+    user_email = UserEmail.create!(
+      event_email_run: event_email_runs(:ready_event_run),
+      user: users(:verified_user),
+      email_type: "event_initial_invite",
+      status: "approved",
+      generated_subject: "Fireside chat with Mayor Lurie",
+      generated_body: "Hi there - come join us.\n\n-Garry"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+
+    assert_match "RSVP Now", html_body, "Should fall back to RSVP button when actblue_form_url is blank"
+    assert_match %r{/rsvp/}, html_body
+    assert_no_match "Tickets:", html_body
+  end
+
+  test "ai_event_email ticketed save_the_date for member renders raw ActBlue link" do
+    @event.update!(
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/lurie-fireside-chat"
+    )
+
+    std_run = EventEmailRun.create!(
+      event: @event,
+      email_type: "save_the_date",
+      status: "ready_for_review",
+      total_count: 1,
+      generated_count: 1,
+      triggered_by: "manual",
+      generation_started_at: 2.hours.ago
+    )
+
+    user_email = UserEmail.create!(
+      event_email_run: std_run,
+      user: users(:verified_user),
+      email_type: "event_save_the_date",
+      status: "approved",
+      generated_subject: "Save the date: Lurie fireside",
+      generated_body: "Mark your calendar.\n\n-Garry\nFounder, garryslist.org"
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+    text_body = email.text_part.body.to_s
+
+    assert_match "https://secure.actblue.com/donate/lurie-fireside-chat", html_body
+    assert_match "Tickets:", html_body
+    assert_no_match "RSVP Now", html_body
+    assert_match "Tickets: https://secure.actblue.com/donate/lurie-fireside-chat", text_body
+  end
+
   # ─── Save the Date ──────────────────────────────────
 
   test "ai_event_email save_the_date for member has no CTA block" do

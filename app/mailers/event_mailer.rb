@@ -30,23 +30,38 @@ class EventMailer < ApplicationMailer
     @magic_link_urls = build_magic_link_urls(@user)
     @email_type = user_email.email_type
 
-    # RSVP button for invite/follow-up emails (not YSM — they already confirmed)
+    # RSVP button for invite/follow-up emails (not YSM — they already confirmed).
+    # Ticketed events use the ActBlue form URL as a raw link at the bottom instead of an RSVP button.
+    # Belt-and-suspenders: Event#actblue_form_url presence is validated at the model layer
+    # when ticketed, but update_columns/raw SQL can bypass that — fall back to the RSVP token
+    # so the recipient never gets an email with no CTA at all.
     if @email_type.in?(%w[event_initial_invite event_follow_up])
-      @rsvp_url = event_rsvp_url(
-        token: EventInvitation.generate_rsvp_token(user_id: @user.id, event_id: @event.id)
-      )
+      if @event.ticketed? && @event.actblue_form_url.present?
+        @actblue_url = @event.actblue_form_url
+      else
+        @rsvp_url = event_rsvp_url(
+          token: EventInvitation.generate_rsvp_token(user_id: @user.id, event_id: @event.id)
+        )
+      end
       @unsubscribe_token = generate_unsubscribe_token(@user, "event")
     end
     # No @unsubscribe_token for YSM — transactional
 
-    # Save the Date: marketing email with status-aware CTA for non-members
+    # Save the Date: marketing email with status-aware CTA for non-members.
+    # Ticketed events append the ActBlue form URL at the bottom so recipients
+    # can buy tickets directly from the save-the-date.
     if @email_type == "event_save_the_date"
       @unsubscribe_token = generate_unsubscribe_token(@user, "event")
       @membership_status = @user.membership&.status
       @apply_url = @magic_link_urls[:apply] unless @user.member?
+      @actblue_url = @event.actblue_form_url if @event.ticketed? && @event.actblue_form_url.present?
     end
 
-    # Waitlist Invite: members get waitlist button, non-members get apply button
+    # Waitlist Invite: members get waitlist button, non-members get apply button.
+    # NOTE: Waitlist semantics for ticketed events are intentionally NOT handled
+    # here — "waitlist" presumes capacity/membership gating, which is a different
+    # product flow from "tickets on sale". If you ever send a waitlist_invite for
+    # a ticketed event, decide separately whether it should show the ActBlue link.
     if @email_type == "event_waitlist_invite"
       @unsubscribe_token = generate_unsubscribe_token(@user, "event")
       @membership_status = @user.membership&.status || "none"

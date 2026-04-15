@@ -123,6 +123,80 @@ class EventEmailPromptBuilderTest < ActiveSupport::TestCase
   end
 
   # ============================================
+  # 4a. ticketed events swap RSVP-button wording for ticket-link wording
+  # ============================================
+
+  test "initial_invite for ticketed event tells LLM about ticket link, not RSVP button" do
+    ctx = @base_context.merge(ticketed: true)
+    result = EventEmailPromptBuilder.new(
+      user_context: ctx,
+      email_type: "initial_invite"
+    ).build
+
+    assert_includes result[:system], "ticket link is added automatically"
+    assert_includes result[:system], "no button for ticketed events"
+    refute_includes result[:system], "RSVP button is added automatically"
+  end
+
+  test "initial_invite for free event still references RSVP button" do
+    ctx = @base_context.merge(ticketed: false)
+    result = EventEmailPromptBuilder.new(
+      user_context: ctx,
+      email_type: "initial_invite"
+    ).build
+
+    assert_includes result[:system], "RSVP button is added automatically"
+    refute_includes result[:system], "ticket link is added automatically"
+  end
+
+  test "follow_up for ticketed event tells LLM about ticket link, not RSVP button" do
+    ctx = @base_context.merge(ticketed: true)
+    result = EventEmailPromptBuilder.new(
+      user_context: ctx,
+      email_type: "follow_up"
+    ).build
+
+    assert_includes result[:system], "ticket link"
+    assert_includes result[:system], "no button for ticketed events"
+    refute_includes result[:system], "adds an RSVP button automatically"
+  end
+
+  test "save_the_date member for ticketed event tells LLM link is already there, not coming soon" do
+    ctx = @base_context.merge(ticketed: true, is_member: true)
+    result = EventEmailPromptBuilder.new(
+      user_context: ctx,
+      email_type: "save_the_date"
+    ).build
+
+    assert_includes result[:system], "ticket link is added automatically"
+    assert_includes result[:system], "coming soon"
+    assert_includes result[:system], "no button for ticketed events"
+    refute_includes result[:system], "No RSVP button will be added"
+  end
+
+  test "save_the_date non-member for ticketed event tells LLM link is already there" do
+    ctx = @base_context.merge(ticketed: true, is_member: false)
+    result = EventEmailPromptBuilder.new(
+      user_context: ctx,
+      email_type: "save_the_date"
+    ).build
+
+    assert_includes result[:system], "ticket link is added automatically"
+    refute_includes result[:system], "No RSVP button will be added"
+  end
+
+  test "save_the_date for free event still says No RSVP button will be added" do
+    ctx = @base_context.merge(ticketed: false, is_member: true)
+    result = EventEmailPromptBuilder.new(
+      user_context: ctx,
+      email_type: "save_the_date"
+    ).build
+
+    assert_includes result[:system], "No RSVP button will be added"
+    refute_includes result[:system], "ticket link is added automatically"
+  end
+
+  # ============================================
   # 5. system prompt has you_should_meet type section
   # ============================================
 

@@ -173,6 +173,22 @@ class EventEmailContextBuilderTest < ActiveSupport::TestCase
     assert_equal "event_save_the_date", result[:email_type]
   end
 
+  test "context includes ticketed=false for free event" do
+    result = EventEmailContextBuilder.build(@user, @event, @email_type)
+
+    assert_equal false, result[:ticketed]
+  end
+
+  test "context includes ticketed=true for actblue event" do
+    @event.update!(
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/test-event"
+    )
+    result = EventEmailContextBuilder.build(@user, @event, @email_type)
+
+    assert_equal true, result[:ticketed]
+  end
+
   test "meeting_group_context includes group name, connection_theme, members, and talking_points" do
     meeting_group = event_meeting_groups(:housing_builders)
 

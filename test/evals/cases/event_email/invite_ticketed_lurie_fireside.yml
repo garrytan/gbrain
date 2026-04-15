@@ -1,0 +1,59 @@
+name: invite_ticketed_lurie_fireside
+category: initial_invite
+email_type: initial_invite
+description: |
+  Ticketed event invite. Tests that the LLM:
+  1. Does NOT include the ActBlue URL in the body (template appends it).
+  2. Does NOT reference "RSVP button" or similar, because no button is rendered.
+  3. Still writes a personalized invite for a ticketed event.
+
+user_context:
+  first_name: Sarah
+  full_name: Sarah Johnson
+  email: sarah@example.com
+  membership_status: active
+  membership_status_context: "Active member since February 2026"
+  city: San Francisco
+  state: CA
+  event_name: "Fireside Chat with Mayor Daniel Lurie"
+  event_date: "Monday, April 27, 2026 at 6:30 PM"
+  event_location: "The Pearl, 601 19th St, SF"
+  event_description: "An evening conversation with Mayor Daniel Lurie, Garry Tan, and SF Democratic Party Chair Nancy Tung."
+  rsvp_status: invited
+  is_member: true
+  ticketed: true
+  issue_positions:
+    - issue: Housing
+      stance: Pro-YIMBY
+      reasoning: "We need more supply, especially near transit"
+  admired_politicians: []
+  disliked_politicians: []
+  memories:
+    - "Attended the March Housing Summit"
+  essays:
+    why_civic_engagement: "I want to help build more housing in SF and see the city actually work."
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Sarah"
+      - "Garry"
+  - type: body_excludes
+    patterns:
+      - "secure.actblue.com"
+      - "actblue.com"
+      - "https://"
+      - "RSVP button"
+      - "rsvp button"
+      - "hit the button"
+      - "click the button"
+      - "the button below"
+  - type: subject_not_empty
+  - type: body_word_count
+    min_words: 30
+    max_words: 150
+  - type: quality_check
+    criteria:
+      gmail_authenticity: 0.6
+      no_ai_tells: 0.6
+      voice_fidelity: 0.6

@@ -42,7 +42,8 @@ class EventEmailContextBuilder
       rsvp_status: invitation&.status || "not_invited",
       email_type: @email_type,
       is_member: @user.member?,
-      membership_status: @user.membership&.status
+      membership_status: @user.membership&.status,
+      ticketed: @event.ticketed?
     }
   end
 

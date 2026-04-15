@@ -1,0 +1,57 @@
+name: followup_ticketed_lurie_fireside
+category: follow_up
+email_type: follow_up
+description: |
+  Ticketed event follow-up to someone who hasn't responded yet. Tests that the
+  LLM does NOT mention an RSVP button (no button renders for ticketed events)
+  and does NOT include the ActBlue URL in the body (template appends it).
+
+user_context:
+  first_name: Alex
+  full_name: Alex Rivera
+  email: alex@example.com
+  membership_status: active
+  membership_status_context: "Active member since January 2026"
+  city: Oakland
+  state: CA
+  event_name: "Fireside Chat with Mayor Daniel Lurie"
+  event_date: "Monday, April 27, 2026 at 6:30 PM"
+  event_location: "The Pearl, 601 19th St, SF"
+  event_description: "An evening conversation with Mayor Daniel Lurie, Garry Tan, and SF Democratic Party Chair Nancy Tung."
+  rsvp_status: awaiting_reply
+  is_member: true
+  ticketed: true
+  issue_positions:
+    - issue: Transit
+      stance: Expand BART and bus frequency
+  admired_politicians: []
+  disliked_politicians: []
+  memories:
+    - "Runs a small urban mobility nonprofit"
+  essays: {}
+
+expectations:
+  - type: body_contains
+    patterns:
+      - "Alex"
+      - "Garry"
+  - type: body_excludes
+    patterns:
+      - "secure.actblue.com"
+      - "actblue.com"
+      - "https://"
+      - "RSVP button"
+      - "rsvp button"
+      - "hit the button"
+      - "click the button"
+      - "the button below"
+      - "still waiting"
+      - "haven't heard from you"
+  - type: subject_not_empty
+  - type: body_word_count
+    min_words: 20
+    max_words: 120
+  - type: quality_check
+    criteria:
+      gmail_authenticity: 0.6
+      no_ai_tells: 0.6

@@ -141,6 +141,11 @@ class EventEmailPromptBuilder
   def type_specific_section
     case @email_type
     when "initial_invite"
+      cta_line = if @user_context[:ticketed]
+        "want to come — but do NOT include ticket links or URLs in the body. A ticket link is added automatically at the bottom of the email by the template. Do NOT reference an \"RSVP button\" — there is no button for ticketed events."
+      else
+        "want to come — but do NOT include RSVP links or URLs in the body. An RSVP button is added automatically by the email template."
+      end
       <<~SECTION
         ## Email Type: Event Invitation
 
@@ -149,12 +154,16 @@ class EventEmailPromptBuilder
         that connects to the event. Keep it short and direct.
 
         Include the event name, date, and location. End with something that makes them
-        want to come — but do NOT include RSVP links or URLs in the body. An RSVP button
-        is added automatically by the email template. Don't oversell — be confident and casual.
+        #{cta_line} Don't oversell — be confident and casual.
 
         Target length: 60-120 words.
       SECTION
     when "follow_up"
+      cta_line = if @user_context[:ticketed]
+        "Do NOT include ticket links or URLs — the template adds a ticket link automatically at the bottom. Do NOT reference an \"RSVP button\" — there is no button for ticketed events."
+      else
+        "Do NOT include RSVP links or URLs — the email template adds an RSVP button automatically."
+      end
       <<~SECTION
         ## Email Type: Follow-up (Haven't RSVP'd)
 
@@ -163,8 +172,7 @@ class EventEmailPromptBuilder
         it to something specific about them.
 
         NEVER say "still waiting" or "haven't heard from you." Be confident and direct.
-        If they don't come, that's fine. Do NOT include RSVP links or URLs — the email
-        template adds an RSVP button automatically.
+        If they don't come, that's fine. #{cta_line}
 
         Target length: 40-80 words.
       SECTION
@@ -186,6 +194,11 @@ class EventEmailPromptBuilder
         Target length: 40-80 words.
       SECTION
     when "save_the_date"
+      no_button_line = if @user_context[:ticketed]
+        "A ticket link is added automatically at the bottom of the email by the template. Do NOT say ticket details are \"coming soon\" or \"to follow\" — the link is already there. Do NOT reference an \"RSVP button\" — there is no button for ticketed events."
+      else
+        "No RSVP button will be added — this is purely a save-the-date."
+      end
       if @user_context[:is_member]
         <<~SECTION
           ## Email Type: Save the Date (Member)
@@ -195,7 +208,7 @@ class EventEmailPromptBuilder
           Keep it warm and personal. Mention the event name and date.
 
           Do NOT include RSVP language, URLs, or any "members will receive early access" language.
-          No RSVP button will be added — this is purely a save-the-date.
+          #{no_button_line}
 
           Target length: 60-100 words.
         SECTION
@@ -210,6 +223,7 @@ class EventEmailPromptBuilder
           language, or "apply now" messaging in the body. Keep it welcoming.
 
           Do NOT include RSVP language, URLs, or any "members will receive early access" language.
+          #{no_button_line}
 
           Target length: 60-100 words.
         SECTION

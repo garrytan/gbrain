@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.18.0] - 2026-04-14
+
+### Changed
+- **Event invite + follow-up emails for ticketed events** — Render the raw ActBlue form URL as a clickable link at the bottom of the email instead of an "RSVP Now" button with a signed GL token. Free events are unchanged. Also applies to save-the-date emails for ticketed events.
+- **EventMailer CTA partial** — Uses `elsif` between `@rsvp_url` and `@actblue_url` so only one call-to-action renders per email (defensive template hygiene).
+- **EventEmailPromptBuilder** — When the event is ticketed, `initial_invite` and `follow_up` sections tell the LLM a "ticket link" is added automatically (not an "RSVP button") and explicitly to NOT reference any button. Free events see byte-identical instructions.
+
+### Added
+- **Ticketed event eval cases** — Two new `event_email` eval fixtures (`invite_ticketed_lurie_fireside`, `followup_ticketed_lurie_fireside`) that exercise the ticketed prompt branch and assert the generated body contains no URLs or button references. Both pass at `full` tier (Opus persona judges) with 0.85–0.95 scores across quality dimensions.
+- **EventMailerPreview** — Rails mailer preview file with free/ticketed/ticketed-follow-up/ticketed-save-the-date variants for manual visual inspection.
+
 ## [1.29.17.0] - 2026-04-14
 
 ### Changed
