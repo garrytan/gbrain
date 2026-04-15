@@ -89,6 +89,7 @@ kill_timeout = 2760
   cpu_kind = 'performance'
   cpus = 2
   processes = ['worker']
+  auto_stop = 'off'
 
 [console]
   command = '/rails/bin/rails console'

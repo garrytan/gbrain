@@ -117,21 +117,19 @@ staging:
     <<: *default
     url: <%= ENV["DATABASE_URL"] %>
     adapter: postgis
-    # Workers override via DB_POOL in fly.staging.toml process command (matches production)
-    pool: <%= ENV.fetch("DB_POOL") { 5 } %>
+    # Defaults mirror production — staging only differs in VM count, not per-VM config.
+    pool: <%= ENV.fetch("DB_POOL") { 10 } %>
   cache:
     <<: *primary_staging
     url: <%= ENV.fetch("CACHE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cache_staging") } %>
     migrations_paths: db/cache_migrate
-    pool: <%= ENV.fetch("CACHE_DB_POOL") { 2 } %>
+    pool: <%= ENV.fetch("CACHE_DB_POOL") { 3 } %>
   queue:
     <<: *primary_staging
     url: <%= ENV.fetch("QUEUE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_queue_staging") } %>
     migrations_paths: db/queue_migrate
     schema_dump: false
-    # SolidQueue requires pool >= max worker threads (1 realtime + 2 wildcard = 3); 12 via fly.staging.toml.
-    # Workers override via QUEUE_DB_POOL in fly.staging.toml process command.
-    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 15 } %>
+    pool: <%= ENV.fetch("QUEUE_DB_POOL") { 2 } %>
   cable:
     <<: *primary_staging
     url: <%= ENV.fetch("CABLE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_cable_staging") } %>
