@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.21.0] - 2026-04-14
+
+### Added
+- **Token-based email unsubscribe page** (`GET/POST /unsubscribe/:token`) — a human-facing confirmation page that works without login. Reuses the same `email_unsubscribe` message verifier and 90-day token as the existing RFC 8058 `one_click` endpoint, with a strict `EMAIL_TYPES = %w[digest event comment]` whitelist. Mailer footers now link here instead of `/account` (which required login); transactional emails without a token still fall back to `/account`. PRG redirect after submit so refresh doesn't re-POST. Editorial UI in Fraunces + Source Sans 3 with explicit per-type copy ("Unsubscribe from the digest?" / "Yes, unsubscribe from the digest" / "Successfully unsubscribed from the digest."). Expired/tampered/unknown-type tokens render a friendly expired page with a link to `/account`.
+
 ## [1.29.20.0] - 2026-04-14
 
 ### Changed

@@ -284,6 +284,22 @@ For non-flash, in-page alerts (validation errors, info callouts):
 - Fog background, 13px base font
 - Compact density vs public-facing comfortable density
 
+## Writing
+
+Design includes the words. Good link copy is part of the visual rhythm — bad copy ("click here") is a design failure, not a content one.
+
+### Link text
+- **Never "click here".** Ever. It tells the user nothing, wastes footer real estate, and fails screen readers (which announce a list of links out of context).
+- **Link the noun.** The link text should describe the destination: `Manage email preferences`, `Unsubscribe from this email`, `Read the full story`.
+- **No verb-padding.** Not "To unsubscribe, click the link below." Just `Unsubscribe from this email`.
+- **Sentence case for buttons and links** — `Manage email preferences`, not `Manage Email Preferences`.
+- **One primary action per screen.** If there's a second option, it's a quieter inline text link, not a second button.
+
+### Tone
+- Warm, specific, brief. Trust the reader.
+- Say what will happen: "We'll take you off the digest" beats "Unsubscribe request".
+- Apologize plainly when something fails ("Sorry — this link has expired") rather than with system language ("Invalid or expired token").
+
 ## Decisions Log
 
 | Date | Decision | Rationale |
@@ -291,6 +307,7 @@ For non-flash, in-page alerts (validation errors, info callouts):
 | 2026-03-17 | Initial design system documented | Codified from existing codebase — Tailwind theme, component CSS, and view patterns |
 | 2026-03-17 | Admin UI documented as separate layer | Admin uses pixel-based `.admin-*` components; intentionally different density from public views |
 | 2026-03-17 | No dark mode | App is light-mode only; not planned |
+| 2026-04-14 | Writing section added | Link copy is design — codify "never click here", noun-first links, sentence case |
 
 ## Future Refinements
 

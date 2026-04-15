@@ -1,0 +1,78 @@
+<% content_for :title, "Email preferences" %>
+
+<div class="w-full max-w-xl mx-auto px-6 py-12 sm:py-20">
+  <% if @unsubscribed %>
+    <h1 class="font-display text-4xl sm:text-5xl text-earth-dark leading-[1.1] mb-5">
+      <%= case @email_type
+          when "digest"  then "Successfully unsubscribed from the digest."
+          when "event"   then "Successfully unsubscribed from event alerts."
+          when "comment" then "Successfully unsubscribed from comment alerts."
+          else "Successfully unsubscribed."
+          end %>
+    </h1>
+    <div class="h-px w-14 bg-bridge mb-7"></div>
+    <p class="text-earth text-base sm:text-lg leading-relaxed mb-8 max-w-md">
+      <% address = tag.span(@user.email_address, class: "font-medium text-earth-dark") %>
+      <% case @email_type %>
+      <% when "digest" %>
+        Digest emails will no longer be sent to <%= address %>.
+      <% when "event" %>
+        Event alerts will no longer be sent to <%= address %>.
+      <% when "comment" %>
+        Comment alerts will no longer be sent to <%= address %>. All comment threads have been unsubscribed.
+      <% else %>
+        These emails will no longer be sent to <%= address %>.
+      <% end %>
+    </p>
+    <p class="text-sm text-hills">
+      Changed your mind? <%= link_to "Manage email preferences", account_path, class: "text-bridge hover:text-bridge-dark font-medium underline-offset-4 hover:underline" %>.
+    </p>
+  <% else %>
+    <h1 class="font-display text-4xl sm:text-5xl text-earth-dark leading-[1.1] mb-5">
+      <% case @email_type %>
+      <% when "digest" %>
+        Unsubscribe from the digest?
+      <% when "event" %>
+        Unsubscribe from event alerts?
+      <% when "comment" %>
+        Unsubscribe from comment alerts?
+      <% else %>
+        Unsubscribe?
+      <% end %>
+    </h1>
+    <div class="h-px w-14 bg-bridge mb-7"></div>
+
+    <p class="text-earth text-base sm:text-lg leading-relaxed mb-8 max-w-md">
+      <% address = tag.span(@user.email_address, class: "font-medium text-earth-dark") %>
+      <% case @email_type %>
+      <% when "digest" %>
+        The digest will no longer be sent to <%= address %>.
+      <% when "event" %>
+        Event alerts will no longer be sent to <%= address %>.
+      <% when "comment" %>
+        All comment threads will be unsubscribed and comment emails will no longer be sent to <%= address %>.
+      <% else %>
+        These emails will no longer be sent to <%= address %>.
+      <% end %>
+    </p>
+
+    <% button_label = case @email_type
+                      when "digest"  then "Yes, unsubscribe from the digest"
+                      when "event"   then "Yes, unsubscribe from event alerts"
+                      when "comment" then "Yes, unsubscribe from comment alerts"
+                      else "Yes, unsubscribe"
+                      end %>
+    <div class="flex items-center gap-6 max-w-md">
+      <%= form_with url: email_do_unsubscribe_path(token: params[:token]), method: :post, class: "flex-1" do %>
+        <button type="submit" class="w-full bg-bridge hover:bg-bridge-dark text-white px-6 py-3 rounded-md font-medium cursor-pointer transition-all hover:-translate-y-px shadow-sm hover:shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-bridge/50 focus-visible:ring-offset-2">
+          <%= button_label %>
+        </button>
+      <% end %>
+      <%= link_to "Cancel", root_path, class: "text-sm text-hills hover:text-earth-dark underline-offset-4 hover:underline shrink-0" %>
+    </div>
+
+    <p class="text-sm text-hills mt-12 pt-6 border-t border-fog-dark/40 max-w-md">
+      Manage other email settings in <%= link_to "your account", account_path, class: "text-bridge hover:text-bridge-dark font-medium underline-offset-4 hover:underline" %>.
+    </p>
+  <% end %>
+</div>
