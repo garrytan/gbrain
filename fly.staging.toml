@@ -18,6 +18,9 @@ primary_region = 'sjc'
   RAILS_ENV = 'staging'
   RAILS_LOG_TO_STDOUT = 'true'
   RAILS_SERVE_STATIC_FILES = 'true'
+  # Mirror production — see fly.toml for rationale.
+  MALLOC_ARENA_MAX = '2'
+  RUBY_YJIT_ENABLE = '1'
 
 # Give Solid Queue up to 45 min to drain long-running jobs during deploys.
 # SQ exits IMMEDIATELY when idle, so normal deploys are unaffected.
