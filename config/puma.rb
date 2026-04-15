@@ -28,9 +28,10 @@
 threads_count = ENV.fetch("RAILS_MAX_THREADS", 5)
 threads threads_count, threads_count
 
-# Use forked workers in production to fully utilize multiple CPUs.
-# Each worker gets its own threads pool, so total capacity = workers * threads.
-# 2 workers * 5 threads = 10 concurrent requests per VM.
+# Puma is only used for dev (`rails server`) and CI system tests.
+# Production web runs under Falcon — see fly.toml / fly.staging.toml.
+# These worker/preload settings are guarded by RAILS_ENV=production so they
+# have no effect in dev/CI but remain correct if anyone runs Puma in prod.
 workers ENV.fetch("WEB_CONCURRENCY", 2) if ENV["RAILS_ENV"] == "production"
 preload_app! if ENV["RAILS_ENV"] == "production"
 

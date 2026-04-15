@@ -143,13 +143,12 @@ production:
     <<: *default
     url: <%= ENV["DATABASE_URL"] %>
     adapter: postgis
-    # Connection budget (PgBouncer max=500):
-    #   Web:    6 machines × 2 Falcon workers × (15+3+2+3) = 276  (DB_POOL=15 post-#813)
-    #   Worker: 2 machines × 4 SQ processes × (15+25+2+3) = 360  (3 workers + 1 dispatcher, pool per process)
-    #   Release: 1 × (2+1+1+1) = 5
-    #   Total: ~399 / 500 (20% headroom)
-    #   Note: actual connections << pool max (threads only use what they need).
-    #   Post-deploy: fly secrets unset JOB_CONCURRENCY (dead env var)
+    # Connection budget (PgBouncer max=500). See fly.toml for current scale + math.
+    #   Web:    8 VMs × 1 proc × (15+3+5+3) = 208
+    #   Worker: 4 VMs × (20+3+15+2) = 160 (pool budget; actual threads = 15/VM)
+    #   Release: ~5
+    #   Total: ~375 / 500
+    # Staging has its own budget (100 cap) in fly.staging.toml.
     pool: <%= ENV.fetch("DB_POOL") { 10 } %>
   cache:
     <<: *primary_production
@@ -161,8 +160,9 @@ production:
     url: <%= ENV.fetch("QUEUE_DATABASE_URL") { ENV["DATABASE_URL"]&.sub(/\/[^\/]+$/, "/garryslist_queue") } %>
     migrations_paths: db/queue_migrate
     schema_dump: false
-    # Must be >= SolidQueue total threads (5 critical + WILDCARD_CONCURRENCY + dispatcher/scheduler).
-    # Workers override via QUEUE_DB_POOL in fly.toml process command.
+    # SolidQueue validates at boot: pool must be >= total worker threads + 2
+    # (dispatcher + scheduler overhead). Workers override via QUEUE_DB_POOL
+    # in fly.toml / fly.staging.toml. Current: 15 prod, 15 staging.
     pool: <%= ENV.fetch("QUEUE_DB_POOL") { 2 } %>
   cable:
     <<: *primary_production

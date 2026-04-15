@@ -24,11 +24,15 @@ primary_region = 'sjc'
 kill_signal = 'SIGTERM'
 kill_timeout = 2760
 
-# Staging DB limits: 100 Postgres connections, 300 PgBouncer inputs (Jamie confirmed, Fly.io metrics tab, 4/10/26).
 [processes]
-  # QUEUE_DB_POOL=3: web enqueues jobs (link clicks, OG images, analytics). Default of 2 starved under burst.
-  web = '/bin/bash -c "QUEUE_DB_POOL=3 bundle exec falcon serve -b http://0.0.0.0:3000 --count 2 --no-restart"'
-  worker = '/bin/bash -c "DB_POOL=55 QUEUE_DB_POOL=12 CABLE_DB_POOL=2 bin/rails solid_queue:start"'
+  # QUEUE_DB_POOL=3: web enqueues jobs, default of 2 starved under burst (#874).
+  # 1 process per 1-CPU VM.
+  web = '/bin/bash -c "QUEUE_DB_POOL=3 bundle exec falcon serve -b http://0.0.0.0:3000 --count 1 --no-restart"'
+  # Worker: 10 threads per VM, 2 VMs = 20 concurrent.
+  # QUEUE_DB_POOL=15: SolidQueue requires max_threads + 2 (dispatcher + scheduler) minimum.
+  # With 10 wildcard threads, minimum is 12. 15 gives headroom.
+  # Math: 2 VMs × (10 + 2 + 15 + 2) = 58. Web ~20. Total: 78 / 100 PgBouncer.
+  worker = '/bin/bash -c "DB_POOL=10 QUEUE_DB_POOL=15 CABLE_DB_POOL=2 bin/rails solid_queue:start"'
 
 [[services]]
   internal_port = 3000
@@ -64,13 +68,16 @@ kill_timeout = 2760
 
 # Separate VMs so web and worker can't OOM each other
 [[vm]]
-  memory = '4gb'
+  memory = '3gb'
   cpu_kind = 'performance'
-  cpus = 2
+  cpus = 1
   processes = ['web']
 
+# Worker VMs match production exactly (same memory, same CPUs) so staging
+# stress tests reflect real prod behavior.
+
 [[vm]]
-  memory = '4gb'
+  memory = '8gb'
   cpu_kind = 'performance'
   cpus = 2
   processes = ['worker']

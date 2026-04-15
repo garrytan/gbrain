@@ -26,23 +26,17 @@ kill_signal = 'SIGTERM'
 kill_timeout = 2760
 
 [processes]
-  # DB_POOL=15: falcon is fiber-based; each fiber doing DB work checks out a
-  # connection. Default pool of 5 starves under burst (saw query_wait_timeout
-  # against PgBouncer when middleware/lazy loads checked out a 2nd connection
-  # while all 5 threads were mid-request). 15 gives 3x headroom over the prior
-  # ceiling.
-  # QUEUE_DB_POOL=5: web enqueues jobs (link clicks, OG images, analytics).
-  # Default of 2 starved under burst — Sentry showed ConnectionTimeoutError on
-  # OgImagesController and SolidQueue::Job::EnqueueError on link-click paths.
-  # Math: 6 web VMs × 2 procs × (15 primary + 2 cache + 5 queue + 3 cable) = 300,
-  # + 2 workers × 62 = 124 + release spike 5 = ~429 / 500 PgBouncer max.
-  web = '/bin/bash -c "DB_POOL=15 QUEUE_DB_POOL=5 bundle exec falcon serve -b http://0.0.0.0:3000 --count 2 --no-restart"'
-  # Worker pool sizing: DB_POOL=30 × 2 workers = 60 primary connections to PgBouncer.
-  # Postgres backend limit is 100 connections — 100 fibers doing concurrent DB work
-  # (context building, RAG search, result saving) saturates 100 backends even with
-  # PgBouncer multiplexing. 30 per worker keeps total primary under backend limit.
-  # Math: web 300 + 2 × worker (30 primary + 30 queue + 2 cable) = 300 + 124 + release 5 = ~429 / 500 PgBouncer.
-  worker = '/bin/bash -c "DB_POOL=30 QUEUE_DB_POOL=30 CABLE_DB_POOL=2 bin/rails solid_queue:start"'
+  # Web: Falcon (fiber-based), 1 process per 1-CPU VM.
+  # QUEUE_DB_POOL=5: web enqueues jobs (link clicks, OG images, analytics). Default of 2
+  # starved under burst (Sentry: ConnectionTimeoutError on OgImagesController, EnqueueError
+  # on link-click paths). Fixed in #874.
+  # Math: 8 web VMs × 1 proc × (15 + 3 + 5 + 3) = 208 / 500 PgBouncer.
+  web = '/bin/bash -c "DB_POOL=15 QUEUE_DB_POOL=5 bundle exec falcon serve -b http://0.0.0.0:3000 --count 1 --no-restart"'
+  # Worker: 10 threads per VM, 4 VMs = 40 concurrent. Pool over-provisioned at 20
+  # so we can bump threads to 15-20 via queue.yml without changing fly config.
+  # Math: 4 VMs × (20 + 3 + 20 + 2) = 180 / 500 PgBouncer (pool budget, not actual).
+  # Total: 150 web + 180 worker + 5 release = 335 / 500.
+  worker = '/bin/bash -c "DB_POOL=20 QUEUE_DB_POOL=20 CABLE_DB_POOL=2 bin/rails solid_queue:start"'
 
 # Auto-restart worker if it exits (OOM, crash, etc.)
 [[restart]]
@@ -78,15 +72,15 @@ kill_timeout = 2760
 
 # Separate VMs so web and worker can't OOM each other
 [[vm]]
-  memory = '4gb'
+  memory = '3gb'
   cpu_kind = 'performance'
-  cpus = 2
+  cpus = 1
   processes = ['web']
 
 [[vm]]
-  memory = '16gb'
+  memory = '8gb'
   cpu_kind = 'performance'
-  cpus = 4
+  cpus = 2
   processes = ['worker']
 
 [console]

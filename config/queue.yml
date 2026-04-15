@@ -23,14 +23,15 @@ default: &default
         - realtime
         - user_time_sensitive_and_site_critical  # transitional — drop after deploy quiesces
         - high                                    # transitional — drop after deploy quiesces
-      execution_mode: async
-      capacity: 5
+      threads: 5
       processes: 1
       polling_interval: 0.1
     - queues: "*"
-      execution_mode: async
-      capacity: 50
-      processes: 1          # single process — fibers don't contend on the GVL
+      # 10 threads × 4 VMs = 40 concurrent heavy jobs fleet-wide. Thread count IS
+      # the memory rate limiter — the queue is the buffer. Crank up and monitor
+      # if throughput is the bottleneck.
+      threads: 10
+      processes: 1
       polling_interval: 0.5
 
 development:
@@ -55,13 +56,11 @@ staging:
         - realtime
         - user_time_sensitive_and_site_critical  # transitional — drop after deploy quiesces
         - high                                    # transitional — drop after deploy quiesces
-      execution_mode: async
-      capacity: 1
+      threads: 5
       processes: 1
       polling_interval: 0.1
     - queues: "*"
-      execution_mode: async
-      capacity: 50
+      threads: 10
       processes: 1
       polling_interval: 0.5
 

@@ -22,37 +22,6 @@ Rails.application.config.solid_queue.shutdown_timeout = 45.minutes
 # Enable: production always, dev/test with SQ_WATCHDOG=1
 #
 SolidQueue.on_start do
-  # Pool validation: catch the exact misconfiguration that killed production workers.
-  # SolidQueue silently crash-loops when queue DB pool < total worker threads.
-  # WILDCARD_CONCURRENCY=32 + 5 critical threads = 37 > pool 20 = dead workers.
-  begin
-    queue_pool = ActiveRecord::Base.configurations
-      .configs_for(env_name: Rails.env, name: "queue")
-      &.pool || 5
-
-    queue_config = Rails.application.config_for(:queue)
-    # Async workers share a single DB connection (fibers release between queries on Rails 7.2+).
-    # Thread workers need 1 connection per thread. Check pool >= max needed for any single worker.
-    max_connections_per_worker = Array(queue_config[:workers]).map { |w|
-      if w[:execution_mode]&.to_s&.in?(%w[async fiber])
-        1 # async fibers share one connection
-      else
-        w[:threads] || w[:capacity] || 1
-      end
-    }.max || 1
-
-    if queue_pool < max_connections_per_worker
-      Rails.logger.error(
-        "[SolidQueue] FATAL: Queue DB pool (#{queue_pool}) < max worker connections (#{max_connections_per_worker}). " \
-        "Workers will crash-loop. Increase pool in database.yml or reduce capacity in queue.yml."
-      )
-    else
-      Rails.logger.info "[SolidQueue] Pool check OK: pool=#{queue_pool} >= max_connections=#{max_connections_per_worker}"
-    end
-  rescue => e
-    Rails.logger.warn "[SolidQueue] Pool validation skipped: #{e.message}"
-  end
-
   if Rails.env.production? || ENV["SQ_WATCHDOG"]
     # Include old queue names during rolling deploy — old web nodes may still
     # enqueue to high/low/bulk/user_time_sensitive_and_site_critical.

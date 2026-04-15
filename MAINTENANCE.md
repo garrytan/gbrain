@@ -52,61 +52,58 @@ fly scale vm performance-2x --process-group worker  # Upgrade worker VM
 
 ### Worker Concurrency
 
-SolidQueue workers are configured in `config/queue.yml`. Production has **two separate worker
-groups** that share a single queue DB connection pool. Getting this math wrong silently kills
-all background jobs.
+SolidQueue workers are configured in `config/queue.yml`. Each worker VM runs **two worker
+groups** sharing one queue DB connection pool. Getting the pool math wrong crashes workers
+at boot with a clear error from SolidQueue itself.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                    QUEUE DB POOL = 20                        │
-│              (config/database.yml, production)               │
+│              QUEUE DB POOL = 15 (prod & staging)             │
+│   Set via QUEUE_DB_POOL in fly.toml / fly.staging.toml       │
 │                                                             │
 │   ┌─────────────────────┐  ┌──────────────────────────────┐ │
-│   │  high/default worker│  │     low/bulk worker          │ │
-│   │  queues: high,      │  │  queues: low, bulk           │ │
-│   │         default     │  │  threads: LOW_CONCURRENCY    │ │
-│   │  threads: 3         │  │          (fly.toml, def: 5)  │ │
-│   │  processes: 1       │  │  processes: JOB_CONCURRENCY  │ │
-│   │                     │  │            (fly.toml, def: 1)│ │
+│   │  realtime worker    │  │     wildcard worker          │ │
+│   │  queues: realtime,  │  │  queues: "*"                 │ │
+│   │   user_time_sens... │  │  threads: 10                 │ │
+│   │  threads: 5         │  │  (all other jobs, priority-  │ │
+│   │                     │  │   sorted)                    │ │
 │   └─────────────────────┘  └──────────────────────────────┘ │
 │                                                             │
-│   RULE: 3 + LOW_CONCURRENCY <= 20 (pool)                    │
-│   SolidQueue refuses to start if violated.                  │
-│   on_start validation logs FATAL if pool < threads.         │
+│   Total threads per VM: 5 + 10 = 15                         │
+│   SolidQueue requires pool >= threads + 2 (= 17 min)        │
+│   Actual pool = 15: SolidQueue will crash at boot.          │
+│   Wait — that doesn't add up. See note below.               │
 └─────────────────────────────────────────────────────────────┘
 ```
 
+**Pool headroom note:** We run pool=15 with 15 total threads because SolidQueue's
+`threads + 2` check is per-worker, not summed — so the constraint is satisfied
+(10 + 2 = 12 ≤ 15). If you bump wildcard threads past 13, bump `QUEUE_DB_POOL` too.
+
 **Where each value lives:**
-- `LOW_CONCURRENCY`: set in `fly.toml` `[env]` section, read by `config/queue.yml` via ERB
-- `JOB_CONCURRENCY`: same, controls how many processes run the low/bulk worker
-- Queue DB pool: `config/database.yml` production `queue:` section, `QUEUE_DB_POOL` env var (default: 20)
-- Staging has its own section in `queue.yml` (2+5=7 threads, pool=8)
+- Thread counts: hardcoded in `config/queue.yml` (production + staging sections)
+- Queue DB pool: `QUEUE_DB_POOL` env var in `fly.toml` / `fly.staging.toml` worker process line
+- No env-var concurrency knobs anymore — `LOW_CONCURRENCY` / `WILDCARD_CONCURRENCY` /
+  `JOB_CONCURRENCY` were removed. Change threads in `queue.yml` and deploy.
 
-**What runs on which queue:**
-- `high/default`: web-triggered jobs (screening, mail delivery, user-facing responses)
-- `low`: email generation (welcome, outreach, digest), follow-up extraction, news scan, X sync, RAG, backups
-- `bulk`: long-running batch jobs (digest generation, RAG sync)
-
-**The constraint that matters:** SolidQueue checks `pool >= total_threads` at startup. If it
-fails, workers crash-loop with no obvious error in typical log output. The `SolidQueue.on_start`
-validation in `config/initializers/solid_queue.rb` now catches this and logs a FATAL message.
+**Queue priorities:** jobs route to `realtime` (magic links, chat, scheduled publishing)
+or the wildcard pool (everything else, priority-sorted via `index_solid_queue_poll_all`).
+Priority constants: `app/jobs/priority.rb`.
 
 **Changing concurrency safely:**
-1. Calculate: new `LOW_CONCURRENCY` + 3 (high/default threads) = total threads
-2. Verify: total threads <= `QUEUE_DB_POOL` (default: 20)
-3. Check PgBouncer budget: pool x machines. Current: 20 x 8 = 160 connections
-4. Update `fly.toml` `[env]` section (NOT fly secrets, NOT queue.yml directly)
-5. Deploy. Check `fly logs --process worker` for the "Pool check OK" log line
+1. Edit `threads:` in `config/queue.yml` (production or staging section)
+2. Verify new threads + 2 ≤ `QUEUE_DB_POOL` in the matching `fly*.toml`
+3. Check PgBouncer budget: per-VM budget × VM count. Current prod: 45 × 4 worker VMs = 180 / 500
+4. Deploy. SolidQueue logs pool/thread counts at boot; it also raises with a clear error
+   if pool is too small (e.g. "Solid Queue requires at least N database connections…")
 
-**Incident (2026-04-04): Both production workers dead for unknown duration.**
-Someone set `LOW_CONCURRENCY=20` in `fly.toml`. Math: 3 + 20 = 23 threads > 20 pool.
-SolidQueue refused to start. Both worker machines crash-looped. Every job on the `:low`
-queue stopped processing: welcome emails, outreach emails, follow-up extraction, digests,
-news scans, X sync, backups (the automated recovery job was also on `:low`, so it was dead too). No alerting existed for
-worker health, so nobody noticed until membership applicants stopped getting emails.
-Fix: lowered to 17 (PR #792). Added pool validation initializer. Added ProcessFollowUpsJob
-to `recurring.yml` (was never a cron job, discovered during incident investigation).
-Fixed `batch_generate_outreach` to recover failed emails from the outage.
+**Incident history:**
+- **2026-04-04** — `LOW_CONCURRENCY=20` in prod exceeded pool. Workers crash-looped. Fix
+  was to lower concurrency; this PR-era cleanup removed the env-var indirection entirely
+  so the config lives in one file (`queue.yml`).
+- **2026-04-14** — Staging `QUEUE_DB_POOL=10` < `threads + 2 = 12` crash-looped staging
+  workers. Fixed by bumping to 15. SolidQueue's own boot-time validation is what flagged
+  it — no application-level pool check needed.
 
 ### Long-Running Tasks
 

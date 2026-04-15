@@ -123,11 +123,11 @@ XPost.ignored        # classified into "ignored" system channel
 
 ## Concurrent Processing (v0.10)
 
-**Queues:** `high` (user-facing, 3 threads), `low` (background, `LOW_CONCURRENCY` env), `bulk` (throttled backfill)
+**Queues:** `realtime` (user-facing, 5 threads) and wildcard `*` (everything else, 10 threads, priority-sorted). See `config/queue.yml` and `app/jobs/priority.rb`.
 
 **Fan-out:** XIngestionJob fans out to ProcessJob per XPost (uses conversation_id as concurrency key)
 
-**Bulk Queue (v0.15):** Backfill fan-out jobs (`x:ingest` with date range, `x:reingest`) route through `BulkJob` wrapper which limits concurrency to 2 (configurable via `BULK_CONCURRENCY` env). Workers poll `low` before `bulk`, so cron/interactive jobs get priority. `RagSyncJob` runs directly on `bulk` (no wrapper needed, just lower priority than `low`).
+**Bulk throttling:** Backfill fan-out jobs (`x:ingest` with date range, `x:reingest`) route through `BulkJob`, which uses SolidQueue's `limits_concurrency` to cap parallel bulk work at 2 (configurable via `BULK_CONCURRENCY` env). This is a semaphore — independent of worker thread count. Higher-priority jobs on the wildcard pool still run first (priority-sorted dequeue). `RagSyncJob` runs with a lower priority, no wrapper needed.
 
 **Race safety:** DB unique indexes + `rescue ActiveRecord::RecordNotUnique`
 
