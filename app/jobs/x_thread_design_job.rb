@@ -1,7 +1,7 @@
 # Generates or regenerates an X thread via the agentic designer service.
 # Queue: high (user-triggered from admin UI)
 #
-class XThreadDesignJob < ApplicationJob
+class XThreadDesignJob < HighMemoryJob
   include AsyncStatusSafetyNet
 
   self.priority = Priority::Admin::Waiting

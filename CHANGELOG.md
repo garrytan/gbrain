@@ -4,7 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.29.21.1] - 2026-04-15
+## [1.29.22.0] - 2026-04-15
+
+### Added
+- **`HighMemoryJob` base class + dedicated SolidQueue pool** — RAM-hungry jobs (image generation, video processing, OCR, Whisper transcription, TTS synthesis, variant preprocessing) now inherit from `HighMemoryJob` and route to a new `:high_memory` queue with its own worker pool (3 threads × 4 VMs = 12 concurrent fleet-wide in prod). The low thread count is the memory throttle. Wildcard pool changed from `"*"` to an explicit `[default, realtime]` list so high_memory jobs stay pinned to their dedicated pool. `QUEUE_DB_POOL` bumped to 22 (18 threads + 2 for dispatcher/scheduler + headroom). 13 jobs migrated: `generate_image_job`, `generate_featured_image_job`, `image_workshop_job`, `video_gen_process_job`, `clip_download_job`, `synthesize_voice_job`, `process_uploaded_pdf_job`, `process_uploaded_media_job`, `media_ingest_job`, `media_analysis_job`, `preprocess_web_variant_job`, `x_thread_design_job`, `x_thread_auto_design_job`.
+- **`docs/JOBS.md`** — new mandatory reference for background job work. Covers job profiles, when to inherit from `HighMemoryJob`, why a dedicated queue beats a shared-key `limits_concurrency` semaphore, the static-key `limits_concurrency` trap (creates fleet-wide serialization when intent is per-entity), exception handling rules (`retry_on`/`discard_on`, never bare `rescue StandardError`), idempotency requirements, timeouts, and DB pool hygiene. Linked from CLAUDE.md as a must-read before writing any `app/jobs/*` class.
+
+
 
 ### Changed
 - **Unsubscribe page heading size** — dropped from `text-4xl sm:text-5xl` to `text-3xl` on `show.html.erb` and `expired.html.erb` to match the login page's heading scale. The previous size overwhelmed the short body copy.

@@ -44,6 +44,7 @@ Prompt changes that skip evals break production writing quality. This has happen
 | [docs/CONTENT_PIPELINE.md](docs/CONTENT_PIPELINE.md) | ANY work on X/Twitter ingestion, content processing, channels, bundles, or RAG |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | ANY `fly` command, S3/CloudFront code, email config, Dockerfile changes, or media URL work |
 | [docs/BATCH_PROCESSING.md](docs/BATCH_PROCESSING.md) | ANY rake task, batch job, or long-running background task — includes mandatory logging and thin-task rules |
+| [docs/JOBS.md](docs/JOBS.md) | Writing or modifying ANY `app/jobs/*` class. Covers base classes (`ApplicationJob`, `HighMemoryJob`), queue topology, exception handling (don't swallow — let SolidQueue retry), idempotency, and pitfalls. |
 | [docs/TESTING.md](docs/TESTING.md) | ANY test writing, failure investigation, stubbing, or rake task logic extraction. **Contains critical stubbing rules that prevent production bugs.** |
 | [docs/EVALS.md](docs/EVALS.md) | ANY change to prompts, prompt builders, tools, tool definitions, eval fixtures, or eval judges. **Evals are mandatory before PR — contains run commands, caching rules, baseline comparison workflow, AND the mandatory post-run analysis workflow (input/output diff, score comparison, rating, next steps).** |
 | [docs/OUTLETS.md](docs/OUTLETS.md) | ANY work on outlets, multi-site views, outlet-specific features, or outlet testing. **Contains outlet module interface, view resolution, dev switching, and test patterns.** |

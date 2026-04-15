@@ -9,7 +9,7 @@
 # (as-is)   3. VideoFrameExtractor (thumbnail)
 #            4. VideoTranscriber (Whisper)
 #
-class ProcessUploadedMediaJob < ApplicationJob
+class ProcessUploadedMediaJob < HighMemoryJob
   self.priority = Priority::Admin::Waiting
 
   def proctitle_description

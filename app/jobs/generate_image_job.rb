@@ -6,7 +6,7 @@
 # metadata["generation_error_type"] so the UI can show "try another concept"
 # instead of a generic error message.
 #
-class GenerateImageJob < ApplicationJob
+class GenerateImageJob < HighMemoryJob
   self.priority = Priority::Admin::Waiting
 
   def perform(media_id, concept)

@@ -24,7 +24,7 @@
 # Cost: ~$0.12-0.17/post (Sonnet concepts + GPT Image 1.5 + Sonnet caption + Sonnet selector)
 # Timeout: 5 minutes hard limit
 #
-class GenerateFeaturedImageJob < ApplicationJob
+class GenerateFeaturedImageJob < HighMemoryJob
   self.priority = Priority::Pipeline
   limits_concurrency to: 1, key: ->(post_id) { "featured_image_#{post_id}" }
 

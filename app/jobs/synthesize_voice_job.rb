@@ -4,7 +4,7 @@
 # Enqueued after all samples have been analyzed.
 #
 # Uses Opus (~$0.50/call) so retry attempts are capped at 2.
-class SynthesizeVoiceJob < ApplicationJob
+class SynthesizeVoiceJob < HighMemoryJob
   self.priority = Priority::Admin::Async
 
   limits_concurrency to: 1, key: ->(voice_id) { "synthesize_voice_#{voice_id}" }

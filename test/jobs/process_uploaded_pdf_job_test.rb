@@ -20,8 +20,8 @@ class ProcessUploadedPdfJobTest < ActiveJob::TestCase
     )
   end
 
-  test "is enqueued to high queue" do
-    assert_equal "default", ProcessUploadedPdfJob.new.queue_name
+  test "is enqueued to high_memory queue" do
+    assert_equal "high_memory", ProcessUploadedPdfJob.new.queue_name
   end
 
   test "calls PdfHostingService" do

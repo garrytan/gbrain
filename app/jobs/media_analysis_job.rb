@@ -1,6 +1,6 @@
 # Re-runs analysis on existing media (triggered from show page).
 #
-class MediaAnalysisJob < ApplicationJob
+class MediaAnalysisJob < HighMemoryJob
   include ProcessingRunnable
 
   self.priority = Priority::Admin::Async

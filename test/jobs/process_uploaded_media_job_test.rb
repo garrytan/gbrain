@@ -19,8 +19,8 @@ class ProcessUploadedMediaJobTest < ActiveJob::TestCase
     )
   end
 
-  test "is enqueued to high queue" do
-    assert_equal "default", ProcessUploadedMediaJob.new.queue_name
+  test "is enqueued to high_memory queue" do
+    assert_equal "high_memory", ProcessUploadedMediaJob.new.queue_name
   end
 
   test "can be enqueued with media id" do

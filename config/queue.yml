@@ -1,18 +1,26 @@
-# Queue topology: two pools, priority-ranked.
+# Queue topology: three pools, priority-ranked.
 #
 # Pool 1: realtime (dedicated threads)
 #   Magic links, login, chat, scheduled publishing. Fast jobs only (sub-second).
 #
-# Pool 2: wildcard "*" (all queues, priority-sorted)
-#   Everything else. SolidQueue dequeues by priority ASC, job_id ASC using
+# Pool 2: wildcard (priority-sorted across default + realtime overflow)
+#   Everything normal. SolidQueue dequeues by priority ASC, job_id ASC using
 #   index_solid_queue_poll_all. Priority constants defined in app/jobs/priority.rb.
+#   The wildcard pool also picks up realtime queue jobs as overflow.
 #
-# The wildcard pool also picks up realtime queue jobs as overflow.
+# Pool 3: high_memory (dedicated threads, small count)
+#   RAM-hungry jobs — image gen, video processing, OCR, TTS, variant preprocessing.
+#   Inherit from HighMemoryJob to route here. Low thread count is the fleet-wide
+#   memory throttle: ~3 GiB per VM at 3 threads with ~1 GiB/job. See docs/JOBS.md.
 #
 # IMPORTANT: queues must be a YAML array, NOT a comma-separated string.
 # "high,default" looks like it should work but Solid Queue treats it as a
 # single queue name literally called "high,default" — workers silently
 # poll for a queue that doesn't exist and never pick up jobs.
+#
+# The wildcard pool is an explicit list (not "*") so high_memory jobs stay
+# pinned to their dedicated pool. "*" would poll every queue including high_memory,
+# defeating the RAM throttle.
 
 default: &default
   dispatchers:
@@ -26,11 +34,21 @@ default: &default
       threads: 5
       processes: 1
       polling_interval: 0.1
-    - queues: "*"
-      # 10 threads × 4 VMs = 40 concurrent heavy jobs fleet-wide. Thread count IS
+    - queues:
+        - default
+        - realtime  # overflow — wildcard picks up realtime jobs if realtime pool busy
+      # 10 threads × 4 VMs = 40 concurrent normal jobs fleet-wide. Thread count IS
       # the memory rate limiter — the queue is the buffer. Crank up and monitor
       # if throughput is the bottleneck.
       threads: 10
+      processes: 1
+      polling_interval: 0.5
+    - queues:
+        - high_memory
+      # 3 threads × 4 VMs = 12 concurrent heavy jobs fleet-wide. This is the
+      # RAM throttle — bump only if VM memory headroom allows. Heavy jobs
+      # routinely allocate 500MB-1.5GB each (image gen, video frames, Whisper).
+      threads: 3
       processes: 1
       polling_interval: 0.5
 
@@ -59,8 +77,15 @@ staging:
       threads: 5
       processes: 1
       polling_interval: 0.1
-    - queues: "*"
+    - queues:
+        - default
+        - realtime
       threads: 10
+      processes: 1
+      polling_interval: 0.5
+    - queues:
+        - high_memory
+      threads: 3
       processes: 1
       polling_interval: 0.5
 

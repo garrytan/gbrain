@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-class ClipDownloadJob < ApplicationJob
+class ClipDownloadJob < HighMemoryJob
   self.priority = Priority::Pipeline
 
   def perform(video_gen_id)

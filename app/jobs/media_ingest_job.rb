@@ -5,7 +5,7 @@
 #   2. media_processing — ContentMediaProcessor handles OCR/transcription
 #   3. analysis     — MediaAnalysisService extracts newsworthy beats
 #
-class MediaIngestJob < ApplicationJob
+class MediaIngestJob < HighMemoryJob
   include ProcessingRunnable
 
   self.priority = Priority::Admin::Async

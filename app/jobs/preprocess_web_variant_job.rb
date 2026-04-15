@@ -9,7 +9,7 @@
 # in the background right after ingestion/upload.
 #
 # Safe to call multiple times — .variant().processed is a no-op if variant exists.
-class PreprocessWebVariantJob < ApplicationJob
+class PreprocessWebVariantJob < HighMemoryJob
   self.priority = Priority::Admin::Waiting
 
   def proctitle_description

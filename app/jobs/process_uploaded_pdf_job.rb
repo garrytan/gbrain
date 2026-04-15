@@ -5,7 +5,7 @@
 #   2. PdfExtractionService — Mistral OCR for text + chart extraction
 #   3. Update source with extracted content
 #
-class ProcessUploadedPdfJob < ApplicationJob
+class ProcessUploadedPdfJob < HighMemoryJob
   self.priority = Priority::Admin::Waiting
 
   def proctitle_description

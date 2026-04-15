@@ -1,8 +1,8 @@
 require "test_helper"
 
 class XThreadDesignJobTest < ActiveSupport::TestCase
-  test "queues on default" do
-    assert_equal "default", XThreadDesignJob.new.queue_name
+  test "queues on high_memory" do
+    assert_equal "high_memory", XThreadDesignJob.new.queue_name
   end
 
   test "delegates to XThreadDesignerService" do

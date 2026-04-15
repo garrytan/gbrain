@@ -11,7 +11,7 @@
 #   Step 4 (scripting):       VideoScriptService → Mosaic prompt
 #     → enqueue MosaicSubmitJob
 #
-class VideoGenProcessJob < ApplicationJob
+class VideoGenProcessJob < HighMemoryJob
   include GracefulShutdown
   include VerboseLogging
 

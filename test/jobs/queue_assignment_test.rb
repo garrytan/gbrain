@@ -10,7 +10,8 @@ class QueueAssignmentTest < ActiveSupport::TestCase
     job_files = Dir[Rails.root.join("app/jobs/**/*.rb")]
     job_classes = job_files.filter_map do |file|
       basename = File.basename(file, ".rb")
-      next if basename == "application_job" || basename == "priority"
+      # Abstract base classes don't set priority themselves — subclasses do.
+      next if basename == "application_job" || basename == "high_memory_job" || basename == "priority"
       next if basename.start_with?("concerns")
 
       begin

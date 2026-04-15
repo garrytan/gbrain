@@ -4,7 +4,7 @@
 #
 # Queue: high (user-triggered from admin UI)
 #
-class XThreadAutoDesignJob < ApplicationJob
+class XThreadAutoDesignJob < HighMemoryJob
   include AsyncStatusSafetyNet
 
   self.priority = Priority::Admin::Waiting
