@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.21.1] - 2026-04-15
+
+### Changed
+- **Unsubscribe page heading size** — dropped from `text-4xl sm:text-5xl` to `text-3xl` on `show.html.erb` and `expired.html.erb` to match the login page's heading scale. The previous size overwhelmed the short body copy.
+
 ## [1.29.21.0] - 2026-04-14
 
 ### Added

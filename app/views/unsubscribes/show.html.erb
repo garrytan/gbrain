@@ -2,7 +2,7 @@
 
 <div class="w-full max-w-xl mx-auto px-6 py-12 sm:py-20">
   <% if @unsubscribed %>
-    <h1 class="font-display text-4xl sm:text-5xl text-earth-dark leading-[1.1] mb-5">
+    <h1 class="font-display text-3xl text-earth-dark leading-[1.15] mb-5">
       <%= case @email_type
           when "digest"  then "Successfully unsubscribed from the digest."
           when "event"   then "Successfully unsubscribed from event alerts."
@@ -28,7 +28,7 @@
       Changed your mind? <%= link_to "Manage email preferences", account_path, class: "text-bridge hover:text-bridge-dark font-medium underline-offset-4 hover:underline" %>.
     </p>
   <% else %>
-    <h1 class="font-display text-4xl sm:text-5xl text-earth-dark leading-[1.1] mb-5">
+    <h1 class="font-display text-3xl text-earth-dark leading-[1.15] mb-5">
       <% case @email_type %>
       <% when "digest" %>
         Unsubscribe from the digest?
