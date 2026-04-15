@@ -58,68 +58,149 @@ class ActbluePaymentProcessorTest < ActiveSupport::TestCase
     assert_equal @user, result.user
   end
 
-  # ── custom_amount: member + tier miss → no writes ───────────────────────
+  # ── seats default ────────────────────────────────────────────────────────
 
-  test "custom_amount: member pays an unknown amount; no invitation writes" do
+  test "happy path: invitation is created with seats=1 by default" do
+    EventInvitation.where(event: @event, user: @user).delete_all
+    @processor.process(parsed(receipt_id: "AB-seats", amount_cents: 10000, donor_email: @user.email_address))
+    inv = EventInvitation.find_by(event: @event, user: @user)
+    assert_equal 1, inv.seats
+    assert_not inv.needs_review?
+  end
+
+  # ── custom_amount: member + tier miss → review invitation ───────────────
+
+  test "custom_amount: member pays an unknown amount; creates review invitation" do
     EventInvitation.where(event: @event, user: @user).delete_all
 
-    assert_no_difference "EventInvitation.count" do
+    assert_difference "EventInvitation.count", 1 do
       result = @processor.process(parsed(receipt_id: "AB-103", amount_cents: 100, donor_email: @user.email_address))
       assert_equal "custom_amount", result.status
       assert_equal "Custom", result.tier_name
-      assert_nil result.invitation
+      assert_not_nil result.invitation
     end
+
+    inv = EventInvitation.find_by(event: @event, user: @user)
+    assert inv.needs_review?
+    assert_equal "custom_amount", inv.review_reason
+    assert_equal "paid", inv.payment_status
+    assert_equal "awaiting_reply", inv.status
+    assert_equal "Custom", inv.actblue_tier_name
+    assert_equal 1, inv.seats
   end
 
-  test "custom_amount: member with existing invitation; invitation is NOT touched" do
+  test "custom_amount: member with existing invitation gets flagged for review" do
     invitation = event_invitations(:verified_user_launch)
 
     result = @processor.process(parsed(receipt_id: "AB-104", amount_cents: 100, donor_email: @user.email_address))
     assert_equal "custom_amount", result.status
 
     invitation.reload
-    assert_equal "unpaid", invitation.payment_status
-    assert_nil invitation.actblue_receipt_id
+    assert invitation.needs_review?
+    assert_equal "custom_amount", invitation.review_reason
+    assert_equal "paid", invitation.payment_status
+    assert_equal "AB-104", invitation.actblue_receipt_id
   end
 
   # ── unmatched_non_member: user exists but not a member ──────────────────
 
-  test "unmatched_non_member: user exists but has no membership" do
+  test "unmatched_non_member: user exists but has no membership; creates review invitation" do
     @user.membership&.delete
     @user.reload
+    EventInvitation.where(event: @event, user: @user).delete_all
 
-    result = @processor.process(parsed(receipt_id: "AB-105", amount_cents: 10000, donor_email: @user.email_address))
-    assert_equal "unmatched_non_member", result.status
-    assert_equal @user, result.user
-    assert_nil result.invitation
+    assert_difference "EventInvitation.count", 1 do
+      result = @processor.process(parsed(receipt_id: "AB-105", amount_cents: 10000, donor_email: @user.email_address))
+      assert_equal "unmatched_non_member", result.status
+      assert_equal @user, result.user
+      assert_not_nil result.invitation
+    end
 
-    # No invitation was touched
-    assert_equal "unpaid", event_invitations(:verified_user_launch).reload.payment_status
+    inv = EventInvitation.find_by(event: @event, user: @user)
+    assert inv.needs_review?
+    assert_equal "non_member", inv.review_reason
+    assert_equal "paid", inv.payment_status
+    assert_equal "awaiting_reply", inv.status
+    assert_equal 10000, inv.amount_cents
   end
 
   test "unmatched_non_member: user has a pending (draft) membership" do
     @user.membership.update_column(:status, "draft")
+    EventInvitation.where(event: @event, user: @user).delete_all
     result = @processor.process(parsed(receipt_id: "AB-106", amount_cents: 10000, donor_email: @user.email_address))
     assert_equal "unmatched_non_member", result.status
+    inv = EventInvitation.find_by(event: @event, user: @user)
+    assert inv.needs_review?
+    assert_equal "non_member", inv.review_reason
   end
 
-  # ── unmatched_no_user: unknown email → shadow user created ──────────────
+  # ── unmatched_no_user: unknown email → shadow user + review invitation ──
 
-  test "unmatched_no_user: creates a shadow user via ContactDiscoveryService" do
+  test "unmatched_no_user: creates a shadow user AND a review invitation" do
     unknown = "stranger.#{SecureRandom.hex(4)}@example.com"
 
     assert_difference "User.count", 1 do
-      result = @processor.process(parsed(receipt_id: "AB-107", amount_cents: 10000, donor_email: unknown, donor_name: "Stranger Danger"))
+      assert_difference "EventInvitation.count", 1 do
+        result = @processor.process(parsed(receipt_id: "AB-107", amount_cents: 10000, donor_email: unknown, donor_name: "Stranger Danger"))
+        assert_equal "unmatched_no_user", result.status
+        assert_not_nil result.user
+        assert_equal "actblue_webhook", result.user.discovered_via
+        assert_equal "Stranger Danger", result.user.name
+        assert_not_nil result.invitation
+      end
+    end
+
+    shadow = User.find_by(email_address: unknown)
+    inv = EventInvitation.find_by(event: @event, user: shadow)
+    assert inv.needs_review?
+    assert_equal "shadow_user", inv.review_reason
+    assert_equal "paid", inv.payment_status
+    assert_equal 10000, inv.amount_cents
+  end
+
+  test "unmatched_no_user: shadow creation failure falls back to inbox-only" do
+    ContactDiscoveryService.stubs(:find_or_discover).raises(ActiveRecord::RecordInvalid.new(User.new))
+
+    assert_no_difference "EventInvitation.count" do
+      result = @processor.process(parsed(receipt_id: "AB-107b", amount_cents: 10000, donor_email: "broken.#{SecureRandom.hex(4)}@example.com"))
       assert_equal "unmatched_no_user", result.status
-      assert_not_nil result.user
-      assert_equal "actblue_webhook", result.user.discovered_via
-      assert_equal "Stranger Danger", result.user.name
+      assert_nil result.user
+      assert_nil result.invitation
+      assert_match(/shadow user creation failed/, result.error)
     end
   end
 
   test "unmatched_no_user: blank email is handled gracefully" do
     result = @processor.process(parsed(receipt_id: "AB-108", amount_cents: 10000, donor_email: nil))
     assert_equal "unmatched_no_user", result.status
+    assert_nil result.user
+    assert_nil result.invitation
+  end
+
+  test "RecordInvalid from build_review_invitation surfaces as failed Result, not silent success" do
+    # Regression for the silent-failure bug: build_review_invitation used
+    # to rescue RecordInvalid internally and return nil, but the caller
+    # wrapped that nil in a successful-looking Result (status:
+    # unmatched_no_user, error: nil). The webhook controller treated it
+    # as success and 200'd back to ActBlue with no invitation created.
+    # Now the top-level process() rescue turns model/DB violations into
+    # a `failed` Result so the webhook row lands in the inbox visibly.
+    @user.membership&.delete
+    @user.reload
+    EventInvitation.where(event: @event, user: @user).delete_all
+
+    # Force a validation failure on flag_for_review! — simulating any
+    # future model or DB constraint regression (seats out of range,
+    # review_reason enum drift, etc).
+    EventInvitation.any_instance.stubs(:flag_for_review!).raises(
+      ActiveRecord::RecordInvalid.new(EventInvitation.new)
+    )
+
+    result = @processor.process(parsed(receipt_id: "AB-RI", amount_cents: 10000, donor_email: @user.email_address))
+
+    assert_equal "failed", result.status, "errors must not disguise themselves as success"
+    assert_match(/RecordInvalid/, result.error.to_s)
+    assert_nil result.invitation
   end
 
   # ── idempotency ──────────────────────────────────────────────────────────
@@ -134,19 +215,103 @@ class ActbluePaymentProcessorTest < ActiveSupport::TestCase
     assert_equal original_paid_at.to_i, invitation.reload.paid_at.to_i
   end
 
-  test "rejects a second distinct receipt against a paid invitation" do
+  test "review-path replay after admin cleared the flag does NOT re-open the decision" do
+    # Regression for Greptile P1: when the review path's idempotency guard
+    # required `needs_review?` to still be true, a same-receipt webhook
+    # replay after admin confirmation would fall through the guard and
+    # re-flag the row, undoing the organizer's decision.
+    @user.membership&.delete
+    @user.reload
+    EventInvitation.where(event: @event, user: @user).delete_all
+
+    # First webhook: non-member path creates a flagged review row.
+    @processor.process(parsed(receipt_id: "AB-NM", amount_cents: 10000, donor_email: @user.email_address))
+    inv = EventInvitation.find_by(event: @event, user: @user)
+    assert inv.needs_review?
+
+    # Admin adjudicates: confirms + clears the flag.
+    inv.confirm!
+    inv.clear_review!
+    assert_equal "confirmed", inv.reload.status
+    assert_not inv.needs_review?
+
+    # Same receipt arrives again (ActBlue retry, webhook replay).
+    @processor.process(parsed(receipt_id: "AB-NM", amount_cents: 10000, donor_email: @user.email_address))
+    inv.reload
+
+    assert_equal "confirmed", inv.status, "admin confirmation must be preserved"
+    assert_not inv.needs_review?, "replay must not re-flag a row the admin already cleared"
+    assert_nil inv.review_reason
+  end
+
+  test "repeat_purchase: second distinct receipt flags for review instead of failing" do
     @processor.process(parsed(receipt_id: "AB-110", amount_cents: 10000, donor_email: @user.email_address))
+    inv = EventInvitation.find_by(event: @event, user: @user)
+    original_receipt = inv.actblue_receipt_id
+
     result = @processor.process(parsed(receipt_id: "AB-111", amount_cents: 10000, donor_email: @user.email_address))
-    assert_equal "failed", result.status
-    assert_match "different receipt", result.error
+    assert_equal "repeat_purchase", result.status
+    assert_nil result.error
+
+    inv.reload
+    # First receipt still wins as the stored receipt_id (first-write-wins
+    # makes concurrent races predictable). The review flag is the signal.
+    assert_equal original_receipt, inv.actblue_receipt_id
+    assert inv.needs_review?
+    assert_equal "repeat_purchase", inv.review_reason
+  end
+
+  # ── overpayment soft signal (fires on the custom_amount branch) ─────────
+
+  test "custom amount >= smallest tier logs a soft overpayment warning" do
+    # Smallest tier in setup is $50 (5000 cents). Pay $75 — no exact match,
+    # goes to custom_amount, AND fires the overpayment log because the
+    # amount is above the smallest tier.
+    mock_logger = mock("logger")
+    mock_logger.stubs(:info)
+    mock_logger.expects(:warn).with(regexp_matches(/custom amount.*\$75\.00.*smallest tier.*\$50\.00/))
+    processor = ActbluePaymentProcessor.new(event: @event, logger: mock_logger)
+
+    EventInvitation.where(event: @event, user: @user).delete_all
+    result = processor.process(parsed(receipt_id: "AB-over", amount_cents: 7500, donor_email: @user.email_address))
+    assert_equal "custom_amount", result.status
+  end
+
+  test "custom amount below smallest tier does NOT log overpayment warning" do
+    mock_logger = mock("logger")
+    mock_logger.stubs(:info)
+    mock_logger.expects(:warn).never
+    processor = ActbluePaymentProcessor.new(event: @event, logger: mock_logger)
+
+    EventInvitation.where(event: @event, user: @user).delete_all
+    result = processor.process(parsed(receipt_id: "AB-under", amount_cents: 100, donor_email: @user.email_address))
+    assert_equal "custom_amount", result.status
+  end
+
+  test "repeat review-path purchase does NOT overwrite original review_reason" do
+    # First webhook: non-member pays → flagged as non_member.
+    @user.membership&.delete
+    @user.reload
+    EventInvitation.where(event: @event, user: @user).delete_all
+
+    @processor.process(parsed(receipt_id: "AB-first", amount_cents: 10000, donor_email: @user.email_address))
+    inv = EventInvitation.find_by(event: @event, user: @user)
+    assert_equal "non_member", inv.review_reason
+
+    # Second webhook from the same person — should NOT overwrite the reason.
+    @processor.process(parsed(receipt_id: "AB-second", amount_cents: 10000, donor_email: @user.email_address))
+    inv.reload
+    assert_equal "non_member", inv.review_reason, "review_reason should not be overwritten on repeat"
+    assert_equal "AB-first", inv.actblue_receipt_id, "first receipt still wins"
+    assert inv.needs_review?
   end
 
   # ── capacity bypass guard ────────────────────────────────────────────────
 
-  test "at_capacity: event at capacity records payment but does NOT confirm invitation" do
+  test "at_capacity: event at capacity records payment, flags for review, does NOT confirm" do
     # Fill the event to capacity by confirming an existing (non-target) invitation.
     other_invitation = event_invitations(:admin_user_launch)
-    other_invitation.update_columns(status: "confirmed", confirmed_at: Time.current)
+    other_invitation.update_columns(status: "confirmed", confirmed_at: Time.current, seats: 1)
     @event.update!(capacity: 1)
     assert @event.reload.at_capacity?
 
@@ -159,11 +324,12 @@ class ActbluePaymentProcessorTest < ActiveSupport::TestCase
     assert_match "at capacity", result.error.downcase
 
     invitation = EventInvitation.find_by(event: @event, user: @user)
-    # Money was recorded — ActBlue already charged the card — but status stayed
-    # awaiting_reply so an admin has to triage (refund or manual override).
+    # Money recorded, status awaiting_reply, needs_review set.
     assert_equal "paid", invitation.payment_status
     assert_equal "awaiting_reply", invitation.status
     assert_nil invitation.confirmed_at
+    assert invitation.needs_review?
+    assert_equal "at_capacity", invitation.review_reason
   end
 
   # ── RecordNotUnique race handling ────────────────────────────────────────

@@ -141,7 +141,7 @@ class ActblueWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_equal "unpaid", @invitation.reload.payment_status
   end
 
-  test "custom_amount when amount does not match any tier; no invitation writes" do
+  test "custom_amount when amount does not match any tier; invitation is flagged for review" do
     post webhooks_actblue_path,
       params: real_payload(amount: "1.0").to_json,
       headers: json_headers
@@ -150,10 +150,12 @@ class ActblueWebhooksControllerTest < ActionDispatch::IntegrationTest
     row = ActblueWebhookEvent.last
     assert_equal "custom_amount", row.match_status
 
-    # Invitation is untouched — admin reviews the webhook row and decides.
+    # Existing invitation is reused and flagged. Admin adjudicates from the
+    # event admin page rather than the webhook inbox.
     @invitation.reload
-    assert_equal "unpaid", @invitation.payment_status
-    assert_nil @invitation.actblue_receipt_id
+    assert_equal "paid", @invitation.payment_status
+    assert @invitation.needs_review?
+    assert_equal "custom_amount", @invitation.review_reason
   end
 
   test "unmatched_no_user when donor email has no matching user; shadow user is created" do
@@ -182,7 +184,13 @@ class ActblueWebhooksControllerTest < ActionDispatch::IntegrationTest
       headers: json_headers
     assert_response :ok
     assert_equal "unmatched_non_member", ActblueWebhookEvent.last.match_status
-    assert_equal "unpaid", @invitation.reload.payment_status
+
+    # Existing invitation is flagged for review. Non-members still get a seat
+    # row so the confirmed count can include them once an admin confirms.
+    @invitation.reload
+    assert_equal "paid", @invitation.payment_status
+    assert @invitation.needs_review?
+    assert_equal "non_member", @invitation.review_reason
   end
 
   test "auto-creates EventInvitation for a member with no prior invitation" do

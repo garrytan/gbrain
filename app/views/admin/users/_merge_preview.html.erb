@@ -2,6 +2,25 @@
   <div class="card p-4">
     <h2 class="text-sm font-semibold mb-3">Merge Preview</h2>
 
+    <%# Shared-event conflict warning — these will silently drop one side's
+        seats via DEDUP_TRANSFER unless the admin reconciles first. %>
+    <% if defined?(event_conflicts) && event_conflicts.any? %>
+      <div class="card p-3 mb-4" style="background: #fee2e2; border-color: #fca5a5;">
+        <div class="text-xs font-semibold mb-2" style="color: #991b1b;">⚠︎ Cannot merge — shared event invitation</div>
+        <div class="text-sm mb-2" style="color: #7f1d1d;">
+          Both users have active invitations for
+          <% event_conflicts.each_with_index do |ev, i| %>
+            <strong><%= ev.name %></strong><%= ", " if i < event_conflicts.size - 1 %>
+          <% end %>.
+          Merging would silently drop one side's seats.
+        </div>
+        <div class="text-xs" style="color: #7f1d1d;">
+          Reconcile on the event admin page first (confirm or decline one of the invitations),
+          then come back here.
+        </div>
+      </div>
+    <% end %>
+
     <div class="grid grid-cols-2 gap-4 mb-4">
       <%# Source (will be absorbed) %>
       <div class="p-3 rounded" style="background: #fef2f2;">
@@ -70,9 +89,23 @@
       </div>
     <% end %>
 
-    <%# Execute form %>
+    <%# Execute form — hidden when shared-event conflicts would drop seats.
+        The controller also refuses defensively; this just avoids showing an
+        actionable button that would bounce back with an error. %>
+    <% if defined?(event_conflicts) && event_conflicts.any? %>
+      <div class="mt-4 text-sm text-slate-500">
+        Merge is blocked until the event conflict above is resolved.
+      </div>
+    <% else %>
     <%= form_with url: merge_execute_admin_user_path(source), method: :post, class: "mt-4", data: { turbo_frame: "_top" } do |f| %>
       <%= f.hidden_field :target_id, value: target.id %>
+      <%# Thread return_to from the merge_preview request params — lets the
+          event review list land back on the event page after a shadow merge.
+          safe_return_path_or on the controller side validates it's an
+          internal path before honoring it. %>
+      <% if params[:return_to].present? %>
+        <%= hidden_field_tag :return_to, params[:return_to] %>
+      <% end %>
 
       <% if preview[:membership_conflict] %>
         <div class="mb-3">
@@ -92,5 +125,6 @@
               turbo_confirm: "This will permanently merge #{source.email_address} into #{target.email_address}. This cannot be undone. Are you sure?"
             } %>
     <% end %>
+    <% end %><%# end unless event_conflicts.any? %>
   </div>
 <% end %>

@@ -270,6 +270,22 @@ class User < ApplicationRecord
     discovered_via.present?
   end
 
+  # Single source of truth for the "what kind of account is this?" pill that
+  # renders in event admin views. Returns one of:
+  #   :member       — approved/active membership, unblocked
+  #   :applicant    — account with an in-flight application (applied)
+  #   :non_member   — real account with no active membership (or rejected)
+  #   :unknown      — shadow user auto-created from a webhook; never logged in
+  #
+  # This is display-only — it does not gate any permission. For permission
+  # decisions use #member?, #admin?, or the membership directly.
+  def display_member_status
+    return :unknown if discovered? && sign_in_count.to_i.zero?
+    return :member if member?
+    return :applicant if membership&.applied?
+    :non_member
+  end
+
   def block!(by:)
     update!(blocked_at: Time.current, blocked_by: by)
     membership&.block!

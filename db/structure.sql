@@ -658,7 +658,7 @@ CREATE TABLE public.bundle_merge_groups (
 -- Name: candidacies; Type: TABLE
 
 CREATE TABLE public.candidacies (
-    CONSTRAINT candidacies_bio_status_check CHECK (((bio_status IS NULL) OR ((bio_status)::text = ANY ((ARRAY['pending'::character varying, 'generating'::character varying, 'generated'::character varying, 'failed'::character varying, 'approved'::character varying])::text[])))),
+    CONSTRAINT candidacies_bio_status_check CHECK (((bio_status IS NULL) OR ((bio_status)::text = ANY (ARRAY['pending'::character varying, 'generating'::character varying, 'generated'::character varying, 'failed'::character varying, 'approved'::character varying])))),
     ballotpedia_url character varying,
     bio text,
     bio_status character varying,
@@ -1041,8 +1041,8 @@ CREATE TABLE public.digest_runs (
 -- Name: discovery_sources; Type: TABLE
 
 CREATE TABLE public.discovery_sources (
-    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY ((ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying])::text[]))),
-    CONSTRAINT chk_discovery_sources_status CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'inactive'::character varying, 'error'::character varying])::text[]))),
+    CONSTRAINT chk_discovery_sources_source_type CHECK (((source_type)::text = ANY (ARRAY['ballotpedia'::character varying, 'vote_smart'::character varying, 'sf_soda'::character varying, 'ca_sos'::character varying]))),
+    CONSTRAINT chk_discovery_sources_status CHECK (((status)::text = ANY (ARRAY['active'::character varying, 'inactive'::character varying, 'error'::character varying]))),
     created_at timestamp(6) without time zone NOT NULL,
     id BIGSERIAL PRIMARY KEY,
     last_checked_at timestamp(6) without time zone,
@@ -1149,7 +1149,7 @@ CREATE TABLE public.email_events (
 CREATE TABLE public.enrichment_runs (
     CONSTRAINT enrichment_runs_approved_count_non_negative CHECK ((approved_count >= 0)),
     CONSTRAINT enrichment_runs_total_count_non_negative CHECK ((total_count >= 0)),
-    CONSTRAINT enrichment_runs_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'generating'::character varying, 'ready_for_review'::character varying, 'failed'::character varying])::text[]))),
+    CONSTRAINT enrichment_runs_status_check CHECK (((status)::text = ANY (ARRAY['pending'::character varying, 'generating'::character varying, 'ready_for_review'::character varying, 'failed'::character varying]))),
     CONSTRAINT enrichment_runs_skipped_count_non_negative CHECK ((skipped_count >= 0)),
     CONSTRAINT enrichment_runs_sent_count_non_negative CHECK ((sent_count >= 0)),
     CONSTRAINT enrichment_runs_generated_count_non_negative CHECK ((generated_count >= 0)),
@@ -1213,6 +1213,8 @@ CREATE TABLE public.event_email_runs (
 -- Name: event_invitations; Type: TABLE
 
 CREATE TABLE public.event_invitations (
+    CONSTRAINT chk_event_invitations_review_reason CHECK (((review_reason IS NULL) OR ((review_reason)::text = ANY ((ARRAY['shadow_user'::character varying, 'non_member'::character varying, 'custom_amount'::character varying, 'at_capacity'::character varying, 'repeat_purchase'::character varying])::text[])))),
+    CONSTRAINT chk_event_invitations_seats_range CHECK (((seats >= 1) AND (seats <= 100))),
     actblue_receipt_id character varying,
     actblue_tier_name character varying,
     amount_cents integer,
@@ -1222,9 +1224,12 @@ CREATE TABLE public.event_invitations (
     event_id bigint NOT NULL,
     id BIGSERIAL PRIMARY KEY,
     invited_at timestamp(6) without time zone,
+    needs_review boolean DEFAULT false NOT NULL,
     paid_at timestamp(6) without time zone,
     payment_status character varying DEFAULT 'unpaid'::character varying NOT NULL,
     responded_at timestamp(6) without time zone,
+    review_reason character varying,
+    seats integer DEFAULT 1 NOT NULL,
     status character varying DEFAULT 'awaiting_reply'::character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
     user_id bigint NOT NULL
@@ -2128,9 +2133,9 @@ CREATE TABLE public.publications (
 -- Name: race_change_alerts; Type: TABLE
 
 CREATE TABLE public.race_change_alerts (
-    CONSTRAINT chk_race_change_alerts_change_type CHECK (((change_type)::text = ANY ((ARRAY['withdrawal'::character varying, 'new_entry'::character varying])::text[]))),
-    CONSTRAINT chk_race_change_alerts_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'approved'::character varying, 'dismissed'::character varying])::text[]))),
-    CONSTRAINT chk_race_change_alerts_confidence CHECK (((confidence IS NULL) OR ((confidence)::text = ANY ((ARRAY['high'::character varying, 'medium'::character varying, 'low'::character varying])::text[])))),
+    CONSTRAINT chk_race_change_alerts_change_type CHECK (((change_type)::text = ANY (ARRAY['withdrawal'::character varying, 'new_entry'::character varying]))),
+    CONSTRAINT chk_race_change_alerts_status CHECK (((status)::text = ANY (ARRAY['pending'::character varying, 'approved'::character varying, 'dismissed'::character varying]))),
+    CONSTRAINT chk_race_change_alerts_confidence CHECK (((confidence IS NULL) OR ((confidence)::text = ANY (ARRAY['high'::character varying, 'medium'::character varying, 'low'::character varying])))),
     candidacy_id bigint,
     change_type character varying NOT NULL,
     confidence character varying,
@@ -3795,6 +3800,10 @@ CREATE INDEX index_event_invitations_on_event_id_and_status ON public.event_invi
 
 CREATE UNIQUE INDEX index_event_invitations_on_event_id_and_user_id ON public.event_invitations USING btree (event_id, user_id);
 
+-- Name: index_event_invitations_on_needs_review_partial; Type: INDEX
+
+CREATE INDEX index_event_invitations_on_needs_review_partial ON public.event_invitations USING btree (needs_review) WHERE (needs_review = true);
+
 -- Name: index_event_invitations_on_user_id; Type: INDEX
 
 CREATE INDEX index_event_invitations_on_user_id ON public.event_invitations USING btree (user_id);
@@ -4889,11 +4898,11 @@ CREATE INDEX index_user_emails_on_user_status_sent ON public.user_emails USING b
 
 -- Name: index_user_emails_unique_active_draft_per_reply; Type: INDEX
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_draft_per_reply ON public.user_emails USING btree (in_response_to_reply_id) WHERE ((in_response_to_reply_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY['sent'::character varying, 'bounced'::character varying])));
 
 -- Name: index_user_emails_unique_active_reminder_per_email; Type: INDEX
 
-CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL ((ARRAY['sent'::character varying, 'bounced'::character varying])::text[])));
+CREATE UNIQUE INDEX index_user_emails_unique_active_reminder_per_email ON public.user_emails USING btree (reminder_for_email_id) WHERE ((reminder_for_email_id IS NOT NULL) AND ((status)::text <> ALL (ARRAY['sent'::character varying, 'bounced'::character varying])));
 
 -- Name: index_user_memories_on_channel_id; Type: INDEX
 
@@ -7102,5 +7111,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260413213001')
 ,('20260413213002')
 ,('20260414121837')
+,('20260414150400')
+,('20260414170000')
 ;
 

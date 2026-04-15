@@ -18,9 +18,17 @@ class EventInvitation < ApplicationRecord
   # actblue_tier_name: string (nullable) — resolved tier name at time of payment, or "Custom" for unmatched amounts.
   # paid_at: datetime (nullable) — when mark_paid! recorded the ActBlue contribution.
   # amount_cents: integer (nullable) — dollar amount in cents, copied from lineitems[0].amount on the webhook.
+  # seats: integer (default 1, not null) — how many people this invitation represents. For multi-ticket
+  #   purchases an admin bumps this via the review UI. Counts use sum(:seats), not count(*).
+  # needs_review: boolean (default false, not null) — moderation flag orthogonal to status. Set by the
+  #   ActBlue processor when it can't auto-confirm (non-member, shadow, custom amount, at capacity, repeat
+  #   purchase). Cleared by admin action in the review UI. Indexed partial on true.
+  # review_reason: string (nullable) — one of REVIEW_REASONS. Drives the review UI and explains WHY the
+  #   row needs attention. Machine-readable so the view formats the human copy.
 
   STATUSES = %w[awaiting_reply confirmed declined].freeze
   PAYMENT_STATUSES = %w[unpaid paid refunded].freeze
+  REVIEW_REASONS = %w[shadow_user non_member custom_amount at_capacity repeat_purchase].freeze
   RSVP_TOKEN_EXPIRY = 30.days
 
   belongs_to :event
@@ -29,11 +37,14 @@ class EventInvitation < ApplicationRecord
 
   validates :status, inclusion: { in: STATUSES }
   validates :payment_status, inclusion: { in: PAYMENT_STATUSES }
+  validates :review_reason, inclusion: { in: REVIEW_REASONS }, allow_nil: true
+  validates :seats, numericality: { only_integer: true, greater_than_or_equal_to: 1, less_than_or_equal_to: 100 }
 
   scope :awaiting_reply, -> { where(status: "awaiting_reply") }
   scope :confirmed, -> { where(status: "confirmed") }
   scope :declined, -> { where(status: "declined") }
   scope :paid, -> { where(payment_status: "paid") }
+  scope :needs_review, -> { where(needs_review: true) }
 
   def paid?
     payment_status == "paid"
@@ -74,6 +85,20 @@ class EventInvitation < ApplicationRecord
       confirmed_at: nil,
       declined_at: nil
     )
+  end
+
+  # Flag for admin review with a specific reason. Idempotent — calling twice
+  # with the same reason is a no-op; calling with a different reason overwrites
+  # (admin sees the most recent reason the processor surfaced).
+  def flag_for_review!(reason)
+    raise ArgumentError, "unknown review reason: #{reason}" unless REVIEW_REASONS.include?(reason.to_s)
+    update!(needs_review: true, review_reason: reason.to_s)
+  end
+
+  # Clear the review flag. Called by admin Confirm/Decline actions.
+  def clear_review!
+    return unless needs_review?
+    update!(needs_review: false, review_reason: nil)
   end
 
   # Returns the status of the most recent UserEmail for display in admin UI

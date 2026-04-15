@@ -105,12 +105,28 @@ class Event < ApplicationRecord
     has_confirmed_time? && has_confirmed_location?
   end
 
+  # Number of confirmed seats — sums the `seats` column, not row count.
+  # A single invitation with seats=3 represents three paid attendees.
   def confirmed_count
-    event_invitations.confirmed.count
+    event_invitations.confirmed.sum(:seats)
+  end
+
+  # Number of seats tied up in review rows that aren't already counted in
+  # confirmed_count. These represent real money taken and real people
+  # arriving — we count them against capacity so admins can't silently
+  # over-confirm. Declining a review row frees the seats.
+  #
+  # IMPORTANT: excludes rows where status=confirmed because a confirmed
+  # member's repeat-purchase path flags their EXISTING confirmed invitation
+  # (status stays confirmed, needs_review flips true). If we summed the raw
+  # needs_review scope we'd double-count those seats — once in confirmed_count
+  # and again here — and push real spare capacity below the threshold.
+  def pending_review_count
+    event_invitations.needs_review.where.not(status: "confirmed").sum(:seats)
   end
 
   def at_capacity?
-    capacity.present? && confirmed_count >= capacity
+    capacity.present? && (confirmed_count + pending_review_count) >= capacity
   end
 
   def auto_invite_eligible_users

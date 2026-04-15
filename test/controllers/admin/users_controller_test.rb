@@ -658,6 +658,170 @@ class Admin::UsersControllerTest < ActionDispatch::IntegrationTest
     assert_match(/already been merged/, flash[:alert])
   end
 
+  test "merge page threads return_to into the preview URL" do
+    source = users(:regular_user)
+    get merge_admin_user_path(source, return_to: "/admin/events/42")
+    assert_response :success
+    # The Stimulus controller URL attribute must carry return_to through
+    # so the POST merge_preview call surfaces it via params.
+    assert_match "return_to=%2Fadmin%2Fevents%2F42", response.body
+  end
+
+  test "merge_preview renders a hidden return_to field in the execute form" do
+    source = users(:regular_user)
+    target = users(:verified_user)
+    post merge_preview_admin_user_path(source, return_to: "/admin/events/42"),
+         params: { target_id: target.id }
+    assert_response :success
+    # The hidden field must be rendered so a real form submission carries it.
+    assert_match(/name="return_to"[^>]*value="\/admin\/events\/42"/, response.body)
+  end
+
+  test "merge_execute honors safe return_to param (internal path only)" do
+    source = users(:regular_user)
+    target = users(:verified_user)
+
+    post merge_execute_admin_user_path(source), params: {
+      target_id: target.id,
+      return_to: "/admin/events/42"
+    }
+
+    assert_redirected_to "/admin/events/42"
+  end
+
+  test "merge_execute rejects external return_to (open redirect guard)" do
+    source = User.create!(email_address: "tmp-source-#{SecureRandom.hex(3)}@example.com", password: SecureRandom.hex(16))
+    target = users(:verified_user)
+
+    post merge_execute_admin_user_path(source), params: {
+      target_id: target.id,
+      return_to: "https://evil.example.com/phish"
+    }
+
+    # Falls back to the default target path, does NOT redirect off-site.
+    assert_redirected_to admin_user_path(target)
+  end
+
+  test "merge_execute rejects protocol-relative return_to" do
+    source = User.create!(email_address: "tmp-source2-#{SecureRandom.hex(3)}@example.com", password: SecureRandom.hex(16))
+    target = users(:verified_user)
+
+    post merge_execute_admin_user_path(source), params: {
+      target_id: target.id,
+      return_to: "//evil.example.com/phish"
+    }
+
+    assert_redirected_to admin_user_path(target)
+  end
+
+  test "merge_execute: shadow user round-trip from event review flow" do
+    # Simulates the flow triggered by the "Merge into existing user" button
+    # on the event admin page: a shadow user with a needs_review invitation
+    # gets merged into a real member who does NOT already have an invitation
+    # for this event (the conflict case is tested separately below).
+    # After merge, the shadow's invitation transfers to the target and the
+    # organizer lands back on the event page via return_to.
+    event = Event.create!(
+      name: "Shadow Merge Test Event #{SecureRandom.hex(3)}",
+      event_date: 30.days.from_now,
+      location: "Test"
+    )
+    target = users(:verified_user)
+
+    shadow = User.create!(
+      email_address: "ab-shadow-#{SecureRandom.hex(3)}@example.com",
+      password: SecureRandom.hex(16),
+      discovered_via: "actblue_webhook",
+      discovered_at: Time.current
+    )
+    shadow_invitation = EventInvitation.create!(
+      event: event, user: shadow,
+      status: "awaiting_reply",
+      payment_status: "paid",
+      actblue_receipt_id: "AB-SHADOW-1",
+      amount_cents: 10000,
+      paid_at: Time.current,
+      needs_review: true,
+      review_reason: "shadow_user",
+      seats: 1
+    )
+
+    post merge_execute_admin_user_path(shadow), params: {
+      target_id: target.id,
+      return_to: admin_event_path(event)
+    }
+
+    # Landed back on the event admin page.
+    assert_redirected_to admin_event_path(event)
+
+    # AccountMergeService moved the invitation to the target. Target had no
+    # prior invitation for this event, so there's no dedup collision —
+    # the shadow's row reassigns cleanly to the target.
+    shadow_invitation.reload
+    assert_equal target.id, shadow_invitation.user_id,
+                 "shadow's invitation should transfer to the target"
+  end
+
+  test "merge_execute refuses when both users hold non-declined invitations for the same event" do
+    # Regression for the silent seat-loss bug: AccountMergeService.DEDUP_TRANSFER
+    # would silently drop the source's invitation via unique_on: [:event_id].
+    # Two tickets were paid for, only one seat would remain. Must refuse.
+    event = events(:launch_party)
+    source = users(:regular_user)
+    target = users(:verified_user)
+
+    # Both sides have an active invitation for the same event.
+    # verified_user already has event_invitations(:verified_user_launch).
+    EventInvitation.create!(
+      event: event, user: source,
+      status: "awaiting_reply",
+      payment_status: "paid",
+      actblue_receipt_id: "AB-DOUBLE-SOURCE",
+      amount_cents: 10000,
+      paid_at: Time.current,
+      seats: 1
+    )
+
+    post merge_execute_admin_user_path(source), params: {
+      target_id: target.id,
+      return_to: admin_event_path(event)
+    }
+
+    # Should NOT redirect to the event page (that's the success path).
+    # Should redirect back to merge with a blocking alert.
+    assert_redirected_to merge_admin_user_path(source, return_to: admin_event_path(event))
+    assert_match "Cannot merge", flash[:alert]
+    assert_match event.name, flash[:alert]
+
+    # Neither user has been merged.
+    refute source.reload.merged?
+    assert EventInvitation.exists?(event: event, user: source), "source's invitation must still exist"
+    assert EventInvitation.exists?(event: event, user: target), "target's invitation must still exist"
+  end
+
+  test "merge_execute allows merge when target's shared-event invitation is declined" do
+    # Declined invitations free the seat, so they don't block a merge.
+    event = events(:launch_party)
+    source = users(:regular_user)
+    target = users(:verified_user)
+
+    # Source has an active invitation; target's existing fixture invitation
+    # gets declined.
+    event_invitations(:verified_user_launch).update!(status: "declined", declined_at: Time.current)
+    EventInvitation.create!(
+      event: event, user: source,
+      status: "awaiting_reply", payment_status: "paid",
+      actblue_receipt_id: "AB-DECLINED-OK", amount_cents: 10000,
+      paid_at: Time.current, seats: 1
+    )
+
+    post merge_execute_admin_user_path(source), params: { target_id: target.id }
+
+    # Merge proceeds because the target side's invitation is declined.
+    assert_redirected_to admin_user_path(target)
+    assert source.reload.merged?
+  end
+
   test "merge_execute redirects to target on success" do
     source = users(:regular_user)
     target = users(:verified_user)

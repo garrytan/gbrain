@@ -42,7 +42,12 @@
   <% if @event.ticketed? %>
     <%# ═══ Revenue Stats ═══ %>
     <%
-      needs_attention_count = ActblueWebhookEvent.needs_attention.where(event: @event).count
+      # Invitation-level review count (admin-actionable) and webhook-inbox
+      # count (raw audit log) are distinct signals. The invitation count is
+      # the primary number — those are the seats waiting on an organizer
+      # decision. The webhook inbox count is shown for legacy/orphan rows.
+      needs_review_invitations = @presenter.needs_review_count
+      needs_attention_count    = ActblueWebhookEvent.needs_attention.where(event: @event).count
     %>
     <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
       <div class="stat-card">
@@ -59,8 +64,13 @@
       </div>
       <div class="stat-card">
         <div class="stat-label">Needs review</div>
-        <div class="stat-value <%= needs_attention_count > 0 ? 'warning' : '' %>" style="font-size: 13px;">
-          <%= needs_attention_count %> webhook<%= 's' if needs_attention_count != 1 %>
+        <div class="stat-value <%= needs_review_invitations > 0 ? 'warning' : '' %>" style="font-size: 13px;">
+          <%= needs_review_invitations %> seat<%= 's' if needs_review_invitations != 1 %>
+          <% if needs_attention_count > 0 %>
+            <div class="text-xs text-muted" style="font-weight: normal;">
+              <%= link_to "#{needs_attention_count} webhook#{'s' if needs_attention_count != 1}", admin_actblue_webhook_events_path(filter: "needs_attention"), class: "link" %>
+            </div>
+          <% end %>
         </div>
       </div>
       <div class="stat-card">
@@ -87,7 +97,10 @@
       </div>
     <% end %>
 
-    <%# ═══ ActBlue webhook review inbox (per event) ═══ %>
+    <%# ═══ Invitation-level review (primary, actionable) ═══ %>
+    <%= render "admin/events/review_list", event: @event, invitations: @presenter.review_invitations %>
+
+    <%# ═══ Raw ActBlue webhook inbox (audit log view) ═══ %>
     <%
       review_rows = ActblueWebhookEvent
                       .needs_attention
@@ -271,6 +284,7 @@
             <tr>
               <td>
                 <%= link_to member.name || member.email_address, admin_user_path(member), class: "link" %>
+                <%= render "admin/events/member_pill", user: member %>
                 <% if member.comments_require_approval %>
                   <span title="Beware: Known bad commenter" style="cursor: help;">&#9888;&#65039;</span>
                 <% end %>
@@ -360,6 +374,36 @@
       </table>
     </div>
 
+    <%# ═══ Non-member guests (confirmed attendees outside the membership list) ═══ %>
+    <% if @presenter.guest_attendees.any? %>
+      <div class="card p-4 mb-4">
+        <h2 class="text-sm font-semibold uppercase tracking-wide mb-2" style="color: var(--earth-mid, #4A4840);">
+          Additional attendees · <%= @presenter.guest_attendees.sum(&:seats) %> seat<%= "s" if @presenter.guest_attendees.sum(&:seats) != 1 %>
+        </h2>
+        <p class="text-xs text-muted mb-3">
+          Paid guests without an active membership. These come from ActBlue webhooks and are counted in the confirmed total.
+        </p>
+        <div class="space-y-2">
+          <% @presenter.guest_attendees.each do |inv| %>
+            <% u = inv.user %>
+            <div class="flex items-center justify-between gap-3 py-2 border-b border-fog-light last:border-b-0">
+              <div class="flex items-center gap-2 flex-wrap min-w-0">
+                <%= link_to (u.name.presence || u.email_address), admin_user_path(u), class: "link font-medium truncate" %>
+                <%= render "admin/events/member_pill", user: u %>
+                <% if inv.seats > 1 %>
+                  <span class="text-xs text-muted">· <%= inv.seats %> seats</span>
+                <% end %>
+                <% if inv.amount_cents %>
+                  <span class="text-xs text-muted font-mono">· <%= number_to_currency(inv.amount_cents / 100.0) %></span>
+                <% end %>
+              </div>
+              <div class="text-xs text-muted truncate"><%= u.email_address %></div>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
+
     <%# Mobile Cards %>
     <div class="md:hidden card">
       <% @presenter.members.each do |member| %>
@@ -369,6 +413,7 @@
               <%= link_to admin_user_path(member), class: "link", style: "text-decoration: none;" do %>
                 <div class="font-medium text-primary">
                   <%= member.name || member.email_address %>
+                  <%= render "admin/events/member_pill", user: member %>
                   <% unless member.event_notifications %>
                     <span class="badge badge-neutral" title="Opted out">Opted Out</span>
                   <% end %>

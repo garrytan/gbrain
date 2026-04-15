@@ -88,19 +88,64 @@ class Admin::EventsController < Admin::BaseController
     invitation = EventInvitation.find_by!(event: @event, id: params[:invitation_id])
     new_status = params[:status]
 
-    case new_status
-    when "confirmed"
-      # Intentionally no capacity check — admins can override event capacity
-      was_confirmed = invitation.status == "confirmed"
-      invitation.confirm!
-      EventMailer.confirmation(invitation).deliver_later unless was_confirmed
-    when "declined"
-      invitation.decline!
-    when "awaiting_reply"
-      invitation.reopen!
-    else
+    unless %w[confirmed declined awaiting_reply].include?(new_status)
       redirect_back fallback_location: admin_event_path(@event), alert: "Invalid status."
       return
+    end
+
+    if params[:seats].present? && params[:seats].to_i < 1
+      redirect_back fallback_location: admin_event_path(@event), alert: "Seats must be at least 1."
+      return
+    end
+
+    was_confirmed = invitation.status == "confirmed"
+    audit_metadata = {
+      event_id: @event.id,
+      from_status: invitation.status,
+      to_status: new_status,
+      review_reason: invitation.review_reason,
+      needs_review_before: invitation.needs_review?
+    }
+
+    # Wrap ALL state changes in a single transaction so a mid-flight failure
+    # can't leave the row half-updated (e.g. confirmed but still needs_review,
+    # or seats updated but status not — which would silently double-count
+    # against capacity). Email enqueue lives OUTSIDE the transaction so a
+    # rollback doesn't leave a ghost email queued for a decision that didn't
+    # commit.
+    ActiveRecord::Base.transaction do
+      # Review rows expose an editable seats input (repeat_purchase only in
+      # v1 UI). Apply it before the status change so confirmed_count reflects
+      # the admin's decision in one atomic write.
+      if params[:seats].present?
+        invitation.update!(seats: params[:seats].to_i)
+        audit_metadata[:seats] = params[:seats].to_i
+      end
+
+      case new_status
+      when "confirmed"
+        # Intentionally no capacity check — admins can override event capacity.
+        invitation.confirm!
+        invitation.clear_review!
+      when "declined"
+        invitation.decline!
+        invitation.clear_review!
+      when "awaiting_reply"
+        invitation.reopen!
+        invitation.clear_review!
+      end
+
+      AdminAuditEvent.log!(
+        action: "event_invitation_#{new_status}",
+        target: invitation.user,
+        metadata: audit_metadata
+      )
+    end
+
+    # Send confirmation email after the transaction commits. Prevents
+    # enqueuing a ghost email for a rolled-back decision.
+    if new_status == "confirmed" && !was_confirmed
+      EventMailer.confirmation(invitation).deliver_later
     end
 
     redirect_back fallback_location: admin_event_path(@event),

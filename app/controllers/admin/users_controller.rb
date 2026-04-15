@@ -279,7 +279,13 @@ class Admin::UsersController < Admin::BaseController
     @target = User.find(params[:target_id])
     service = AccountMergeService.new(source_user: @user, target_user: @target, performed_by: current_user)
     @preview = service.preview
-    render partial: "merge_preview", locals: { preview: @preview, source: @user, target: @target }
+    render partial: "merge_preview",
+           locals: {
+             preview: @preview,
+             source: @user,
+             target: @target,
+             event_conflicts: shared_event_invitation_conflicts(@user, @target)
+           }
   rescue AccountMergeService::Error => e
     render partial: "merge_preview_error", locals: { error: e.message }
   end
@@ -290,12 +296,28 @@ class Admin::UsersController < Admin::BaseController
     keep_membership = params[:keep_membership]&.to_sym
     keep_membership = nil unless keep_membership.in?([:source, :target])
 
+    # Refuse when both sides hold a non-declined invitation for the same
+    # event. AccountMergeService's DEDUP_TRANSFER would silently drop the
+    # source's invitation via unique_on: [:event_id], which causes seat
+    # loss — 2 people paid, 1 seat remains on the event. Safer to block
+    # the merge and force the admin to reconcile seats manually.
+    conflicts = shared_event_invitation_conflicts(@user, @target)
+    if conflicts.any?
+      event_names = conflicts.map { |e| e.name }.join(", ")
+      redirect_to merge_admin_user_path(@user, return_to: params[:return_to]),
+                  alert: "Cannot merge: both users have invitations for #{event_names}. " \
+                         "Would silently drop one side's seats. Reconcile on the event admin page first."
+      return
+    end
+
     service = AccountMergeService.new(source_user: @user, target_user: @target, performed_by: current_user)
     service.execute!(keep_membership: keep_membership)
 
-    redirect_to admin_user_path(@target), notice: "Successfully merged #{@user.email_address} into #{@target.email_address}."
+    redirect_to safe_return_path_or(admin_user_path(@target)),
+                notice: "Successfully merged #{@user.email_address} into #{@target.email_address}."
   rescue AccountMergeService::Error => e
-    redirect_to merge_admin_user_path(@user), alert: "Merge failed: #{e.message}"
+    redirect_to merge_admin_user_path(@user, return_to: params[:return_to]),
+                alert: "Merge failed: #{e.message}"
   end
 
   def edit
@@ -353,6 +375,33 @@ class Admin::UsersController < Admin::BaseController
   end
 
   private
+
+  # Whitelisted return_to used after merge_execute. Only accepts internal
+  # same-origin paths — never external URLs, never arbitrary strings. This
+  # lets the event admin review flow hand off to /admin/users/:id/merge
+  # and land back on the event page without exposing an open-redirect.
+  def safe_return_path_or(default)
+    return_to = params[:return_to].to_s
+    return default if return_to.blank?
+    # Must start with / and not // (protocol-relative URL) and not contain
+    # a scheme. Rails recognizes a valid internal path.
+    return default unless return_to.start_with?("/")
+    return default if return_to.start_with?("//")
+    return default if return_to.include?(":")
+    return_to
+  end
+
+  # Returns Events where BOTH users have a non-declined EventInvitation.
+  # Used to block a merge that would silently drop one side's seats via
+  # AccountMergeService's DEDUP_TRANSFER (unique_on: [:event_id]).
+  def shared_event_invitation_conflicts(source, target)
+    source_event_ids = source.event_invitations.where.not(status: "declined").pluck(:event_id)
+    return Event.none if source_event_ids.empty?
+    target_event_ids = target.event_invitations.where.not(status: "declined").pluck(:event_id)
+    shared = source_event_ids & target_event_ids
+    return Event.none if shared.empty?
+    Event.where(id: shared)
+  end
 
   def user_params
     # Note: :admin is handled separately in #update to avoid mass assignment vulnerability

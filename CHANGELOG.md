@@ -4,6 +4,32 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.23.0] - 2026-04-15
+
+### Added
+- **Event webhook review flow** — ActBlue webhooks for non-members, unknown emails (shadow users), custom amounts, at-capacity purchases, and repeat purchases now create `EventInvitation` rows flagged `needs_review: true` with a specific `review_reason`. Organizers adjudicate from a new review list on the event admin page with a single **Confirm** button; decline/refund UI is deliberately deferred until needed.
+- **Merge into existing user button** — Shadow-user review rows link to the existing `/admin/users/:id/merge` flow (reuses `AccountMergeService`, no new merge code). After merge, the organizer lands back on the event page via a new `return_to` param on `Admin::UsersController#merge_execute`, guarded by a `safe_return_path_or` helper that rejects external, protocol-relative, and scheme-carrying paths (open-redirect protection). Refuses merges when both users hold non-declined invitations for the same event to prevent silent seat loss via `DEDUP_TRANSFER`.
+- **Member status pills** — New `_member_pill.html.erb` partial renders a four-state pill (Member / Applicant / Non-member / Unknown) next to every name in the event admin view. Single source of truth is `User#display_member_status`.
+- **Additional attendees section** — Confirmed non-members and shadow users now appear in a dedicated section on the event admin page so paying guests don't vanish from the attendee list (the existing base members query is filtered to active memberships only).
+- **Repeat purchase path** — `ActbluePaymentProcessor` no longer returns "failed" when the same person pays twice for the same event. Instead it flags for review with `review_reason: repeat_purchase`, preserves the first receipt (first-write-wins), and exposes an editable seats input in the review UI so the organizer can confirm the real count.
+- **Overpayment soft-signal log** — Custom-amount payments at or above the smallest tier emit a `warn`-level log line for monitoring multi-ticket / round-up patterns.
+- **DB check constraints** — `chk_event_invitations_review_reason` enforces the enum list; `chk_event_invitations_seats_range` bounds seats to 1..100. Defense-in-depth against direct SQL writes that bypass model validations.
+- **`AdminAuditEvent` logging on event invitation status changes** — every confirm/decline/reopen writes an audit row with rich metadata (event_id, from/to status, review_reason, needs_review_before, seats) matching how block/unblock/merge actions are tracked elsewhere.
+- **Design doc** — `docs/EVENT_WEBHOOK_REVIEW_PLAN.md` captures the problem, non-goals, processing flow, review UI, failure modes, parallelization strategy, and the /plan-eng-review decisions that shaped this PR.
+
+### Changed
+- **`Event#confirmed_count`** now sums the `seats` column instead of counting rows, so a single invitation with `seats: 3` represents three attendees.
+- **`Event#at_capacity?`** includes both confirmed and `needs_review` seats so organizers can't silently over-confirm a sold-out event. `pending_review_count` excludes already-confirmed rows to avoid double-counting when a confirmed member's repeat-purchase flags their existing row.
+- **`EventShowPresenter`** gets new methods: `needs_review_count`, `review_invitations` (eager-loads user + membership), and `guest_attendees` (non-members with confirmed invitations, since the existing members-only query filters them out). `confirmed_count` also sums seats. `not_invited_count`, `not_contacted_count`, and `awaiting_count` all scoped to member-user invitations only so non-member/shadow rows don't inflate or flip those stats.
+- **`Admin::EventsController#update_invitation_status`** extended to clear `needs_review`/`review_reason` on confirm/decline, accept an optional `seats` param, and wrap all state changes in a single `ActiveRecord::Base.transaction` with audit logging. Email enqueue moved after the transaction commits to prevent ghost sends on rollback.
+- **Processor happy path** — `member?` check rescues unexpected raises and treats them as non-member so a data-integrity bug can't crash the webhook pipeline. Shadow-user creation failure falls back to the legacy inbox-only path with no crash.
+
+### Fixed
+- **Dead overpayment branch** — The soft-log previously sat behind an always-false guard (`amount > tier[amount]` after strict-equality `tier_for`), so the monitoring signal was unreachable. Moved to the `custom_amount` branch where it can actually fire.
+- **`review_reason` overwrite on repeat** — When a non-member paid twice, the second webhook used to overwrite `review_reason: non_member` with `repeat_purchase`, losing context. Now first-write-wins on both receipt and reason.
+- **`build_review_invitation` silent failure** — inner `rescue RecordInvalid => nil` turned DB constraint violations into successful-looking Results. Top-level `process()` rescue now returns a proper failed Result so the webhook inbox surfaces the error visibly.
+- **Not-atomic `update_invitation_status`** — `confirm! / clear_review! / seats` were separate writes that could leave a row in a half-updated shape if one failed. Now wrapped in a single transaction.
+
 ## [1.29.22.0] - 2026-04-15
 
 ### Added
@@ -7388,4 +7414,5 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - PostgreSQL database
 - Tailwind CSS v4 setup
 - Basic homepage
+
 

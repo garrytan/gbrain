@@ -19,6 +19,61 @@ class EventInvitationTest < ActiveSupport::TestCase
     assert invitation.errors[:status].any?
   end
 
+  test "invalid review_reason rejected" do
+    invitation = EventInvitation.new(event: @event, user: @user, status: "awaiting_reply", review_reason: "mystery")
+    assert_not invitation.valid?
+    assert invitation.errors[:review_reason].any?
+  end
+
+  test "review_reason allows nil" do
+    invitation = EventInvitation.new(event: @event, user: @user, status: "awaiting_reply", review_reason: nil)
+    assert invitation.valid?
+  end
+
+  test "seats defaults to 1 and rejects values below 1" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+    assert_equal 1, invitation.seats
+
+    invitation.seats = 0
+    assert_not invitation.valid?
+    assert invitation.errors[:seats].any?
+  end
+
+  test "flag_for_review! sets needs_review and review_reason" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+    invitation.flag_for_review!("shadow_user")
+
+    assert invitation.needs_review?
+    assert_equal "shadow_user", invitation.review_reason
+  end
+
+  test "flag_for_review! rejects unknown reasons" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply")
+    assert_raises(ArgumentError) { invitation.flag_for_review!("nope") }
+  end
+
+  test "clear_review! clears needs_review and review_reason" do
+    invitation = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply",
+                                          needs_review: true, review_reason: "non_member")
+
+    invitation.clear_review!
+    assert_not invitation.needs_review?
+    assert_nil invitation.review_reason
+  end
+
+  test "needs_review scope finds flagged invitations only" do
+    flagged = EventInvitation.create!(event: @event, user: @user, status: "awaiting_reply",
+                                       needs_review: true, review_reason: "non_member")
+    # Use a fresh user to avoid colliding with fixtures like admin_user_launch
+    other = User.create!(email_address: "scope-test-#{SecureRandom.hex(4)}@example.com",
+                         password: SecureRandom.hex(16))
+    unflagged = EventInvitation.create!(event: @event, user: other, status: "awaiting_reply")
+
+    scope = EventInvitation.needs_review
+    assert_includes scope, flagged
+    assert_not_includes scope, unflagged
+  end
+
   test "unique constraint on event_id and user_id" do
     EventInvitation.create!(event: @event, user: @user)
     duplicate = EventInvitation.new(event: @event, user: @user)

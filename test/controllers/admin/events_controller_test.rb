@@ -433,4 +433,120 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to admin_event_path(@event)
     assert_match "Failed", flash[:alert]
   end
+
+  # ─── Review flow: clearing needs_review + seats updates ──────────────────
+
+  test "update_invitation_status clears needs_review when confirming a flagged invitation" do
+    invitation = event_invitations(:verified_user_launch)
+    invitation.update!(needs_review: true, review_reason: "non_member")
+
+    patch update_invitation_status_admin_event_path(@event), params: {
+      invitation_id: invitation.id, status: "confirmed"
+    }
+
+    invitation.reload
+    assert_equal "confirmed", invitation.status
+    assert_not invitation.needs_review?
+    assert_nil invitation.review_reason
+  end
+
+  test "update_invitation_status clears needs_review when declining a flagged invitation" do
+    invitation = event_invitations(:verified_user_launch)
+    invitation.update!(needs_review: true, review_reason: "shadow_user")
+
+    patch update_invitation_status_admin_event_path(@event), params: {
+      invitation_id: invitation.id, status: "declined"
+    }
+
+    invitation.reload
+    assert_equal "declined", invitation.status
+    assert_not invitation.needs_review?
+    assert_nil invitation.review_reason
+  end
+
+  test "update_invitation_status updates seats when seats param is provided" do
+    invitation = event_invitations(:verified_user_launch)
+    invitation.update!(needs_review: true, review_reason: "repeat_purchase", seats: 1)
+
+    patch update_invitation_status_admin_event_path(@event), params: {
+      invitation_id: invitation.id, status: "confirmed", seats: "3"
+    }
+
+    invitation.reload
+    assert_equal 3, invitation.seats
+    assert_equal "confirmed", invitation.status
+    assert_not invitation.needs_review?
+  end
+
+  test "update_invitation_status rejects seats below 1" do
+    invitation = event_invitations(:verified_user_launch)
+
+    patch update_invitation_status_admin_event_path(@event), params: {
+      invitation_id: invitation.id, status: "confirmed", seats: "0"
+    }
+
+    assert_redirected_to admin_event_path(@event)
+    assert_match "Seats", flash[:alert]
+    invitation.reload
+    assert_equal 1, invitation.seats
+  end
+
+  test "update_invitation_status rolls back confirm when clear_review! raises (atomicity)" do
+    # Regression for atomicity: confirm! / clear_review! / seats update used
+    # to run as 3 separate writes. If clear_review! raised mid-flight, the
+    # row could end up confirmed + needs_review: true, which silently
+    # double-counts against capacity. The transaction wrapper guarantees
+    # either all writes land or none do.
+    invitation = event_invitations(:verified_user_launch)
+    invitation.update!(status: "awaiting_reply", needs_review: true, review_reason: "non_member")
+    original_status = invitation.status
+
+    EventInvitation.any_instance.stubs(:clear_review!).raises(
+      ActiveRecord::RecordInvalid.new(invitation)
+    )
+
+    patch update_invitation_status_admin_event_path(@event), params: {
+      invitation_id: invitation.id, status: "confirmed"
+    }
+
+    invitation.reload
+    # The status change must have been rolled back along with clear_review!.
+    assert_equal original_status, invitation.status,
+                 "transaction must roll back confirm! when clear_review! fails"
+    assert invitation.needs_review?, "review flag must remain set on rollback"
+  end
+
+  test "update_invitation_status writes an AdminAuditEvent with context metadata" do
+    invitation = event_invitations(:verified_user_launch)
+    invitation.update!(status: "awaiting_reply", needs_review: true, review_reason: "shadow_user")
+
+    assert_difference "AdminAuditEvent.count", 1 do
+      patch update_invitation_status_admin_event_path(@event), params: {
+        invitation_id: invitation.id, status: "confirmed"
+      }
+    end
+
+    audit = AdminAuditEvent.order(created_at: :desc).first
+    assert_equal @admin, audit.admin_user
+    assert_equal invitation.user, audit.target_user
+    assert_equal "event_invitation_confirmed", audit.action
+    assert_equal @event.id, audit.metadata["event_id"]
+    assert_equal "shadow_user", audit.metadata["review_reason"]
+    assert_equal true, audit.metadata["needs_review_before"]
+  end
+
+  test "update_invitation_status does NOT enqueue confirmation email on transaction rollback" do
+    invitation = event_invitations(:verified_user_launch)
+    invitation.update!(status: "awaiting_reply")
+
+    EventInvitation.any_instance.stubs(:clear_review!).raises(
+      ActiveRecord::RecordInvalid.new(invitation)
+    )
+
+    assert_no_enqueued_emails do
+      patch update_invitation_status_admin_event_path(@event), params: {
+        invitation_id: invitation.id, status: "confirmed"
+      }
+    end
+  end
 end

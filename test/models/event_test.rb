@@ -35,6 +35,85 @@ class EventTest < ActiveSupport::TestCase
     assert @event.at_capacity?
   end
 
+  test "at_capacity? counts pending_review seats toward capacity" do
+    # Clear fixtures so we control the exact invitation state.
+    @event.event_invitations.delete_all
+    @event.update!(capacity: 2)
+
+    # 1 confirmed seat, 1 pending-review seat = 2 total → at capacity.
+    EventInvitation.create!(event: @event, user: users(:verified_user),
+                            status: "confirmed", confirmed_at: Time.current, seats: 1)
+    EventInvitation.create!(event: @event, user: users(:admin_user),
+                            status: "awaiting_reply", needs_review: true,
+                            review_reason: "non_member", seats: 1)
+
+    assert @event.at_capacity?, "event should be at capacity when confirmed + pending_review seats meet capacity"
+  end
+
+  test "at_capacity? is not triggered by declined review rows" do
+    @event.event_invitations.delete_all
+    @event.update!(capacity: 2)
+
+    EventInvitation.create!(event: @event, user: users(:verified_user),
+                            status: "confirmed", confirmed_at: Time.current, seats: 1)
+    # Declined review rows free their seats — declining clears needs_review.
+    EventInvitation.create!(event: @event, user: users(:admin_user),
+                            status: "declined", declined_at: Time.current, seats: 1,
+                            needs_review: false)
+
+    refute @event.at_capacity?, "declined rows should not count toward capacity"
+  end
+
+  test "pending_review_count sums seats across needs_review invitations" do
+    @event.event_invitations.delete_all
+    EventInvitation.create!(event: @event, user: users(:verified_user),
+                            status: "awaiting_reply", needs_review: true,
+                            review_reason: "shadow_user", seats: 2)
+    EventInvitation.create!(event: @event, user: users(:admin_user),
+                            status: "awaiting_reply", needs_review: true,
+                            review_reason: "non_member", seats: 1)
+
+    assert_equal 3, @event.pending_review_count
+  end
+
+  test "pending_review_count excludes confirmed rows so capacity doesn't double-count" do
+    # Regression for Greptile P1: a confirmed member's repeat-purchase flags
+    # their existing CONFIRMED invitation (status stays confirmed,
+    # needs_review flips true). If pending_review_count summed raw
+    # needs_review, those seats would be counted twice — once in
+    # confirmed_count and again here — and at_capacity? would trigger on
+    # a near-full event even when real spare capacity remained.
+    @event.event_invitations.delete_all
+    @event.update!(capacity: 3)
+
+    # Confirmed member invitation that's been re-flagged by a repeat purchase.
+    EventInvitation.create!(
+      event: @event, user: users(:verified_user),
+      status: "confirmed", confirmed_at: Time.current,
+      seats: 1, needs_review: true, review_reason: "repeat_purchase"
+    )
+    # A real pending-review seat (non_member awaiting an admin decision).
+    EventInvitation.create!(
+      event: @event, user: users(:admin_user),
+      status: "awaiting_reply", needs_review: true,
+      review_reason: "non_member", seats: 1
+    )
+
+    assert_equal 1, @event.confirmed_count
+    assert_equal 1, @event.pending_review_count,
+                 "confirmed rows must not also count as pending_review"
+    refute @event.at_capacity?,
+           "1 confirmed + 1 pending_review = 2/3, event should NOT be at capacity"
+  end
+
+  test "confirmed_count sums seats, not rows" do
+    @event.event_invitations.delete_all
+    EventInvitation.create!(event: @event, user: users(:verified_user),
+                            status: "confirmed", confirmed_at: Time.current, seats: 3)
+
+    assert_equal 3, @event.confirmed_count
+  end
+
   # ─── Validations (score_threshold) ─────────────────────────
 
   test "score_threshold must be in -100..100" do

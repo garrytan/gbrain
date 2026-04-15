@@ -32,23 +32,79 @@ class Admin::EventShowPresenter
   end
 
   def confirmed_count
-    @confirmed_count ||= event.event_invitations.confirmed.count
+    @confirmed_count ||= event.event_invitations.confirmed.sum(:seats)
   end
 
   def awaiting_count
-    @awaiting_count ||= event.event_invitations.awaiting_reply.count - not_contacted_count
+    # Members-only: "awaiting reply" means "we contacted them and they
+    # haven't said yes or no yet." Non-member and shadow-user review rows
+    # also start as `awaiting_reply`, but they don't represent "waiting
+    # for a member response" — they're in the review queue for a totally
+    # different reason. Count only member-user rows here so the stat
+    # matches what the organizer intuitively expects.
+    @awaiting_count ||= member_scoped_awaiting_reply.count - not_contacted_count
   end
 
   def declined_count
     @declined_count ||= event.event_invitations.declined.count
   end
 
+  # Invitations the webhook processor flagged for admin attention. Loads the
+  # user in one shot so the view can render pills + action buttons without
+  # N+1ing. Ordered oldest-first so the longest-waiting decisions bubble up.
+  def review_invitations
+    @review_invitations ||= event.event_invitations
+      .needs_review
+      .includes(user: :membership)
+      .order(:created_at)
+  end
+
+  def needs_review_count
+    # Excludes already-confirmed rows so the confirmed-member repeat-purchase
+    # path (which flags an existing confirmed invitation without changing its
+    # status) doesn't double-count seats that confirmed_count already owns.
+    # See Event#pending_review_count for the full rationale.
+    @needs_review_count ||= event.event_invitations
+      .needs_review
+      .where.not(status: "confirmed")
+      .sum(:seats)
+  end
+
+  # Confirmed attendees who do NOT have an active/approved membership —
+  # non-members comped in via the review flow, and shadow users created
+  # from ActBlue webhooks. The main members list filters to members-only
+  # (it's scoped to `User.joins(:membership)`), so these attendees would
+  # otherwise vanish from the organizer's view even though they paid and
+  # the count reflects their seats. Rendered as a separate "Guests" table
+  # below the main members list.
+  def guest_attendees
+    @guest_attendees ||= event.event_invitations
+      .confirmed
+      .includes(user: :membership)
+      .reject { |inv| inv.user&.member? }
+  end
+
   def not_invited_count
-    @not_invited_count ||= total_members - event.event_invitations.count
+    # Scope to member-user invitations only. Before ActBlue webhook review,
+    # every invitation belonged to a member and `event_invitations.count`
+    # was always ≤ `total_members`. Now the processor creates invitations
+    # for non-members and shadow users too, which would inflate (or even
+    # flip negative) "Not on List" if we counted raw rows. This stat
+    # answers "how many of our members aren't on the invite list" — the
+    # right denominator is member-user invitations.
+    @not_invited_count ||= total_members - event.event_invitations
+      .joins(user: :membership)
+      .where(memberships: { status: %w[approved active] })
+      .count
   end
 
   def not_contacted_count
-    @not_contacted_count ||= event.event_invitations.awaiting_reply
+    # Members-only: "Not Contacted" means "a member we have on the invite
+    # list but never sent the initial invite email to." Non-member and
+    # shadow review rows live in awaiting_reply but shouldn't count here —
+    # they'd inflate "Not Contacted" with rows that have nothing to do
+    # with the email workflow. Same regression pattern as not_invited_count.
+    @not_contacted_count ||= member_scoped_awaiting_reply
       .where.not(user_id: sent_initial_invite_user_ids)
       .count
   end
@@ -70,6 +126,15 @@ class Admin::EventShowPresenter
   end
 
   private
+
+  # Member-scoped `awaiting_reply` relation. Used by both `awaiting_count`
+  # and `not_contacted_count` to avoid counting non-member / shadow-user
+  # review rows that happen to sit in `awaiting_reply` status.
+  def member_scoped_awaiting_reply
+    event.event_invitations.awaiting_reply
+      .joins(user: :membership)
+      .where(memberships: { status: %w[approved active] })
+  end
 
   def sent_initial_invite_user_ids
     @sent_initial_invite_user_ids ||= UserEmail

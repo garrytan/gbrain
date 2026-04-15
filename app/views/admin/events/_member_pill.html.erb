@@ -1,0 +1,20 @@
+<%#
+  Renders a single "what kind of account is this?" pill next to a user's name
+  in event admin views. Single source of truth is User#display_member_status.
+
+  Usage: <%= render "admin/events/member_pill", user: some_user %>
+%>
+<%
+  status = user.display_member_status
+  label, bg, fg = case status
+                  when :member     then ["Member",     "#E8E4D8", "#2F2C27"]
+                  when :applicant  then ["Applicant",  "#F0E7D6", "#6B5A3A"]
+                  when :non_member then ["Non-member", "#E2DFDA", "#4A4840"]
+                  when :unknown    then ["Unknown",    "#F4DDD4", "#8A3A24"]
+                  end
+%>
+<span class="inline-block text-xs font-medium px-2 py-0.5 rounded"
+      style="background-color: <%= bg %>; color: <%= fg %>;"
+      title="<%= status.to_s.humanize %>">
+  <%= label %>
+</span>
