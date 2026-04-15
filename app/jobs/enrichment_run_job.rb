@@ -3,7 +3,7 @@
 # For each pending candidacy:
 #   1. Fetch Vote Smart data
 #   2. Scrape Ballotpedia + generate bio via Haiku
-#   3. Update candidacy bio_status (generated or failed)
+#   3. Update candidacy bio_status (approved or failed)
 #   4. Increment run counters
 #
 # Uses skipped_count for failures so BatchRunLifecycle#generation_complete? works.
@@ -57,17 +57,17 @@ class EnrichmentRunJob < ApplicationJob
 
     case result[:status]
     when :enriched
-      candidacy.update_columns(bio_status: "generated")
+      candidacy.update_columns(bio_status: "approved")
       EnrichmentRun.increment_counter(:generated_count, @run.id)
     when :no_ballotpedia, :error
       candidacy.update_columns(bio_status: "failed")
       EnrichmentRun.increment_counter(:skipped_count, @run.id)
     else
-      candidacy.update_columns(bio_status: "generated")
+      candidacy.update_columns(bio_status: "approved")
       EnrichmentRun.increment_counter(:generated_count, @run.id)
     end
   rescue Timeout::Error, StandardError => e
-    candidacy.update_columns(bio_status: "failed")
+    candidacy.update_columns(bio: nil, bio_status: "failed")
     EnrichmentRun.increment_counter(:skipped_count, @run.id)
     Rails.logger.warn("[EnrichmentRunJob] Failed to enrich #{candidacy.person.name}: #{e.class}: #{e.message}")
   end

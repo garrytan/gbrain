@@ -29,7 +29,7 @@ class EnrichmentRunJobTest < ActiveSupport::TestCase
     assert @run.generation_completed_at.present?
 
     @candidacies.each do |c|
-      assert_equal "generated", c.reload.bio_status
+      assert_equal "approved", c.reload.bio_status
     end
   end
 
@@ -111,7 +111,7 @@ class EnrichmentRunJobTest < ActiveSupport::TestCase
 
     EnrichmentRunJob.perform_now(@run.id)
 
-    # Short bios should be rejected (set to nil) but status still "generated"
+    # Short bios should be rejected (set to nil) and status set to "failed"
     @candidacies.each do |c|
       c.reload
       assert_nil c.bio, "Short bio should be rejected"

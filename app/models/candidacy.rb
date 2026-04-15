@@ -40,17 +40,8 @@ class Candidacy < ApplicationRecord
 
   validates :race_id, uniqueness: { scope: :person_id }
 
-  # Bio is visible to voters if:
-  # - bio_status is nil (legacy pre-reviewer data)
-  # - bio_status is "approved" (reviewed and approved)
   def bio_visible?
-    bio.present? && (bio_status.nil? || bio_status == "approved")
-  end
-
-  def approve_bio!(enrichment_run)
-    return if bio_status == "approved"
-    update!(bio_status: "approved")
-    EnrichmentRun.increment_counter(:approved_count, enrichment_run.id)
+    bio.present?
   end
 
   # GL endorsement levels

@@ -12,11 +12,6 @@
       </p>
     </div>
     <div id="enrichment-actions" style="display: flex; gap: 8px; flex-shrink: 0; align-items: center;">
-      <% if @election.enrichment_runs.any? %>
-        <%= link_to "Enrichment Runs (#{@election.enrichment_runs.count})",
-              admin_election_enrichment_runs_path(@election),
-              style: "font-size: 12px; color: var(--bridge, #B04A32); text-decoration: none; font-weight: 500;" %>
-      <% end %>
       <%= render "admin/elections/enrichment_buttons", election: @election, races: @races, ballot_measures: @ballot_measures %>
     </div>
   </div>

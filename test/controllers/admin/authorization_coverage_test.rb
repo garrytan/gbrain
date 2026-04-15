@@ -23,7 +23,6 @@ class AdminAuthorizationCoverageTest < ActiveSupport::TestCase
     Admin::BookmarkFoldersController
     Admin::BundleMergeGroupsController
     Admin::CandidaciesController
-    Admin::CandidacyEnrichmentsController
     Admin::CaptainController
     Admin::ChannelsController
     Admin::CivicAlertsController
@@ -42,7 +41,6 @@ class AdminAuthorizationCoverageTest < ActiveSupport::TestCase
     Admin::ElectionsController
     Admin::EmailRunsController
     Admin::EmailStatsController
-    Admin::EnrichmentRunsController
     Admin::EventEmailRunEmailsController
     Admin::EventEmailRunsController
     Admin::EventsController

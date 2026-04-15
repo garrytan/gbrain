@@ -103,8 +103,7 @@ Service tests use frozen JSON fixtures in `test/fixtures/api/` — run `bin/rail
 - **Admin UI for endorsements** — Admin election management at `/admin/elections` with endorsement approval workflow.
 - **Chat tools migrated to Person/Candidacy** — `CandidateLookupTool`, `MeasureLookupTool`, `EndorsementsLookupTool`, `ElectionResultsTool`, `ElectionDiscoveryTool` all use new models.
 - **Election context in chat** — `ElectionPromptable` concern wired into chat agent. `MyBallotTool` for personalized ballot via address lookup.
-- **AI bio generation** — `ElectionEnrichmentJob` generates Opus-powered candidate bios. `bio_status` column tracks reviewer state (pending/approved/rejected).
-- **CandidateEnrichmentReviewer** — React UI for admin approval of AI-generated bios.
+- **AI bio generation** — `ElectionEnrichmentJob` and `EnrichmentRunJob` generate Opus/Haiku-powered candidate bios. Bios are auto-approved on successful generation and become voter-visible immediately.
 - **EnrichmentRun model** — Pipeline tracking for enrichment batches.
 - **OCD ID population** — Races and measures matched via Open Civic Data IDs for ballot personalization.
 - **RaceChangeAlert model** — Tracks candidate withdrawal/entry events.

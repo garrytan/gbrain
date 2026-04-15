@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.20.0] - 2026-04-14
+
+### Changed
+- **Candidate bio enrichment auto-approves on success** — `EnrichmentRunJob` now writes `bio_status: "approved"` directly when a bio is generated; `Candidacy#bio_visible?` collapses to `bio.present?`. No more per-candidacy admin review gate between enrichment and voter-facing display.
+- **Exception path in `EnrichmentRunJob#enrich_candidacy` clears the bio** — the `rescue Timeout::Error, StandardError` block now calls `candidacy.update_columns(bio: nil, bio_status: "failed")` so a half-scraped bio from a crashed run cannot leak to voters under the simplified `bio_visible?`.
+
+### Removed
+- **Admin enrichment review UI** — deleted `Admin::EnrichmentRunsController`, `Admin::CandidacyEnrichmentsController`, their views (`app/views/admin/enrichment_runs/`), their routes (`resources :enrichment_runs`, nested `candidacy_enrichments`), their controller tests, and the `CandidateEnrichmentReviewer` React component + test. Background runs page already surfaces enrichment progress.
+- **`Candidacy#approve_bio!`** — no longer needed; bios are auto-approved.
+- **"Enrich N Unenriched Candidates" button + "Enrichment Runs (N)" link** on `/admin/elections/:id` — enrichment now runs exclusively via `approve_all_pending` (on race approval) and `ElectionAutoEnrichJob` (cron).
+- **`docs/ELECTION_HANDOFF.md` CandidateEnrichmentReviewer bullet** — updated to reflect auto-approve flow.
+
 ## [1.29.19.0] - 2026-04-14
 
 ### Fixed

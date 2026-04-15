@@ -1,13 +1,3 @@
-<% verified_candidacies = races.select(&:verified).flat_map(&:candidacies) %>
-<% missing_bio_count = verified_candidacies.count { |c| c.bio_status.nil? && (c.bio.presence || c.person.bio).blank? } %>
-<% if missing_bio_count > 0 %>
-  <%= button_to "Enrich #{missing_bio_count} Unenriched Candidates",
-        admin_election_enrichment_runs_path(election),
-        method: :post,
-        class: "btn btn-primary",
-        style: "font-size: 12px; padding: 4px 12px;",
-        data: { turbo_submits_with: "Starting enrichment...", turbo_confirm: "Enrich bios for #{missing_bio_count} candidates? You'll be redirected to the review page." } %>
-<% end %>
 <% missing_summary_count = ballot_measures.count { |m| m.plain_english_summary.blank? } %>
 <% if missing_summary_count > 0 %>
   <%= button_to "Generate Missing Summaries (#{missing_summary_count})",

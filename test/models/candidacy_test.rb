@@ -92,45 +92,15 @@ class CandidacyTest < ActiveSupport::TestCase
 
   # ─── bio_visible? ──────────────────────────────────────────
 
-  test "bio_visible? true when bio_status is nil (legacy)" do
+  test "bio_visible? true when bio is present" do
     candidacy = candidacies(:lurie_mayor_2024)
     candidacy.bio = "A bio"
-    candidacy.bio_status = nil
     assert candidacy.bio_visible?
-  end
-
-  test "bio_visible? true when bio_status is approved" do
-    candidacy = candidacies(:lurie_mayor_2024)
-    candidacy.bio = "A bio"
-    candidacy.bio_status = "approved"
-    assert candidacy.bio_visible?
-  end
-
-  test "bio_visible? false when bio_status is generated" do
-    candidacy = candidacies(:lurie_mayor_2024)
-    candidacy.bio = "A bio"
-    candidacy.bio_status = "generated"
-    refute candidacy.bio_visible?
-  end
-
-  test "bio_visible? false when bio_status is pending" do
-    candidacy = candidacies(:lurie_mayor_2024)
-    candidacy.bio = "A bio"
-    candidacy.bio_status = "pending"
-    refute candidacy.bio_visible?
-  end
-
-  test "bio_visible? false when bio_status is failed" do
-    candidacy = candidacies(:lurie_mayor_2024)
-    candidacy.bio = "A bio"
-    candidacy.bio_status = "failed"
-    refute candidacy.bio_visible?
   end
 
   test "bio_visible? false when bio is blank" do
     candidacy = candidacies(:lurie_mayor_2024)
     candidacy.bio = nil
-    candidacy.bio_status = "approved"
     refute candidacy.bio_visible?
   end
 

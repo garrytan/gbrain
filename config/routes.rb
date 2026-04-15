@@ -769,17 +769,6 @@ Rails.application.routes.draw do
           post :dismiss
         end
       end
-      resources :enrichment_runs, only: [:index, :show, :create] do
-        member do
-          get :generation_status
-          post :approve_all
-        end
-        resources :candidacy_enrichments, only: [:index, :show, :update] do
-          member do
-            post :approve
-          end
-        end
-      end
     end
     resources :ballotpedia_imports, only: [:index, :show, :create] do
       member { get :import_status }
