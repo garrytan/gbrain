@@ -60,8 +60,7 @@ class Office < ApplicationRecord
   end
 
   def full_title
-    jname = jurisdiction_display || jurisdiction&.name || "Unknown"
-    "#{jname} #{title}"
+    "#{jurisdiction_display || 'Unknown'} #{title}"
   end
 
   def next_race(election = nil)
@@ -78,17 +77,14 @@ class Office < ApplicationRecord
 
   def generate_slug
     return if slug.present?
-    # Derive prefix from OCD ID (e.g. ".../place:san_francisco" → "san-francisco")
-    # Fall back to jurisdiction code for backward compat during transition
+    # Derive prefix from OCD ID (e.g. ".../place:san_francisco" → "san-francisco").
+    # ".../county:san_mateo/council_district:1" → "san-mateo".
     prefix = if ocd_id.present?
-      # Extract place/county segment for prefix (not the district segment)
-      # ".../county:san_mateo/council_district:1" → "san-mateo"
-      # ".../place:san_francisco" → "san-francisco"
       parts = ocd_id.split("/")
       locality = parts.find { |p| p.start_with?("place:") || p.start_with?("county:") }
       (locality || parts.last).to_s.split(":").last.to_s.tr("_", "-")
     else
-      jurisdiction&.code&.sub("ca_", "") || ""
+      ""
     end
     base_slug = "#{prefix}-#{title}".parameterize
     self.slug = base_slug

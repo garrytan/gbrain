@@ -182,11 +182,11 @@ class Race < ApplicationRecord
   def dedup_key
     title = DiscoveryNormalizer.normalize_office_title(office&.title || name)
     # Include jurisdiction base from OCD ID so "BOS D2 SF" != "BOS D2 Riverside".
-    # Falls back to office's jurisdiction FK when OCD ID is missing (legacy data).
+    # Falls back to the Office's OCD ID for legacy races that don't have their own.
     jurisdiction_key = if ocd_id.present?
       ocd_id.sub(%r{/#{OcdIdBuilder::DISTRICT_SUFFIX_PATTERN}$}, "")
     else
-      office&.jurisdiction_id
+      office&.ocd_id
     end
     [title[:office_title]&.downcase&.strip, title[:district_number] || district_number, jurisdiction_key]
   end

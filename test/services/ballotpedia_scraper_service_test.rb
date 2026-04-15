@@ -753,6 +753,106 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     assert_equal "This measure would reduce the number of city commissions from 130 to 65, streamlining local government.", prop1.plain_english_summary
   end
 
+  # ── derive_ocd_base_from_urls — source URL county extraction (regression tests) ──
+
+  test "derive_ocd_base_from_urls extracts San Mateo County from source URL" do
+    result = @service.send(:derive_ocd_base_from_urls, [],
+      "https://ballotpedia.org/San_Mateo_County,_California,_elections,_2026")
+    assert_equal "ocd-division/country:us/state:ca/county:san_mateo", result
+  end
+
+  test "derive_ocd_base_from_urls extracts Contra Costa County" do
+    result = @service.send(:derive_ocd_base_from_urls, [],
+      "https://ballotpedia.org/Contra_Costa_County,_California,_elections,_2026")
+    assert_equal "ocd-division/country:us/state:ca/county:contra_costa", result
+  end
+
+  test "derive_ocd_base_from_urls extracts Orange County" do
+    result = @service.send(:derive_ocd_base_from_urls, [],
+      "https://ballotpedia.org/Orange_County,_California,_elections,_2026")
+    assert_equal "ocd-division/country:us/state:ca/county:orange", result
+  end
+
+  test "derive_ocd_base_from_urls extracts Santa Clara County" do
+    result = @service.send(:derive_ocd_base_from_urls, [],
+      "https://ballotpedia.org/Santa_Clara_County,_California,_elections,_2026")
+    assert_equal "ocd-division/country:us/state:ca/county:santa_clara", result
+  end
+
+  test "derive_ocd_base_from_urls returns county:san_francisco for SF County URL" do
+    # SF is a consolidated city-county; the canonical OCD form uses county: for
+    # supervisor districts (matches the OCD CSV and existing verified records).
+    result = @service.send(:derive_ocd_base_from_urls, [],
+      "https://ballotpedia.org/San_Francisco_County,_California")
+    assert_equal "ocd-division/country:us/state:ca/county:san_francisco", result
+  end
+
+  # ── build_office_context uses OCD ID, not jurisdiction FK ──
+
+  test "build_office_context derives jurisdiction code from OCD ID" do
+    # Fixture sf_board_of_supervisors has ocd_id = place:san_francisco.
+    # Context line should read "Board of Supervisors (ca_sf)" — code comes from OCD ID.
+    context = @service.send(:build_office_context)
+    assert_match(/Board of Supervisors \(ca_sf\)/, context)
+    assert_match(/Governor \(ca\)/, context)
+    # No office should appear with a plain jurisdiction name like "(california)" —
+    # all codes must be OCD-derived.
+    refute_match(/\(california\)/i, context)
+  end
+
+  # ── Jurisdiction code stripping from office titles (regression tests) ──
+
+  test "import_extracted strips (ca_la) from office title" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns(
+      haiku_response_with_raw_jurisdiction_code("Mayor (ca_la)", "ca_la")
+    )
+    FirecrawlService.stubs(:scrape).returns({
+      content: "Mayor race",
+      title: "Los Angeles",
+      url: "https://ballotpedia.org/Los_Angeles,_California"
+    })
+
+    import = BallotpediaImport.create!(user: @admin, urls: ["https://ballotpedia.org/Los_Angeles,_California"])
+    @service.process_import!(import)
+
+    race = Race.find_by(name: "Mayor")
+    assert race, "Expected 'Mayor' race (stripped from 'Mayor (ca_la)')"
+    refute Race.exists?(name: "Mayor (ca_la)"), "Race name should not retain raw code"
+  end
+
+  test "import_extracted strips (ca) from office title" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns(
+      haiku_response_with_raw_jurisdiction_code("Mayor (ca)", "ca_fresno")
+    )
+    FirecrawlService.stubs(:scrape).returns({
+      content: "Fresno mayor",
+      title: "Fresno",
+      url: "https://ballotpedia.org/Fresno,_California"
+    })
+
+    import = BallotpediaImport.create!(user: @admin, urls: ["https://ballotpedia.org/Fresno,_California"])
+    @service.process_import!(import)
+
+    refute Race.exists?(name: "Mayor (ca)")
+  end
+
+  test "import_extracted strips (ca_sj) from Board of Supervisors title with district" do
+    AnthropicAdapter.any_instance.stubs(:chat).returns(
+      haiku_response_with_raw_jurisdiction_code("Board of Supervisors (ca_sj)", "ca_sj", district_number: 1)
+    )
+    FirecrawlService.stubs(:scrape).returns({
+      content: "San Jose",
+      title: "San Jose",
+      url: "https://ballotpedia.org/San_Jose,_California"
+    })
+
+    import = BallotpediaImport.create!(user: @admin, urls: ["https://ballotpedia.org/San_Jose,_California"])
+    @service.process_import!(import)
+
+    assert Race.exists?(name: "Board of Supervisors District 1")
+    refute Race.where("name LIKE ?", "%(ca_%").exists?
+  end
+
   private
 
   def sample_markdown
@@ -770,6 +870,32 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       - Alice Johnson (Nonpartisan) - Incumbent
       - Charlie Brown (Nonpartisan)
     MD
+  end
+
+  def haiku_response_with_raw_jurisdiction_code(office_title, jurisdiction_code, district_number: nil)
+    {
+      content: "",
+      tool_use: [{
+        id: "toolu_strip",
+        name: "extract_election_data",
+        input: {
+          "races" => [
+            {
+              "office_title" => office_title,
+              "jurisdiction_code" => jurisdiction_code,
+              "district_number" => district_number,
+              "election_date" => "2026-11-03",
+              "election_type" => "general",
+              "candidates" => [
+                { "name" => "Test Candidate", "party" => "Nonpartisan", "is_incumbent" => false, "withdrew" => false }
+              ]
+            }
+          ]
+        }
+      }],
+      stop_reason: "tool_use",
+      metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 100, output_tokens: 50, latency_ms: 50 }
+    }
   end
 
   def haiku_response_two_races

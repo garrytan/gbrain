@@ -25,6 +25,7 @@ class RaceBriefingService
     @race.update!(ai_briefing: {
       "summary" => result[:summary],
       "recommended_candidate" => result[:recommended_candidate],
+      "endorsement_reasoning" => result[:endorsement_reasoning],
       "org_positions" => org_positions,
       "generated_at" => Time.current.iso8601
     })
@@ -35,7 +36,11 @@ class RaceBriefingService
   def generate_summary
     first = @candidacies.first
     if @candidacies.size <= 1 && (first&.bio || first&.person&.bio).blank?
-      return { summary: "Uncontested race.", recommended_candidate: @candidacies.first&.person&.name }
+      return {
+        summary: "Uncontested race.",
+        recommended_candidate: @candidacies.first&.person&.name,
+        endorsement_reasoning: nil
+      }
     end
 
     adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET)
@@ -46,7 +51,7 @@ class RaceBriefingService
 
     tool = {
       name: "race_briefing",
-      description: "Generate a concise race briefing with a recommendation.",
+      description: "Generate a concise race briefing with a recommendation and endorsement reasoning.",
       input_schema: {
         type: "object",
         required: ["summary"],
@@ -58,6 +63,10 @@ class RaceBriefingService
           recommended_candidate: {
             type: ["string", "null"],
             description: "Full name of the single candidate you recommend, or null if no candidate clearly stands out"
+          },
+          endorsement_reasoning: {
+            type: ["string", "null"],
+            description: "3-4 sentence publishable endorsement reasoning in Garry Tan's voice. Reference specific evidence. Return null if recommended_candidate is null."
           }
         }
       }
@@ -74,12 +83,17 @@ class RaceBriefingService
     tool_use = response[:tool_use]&.first
     unless tool_use
       Rails.logger.warn("[RaceBriefingService] Sonnet did not return tool_use for #{@race.name}")
-      return { summary: "Unable to generate summary.", recommended_candidate: nil }
+      return { summary: "Unable to generate summary.", recommended_candidate: nil, endorsement_reasoning: nil }
     end
 
+    # Cap LLM-generated text at 2000 chars as a trust boundary. 3-4 sentences is
+    # normally 400-800 chars; anything beyond 2000 is almost certainly a hallucination
+    # or prompt-injection response. Truncating silently is better than flooding the DB
+    # or breaking the admin UI layout with a multi-screen wall of text.
     {
-      summary: tool_use[:input]["summary"],
-      recommended_candidate: tool_use[:input]["recommended_candidate"]
+      summary: tool_use[:input]["summary"]&.truncate(2000),
+      recommended_candidate: tool_use[:input]["recommended_candidate"],
+      endorsement_reasoning: tool_use[:input]["endorsement_reasoning"]&.truncate(2000)
     }
   end
 

@@ -3,7 +3,18 @@ class ElectionImportService
     # Create or find an election by date only — one election per date.
     # Race-level type distinctions (special, primary) live on the Race.
     # jurisdiction_code is accepted for caller convenience but not stored on election.
+    #
+    # Year window: only current year and next year are allowed. Without this filter,
+    # the discovery pipeline was creating Election records from historical Ballotpedia
+    # pages (2008-2025) and premature future entries (2028+). Returns nil on rejection;
+    # callers must handle nil (BallotpediaScraperService.import_extracted already does).
     def import_election(jurisdiction_code:, year:, month:, day:, name:, type: "general")
+      current = Date.current.year
+      if year < current || year > current + 1
+        Rails.logger.info("[ElectionImportService] Skipping out-of-window election: #{year}-#{month}-#{day}")
+        return nil
+      end
+
       election = Election.find_or_create_by!(
         date: Date.new(year, month, day)
       ) do |e|
@@ -24,13 +35,12 @@ class ElectionImportService
       # Compute the OCD base for the jurisdiction (used for Office.ocd_id)
       jurisdiction_ocd_base = ocd_id_base || OcdIdBuilder.jurisdiction_base(jurisdiction_code)
 
-      jurisdiction = find_or_create_jurisdiction!(jurisdiction_code, jurisdiction_name)
-      office = find_or_create_office!(office_title, jurisdiction, district_type: district_type, ocd_id: jurisdiction_ocd_base)
+      office = find_or_create_office!(office_title, district_type: district_type, ocd_id: jurisdiction_ocd_base)
 
       district = nil
       if district_number.present?
         dt = district_type || office.district_type || infer_district_type(office_title)
-        district = District.find_by(jurisdiction: jurisdiction, district_type: dt, number: district_number)
+        district = District.find_by(ocd_id: jurisdiction_ocd_base, district_type: dt, number: district_number)
       end
 
       # Include district_number in lookup when present, so D2 and D4
@@ -55,12 +65,26 @@ class ElectionImportService
         )
       end
 
-      # Derive display name from OCD ID when available (authoritative), fall back to Jurisdiction model
+      # Derive display name from OCD ID (authoritative). Fall back to the jurisdiction_ocd_base
+      # if the race itself has no OCD ID (e.g., DCCC races).
       jurisdiction_display = ocd_id ? OcdIdBuilder.jurisdiction_name_from_ocd_id(ocd_id) : nil
-      jurisdiction_display ||= jurisdiction.name
+      jurisdiction_display ||= OcdIdBuilder.jurisdiction_name_from_ocd_id(jurisdiction_ocd_base) if jurisdiction_ocd_base
+      if jurisdiction_display.nil?
+        Rails.logger.warn("[ElectionImportService] jurisdiction_display fell through to Unknown: " \
+                          "ocd_id=#{ocd_id.inspect} ocd_id_base=#{jurisdiction_ocd_base.inspect}")
+        jurisdiction_display = "Unknown"
+      end
 
       race = Race.find_or_create_by!(find_attrs) do |r|
-        r.name = district_number.present? ? "#{office_title} District #{district_number}" : office_title
+        # Avoid "District N District N" (and the Division/Ward/Area/Trustee variants)
+        # when office_title already contains the same district number via any of these
+        # positional words. \b on both sides prevents false match of "2" inside "12".
+        district_word = /\b(?:district|division|ward|area|zone|seat|trustee\s+area)\s+#{district_number}\b/i
+        r.name = if district_number.present? && !office_title.match?(district_word)
+          "#{office_title} District #{district_number}"
+        else
+          office_title
+        end
         r.jurisdiction = jurisdiction_display
         r.district_type = resolved_district_type
         r.district_number = district_number
@@ -155,7 +179,6 @@ class ElectionImportService
         identifier: identifier
       ) do |m|
         m.title = title
-        m.jurisdiction = Jurisdiction.find_by(code: jcode)
         m.verified = verified
         m.data_sources = data_sources
         m.ocd_id = ocd_id
@@ -192,14 +215,14 @@ class ElectionImportService
 
     # Create incumbent record
     def import_incumbent(person_name:, office_title:, jurisdiction_code:, district_number: nil, term_start:, term_end:, status: "active", appointed: false)
-      jurisdiction = Jurisdiction.find_by!(code: jurisdiction_code)
+      ocd_base = OcdIdBuilder.jurisdiction_base(jurisdiction_code)
       person = Person.find_or_create_by!(name: person_name)
-      office = Office.find_by!(title: office_title, jurisdiction: jurisdiction)
+      office = Office.find_by!(title: office_title, ocd_id: ocd_base)
 
       district = nil
       if district_number.present?
         dt = office.district_type || infer_district_type(office_title)
-        district = District.find_by(jurisdiction: jurisdiction, district_type: dt, number: district_number)
+        district = District.find_by(ocd_id: ocd_base, district_type: dt, number: district_number)
       end
 
       incumbent = Incumbent.find_or_create_by!(
@@ -239,47 +262,39 @@ class ElectionImportService
       Rails.logger.info("[ElectionImportService] Legacy candidate migration complete")
     end
 
-    private
+    # Primary lookup is by (title, ocd_id) — the unique index backs this. Falls back to
+    # fuzzy match scoped by OCD base. Jurisdiction FK is only written for the NOT NULL
+    # constraint on offices.jurisdiction_id; it is never used for display or dedup.
+    #
+    # Public so Admin::RacesController can call it without reaching into private methods.
+    def find_or_create_office!(title, district_type: nil, ocd_id: nil)
+      raise ArgumentError, "find_or_create_office! requires ocd_id" if ocd_id.blank?
 
-    # Jurisdiction name derivation delegated to OcdIdBuilder.jurisdiction_name_from_ocd_id
-
-    def find_or_create_jurisdiction!(code, name = nil)
-      raise ArgumentError, "Invalid jurisdiction code: #{code}" unless code.match?(/\A[a-z0-9_]+\z/)
-
-      Jurisdiction.find_or_create_by!(code: code) do |j|
-        j.name = name || code.sub("ca_", "").titleize
-        j.jurisdiction_type = infer_jurisdiction_type(code)
-        j.parent = Jurisdiction.find_by(code: "ca") if code.start_with?("ca_") && code != "ca"
-      end
-    end
-
-    def find_or_create_office!(title, jurisdiction, district_type: nil, ocd_id: nil)
-      # Compute ocd_id from jurisdiction if not provided
-      ocd_id ||= OcdIdBuilder.jurisdiction_base(jurisdiction.code) if jurisdiction
-
-      # First: try exact match by ocd_id (preferred) or jurisdiction FK (fallback)
-      existing = ocd_id ? Office.find_by(title: title, ocd_id: ocd_id) : nil
-      existing ||= Office.find_by(title: title, jurisdiction: jurisdiction) if jurisdiction
+      # First: exact match by (title, ocd_id) — unique index
+      existing = Office.find_by(title: title, ocd_id: ocd_id)
       return existing if existing
 
-      # Second: try fuzzy match against existing offices in this jurisdiction
-      fuzzy_match = jurisdiction ? find_fuzzy_office_match(title, jurisdiction) : nil
+      # Second: fuzzy match among offices sharing the same OCD base
+      fuzzy_match = find_fuzzy_office_match(title, ocd_id)
       if fuzzy_match
         Rails.logger.info("[ElectionImportService] Fuzzy office match: '#{title}' → '#{fuzzy_match.title}'")
-        # Backfill ocd_id on fuzzy match if missing
         fuzzy_match.update_column(:ocd_id, ocd_id) if ocd_id && fuzzy_match.ocd_id.blank?
         return fuzzy_match
       end
 
-      # Third: auto-create, flag unknown district types for admin classification
+      # Third: auto-create. Still need to write jurisdiction_id for the NOT NULL constraint;
+      # derive it from the OCD base via find_or_create_jurisdiction_for_compat!. This is
+      # compatibility-only — no reader uses the FK for display or dedup anymore.
       inferred_dt = district_type || infer_district_type(title)
       needs_classification = (inferred_dt == "citywide" && title.match?(/district|ward|seat/i))
+      jurisdiction_code = OcdIdBuilder.code_from_ocd_base(ocd_id) || "ca_sf"
+      jurisdiction_for_fk = find_or_create_jurisdiction_for_compat!(jurisdiction_code)
 
       begin
         attempts ||= 0
         Office.find_or_create_by!(title: title, ocd_id: ocd_id) do |o|
-          o.jurisdiction = jurisdiction
-          o.level = infer_office_level(jurisdiction&.code || "ca")
+          o.jurisdiction = jurisdiction_for_fk
+          o.level = infer_office_level(jurisdiction_code)
           o.district_type = inferred_dt
           o.needs_classification = needs_classification
         end
@@ -289,18 +304,43 @@ class ElectionImportService
       end
     end
 
-    def find_fuzzy_office_match(title, jurisdiction)
+    private
+
+    # Jurisdiction name derivation delegated to OcdIdBuilder.jurisdiction_name_from_ocd_id.
+    # This method is compat-only: writes Jurisdiction records to satisfy the
+    # offices.jurisdiction_id NOT NULL constraint. Nothing READS Jurisdiction data
+    # for display or dedup anymore — OCD ID is authoritative.
+    def find_or_create_jurisdiction_for_compat!(code, name = nil)
+      raise ArgumentError, "Invalid jurisdiction code: #{code}" unless code.match?(/\A[a-z0-9_]+\z/)
+
+      Jurisdiction.find_or_create_by!(code: code) do |j|
+        # Expand short slugs via OcdIdBuilder before titleizing.
+        # "ca_sj" → "sj" → "san_jose" → "San Jose" (not "Sj").
+        slug = code.sub("ca_", "")
+        expanded = OcdIdBuilder::SLUG_EXPANSIONS[slug] || slug
+        j.name = name || expanded.gsub("_", " ").titleize
+        j.jurisdiction_type = infer_jurisdiction_type(code)
+        j.parent = Jurisdiction.find_by(code: "ca") if code.start_with?("ca_") && code != "ca"
+      end
+    end
+
+    def find_fuzzy_office_match(title, ocd_id)
+      return nil if ocd_id.blank?
       normalized = normalize_title(title)
 
-      # Fast path: exact normalized match in SQL
-      exact = jurisdiction.offices.find_by(
+      # Strip any district suffix so we match by OCD base (e.g. place:san_francisco)
+      base = ocd_id.sub(%r{/(council_district|sldl|sldu|cd|district|school_district):\w+\z}, "")
+      candidates = Office.where(ocd_id: base)
+
+      # Fast path: exact normalized match
+      exact = candidates.find_by(
         "LOWER(REGEXP_REPLACE(REGEXP_REPLACE(title, '\\m(san francisco|sf|city of|county of|state of|california|ca)\\M', '', 'gi'), '\\s+', ' ', 'g')) = ?",
         normalized
       )
       return exact if exact
 
-      # Slow path: substring fuzzy match in Ruby (rare)
-      jurisdiction.offices.find_each do |office|
+      # Slow path: substring fuzzy match
+      candidates.find_each do |office|
         existing_normalized = normalize_title(office.title)
         return office if normalized.include?(existing_normalized) && existing_normalized.length > 10
         return office if existing_normalized.include?(normalized) && normalized.length > 10

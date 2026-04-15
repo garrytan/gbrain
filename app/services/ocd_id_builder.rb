@@ -222,7 +222,15 @@ class OcdIdBuilder
     when "congressional"
       num ? "#{STATE_BASE}/cd:#{num}" : ocd_id_base
     when "supervisor"
-      county_base = ocd_id_base.match?(%r{/county:}) ? ocd_id_base : nil
+      # Supervisor districts are county-level per OCD CSV.
+      # SF is a consolidated city-county: supervisors use county:san_francisco form
+      # even when the URL-derived base is place:san_francisco. This keeps OCD IDs
+      # consistent with the authoritative OCD divisions CSV and prior verified records.
+      county_base = if ocd_id_base.match?(%r{/county:})
+        ocd_id_base
+      elsif ocd_id_base.match?(%r{/place:san_francisco\z})
+        ocd_id_base.sub("/place:san_francisco", "/county:san_francisco")
+      end
       num && county_base ? "#{county_base}/council_district:#{num}" : ocd_id_base
     when "council"
       num && ocd_id_base ? "#{ocd_id_base}/council_district:#{num}" : ocd_id_base
@@ -258,7 +266,10 @@ class OcdIdBuilder
 
     if (m = base.match(%r{/state:ca/(?:place|county):(\w+)\z}))
       slug = m[1]
-      SLUG_EXPANSIONS_REVERSED[slug] || "ca_#{slug}"
+      # Always prefix with "ca_" for consistency. Map known expansions
+      # (san_francisco → sf, oakland → oak) to their abbreviated form.
+      abbrev = SLUG_EXPANSIONS_REVERSED[slug]
+      abbrev ? "ca_#{abbrev}" : "ca_#{slug}"
     end
   end
 

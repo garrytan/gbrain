@@ -2,6 +2,22 @@ module DiscoveryStages
   class BallotpediaStage < Base
     STATE_NAMES = { "CA" => "California" }.freeze
 
+    # Allowed years for URL-level filtering: current year and next year.
+    # Stays in sync with ElectionImportService.import_election's rolling window so
+    # the filter keeps working across New Year without a code change. Extracts any
+    # 4-digit 20XX year from a URL path (after a `_` or `,` separator) and rejects
+    # the URL if the year isn't in ALLOWED_YEARS.
+    def self.allowed_years
+      [Date.current.year, Date.current.year + 1]
+    end
+
+    URL_YEAR_PATTERN = /[_,](20\d{2})(?![0-9])/.freeze
+
+    def self.url_in_window?(url)
+      return true unless (m = url.match(URL_YEAR_PATTERN))
+      allowed_years.include?(m[1].to_i)
+    end
+
     def configured?
       WebSearchService.available?
     end
@@ -58,6 +74,14 @@ module DiscoveryStages
       result[:results].each do |r|
         url = r[:url]
         next if url.blank? || DiscoverySource.exists?(url: url)
+
+        # Reject historical / premature election URLs up front so they never get
+        # scraped. Defense-in-depth against election sprawl. Stays in sync with
+        # ElectionImportService.import_election's rolling window.
+        unless self.class.url_in_window?(url)
+          log "[Stage 2] Skipping out-of-window URL: #{url}"
+          next
+        end
 
         DiscoverySource.create!(
           url: url, source_type: "ballotpedia", status: "active",

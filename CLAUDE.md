@@ -163,6 +163,8 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 
 **structure.sql — MANDATORY read before ANY `git checkout` of this file.** Full decision tree, classification rules (functional vs cosmetic), rebase rule, and incident history in [docs/STRUCTURE_SQL.md](docs/STRUCTURE_SQL.md). ⚠️ Has broken production three times (PRs #404, #472, #558).
 
+**Legacy `jurisdictions` table (write-compat only):** The Jurisdiction model and table are retired for all READS — display names, dedup keys, and Office lookups all derive from `ocd_id` via `OcdIdBuilder`. However, `offices.jurisdiction_id` is still NOT NULL in the schema, so `ElectionImportService#find_or_create_office!` calls `find_or_create_jurisdiction_for_compat!` to satisfy the constraint when creating new offices. Nothing reads the jurisdiction rows. A follow-up migration will drop the FK and table. Do NOT add new reads from `Jurisdiction` — use `OcdIdBuilder.code_from_ocd_base(office.ocd_id)` or `OcdIdBuilder.jurisdiction_name_from_ocd_id(ocd_id)` instead.
+
 ### Workspaces & Database
 > **Full setup docs:** See [MAINTENANCE.md](MAINTENANCE.md#workspace-management)
 

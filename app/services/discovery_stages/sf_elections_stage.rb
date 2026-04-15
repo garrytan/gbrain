@@ -11,6 +11,12 @@ module DiscoveryStages
 
       service = SfElectionsService.new
       election = find_or_create_election_for_year(year)
+      unless election
+        log "[Stage 3] Year #{year} is outside election import window — skipping"
+        @stats[:status] = "ok"
+        @stats[:summary] = "Year #{year} out of window"
+        return
+      end
       props = service.fetch_ballot_props(year)
 
       if props.empty?

@@ -152,4 +152,39 @@ class Admin::RacesControllerTest < ActionDispatch::IntegrationTest
     assert_equal 8, @race.reload.district_number
     assert_equal "Board of Supervisors District 8", @race.name
   end
+
+  # ── Create uses OCD-derived jurisdiction (not jurisdiction FK name) ──
+
+  test "create sets jurisdiction from office OCD ID, not jurisdiction FK name" do
+    office = offices(:sf_mayor)
+    post admin_election_races_path(@election), params: {
+      race: { office_id: office.id, race_type: "general", district_number: "" }
+    }
+
+    created = @election.races.where(office: office).order(:id).last
+    assert_equal "San Francisco", created.jurisdiction, "jurisdiction should come from OCD ID derivation"
+  ensure
+    created&.destroy
+  end
+
+  test "create falls back to 'Unknown' when office has no OCD ID and no derivable display" do
+    office = Office.create!(
+      title: "Orphan Office",
+      slug: "orphan-office-#{SecureRandom.hex(4)}",
+      jurisdiction: jurisdictions(:san_francisco),
+      level: "municipal"
+    )
+
+    post admin_election_races_path(@election), params: {
+      race: { office_id: office.id, race_type: "general", district_number: "" }
+    }
+
+    created = @election.races.where(office: office).order(:id).last
+    # With nil ocd_id, jurisdiction_display returns nil, and the controller's
+    # || "Unknown" fallback kicks in.
+    assert_equal "Unknown", created.jurisdiction
+  ensure
+    created&.destroy
+    office&.destroy
+  end
 end

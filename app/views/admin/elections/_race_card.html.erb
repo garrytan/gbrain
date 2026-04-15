@@ -47,6 +47,24 @@
             <span style="color: #9ca3af;">No clear pick</span>
           <% end %>
         </div>
+        <% ai_reasoning = race.ai_briefing["endorsement_reasoning"] %>
+        <% if ai_reasoning.present? %>
+          <div data-controller="ai-reasoning"
+               data-ai-reasoning-reasoning-value="<%= ai_reasoning %>"
+               data-ai-reasoning-target-id-value="gl_reasoning_<%= race.id %>"
+               style="font-size: 13px; margin-bottom: 10px; padding: 8px 10px; background: #ffffff; border: 1px solid #dde3f0; border-radius: 4px;">
+            <div style="color: #374151; line-height: 1.5; margin-bottom: 6px;">
+              <strong style="color: #4338ca;">AI Endorsement Reasoning:</strong>
+              <%= ai_reasoning %>
+            </div>
+            <button type="button"
+              data-action="click->ai-reasoning#inject"
+              data-ai-reasoning-target="button"
+              style="font-size: 11px; padding: 3px 10px; background: #e0e7ff; border: 1px solid #c7d2fe; border-radius: 3px; cursor: pointer; color: #4338ca; font-weight: 500;">
+              Inject into reasoning ↓
+            </button>
+          </div>
+        <% end %>
         <% org_positions = race.ai_briefing["org_positions"] || [] %>
         <% if org_positions.any? %>
           <%
@@ -125,7 +143,7 @@
             </select>
             <%= f.submit "Save", class: "btn btn-primary", style: "font-size: 12px; padding: 4px 14px;" %>
           </div>
-          <textarea name="gl_reasoning" rows="3" class="form-input" style="width: 100%; font-size: 13px; padding: 8px; resize: vertical; background: white;" placeholder="Why we endorse this candidate (3-4 sentences)..."><%= endorsed&.gl_reasoning %></textarea>
+          <textarea name="gl_reasoning" id="gl_reasoning_<%= race.id %>" rows="3" class="form-input" style="width: 100%; font-size: 13px; padding: 8px; resize: vertical; background: white;" placeholder="Why we endorse this candidate (3-4 sentences)..."><%= endorsed&.gl_reasoning %></textarea>
         <% end %>
       </div>
     <% end %>

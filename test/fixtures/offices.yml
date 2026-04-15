@@ -2,8 +2,9 @@
 
 sf_mayor:
   jurisdiction: san_francisco
+  ocd_id: ocd-division/country:us/state:ca/place:san_francisco
   title: Mayor
-  slug: sf-mayor
+  slug: san-francisco-mayor
   level: municipal
   term_years: 4
   term_limit: 2
@@ -13,6 +14,7 @@ sf_mayor:
 
 sf_board_of_supervisors:
   jurisdiction: san_francisco
+  ocd_id: ocd-division/country:us/state:ca/place:san_francisco
   title: Board of Supervisors
   slug: sf-board-of-supervisors
   level: municipal
@@ -25,6 +27,7 @@ sf_board_of_supervisors:
 
 sf_district_attorney:
   jurisdiction: san_francisco
+  ocd_id: ocd-division/country:us/state:ca/place:san_francisco
   title: District Attorney
   slug: sf-district-attorney
   level: municipal
@@ -35,6 +38,7 @@ sf_district_attorney:
 
 ca_governor:
   jurisdiction: california
+  ocd_id: ocd-division/country:us/state:ca
   title: Governor
   slug: ca-governor
   level: state
@@ -44,6 +48,7 @@ ca_governor:
 
 us_president:
   jurisdiction: united_states
+  ocd_id: ocd-division/country:us
   title: President
   slug: us-president
   level: federal

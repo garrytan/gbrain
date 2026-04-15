@@ -18,6 +18,40 @@ class OcdIdBuilderTest < ActiveSupport::TestCase
     assert_equal "ocd-division/country:us/state:ca/sldl:17", ocd_id
   end
 
+  # ── for_race_with_base: SF consolidated city-county special case ──
+
+  test "for_race_with_base SF supervisor converts place: to county: to match OCD CSV" do
+    # When URL derivation gives place:san_francisco but the race is a supervisor
+    # district, we must emit county:san_francisco/council_district:N to match the
+    # authoritative OCD divisions CSV (which uses county form for SF BOS seats).
+    ocd_id = OcdIdBuilder.for_race_with_base(
+      ocd_id_base: "ocd-division/country:us/state:ca/place:san_francisco",
+      district_type: "supervisor",
+      district_number: 3
+    )
+    assert_equal "ocd-division/country:us/state:ca/county:san_francisco/council_district:3", ocd_id
+  end
+
+  test "for_race_with_base non-SF supervisor keeps county: form" do
+    ocd_id = OcdIdBuilder.for_race_with_base(
+      ocd_id_base: "ocd-division/country:us/state:ca/county:san_mateo",
+      district_type: "supervisor",
+      district_number: 2
+    )
+    assert_equal "ocd-division/country:us/state:ca/county:san_mateo/council_district:2", ocd_id
+  end
+
+  test "for_race_with_base SF mayor stays as place: (no conversion)" do
+    # Only supervisor district types trigger the SF place → county conversion.
+    # Citywide offices like Mayor should keep place:san_francisco.
+    ocd_id = OcdIdBuilder.for_race_with_base(
+      ocd_id_base: "ocd-division/country:us/state:ca/place:san_francisco",
+      district_type: "citywide",
+      district_number: nil
+    )
+    assert_equal "ocd-division/country:us/state:ca/place:san_francisco", ocd_id
+  end
+
   test "CA Senate D11 maps to sldu:11" do
     ocd_id = OcdIdBuilder.for_race(jurisdiction_code: "ca", district_type: "senate", district_number: 11)
     assert_equal "ocd-division/country:us/state:ca/sldu:11", ocd_id

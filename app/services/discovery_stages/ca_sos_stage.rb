@@ -11,6 +11,12 @@ module DiscoveryStages
 
       service = CaSosService.new
       election = find_or_create_election_for_year(year)
+      unless election
+        log "[Stage 4] Year #{year} is outside election import window — skipping"
+        @stats[:status] = "ok"
+        @stats[:summary] = "Year #{year} out of window"
+        return
+      end
 
       measures = service.fetch_ballot_measures
       sf_measures = service.fetch_sf_measures

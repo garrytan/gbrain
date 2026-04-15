@@ -4,6 +4,32 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.29.19.0] - 2026-04-14
+
+### Fixed
+- **Discovery pipeline election sprawl** — `ElectionImportService.import_election` now rejects any year outside `[current_year, current_year + 1]`, returning nil so the caller skips the race. Root cause of 75% of pending-race contamination on prod: the pipeline was creating an Election record for every date it found in historical Ballotpedia pages (years 2000-2025) plus premature 2028 entries, and each bogus election held its own duplicate copy of every real race (26 copies of "State Assembly", 3 of "SF Mayor", etc). Three discovery stages (SfElectionsStage, CaSosStage, VoteSmartStage) now guard nil returns from `find_or_create_election_for_*`.
+- **"Sj"/"Oak"/"Lb" jurisdiction display abbreviations** — `find_or_create_jurisdiction_for_compat!` now expands short slugs via `OcdIdBuilder::SLUG_EXPANSIONS` before titleizing, producing "San Jose" / "Oakland" / "Long Beach" instead of "Sj" / "Oak" / "Lb". 15 races on prod affected.
+- **Raw `(ca_*)` codes leaking into race names** — BallotpediaScraperService strips `(ca_sj)`, `(ca_la)`, `(ca)`, etc from office_title before import. Haiku system prompt tightened to forbid the pattern at extraction time. 47 races on prod had titles like "Mayor (ca_la)", "Board of Supervisors (ca_sj) District 1".
+- **County offices collapsed to state-level OCD IDs** — `derive_ocd_base_from_urls` adds a Phase A regex matching the `_County,_California` URL pattern, producing `county:{slug}` OCD IDs instead of falling back to `state:ca`. 9 races on prod (Superintendent of Schools, Auditor-Controller, etc) had 60+ candidates merged from multiple counties into one state-level race.
+- **`District N District N` doubling in race names** — `import_race` now skips the "District N" suffix append when `office_title` already contains that number via any positional word (`district|division|ward|area|zone|seat|trustee area`). 26 races on prod had names like "Imperial Irrigation District Board Division 1 District 1".
+- **Race#dedup_key fallback** — was `office&.jurisdiction_id` (now-deprecated FK), now `office&.ocd_id` so dedup works without reaching into Jurisdiction.
+- **OcdIdBuilder SF supervisor consolidated city-county** — `for_race_with_base` now converts `place:san_francisco` → `county:san_francisco/council_district:N` for supervisor district types, matching the OCD CSV and existing verified records.
+- **`OcdIdBuilder.code_from_ocd_base` prefix** — always returns `ca_*` form (was returning bare `sf`, `oak`, etc for abbreviated slugs).
+- **`BallotpediaStage` historical URL filter** — rejects URLs containing out-of-window years (2000-2025, 2028+) before adding to DiscoverySource. Uses a dynamic `allowed_years = [current, current + 1]` predicate that rolls with the calendar.
+
+### Added
+- **AI endorsement reasoning** — `RaceBriefingService` now generates a 3-4 sentence endorsement blurb alongside the race summary and recommended_candidate, written in Garry Tan's voice with specific evidence (org ratings, policy bills, endorsements). Persisted to `ai_briefing["endorsement_reasoning"]` JSONB. New eval suite `test/evals/race_briefing_eval_test.rb` validates structure, voice, and evidence references at `full` tier — 3/3 passing.
+- **"Inject into reasoning" button** — race card in admin elections view renders the AI reasoning with a Stimulus-powered button that populates the GL reasoning textarea in one click. New controller `app/javascript/controllers/ai_reasoning_controller.js` uses data-values for escape safety (no inline `onclick` string interpolation).
+- **Pending race grouping UI** — admin elections show page groups pending races by state → place hierarchy. Statewide races (Governor, State Assembly, US House) render flat at the top of each state group; place sub-groups sort alphabetically and default to collapsed (498 pending races across 60+ places is much more reviewable when each county starts closed). Generic `.group-arrow` CSS rule rotates chevrons when details are open. Both pending and verified sections use the same pattern.
+- **End-to-end pipeline integration test** — `test/integration/ballotpedia_discovery_pipeline_test.rb` stubs Firecrawl + Haiku across 3 fixture scenarios (SF 2026, San Mateo County 2026, Riverside 2015 historical) to assert clean pipeline output. Proves the whole chain produces contamination-free data.
+- **Cleanup migration with safety guardrails** — `20260414121837_cleanup_pending_discovery_contamination.rb` deletes all unverified races + their candidacies, all out-of-window elections, and orphaned offices. Explicit verified-race count guard at start and end, assertion that no verified-race candidacies are in the unverified cleanup scope, explicit cleanup of legacy Candidate and RaceChangeAlert rows to avoid FK violations. Irreversible (re-run discovery to rebuild).
+
+### Refactored
+- **Jurisdiction model retired for reads** — all display name derivation, dedup key construction, and Office lookup now goes through `OcdIdBuilder` / `Office#ocd_id`. The `jurisdictions` table remains in place because `offices.jurisdiction_id` is NOT NULL; `ElectionImportService.find_or_create_office!` writes jurisdiction rows via `find_or_create_jurisdiction_for_compat!` to satisfy the constraint. CLAUDE.md documents the write-compat-only pattern. Follow-up migration will drop the FK + table.
+- **`ElectionImportService.find_or_create_office!` now public** — `Admin::RacesController` calls it directly instead of `ElectionImportService.send(:find_or_create_office!, ...)`. Raises `ArgumentError` when `ocd_id` is blank (was silently defaulting to SF).
+- **`BallotpediaScraperService.build_office_context`** — uses `.pluck(:title, :ocd_id)` + per-instance memoization to avoid loading full Office AR objects on every Haiku invocation.
+- **`RaceBriefingService`** — caps LLM-generated summary and endorsement_reasoning at 2000 chars as a trust boundary against hallucinated mega-responses.
+
 ## [1.29.18.0] - 2026-04-14
 
 ### Changed

@@ -156,4 +156,74 @@ class Admin::ElectionsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to admin_election_path(election)
     assert_match "Approved 0 races and 0 measures", flash[:notice]
   end
+
+  # ── Pending races grouping (statewide first, then alphabetical places) ──
+
+  test "show renders pending races with statewide races before place sub-groups" do
+    election = elections(:november_2026)
+
+    # Clean slate — remove any pre-existing pending races for this election
+    election.races.where(verified: [false, nil]).destroy_all
+
+    # Seed three pending races: statewide (California), Alpine, San Francisco.
+    # After sorting they should render in order: statewide first, then alphabetical.
+    statewide = election.races.create!(
+      name: "Governor of California",
+      jurisdiction: "California",
+      ocd_id: "ocd-division/country:us/state:ca",
+      office: offices(:ca_governor),
+      verified: false
+    )
+    sf_race = election.races.create!(
+      name: "SF Test Race",
+      jurisdiction: "San Francisco",
+      ocd_id: "ocd-division/country:us/state:ca/place:san_francisco",
+      office: offices(:sf_board_of_supervisors),
+      verified: false
+    )
+    # Need an office with an OCD ID for Alpine
+    alpine_office = Office.create!(
+      title: "Alpine Test Office",
+      slug: "alpine-test-#{SecureRandom.hex(4)}",
+      jurisdiction: jurisdictions(:san_francisco), # FK compat only
+      ocd_id: "ocd-division/country:us/state:ca/county:alpine",
+      level: "county"
+    )
+    alpine_race = election.races.create!(
+      name: "Alpine Test Race",
+      jurisdiction: "Alpine County",
+      ocd_id: "ocd-division/country:us/state:ca/county:alpine",
+      office: alpine_office,
+      verified: false
+    )
+
+    get admin_election_path(election)
+    assert_response :success
+
+    body = response.body
+    # Statewide race must render before Alpine and San Francisco sub-groups
+    statewide_pos = body.index("Governor of California")
+    alpine_pos = body.index("Alpine Test Race")
+    sf_pos = body.index("SF Test Race")
+
+    assert statewide_pos, "expected statewide race to appear in body"
+    assert alpine_pos, "expected alpine race to appear in body"
+    assert sf_pos, "expected SF race to appear in body"
+
+    assert statewide_pos < alpine_pos, "statewide should render before place sub-groups"
+    assert statewide_pos < sf_pos, "statewide should render before place sub-groups"
+
+    # Alphabetical order among place sub-groups: Alpine before San Francisco
+    # (also checking the place-group headings themselves)
+    alpine_heading = body.index(">Alpine")
+    sf_heading = body.index(">San Francisco")
+    if alpine_heading && sf_heading
+      assert alpine_heading < sf_heading, "place sub-groups should be alphabetical"
+    end
+  ensure
+    statewide&.destroy
+    sf_race&.destroy
+    alpine_race&.destroy
+    alpine_office&.destroy
+  end
 end

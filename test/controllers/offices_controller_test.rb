@@ -28,7 +28,7 @@ class OfficesControllerTest < ActionDispatch::IntegrationTest
   # ── Show ──
 
   test "show displays office with incumbent" do
-    get office_path("sf-mayor")
+    get office_path("san-francisco-mayor")
     assert_response :success
     body = response.body.force_encoding("UTF-8")
     assert_match "San Francisco Mayor", body
@@ -38,7 +38,7 @@ class OfficesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "show displays upcoming race when present" do
-    get office_path("sf-mayor")
+    get office_path("san-francisco-mayor")
     assert_response :success
     assert_match "Upcoming Race", response.body.force_encoding("UTF-8")
   end
@@ -60,7 +60,7 @@ class OfficesControllerTest < ActionDispatch::IntegrationTest
   # ── Races ──
 
   test "races shows race history" do
-    get races_office_path("sf-mayor")
+    get races_office_path("san-francisco-mayor")
     assert_response :success
     body = response.body.force_encoding("UTF-8")
     assert_match "Race History", body
@@ -69,7 +69,7 @@ class OfficesControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "races shows upcoming race prominently" do
-    get races_office_path("sf-mayor")
+    get races_office_path("san-francisco-mayor")
     assert_response :success
     body = response.body.force_encoding("UTF-8")
     assert_match "Upcoming", body
@@ -85,8 +85,8 @@ class OfficesControllerTest < ActionDispatch::IntegrationTest
   test "all office pages are publicly accessible" do
     [
       offices_path,
-      office_path("sf-mayor"),
-      races_office_path("sf-mayor")
+      office_path("san-francisco-mayor"),
+      races_office_path("san-francisco-mayor")
     ].each do |path|
       get path
       assert_response :success, "Expected 200 for #{path}, got #{response.status}"

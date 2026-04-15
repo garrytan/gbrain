@@ -27,7 +27,11 @@ module DiscoveryStages
       general_date = elections.first&.dig(:general_date)
       election = find_or_create_election_for_date(general_date, year)
 
-      measures.each { |m| import_measure(election, m, state) }
+      if election
+        measures.each { |m| import_measure(election, m, state) }
+      elsif measures.any?
+        log "[Stage 1] Year #{year} is outside import window — skipping #{measures.size} measures"
+      end
 
       record_discovery_source!(
         url: "https://app.votesmart-api.org/v1/elections/by-year-state?stateId=#{state}&year=#{year}",
@@ -56,6 +60,12 @@ module DiscoveryStages
       general_election = find_or_create_election_for_date(vs_election[:general_date], year) if vs_election[:general_date]
       primary_election ||= find_or_create_election_for_date(nil, year)
 
+      # All target elections out of window — skip this VS election entirely.
+      if primary_election.nil? && general_election.nil?
+        log "[Stage 1] All dates for '#{vs_election[:name]}' are outside import window — skipping"
+        return
+      end
+
       candidates.group_by { |c| c[:office] }.each do |office_name, office_candidates|
         next if office_name.blank?
 
@@ -67,15 +77,17 @@ module DiscoveryStages
           jurisdiction_code = infer_jurisdiction_code(office_title, state)
 
           begin
-            primary_race = ElectionImportService.import_race(
-              election: primary_election, office_title: office_title,
-              jurisdiction_code: jurisdiction_code, district_number: district_number,
-              verified: false, status: "upcoming",
-              data_sources: { "vote_smart" => { discovered_at: Time.current.iso8601, election_id: vs_election[:election_id] } }
-            )
-            @stats[:races] += 1 if primary_race.previously_new_record?
+            if primary_election
+              primary_race = ElectionImportService.import_race(
+                election: primary_election, office_title: office_title,
+                jurisdiction_code: jurisdiction_code, district_number: district_number,
+                verified: false, status: "upcoming",
+                data_sources: { "vote_smart" => { discovered_at: Time.current.iso8601, election_id: vs_election[:election_id] } }
+              )
+              @stats[:races] += 1 if primary_race.previously_new_record?
 
-            district_candidates.each { |cd| import_candidate(primary_race, cd) }
+              district_candidates.each { |cd| import_candidate(primary_race, cd) }
+            end
 
             if general_election
               general_race = ElectionImportService.import_race(

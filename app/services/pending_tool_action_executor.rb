@@ -30,15 +30,16 @@ class PendingToolActionExecutor
       "#{OcdIdBuilder::PREFIX}/state:ca/county:#{slug_name}"
     end
 
-    # Still create Jurisdiction for backward compat during transition
-    jurisdiction = Jurisdiction.find_or_create_by!(name: jurisdiction_name) do |j|
+    # Jurisdiction FK is required by the offices.jurisdiction_id NOT NULL constraint.
+    # Compatibility-only — no reader uses the FK for display anymore (OCD ID is authoritative).
+    jurisdiction_for_fk = Jurisdiction.find_or_create_by!(name: jurisdiction_name) do |j|
       j.code = jurisdiction_name.parameterize
       j.jurisdiction_type = "municipal"
     end
 
     office = Office.find_or_create_by!(slug: data[:slug]) do |o|
       o.title = data[:office_title]
-      o.jurisdiction = jurisdiction
+      o.jurisdiction = jurisdiction_for_fk
       o.ocd_id = ocd_base
       o.level = data[:level] || "municipal"
       o.meeting_ingestion_sources = data[:meeting_ingestion_sources] || {}

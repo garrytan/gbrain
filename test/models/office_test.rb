@@ -3,19 +3,21 @@ require "test_helper"
 class OfficeTest < ActiveSupport::TestCase
   # ── Slug Generation ──
 
-  test "generates slug from jurisdiction code and title" do
+  test "generates slug from OCD ID and title" do
     office = Office.new(
       jurisdiction: jurisdictions(:san_francisco),
+      ocd_id: "ocd-division/country:us/state:ca/place:san_francisco",
       title: "City Attorney",
       level: "municipal"
     )
     office.valid?
-    assert_equal "sf-city-attorney", office.slug
+    assert_equal "san-francisco-city-attorney", office.slug
   end
 
   test "does not overwrite existing slug" do
     office = Office.new(
       jurisdiction: jurisdictions(:san_francisco),
+      ocd_id: "ocd-division/country:us/state:ca/place:san_francisco",
       title: "Something",
       level: "municipal",
       slug: "custom-slug"
@@ -25,20 +27,21 @@ class OfficeTest < ActiveSupport::TestCase
   end
 
   test "handles slug collisions with counter" do
-    # sf-mayor already exists from fixtures
+    # san-francisco-mayor already exists from fixtures (now with OCD ID)
     office = Office.new(
       jurisdiction: jurisdictions(:san_francisco),
+      ocd_id: "ocd-division/country:us/state:ca/place:san_francisco",
       title: "Mayor",
       level: "municipal"
     )
     office.valid?
-    assert_equal "sf-mayor-1", office.slug
+    assert_equal "san-francisco-mayor-1", office.slug
   end
 
   # ── to_param ──
 
   test "to_param returns slug" do
-    assert_equal "sf-mayor", offices(:sf_mayor).to_param
+    assert_equal "san-francisco-mayor", offices(:sf_mayor).to_param
   end
 
   # ── full_title ──

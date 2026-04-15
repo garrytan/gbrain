@@ -12,7 +12,7 @@ class Admin::RacesController < Admin::BaseController
     @race = @election.races.build(
       office: office,
       name: name,
-      jurisdiction: office.jurisdiction_display || office.jurisdiction&.name,
+      jurisdiction: office.jurisdiction_display || "Unknown",
       race_type: params[:race][:race_type],
       status: "upcoming",
       district_number: params[:race][:district_number].presence&.to_i
@@ -33,14 +33,15 @@ class Admin::RacesController < Admin::BaseController
 
     if params[:race][:office_name].present?
       office_name = params[:race][:office_name].strip
-      # Find or create office — prefer ocd_id-based lookup, fall back to jurisdiction FK
+      # Find or create office by OCD ID (authoritative). Inherit the OCD base from
+      # the existing office, or default to SF if none. Jurisdiction FK is kept as
+      # compatibility-only (not used for display).
       existing_office = @race.office
-      jurisdiction = existing_office&.jurisdiction || Jurisdiction.find_by(code: "ca_sf")
-      office = Office.find_or_create_by!(title: office_name, jurisdiction: jurisdiction) do |o|
-        o.ocd_id = existing_office&.ocd_id || OcdIdBuilder.jurisdiction_base("ca_sf")
-      end
+      ocd_base = existing_office&.ocd_id || OcdIdBuilder.jurisdiction_base("ca_sf")
+      office = Office.find_by(title: office_name, ocd_id: ocd_base) ||
+               ElectionImportService.find_or_create_office!(office_name, ocd_id: ocd_base)
       @race.office = office
-      @race.jurisdiction = office.jurisdiction_display || jurisdiction.name
+      @race.jurisdiction = office.jurisdiction_display || "Unknown"
       district_num = params[:race][:district_number].presence&.to_i || @race.district_number
       @race.name = district_num.present? ? "#{office_name} District #{district_num}" : office_name
       @race.district_number = district_num

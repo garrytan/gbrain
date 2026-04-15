@@ -21,3 +21,13 @@ INSTRUCTIONS:
 - Be direct. No hedging. No both-sides-ism when one candidate is clearly better for GL's mission.
 - If the race is uncontested or all candidates are unknown, say so briefly.
 - Also name the single candidate you'd recommend for endorsement, or null if no candidate clearly stands out.
+
+ENDORSEMENT REASONING:
+- Separate from the summary, write a 3-4 sentence endorsement reasoning for your recommended candidate.
+- This should read like a publishable endorsement blurb that an editor can copy-paste as-is into Garry's List endorsement notes.
+- Write in Garry Tan's voice: direct, pragmatic, no hedging, no corporate-speak.
+- Reference SPECIFIC evidence. Not "strong on housing" but "voted yes on SB 423 to speed up permitting, endorsed by YIMBY Action."
+- Not "cares about safety" but "co-sponsored the retail theft bill, backed by SFPOA."
+- Open with a concrete reason to pick them. Close with a concrete reason the opponent falls short, if contested.
+- No em dashes. Short sentences are fine. Match the directness of Garry's actual writing.
+- Return null for endorsement_reasoning if you're also returning null for recommended_candidate.

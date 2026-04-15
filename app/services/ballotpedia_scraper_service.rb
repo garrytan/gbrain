@@ -240,6 +240,11 @@ class BallotpediaScraperService
       Rules for races:
       - Use exact office titles from the list above
       - Use exact jurisdiction codes from the list above
+      - NEVER include jurisdiction codes like (ca_sf), (ca_la), (ca_sj), (ca) in office_title.
+        The title is human-readable; the code belongs in jurisdiction_code.
+      - If you cannot determine office_title, return null — do NOT return "<UNKNOWN>".
+      - Only extract races with election_date in 2026 or 2027. IGNORE historical elections
+        (2025 and earlier) and premature future elections (2028+).
       - election_type should be one of: general, primary, special, runoff, recall
       - party should be one of: Democrat, Republican, Independent, Green, Libertarian, Nonpartisan, No Party Preference
       - If you cannot determine a field, use null
@@ -247,6 +252,9 @@ class BallotpediaScraperService
       - district_number: Extract from the page title or race description.
         "2nd Congressional District" → 2, "District 4" → 4, "State Senate District 11" → 11.
         Only use null for truly at-large/citywide races with no district number.
+      - Do NOT include district number in office_title when you also return district_number.
+        Good: office_title="City Council" + district_number=3
+        Bad:  office_title="City Council District 3" + district_number=3 (produces "District 3 District 3")
 
       Rules for ballot measures:
       - jurisdiction_code: "ca" for statewide California measures, "ca_sf" for San Francisco local measures, "us" for federal
@@ -332,10 +340,13 @@ class BallotpediaScraperService
   end
 
   def build_office_context
-    offices = Office.includes(:jurisdiction).map do |office|
-      "- #{office.title} (#{office.jurisdiction.code})"
-    end
-    offices.join("\n")
+    # Use OCD ID as the authoritative source for jurisdiction code.
+    # `.pluck` avoids instantiating full AR objects; memoized per scrape run so
+    # the context string is built once even if Haiku is called multiple times.
+    @office_context ||= Office.where.not(ocd_id: nil).pluck(:title, :ocd_id).map do |title, ocd_id|
+      code = OcdIdBuilder.code_from_ocd_base(ocd_id) || "unknown"
+      "- #{title} (#{code})"
+    end.join("\n")
   end
 
   def build_jurisdiction_context
@@ -388,6 +399,10 @@ class BallotpediaScraperService
       begin
         office_title = race_hash["office_title"]
         candidates = race_hash["candidates"] || []
+
+        # Strip raw jurisdiction codes that Haiku sometimes leaks into office titles:
+        # "Mayor (ca_la)" → "Mayor", "Board of Supervisors (ca_sj) District 1" → "Board of Supervisors District 1"
+        office_title = office_title&.gsub(/\s*\((?:ca[_a-z]*|CA[_A-Z]*)\)\s*/, " ")&.squeeze(" ")&.strip
 
         # Fall back to parsing office name from candidate Ballotpedia URLs when Haiku returns nil/<UNKNOWN>
         if office_title.blank? || office_title.include?("<UNKNOWN>")
@@ -751,6 +766,23 @@ class BallotpediaScraperService
   def derive_ocd_base_from_urls(candidates, source_url)
     prefix = OcdIdBuilder::PREFIX
     urls = [source_url] + candidates.map { |c| c["ballotpedia_url"] }.compact
+
+    # Phase A: authoritative "_County,_California" pattern.
+    # Pages like "ballotpedia.org/San_Mateo_County,_California,_elections,_2026"
+    # encode the county unambiguously in the path. Match this BEFORE the generic
+    # slug logic to avoid falling back to state-level OCD.
+    # Note: county:san_francisco is correct for SF (matches the OCD CSV — SF is
+    # a consolidated city-county and the canonical form for supervisor districts
+    # is county:san_francisco/council_district:N).
+    urls.each do |url|
+      next if url.blank?
+      if (m = url.match(%r{ballotpedia\.org/([A-Za-z]+(?:_[A-Za-z]+)*)_County,_California}))
+        county_slug = m[1].downcase
+        return "#{prefix}/state:ca/county:#{county_slug}" if OcdIdBuilder::CA_COUNTIES.include?(county_slug)
+      end
+    end
+
+    # Phase B: existing slug-match logic
     urls.each do |url|
       next if url.blank?
       path = url.downcase.split("ballotpedia.org/").last.to_s

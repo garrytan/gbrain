@@ -95,6 +95,240 @@ class ElectionImportServiceTest < ActiveSupport::TestCase
     assert_nil race.ocd_id
   end
 
+  # ── find_or_create_office! OCD-ID-driven lookup (Commit 4 regression tests) ──
+
+  test "find_or_create_office finds office by OCD ID alone" do
+    existing = Office.find_by(title: "Board of Supervisors",
+                              ocd_id: "ocd-division/country:us/state:ca/place:san_francisco")
+    assert existing
+
+    office = ElectionImportService.send(:find_or_create_office!,
+      "Board of Supervisors",
+      ocd_id: "ocd-division/country:us/state:ca/place:san_francisco")
+
+    assert_equal existing.id, office.id
+  end
+
+  test "find_or_create_office creates new office with jurisdiction FK for NOT NULL constraint" do
+    ocd = "ocd-division/country:us/state:ca/place:oakland"
+    Office.where(title: "Test OAK Office").destroy_all
+
+    assert_difference "Office.count", 1 do
+      office = ElectionImportService.send(:find_or_create_office!,
+        "Test OAK Office", ocd_id: ocd)
+      assert_equal ocd, office.ocd_id
+      assert_not_nil office.jurisdiction_id, "jurisdiction_id is NOT NULL — FK must be populated"
+    end
+  end
+
+  # ── Race dedup_key uses office OCD ID when race OCD ID is missing ──
+
+  test "dedup_key falls back to office ocd_id when race ocd_id missing" do
+    office = offices(:sf_board_of_supervisors)
+    race = Race.new(name: "Board of Supervisors", office: office, district_number: 3, ocd_id: nil)
+    key = race.dedup_key
+    # Third element is the jurisdiction key — should be office's OCD ID, not jurisdiction_id
+    assert_equal office.ocd_id, key[2], "dedup_key should fall back to office.ocd_id not office.jurisdiction_id"
+  end
+
+  # ── Election year filter (root cause regression test) ──
+
+  test "import_election rejects historical year" do
+    # Use a historical date that isn't in the fixture set (2020-03-01).
+    Election.where(date: Date.new(2020, 3, 1)).destroy_all
+    assert_no_difference "Election.count" do
+      result = ElectionImportService.import_election(
+        jurisdiction_code: "ca_sf",
+        year: 2020,
+        month: 3,
+        day: 1,
+        name: "March 1, 2020 Election"
+      )
+      assert_nil result, "Historical elections (2020) should be rejected"
+    end
+  end
+
+  test "import_election rejects premature future year" do
+    Election.where(date: Date.new(2030, 11, 7)).destroy_all
+    assert_no_difference "Election.count" do
+      result = ElectionImportService.import_election(
+        jurisdiction_code: "ca_sf",
+        year: 2030,
+        month: 11,
+        day: 7,
+        name: "November 7, 2030 Election"
+      )
+      assert_nil result, "Premature elections (2030+) should be rejected"
+    end
+  end
+
+  test "import_election accepts current year" do
+    result = ElectionImportService.import_election(
+      jurisdiction_code: "ca_sf",
+      year: Date.current.year,
+      month: 6,
+      day: 2,
+      name: "Test Election"
+    )
+    assert_not_nil result
+    assert_equal "Test Election", result.name
+  end
+
+  test "import_election accepts next year" do
+    result = ElectionImportService.import_election(
+      jurisdiction_code: "ca_sf",
+      year: Date.current.year + 1,
+      month: 6,
+      day: 2,
+      name: "Next Year Election"
+    )
+    assert_not_nil result
+  end
+
+  # ── Titleize fix for Sj/Oak/Lb (regression tests) ──
+
+  test "find_or_create_jurisdiction expands sj slug to San Jose" do
+    Jurisdiction.where(code: "ca_sj").destroy_all
+    ElectionImportService.send(:find_or_create_jurisdiction_for_compat!, "ca_sj")
+    j = Jurisdiction.find_by(code: "ca_sj")
+    assert_equal "San Jose", j.name
+  end
+
+  test "find_or_create_jurisdiction expands oak slug to Oakland" do
+    Jurisdiction.where(code: "ca_oak").destroy_all
+    ElectionImportService.send(:find_or_create_jurisdiction_for_compat!, "ca_oak")
+    j = Jurisdiction.find_by(code: "ca_oak")
+    assert_equal "Oakland", j.name
+  end
+
+  test "find_or_create_jurisdiction expands lb slug to Long Beach" do
+    Jurisdiction.where(code: "ca_lb").destroy_all
+    ElectionImportService.send(:find_or_create_jurisdiction_for_compat!, "ca_lb")
+    j = Jurisdiction.find_by(code: "ca_lb")
+    assert_equal "Long Beach", j.name
+  end
+
+  test "find_or_create_jurisdiction handles full slug without expansion" do
+    Jurisdiction.where(code: "ca_pasadena").destroy_all
+    ElectionImportService.send(:find_or_create_jurisdiction_for_compat!, "ca_pasadena")
+    j = Jurisdiction.find_by(code: "ca_pasadena")
+    assert_equal "Pasadena", j.name
+  end
+
+  # ── Race name construction (regression tests) ──
+
+  test "import_race does not double District N when office_title already contains it" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "City Council District 3",
+      jurisdiction_code: "ca_sf",
+      district_number: 3,
+      status: "upcoming"
+    )
+
+    assert_equal "City Council District 3", race.name
+    refute_match(/district\s+3.*district\s+3/i, race.name)
+  end
+
+  test "import_race does not falsely match District 2 inside District 12" do
+    # Edge case: office_title contains "District 13" but district_number is 3.
+    # The regex boundary check must NOT treat "3" inside "13" as a match.
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "District 13",
+      jurisdiction_code: "ca_sf",
+      district_number: 3,
+      status: "upcoming"
+    )
+
+    # Different districts → both should appear in the name
+    assert_equal "District 13 District 3", race.name
+  end
+
+  test "import_race does not double when office_title has Division N" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "Imperial Irrigation District Board Division 1",
+      jurisdiction_code: "ca_sf",
+      district_number: 1,
+      status: "upcoming"
+    )
+    assert_equal "Imperial Irrigation District Board Division 1", race.name
+  end
+
+  test "import_race does not double when office_title has Trustee Area N" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "School Board Trustee Area 6",
+      jurisdiction_code: "ca_sf",
+      district_number: 6,
+      status: "upcoming"
+    )
+    assert_equal "School Board Trustee Area 6", race.name
+  end
+
+  test "import_race does not double when office_title has Ward N" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "City Council Ward 3",
+      jurisdiction_code: "ca_sf",
+      district_number: 3,
+      status: "upcoming"
+    )
+    assert_equal "City Council Ward 3", race.name
+  end
+
+  test "import_race appends District N when office_title lacks it" do
+    race = ElectionImportService.import_race(
+      election: @election,
+      office_title: "Board of Supervisors",
+      jurisdiction_code: "ca_sf",
+      district_number: 7,
+      status: "upcoming"
+    )
+
+    assert_equal "Board of Supervisors District 7", race.name
+  end
+
+  # ── import_incumbent OCD-based lookup (Commit 4 regression test) ──
+
+  test "import_incumbent looks up office by OCD ID not jurisdiction FK" do
+    # Seed an Office with both a jurisdiction FK (fixture has one) and an OCD ID
+    # matching SF. import_incumbent should find it via ocd_id alone.
+    office = offices(:sf_board_of_supervisors)
+    person = Person.find_or_create_by!(name: "Test Incumbent")
+
+    incumbent = ElectionImportService.import_incumbent(
+      person_name: "Test Incumbent",
+      office_title: office.title,
+      jurisdiction_code: "ca_sf",
+      district_number: nil,
+      term_start: Date.current,
+      term_end: Date.current + 4.years
+    )
+
+    assert_equal office.id, incumbent.office_id
+    assert_equal person.id, incumbent.person_id
+  end
+
+  test "find_or_create_office! raises without ocd_id" do
+    assert_raises(ArgumentError, /requires ocd_id/) do
+      ElectionImportService.find_or_create_office!("Loose Office")
+    end
+  end
+
+  test "find_or_create_office! exposes public API for admin controller" do
+    # Regression for the .send(:find_or_create_office!, ...) private-method hack.
+    # The method must be callable as a public class method.
+    assert_respond_to ElectionImportService, :find_or_create_office!
+    office = ElectionImportService.find_or_create_office!(
+      "Controller Public API Test Office",
+      ocd_id: "ocd-division/country:us/state:ca/place:san_francisco"
+    )
+    assert office.persisted?
+    assert_equal "Controller Public API Test Office", office.title
+  end
+
   test "import_race backfills ocd_id on re-import" do
     race = ElectionImportService.import_race(
       election: @election,
@@ -152,31 +386,35 @@ class ElectionImportServiceTest < ActiveSupport::TestCase
   # ── import_election ──
 
   test "import_election creates new election by date" do
+    # Use current year (in-window) to avoid year-filter rejection.
+    # Delete any existing fixture election for this date first.
+    Election.where(date: Date.new(Date.current.year, 6, 7)).destroy_all
     assert_difference "Election.count", 1 do
       election = ElectionImportService.import_election(
         jurisdiction_code: "ca_sf",
-        year: 2028, month: 6, day: 7,
-        name: "June 2028 Primary"
+        year: Date.current.year, month: 6, day: 7,
+        name: "June Primary"
       )
-      assert_equal Date.new(2028, 6, 7), election.date
-      assert_equal "June 2028 Primary", election.name
+      assert_equal Date.new(Date.current.year, 6, 7), election.date
+      assert_equal "June Primary", election.name
     end
   end
 
   test "import_election is idempotent by date" do
+    Election.where(date: Date.new(Date.current.year, 6, 7)).destroy_all
     ElectionImportService.import_election(
       jurisdiction_code: "ca_sf",
-      year: 2028, month: 6, day: 7,
-      name: "June 2028 Primary"
+      year: Date.current.year, month: 6, day: 7,
+      name: "June Primary"
     )
 
     assert_no_difference "Election.count" do
       election = ElectionImportService.import_election(
         jurisdiction_code: "ca_sf",
-        year: 2028, month: 6, day: 7,
+        year: Date.current.year, month: 6, day: 7,
         name: "Different Name"
       )
-      assert_equal "June 2028 Primary", election.name
+      assert_equal "June Primary", election.name
     end
   end
 

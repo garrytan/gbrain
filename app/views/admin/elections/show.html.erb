@@ -62,50 +62,33 @@
       <% if @pending_races.any? %>
         <div style="padding: 8px 16px;">
           <p style="font-size: 12px; font-weight: 600; color: #92400e; margin-bottom: 6px;">Races</p>
-          <% @pending_races.each do |race| %>
-            <details id="pending_race_<%= race.id %>" class="pending-race" style="border-bottom: 1px solid #fde68a;">
-              <summary style="display: flex; align-items: center; justify-content: space-between; padding: 6px 0; cursor: pointer; list-style: none;">
-                <div>
-                  <span class="pending-arrow" style="font-size: 9px; color: #78716c; margin-right: 4px; transition: transform 0.15s;">&#9654;</span>
-                  <span style="font-size: 13px; font-weight: 500;"><%= race.to_s %></span>
-                  <% if race.jurisdiction.present? %>
-                    <span style="font-size: 11px; color: #92400e; margin-left: 4px;">(<%= race.jurisdiction %>)</span>
-                  <% end %>
-                  <span style="font-size: 11px; color: #78716c; margin-left: 6px;"><%= race.candidacies.size %> candidates</span>
-                  <% race.data_sources.each do |source, meta| %>
-                    <% source_url = meta.is_a?(Hash) ? meta["source_url"] : nil %>
-                    <% source_url ||= race.ballotpedia_url if source == "ballotpedia" %>
-                    <% if source_url.present? %>
-                      <a href="<%= source_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; margin-left: 4px; text-decoration: none; color: inherit;"><%= source %> &#8599;</a>
-                    <% else %>
-                      <span style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; margin-left: 4px;"><%= source %></span>
-                    <% end %>
-                  <% end %>
-                </div>
-                <div style="display: flex; gap: 4px;" data-stop-propagation>
-                  <%= button_to "Approve", approve_admin_election_race_path(@election, race), method: :post, style: "font-size: 11px; padding: 2px 8px; background: #059669; color: white; border: none; border-radius: 3px; cursor: pointer;", data: { turbo_submits_with: "..." } %>
-                  <%= button_to "Reject", reject_admin_election_race_path(@election, race), method: :post, style: "font-size: 11px; padding: 2px 8px; background: #dc2626; color: white; border: none; border-radius: 3px; cursor: pointer;", data: { turbo_submits_with: "...", turbo_confirm: "Reject and delete this race?" } %>
-                </div>
+          <% @pending_races.group_by(&:state_group).sort_by { |name, _| name.to_s }.each do |state_name, state_races| %>
+            <details style="margin-bottom: 4px;">
+              <summary style="padding: 6px 8px; background: #fef3c7; border-radius: 4px; cursor: pointer; display: flex; align-items: center;">
+                <span class="group-arrow" style="font-size: 9px; margin-right: 6px; color: #92400e;">&#9654;</span>
+                <span style="font-size: 13px; font-weight: 600; color: #92400e;"><%= state_name %></span>
+                <span style="font-size: 11px; color: #92400e; margin-left: 8px;"><%= state_races.size %> races</span>
               </summary>
-              <div style="padding: 4px 0 8px 20px;">
-                <% race.candidacies.sort_by { |c| c.person.name }.each do |candidacy| %>
-                  <div style="font-size: 12px; padding: 2px 0; color: #44403c;">
-                    <% bp_url = candidacy.ballotpedia_url.presence || candidacy.person.ballotpedia_url %>
-                    <% if bp_url.present? %>
-                      <a href="<%= bp_url %>" target="_blank" style="color: #44403c; text-decoration: none;"><%= candidacy.person.name %> <span style="font-size: 10px; color: #9ca3af;">&#8599;</span></a>
-                    <% else %>
-                      <span><%= candidacy.person.name %></span>
-                    <% end %>
-                    <% if candidacy.person.party.present? %>
-                      <span style="color: #78716c; margin-left: 4px;">(<%= candidacy.person.party %>)</span>
-                    <% end %>
-                    <% if candidacy.is_incumbent? %>
-                      <span style="font-size: 10px; background: #dbeafe; color: #1e40af; padding: 1px 5px; border-radius: 3px; margin-left: 4px;">Incumbent</span>
-                    <% end %>
-                  </div>
+              <div style="padding-left: 8px;">
+                <%# Statewide races (nil place_group) render flat at the top, before any place sub-groups. %>
+                <% statewide, place_races = state_races.partition { |r| r.place_group.nil? } %>
+                <% statewide.each do |race| %>
+                  <%= render "admin/elections/pending_race_row", race: race, election: @election %>
                 <% end %>
-                <% if race.candidacies.empty? %>
-                  <span style="font-size: 12px; color: #9ca3af; font-style: italic;">No candidates yet</span>
+                <%# Place/county sub-groups sorted alphabetically, collapsed by default. %>
+                <% place_races.group_by(&:place_group).sort_by { |place, _| place.to_s }.each do |place_name, races| %>
+                  <details style="margin-top: 4px; margin-bottom: 4px;">
+                    <summary style="padding: 4px 8px; background: #fef9c3; border-radius: 4px; cursor: pointer; display: flex; align-items: center; opacity: 0.9;">
+                      <span class="group-arrow" style="font-size: 9px; margin-right: 6px; color: #92400e;">&#9654;</span>
+                      <span style="font-size: 12px; font-weight: 600; color: #92400e;"><%= place_name %></span>
+                      <span style="font-size: 11px; color: #92400e; margin-left: 8px;"><%= races.size %> races</span>
+                    </summary>
+                    <div style="padding-left: 8px;">
+                      <% races.each do |race| %>
+                        <%= render "admin/elections/pending_race_row", race: race, election: @election %>
+                      <% end %>
+                    </div>
+                  </details>
                 <% end %>
               </div>
             </details>
@@ -229,33 +212,33 @@
   </details>
 
   <div id="verified_races">
-    <% @races.group_by(&:state_group).each do |state_name, state_races| %>
+    <% @races.group_by(&:state_group).sort_by { |name, _| name.to_s }.each do |state_name, state_races| %>
       <details open class="mb-4">
         <summary style="padding: 10px 12px; background: var(--fog); display: flex; align-items: center; cursor: pointer; border-radius: 4px;">
-          <span style="font-size: 9px; margin-right: 6px;">&#9654;</span>
+          <span class="group-arrow" style="font-size: 9px; margin-right: 6px;">&#9654;</span>
           <span style="font-size: 14px; font-weight: 600; color: var(--hills);"><%= state_name %></span>
           <span style="font-size: 11px; color: var(--hills); margin-left: 8px;"><%= state_races.size %> races</span>
         </summary>
         <div style="padding-left: 8px;">
-          <% state_races.group_by(&:place_group).each do |place_name, races| %>
-            <% if place_name %>
-              <details open class="mb-2">
-                <summary style="padding: 8px 10px; background: var(--fog); display: flex; align-items: center; cursor: pointer; border-radius: 4px; opacity: 0.85;">
-                  <span style="font-size: 9px; margin-right: 6px;">&#9654;</span>
-                  <span style="font-size: 13px; font-weight: 600; color: var(--hills);"><%= place_name %></span>
-                  <span style="font-size: 11px; color: var(--hills); margin-left: 8px;"><%= races.size %> races</span>
-                </summary>
-                <div style="padding-left: 8px;">
-                  <% races.each do |race| %>
-                    <%= render "admin/elections/race_card", race: race, election: @election %>
-                  <% end %>
-                </div>
-              </details>
-            <% else %>
-              <% races.each do |race| %>
-                <%= render "admin/elections/race_card", race: race, election: @election %>
-              <% end %>
-            <% end %>
+          <%# Statewide races (nil place_group) render flat at the top. %>
+          <% statewide, place_races = state_races.partition { |r| r.place_group.nil? } %>
+          <% statewide.each do |race| %>
+            <%= render "admin/elections/race_card", race: race, election: @election %>
+          <% end %>
+          <%# Place/county sub-groups sorted alphabetically. %>
+          <% place_races.group_by(&:place_group).sort_by { |place, _| place.to_s }.each do |place_name, races| %>
+            <details open class="mb-2">
+              <summary style="padding: 8px 10px; background: var(--fog); display: flex; align-items: center; cursor: pointer; border-radius: 4px; opacity: 0.85;">
+                <span class="group-arrow" style="font-size: 9px; margin-right: 6px;">&#9654;</span>
+                <span style="font-size: 13px; font-weight: 600; color: var(--hills);"><%= place_name %></span>
+                <span style="font-size: 11px; color: var(--hills); margin-left: 8px;"><%= races.size %> races</span>
+              </summary>
+              <div style="padding-left: 8px;">
+                <% races.each do |race| %>
+                  <%= render "admin/elections/race_card", race: race, election: @election %>
+                <% end %>
+              </div>
+            </details>
           <% end %>
         </div>
       </details>

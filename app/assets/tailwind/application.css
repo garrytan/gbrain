@@ -1617,6 +1617,8 @@ details.race-card summary::-webkit-details-marker,
 details.race-card summary::marker { display: none; content: ""; }
 details.race-card .race-arrow { transition: transform 0.15s; display: inline-block; font-size: 9px; color: var(--hills); margin-right: 6px; }
 details.race-card[open] .race-arrow { transform: rotate(90deg); }
+.group-arrow { transition: transform 0.15s; display: inline-block; }
+details[open] > summary .group-arrow { transform: rotate(90deg); }
 details.edit-toggle summary { cursor: pointer; list-style: none; font-size: 11px; color: var(--bridge, #A5432E); font-weight: 500; padding: 4px 0; }
 details.edit-toggle summary::-webkit-details-marker,
 details.edit-toggle summary::marker { display: none; content: ""; }

@@ -131,6 +131,70 @@ class RaceBriefingServiceTest < ActiveSupport::TestCase
     assert @race.ai_briefing.present?
   end
 
+  # ── Endorsement reasoning (Commit 6 regression tests) ──
+
+  test "generate! persists endorsement_reasoning in ai_briefing" do
+    reasoning = "Alice Adams is the housing candidate who will actually ship more units. She voted yes on SB 423 and is backed by CA YIMBY with a 95 rating. Her opponent has no housing record. The choice is clear."
+    sonnet_response = {
+      tool_use: [{
+        input: {
+          "summary" => "Competitive race.",
+          "recommended_candidate" => "Alice Adams",
+          "endorsement_reasoning" => reasoning
+        }
+      }]
+    }
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns(sonnet_response)
+
+    RaceBriefingService.new(race: @race).generate!
+
+    @race.reload
+    assert_equal reasoning, @race.ai_briefing["endorsement_reasoning"]
+  end
+
+  test "generate! stores nil endorsement_reasoning when no recommendation" do
+    sonnet_response = {
+      tool_use: [{
+        input: {
+          "summary" => "Two unknowns, no clear pick.",
+          "recommended_candidate" => nil,
+          "endorsement_reasoning" => nil
+        }
+      }]
+    }
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns(sonnet_response)
+
+    RaceBriefingService.new(race: @race).generate!
+
+    @race.reload
+    assert_nil @race.ai_briefing["endorsement_reasoning"]
+    assert_nil @race.ai_briefing["recommended_candidate"]
+  end
+
+  test "generate! handles missing endorsement_reasoning field gracefully" do
+    # Older Sonnet responses might not include the new field at all
+    sonnet_response = {
+      tool_use: [{
+        input: {
+          "summary" => "Competitive race.",
+          "recommended_candidate" => "Alice Adams"
+          # endorsement_reasoning intentionally missing
+        }
+      }]
+    }
+
+    AnthropicAdapter.any_instance.stubs(:chat).returns(sonnet_response)
+
+    RaceBriefingService.new(race: @race).generate!
+
+    @race.reload
+    assert_nil @race.ai_briefing["endorsement_reasoning"]
+    # Core fields still work
+    assert_equal "Alice Adams", @race.ai_briefing["recommended_candidate"]
+  end
+
   test "generate! includes Vote Smart ratings in context" do
     @candidacy_a.update!(vote_smart_data: {
       "ratings" => [
