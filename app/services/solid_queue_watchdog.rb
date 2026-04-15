@@ -1,31 +1,28 @@
-# Monitors Solid Queue worker health and forces restart on zombie detection.
+# Observes Solid Queue health and reports to Sentry. Pure observer — never
+# mutates queue state or restarts the process. If SQ is broken we want to
+# see it broken, not mask it.
 #
-# Problem: SQ worker threads can silently die while the heartbeat thread stays alive.
-# The supervisor only checks heartbeats, so it never detects zombie workers.
-# Jobs pile up in ReadyExecution for hours.
-#
-# Solution: A background thread that checks whether jobs are waiting but not being
-# processed. After 3 consecutive detections (3 minutes), sends TERM to force a
-# graceful shutdown. Fly.io auto-restarts the machine.
-#
-# Also monitors per-priority starvation — the whole point of priority ordering is
-# that User::Waiting jobs never queue behind Pipeline work. This watchdog proves
-# that's actually happening in production.
+# What it watches:
+#   - Zombie queues (ready jobs but nothing claimed and nothing completing)
+#   - Per-priority starvation against STARVATION_THRESHOLDS
+#   - Long-claimed jobs on critical queues (realtime SLO safety net)
+#   - Stale claimed executions (opted-in past max_execution_time, and
+#     non-opted-in past warning threshold)
+#   - Total ready depth and ApiUsageLog buffer depth
 #
 # Registered via SolidQueue.on_start in config/initializers/solid_queue.rb.
 # Only runs in the worker process, never in web.
 #
 class SolidQueueWatchdog
   POLL_INTERVAL = 60          # Check every 60 seconds
-  STRIKES_BEFORE_KILL = 3     # 3 consecutive zombie detections = restart
   IDLE_THRESHOLD = 5.minutes  # Jobs waiting > this with no completions = suspicious
+
+  # Jobs claimed longer than this without declaring max_execution_time fire a
+  # passive Sentry warning so operators know to add one.
+  STALE_CLAIMED_WARNING_THRESHOLD = 30.minutes
 
   # Per-priority SLO thresholds. If the oldest ready job in a priority tier
   # exceeds this age, fire a Sentry warning. Pipeline has no SLO.
-  # Passive alert threshold for jobs without max_execution_time.
-  # Fires a Sentry warning so operators know to add max_execution_time.
-  STALE_CLAIMED_WARNING_THRESHOLD = 30.minutes
-
   STARVATION_THRESHOLDS = {
     Priority::User::Waiting    => 5.seconds,
     Priority::User::Async      => 5.minutes,
@@ -35,15 +32,11 @@ class SolidQueueWatchdog
     # Priority::Pipeline — no SLO, runs when capacity is available
   }.freeze
 
-  # Gross total-depth alert. With everything on :default, per-queue thresholds
-  # are meaningless. This catches "something is very wrong" scenarios.
+  # Gross total-depth alert. Catches "something is very wrong" scenarios.
   TOTAL_DEPTH_WARNING = 1000
-
-  attr_reader :strikes
 
   def initialize(polled_queues:)
     @polled_queues = polled_queues
-    @strikes = 0
     @running = true
     @thread = nil
   end
@@ -68,47 +61,43 @@ class SolidQueueWatchdog
   private
 
   def check_health
-    zombie_detected = false
+    check_zombie_queues
+    report_depth_metrics
+    check_priority_starvation
+    check_critical_claimed_duration
+    alert_on_stale_claimed_executions
+  rescue => e
+    log "Error during health check: #{e.class}: #{e.message}"
+    Sentry.capture_exception(e) if defined?(Sentry)
+  end
+
+  # Per-queue zombie detection: ready jobs, zero claimed, nothing completed
+  # in IDLE_THRESHOLD. Alerts only — no restart.
+  def check_zombie_queues
+    @zombie_warning_at ||= {}
 
     @polled_queues.each do |queue|
       ready_count = ready_count_for(queue)
       next if ready_count == 0
-
-      # If workers are claiming jobs, they're alive — just slow (15-min jobs are normal)
       next if claimed_count_for(queue) > 0
 
-      # Nobody is claiming. Check when we last completed anything on this queue.
       last_completed = last_completed_at(queue)
+      next unless last_completed.nil? || last_completed < IDLE_THRESHOLD.ago
 
-      if last_completed.nil? || last_completed < IDLE_THRESHOLD.ago
-        zombie_detected = true
-        ago = last_completed ? "#{((Time.current - last_completed) / 60).round}m ago" : "never"
-        log "ZOMBIE: queue=#{queue} ready=#{ready_count} last_completed=#{ago}"
+      ago = last_completed ? "#{((Time.current - last_completed) / 60).round}m ago" : "never"
+      log "ZOMBIE: queue=#{queue} ready=#{ready_count} last_completed=#{ago}"
+
+      if defined?(Sentry) && (@zombie_warning_at[queue].nil? || @zombie_warning_at[queue] < 5.minutes.ago)
+        @zombie_warning_at[queue] = Time.current
+        Sentry.capture_message(
+          "Zombie queue: #{queue} ready=#{ready_count} last_completed=#{ago}",
+          level: :error,
+          extra: { queue: queue, ready_count: ready_count, last_completed: last_completed }
+        )
       end
     end
-
-    if zombie_detected
-      @strikes += 1
-      log "Strike #{@strikes}/#{STRIKES_BEFORE_KILL}"
-
-      if @strikes >= STRIKES_BEFORE_KILL
-        trigger_restart!
-      end
-    else
-      if @strikes > 0
-        log "Health restored, resetting strikes (was #{@strikes})"
-      end
-      @strikes = 0
-    end
-
-    report_depth_metrics
-    check_priority_starvation
-    check_critical_claimed_duration
-    reap_stale_claimed_executions
   rescue => e
-    # If the DB is down, we can't tell if workers are dead. Don't increment strikes.
-    log "Error during health check: #{e.class}: #{e.message}"
-    Sentry.capture_exception(e) if defined?(Sentry)
+    log "Error checking zombie queues: #{e.class}: #{e.message}"
   end
 
   def report_depth_metrics
@@ -129,8 +118,6 @@ class SolidQueueWatchdog
 
     @depth_warning_at ||= {}
 
-    # Gross total-depth alert (replaces per-queue >100 which is meaningless
-    # now that everything funnels into :default)
     total_depth = depths_by_queue.values.sum
     if total_depth > TOTAL_DEPTH_WARNING
       log "Total queue depth warning: #{total_depth}"
@@ -159,9 +146,6 @@ class SolidQueueWatchdog
     log "Error reporting depth metrics: #{e.class}: #{e.message}"
   end
 
-  # Detect priority starvation — the metric that proves priority ordering works.
-  # Queries the oldest ready job per priority tier and alerts when any tier
-  # exceeds its SLO threshold.
   def check_priority_starvation
     oldest_by_priority = SolidQueue::ReadyExecution
       .joins("JOIN solid_queue_jobs ON solid_queue_jobs.id = solid_queue_ready_executions.job_id")
@@ -199,12 +183,7 @@ class SolidQueueWatchdog
     log "Error checking priority starvation: #{e.class}: #{e.message}"
   end
 
-  # Alert when any critical-queue job has been claimed for too long.
-  # The dedicated 5-thread pool is the user-facing SLO — a hung job holds
-  # a slot indefinitely. This is the safety net behind Timeout.timeout in
-  # ApplicationJob.
   def check_critical_claimed_duration
-    # Include transitional old queue names for the deploy window
     critical_queues = %w[realtime user_time_sensitive_and_site_critical high]
     threshold = 30.seconds
 
@@ -231,10 +210,10 @@ class SolidQueueWatchdog
     log "Error checking critical claimed duration: #{e.class}: #{e.message}"
   end
 
-  # Release claimed executions that exceed their job's max_execution_time.
-  # For partial hangs (some fibers free), released jobs get re-picked-up.
-  # For total hangs (all fibers blocked), triggers process restart.
-  def reap_stale_claimed_executions
+  # Pure alert: flag claimed executions past their job's max_execution_time,
+  # and non-opted-in jobs past STALE_CLAIMED_WARNING_THRESHOLD. Never releases
+  # the claim — SolidQueue owns lifecycle, we only observe.
+  def alert_on_stale_claimed_executions
     claimed = SolidQueue::ClaimedExecution
       .joins("JOIN solid_queue_jobs ON solid_queue_jobs.id = solid_queue_claimed_executions.job_id")
       .select("solid_queue_claimed_executions.*, solid_queue_jobs.class_name, solid_queue_claimed_executions.created_at AS claimed_at")
@@ -242,31 +221,23 @@ class SolidQueueWatchdog
 
     return if claimed.empty?
 
-    # Group by class, look up max_execution_time via safe_constantize
     by_class = claimed.group_by(&:class_name)
-    reaped = []
+    past_max = []
     stale_without_max = []
 
     by_class.each do |class_name, executions|
       job_class = class_name.safe_constantize
-      next unless job_class # Deleted/renamed class, skip gracefully
+      next unless job_class
 
       max_time = job_class.try(:max_execution_time)
 
       if max_time
         executions.each do |execution|
           if execution.claimed_at < max_time.ago
-            begin
-              execution.release
-              reaped << { class_name: class_name, job_id: execution.job_id }
-              log "REAPED: class=#{class_name} job_id=#{execution.job_id} claimed_at=#{execution.claimed_at}"
-            rescue ActiveRecord::RecordNotFound
-              log "REAP SKIPPED (already completed): class=#{class_name} job_id=#{execution.job_id}"
-            end
+            past_max << { class_name: class_name, job_id: execution.job_id }
           end
         end
       else
-        # Passive alert for non-opted-in jobs that have been claimed too long
         executions.each do |execution|
           if execution.claimed_at < STALE_CLAIMED_WARNING_THRESHOLD.ago
             stale_without_max << { class_name: class_name, job_id: execution.job_id }
@@ -275,24 +246,22 @@ class SolidQueueWatchdog
       end
     end
 
-    # Aggregated Sentry alert for reaped executions (throttled)
-    if reaped.any?
-      classes = reaped.map { |r| r[:class_name] }.tally
+    if past_max.any?
+      classes = past_max.map { |r| r[:class_name] }.tally
       summary = classes.map { |k, v| "#{k}(#{v})" }.join(", ")
-      log "REAP SUMMARY: #{reaped.size} executions released — #{summary}"
+      log "PAST MAX_EXECUTION_TIME: #{past_max.size} executions — #{summary}"
 
-      @reap_alert_at ||= nil
-      if defined?(Sentry) && (@reap_alert_at.nil? || @reap_alert_at < 5.minutes.ago)
-        @reap_alert_at = Time.current
+      @past_max_alert_at ||= nil
+      if defined?(Sentry) && (@past_max_alert_at.nil? || @past_max_alert_at < 5.minutes.ago)
+        @past_max_alert_at = Time.current
         Sentry.capture_message(
-          "Watchdog reaped #{reaped.size} stale claimed executions: #{summary}",
+          "#{past_max.size} claimed executions past max_execution_time: #{summary}",
           level: :warning,
-          extra: { reaped: reaped, classes: classes }
+          extra: { executions: past_max, classes: classes }
         )
       end
     end
 
-    # Passive Sentry warning for non-opted-in jobs
     if stale_without_max.any?
       classes = stale_without_max.map { |r| r[:class_name] }.uniq.join(", ")
       log "STALE WARNING: #{stale_without_max.size} claimed executions >#{STALE_CLAIMED_WARNING_THRESHOLD.to_i / 60}min without max_execution_time — #{classes}"
@@ -307,19 +276,8 @@ class SolidQueueWatchdog
         )
       end
     end
-
-    # Total capacity exhaustion: if ALL claimed executions are stale (opted-in ones
-    # exceeded their max, non-opted-in ones exceeded the warning threshold), no fiber
-    # is making progress. Releasing alone won't help because the fibers are still
-    # blocked. Trigger a restart so Fly.io gives us a fresh process.
-    total_claimed = claimed.size
-    total_stale = reaped.size + stale_without_max.size
-    if total_claimed > 0 && total_stale == total_claimed
-      log "ALL #{total_claimed} claimed executions are stale — triggering restart"
-      trigger_restart!
-    end
   rescue => e
-    log "Error during stale execution reaping: #{e.class}: #{e.message}"
+    log "Error checking stale claimed executions: #{e.class}: #{e.message}"
     Sentry.capture_exception(e) if defined?(Sentry)
   end
 
@@ -339,15 +297,6 @@ class SolidQueueWatchdog
       .where(queue_name: queue)
       .where.not(finished_at: nil)
       .maximum(:finished_at)
-  end
-
-  def trigger_restart!
-    msg = "#{STRIKES_BEFORE_KILL} consecutive zombie detections — sending TERM to pid #{Process.pid}"
-    log msg
-    Sentry.capture_message("SolidQueueWatchdog: #{msg}", level: :warning) if defined?(Sentry)
-
-    # TERM triggers Solid Queue's graceful shutdown. Fly.io auto-restarts the machine.
-    Process.kill("TERM", Process.pid)
   end
 
   def log(msg)

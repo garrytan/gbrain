@@ -14,10 +14,9 @@ Rails.application.config.solid_queue.process_alive_threshold = 20.minutes
 # when a job is actually in flight. Works with kill_timeout in fly.toml.
 Rails.application.config.solid_queue.shutdown_timeout = 45.minutes
 
-# Watchdog: detects zombie workers (alive heartbeat, dead polling threads).
-# Runs a background thread in the supervisor process that checks whether jobs are
-# waiting but not being processed. After 3 consecutive detections, forces restart.
-# Fly.io auto-restarts the machine.
+# Watchdog: pure observer. Reports queue health (zombies, starvation, stale
+# claims, depth) to Sentry. Never mutates queue state or restarts the process
+# — if SolidQueue is broken we want to see it, not mask it.
 #
 # Enable: production always, dev/test with SQ_WATCHDOG=1
 #

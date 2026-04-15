@@ -137,7 +137,7 @@ If you want to record the error on a domain model *and* let SolidQueue see the f
 
 Jobs can re-run:
 - SolidQueue retries on exceptions (by design)
-- The watchdog reaper releases hung claims back to `ready_executions` (the original fiber may still be running — **concurrent execution with a retry is possible**)
+- A hung claim stays claimed until the worker process exits; the watchdog only alerts, it no longer releases claims
 - Deploys send SIGTERM mid-job; in-flight work re-queues on restart
 
 Every `perform` method must be safe to run twice. Patterns:
@@ -153,7 +153,7 @@ See the "Idempotent Re-ingest Principle" in [CONTENT_PIPELINE.md](CONTENT_PIPELI
 
 - Priority `User::Waiting` jobs get a 30s hard timeout (see `ApplicationJob::CRITICAL_TIMEOUT`). If one hangs, it's killed to free the slot.
 - Longer-running jobs (video, OCR) should set per-service timeouts inside `perform` (e.g. `Timeout.timeout(300) { whisper_call }`). Don't rely on the SolidQueue worker to kill a hung HTTP socket — it won't.
-- Jobs that opt in to the watchdog reaper set `self.max_execution_time = 2.minutes`. These **must** be idempotent on re-entry (see above).
+- Setting `self.max_execution_time = 2.minutes` on a job opts into a Sentry warning when a claimed execution exceeds that duration. The watchdog only alerts — SolidQueue still owns the claim lifecycle.
 
 ## DB Connection Hygiene
 
