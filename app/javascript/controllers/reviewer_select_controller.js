@@ -29,6 +29,17 @@ export default class extends Controller {
   syncHiddenInputs() {
     const container = this.hiddenInputsTarget
     container.innerHTML = ""
+
+    // Sentinel ensures the key is always present in the submission, even when
+    // all reviewers are removed — otherwise Rails sees no key and leaves the
+    // column untouched instead of clearing it.
+    const sentinel = document.createElement("input")
+    sentinel.type = "hidden"
+    sentinel.name = "post[draft_reviewer_ids][]"
+    sentinel.value = ""
+    sentinel.setAttribute("form", "post-form")
+    container.appendChild(sentinel)
+
     const values = this.choices.getValue(true)
     values.forEach(id => {
       const input = document.createElement("input")

@@ -228,9 +228,14 @@ class Admin::PostsController < Admin::BaseController
     update_params = post_params
     ordered_author_ids = update_params.delete(:ordered_author_ids)
 
-    # Convert draft_reviewer_ids from strings to integers
+    # Convert draft_reviewer_ids from strings to integers, dropping the empty
+    # sentinel value the Stimulus controller submits to guarantee the key is
+    # present even when all reviewers are removed.
     if update_params[:draft_reviewer_ids].is_a?(Array)
-      update_params[:draft_reviewer_ids] = update_params[:draft_reviewer_ids].map(&:to_i).uniq
+      update_params[:draft_reviewer_ids] = update_params[:draft_reviewer_ids]
+        .reject(&:blank?)
+        .map(&:to_i)
+        .uniq
     end
 
     # Block content edits while a writer job is actively modifying the post

@@ -105,7 +105,10 @@ class Newsrooms::PostsController < Newsrooms::BaseController
     ordered_author_ids = update_params.delete(:ordered_author_ids)
 
     if update_params[:draft_reviewer_ids].is_a?(Array)
-      update_params[:draft_reviewer_ids] = update_params[:draft_reviewer_ids].map(&:to_i).uniq
+      update_params[:draft_reviewer_ids] = update_params[:draft_reviewer_ids]
+        .reject(&:blank?)
+        .map(&:to_i)
+        .uniq
     end
 
     if @post.content_locked? && update_params[:structured_content].present?
