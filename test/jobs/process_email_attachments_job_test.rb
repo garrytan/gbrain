@@ -21,10 +21,13 @@ class ProcessEmailAttachmentsJobTest < ActiveJob::TestCase
       "content_type" => "image/png"
     })
 
-    # Stub HTTP download — use a real Net::HTTPOK so case/when matching works
+    # Stub HTTP download — job uses Net::HTTP.start { http.request(...) } (socket-level timeouts).
+    # Use a real Net::HTTPOK so case/when matching works.
     mock_response = Net::HTTPOK.new("1.1", "200", "OK")
     mock_response.stubs(:body).returns("fake_image_data")
-    Net::HTTP.stubs(:get_response).returns(mock_response)
+    mock_http = mock("http")
+    mock_http.stubs(:request).returns(mock_response)
+    Net::HTTP.stubs(:start).yields(mock_http).returns(mock_response)
 
     # Stub MediaTextExtractor.analyze_image
     MediaTextExtractor.stubs(:analyze_image).returns({

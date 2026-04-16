@@ -97,17 +97,28 @@ class ProcessEmailAttachmentsJob < ApplicationJob
 
   def download_file(url)
     uri = URI.parse(url)
-    response = Net::HTTP.get_response(uri)
+    response = http_get(uri)
 
     case response
     when Net::HTTPSuccess
       response.body
     when Net::HTTPRedirection
-      # Follow one redirect
       redirect_uri = URI.parse(response["location"])
-      Net::HTTP.get(redirect_uri)
+      http_get(redirect_uri).body
     else
       raise "HTTP #{response.code} downloading attachment from #{uri.host}"
+    end
+  end
+
+  def http_get(uri)
+    Net::HTTP.start(
+      uri.host, uri.port,
+      use_ssl: uri.scheme == "https",
+      open_timeout: 10,
+      read_timeout: 30,
+      write_timeout: 30
+    ) do |http|
+      http.request(Net::HTTP::Get.new(uri))
     end
   end
 

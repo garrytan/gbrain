@@ -2,7 +2,7 @@
 
 **Purpose:** How to write background jobs that don't hurt the fleet. Queue topology, base classes, exception handling, idempotency.
 **When to read:** Before writing or modifying ANY job class (`app/jobs/*`).
-**Last updated:** 2026-04-15
+**Last updated:** 2026-04-16
 
 > Queue backend is SolidQueue (not Sidekiq). Runs in worker VMs separate from web. See [DEPLOYMENT.md](DEPLOYMENT.md) for VM topology and [MAINTENANCE.md](../MAINTENANCE.md#queue-monitoring) for ops commands.
 
@@ -151,9 +151,46 @@ See the "Idempotent Re-ingest Principle" in [CONTENT_PIPELINE.md](CONTENT_PIPELI
 
 ## Timeouts
 
-- Priority `User::Waiting` jobs get a 30s hard timeout (see `ApplicationJob::CRITICAL_TIMEOUT`). If one hangs, it's killed to free the slot.
-- Longer-running jobs (video, OCR) should set per-service timeouts inside `perform` (e.g. `Timeout.timeout(300) { whisper_call }`). Don't rely on the SolidQueue worker to kill a hung HTTP socket — it won't.
-- Setting `self.max_execution_time = 2.minutes` on a job opts into a Sentry warning when a claimed execution exceeds that duration. The watchdog only alerts — SolidQueue still owns the claim lifecycle.
+**The rule: every external HTTP call needs a timeout set at the socket level on the client itself. Not `Timeout.timeout { ... }`. Not a per-request Ruby timeout that wraps the call. Socket-level, at client construction.**
+
+### Why
+
+Ruby's `Timeout.timeout` cannot interrupt a thread blocked inside a non-cancellable syscall (`ppoll`, `epoll_wait`, `read` on a wedged socket). The thread ignores the timeout signal and sits there forever.
+
+This bit us on 2026-04-15: a staging digest run wedged at 410/3832 recipients because Anthropic SDK worker threads got stuck in `ppoll()` for 45+ minutes. The adapter was passing `request_options: { timeout: 85 }` on every call — Ruby-level, which the stuck threads happily ignored. The fleet kept accepting jobs until the queue was dead. Fixed in [#896](https://github.com/Garry-s-List/garryslist/pull/896) by setting `timeout: 600` on `Anthropic::Client.new(...)`, which configures `Net::HTTP`'s `read_timeout` / `write_timeout` at the C level.
+
+### Rules
+
+1. **Configure timeouts at client construction, not per call.** `Net::HTTP`, Faraday, HTTP gems, and most SDK clients all accept a `timeout:` (or `read_timeout:` / `write_timeout:`) option that maps to socket-level behavior. Set it there. Per-request timeouts are fine on top as a tighter budget, but the socket-level floor is the one that actually interrupts a wedged syscall.
+
+2. **Don't wrap external calls in `Timeout.timeout { ... }`.** It does not work for the failure modes you care about. If you see it in a PR or in existing code, replace it with a client-level timeout.
+
+3. **Don't stack retry loops.** If the SDK has an internal retry option, pick exactly ONE layer (usually our adapter's own loop) and disable the other (`max_retries: 0` on the SDK client). Nesting them turns an 85s timeout into `85s × 3 × 3 = ~12 min` of invisible hang. See `AnthropicAdapter` for the canonical pattern.
+
+4. **Priority `User::Waiting` jobs get a 30s hard timeout** (see `ApplicationJob::CRITICAL_TIMEOUT`). If one hangs, it's killed to free the slot.
+
+5. **`self.max_execution_time = 2.minutes`** opts into a Sentry warning when a claimed execution exceeds that duration. The watchdog only alerts — SolidQueue still owns the claim lifecycle. This is observability, not a timeout enforcer.
+
+### Reference: Anthropic client
+
+`app/services/anthropic_adapter.rb`:
+```ruby
+@client = Anthropic::Client.new(
+  api_key: api_key,
+  timeout: 600,     # socket-level read/write timeout on Net::HTTP (C-level)
+  max_retries: 0    # adapter manages its own retry loop — don't nest
+)
+```
+
+The per-request `request_options: { timeout: request_timeout(params) }` on each `.create` call is fine as a tighter budget, but the socket-level 600s floor is what actually stops a wedged syscall.
+
+### Adding a new HTTP client
+
+When wiring up OpenAI, Firecrawl, Faraday, `Down`, `HTTParty`, or a raw `Net::HTTP` — before the first call ships, check:
+
+- [ ] Timeout is set on the client/constructor, maps to socket `read_timeout` / `write_timeout`
+- [ ] Only one retry layer is active (SDK's OR ours, not both)
+- [ ] No `Timeout.timeout { ... }` wrapping the call
 
 ## DB Connection Hygiene
 
@@ -176,7 +213,7 @@ Before merging a new job, confirm:
 - [ ] `perform` is idempotent (guard on status, or handles `RecordNotUnique`)
 - [ ] No bare `rescue StandardError` that swallows the error
 - [ ] Uses `retry_on` / `discard_on` for known exception classes
-- [ ] External API calls have timeouts
+- [ ] External HTTP clients set timeouts at construction (socket-level), not via `Timeout.timeout { ... }`
 - [ ] Test covers both happy path AND re-entry (call `perform_now` twice)
 
 ## Key Files

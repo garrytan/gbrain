@@ -99,7 +99,13 @@ class GeoipRefreshService
     uri = URI(url)
 
     redirects_remaining.times do
-      Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https") do |http|
+      Net::HTTP.start(
+        uri.host, uri.port,
+        use_ssl: uri.scheme == "https",
+        open_timeout: 10,
+        read_timeout: 30,
+        write_timeout: 30
+      ) do |http|
         request = Net::HTTP::Get.new(uri)
         http.request(request) do |response|
           case response

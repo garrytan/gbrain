@@ -45,7 +45,9 @@ module PosthogClient
     uri = URI("#{API_BASE}#{endpoint}")
     http = Net::HTTP.new(uri.host, uri.port)
     http.use_ssl = true
+    http.open_timeout = 10
     http.read_timeout = self.class.posthog_timeout
+    http.write_timeout = 30
 
     request = Net::HTTP::Post.new(uri)
     request["Authorization"] = "Bearer #{posthog_api_key}"
