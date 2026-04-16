@@ -143,8 +143,9 @@ class Admin::EventsController < Admin::BaseController
     end
 
     # Send confirmation email after the transaction commits. Prevents
-    # enqueuing a ghost email for a rolled-back decision.
-    if new_status == "confirmed" && !was_confirmed
+    # enqueuing a ghost email for a rolled-back decision. Skip ticketed
+    # (ActBlue) events — ActBlue already emails a receipt, ours would dupe.
+    if new_status == "confirmed" && !was_confirmed && !invitation.event.ticketed?
       EventMailer.confirmation(invitation).deliver_later
     end
 

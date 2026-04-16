@@ -412,6 +412,21 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to admin_event_path(@event)
   end
 
+  test "update_invitation_status does not send confirmation email for ticketed (ActBlue) events" do
+    @event.update!(ticketing_mode: "actblue", actblue_form_url: "https://secure.actblue.com/donate/launch-party-test")
+    invitation = event_invitations(:verified_user_launch)
+    assert_equal "awaiting_reply", invitation.status
+
+    assert_no_enqueued_emails do
+      patch update_invitation_status_admin_event_path(@event), params: {
+        invitation_id: invitation.id, status: "confirmed"
+      }
+    end
+
+    invitation.reload
+    assert_equal "confirmed", invitation.status
+  end
+
   test "update_invitation_status reopen does not send email" do
     invitation = event_invitations(:admin_user_launch)
 

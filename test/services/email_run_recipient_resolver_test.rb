@@ -43,6 +43,65 @@ class EmailRunRecipientResolverTest < ActiveSupport::TestCase
     assert_equal 0, EmailRunRecipientResolver.new(run).users.count
   end
 
+  test "GenericEmailRun with specific_user_ids returns exactly those users" do
+    u1 = users(:regular_user)
+    u2 = users(:two)
+    run = GenericEmailRun.new(
+      name: "x",
+      audience_filter: { "audience_choice" => "specific_user_ids", "user_ids" => [u1.id, u2.id] }
+    )
+    ids = EmailRunRecipientResolver.new(run).users.pluck(:id)
+    assert_equal [u1.id, u2.id].sort, ids.sort
+  end
+
+  test "GenericEmailRun with specific_user_ids still drops blocked users" do
+    u = users(:regular_user)
+    u.update!(blocked_at: Time.current)
+    run = GenericEmailRun.new(
+      name: "x",
+      audience_filter: { "audience_choice" => "specific_user_ids", "user_ids" => [u.id] }
+    )
+    assert_equal 0, EmailRunRecipientResolver.new(run).users.count
+  end
+
+  test "GenericEmailRun with specific_user_ids still drops users with blank email" do
+    u = users(:regular_user)
+    u.update_columns(email_address: "", canonical_email: "")
+    run = GenericEmailRun.new(
+      name: "x",
+      audience_filter: { "audience_choice" => "specific_user_ids", "user_ids" => [u.id] }
+    )
+    assert_equal 0, EmailRunRecipientResolver.new(run).users.count
+  end
+
+  test "GenericEmailRun with specific_user_ids still drops bounced addresses" do
+    u = users(:regular_user)
+    EmailEvent.create!(event_type: "bounced", email_address: u.email_address, user_id: u.id)
+    run = GenericEmailRun.new(
+      name: "x",
+      audience_filter: { "audience_choice" => "specific_user_ids", "user_ids" => [u.id] }
+    )
+    assert_equal 0, EmailRunRecipientResolver.new(run).users.count
+  end
+
+  test "GenericEmailRun with specific_user_ids and empty list returns none" do
+    run = GenericEmailRun.new(
+      name: "x",
+      audience_filter: { "audience_choice" => "specific_user_ids", "user_ids" => [] }
+    )
+    assert_equal 0, EmailRunRecipientResolver.new(run).users.count
+  end
+
+  test "GenericEmailRun with specific_user_ids returns users with no membership row" do
+    u = users(:regular_user)
+    u.membership&.destroy
+    run = GenericEmailRun.new(
+      name: "x",
+      audience_filter: { "audience_choice" => "specific_user_ids", "user_ids" => [u.id] }
+    )
+    assert_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id
+  end
+
   test "EventEmailRun delegates to EventEmailGenerationService eligibility" do
     run = event_email_runs(:ready_event_run)
     expected = EventEmailGenerationService.new.send(:eligible_users, run.event, run.email_type, audience: run.audience)

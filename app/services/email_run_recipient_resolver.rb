@@ -50,6 +50,14 @@ class EmailRunRecipientResolver
       return resolve_event_invite_list(filter)
     end
 
+    # Caller-supplied user ID cohort — the recipient set is exactly the
+    # provided IDs minus hard-safety filters (admin-blocked, bounced, no
+    # email). Used for one-off sends where the cohort was pre-vetted
+    # upstream (e.g. re-targeting users missed by a prior run).
+    if filter["audience_choice"] == "specific_user_ids"
+      return resolve_specific_user_ids(filter)
+    end
+
     statuses = Array(filter["membership_status"])
       .flat_map { |key| MEMBERSHIP_STATUS_GROUPS[key.to_s] || [] }
       .uniq
@@ -75,6 +83,20 @@ class EmailRunRecipientResolver
     if (n = filter["limit"]).is_a?(Integer) && n.positive?
       scope = scope.order(:id).limit(n)
     end
+
+    scope
+  end
+
+  def resolve_specific_user_ids(filter)
+    ids = Array(filter["user_ids"]).map(&:to_i).uniq
+    return User.none if ids.empty?
+
+    scope = User.real.not_blocked
+      .where(id: ids)
+      .where.not(email_address: [nil, ""])
+
+    bounced = EmailEvent.bounced.select(:email_address).distinct
+    scope = scope.where.not(email_address: bounced)
 
     scope
   end

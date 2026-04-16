@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.30.1.0] - 2026-04-16
+
+### Added
+- **`EmailRunRecipientResolver` `specific_user_ids` audience** — new audience_choice for caller-supplied cohorts. Hard-safety filters still apply (admin-blocked, bounced, blank email); membership/press/unsubscribe checks become the caller's responsibility, so a pre-vetted cohort can deliberately include users who fail the default membership whitelist (e.g. users with no membership row). Mirrors the existing `event_invite_list` pattern.
+- **`LurieMissedCohortService` + `lurie:send_missed_cohort` rake task** — rebuilds the 864-user cohort that run 4 ("Lurie Event Initial Invite Take 2 Full") silently dropped. Root cause: `resolve_generic_recipients` used an INNER JOIN on memberships with a status whitelist, so users with no membership row were excluded. Service uses the corrected exclude-list membership filter (excludes rejected/archived/blocked, includes everything else including no-membership users) minus users already in the source run. Task is dry-run by default; `CONFIRM=1` creates a review-gated `GenericEmailRun` cloning run 4's blocks + instructions. Nothing is sent until someone clicks Send in admin UI.
+
+### Fixed
+- **Duplicate confirmation emails on ActBlue-ticketed events** — `Admin::EventsController#update_invitation_status` now skips `EventMailer.confirmation` when the event is ticketed. ActBlue sends its own receipt; our email was a duplicate. Self-RSVP path is never reached for ticketed events (invite emails link straight to the ActBlue form) so no guard needed there.
+
 ## [1.30.0.1] - 2026-04-15
 
 ### Fixed
