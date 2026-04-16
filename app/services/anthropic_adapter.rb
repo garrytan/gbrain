@@ -24,11 +24,26 @@ class AnthropicAdapter
 
   attr_reader :model
 
+  # Hard ceiling on a single HTTP request, including TLS + send + receive.
+  # Set at Anthropic::Client level so the underlying Net::HTTP socket gets
+  # read_timeout/write_timeout configured — without this, a wedged TLS socket
+  # can hang a worker thread forever (see incident 2026-04-15: weekly digest
+  # generation halted at 410/3832 when threads got stuck in ppoll). Per-request
+  # overrides still apply via request_options; this is only a ceiling.
+  CLIENT_HARD_TIMEOUT = 600  # seconds
+
   def initialize(model: nil, max_request_timeout: nil)
     @model = model || MODEL_SONNET
     @max_request_timeout = max_request_timeout
     api_key = Rails.application.credentials.anthropic&.fetch(:api_key, nil) || ENV["ANTHROPIC_API_KEY"]
-    @client = Anthropic::Client.new(api_key: api_key)
+    # max_retries: 0 — we manage retries in single_response/stream_response.
+    # The SDK's own retry loop amplifies timeouts (default 2 retries × per-req
+    # timeout) and hides transient failures from our metrics.
+    @client = Anthropic::Client.new(
+      api_key: api_key,
+      timeout: CLIENT_HARD_TIMEOUT,
+      max_retries: 0
+    )
   end
 
   def self.for_user(user)

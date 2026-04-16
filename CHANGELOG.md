@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.30.0.1] - 2026-04-15
+
+### Fixed
+- **Anthropic client socket-level timeout + retry discipline** — `AnthropicAdapter` now initializes the SDK client with explicit `timeout: 600` and `max_retries: 0`. Previously the client had no socket-level hard ceiling and relied on per-request timeouts alone, leaving a path where a wedged TLS socket could hang a worker thread indefinitely (observed on staging during a weekly digest run where threads got stuck in `ppoll`). Turning off the SDK's internal retry loop also prevents retry amplification on top of the adapter's own retry handling, so metrics and timeouts reflect reality.
+
 ## [1.30.0.0] - 2026-04-15
 
 ### Added
@@ -28,7 +33,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Generic reviewer state guards** — `approve`/`skip`/`send_single`/`regenerate` actions use atomic conditional flips so double-clicks don't drift `approved_count`, re-send already-sent emails, or wipe the audit trail of emails that already shipped.
 - **`send_queued` bare rescue** — captures exception instance and logs before re-raising.
 - **`retry_failed`** — refuses unless run is in `ready_for_review`/`sending`/`sent`/`failed` to avoid racing in-flight generation.
-
 ## [1.29.23.0] - 2026-04-15
 
 ### Added

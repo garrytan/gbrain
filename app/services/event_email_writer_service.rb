@@ -36,7 +36,7 @@ class EventEmailWriterService
     prompt = EventEmailPromptBuilder.new(
       user_context: context,
       email_type: @run.email_type,
-      special_instructions: @run.special_instructions
+      special_instructions: @run.generation_instructions
     ).build
 
     # Store context snapshot
