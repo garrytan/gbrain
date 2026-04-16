@@ -24,10 +24,12 @@ primary_region = 'sjc'
   RAILS_ENV = 'staging'
   RAILS_LOG_TO_STDOUT = 'true'
   RAILS_SERVE_STATIC_FILES = 'true'
-  # glibc per-thread arenas default to 8×CPU, fragmenting RSS on threaded workers.
-  # Cap to 2 → dramatically less retention between bursts, marginal alloc contention
-  # (GVL serializes most work anyway). Standard Sidekiq/Puma deployment tweak.
-  MALLOC_ARENA_MAX = '2'
+  # jemalloc is preloaded via LD_PRELOAD in the Dockerfile; these tune its behavior.
+  # Default dirty/muzzy decay is 10s — pages freed by Ruby linger in jemalloc's thread
+  # caches before being returned to the OS, so RSS stays elevated long after a job
+  # finishes. 1000ms returns pages ~10× faster, trading ~1% CPU for materially lower
+  # worker RSS between LLM job bursts.
+  MALLOC_CONF = 'dirty_decay_ms:1000,muzzy_decay_ms:1000'
   # YJIT: 15-30% throughput, ~10% RAM. Big win for LLM-bound jobs where Ruby glue
   # around HTTP dominates. Ruby 3.4 YJIT is mature.
   RUBY_YJIT_ENABLE = '1'
