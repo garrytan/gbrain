@@ -1,0 +1,53 @@
+<div class="p-4 md:p-6 max-w-2xl">
+  <div class="text-xs text-hills mb-1">
+    <%= link_to "Sources", newsrooms_sources_x_index_path(@newsroom), class: "hover:underline" %>
+    &nbsp;/&nbsp; X Accounts
+  </div>
+  <h1 class="text-2xl font-semibold font-display text-earth-dark mb-1">
+    @<%= @x_account.username %>
+  </h1>
+  <p class="text-sm text-hills mb-6">
+    <%= @x_account.display_name.presence || "—" %>
+    &middot;
+    <a href="https://x.com/<%= @x_account.username %>" target="_blank" rel="noopener" class="hover:underline">view on x.com</a>
+  </p>
+
+  <table class="text-sm mb-8">
+    <tbody>
+      <tr>
+        <td class="text-hills pr-6 py-1 align-top">Posts in this newsroom</td>
+        <td class="py-1">
+          <%= link_to pluralize(@newsroom_x_account.posts_count, "post"),
+              posts_newsrooms_sources_x_path(@newsroom, @newsroom_x_account),
+              class: "text-bridge hover:underline" %>
+        </td>
+      </tr>
+      <tr>
+        <td class="text-hills pr-6 py-1 align-top">Last synced</td>
+        <td class="py-1"><%= @x_account.last_synced_at ? "#{time_ago_in_words(@x_account.last_synced_at)} ago" : "Never" %></td>
+      </tr>
+      <tr>
+        <td class="text-hills pr-6 py-1 align-top">Tracking since</td>
+        <td class="py-1"><%= l(@newsroom_x_account.created_at.to_date, format: :long) %></td>
+      </tr>
+      <% if @other_newsrooms_count > 0 %>
+        <tr>
+          <td class="text-hills pr-6 py-1 align-top">Shared with</td>
+          <td class="py-1"><%= pluralize(@other_newsrooms_count, "other newsroom") %></td>
+        </tr>
+      <% end %>
+    </tbody>
+  </table>
+
+  <div class="border-t border-fog pt-6">
+    <h2 class="text-base font-semibold text-earth-dark mb-2">Stop tracking</h2>
+    <p class="text-sm text-hills mb-3">
+      Removes @<%= @x_account.username %> from this newsroom's sources. Existing posts are kept; no new tweets will be pulled for this newsroom.
+    </p>
+    <%= button_to "Stop tracking @#{@x_account.username}",
+        newsrooms_sources_x_path(@newsroom, @newsroom_x_account),
+        method: :delete,
+        data: { turbo_confirm: "Stop tracking @#{@x_account.username}?" },
+        class: "text-sm px-3 py-2 rounded border border-red-300 text-red-700 hover:bg-red-50 cursor-pointer" %>
+  </div>
+</div>

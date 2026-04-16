@@ -252,6 +252,15 @@ Rails.application.routes.draw do
       # Channels
       resources :channels
 
+      # Sources (X accounts)
+      resource :sources, only: :show, controller: "sources" do
+        resources :x, only: [:index, :show, :new, :create, :destroy], controller: "sources/x" do
+          member do
+            get :posts
+          end
+        end
+      end
+
       # Team management
       resources :memberships, only: [:index, :edit, :update, :destroy]
       resources :invitations, only: [:index, :new, :create, :show, :destroy]

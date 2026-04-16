@@ -1,0 +1,20 @@
+# Each active XAccount is tracked by Garry's List by default (matches prod backfill).
+gl_garrytan:
+  newsroom: garrys_list
+  x_account: garrytan
+  active: true
+
+gl_growsf:
+  newsroom: garrys_list
+  x_account: growsf
+  active: true
+
+gl_cayimby:
+  newsroom: garrys_list
+  x_account: cayimby
+  active: true
+
+gl_opposition:
+  newsroom: garrys_list
+  x_account: opposition_account
+  active: true

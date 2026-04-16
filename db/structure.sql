@@ -1793,6 +1793,18 @@ CREATE TABLE public.newsroom_memberships (
     user_id bigint NOT NULL
 );
 
+-- Name: newsroom_x_accounts; Type: TABLE
+
+CREATE TABLE public.newsroom_x_accounts (
+    active boolean DEFAULT true NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    id BIGSERIAL PRIMARY KEY,
+    newsroom_id bigint NOT NULL,
+    posts_count integer DEFAULT 0 NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL,
+    x_account_id bigint NOT NULL
+);
+
 -- Name: newsrooms; Type: TABLE
 
 CREATE TABLE public.newsrooms (
@@ -4323,6 +4335,22 @@ CREATE INDEX index_newsroom_memberships_on_user_id ON public.newsroom_membership
 
 CREATE UNIQUE INDEX index_newsroom_memberships_on_user_id_and_newsroom_id ON public.newsroom_memberships USING btree (user_id, newsroom_id);
 
+-- Name: index_newsroom_x_accounts_on_newsroom_id; Type: INDEX
+
+CREATE INDEX index_newsroom_x_accounts_on_newsroom_id ON public.newsroom_x_accounts USING btree (newsroom_id);
+
+-- Name: index_newsroom_x_accounts_on_newsroom_id_and_active; Type: INDEX
+
+CREATE INDEX index_newsroom_x_accounts_on_newsroom_id_and_active ON public.newsroom_x_accounts USING btree (newsroom_id, active);
+
+-- Name: index_newsroom_x_accounts_on_newsroom_id_and_x_account_id; Type: INDEX
+
+CREATE UNIQUE INDEX index_newsroom_x_accounts_on_newsroom_id_and_x_account_id ON public.newsroom_x_accounts USING btree (newsroom_id, x_account_id);
+
+-- Name: index_newsroom_x_accounts_on_x_account_id; Type: INDEX
+
+CREATE INDEX index_newsroom_x_accounts_on_x_account_id ON public.newsroom_x_accounts USING btree (x_account_id);
+
 -- Name: index_newsrooms_on_outlet_module; Type: INDEX
 
 CREATE UNIQUE INDEX index_newsrooms_on_outlet_module ON public.newsrooms USING btree (outlet_module);
@@ -6011,6 +6039,11 @@ ALTER TABLE ONLY public.spam_tests
 ALTER TABLE ONLY public.draft_comments
     ADD CONSTRAINT fk_rails_7b6e676beb FOREIGN KEY (user_id) REFERENCES public.users(id);
 
+-- Name: newsroom_x_accounts fk_rails_7c1f0c19fc; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.newsroom_x_accounts
+    ADD CONSTRAINT fk_rails_7c1f0c19fc FOREIGN KEY (x_account_id) REFERENCES public.x_accounts(id);
+
 -- Name: identity_blocks fk_rails_7e39a895f2; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.identity_blocks
@@ -6140,6 +6173,11 @@ ALTER TABLE ONLY public.ballot_measures
 
 ALTER TABLE ONLY public.action_group_topics
     ADD CONSTRAINT fk_rails_9337f1aa04 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+-- Name: newsroom_x_accounts fk_rails_973ef01aed; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.newsroom_x_accounts
+    ADD CONSTRAINT fk_rails_973ef01aed FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
 
 -- Name: content_sources fk_rails_97a213da45; Type: FK CONSTRAINT
 
@@ -7169,6 +7207,8 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260414220100')
 ,('20260414220101')
 ,('20260414220200')
+,('20260415023236')
 ,('20260415223155')
+,('20260416050406')
 ;
 

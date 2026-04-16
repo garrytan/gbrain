@@ -18,8 +18,12 @@ class XAccount < ApplicationRecord
   belongs_to :writer, class_name: "User", optional: true  # contributing writer whose pipeline this feeds
   has_many :tweet_links, dependent: :destroy
   has_many :x_posts, dependent: :destroy
+  has_many :newsroom_x_accounts, dependent: :destroy
+  has_many :newsrooms, through: :newsroom_x_accounts
 
-  validates :username, presence: true, uniqueness: true
+  # X (Twitter) handle spec: 1-15 chars, alphanumeric + underscore.
+  validates :username, presence: true, uniqueness: true,
+    format: { with: /\A[A-Za-z0-9_]{1,15}\z/, message: "must be a valid X handle (letters, numbers, underscore; up to 15 chars)" }
 
   scope :active, -> { where(active: true) }
   scope :garry, -> { where(is_garry: true) }
@@ -36,5 +40,10 @@ class XAccount < ApplicationRecord
 
   def to_s
     "@#{username}"
+  end
+
+  def activate!
+    update!(active: true) unless active?
+    self
   end
 end

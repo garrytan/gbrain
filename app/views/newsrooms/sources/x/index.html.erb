@@ -1,0 +1,66 @@
+<div class="p-4 md:p-6">
+  <div class="flex items-center justify-between mb-6">
+    <div>
+      <h1 class="text-2xl font-semibold font-display text-earth-dark">
+        Sources
+      </h1>
+      <p class="text-sm mt-1 text-hills">
+        Configure where this newsroom pulls content from.
+      </p>
+    </div>
+    <%= link_to "New Source", new_newsrooms_sources_x_path(@newsroom),
+        class: "px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90 bg-bridge" %>
+  </div>
+
+  <%= render "newsrooms/sources/tabs", active: "x" %>
+
+  <h2 class="text-base font-semibold text-earth-dark mb-3">
+    Tracked accounts
+    <span class="text-xs font-normal text-hills">(<%= @newsroom_x_accounts.size %>)</span>
+  </h2>
+
+  <table class="w-full text-sm">
+    <thead>
+      <tr class="text-xs text-hills uppercase tracking-wide font-semibold">
+        <th class="text-left px-3 py-2 border-b border-fog">Handle</th>
+        <th class="text-left px-3 py-2 border-b border-fog">Posts</th>
+        <th class="text-left px-3 py-2 border-b border-fog">Display name</th>
+        <th class="text-left px-3 py-2 border-b border-fog">Last synced</th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @newsroom_x_accounts.each do |join| %>
+        <% xa = join.x_account %>
+        <tr>
+          <td class="px-3 py-2.5 border-b border-fog align-top">
+            <%= link_to "@#{xa.username}",
+                newsrooms_sources_x_path(@newsroom, join),
+                class: "font-semibold text-earth-dark hover:underline" %>
+            <% others = xa.newsrooms.reject { |n| n.id == @newsroom.id } %>
+            <% if others.any? %>
+              <div class="text-xs text-hills mt-0.5">
+                Shared with <%= pluralize(others.size, "other newsroom") %>
+              </div>
+            <% end %>
+          </td>
+          <td class="px-3 py-2.5 border-b border-fog align-top">
+            <%= link_to pluralize(join.posts_count, "post"),
+                posts_newsrooms_sources_x_path(@newsroom, join),
+                class: "text-bridge hover:underline" %>
+          </td>
+          <td class="px-3 py-2.5 border-b border-fog align-top text-hills">
+            <%= xa.display_name.presence || "—" %>
+          </td>
+          <td class="px-3 py-2.5 border-b border-fog align-top text-hills">
+            <%= xa.last_synced_at ? "#{time_ago_in_words(xa.last_synced_at)} ago" : "Never" %>
+          </td>
+        </tr>
+      <% end %>
+      <% if @newsroom_x_accounts.empty? %>
+        <tr><td colspan="4" class="px-3 py-8 text-center text-hills">
+          No X accounts tracked yet. Add one above.
+        </td></tr>
+      <% end %>
+    </tbody>
+  </table>
+</div>

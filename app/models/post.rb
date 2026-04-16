@@ -258,6 +258,10 @@ class Post < ApplicationRecord
   # Sync to RAG when published (async), remove when unpublished/destroyed
   after_commit :queue_rag_sync, on: [:create, :update], if: :should_sync_to_rag?
 
+  after_commit :refresh_newsroom_x_account_post_counts,
+    on: [:create, :update, :destroy],
+    if: :should_refresh_newsroom_x_account_post_counts?
+
   # Invalidate homepage cache when posts are published/unpublished or pinned/unpinned
   after_commit :invalidate_homepage_cache, on: [:create, :update, :destroy], if: :should_invalidate_homepage_cache?
   # Invalidate post show cache on non-analytics changes
@@ -815,6 +819,27 @@ class Post < ApplicationRecord
   def should_invalidate_post_show_cache?
     return true if destroyed?
     (saved_changes.keys - ANALYTICS_ONLY_FIELDS).any?
+  end
+
+  # Guard for the after_commit refresh below. We only need to recount when:
+  # - the record is being destroyed (a post leaving the chain decrements)
+  # - content_bundle_id changed (post entering, leaving, or moving between chains)
+  # Skipping all other updates avoids a 3-table JOIN on every analytics sync.
+  def should_refresh_newsroom_x_account_post_counts?
+    destroyed? || saved_change_to_content_bundle_id?
+  end
+
+  def refresh_newsroom_x_account_post_counts
+    return unless newsroom_id
+    bundle_ids = [content_bundle_id, previous_changes["content_bundle_id"]&.first].compact.uniq
+    return if bundle_ids.empty?
+    x_account_ids = ContentBundle.where(id: bundle_ids)
+      .joins(root_content_source: :x_post)
+      .pluck("x_posts.x_account_id")
+      .uniq
+    return if x_account_ids.empty?
+    NewsroomXAccount.where(newsroom_id: newsroom_id, x_account_id: x_account_ids)
+      .find_each(&:recalculate_posts_count!)
   end
 
   def invalidate_homepage_cache

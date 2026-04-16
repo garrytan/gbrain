@@ -67,6 +67,7 @@ rag_and_ingestion:
   - CrawlRun
   - XPost
   - XAccount
+  - NewsroomXAccount
   - XThread
   - TweetLink
   - IngestLog

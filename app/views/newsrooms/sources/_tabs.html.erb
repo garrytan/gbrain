@@ -1,0 +1,8 @@
+<% active = local_assigns[:active].to_s %>
+<div class="border-b border-fog mb-6">
+  <nav class="flex gap-6 -mb-px">
+    <%= link_to "X Accounts",
+        newsrooms_sources_x_index_path(@newsroom),
+        class: "py-3 text-sm font-medium border-b-2 #{active == 'x' ? 'border-bridge text-earth-dark' : 'border-transparent text-hills hover:text-earth-dark'}" %>
+  </nav>
+</div>

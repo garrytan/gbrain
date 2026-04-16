@@ -1407,9 +1407,9 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
 
   test "derive_byline_override returns nil when x_account has a writer" do
     writer_user = users(:admin_user)
-    x_account = XAccount.create!(username: "linked_writer_test", display_name: "Linked Writer", writer: writer_user, active: true)
-    x_post = XPost.create!(tweet_id: "byline_test_2", x_account: x_account, text: "test", author_username: "linked_writer_test", tweeted_at: 1.hour.ago, processing_step: :complete)
-    source = ContentSource.create!(source_url: "https://x.com/linked_writer_test/status/byline_test_2", source_type: :tweet, x_post: x_post, crawl_status: :crawl_complete)
+    x_account = XAccount.create!(username: "linked_writer", display_name: "Linked Writer", writer: writer_user, active: true)
+    x_post = XPost.create!(tweet_id: "byline_test_2", x_account: x_account, text: "test", author_username: "linked_writer", tweeted_at: 1.hour.ago, processing_step: :complete)
+    source = ContentSource.create!(source_url: "https://x.com/linked_writer/status/byline_test_2", source_type: :tweet, x_post: x_post, crawl_status: :crawl_complete)
     bundle = ContentBundle.create!(root_content_source: source, bundle_type: :single, completeness_status: :bundle_complete, post_worthy: true)
 
     service = PostGenerationService.new(bundle)

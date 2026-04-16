@@ -84,6 +84,32 @@ Prompt changes that skip evals break production writing quality. This has happen
 - Left-align text (center alignment rare)
 - Body text: 14px mobile, 16px desktop
 - Editable textareas: always `bg-white` (not transparent/inherited background)
+- **Split screens, don't cram.** Index = list + single "New X" CTA top-right (mirror the newsroom posts pattern). `/new` = standalone form with consequences/caveats. `/show` or `/edit` = detail view with destructive actions (Remove, Stop tracking, Unpublish) behind `data-turbo-confirm`. Never put inline add forms or destructive buttons on the index — hard to make work on mobile and overwhelms users.
+- **Quiet index rows.** Each row gets at most one primary action — usually a quiet `View` link (or the title as the link). Publish/Unpublish/Pin/Archive/Reject/Delete all live on the show/edit page, not in every row. Bright destructive button toolbars in every row drown out the actual data. Reserve color in tables for *signal* (a red status badge), not affordance. Exceptions: lightweight non-destructive toggles (bookmark, star, batch-select checkboxes with a real bulk-action bar).
+
+**UI Architecture (HTTP and UI are intertwined):**
+
+HTTP and UI are not stacked layers — they're one thing. The URL *is* the screen the user is on. The HTTP verb *is* the user's intent. The resource hierarchy *is* the information architecture. Every UI decision is also a routing decision.
+
+- **Resource-oriented routes (nouns, not verbs).** `resource :approval` (GET to view, POST to create, DELETE to revoke), not `post :approve`. The newsroom posts routes are the canonical model — `approvals`, `rejections`, `archives`, `visibilities`, `classifications`, `bookmarks`, `pins` are all resources, not actions on Post.
+- **Sub-resources over custom member actions.** Before adding `member do; post :foo; end`, ask: *what noun is `foo`?* If `foo` has a lifecycle, promote it to its own `resource :foo`. Custom actions are a smell that the underlying noun hasn't been named yet.
+- **Honor HTTP verbs.** GET reads (idempotent, cacheable, safe to bookmark). POST creates. PATCH/PUT updates. DELETE destroys. Never mutate state on GET.
+- **Each resource has CRUD shape.** index / new / create / show / edit / update / destroy. If a screen doesn't fit the shape, you're missing a sub-resource.
+- **Cache aggressively because REST makes it cheap.** Stable resource URLs unlock browser cache, Turbo Drive page cache, CDN, and Russian-doll fragment cache. Action-style URLs (`/posts/:id/approve`) defeat all of this.
+- **Server-rendered HTML + Hotwire is the default.** Turbo Drive + Turbo Streams cover ~all CRUD UX with full back/forward, deep links, and free a11y. Reach for React only for genuinely interactive widgets (chat, editors).
+- **Responsive + accessible aren't bolt-ons.** Mobile-first (sm/md/lg). Real semantic HTML — `<table>` for tabular data, `<button>` for actions, `<a>` for navigation, labels on form inputs, keyboard navigable. These come from splitting screens by resource (each does one thing).
+
+**Reuse & Extraction (default to inline):**
+
+Don't extract for visual similarity, line count, or hypothetical reuse. Premature partials and helpers cost more than they save: they add a name to remember, hide markup behind indirection, and require the right `locals:` shape every time.
+
+- **Default: write the markup inline.** Two similar ERB blocks is fine. Three is fine.
+- **Extract on the third real repetition with the same meaning** — same resource, same intent. Not the third lookalike.
+- **Name partials after resources.** `_post_row.html.erb`, `_x_account_row.html.erb` (good). `_card.html.erb`, `_section.html.erb`, `_table_row.html.erb` (bad — markup-shape names rot across resources).
+- **Helpers encode domain decisions, not markup.** `post_status_badge(post)` (knows the lifecycle) is good; `def cta_button(text, url)` (just styling) is noise — put the Tailwind classes in the view.
+- **Free reuse is free.** `<%= render @posts %>` (collection rendering with `_post.html.erb`) costs nothing. Use it.
+- **Smells:** wrapper partials that just pass props through, partials with 6+ locals (you're hiding a function call behind a render), generic "BaseCard" / "Section" / "Container" components (always grow into a worse Tailwind), one-liner helpers.
+- **The test:** if the partial's name describes a domain concept (`_post_row`), extract. If it describes markup shape (`_form_section`), don't.
 
 **Visual Hierarchy (least -> most emphasis):**
 1. Spacing & grouping first (20-30px between logical areas)

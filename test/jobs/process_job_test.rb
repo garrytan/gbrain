@@ -1254,7 +1254,7 @@ class ProcessJobTest < ActiveSupport::TestCase
 
   test "can_generate_post allows contributor account with can_become_root_content_source" do
     contributor = XAccount.create!(
-      username: "kane_contributor",
+      username: "kane_contrib",
       user_id: "99999",
       display_name: "Kane Contributor",
       active: true,
@@ -1263,7 +1263,7 @@ class ProcessJobTest < ActiveSupport::TestCase
 
     xpost = XPost.create!(
       tweet_id: "test_contributor_#{SecureRandom.hex(4)}",
-      author_username: "kane_contributor",
+      author_username: "kane_contrib",
       text: "A worthy 2026 tweet from a contributor",
       tweeted_at: Date.new(2026, 1, 15).to_time,
       conversation_id: "conv_contributor",

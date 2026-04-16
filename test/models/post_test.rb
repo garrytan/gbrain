@@ -1725,7 +1725,7 @@ class PostTest < ActiveSupport::TestCase
 
   test "from_x_account works with contributor accounts that have can_become_root_content_source" do
     contributor = XAccount.create!(
-      username: "contributor_scope_test",
+      username: "contrib_scope",
       user_id: "99999",
       display_name: "Contributor Scope Test",
       active: true,
@@ -1733,7 +1733,7 @@ class PostTest < ActiveSupport::TestCase
     )
 
     source = ContentSource.create!(
-      source_url: "https://x.com/contributor_scope_test/status/scope_#{SecureRandom.hex(4)}",
+      source_url: "https://x.com/contrib_scope/status/scope_#{SecureRandom.hex(4)}",
       source_type: :tweet,
       raw_content: "Contributor tweet content",
       title: "Contributor tweet"

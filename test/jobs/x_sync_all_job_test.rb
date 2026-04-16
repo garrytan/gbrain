@@ -46,6 +46,29 @@ class XSyncAllJobTest < ActiveSupport::TestCase
     XAccount.update_all(active: true)
   end
 
+  test "skips active accounts with no newsroom join" do
+    XAccount.create!(username: "orphan_no_join", active: true)
+    expected = XAccount.active.joins(:newsroom_x_accounts).distinct.count
+
+    assert_enqueued_jobs expected, only: XIngestionJob do
+      XSyncAllJob.perform_now
+    end
+    refute_includes enqueued_xaccount_ids, XAccount.find_by(username: "orphan_no_join").id
+  end
+
+  test "skips accounts whose only join was removed" do
+    cayimby = x_accounts(:cayimby)
+    NewsroomXAccount.where(x_account: cayimby).destroy_all
+
+    XSyncAllJob.perform_now
+    refute_includes enqueued_xaccount_ids, cayimby.id
+  end
+
+  def enqueued_xaccount_ids
+    enqueued_jobs.select { |j| j["job_class"] == "XIngestionJob" }
+      .flat_map { |j| j["arguments"] }
+  end
+
   test "handles empty accounts gracefully" do
     XAccount.update_all(active: false)
 

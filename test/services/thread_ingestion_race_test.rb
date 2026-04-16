@@ -17,7 +17,7 @@ class ThreadIngestionRaceTest < ActiveSupport::TestCase
   fixtures []
 
   setup do
-    @garry = XAccount.create!(username: "race_test_#{SecureRandom.hex(4)}")
+    @garry = XAccount.create!(username: "race_#{SecureRandom.hex(4)}")
     @admin = User.create!(email_address: "race_test_#{SecureRandom.hex(4)}@example.com", password: "password123", admin: true)
     @newsroom = Newsroom.first || Newsroom.create!(name: "Test", slug: "test", outlet_module: "GarrysList")
     @test_urls = []

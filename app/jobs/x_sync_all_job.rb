@@ -16,7 +16,11 @@ class XSyncAllJob < ApplicationJob
   def perform_cron
     Rails.logger.info "[XSyncAllJob] Starting sync for all active X accounts..."
 
+    # Only fetch handles still tracked by at least one newsroom (active join row).
+    # Removing the last NewsroomXAccount stops the API call.
     active_accounts = XAccount.active
+      .where(id: NewsroomXAccount.active.select(:x_account_id))
+      .distinct
 
     if active_accounts.empty?
       Rails.logger.info "[XSyncAllJob] No active X accounts to sync"

@@ -644,12 +644,12 @@ class XPostTest < ActiveSupport::TestCase
   end
 
   test "eligible scope includes x_posts from can_become_root_content_source accounts without writer" do
-    contributor = XAccount.create!(username: "contributor_eligible_test", active: true, can_become_root_content_source: true)
+    contributor = XAccount.create!(username: "contrib_elig", active: true, can_become_root_content_source: true)
     assert_nil contributor.writer_id
 
     contributor_post = XPost.create!(
       tweet_id: "eligible_contributor_test",
-      author_username: "contributor_eligible_test",
+      author_username: "contrib_elig",
       author_id: "333",
       text: "Contributor tweet",
       tweeted_at: 1.day.ago,
@@ -663,12 +663,12 @@ class XPostTest < ActiveSupport::TestCase
   end
 
   test "eligible scope excludes accounts with neither writer nor can_become_root_content_source" do
-    plain_account = XAccount.create!(username: "plain_eligible_test", active: true, can_become_root_content_source: false)
+    plain_account = XAccount.create!(username: "plain_elig", active: true, can_become_root_content_source: false)
     assert_nil plain_account.writer_id
 
     plain_post = XPost.create!(
       tweet_id: "ineligible_plain_test",
-      author_username: "plain_eligible_test",
+      author_username: "plain_elig",
       author_id: "444",
       text: "Plain account tweet",
       tweeted_at: 1.day.ago,

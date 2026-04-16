@@ -120,6 +120,12 @@
             Channels
           <% end %>
 
+          <!-- Sources -->
+          <%= link_to newsrooms_sources_path(@newsroom), class: "nav-item #{controller_path.start_with?('newsrooms/sources') ? 'active' : ''}" do %>
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h7"/></svg>
+            Sources
+          <% end %>
+
           <!-- Team -->
           <%= link_to newsrooms_memberships_path(@newsroom), class: "nav-item #{%w[memberships invitations].include?(controller_name) ? 'active' : ''}" do %>
             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>

@@ -1,0 +1,37 @@
+<div class="p-4 md:p-6 max-w-2xl">
+  <div class="text-xs text-hills mb-1">
+    <%= link_to "Sources", newsrooms_sources_x_index_path(@newsroom), class: "hover:underline" %>
+    &nbsp;/&nbsp; X Accounts
+  </div>
+  <h1 class="text-2xl font-semibold font-display text-earth-dark mb-1">
+    Add an X account
+  </h1>
+  <p class="text-sm text-hills mb-6">
+    Pull public tweets from a handle into this newsroom.
+  </p>
+
+  <%= form_with model: @new_account, url: newsrooms_sources_x_index_path(@newsroom), local: true, class: "mb-8" do |f| %>
+    <label class="block text-sm font-medium text-earth-dark mb-2">Handle</label>
+    <div class="flex items-center gap-2 max-w-md">
+      <span class="text-hills text-sm">@</span>
+      <%= f.text_field :username, placeholder: "username", required: true, autofocus: true,
+          class: "flex-1 px-3 py-2 text-sm border border-fog-dark rounded bg-white focus:outline-none focus:border-bridge" %>
+    </div>
+    <p class="text-xs text-hills mt-2">No leading @. Example: <code>garrytan</code>.</p>
+
+    <div class="mt-6 flex items-center gap-3">
+      <%= f.submit "Add source", class: "px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90 bg-bridge" %>
+      <%= link_to "Cancel", newsrooms_sources_x_index_path(@newsroom), class: "text-sm text-hills hover:underline" %>
+    </div>
+  <% end %>
+
+  <div class="border-t border-fog pt-6 text-sm text-hills space-y-3">
+    <h2 class="text-base font-semibold text-earth-dark">What happens next</h2>
+    <ul class="list-disc pl-5 space-y-2">
+      <li>Public tweets from this handle get pulled into the newsroom on the next sync.</li>
+      <li>Protected accounts won't work — only public profiles.</li>
+      <li>If another newsroom already tracks this handle, the X API call is shared (no extra cost).</li>
+      <li>You can stop tracking at any time from the source's detail page. Existing posts stay.</li>
+    </ul>
+  </div>
+</div>

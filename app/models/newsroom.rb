@@ -23,6 +23,8 @@ class Newsroom < ApplicationRecord
   has_many :channels
   has_many :content_bundles
   has_many :stories
+  has_many :newsroom_x_accounts, dependent: :destroy
+  has_many :x_accounts, through: :newsroom_x_accounts
 
   validates :name, presence: true
   validates :slug, presence: true, uniqueness: true

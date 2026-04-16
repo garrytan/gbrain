@@ -1,0 +1,21 @@
+<div class="p-4 md:p-6">
+  <div class="mb-6">
+    <div class="text-xs text-hills mb-1">
+      <%= link_to "Sources", newsrooms_sources_x_index_path(@newsroom), class: "hover:underline" %>
+      &nbsp;/&nbsp; X Accounts
+    </div>
+    <h1 class="text-2xl font-semibold font-display text-earth-dark">
+      Posts from
+      <a href="https://x.com/<%= @x_account.username %>" target="_blank" rel="noopener" class="hover:underline">
+        @<%= @x_account.username %>
+      </a>
+    </h1>
+    <p class="text-sm mt-1 text-hills"><%= @pagy.count %> total</p>
+  </div>
+
+  <%= render "newsrooms/posts/post_table", posts: @posts, context: "all" %>
+
+  <% if @pagy.last > 1 %>
+    <div class="mt-6"><%== @pagy.series_nav %></div>
+  <% end %>
+</div>
