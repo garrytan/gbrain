@@ -1,8 +1,9 @@
-# Unified view of all email batch runs (digests + event emails).
-# Read-only index — create/show/actions stay on their respective controllers.
+# Unified view of all email batch runs (digests + event emails + generic
+# emails). Read-only index — create/show/actions stay on their respective
+# controllers.
 #
 # Pagination strategy:
-#   Single type (digest/event_email): standard Pagy on the AR scope
+#   Single type: standard Pagy on the AR scope
 #   All types: SQL UNION for ordering, manual Pagy for pagination, AR hydration
 class Admin::EmailRunsController < Admin::BaseController
   def index
@@ -22,6 +23,11 @@ class Admin::EmailRunsController < Admin::BaseController
       scope = scope.where(event_id: @event_filter.id) if @event_filter
       @pagy, records = pagy(scope.includes(:event).recent, limit: 20)
       @runs = records.map { |r| Admin::UnifiedRunPresenter.new(r) }
+    when "generic_email"
+      scope = generic_scope
+      scope = scope.where(event_id: @event_filter.id) if @event_filter
+      @pagy, records = pagy(scope.includes(:event).recent, limit: 20)
+      @runs = records.map { |r| Admin::UnifiedRunPresenter.new(r) }
     else
       load_union_runs
     end
@@ -31,7 +37,11 @@ class Admin::EmailRunsController < Admin::BaseController
     @default_frequency = "daily"
     @default_period_start = DigestGenerationService.default_period_start(@default_period_end, frequency: @default_frequency)
     @subscriber_counts = compute_subscriber_counts
+    @generic_audience_counts = compute_generic_audience_counts
     @events = Event.where("event_date >= ? OR event_date IS NULL", 1.month.ago).order(event_date: :desc)
+    @event_invite_list_counts = EventInvitation.where(event_id: @events.map(&:id), status: "awaiting_reply")
+      .group(:event_id)
+      .count
   end
 
   private
@@ -44,11 +54,31 @@ class Admin::EmailRunsController < Admin::BaseController
     @filter == "archived" ? EventEmailRun.deleted : EventEmailRun.not_deleted
   end
 
-  # SQL UNION across both tables for the "All" view.
+  def generic_scope
+    # GenericEmailRun has no soft-delete column yet; archive filter is a no-op
+    # for generic runs today — future work if they need lifecycle parity.
+    GenericEmailRun.all
+  end
+
+  # SQL UNION across all three tables for the "All" view.
   # Paginated manually, then hydrated with AR models.
   def load_union_runs
     deleted_clause = @filter == "archived" ? "IS NOT NULL" : "IS NULL"
     event_where = @event_filter ? "AND event_id = #{@event_filter.id.to_i}" : ""
+    generic_event_where = @event_filter ? "AND event_id = #{@event_filter.id.to_i}" : ""
+
+    # GenericEmailRun has no deleted_at column; the archive filter only applies
+    # to digest and event runs. When viewing archived, we exclude generic runs.
+    generic_union_part = if @filter == "archived"
+      ""
+    else
+      <<~SQL
+        UNION ALL
+        SELECT id, 'generic_email' AS run_type, created_at
+        FROM generic_email_runs
+        WHERE 1=1 #{generic_event_where}
+      SQL
+    end
 
     union_sql = <<~SQL
       SELECT id, 'digest' AS run_type, created_at
@@ -58,6 +88,7 @@ class Admin::EmailRunsController < Admin::BaseController
       SELECT id, 'event_email' AS run_type, created_at
       FROM event_email_runs
       WHERE deleted_at #{deleted_clause} #{event_where}
+      #{generic_union_part}
       ORDER BY created_at DESC
     SQL
 
@@ -79,15 +110,21 @@ class Admin::EmailRunsController < Admin::BaseController
     ).to_a
 
     # Hydrate with AR models
-    digest_ids = page_rows.select { |r| r["run_type"] == "digest" }.map { |r| r["id"] }
-    event_ids = page_rows.select { |r| r["run_type"] == "event_email" }.map { |r| r["id"] }
+    digest_ids  = page_rows.select { |r| r["run_type"] == "digest"        }.map { |r| r["id"] }
+    event_ids   = page_rows.select { |r| r["run_type"] == "event_email"   }.map { |r| r["id"] }
+    generic_ids = page_rows.select { |r| r["run_type"] == "generic_email" }.map { |r| r["id"] }
 
-    digests_by_id = digest_ids.any? ? DigestRun.where(id: digest_ids).index_by(&:id) : {}
-    events_by_id = event_ids.any? ? EventEmailRun.where(id: event_ids).includes(:event).index_by(&:id) : {}
+    digests_by_id  = digest_ids.any?  ? DigestRun.where(id: digest_ids).index_by(&:id) : {}
+    events_by_id   = event_ids.any?   ? EventEmailRun.where(id: event_ids).includes(:event).index_by(&:id) : {}
+    generics_by_id = generic_ids.any? ? GenericEmailRun.where(id: generic_ids).includes(:event).index_by(&:id) : {}
 
     # Preserve UNION ordering
     @runs = page_rows.filter_map do |row|
-      ar_record = row["run_type"] == "digest" ? digests_by_id[row["id"]] : events_by_id[row["id"]]
+      ar_record = case row["run_type"]
+      when "digest"        then digests_by_id[row["id"]]
+      when "event_email"   then events_by_id[row["id"]]
+      when "generic_email" then generics_by_id[row["id"]]
+      end
       Admin::UnifiedRunPresenter.new(ar_record) if ar_record
     end
   end
@@ -100,5 +137,22 @@ class Admin::EmailRunsController < Admin::BaseController
       # TODO: revert to weekly-only when we relaunch daily digests
       weekly: base.where(email_frequency: %w[daily weekly]).distinct.count
     }
+  end
+
+  def compute_generic_audience_counts
+    {
+      members_only: count_generic_audience(["member"]),
+      non_members_only: count_generic_audience(["non_member"]),
+      all: count_generic_audience(%w[member non_member])
+    }
+  rescue StandardError
+    { members_only: 0, non_members_only: 0, all: 0 }
+  end
+
+  def count_generic_audience(statuses)
+    fake = GenericEmailRun.new(
+      audience_filter: { "membership_status" => statuses, "exclude_press" => true, "exclude_unsubscribed" => true }
+    )
+    EmailRunRecipientResolver.new(fake).users.count
   end
 end

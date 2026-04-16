@@ -1,13 +1,34 @@
 class Admin::EventEmailRunsController < Admin::BaseController
   class EventEmailRunError < StandardError; end
   before_action :set_event
-  before_action :set_run, only: [:show, :generation_status, :send_queued, :retry_failed, :approve_all, :regenerate, :archive, :restore]
+  before_action :set_run, only: [:show, :builder, :generate, :generation_status, :send_queued, :retry_failed, :approve_all, :regenerate, :archive, :restore]
+
+  BLOCK_BASED_EMAIL_TYPES = %w[initial_invite follow_up].freeze
 
   def index
     redirect_to admin_email_runs_path(type: "event_email", event_id: @event.id), status: :moved_permanently
   end
 
   def show
+  end
+
+  def builder
+    @runnable = @run
+    @generate_path = generate_admin_event_email_run_path(@event, @run)
+    render "admin/event_email_runs/builder"
+  end
+
+  def generate
+    run = EmailRunGenerationService.new(@run).generate!
+    respond_to do |format|
+      format.json { render json: { id: run.id, status: run.status, total_count: run.total_count } }
+      format.html { redirect_to admin_event_email_run_path(@event, run), notice: "Generating #{run.total_count} emails" }
+    end
+  rescue EmailRunGenerationService::Error => e
+    respond_to do |format|
+      format.json { render json: { error: e.message }, status: :unprocessable_entity }
+      format.html { redirect_to builder_admin_event_email_run_path(@event, @run), alert: e.message }
+    end
   end
 
   def create
@@ -36,20 +57,47 @@ class Admin::EventEmailRunsController < Admin::BaseController
       raise Admin::EventEmailRunsController::EventEmailRunError, "Body is required for Static Content." if static_body.blank?
     end
 
-    run = EventEmailGenerationService.new.generate!(
-      @event,
-      email_type: email_type,
-      audience: audience,
-      special_instructions: special_instructions,
-      static_subject: static_subject,
-      static_body: static_body,
-      triggered_by: "manual",
-      limit: limit
-    )
+    if BLOCK_BASED_EMAIL_TYPES.include?(email_type)
+      # Block-based flow: create a draft run with seeded blocks, send the
+      # admin to the builder. They edit blocks then click Generate to kick
+      # off per-recipient AI generation.
+      run = EventEmailRun.new(
+        event: @event,
+        email_type: email_type,
+        audience: audience,
+        status: "pending",
+        total_count: 0,
+        special_instructions: special_instructions,
+        triggered_by: "manual"
+      )
+      run.blocks = run.default_blocks_for(@event)
+      # Allow the seeded ai block to inherit any provided special instructions.
+      if special_instructions.present?
+        ai_block = run.blocks.find { |b| b["type"] == "ai" }
+        ai_block["instructions"] = special_instructions if ai_block
+      end
+      run.save!
 
-    respond_to do |format|
-      format.json { render json: { id: run.id, status: run.status, total_count: run.total_count } }
-      format.html { redirect_to admin_event_email_run_path(@event, run), notice: "Email generation started for #{run.total_count} users" }
+      respond_to do |format|
+        format.json { render json: { id: run.id, status: run.status, total_count: run.total_count } }
+        format.html { redirect_to builder_admin_event_email_run_path(@event, run), notice: "Draft created. Edit blocks below, then click Generate." }
+      end
+    else
+      run = EventEmailGenerationService.new.generate!(
+        @event,
+        email_type: email_type,
+        audience: audience,
+        special_instructions: special_instructions,
+        static_subject: static_subject,
+        static_body: static_body,
+        triggered_by: "manual",
+        limit: limit
+      )
+
+      respond_to do |format|
+        format.json { render json: { id: run.id, status: run.status, total_count: run.total_count } }
+        format.html { redirect_to admin_event_email_run_path(@event, run), notice: "Email generation started for #{run.total_count} users" }
+      end
     end
   rescue => e
     Rails.logger.error("[EventEmailRunsController] generate! failed: #{e.class}: #{e.message}")

@@ -17,7 +17,7 @@ class EventEmailWriterServiceTest < ActiveSupport::TestCase
 
     stub_event_email_writer_response(
       subject: "Join us at Launch Party",
-      body: "Hi Verified - I'd love to see you at the Launch Party.\n\n-Garry\nFounder, garryslist.org",
+      body: "Hi Verified - I'd love to see you at the Launch Party.\n\nCome out to The Pearl on launch night and help us kick this off. Small room, real conversation.\n\n-Garry\nFounder, garryslist.org",
       personal_references: { "essay_references" => ["why_join"], "memory_references" => [] }
     )
   end
@@ -31,8 +31,11 @@ class EventEmailWriterServiceTest < ActiveSupport::TestCase
     @user_email.reload
     assert_equal "generated", @user_email.status
     assert_equal "Join us at Launch Party", @user_email.generated_subject
-    assert_includes @user_email.generated_body, "Hi Verified"
-    assert_includes @user_email.generated_body, "-Garry"
+    # NOTE: initial_invite/follow_up bodies have greeting and -Garry stripped
+    # by the writer service because the block template renders those. Assert
+    # on body content that remains after stripping.
+    assert_not_nil @user_email.generated_body
+    refute_empty @user_email.generated_body
     assert_not_nil @user_email.generated_at
     assert_not_nil @user_email.input_tokens
     assert_not_nil @user_email.output_tokens
@@ -598,5 +601,41 @@ class EventEmailWriterServiceTest < ActiveSupport::TestCase
 
     assert_equal "Verified and Verified", email.generated_subject
     assert_equal "Verified Verified Verified", email.generated_body
+  end
+
+  # ─── Defensive greeting + signoff strip ────────────────
+
+  test "strip_greeting_and_signoff removes greeting for initial_invite" do
+    service = EventEmailWriterService.new(@user_email)
+    cleaned = service.send(:strip_greeting_and_signoff, "Hi Sam,\n\nReal body content here.")
+    assert_equal "Real body content here.", cleaned
+  end
+
+  test "strip_greeting_and_signoff removes -Garry footer for initial_invite" do
+    service = EventEmailWriterService.new(@user_email)
+    cleaned = service.send(
+      :strip_greeting_and_signoff,
+      "Real body content.\n\n-Garry\nFounder, garryslist.org"
+    )
+    assert_equal "Real body content.", cleaned
+  end
+
+  test "strip_greeting_and_signoff strips both greeting and signoff for follow_up" do
+    @user_email.update!(email_type: "event_follow_up")
+    @run.update!(email_type: "follow_up")
+    service = EventEmailWriterService.new(@user_email.reload)
+    cleaned = service.send(
+      :strip_greeting_and_signoff,
+      "Hi Pat,\n\nMain message.\n\n-Garry\nFounder, garryslist.org"
+    )
+    assert_equal "Main message.", cleaned
+  end
+
+  test "strip_greeting_and_signoff is a no-op for you_should_meet" do
+    @user_email.update!(email_type: "event_you_should_meet")
+    @run.update!(email_type: "you_should_meet")
+    service = EventEmailWriterService.new(@user_email.reload)
+    body = "Hi Sam,\n\nGroup intro.\n\n-Garry\nFounder, garryslist.org"
+    assert_equal body, service.send(:strip_greeting_and_signoff, body)
   end
 end

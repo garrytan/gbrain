@@ -8,7 +8,7 @@ class EventEmailPromptBuilder
       type: "object",
       properties: {
         subject: { type: "string", description: "Email subject line - punchy, specific, mentions the event" },
-        body: { type: "string", description: "Full email body in plain text. Must end with -Garry sign-off. No em dashes." },
+        body: { type: "string", description: "Personalized body paragraph in plain text. Do NOT include a greeting (no 'Hi NAME'), sign-off, ticket link, or footer. Those are added by the email template. No em dashes." },
         personal_references: {
           type: "object",
           description: "What personal details about this user you referenced in the email",
@@ -236,15 +236,27 @@ class EventEmailPromptBuilder
   end
 
   def format_section
-    <<~FORMAT
-      ## Format
-      - Plain text only. No markdown headers (#, ##, ###). No italic.
-      - **Bold** OK sparingly
-      - Subject line: punchy, specific, mentions the event. NO em dashes (—).
-      - Sign off with:
-        -Garry
-        Founder, garryslist.org
-    FORMAT
+    if @email_type.in?(%w[initial_invite follow_up])
+      <<~FORMAT
+        ## Format
+        - Plain text only. No markdown headers (#, ##, ###). No italic.
+        - **Bold** OK sparingly
+        - Subject line: punchy, specific, mentions the event. NO em dashes.
+        - Do NOT open with a greeting or the recipient's name. The template
+          adds 'Hi {first_name},' before your content.
+        - Do NOT sign off. The template adds the signature and footer blocks.
+      FORMAT
+    else
+      <<~FORMAT
+        ## Format
+        - Plain text only. No markdown headers (#, ##, ###). No italic.
+        - **Bold** OK sparingly
+        - Subject line: punchy, specific, mentions the event. NO em dashes.
+        - Sign off with:
+          -Garry
+          Founder, garryslist.org
+      FORMAT
+    end
   end
 
   def special_instructions_section

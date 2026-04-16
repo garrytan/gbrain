@@ -1,0 +1,5 @@
+<%= EmailBlockRenderer.new(
+      blocks: @run.blocks,
+      ai_body: @body,
+      first_name: @user.first_name
+    ).render[:text] %>

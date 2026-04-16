@@ -514,10 +514,13 @@ class EventEmailPromptBuilderTest < ActiveSupport::TestCase
   # 16. format section includes sign-off instructions
   # ============================================
 
-  test "format section includes sign-off instructions" do
+  test "format section includes sign-off instructions for save_the_date" do
+    # initial_invite and follow_up no longer include -Garry in the prompt
+    # because the block template renders the signature. Other email types
+    # (save_the_date, you_should_meet, waitlist_invite) keep the sign-off.
     result = EventEmailPromptBuilder.new(
       user_context: @base_context,
-      email_type: "initial_invite"
+      email_type: "save_the_date"
     ).build
 
     assert_includes result[:system], "-Garry"
@@ -652,5 +655,40 @@ class EventEmailPromptBuilderTest < ActiveSupport::TestCase
 
     assert_includes result[:system], "a member of Garry's List"
     refute_includes result[:system], "someone interested in Garry's List"
+  end
+
+  # ============================================
+  # 21. block builder: greeting + sign-off removed
+  # ============================================
+
+  test "initial_invite format section omits -Garry sign-off" do
+    result = EventEmailPromptBuilder.new(
+      user_context: @base_context,
+      email_type: "initial_invite"
+    ).build
+
+    refute_includes result[:system], "-Garry"
+    assert_includes result[:system], "Do NOT open with a greeting"
+    assert_includes result[:system], "Do NOT sign off"
+  end
+
+  test "follow_up format section omits -Garry sign-off" do
+    result = EventEmailPromptBuilder.new(
+      user_context: @base_context,
+      email_type: "follow_up"
+    ).build
+
+    refute_includes result[:system], "-Garry"
+    assert_includes result[:system], "Do NOT sign off"
+  end
+
+  test "you_should_meet format section still includes -Garry sign-off" do
+    result = EventEmailPromptBuilder.new(
+      user_context: @base_context.merge(meeting_group_members: [{ name: "X", bio: "y" }]),
+      email_type: "you_should_meet"
+    ).build
+
+    assert_includes result[:system], "-Garry"
+    assert_includes result[:system], "Founder, garryslist.org"
   end
 end

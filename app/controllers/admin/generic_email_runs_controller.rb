@@ -1,0 +1,173 @@
+# Admin CRUD for GenericEmailRun (audience-filter-based batch email).
+#
+# Flow:
+#   new      → audience picker form
+#   create   → builds run, redirects to builder
+#   builder  → renders the shared email block builder (admin/email_blocks/_builder)
+#   show     → if status is pending, redirects to builder; otherwise renders show stub
+class Admin::GenericEmailRunsController < Admin::BaseController
+  before_action :set_run, only: [:show, :builder, :generate, :review, :generation_status, :send_queued, :retry_failed, :regenerate, :approve_all]
+
+  def create
+    @run = GenericEmailRun.new(create_params)
+    @run.status ||= "pending"
+
+    if @run.save
+      redirect_to builder_admin_generic_email_run_path(@run), notice: "Generic email run created. Edit blocks below."
+    else
+      redirect_to admin_email_runs_path, alert: @run.errors.full_messages.to_sentence
+    end
+  end
+
+  def show
+    if @run.status == "pending"
+      redirect_to builder_admin_generic_email_run_path(@run)
+    else
+      redirect_to review_admin_generic_email_run_path(@run)
+    end
+  end
+
+  def builder
+    @runnable = @run
+    @generate_path = generate_admin_generic_email_run_path(@run)
+    render "admin/generic_email_runs/builder"
+  end
+
+  def generate
+    run = EmailRunGenerationService.new(@run).generate!
+    respond_to do |format|
+      format.json { render json: { id: run.id, status: run.status, total_count: run.total_count } }
+      format.html { redirect_to admin_generic_email_run_path(run), notice: "Generating #{run.total_count} emails" }
+    end
+  rescue EmailRunGenerationService::Error => e
+    respond_to do |format|
+      format.json { render json: { error: e.message }, status: :unprocessable_entity }
+      format.html { redirect_to builder_admin_generic_email_run_path(@run), alert: e.message }
+    end
+  end
+
+  def review
+    @runnable = @run
+    @user_emails = @run.user_emails.includes(:user).order(:id)
+    if params[:only] == "list"
+      render "admin/generic_email_runs/review_list", layout: false
+    else
+      render "admin/generic_email_runs/review"
+    end
+  end
+
+  def generation_status
+    failed_count = @run.user_emails.where(status: "failed").count
+    render json: {
+      status: @run.status,
+      total_count: @run.total_count,
+      generated_count: @run.generated_count,
+      skipped_count: @run.skipped_count,
+      approved_count: @run.approved_count,
+      sent_count: @run.sent_count,
+      failed_count: failed_count,
+      progress: @run.generation_progress,
+      complete: @run.generation_complete?
+    }
+  end
+
+  def send_queued
+    unless @run.claim_for_sending!
+      return render json: { error: "Run is not ready to send (status: #{@run.reload.status})" }, status: :unprocessable_entity
+    end
+
+    GenericEmailRunSendJob.perform_later(@run.id)
+
+    respond_to do |format|
+      format.json { render json: { status: "sending", sent_count: @run.sent_count } }
+      format.html { redirect_to review_admin_generic_email_run_path(@run), notice: "Sending queued emails" }
+    end
+  rescue => e
+    @run.update_column(:status, "ready_for_review") if @run.status == "sending"
+    Rails.logger.error("[GenericEmailRunsController#send_queued] #{e.class}: #{e.message}")
+    raise
+  end
+
+  def retry_failed
+    # Guard: only retry when the run is in a state that allows re-send. Avoids
+    # racing the generation pipeline or double-sending on top of an in-flight
+    # batch.
+    unless @run.status.in?(%w[ready_for_review sending sent failed])
+      return render json: { error: "Run not in retryable state (status: #{@run.status})" }, status: :unprocessable_entity
+    end
+
+    failed = @run.user_emails.where(status: "failed")
+    results = ResendBatchSender.retry_failed!(failed,
+      mailer_method: ->(email) { GenericEmailMailer.ai_generic_email(email) },
+      on_sent: ->(email) {
+        GenericEmailRun.increment_counter(:sent_count, email.generic_email_run_id)
+      }
+    )
+    render json: results
+  end
+
+  def approve_all
+    result = @run.approve_all!
+    respond_to do |format|
+      format.json { render json: result }
+      format.html { redirect_to review_admin_generic_email_run_path(@run), notice: "Approved #{result[:approved]} emails" }
+    end
+  end
+
+  def regenerate
+    count = @run.regenerate!(special_instructions: params[:special_instructions])
+
+    respond_to do |format|
+      format.json { render json: { status: "generating", regenerating: count, total_count: @run.total_count } }
+      format.html { redirect_to review_admin_generic_email_run_path(@run), notice: "Regenerating #{count} emails" }
+    end
+  rescue RuntimeError => e
+    respond_to do |format|
+      format.json { render json: { error: e.message }, status: :unprocessable_entity }
+      format.html { redirect_to review_admin_generic_email_run_path(@run), alert: e.message }
+    end
+  end
+
+  private
+
+  def set_run
+    @run = GenericEmailRun.find(params[:id])
+  end
+
+  def create_params
+    name = params.dig(:generic_email_run, :name).presence || params[:name].presence || "Untitled run"
+    audience_choice = params.dig(:generic_email_run, :audience_choice).presence || params[:audience_choice].presence || "members_only"
+    event_id = params.dig(:generic_email_run, :event_id).presence
+
+    filter = audience_filter_for(audience_choice)
+    if ActiveModel::Type::Boolean.new.cast(params.dig(:generic_email_run, :limit_enabled))
+      limit = params.dig(:generic_email_run, :limit).to_i
+      filter["limit"] = limit if limit.positive?
+    end
+
+    attrs = {
+      name: name,
+      email_type: "initial_invite",
+      audience_filter: filter,
+      status: "pending"
+    }
+    attrs[:event_id] = event_id.to_i if event_id
+    attrs
+  end
+
+  def audience_filter_for(choice)
+    case choice
+    when "all"
+      { "membership_status" => %w[member non_member], "exclude_press" => true, "exclude_unsubscribed" => true }
+    when "non_members_only"
+      { "membership_status" => ["non_member"], "exclude_press" => true, "exclude_unsubscribed" => true }
+    when "event_invite_list"
+      # Recipients come from event.event_invitations (awaiting_reply) via
+      # EmailRunRecipientResolver#resolve_event_invite_list. Membership status
+      # filter is irrelevant — whoever's on the list gets emailed.
+      { "audience_choice" => "event_invite_list", "exclude_press" => true, "exclude_unsubscribed" => true }
+    else
+      { "membership_status" => ["member"], "exclude_press" => true, "exclude_unsubscribed" => true }
+    end
+  end
+end

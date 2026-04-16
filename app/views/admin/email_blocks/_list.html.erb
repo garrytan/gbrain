@@ -1,0 +1,8 @@
+<%# Stub — fleshed out in Commit 7. Renders the editable block list. %>
+<ol id="email-builder-block-list" role="list" class="email-builder__block-list"
+    data-controller="block-reorder"
+    data-block-reorder-url-value="<%= admin_reorder_email_blocks_path(runnable.class.name, runnable.id) %>">
+  <% Array(runnable.blocks).each do |block| %>
+    <%= render partial: "admin/email_blocks/block", locals: { runnable: runnable, block: block } %>
+  <% end %>
+</ol>

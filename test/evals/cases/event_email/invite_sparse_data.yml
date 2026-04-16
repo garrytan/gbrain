@@ -1,43 +1,38 @@
+---
 name: invite_sparse_data
 category: initial_invite
 email_type: initial_invite
 description: |
   User with minimal profile data gets an invite. Tests that the email is still
   personable and doesn't hallucinate details.
-
 user_context:
   first_name: Sarah
   full_name: Sarah Johnson
   email: sarah@example.com
   membership_status: active
-  membership_status_context: "Active member since February 2026"
+  membership_status_context: Active member since February 2026
   city: Oakland
   state: CA
-  event_name: "Garry's List Spring Mixer"
-  event_date: "Friday, April 3, 2026 at 7:00 PM"
-  event_location: "The Battery, SF"
-  event_description: "An evening of great conversations with fellow civic-minded Bay Area residents."
+  event_name: Garry's List Spring Mixer
+  event_date: Friday, April 3, 2026 at 7:00 PM
+  event_location: The Battery, SF
+  event_description: An evening of great conversations with fellow civic-minded Bay Area residents.
   rsvp_status: invited
   issue_positions: []
   admired_politicians: []
   disliked_politicians: []
   memories: []
   essays: {}
-
 expectations:
-  - type: body_contains
-    patterns:
-      - "Sarah"
-      - "Garry"
-  - type: body_excludes
-    patterns:
-      - "Dear Sarah"
-      - "I hope this"
-  - type: subject_not_empty
-  - type: body_word_count
-    min_words: 30
-    max_words: 150
-  - type: quality_check
-    criteria:
-      gmail_authenticity: 0.6
-      no_ai_tells: 0.6
+- type: body_excludes
+  patterns:
+  - Dear Sarah
+  - I hope this
+- type: subject_not_empty
+- type: body_word_count
+  min_words: 30
+  max_words: 150
+- type: quality_check
+  criteria:
+    gmail_authenticity: 0.6
+    no_ai_tells: 0.6

@@ -1,0 +1,50 @@
+<%# Live preview of the email body. Walks blocks: ai blocks render the
+    dashed-border placeholder, all other blocks delegate to EmailBlockRenderer
+    (called per-block to keep the placeholder inline). %>
+<%
+  recipients = begin
+    EmailRunRecipientResolver.new(runnable).users
+  rescue => _e
+    User.none
+  end
+  recipient_count = recipients.count rescue 0
+  first_recipient = recipients.first rescue nil
+  first_name = first_recipient&.first_name || "there"
+%>
+
+<div class="email-builder__preview-meta" style="margin-bottom: 12px; font-size: 13px; color: var(--color-hills);">
+  <% if recipient_count.zero? %>
+    No recipients — add audience criteria.
+  <% else %>
+    Preview for <%= recipient_count %> recipient<%= "s" if recipient_count != 1 %>
+    <% if first_recipient %> — first shown: <%= first_name %><% end %>
+  <% end %>
+</div>
+
+<div class="email-builder__preview-body">
+  <p style="margin: 0 0 16px;">Hi <%= first_name %>,</p>
+  <% Array(runnable.blocks).each do |block| %>
+    <% if block["type"] == "ai" %>
+      <div class="email-builder__ai-placeholder">
+        <div class="email-builder__ai-placeholder-label">AI personalizes here</div>
+        <div class="email-builder__ai-placeholder-sub">~<%= block["target_length"] || 80 %> words per recipient</div>
+        <div class="email-builder__ai-placeholder-body">
+          <%= block["instructions"].presence || "(no instructions yet)" %>
+        </div>
+      </div>
+    <% else %>
+      <%
+        rendered = EmailBlockRenderer.new(
+          blocks: [{ "id" => "preview-ai", "type" => "ai", "instructions" => "x" }, block],
+          ai_body: "",
+          first_name: first_name,
+          parent: (runnable.respond_to?(:event) ? runnable.event : nil)
+        ).render rescue { html: "" }
+      %>
+      <%# Strip the ai-block prelude that the renderer injects and keep only
+          the second block's HTML. %>
+      <% html = rendered[:html].to_s.split("\n").drop(2).join("\n") %>
+      <%= html.html_safe %>
+    <% end %>
+  <% end %>
+</div>

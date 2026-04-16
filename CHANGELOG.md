@@ -4,6 +4,31 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.30.0.0] - 2026-04-15
+
+### Added
+- **Email block builder** — new subsystem for composing personalized AI emails as a sequence of blocks (one required `ai` block + arbitrary `text`, `image`, `cta`, `divider` blocks). `EmailBlockable` concern on the run model, `EmailBlockRenderer` service stitches blocks + LLM body + `Hi {first_name},` greeting at render time, `Admin::EmailBlocksController` handles polymorphic CRUD/reorder for both event and generic runs.
+- **`GenericEmailRun`** — audience-filter-based batch email run. Resolves recipients from `audience_filter` JSONB via `EmailRunRecipientResolver`, reuses `EventEmailContextBuilder` for prompt context when an event is attached. New `event_id` FK (`ON DELETE SET NULL`) lets a generic run borrow full event context (name, date, venue, description, rsvp, ticketed flag) so AI output quality matches the old event-run initial invite path.
+- **Hotwire reviewer for generic runs** — 2-pane Turbo Frame UI at `/admin/generic_email_runs/:id/review`. Left pane auto-refreshes the recipient list every 3s during generation via the existing `auto_refresh_controller`. Right pane lazy-loads the detail frame on click with markdown editor + server-rendered preview. Per-email actions (approve/skip/regenerate/send_single) use atomic conditional-flip updates to prevent counter drift on double-click. Event reviewer stays on the React `EventEmailReviewer` — no migration needed.
+- **Unified invite flow** — `Admin::EmailRunsController#load_union_runs` now unions `generic_email_runs` alongside `digest_runs` and `event_email_runs` so all three show in the unified index. `Admin::UnifiedRunPresenter` learns the third run type with `generic_email_run_review_path` routing to the Hotwire reviewer. Inline chooser modal on `/admin/email_runs` gets a "Generic Email" option; audience picker includes an "Event invite list" entry (shown only when an event is attached) that targets `event.event_invitations.where(status: "awaiting_reply")` — same recipient set as the legacy event `initial_invite` path.
+- **`GenericEmailMailer` + send pipeline** — `ai_generic_email` mailer action renders through `EmailBlockRenderer`, `GenericEmailMailJob` delivers via Resend with retry, `GenericEmailRunSendService` handles approved-batch sends, `GenericEmailRunSendJob` wraps the service for async run-level send.
+- **Image upload validation** — `Admin::EmailBlocksController#handle_image_upload` enforces content-type allowlist (png/jpeg/gif/webp) and 10MB size cap. Previously unbounded.
+- **LLM output shape validation** — `GenericEmailWriterService#validate_llm_shape` checks subject length (5..200), non-empty body, and `personal_references` Hash shape before persisting. Malformed responses trigger `apply_fallback` instead of writing garbage to `user_emails`.
+
+### Changed
+- **Shared `approve_all!` + `regenerate!`** — moved to `EmailBlockable` concern so `EventEmailRun` and `GenericEmailRun` share behavior without duplication.
+- **`Admin::EmailRunsController`** — new `compute_generic_audience_counts` and per-event awaiting-reply counts for the modal. Archive filter excludes generic runs (no `deleted_at` column yet).
+- **`Admin::UnifiedRunPresenter`** — subtype label for generic runs appends `· via Generic` when an event is attached, so rows stay visually distinct from real event runs in the index.
+- **`EmailRunGenerationService#generate!`** — status flip is now atomic (`where(status: [...])update_all`) so concurrent requests can't double-generate. Reply token generation is batched (one query for N tokens instead of N queries).
+- **`EmailBlockRenderer#resolve_image_src`** — now honors host + port + protocol from `action_mailer.default_url_options` so dev blob URLs resolve to `localhost:3000` instead of port 80, logs on failure before returning nil.
+- **Event email modal** — `Initial Invite` and `Follow-up` removed from the email-type dropdown with a hint pointing admins at the Generic Email flow. Both types now flow through `GenericEmailRun` with an attached event.
+
+### Fixed
+- **`+ Image` block pill** — was silently failing validation (required `blob_id` or `image_url`) because it posted no file. Swapped to a hidden file input wrapped in a styled label; the picker now opens the OS file chooser and the form submits `block_type=image` together with the file in one POST.
+- **Generic reviewer state guards** — `approve`/`skip`/`send_single`/`regenerate` actions use atomic conditional flips so double-clicks don't drift `approved_count`, re-send already-sent emails, or wipe the audit trail of emails that already shipped.
+- **`send_queued` bare rescue** — captures exception instance and logs before re-raising.
+- **`retry_failed`** — refuses unless run is in `ready_for_review`/`sending`/`sent`/`failed` to avoid racing in-flight generation.
+
 ## [1.29.23.0] - 2026-04-15
 
 ### Added

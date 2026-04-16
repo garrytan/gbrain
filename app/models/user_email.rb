@@ -71,7 +71,7 @@ class UserEmail < ApplicationRecord
   self.table_name = "user_emails"
 
   STATUSES = %w[pending generating generated approved sending sent skipped failed bounced cancelled].freeze
-  EMAIL_TYPES = %w[digest welcome response outreach reminder event_invitation event_initial_invite event_follow_up event_you_should_meet event_save_the_date event_waitlist_invite event_static_content].freeze
+  EMAIL_TYPES = %w[digest welcome response outreach reminder event_invitation event_initial_invite event_follow_up event_you_should_meet event_save_the_date event_waitlist_invite event_static_content generic].freeze
   EVENT_EMAIL_TYPES = %w[event_initial_invite event_follow_up event_you_should_meet event_save_the_date event_waitlist_invite event_static_content].freeze
   FAILED_STAGES = %w[generation sending].freeze
   SIGNOFF_PLACEHOLDER = "{{signoff}}"
@@ -89,12 +89,14 @@ class UserEmail < ApplicationRecord
     "event_save_the_date" => "EventMailer_ai_event_email",
     "event_waitlist_invite" => "EventMailer_ai_event_email",
     "event_static_content" => "EventMailer_ai_event_email",
+    "generic" => "GenericEmailMailer_ai_generic_email",
     "outreach" => "UserMailer_outreach",
     "reminder" => "UserMailer_response"
   }.freeze
 
   belongs_to :digest_run, optional: true
   belongs_to :event_email_run, optional: true
+  belongs_to :generic_email_run, optional: true
   belongs_to :user, optional: true
   belongs_to :in_response_to_reply, class_name: "UserReply", optional: true
   belongs_to :edited_by, class_name: "User", optional: true
@@ -108,6 +110,7 @@ class UserEmail < ApplicationRecord
   validates :failed_stage, inclusion: { in: FAILED_STAGES }, allow_nil: true
   validates :digest_run, presence: true, if: -> { email_type == "digest" }
   validates :event_email_run, presence: true, if: -> { email_type.in?(EVENT_EMAIL_TYPES) }
+  validates :generic_email_run, presence: true, if: -> { email_type == "generic" }
 
   scope :by_status, ->(status) { where(status: status) }
   scope :approved, -> { where(status: "approved") }

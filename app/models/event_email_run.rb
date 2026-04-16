@@ -26,8 +26,10 @@ class EventEmailRun < ApplicationRecord
   # sent_at: datetime (nullable).
   # deleted_at: datetime (nullable).
   # audience: string.
+  # blocks: jsonb. Array of block hashes driving the AI email template. See EmailBlockable concern for block shapes (ai/text/image/cta/divider).
 
   include BatchRunLifecycle
+  include EmailBlockable
 
   STATUSES = %w[pending generating ready_for_review sending sent failed].freeze
   EMAIL_TYPES = %w[initial_invite follow_up you_should_meet save_the_date waitlist_invite static_content].freeze
@@ -60,34 +62,5 @@ class EventEmailRun < ApplicationRecord
     email_type == "static_content"
   end
 
-  def approve_all!
-    approved = user_emails.where(status: "generated")
-                          .update_all(status: "approved", approved_at: Time.current)
-    update!(approved_count: user_emails.where(status: "approved").count)
-    { approved: approved, total_approved: reload.approved_count }
-  end
-
-  def regenerate!(special_instructions: nil)
-    email_ids = user_emails.pluck(:id)
-
-    ActiveRecord::Base.transaction do
-      UserEmail.where(id: email_ids).update_all(
-        status: "pending", generated_subject: nil, generated_body: nil,
-        final_subject: nil, final_body: nil, diff: nil,
-        error_message: nil, personal_references: {}
-      )
-      update!(special_instructions: special_instructions) if special_instructions.present?
-      update!(
-        status: "generating",
-        generated_count: 0,
-        generation_started_at: Time.current
-      )
-    end
-
-    UserEmail.where(id: email_ids).find_each do |email|
-      EventEmailGenerationJob.perform_later(email.id)
-    end
-
-    email_ids.size
-  end
+  # approve_all! and regenerate! are provided by EmailBlockable.
 end

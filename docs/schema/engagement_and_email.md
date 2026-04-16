@@ -310,10 +310,55 @@ Batch event email generation run. Uses BatchRunLifecycle concern.
 | sent_at | datetime | datetime (nullable). |
 | deleted_at | datetime | datetime (nullable). |
 | audience | string | string. |
+| blocks | jsonb | jsonb. Array of block hashes driving the AI email template. See EmailBlockable concern for block shapes (ai/text/image/cta/divider). |
 
 ### Associations
 
 - `belongs_to :event` → Event
+- `has_many :user_emails` → UserEmail
+
+---
+
+## GenericEmailRun
+
+**Table:** `generic_email_runs`
+
+Audience-filter-based batch email run. Optionally attaches to an Event so the AI prompt gets full event context via EventEmailContextBuilder. Uses BatchRunLifecycle + EmailBlockable concerns.
+
+### Status Values
+
+- `pending`
+- `generating`
+- `ready_for_review`
+- `sending`
+- `sent`
+- `failed`
+
+### Columns
+
+| Column | Type | Annotation |
+|--------|------|------------|
+| name | string | string (nullable). Admin label. |
+| email_type | string | string. One of `initial_invite` or `follow_up`. |
+| event_id | integer | FK → Event (optional, `ON DELETE SET NULL`). When set, prompt gets full event context. |
+| audience_filter | jsonb | jsonb. Keys: `membership_status`, `exclude_press`, `exclude_unsubscribed`, `audience_choice` (optional: `event_invite_list` targets the attached event's awaiting_reply invitations), `limit` (optional integer cap on recipients). |
+| blocks | jsonb | jsonb. Array of block hashes driving the AI email template. See EmailBlockable concern for block shapes. |
+| status | string | string. |
+| triggered_by | string | string (nullable). |
+| total_count | integer | integer. |
+| generated_count | integer | integer. |
+| approved_count | integer | integer. |
+| sent_count | integer | integer. |
+| skipped_count | integer | integer. |
+| special_instructions | text | text (nullable). Legacy column; current path reads instructions from the ai block. |
+| generation_started_at | datetime | datetime (nullable). |
+| generation_completed_at | datetime | datetime (nullable). |
+| sent_at | datetime | datetime (nullable). |
+| deleted_at | datetime | datetime (nullable). |
+
+### Associations
+
+- `belongs_to :event, optional: true` → Event
 - `has_many :user_emails` → UserEmail
 
 ---

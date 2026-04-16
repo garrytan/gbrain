@@ -1,0 +1,206 @@
+# Validates and seeds the JSONB `blocks` column shared by EventEmailRun and
+# GenericEmailRun. Each block is a hash with a `type` key and per-type required
+# keys. Exactly one block of type "ai" is required per run.
+#
+# Block shapes:
+#   ai      => id, type, instructions (string), [target_length]
+#   text    => id, type, content (string), [style: body|disclaimer|caption|signature]
+#   image   => id, type, blob_id OR image_url, [alt, max_width, align]
+#   cta     => id, type, label, url, [style: link|button]
+#   divider => id, type, [weight: thin|thick]
+module EmailBlockable
+  extend ActiveSupport::Concern
+
+  BLOCK_TYPES = %w[ai text image cta divider].freeze
+  TEXT_STYLES = %w[body disclaimer caption signature].freeze
+  CTA_STYLES = %w[link button].freeze
+  ALIGNS = %w[left center right].freeze
+  DIVIDER_WEIGHTS = %w[thin thick].freeze
+
+  included do
+    validate :exactly_one_ai_block
+    validate :block_shapes_valid
+  end
+
+  # Returns a seeded default block list for a parent record.
+  # Always: one ai block + one signature text block.
+  # If parent is an Event with an actblue_form_url, also append a tickets cta.
+  def default_blocks_for(parent)
+    blocks = [
+      {
+        "id" => SecureRandom.uuid,
+        "type" => "ai",
+        "instructions" => "Write a personalized invitation paragraph that connects this person to the event.",
+        "target_length" => 80
+      },
+      {
+        "id" => SecureRandom.uuid,
+        "type" => "text",
+        "style" => "signature",
+        "content" => "-Garry\nFounder, garryslist.org"
+      }
+    ]
+
+    if parent.is_a?(Event) && parent.respond_to?(:actblue_form_url) && parent.actblue_form_url.present?
+      blocks << {
+        "id" => SecureRandom.uuid,
+        "type" => "cta",
+        "style" => "link",
+        "label" => "Tickets",
+        "url" => parent.actblue_form_url
+      }
+    end
+
+    blocks
+  end
+
+  # Returns the instructions string from the run's single ai block. Falls back
+  # to the legacy `special_instructions` column for EventEmailRun drafts that
+  # were created before the block builder seeded instructions into the ai block
+  # itself. Returns nil when nothing is set.
+  def generation_instructions
+    ai = Array(blocks).find { |b| b.is_a?(Hash) && b["type"] == "ai" }
+    from_block = ai && ai["instructions"].presence
+    return from_block if from_block.present?
+    respond_to?(:special_instructions) ? special_instructions.presence : nil
+  end
+
+  # Shared regenerate! — clears generated content on all user_emails belonging
+  # to this run, flips the run back to `generating`, and re-enqueues per-email
+  # generation jobs via the runnable-aware job class.
+  def regenerate!(special_instructions: nil)
+    # Atomic status flip — same pattern as EmailRunGenerationService#generate!.
+    # Prevents two concurrent regenerate! calls from both winning the race and
+    # double-enqueueing every job.
+    updated = self.class
+      .where(id: id, status: %w[ready_for_review failed generating])
+      .update_all(
+        status: "generating",
+        generated_count: 0,
+        approved_count: 0,
+        skipped_count: 0,
+        generation_started_at: Time.current
+      )
+    raise "cannot regenerate while status is #{reload.status}" if updated.zero?
+    reload
+
+    email_ids = user_emails.pluck(:id)
+
+    ActiveRecord::Base.transaction do
+      UserEmail.where(id: email_ids).update_all(
+        status: "pending", generated_subject: nil, generated_body: nil,
+        final_subject: nil, final_body: nil, diff: nil,
+        error_message: nil, personal_references: {}
+      )
+
+      if special_instructions.present?
+        if respond_to?(:special_instructions=)
+          update!(special_instructions: special_instructions)
+        end
+        updated_blocks = Array(blocks).map do |b|
+          if b.is_a?(Hash) && b["type"] == "ai"
+            b.merge("instructions" => special_instructions)
+          else
+            b
+          end
+        end
+        update!(blocks: updated_blocks)
+      end
+    end
+
+    job_class = case self
+    when EventEmailRun then EventEmailGenerationJob
+    when GenericEmailRun then GenericEmailGenerationJob
+    else
+      raise "no generation job registered for #{self.class}"
+    end
+
+    UserEmail.where(id: email_ids).find_each do |email|
+      job_class.perform_later(email.id)
+    end
+
+    email_ids.size
+  end
+
+  # Shared approve_all! — flips all generated user_emails to "approved" and
+  # syncs the run's approved_count counter.
+  def approve_all!
+    approved = user_emails.where(status: "generated")
+                          .update_all(status: "approved", approved_at: Time.current)
+    update!(approved_count: user_emails.where(status: "approved").count)
+    { approved: approved, total_approved: reload.approved_count }
+  end
+
+  private
+
+  def exactly_one_ai_block
+    return if blocks.blank?
+    ai_count = Array(blocks).count { |b| b.is_a?(Hash) && b["type"] == "ai" }
+    if ai_count != 1
+      errors.add(:blocks, "must contain exactly one ai block (found #{ai_count})")
+    end
+  end
+
+  def block_shapes_valid
+    return if blocks.blank?
+    Array(blocks).each_with_index do |block, idx|
+      unless block.is_a?(Hash)
+        errors.add(:blocks, "block #{idx} is not a hash")
+        next
+      end
+
+      type = block["type"]
+      unless BLOCK_TYPES.include?(type)
+        errors.add(:blocks, "block #{idx} has unknown type: #{type.inspect}")
+        next
+      end
+
+      send("validate_#{type}_block", block, idx)
+    end
+  end
+
+  def validate_ai_block(block, idx)
+    errors.add(:blocks, "ai block #{idx} missing id") if block["id"].blank?
+    errors.add(:blocks, "ai block #{idx} missing instructions") if block["instructions"].blank?
+    if block["target_length"].present? && !block["target_length"].is_a?(Integer)
+      errors.add(:blocks, "ai block #{idx} target_length must be integer")
+    end
+  end
+
+  def validate_text_block(block, idx)
+    errors.add(:blocks, "text block #{idx} missing id") if block["id"].blank?
+    errors.add(:blocks, "text block #{idx} missing content") if block["content"].blank?
+    if block["style"].present? && !TEXT_STYLES.include?(block["style"])
+      errors.add(:blocks, "text block #{idx} invalid style: #{block['style']}")
+    end
+  end
+
+  def validate_image_block(block, idx)
+    errors.add(:blocks, "image block #{idx} missing id") if block["id"].blank?
+    if block["blob_id"].blank? && block["image_url"].blank?
+      errors.add(:blocks, "image block #{idx} requires blob_id or image_url")
+    end
+    if block["align"].present? && !ALIGNS.include?(block["align"])
+      errors.add(:blocks, "image block #{idx} invalid align: #{block['align']}")
+    end
+    if block["max_width"].present? && !block["max_width"].is_a?(Integer)
+      errors.add(:blocks, "image block #{idx} max_width must be integer")
+    end
+  end
+
+  def validate_cta_block(block, idx)
+    errors.add(:blocks, "cta block #{idx} missing id") if block["id"].blank?
+    errors.add(:blocks, "cta block #{idx} missing label") if block["label"].blank?
+    errors.add(:blocks, "cta block #{idx} missing url") if block["url"].blank?
+    if block["style"].present? && !CTA_STYLES.include?(block["style"])
+      errors.add(:blocks, "cta block #{idx} invalid style: #{block['style']}")
+    end
+  end
+
+  def validate_divider_block(block, idx)
+    errors.add(:blocks, "divider block #{idx} missing id") if block["id"].blank?
+    if block["weight"].present? && !DIVIDER_WEIGHTS.include?(block["weight"])
+      errors.add(:blocks, "divider block #{idx} invalid weight: #{block['weight']}")
+    end
+  end
+end

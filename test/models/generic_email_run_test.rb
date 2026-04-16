@@ -1,0 +1,29 @@
+require "test_helper"
+
+class GenericEmailRunTest < ActiveSupport::TestCase
+  test "new record seeds default blocks (ai + signature)" do
+    run = GenericEmailRun.new(name: "Test")
+    types = run.blocks.map { |b| b["type"] }
+    assert_equal %w[ai text], types
+    assert_equal "signature", run.blocks.last["style"]
+  end
+
+  test "saves with default blocks and audience filter" do
+    run = GenericEmailRun.new(name: "Spring announcement", audience_filter: { "membership_status" => ["member"] })
+    assert run.valid?, run.errors.full_messages.join("; ")
+    assert run.save
+  end
+
+  test "validates email_type inclusion" do
+    run = GenericEmailRun.new(name: "x", email_type: "bogus")
+    assert_not run.valid?
+    assert_includes run.errors[:email_type].join, "is not included"
+  end
+
+  test "validates blocks via EmailBlockable" do
+    run = GenericEmailRun.new(name: "x")
+    run.blocks = [{ "id" => SecureRandom.uuid, "type" => "text", "content" => "no ai here" }]
+    assert_not run.valid?
+    assert_match(/exactly one ai block/, run.errors[:blocks].join)
+  end
+end

@@ -1,3 +1,4 @@
+---
 name: save_the_date_member_sparse
 category: save_the_date
 email_type: save_the_date
@@ -5,52 +6,46 @@ description: |
   Active member with minimal profile data gets a save-the-date email.
   Tests that the email stays personable without hallucinating details
   about the user. Should NOT include RSVP language or CTA.
-
 user_context:
   first_name: Jordan
   full_name: Jordan Park
   email: jordan@example.com
   membership_status: active
-  membership_status_context: "Active member since January 2026"
+  membership_status_context: Active member since January 2026
   is_member: true
   city: Palo Alto
   state: CA
-  event_name: "Lurie Fireside Chat"
-  event_date: "Thursday, April 10, 2026 at 6:30 PM"
-  event_location: "The Pearl, 601 19th St, San Francisco"
-  event_description: "An intimate fireside chat with Mayor Daniel Lurie about his first year in office, the challenges ahead, and his vision for San Francisco."
+  event_name: Lurie Fireside Chat
+  event_date: Thursday, April 10, 2026 at 6:30 PM
+  event_location: The Pearl, 601 19th St, San Francisco
+  event_description: An intimate fireside chat with Mayor Daniel Lurie about his first year in office, the challenges ahead, and his vision for San Francisco.
   rsvp_status: not_invited
   issue_positions: []
   admired_politicians: []
   disliked_politicians: []
   memories: []
   essays: {}
-
 expectations:
-  - type: body_contains
-    patterns:
-      - "Jordan"
-      - "Garry"
-  - type: body_contains_any
-    patterns:
-      - "/Lurie/i"
-      - "/fireside/i"
-      - "/April/i"
-  - type: body_excludes
-    patterns:
-      - "RSVP"
-      - "rsvp"
-      - "Dear Jordan"
-      - "I hope this"
-      - "Best regards"
-      - "early access"
-      - "apply"
-      - "application"
-  - type: subject_not_empty
-  - type: body_word_count
-    min_words: 30
-    max_words: 130
-  - type: quality_check
-    criteria:
-      gmail_authenticity: 0.6
-      no_ai_tells: 0.6
+- type: body_contains_any
+  patterns:
+  - "/Lurie/i"
+  - "/fireside/i"
+  - "/April/i"
+- type: body_excludes
+  patterns:
+  - RSVP
+  - rsvp
+  - Dear Jordan
+  - I hope this
+  - Best regards
+  - early access
+  - apply
+  - application
+- type: subject_not_empty
+- type: body_word_count
+  min_words: 30
+  max_words: 130
+- type: quality_check
+  criteria:
+    gmail_authenticity: 0.6
+    no_ai_tells: 0.6

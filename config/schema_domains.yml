@@ -111,6 +111,7 @@ engagement_and_email:
   - ShortLink
   - LinkClick
   - EventEmailRun
+  - GenericEmailRun
   - EventMeetingEmail
   - EventInvitation
   - EventWaitlistEntry

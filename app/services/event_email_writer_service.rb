@@ -64,11 +64,27 @@ class EventEmailWriterService
 
   private
 
+  # The new block-based template renders the greeting and signature blocks
+  # itself, so the LLM is instructed to omit them. Defensively strip them
+  # in case the model regresses.
+  STRIPPED_TYPES = %w[initial_invite follow_up].freeze
+
+  def strip_greeting_and_signoff(body)
+    return body if body.blank?
+    return body unless STRIPPED_TYPES.include?(@run.email_type)
+
+    cleaned = body.to_s
+    cleaned = cleaned.sub(/\A\s*(hi|hey|hello|dear)[^\n,]*,?\s*\n*/i, "")
+    cleaned = cleaned.sub(/-Garry\s*\n*Founder,?\s*garryslist\.org\s*\z/i, "")
+    cleaned.strip
+  end
+
   def store_result(result)
+    body = strip_greeting_and_signoff(result["body"])
     @user_email.update!(
       status: "generated",
       generated_subject: result["subject"],
-      generated_body: result["body"],
+      generated_body: body,
       personal_references: result["personal_references"] || {},
       llm_prompt: result["llm_prompt"],
       llm_response: result["llm_response"],

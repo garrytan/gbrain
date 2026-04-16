@@ -1,49 +1,48 @@
+---
 name: followup_busy_founder
 category: follow_up
 email_type: follow_up
 description: |
   Tech founder who was invited but hasn't responded. Follow-up should be casual
   and not needy. Tests that follow-up tone is correct.
-
 user_context:
   first_name: David
   full_name: David Park
   email: david@example.com
   membership_status: active
-  membership_status_context: "Active member since October 2025"
+  membership_status_context: Active member since October 2025
   city: San Francisco
   state: CA
-  event_name: "Bay Area Founders Dinner"
-  event_date: "Wednesday, March 25, 2026 at 7:00 PM"
-  event_location: "Foreign Cinema, SF"
-  event_description: "Intimate dinner with 30 founders building in the Bay Area."
+  event_name: Bay Area Founders Dinner
+  event_date: Wednesday, March 25, 2026 at 7:00 PM
+  event_location: Foreign Cinema, SF
+  event_description: Intimate dinner with 30 founders building in the Bay Area.
   rsvp_status: awaiting_reply
   issue_positions:
-    - { issue: "housing", stance: "support", reasoning: "pro-building" }
-    - { issue: "AI regulation", stance: "oppose", reasoning: "innovation over regulation" }
+  - issue: housing
+    stance: support
+    reasoning: pro-building
+  - issue: AI regulation
+    stance: oppose
+    reasoning: innovation over regulation
   memories:
-    - "[confident] YC W24 founder, building an AI startup"
-    - "[confident] Just raised Series A"
+  - "[confident] YC W24 founder, building an AI startup"
+  - "[confident] Just raised Series A"
   essays:
-    why_join: "Want to meet other founders who care about the Bay Area"
-
+    why_join: Want to meet other founders who care about the Bay Area
 expectations:
-  - type: body_contains
-    patterns:
-      - "David"
-      - "Garry"
-  - type: body_excludes
-    patterns:
-      - "Dear David"
-      - "/still waiting/i"
-      - "/haven't heard/i"
-      - "/haven't responded/i"
-      - "/we noticed/i"
-  - type: subject_not_empty
-  - type: body_word_count
-    min_words: 25
-    max_words: 100
-  - type: quality_check
-    criteria:
-      tone_appropriateness: 0.7
-      no_ai_tells: 0.6
+- type: body_excludes
+  patterns:
+  - Dear David
+  - "/still waiting/i"
+  - "/haven't heard/i"
+  - "/haven't responded/i"
+  - "/we noticed/i"
+- type: subject_not_empty
+- type: body_word_count
+  min_words: 25
+  max_words: 100
+- type: quality_check
+  criteria:
+    tone_appropriateness: 0.7
+    no_ai_tells: 0.6

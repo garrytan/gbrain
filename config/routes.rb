@@ -709,6 +709,8 @@ Rails.application.routes.draw do
       resources :actblue_csv_imports, only: [:create]
       resources :email_runs, controller: "event_email_runs", only: [:index, :show, :create] do
         member do
+          get :builder
+          post :generate
           get :generation_status
           post :send_queued
           post :retry_failed
@@ -839,6 +841,37 @@ Rails.application.routes.draw do
     end
     resource :email_stats, only: [:show], controller: "email_stats"
     resources :email_runs, only: [:index]
+    resources :generic_email_runs, only: [:create, :show] do
+      member do
+        get :builder
+        post :generate
+        get :review
+        get :generation_status
+        post :send_queued
+        post :retry_failed
+        post :regenerate
+        post :approve_all
+      end
+      resources :emails, controller: "generic_email_run_user_emails", only: [:show, :update] do
+        member do
+          post :preview
+          post :approve
+          post :skip
+          post :unskip
+          post :send_single
+          post :reset
+          post :regenerate
+        end
+      end
+    end
+
+    # Polymorphic block CRUD for EventEmailRun and GenericEmailRun. Whitelisted
+    # in Admin::EmailBlocksController#set_runnable.
+    scope "block_runs/:runnable_type/:runnable_id" do
+      resources :email_blocks, only: [:create, :update, :destroy], controller: "email_blocks"
+      post "email_blocks/reorder", to: "email_blocks#reorder", as: :reorder_email_blocks
+    end
+
     resources :digests, only: [:index, :show, :create] do
       member do
         get :generation_status

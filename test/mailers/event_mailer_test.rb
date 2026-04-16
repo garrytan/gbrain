@@ -264,6 +264,39 @@ class EventMailerTest < ActionMailer::TestCase
     assert_equal "Join us at Launch Party", email.subject
   end
 
+  # ─── Block-based rendering ───────────────────────────
+
+  test "ai_event_email renders via EmailBlockRenderer when blocks are present" do
+    run = event_email_runs(:ready_event_run)
+    run.update_columns(blocks: [
+      { "id" => "a1", "type" => "ai", "instructions" => "ignored at render time" },
+      { "id" => "s1", "type" => "text", "style" => "signature", "content" => "-Garry\nFounder, garryslist.org" }
+    ])
+
+    user_email = UserEmail.create!(
+      event_email_run: run,
+      user: users(:verified_user),
+      email_type: "event_initial_invite",
+      status: "approved",
+      generated_subject: "Block builder",
+      generated_body: "Personalized body content goes here."
+    )
+
+    email = EventMailer.ai_event_email(user_email)
+    html_body = email.html_part.body.to_s
+    text_body = email.text_part.body.to_s
+
+    first_name = users(:verified_user).first_name
+    assert_includes html_body, "Hi #{first_name},"
+    assert_includes html_body, "Personalized body content goes here."
+    assert_includes html_body, "-Garry"
+    assert_includes text_body, "Hi #{first_name},"
+    assert_includes text_body, "Personalized body content goes here."
+    assert_includes text_body, "-Garry"
+    # Block path does NOT render the legacy RSVP button
+    assert_no_match "RSVP Now", html_body
+  end
+
   # ─── Ticketed (ActBlue) ──────────────────────────────
 
   test "ai_event_email ticketed initial_invite renders raw ActBlue link and no RSVP button" do

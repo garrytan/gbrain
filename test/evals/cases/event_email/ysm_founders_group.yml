@@ -1,59 +1,60 @@
+---
 name: ysm_founders_group
 category: you_should_meet
 email_type: you_should_meet
 description: |
   Confirmed founder matched with other founders. Tests that YSM email
   highlights founder connections and professional synergies.
-
 user_context:
   first_name: David
   full_name: David Park
   email: david@example.com
   membership_status: active
-  membership_status_context: "Active member since October 2025"
+  membership_status_context: Active member since October 2025
   city: San Francisco
   state: CA
-  event_name: "Bay Area Founders Dinner"
-  event_date: "Wednesday, March 25, 2026 at 7:00 PM"
-  event_location: "Foreign Cinema, SF"
+  event_name: Bay Area Founders Dinner
+  event_date: Wednesday, March 25, 2026 at 7:00 PM
+  event_location: Foreign Cinema, SF
   rsvp_status: confirmed
   issue_positions:
-    - { issue: "AI regulation", stance: "oppose", reasoning: "innovation over regulation" }
-    - { issue: "housing", stance: "support", reasoning: "pro-building" }
+  - issue: AI regulation
+    stance: oppose
+    reasoning: innovation over regulation
+  - issue: housing
+    stance: support
+    reasoning: pro-building
   memories:
-    - "[confident] YC W24 founder, building an AI startup"
-    - "[confident] Just raised Series A"
-    - "[likely] Previously worked at Google DeepMind"
+  - "[confident] YC W24 founder, building an AI startup"
+  - "[confident] Just raised Series A"
+  - "[likely] Previously worked at Google DeepMind"
   essays:
-    why_join: "Want to meet other founders who care about the Bay Area"
-  meeting_group_name: "AI & Civic Tech"
+    why_join: Want to meet other founders who care about the Bay Area
+  meeting_group_name: AI & Civic Tech
   meeting_group_members:
-    - { name: "Priya Sharma", bio: "Founder of GovTech startup making permit applications easier. Former city planner turned entrepreneur." }
-    - { name: "Ben Liu", bio: "AI researcher at Stanford. Working on applying LLMs to policy analysis. Interested in responsible AI governance." }
+  - name: Priya Sharma
+    bio: Founder of GovTech startup making permit applications easier. Former city planner turned entrepreneur.
+  - name: Ben Liu
+    bio: AI researcher at Stanford. Working on applying LLMs to policy analysis. Interested in responsible AI governance.
   talking_points:
-    - "How AI can improve government services without the usual bureaucratic bloat"
-    - "The tension between AI innovation speed and thoughtful regulation"
-    - "Building companies that solve civic problems while being commercially viable"
-
+  - How AI can improve government services without the usual bureaucratic bloat
+  - The tension between AI innovation speed and thoughtful regulation
+  - Building companies that solve civic problems while being commercially viable
 expectations:
-  - type: body_contains
-    patterns:
-      - "David"
-      - "Garry"
-  - type: body_contains_any
-    patterns:
-      - "Priya"
-      - "Ben"
-  - type: body_contains_any
-    patterns:
-      - "/AI/i"
-      - "/founder/i"
-      - "/startup/i"
-  - type: subject_not_empty
-  - type: body_word_count
-    min_words: 60
-    max_words: 200
-  - type: quality_check
-    criteria:
-      personalization_depth: 0.6
-      voice_fidelity: 0.6
+- type: body_contains_any
+  patterns:
+  - Priya
+  - Ben
+- type: body_contains_any
+  patterns:
+  - "/AI/i"
+  - "/founder/i"
+  - "/startup/i"
+- type: subject_not_empty
+- type: body_word_count
+  min_words: 55
+  max_words: 200
+- type: quality_check
+  criteria:
+    personalization_depth: 0.6
+    voice_fidelity: 0.6

@@ -1,0 +1,27 @@
+<%# Pill row for adding new blocks. AI is pre-seeded; not addable here.
+    Image uses a file-picker form so the block is created with a blob already
+    attached (image blocks require blob_id or image_url to save). %>
+<div class="email-builder__add-menu">
+  <% [["text", "+ Text"], ["cta", "+ CTA"], ["divider", "+ Divider"]].each do |type, label| %>
+    <%= button_to label,
+          admin_email_blocks_path(runnable_type: runnable.class.name, runnable_id: runnable.id),
+          method: :post,
+          params: { block_type: type },
+          form: { data: { turbo_stream: true } },
+          class: "email-builder__add-pill" %>
+  <% end %>
+
+  <%= form_with url: admin_email_blocks_path(runnable_type: runnable.class.name, runnable_id: runnable.id),
+                method: :post,
+                multipart: true,
+                local: false,
+                data: { turbo_stream: true },
+                html: { style: "display: inline-block;" } do |f| %>
+    <%= f.hidden_field :block_type, value: "image" %>
+    <% picker_id = "add-image-picker-#{SecureRandom.hex(4)}" %>
+    <label for="<%= picker_id %>" class="email-builder__add-pill" style="cursor: pointer;">+ Image</label>
+    <%= f.file_field :file, id: picker_id, accept: "image/*",
+          style: "display: none;",
+          data: { controller: "form-auto-submit", action: "change->form-auto-submit#submit" } %>
+  <% end %>
+</div>

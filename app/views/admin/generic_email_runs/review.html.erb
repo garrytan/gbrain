@@ -1,0 +1,42 @@
+<% content_for :fullscreen, true %>
+<% content_for :fullscreen_title, "Review — #{@run.name}" %>
+<% content_for :fullscreen_back, builder_admin_generic_email_run_path(@run) %>
+
+<%# Minimal Hotwire reviewer for GenericEmailRun. Two-pane layout:
+    left is a Turbo-Frame-driven recipient list that auto-refreshes during
+    generation; right is a Turbo Frame detail pane that lazy-loads the selected
+    email via turbo-frame src. No React here. %>
+
+<div class="generic-reviewer"
+     style="height: 100vh; display: flex; flex-direction: column; background: var(--color-fog);">
+
+  <%= render partial: "admin/generic_email_runs/header", locals: { run: @run } %>
+
+  <div class="generic-reviewer__body"
+       style="flex: 1; display: grid; grid-template-columns: 320px 1fr; gap: 0; overflow: hidden;">
+
+    <%# Left pane — recipient list. Auto-refreshes while generating via the
+        auto-refresh Stimulus controller on the turbo-frame. %>
+    <aside class="generic-reviewer__list"
+           style="background: white; border-right: 1px solid var(--color-fog-dark); overflow-y: auto;">
+      <%= turbo_frame_tag "generic_recipient_list",
+            data: {
+              controller: (@run.status == "generating" ? "auto-refresh" : nil),
+              "auto-refresh-interval-value": 3000,
+              "auto-refresh-url-value": review_admin_generic_email_run_path(@run, only: "list")
+            }.compact do %>
+        <%= render partial: "admin/generic_email_runs/recipient_list", locals: { run: @run, user_emails: @user_emails } %>
+      <% end %>
+    </aside>
+
+    <%# Right pane — email detail, lazy-loaded when a recipient is clicked. %>
+    <section class="generic-reviewer__detail"
+             style="overflow-y: auto; padding: 24px; background: var(--color-fog);">
+      <%= turbo_frame_tag "generic_email_detail" do %>
+        <div style="color: var(--color-hills); font-size: 14px; text-align: center; padding: 48px 0;">
+          <p>Select a recipient on the left to preview or edit the email.</p>
+        </div>
+      <% end %>
+    </section>
+  </div>
+</div>

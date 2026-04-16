@@ -39,10 +39,13 @@ class AdminAuthorizationCoverageTest < ActiveSupport::TestCase
     Admin::DocsController
     Admin::DuplicatesController
     Admin::ElectionsController
+    Admin::EmailBlocksController
     Admin::EmailRunsController
     Admin::EmailStatsController
     Admin::EventEmailRunEmailsController
     Admin::EventEmailRunsController
+    Admin::GenericEmailRunsController
+    Admin::GenericEmailRunUserEmailsController
     Admin::EventsController
     Admin::Events::YouShouldMeetController
     Admin::FeatureFlagsController

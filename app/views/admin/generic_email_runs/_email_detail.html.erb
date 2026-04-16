@@ -1,0 +1,101 @@
+<%# Locals: run, email, rendered_preview_html %>
+<%= turbo_frame_tag "generic_email_detail" do %>
+  <article style="background: white; border: 1px solid var(--color-fog-dark); padding: 20px; max-width: 960px;">
+    <header style="display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid var(--color-fog-dark); padding-bottom: 12px; margin-bottom: 16px;">
+      <div>
+        <h2 style="font-family: 'Fraunces', serif; font-size: 18px; color: var(--color-earth); margin: 0;">
+          <%= email.user&.display_name || "Unknown" %>
+        </h2>
+        <p style="font-size: 12px; color: var(--color-hills); margin: 4px 0 0;">
+          <%= email.user&.email_address %> ·
+          <%= email.status %>
+          <% if email.edited? %><span style="color: var(--color-bridge);">· edited</span><% end %>
+        </p>
+      </div>
+
+      <div style="display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end;">
+        <% if %w[generated approved].include?(email.status) %>
+          <%= button_to "Approve",
+                approve_admin_generic_email_run_email_path(run, email),
+                method: :post,
+                class: "admin-btn admin-btn--primary",
+                form: { data: { turbo_frame: "generic_email_detail" } },
+                style: "background: var(--color-bridge); color: white;" %>
+          <%= button_to "Skip",
+                skip_admin_generic_email_run_email_path(run, email),
+                method: :post,
+                class: "admin-btn",
+                form: { data: { turbo_frame: "generic_email_detail" } } %>
+        <% end %>
+
+        <%= button_to "Regenerate",
+                regenerate_admin_generic_email_run_email_path(run, email),
+                method: :post,
+                class: "admin-btn",
+                form: { data: { turbo_frame: "generic_email_detail" } },
+                data: { turbo_confirm: "Regenerate this email?" } %>
+
+        <% if email.status == "approved" %>
+          <%= button_to "Send now",
+                send_single_admin_generic_email_run_email_path(run, email),
+                method: :post,
+                class: "admin-btn",
+                form: { data: { turbo_frame: "generic_email_detail" } },
+                data: { turbo_confirm: "Send this single email now?" } %>
+        <% end %>
+      </div>
+    </header>
+
+    <% if email.error_message.present? %>
+      <div style="padding: 10px 12px; background: rgba(155,28,28,0.08); color: #9B1C1C; font-size: 13px; margin-bottom: 16px;">
+        <strong>Error:</strong> <%= email.error_message %>
+      </div>
+    <% end %>
+
+    <% if email.status == "pending" || email.status == "generating" %>
+      <p style="color: var(--color-hills); font-style: italic; font-size: 14px;">Generating...</p>
+    <% elsif email.body.present? %>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
+        <%# Editor %>
+        <div>
+          <label style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills);">Subject</label>
+          <%= form_with url: admin_generic_email_run_email_path(run, email),
+                method: :patch,
+                local: false,
+                data: { turbo_frame: "generic_email_detail" } do |f| %>
+            <%= f.text_field :final_subject,
+                  value: email.subject,
+                  class: "email-builder__field",
+                  style: "width: 100%; margin-bottom: 12px;",
+                  onblur: "this.form.requestSubmit()" %>
+
+            <label style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills);">Body (Markdown)</label>
+            <%= f.text_area :final_body,
+                  value: email.body,
+                  rows: 18,
+                  class: "email-builder__field",
+                  style: "width: 100%; font-family: ui-monospace, monospace; font-size: 13px;",
+                  onblur: "this.form.requestSubmit()" %>
+            <p style="font-size: 11px; color: var(--color-hills); margin: 6px 0 0;">
+              Blur to save. The preview pane refreshes on save.
+            </p>
+          <% end %>
+        </div>
+
+        <%# Preview %>
+        <div>
+          <label style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills);">Preview (server-rendered)</label>
+          <div style="background: var(--color-fog); padding: 16px; font-size: 14px; line-height: 1.5; color: var(--color-earth); border: 1px solid var(--color-fog-dark); max-height: 720px; overflow-y: auto;">
+            <% if rendered_preview_html.present? %>
+              <%= rendered_preview_html.html_safe %>
+            <% else %>
+              <em style="color: var(--color-hills);">Preview unavailable.</em>
+            <% end %>
+          </div>
+        </div>
+      </div>
+    <% else %>
+      <p style="color: var(--color-hills); font-style: italic;">No body yet.</p>
+    <% end %>
+  </article>
+<% end %>

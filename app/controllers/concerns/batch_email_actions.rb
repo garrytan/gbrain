@@ -168,8 +168,11 @@ module BatchEmailActions
     body = params[:body].presence || @batch_email.body
     return render(json: { html: "" }) if body.blank?
 
-    html = if @batch_email.email_type.in?(%w[event_you_should_meet event_initial_invite event_follow_up event_save_the_date])
+    html = case @batch_email.email_type
+    when *%w[event_you_should_meet event_initial_invite event_follow_up event_save_the_date]
       EventMailer.ai_event_email(@batch_email, body_override: body).html_part&.body&.to_s
+    when "generic"
+      GenericEmailMailer.ai_generic_email(@batch_email, body_override: body).html_part&.body&.to_s
     else
       ApplicationController.helpers.body_to_html(body, magic_link_urls: {}, shorten_links: false)
     end
@@ -262,8 +265,11 @@ module BatchEmailActions
   def server_rendered_preview(email)
     return nil unless email.body.present?
 
-    if email.email_type.in?(%w[event_you_should_meet event_initial_invite event_follow_up event_save_the_date event_waitlist_invite])
+    case email.email_type
+    when *%w[event_you_should_meet event_initial_invite event_follow_up event_save_the_date event_waitlist_invite]
       EventMailer.ai_event_email(email).html_part&.body&.to_s
+    when "generic"
+      GenericEmailMailer.ai_generic_email(email).html_part&.body&.to_s
     else
       helper = ApplicationController.helpers
       helper.body_to_html(email.body, magic_link_urls: {}, shorten_links: false)

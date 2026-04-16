@@ -1,3 +1,11 @@
+<% if @user_email.event_email_run.blocks.present? %>
+<%= EmailBlockRenderer.new(
+      blocks: @user_email.event_email_run.blocks,
+      ai_body: @body,
+      first_name: @user_email.user.first_name,
+      parent: @user_email.event_email_run.event
+    ).render[:text] %>
+<% else %>
 <%= body_to_text(@body, magic_link_urls: @magic_link_urls) %>
 <% if @rsvp_url.present? %>
 
@@ -14,4 +22,5 @@ Complete your application: <%= @apply_url %>
 <% elsif @email_type == "event_save_the_date" && @membership_status == "applied" %>
 
 This event is open to Garry's List members only. Your application is currently under review — we'll be in touch soon.
+<% end %>
 <% end %>

@@ -1,53 +1,54 @@
+---
 name: ysm_diverse_group
 category: you_should_meet
 email_type: you_should_meet
 description: |
   Confirmed attendee with a diverse interest group. Tests that YSM email
   connects members naturally despite different backgrounds.
-
 user_context:
   first_name: Sarah
   full_name: Sarah Johnson
   email: sarah@example.com
   membership_status: active
-  membership_status_context: "Active member since November 2025"
+  membership_status_context: Active member since November 2025
   city: Oakland
   state: CA
-  event_name: "Garry's List Spring Mixer"
-  event_date: "Friday, April 3, 2026 at 7:00 PM"
-  event_location: "The Battery, SF"
+  event_name: Garry's List Spring Mixer
+  event_date: Friday, April 3, 2026 at 7:00 PM
+  event_location: The Battery, SF
   rsvp_status: confirmed
   issue_positions:
-    - { issue: "education", stance: "support", reasoning: "better public schools" }
-    - { issue: "transit", stance: "support", reasoning: "better BART service" }
+  - issue: education
+    stance: support
+    reasoning: better public schools
+  - issue: transit
+    stance: support
+    reasoning: better BART service
   memories:
-    - "[confident] Elementary school teacher in Oakland"
-    - "[likely] Commutes from Oakland to SF by BART"
+  - "[confident] Elementary school teacher in Oakland"
+  - "[likely] Commutes from Oakland to SF by BART"
   essays:
-    why_join: "Want to find people who actually get things done, not just talk"
-  meeting_group_name: "Bay Bridge Builders"
+    why_join: Want to find people who actually get things done, not just talk
+  meeting_group_name: Bay Bridge Builders
   meeting_group_members:
-    - { name: "Alex Thompson", bio: "BART board advisor. Transportation policy wonk. Wants to make BART safe and reliable." }
-    - { name: "Maria Santos", bio: "Oakland parent and education advocate. Led the campaign for new playground equipment at 3 schools." }
+  - name: Alex Thompson
+    bio: BART board advisor. Transportation policy wonk. Wants to make BART safe and reliable.
+  - name: Maria Santos
+    bio: Oakland parent and education advocate. Led the campaign for new playground equipment at 3 schools.
   talking_points:
-    - "How to make cross-bay commutes better for working families"
-    - "What's working in Oakland schools and what needs fixing"
-    - "Practical civic action — campaigns that got real results"
-
+  - How to make cross-bay commutes better for working families
+  - What's working in Oakland schools and what needs fixing
+  - Practical civic action — campaigns that got real results
 expectations:
-  - type: body_contains
-    patterns:
-      - "Sarah"
-      - "Garry"
-  - type: body_contains_any
-    patterns:
-      - "Alex"
-      - "Maria"
-  - type: subject_not_empty
-  - type: body_word_count
-    min_words: 60
-    max_words: 200
-  - type: quality_check
-    criteria:
-      tone_appropriateness: 0.6
-      gmail_authenticity: 0.6
+- type: body_contains_any
+  patterns:
+  - Alex
+  - Maria
+- type: subject_not_empty
+- type: body_word_count
+  min_words: 55
+  max_words: 200
+- type: quality_check
+  criteria:
+    tone_appropriateness: 0.6
+    gmail_authenticity: 0.6

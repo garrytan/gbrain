@@ -1,0 +1,154 @@
+<%# Single block row. Compact tile with type-specific inline edit fields.
+    Locals: runnable, block %>
+<li data-block-id="<%= block["id"] %>"
+    class="email-builder__block email-builder__block--<%= block["type"] %>"
+    tabindex="0"
+    aria-label="<%= block['type'].titleize %> block"
+    style="padding: 8px 12px;">
+  <div class="email-builder__block-actions" style="display: flex; align-items: center; gap: 4px; margin-bottom: 6px;">
+    <button type="button"
+            class="email-builder__icon-btn"
+            aria-label="Reorder block: drag or use arrow keys"
+            title="Drag to reorder"
+            style="font-size: 14px; padding: 2px 4px;">⠿</button>
+    <button type="button"
+            class="email-builder__icon-btn"
+            aria-label="Move block up"
+            data-action="block-reorder#moveUp"
+            style="font-size: 14px; padding: 2px 4px;">↑</button>
+    <button type="button"
+            class="email-builder__icon-btn"
+            aria-label="Move block down"
+            data-action="block-reorder#moveDown"
+            style="font-size: 14px; padding: 2px 4px;">↓</button>
+    <span style="flex: 1; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills); padding-left: 6px;">
+      <%= block["type"] %>
+    </span>
+    <% unless block["type"] == "ai" %>
+      <%= button_to "✕",
+            admin_email_block_path(runnable_type: runnable.class.name, runnable_id: runnable.id, id: block["id"]),
+            method: :delete,
+            form: { data: { turbo_stream: true }, style: "margin: 0;" },
+            class: "email-builder__icon-btn",
+            aria: { label: "Delete block" },
+            data: { confirm: "Delete this block?" },
+            style: "font-size: 14px; padding: 2px 6px;" %>
+    <% end %>
+  </div>
+
+  <%= form_with url: admin_email_block_path(runnable_type: runnable.class.name, runnable_id: runnable.id, id: block["id"]),
+                method: :patch,
+                local: false,
+                multipart: block["type"] == "image",
+                data: { turbo_stream: true } do |f| %>
+    <% case block["type"] %>
+    <% when "ai" %>
+      <label class="email-builder__label" for="block_<%= block['id'] %>_instructions" style="font-size: 10px;">AI instructions</label>
+      <textarea id="block_<%= block['id'] %>_instructions"
+                name="instructions"
+                rows="2"
+                class="email-builder__field"
+                style="font-size: 12px; padding: 4px 6px;"
+                data-controller="form-auto-submit" data-action="blur->form-auto-submit#submit"><%= block["instructions"] %></textarea>
+      <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px;">
+        <label class="email-builder__label" style="margin: 0; font-size: 10px;" for="block_<%= block['id'] %>_target">Target words</label>
+        <input id="block_<%= block['id'] %>_target"
+               type="number"
+               name="target_length"
+               value="<%= block['target_length'] || 80 %>"
+               min="20"
+               max="400"
+               class="email-builder__field"
+               style="width: 70px; font-size: 12px; padding: 2px 4px;"
+               data-controller="form-auto-submit" data-action="blur->form-auto-submit#submit">
+      </div>
+
+    <% when "text" %>
+      <textarea id="block_<%= block['id'] %>_content"
+                name="content"
+                rows="2"
+                class="email-builder__field"
+                placeholder="Text content"
+                style="font-size: 12px; padding: 4px 6px;"
+                data-controller="form-auto-submit" data-action="blur->form-auto-submit#submit"><%= block["content"] %></textarea>
+      <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px;">
+        <label class="email-builder__label" style="margin: 0; font-size: 10px;" for="block_<%= block['id'] %>_style">Style</label>
+        <select id="block_<%= block['id'] %>_style" name="style" class="email-builder__field" style="font-size: 12px; padding: 2px 4px; flex: 1;" data-controller="form-auto-submit" data-action="change->form-auto-submit#submit">
+          <% %w[body disclaimer caption signature].each do |style| %>
+            <option value="<%= style %>" <%= "selected" if block["style"] == style %>><%= style.titleize %></option>
+          <% end %>
+        </select>
+      </div>
+
+    <% when "image" %>
+      <% has_image = block["blob_id"].present? || block["image_url"].present? %>
+      <% picker_id = "block_#{block['id']}_file" %>
+      <div style="display: flex; gap: 8px; align-items: flex-start;">
+        <% if has_image %>
+          <% src = block["image_url"].presence || (block["blob_id"] && Rails.application.routes.url_helpers.rails_blob_path(ActiveStorage::Blob.find_by(id: block["blob_id"]), only_path: true) rescue nil) %>
+          <% if src %>
+            <img src="<%= src %>" alt="<%= block['alt'] %>" style="max-width: 80px; max-height: 60px; object-fit: contain; border: 1px solid var(--color-fog-dark); background: white;">
+          <% else %>
+            <div style="width: 80px; height: 60px; border: 1px dashed var(--color-fog-dark); display: flex; align-items: center; justify-content: center; font-size: 10px; color: var(--color-hills);">broken</div>
+          <% end %>
+        <% else %>
+          <div style="width: 80px; height: 60px; border: 1px dashed var(--color-fog-dark); display: flex; align-items: center; justify-content: center; font-size: 10px; color: var(--color-hills);">no image</div>
+        <% end %>
+        <div style="flex: 1; display: flex; flex-direction: column; gap: 4px;">
+          <label for="<%= picker_id %>"
+                 class="admin-btn"
+                 style="cursor: pointer; font-size: 11px; padding: 3px 8px; align-self: flex-start;">
+            <%= has_image ? "Replace image" : "Upload image" %>
+          </label>
+          <input id="<%= picker_id %>"
+                 type="file" name="file" accept="image/*"
+                 style="display: none;"
+                 data-controller="form-auto-submit" data-action="change->form-auto-submit#submit">
+          <input id="block_<%= block['id'] %>_alt" type="text" name="alt" value="<%= block['alt'] %>" placeholder="Alt text"
+                 class="email-builder__field" style="font-size: 12px; padding: 2px 4px;"
+                 data-controller="form-auto-submit" data-action="blur->form-auto-submit#submit">
+        </div>
+      </div>
+      <div style="display: flex; gap: 8px; margin-top: 4px; align-items: center;">
+        <label class="email-builder__label" style="margin: 0; font-size: 10px;" for="block_<%= block['id'] %>_max">Max px</label>
+        <input id="block_<%= block['id'] %>_max" type="number" name="max_width" value="<%= block['max_width'] || 600 %>"
+               class="email-builder__field" style="width: 70px; font-size: 12px; padding: 2px 4px;"
+               data-controller="form-auto-submit" data-action="blur->form-auto-submit#submit">
+        <label class="email-builder__label" style="margin: 0 0 0 8px; font-size: 10px;" for="block_<%= block['id'] %>_align">Align</label>
+        <select id="block_<%= block['id'] %>_align" name="align" class="email-builder__field" style="font-size: 12px; padding: 2px 4px; flex: 1;" data-controller="form-auto-submit" data-action="change->form-auto-submit#submit">
+          <% %w[left center right].each do |a| %>
+            <option value="<%= a %>" <%= "selected" if block["align"] == a %>><%= a.titleize %></option>
+          <% end %>
+        </select>
+      </div>
+
+    <% when "cta" %>
+      <div style="display: flex; gap: 6px; margin-bottom: 4px;">
+        <input id="block_<%= block['id'] %>_label" type="text" name="label" value="<%= block['label'] %>" placeholder="Button label"
+               class="email-builder__field" style="flex: 0 0 120px; font-size: 12px; padding: 2px 4px;"
+               data-controller="form-auto-submit" data-action="blur->form-auto-submit#submit">
+        <input id="block_<%= block['id'] %>_url" type="url" name="url" value="<%= block['url'] %>" placeholder="https://..."
+               class="email-builder__field" style="flex: 1; font-size: 12px; padding: 2px 4px;"
+               data-controller="form-auto-submit" data-action="blur->form-auto-submit#submit">
+      </div>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <label class="email-builder__label" style="margin: 0; font-size: 10px;" for="block_<%= block['id'] %>_style">Style</label>
+        <select id="block_<%= block['id'] %>_style" name="style" class="email-builder__field" style="font-size: 12px; padding: 2px 4px; flex: 1;" data-controller="form-auto-submit" data-action="change->form-auto-submit#submit">
+          <% %w[link button].each do |style| %>
+            <option value="<%= style %>" <%= "selected" if block["style"] == style %>><%= style.titleize %></option>
+          <% end %>
+        </select>
+      </div>
+
+    <% when "divider" %>
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <label class="email-builder__label" style="margin: 0; font-size: 10px;" for="block_<%= block['id'] %>_weight">Weight</label>
+        <select id="block_<%= block['id'] %>_weight" name="weight" class="email-builder__field" style="font-size: 12px; padding: 2px 4px; flex: 1;" data-controller="form-auto-submit" data-action="change->form-auto-submit#submit">
+          <% %w[thin thick].each do |w| %>
+            <option value="<%= w %>" <%= "selected" if block["weight"] == w %>><%= w.titleize %></option>
+          <% end %>
+        </select>
+      </div>
+    <% end %>
+  <% end %>
+</li>

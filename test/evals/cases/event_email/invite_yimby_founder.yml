@@ -1,59 +1,60 @@
+---
 name: invite_yimby_founder
 category: initial_invite
 email_type: initial_invite
 description: |
   YIMBY tech founder with strong housing positions gets invited to a housing policy event.
   Tests deep personalization from essays and memories.
-
 user_context:
   first_name: Mike
   full_name: Mike Chen
   email: mike@example.com
   membership_status: active
-  membership_status_context: "Active member since January 2026"
+  membership_status_context: Active member since January 2026
   city: San Francisco
   state: CA
-  event_name: "Bay Area Housing Summit"
-  event_date: "Saturday, March 22, 2026 at 6:00 PM"
-  event_location: "The Pearl, SF"
-  event_description: "An evening with housing leaders, builders, and policymakers discussing how to build 100,000 homes in the Bay Area."
+  event_name: Bay Area Housing Summit
+  event_date: Saturday, March 22, 2026 at 6:00 PM
+  event_location: The Pearl, SF
+  event_description: An evening with housing leaders, builders, and policymakers discussing how to build 100,000 homes in the Bay Area.
   rsvp_status: invited
   issue_positions:
-    - { issue: "housing", stance: "support", reasoning: "YIMBY, pro-density" }
-    - { issue: "public safety", stance: "support", reasoning: "want safe streets" }
+  - issue: housing
+    stance: support
+    reasoning: YIMBY, pro-density
+  - issue: public safety
+    stance: support
+    reasoning: want safe streets
   admired_politicians:
-    - { name: "Scott Wiener", reasons: "housing bills" }
+  - name: Scott Wiener
+    reasons: housing bills
   disliked_politicians:
-    - { name: "Dean Preston", reasons: "anti-housing" }
+  - name: Dean Preston
+    reasons: anti-housing
   memories:
-    - "[confident] Tried to build an ADU, got blocked by neighbors"
-    - "[confident] Works as a tech founder in SoMa"
-    - "[likely] Has two kids in SF public schools"
+  - "[confident] Tried to build an ADU, got blocked by neighbors"
+  - "[confident] Works as a tech founder in SoMa"
+  - "[likely] Has two kids in SF public schools"
   essays:
-    why_join: "I've been following Garry on Twitter and love what he's doing for housing in SF"
-    political_origin_story: "Got into housing politics after trying to build an ADU in my backyard"
-
+    why_join: I've been following Garry on Twitter and love what he's doing for housing in SF
+    political_origin_story: Got into housing politics after trying to build an ADU in my backyard
 expectations:
-  - type: body_contains
-    patterns:
-      - "Mike"
-      - "Garry"
-  - type: body_contains_any
-    patterns:
-      - "/housing/i"
-      - "/ADU/i"
-      - "/YIMBY/i"
-      - "/build/i"
-  - type: body_excludes
-    patterns:
-      - "Dear Mike"
-      - "I hope this"
-      - "Best regards"
-  - type: subject_not_empty
-  - type: body_word_count
-    min_words: 40
-    max_words: 150
-  - type: quality_check
-    criteria:
-      personalization_depth: 0.6
-      event_clarity: 0.6
+- type: body_contains_any
+  patterns:
+  - "/housing/i"
+  - "/ADU/i"
+  - "/YIMBY/i"
+  - "/build/i"
+- type: body_excludes
+  patterns:
+  - Dear Mike
+  - I hope this
+  - Best regards
+- type: subject_not_empty
+- type: body_word_count
+  min_words: 40
+  max_words: 150
+- type: quality_check
+  criteria:
+    personalization_depth: 0.6
+    event_clarity: 0.6

@@ -1,0 +1,11 @@
+<div class="admin-panel min-h-screen p-4 md:p-6">
+  <h1 style="font-family: 'Fraunces', serif; font-size: 22px; color: var(--color-earth);">
+    <%= @run.name %>
+  </h1>
+  <p style="font-size: 14px; color: var(--color-hills);">
+    Status: <%= @run.status %> · Created <%= time_ago_in_words(@run.created_at) %> ago
+  </p>
+  <p style="margin-top: 16px;">
+    <%= link_to "Edit blocks", builder_admin_generic_email_run_path(@run), class: "admin-btn admin-btn--primary" %>
+  </p>
+</div>

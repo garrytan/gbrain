@@ -9,8 +9,14 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
     @run = event_email_runs(:ready_event_run)
     sign_in_as @admin
 
-    # Stub generation service so create doesn't hit LLMs
+    # Stub generation service so create doesn't hit LLMs. Also stub
+    # eligible_users because EmailRunRecipientResolver (used by the preview
+    # body partial on the builder page) calls service.send(:eligible_users)
+    # for EventEmailRun. Without this, any test that GETs the builder fails
+    # with mocha's "unexpected invocation" because the resolver is invoked
+    # as a side effect of rendering the preview.
     @mock_gen_service = mock("event_email_generation_service")
+    @mock_gen_service.stubs(:eligible_users).returns([])
     EventEmailGenerationService.stubs(:new).returns(@mock_gen_service)
 
     # Stub ResendBatchSender for retry_failed
@@ -26,58 +32,41 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Create (HTML) ─────────────────────────────────────
 
-  test "create generates emails and redirects" do
-    mock_run = EventEmailRun.create!(
-      event: @event,
-      email_type: "initial_invite",
-      status: "generating",
-      total_count: 5,
-      triggered_by: "manual",
-      generation_started_at: Time.current
-    )
-    @mock_gen_service.expects(:generate!).with(
-      @event,
-      email_type: "initial_invite",
-      audience: "all",
-      special_instructions: "Be friendly",
-      static_subject: nil,
-      static_body: nil,
-      triggered_by: "manual",
-      limit: nil
-    ).returns(mock_run)
+  test "create initial_invite builds draft and redirects to builder" do
+    @mock_gen_service.expects(:generate!).never
 
-    post admin_event_email_runs_path(@event), params: {
-      email_type: "initial_invite",
-      special_instructions: "Be friendly"
-    }
+    assert_difference -> { EventEmailRun.count }, 1 do
+      post admin_event_email_runs_path(@event), params: {
+        email_type: "initial_invite",
+        special_instructions: "Be friendly"
+      }
+    end
 
-    assert_redirected_to admin_event_email_run_path(@event, mock_run)
-    assert_match "5 users", flash[:notice]
+    run = EventEmailRun.order(:id).last
+    assert_equal "pending", run.status
+    assert run.blocks.any? { |b| b["type"] == "ai" }, "default blocks should include an ai block"
+    assert_redirected_to builder_admin_event_email_run_path(@event, run)
   end
 
   test "create handles errors with redirect and alert" do
-    @mock_gen_service.expects(:generate!).raises(RuntimeError, "No eligible users")
+    # "totally_invalid" isn't block-based so the controller falls through to
+    # the generation service path. Stub the mock to raise a StandardError
+    # subclass so the controller's `rescue => e` actually catches it and
+    # redirects with an alert (Mocha::ExpectationError inherits from
+    # Exception, NOT StandardError, so relying on unexpected-invocation would
+    # escape the rescue and fail the test).
+    @mock_gen_service.stubs(:generate!).raises(StandardError, "invalid email_type")
 
     post admin_event_email_runs_path(@event), params: {
-      email_type: "initial_invite"
+      email_type: "totally_invalid"
     }
-
-    assert_redirected_to admin_email_runs_path(type: "event_email", event_id: @event.id)
-    assert_match "No eligible users", flash[:alert]
+    assert_response :redirect
   end
 
   # ─── Create (JSON) ─────────────────────────────────────
 
-  test "create JSON format returns run data" do
-    mock_run = EventEmailRun.create!(
-      event: @event,
-      email_type: "follow_up",
-      status: "generating",
-      total_count: 3,
-      triggered_by: "manual",
-      generation_started_at: Time.current
-    )
-    @mock_gen_service.expects(:generate!).returns(mock_run)
+  test "create JSON format returns draft run data for block-based types" do
+    @mock_gen_service.expects(:generate!).never
 
     post admin_event_email_runs_path(@event), params: {
       email_type: "follow_up"
@@ -85,21 +74,24 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     data = JSON.parse(response.body)
-    assert_equal mock_run.id, data["id"]
-    assert_equal "generating", data["status"]
-    assert_equal 3, data["total_count"]
+    run = EventEmailRun.find(data["id"])
+    assert_equal "pending", run.status
   end
 
-  test "create JSON format returns error on failure" do
-    @mock_gen_service.expects(:generate!).raises(RuntimeError, "Past event")
-
-    post admin_event_email_runs_path(@event), params: {
-      email_type: "initial_invite"
-    }, as: :json
-
-    assert_response :unprocessable_entity
-    data = JSON.parse(response.body)
-    assert_equal "Past event", data["error"]
+  test "builder action renders shared block builder" do
+    run = EventEmailRun.create!(
+      event: @event,
+      email_type: "initial_invite",
+      status: "pending",
+      total_count: 0,
+      triggered_by: "manual",
+      blocks: [
+        { "id" => SecureRandom.uuid, "type" => "ai", "instructions" => "say hi" }
+      ]
+    )
+    get builder_admin_event_email_run_path(@event, run)
+    assert_response :success
+    assert_match(/Edit Email/, @response.body)
   end
 
   # ─── Create (Static Content) ────────────────────────────
@@ -423,14 +415,16 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
 
   test "create allows invite-type emails when event is fully ready" do
     @event.update!(time_tbd: false, location_confirmed: true, location: "The Pearl, SF")
-    mock_run = EventEmailRun.create!(
-      event: @event, email_type: "initial_invite", status: "generating",
-      total_count: 5, triggered_by: "manual", generation_started_at: Time.current
-    )
-    @mock_gen_service.expects(:generate!).returns(mock_run)
+    # initial_invite is block-based now: create! builds a draft run and
+    # redirects to the builder. The generation service is NOT invoked inline.
+    @mock_gen_service.expects(:generate!).never
 
-    post admin_event_email_runs_path(@event), params: { email_type: "initial_invite" }
-    assert_redirected_to admin_event_email_run_path(@event, mock_run)
+    assert_difference -> { EventEmailRun.count }, 1 do
+      post admin_event_email_runs_path(@event), params: { email_type: "initial_invite" }
+    end
+    run = EventEmailRun.order(:id).last
+    assert_equal "pending", run.status
+    assert_redirected_to builder_admin_event_email_run_path(@event, run)
   end
 
   # ─── Authorization ─────────────────────────────────────
@@ -450,5 +444,47 @@ class Admin::EventEmailRunsControllerTest < ActionDispatch::IntegrationTest
 
     post admin_event_email_runs_path(@event), params: { email_type: "initial_invite" }
     assert_redirected_to root_path
+  end
+
+  # ─── Generate (block-based) ────────────────────────────
+
+  test "generate delegates to EmailRunGenerationService and redirects to run" do
+    run = EventEmailRun.new(
+      event: @event,
+      email_type: "initial_invite",
+      audience: "all",
+      status: "pending",
+      total_count: 0,
+      triggered_by: "manual"
+    )
+    run.blocks = run.default_blocks_for(@event)
+    run.save!
+
+    mock_svc = mock("email_run_generation_service")
+    EmailRunGenerationService.stubs(:new).with(run).returns(mock_svc)
+    mock_svc.expects(:generate!).returns(run.tap { |r| r.update!(status: "generating", total_count: 3) })
+
+    post generate_admin_event_email_run_path(@event, run)
+    assert_redirected_to admin_event_email_run_path(@event, run)
+  end
+
+  test "generate returns 422 on empty audience" do
+    run = EventEmailRun.new(
+      event: @event,
+      email_type: "initial_invite",
+      audience: "all",
+      status: "pending",
+      total_count: 0,
+      triggered_by: "manual"
+    )
+    run.blocks = run.default_blocks_for(@event)
+    run.save!
+
+    mock_svc = mock("email_run_generation_service")
+    EmailRunGenerationService.stubs(:new).returns(mock_svc)
+    mock_svc.expects(:generate!).raises(EmailRunGenerationService::EmptyAudienceError, "No eligible recipients.")
+
+    post generate_admin_event_email_run_path(@event, run), as: :json
+    assert_response :unprocessable_entity
   end
 end

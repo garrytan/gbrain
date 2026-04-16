@@ -1,41 +1,36 @@
+---
 name: followup_minimal_profile
 category: follow_up
 email_type: follow_up
 description: |
   User with minimal data who hasn't responded. Tests that follow-up is still
   natural without much to personalize on.
-
 user_context:
   first_name: Tom
   full_name: Tom Williams
   email: tom@example.com
   membership_status: active
-  membership_status_context: "Active member since January 2026"
+  membership_status_context: Active member since January 2026
   city: San Jose
   state: CA
-  event_name: "South Bay Community Meetup"
-  event_date: "Thursday, March 27, 2026 at 6:00 PM"
-  event_location: "San Pedro Square Market, San Jose"
-  event_description: "Casual meetup for South Bay members."
+  event_name: South Bay Community Meetup
+  event_date: Thursday, March 27, 2026 at 6:00 PM
+  event_location: San Pedro Square Market, San Jose
+  event_description: Casual meetup for South Bay members.
   rsvp_status: awaiting_reply
   issue_positions: []
   memories: []
   essays: {}
-
 expectations:
-  - type: body_contains
-    patterns:
-      - "Tom"
-      - "Garry"
-  - type: body_excludes
-    patterns:
-      - "/still waiting/i"
-      - "/haven't heard/i"
-      - "Dear Tom"
-  - type: subject_not_empty
-  - type: body_word_count
-    min_words: 20
-    max_words: 100
-  - type: quality_check
-    criteria:
-      no_ai_tells: 0.6
+- type: body_excludes
+  patterns:
+  - "/still waiting/i"
+  - "/haven't heard/i"
+  - Dear Tom
+- type: subject_not_empty
+- type: body_word_count
+  min_words: 20
+  max_words: 100
+- type: quality_check
+  criteria:
+    no_ai_tells: 0.6

@@ -1,0 +1,10 @@
+<%# Frame-only response used by auto-refresh polling. Re-wraps the recipient
+    list partial in the turbo-frame tag so Turbo can slot it into place. %>
+<%= turbo_frame_tag "generic_recipient_list",
+      data: {
+        controller: (@run.status == "generating" ? "auto-refresh" : nil),
+        "auto-refresh-interval-value": 3000,
+        "auto-refresh-url-value": review_admin_generic_email_run_path(@run, only: "list")
+      }.compact do %>
+  <%= render partial: "admin/generic_email_runs/recipient_list", locals: { run: @run, user_emails: @user_emails } %>
+<% end %>

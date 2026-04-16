@@ -1,0 +1,42 @@
+<%# Locals: run
+    Wrapped in turbo_frame_tag "generic_run_header" so per-email actions can
+    emit a turbo_stream that replaces this frame with updated counts — no JS,
+    no full page reload. %>
+<%= turbo_frame_tag "generic_run_header" do %>
+  <header style="display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; background: white; border-bottom: 1px solid var(--color-fog-dark);">
+    <div>
+      <h1 style="font-family: 'Fraunces', serif; font-size: 20px; color: var(--color-earth); margin: 0;">
+        <%= run.name %>
+      </h1>
+      <p style="font-size: 13px; color: var(--color-hills); margin: 4px 0 0;">
+        Generic Email Run ·
+        <%= run.status.humanize %> ·
+        <%= run.generated_count %>/<%= run.total_count %> generated ·
+        <%= run.approved_count %> approved ·
+        <%= run.sent_count %> sent ·
+        <%= run.skipped_count %> skipped
+      </p>
+    </div>
+
+    <div style="display: flex; gap: 8px;">
+      <%= link_to "Edit blocks", builder_admin_generic_email_run_path(run),
+            class: "admin-btn", data: { turbo_frame: "_top" } %>
+
+      <%= button_to "Approve All", approve_all_admin_generic_email_run_path(run),
+            method: :post, class: "admin-btn",
+            data: { turbo_confirm: "Approve all generated emails?" } %>
+
+      <%= button_to "Regenerate All", regenerate_admin_generic_email_run_path(run),
+            method: :post, class: "admin-btn",
+            data: { turbo_confirm: "Regenerate all #{run.total_count} emails?" } %>
+
+      <%= button_to "Send All Queued (#{run.approved_count})",
+            send_queued_admin_generic_email_run_path(run),
+            method: :post,
+            class: "admin-btn admin-btn--primary",
+            disabled: run.approved_count.to_i == 0,
+            data: { turbo_confirm: "Send #{run.approved_count} approved emails now?" },
+            style: "background: var(--color-bridge); color: white;" %>
+    </div>
+  </header>
+<% end %>

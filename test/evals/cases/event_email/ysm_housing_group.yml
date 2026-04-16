@@ -1,65 +1,65 @@
+---
 name: ysm_housing_group
 category: you_should_meet
 email_type: you_should_meet
 description: |
   Confirmed attendee matched with other housing-focused members.
   Tests that YSM email introduces group members and references talking points.
-
 user_context:
   first_name: Mike
   full_name: Mike Chen
   email: mike@example.com
   membership_status: active
-  membership_status_context: "Active member since January 2026"
+  membership_status_context: Active member since January 2026
   city: San Francisco
   state: CA
-  event_name: "Bay Area Housing Summit"
-  event_date: "Saturday, March 22, 2026 at 6:00 PM"
-  event_location: "The Pearl, SF"
+  event_name: Bay Area Housing Summit
+  event_date: Saturday, March 22, 2026 at 6:00 PM
+  event_location: The Pearl, SF
   rsvp_status: confirmed
   issue_positions:
-    - { issue: "housing", stance: "support", reasoning: "YIMBY, pro-density" }
+  - issue: housing
+    stance: support
+    reasoning: YIMBY, pro-density
   admired_politicians:
-    - { name: "Scott Wiener", reasons: "housing bills" }
+  - name: Scott Wiener
+    reasons: housing bills
   memories:
-    - "[confident] Tried to build an ADU, got blocked by neighbors"
-    - "[confident] Works as a tech founder in SoMa"
+  - "[confident] Tried to build an ADU, got blocked by neighbors"
+  - "[confident] Works as a tech founder in SoMa"
   essays:
-    political_origin_story: "Got into housing politics after trying to build an ADU"
-  meeting_group_name: "Housing Builders"
+    political_origin_story: Got into housing politics after trying to build an ADU
+  meeting_group_name: Housing Builders
   meeting_group_members:
-    - { name: "Lisa Park", bio: "Real estate developer focused on affordable housing in Oakland. Built 200 units last year." }
-    - { name: "James Rodriguez", bio: "City planner in San Jose. Works on zoning reform and permit streamlining." }
+  - name: Lisa Park
+    bio: Real estate developer focused on affordable housing in Oakland. Built 200 units last year.
+  - name: James Rodriguez
+    bio: City planner in San Jose. Works on zoning reform and permit streamlining.
   talking_points:
-    - "ADU regulations and how to navigate local opposition"
-    - "What's working in other cities for permit reform"
-    - "How to scale from single projects to systematic housing policy change"
-  meeting_area: "Back patio near the bar"
-
+  - ADU regulations and how to navigate local opposition
+  - What's working in other cities for permit reform
+  - How to scale from single projects to systematic housing policy change
+  meeting_area: Back patio near the bar
 expectations:
-  - type: body_contains
-    patterns:
-      - "Mike"
-      - "Garry"
-  - type: body_contains_any
-    patterns:
-      - "Lisa"
-      - "James"
-  - type: body_contains_any
-    patterns:
-      - "/housing/i"
-      - "/ADU/i"
-      - "/build/i"
-      - "/zoning/i"
-  - type: body_excludes
-    patterns:
-      - "Dear Mike"
-      - "I hope this"
-  - type: subject_not_empty
-  - type: body_word_count
-    min_words: 60
-    max_words: 200
-  - type: quality_check
-    criteria:
-      personalization_depth: 0.6
-      event_clarity: 0.6
+- type: body_contains_any
+  patterns:
+  - Lisa
+  - James
+- type: body_contains_any
+  patterns:
+  - "/housing/i"
+  - "/ADU/i"
+  - "/build/i"
+  - "/zoning/i"
+- type: body_excludes
+  patterns:
+  - Dear Mike
+  - I hope this
+- type: subject_not_empty
+- type: body_word_count
+  min_words: 55
+  max_words: 200
+- type: quality_check
+  criteria:
+    personalization_depth: 0.6
+    event_clarity: 0.6

@@ -1,0 +1,165 @@
+<%# Two-column block builder shell. Reused by both EventEmailRun and
+    GenericEmailRun. Caller must set @runnable and @generate_path. %>
+<% runnable ||= @runnable %>
+<% generate_path = local_assigns[:generate_path] || @generate_path %>
+
+<div class="email-builder admin-panel"
+     data-controller="email-builder"
+     data-email-builder-confirm-threshold-value="50">
+  <header class="email-builder__header" style="display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 24px; border-bottom: 1px solid var(--color-fog-dark);">
+    <div>
+      <h1 style="font-family: 'Fraunces', serif; font-size: 24px; line-height: 28px; color: var(--color-earth); margin: 0;">
+        Edit Email — <%= runnable.respond_to?(:name) && runnable.name.present? ? runnable.name : runnable.email_type.to_s.titleize %>
+      </h1>
+      <p style="font-size: 13px; color: var(--color-hills); margin: 4px 0 0;">
+        <%= runnable.class.name.underscore.humanize %> · status: <%= runnable.status %>
+      </p>
+    </div>
+    <div style="display: flex; align-items: center; gap: 12px;">
+      <span id="email-builder-saved-indicator" data-email-builder-target="savedIndicator" style="font-size: 13px; color: var(--color-hills);">
+        Saved
+      </span>
+      <% if generate_path %>
+        <%= button_to "Generate", generate_path,
+              method: :post,
+              form: { data: { email_builder_target: "generateForm", action: "submit->email-builder#confirmGenerate" } },
+              class: "admin-btn admin-btn--primary",
+              style: "background: var(--color-bridge); color: white; padding: 10px 24px; font-size: 14px; border-radius: 2px; min-height: 44px;",
+              data: { email_builder_target: "generateButton" } %>
+      <% end %>
+    </div>
+  </header>
+
+  <%= render partial: "admin/email_blocks/flash", locals: { message: "", kind: "info" } %>
+
+  <div class="email-builder__columns" style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; padding: 24px; align-items: start;">
+    <section class="email-builder__edit-pane" aria-labelledby="email-builder-edit-heading">
+      <h2 id="email-builder-edit-heading" style="font-family: 'Fraunces', serif; font-size: 18px; color: var(--color-earth); margin: 0 0 16px;">Blocks</h2>
+      <%= render partial: "admin/email_blocks/list", locals: { runnable: runnable } %>
+      <%= render partial: "admin/email_blocks/add_menu", locals: { runnable: runnable } %>
+    </section>
+
+    <aside class="email-builder__preview-pane" aria-labelledby="email-builder-preview-heading">
+      <h2 id="email-builder-preview-heading" style="font-family: 'Fraunces', serif; font-size: 18px; color: var(--color-earth); margin: 0 0 16px;">Preview</h2>
+      <%= render partial: "admin/email_blocks/preview", locals: { runnable: runnable } %>
+    </aside>
+  </div>
+</div>
+
+<style>
+  .email-builder__block-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+  }
+  .email-builder__block {
+    position: relative;
+    padding: 16px 16px 16px 28px;
+    background: white;
+  }
+  .email-builder__block::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 0; bottom: 0;
+    width: 3px;
+    background: var(--color-fog-dark);
+  }
+  .email-builder__block--ai::before { background: var(--color-bridge); }
+  .email-builder__block--image::before { background: var(--color-water); }
+  .email-builder__block--cta::before { background: var(--color-earth); }
+  .email-builder__block--divider::before { background: var(--color-fog-dark); }
+  .email-builder__block-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+  .email-builder__icon-btn {
+    min-width: 44px;
+    min-height: 44px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--color-earth);
+    cursor: pointer;
+    border-radius: 2px;
+    font-size: 14px;
+  }
+  .email-builder__icon-btn:hover { border-color: var(--color-fog-dark); }
+  .email-builder__add-menu {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 24px;
+    padding-top: 16px;
+    border-top: 1px solid var(--color-fog-dark);
+  }
+  .email-builder__add-pill {
+    border: 1px solid var(--color-fog-dark);
+    background: white;
+    color: var(--color-earth);
+    border-radius: 999px;
+    padding: 8px 16px;
+    font-size: 14px;
+    cursor: pointer;
+    min-height: 44px;
+  }
+  .email-builder__add-pill:hover { border-color: var(--color-bridge); color: var(--color-bridge); }
+  .email-builder__field {
+    width: 100%;
+    padding: 8px;
+    border: 1px solid var(--color-fog-dark);
+    border-radius: 2px;
+    background: white;
+    font-size: 14px;
+    font-family: inherit;
+  }
+  .email-builder__label {
+    display: block;
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--color-hills);
+    margin-bottom: 4px;
+  }
+  .email-builder__preview-body {
+    background: white;
+    border: 1px solid var(--color-fog-dark);
+    padding: 24px;
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--color-earth);
+  }
+  .email-builder__ai-placeholder {
+    background: var(--color-fog);
+    border: 1.5px dashed var(--color-bridge);
+    padding: 24px;
+    border-radius: 2px;
+    margin: 16px 0;
+  }
+  .email-builder__ai-placeholder-label {
+    font-size: 13px;
+    line-height: 16px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--color-bridge);
+    font-weight: 500;
+  }
+  .email-builder__ai-placeholder-sub {
+    font-size: 12px;
+    line-height: 16px;
+    color: var(--color-hills);
+    margin: 4px 0 12px;
+  }
+  .email-builder__ai-placeholder-body {
+    font-style: italic;
+    font-size: 14px;
+    line-height: 22px;
+    color: var(--color-hills);
+  }
+  @media (max-width: 1023px) {
+    .email-builder__columns { grid-template-columns: 1fr !important; }
+  }
+</style>
