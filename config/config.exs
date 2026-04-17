@@ -59,6 +59,11 @@ config :logger, :default_formatter,
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
 
+# Stripe billing
+config :gstack, :stripe,
+  secret_key: System.get_env("STRIPE_SECRET_KEY", ""),
+  publishable_key: System.get_env("STRIPE_PUBLISHABLE_KEY", "")
+
 # OAuth providers
 config :gstack, :oauth,
   google: [

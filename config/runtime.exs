@@ -40,6 +40,11 @@ if config_env() != :test do
     ]
 end
 
+# Stripe
+config :gstack, :stripe,
+  secret_key: System.get_env("STRIPE_SECRET_KEY", ""),
+  publishable_key: System.get_env("STRIPE_PUBLISHABLE_KEY", "")
+
 # OAuth — always read from env so dev can override too
 config :gstack, :oauth,
   google: [

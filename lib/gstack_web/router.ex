@@ -28,6 +28,10 @@ defmodule GStackWeb.Router do
     get "/auth/google", OAuthController, :google
     get "/auth/google/callback", OAuthController, :google_callback
 
+    # Stripe Checkout — create session + success page.
+    post "/checkout", CheckoutController, :create
+    get "/checkout/success", CheckoutController, :success
+
     # Session-mutating actions.
     post "/begin", BrainController, :begin
     delete "/session", BrainController, :sign_out

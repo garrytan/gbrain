@@ -51,16 +51,24 @@ defmodule GStackWeb.SetupLiveTest do
       assert html =~ "ability=people_notes"
     end
 
-    test "first connect step is active, later steps are pending", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/abilities/signal_detection/setup")
+    test "does not show brain picker when connections are pending", %{conn: conn} do
+      {:ok, _view, html} = live(conn, ~p"/abilities/people_notes/setup")
 
-      assert html =~ "btn btn-primary"
-      assert html =~ "opacity-40"
+      refute html =~ "Starter"
+      refute html =~ "$169"
+    end
+
+    test "zero-channel ability shows brain picker immediately", %{conn: conn} do
+      {:ok, _view, html} = live(conn, ~p"/abilities/ask_anything/setup")
+
+      assert html =~ "Pick a brain"
+      assert html =~ "Starter"
+      assert html =~ "$169"
     end
   end
 
   describe "GET /abilities/:slug/setup — with a logged-in user" do
-    test "shows Google as connected when user has a Google OAuth identity", %{conn: conn} do
+    setup do
       {:ok, user} =
         Accounts.find_or_create_from_oauth(
           :google,
@@ -68,33 +76,30 @@ defmodule GStackWeb.SetupLiveTest do
           %{access_token: "tok", refresh_token: "ref", expires_in: 3600}
         )
 
-      conn =
-        conn
-        |> Plug.Test.init_test_session(%{"user_id" => user.id})
+      %{user: user}
+    end
 
+    test "shows Google as connected and reveals brain picker", %{conn: conn, user: user} do
+      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
       {:ok, _view, html} = live(conn, ~p"/abilities/people_notes/setup")
 
       assert html =~ "Connected"
       assert html =~ "✓"
       assert html =~ "brad@example.com"
+      # Brain picker should be visible since Google covers all people_notes channels
+      assert html =~ "Starter"
+      assert html =~ "Pro"
     end
 
-    test "shows next step as active after Google is connected", %{conn: conn} do
-      {:ok, user} =
-        Accounts.find_or_create_from_oauth(
-          :google,
-          %{email: "brad@example.com", name: "Brad", picture: nil},
-          %{access_token: "tok", refresh_token: "ref", expires_in: 3600}
-        )
+    test "selecting a brain shows the checkout button", %{conn: conn, user: user} do
+      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      {:ok, view, _html} = live(conn, ~p"/abilities/people_notes/setup")
 
-      conn =
-        conn
-        |> Plug.Test.init_test_session(%{"user_id" => user.id})
+      html = view |> element("button", "Starter") |> render_click()
 
-      {:ok, _view, html} = live(conn, ~p"/abilities/people_notes/setup")
-
-      # Google step is done, "Pick a brain" should not be dimmed
-      refute html =~ ~s(Sign in to Google</a>)
+      assert html =~ "Check out"
+      assert html =~ ~s(name="brain" value="starter")
+      assert html =~ "$169/mo"
     end
   end
 end

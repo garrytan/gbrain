@@ -13,7 +13,7 @@ defmodule GStackWeb.SetupLive do
 
   use GStackWeb, :live_view
 
-  alias GStack.{Abilities, Accounts, Channels}
+  alias GStack.{Abilities, Accounts, Brains, Channels}
 
   @impl true
   def mount(%{"slug" => slug}, session, socket) do
@@ -38,7 +38,10 @@ defmodule GStackWeb.SetupLive do
         connected =
           if user, do: Accounts.connected_providers(user.id), else: MapSet.new()
 
+        all_connected? = all_providers_connected?(provider_groups, connected)
+
         steps = build_steps(ability, provider_groups, connected)
+        brains = Brains.all()
 
         {:ok,
          socket
@@ -46,8 +49,17 @@ defmodule GStackWeb.SetupLive do
          |> assign(:required, required)
          |> assign(:steps, steps)
          |> assign(:user, user)
+         |> assign(:brains, brains)
+         |> assign(:all_connected?, all_connected?)
+         |> assign(:selected_brain, nil)
          |> assign(:page_title, "Set up #{ability.title}")}
     end
+  end
+
+  @impl true
+  def handle_event("select_brain", %{"brain" => brain_id}, socket) do
+    brain = Brains.get(brain_id)
+    {:noreply, assign(socket, :selected_brain, brain)}
   end
 
   @impl true
@@ -84,10 +96,19 @@ defmodule GStackWeb.SetupLive do
         <ol class="mt-12 space-y-8 rise rise-2">
           <.step :for={step <- @steps} {step} />
         </ol>
+
+        <.brain_picker
+          :if={@all_connected?}
+          brains={@brains}
+          selected={@selected_brain}
+          ability={@ability}
+        />
       </main>
     </div>
     """
   end
+
+  # ── Step component ────────────────────────────────────────────────
 
   attr :number, :integer, required: true
   attr :title, :string, required: true
@@ -134,6 +155,71 @@ defmodule GStackWeb.SetupLive do
     """
   end
 
+  # ── Brain picker ──────────────────────────────────────────────────
+
+  attr :brains, :list, required: true
+  attr :selected, :any, required: true
+  attr :ability, :map, required: true
+
+  defp brain_picker(assigns) do
+    ~H"""
+    <section class="mt-12 rise rise-3">
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60 mb-6">
+        Pick a brain
+      </p>
+      <div class="grid gap-4 md:grid-cols-2">
+        <button
+          :for={brain <- @brains}
+          phx-click="select_brain"
+          phx-value-brain={brain.id}
+          class={[
+            "text-left p-5 rounded-xl border-2 transition-all",
+            if(@selected && @selected.id == brain.id,
+              do: "border-primary bg-primary/5",
+              else: "border-base-300/60 hover:border-base-content/30"
+            )
+          ]}
+        >
+          <p class="display text-xl">{brain.title}</p>
+          <p class="text-sm text-base-content/60 mt-1">{brain.tagline}</p>
+          <div class="flex items-baseline gap-1 mt-3">
+            <span class="display text-2xl">${brain.price_dollars}</span>
+            <span class="text-sm text-base-content/50">/mo</span>
+          </div>
+          <div class="mt-2 flex gap-3 text-xs text-base-content/50">
+            <span>{brain.machine_ram_gb} GB RAM</span>
+            <span>·</span>
+            <span>{format_tokens(brain.claude_tokens_monthly)} Claude tokens</span>
+          </div>
+        </button>
+      </div>
+
+      <form
+        :if={@selected}
+        action={~p"/checkout"}
+        method="post"
+        class="mt-6 rise rise-1"
+      >
+        <input type="hidden" name="_csrf_token" value={Phoenix.Controller.get_csrf_token()} />
+        <input type="hidden" name="brain" value={@selected.id} />
+        <input type="hidden" name="ability" value={@ability.id} />
+        <button type="submit" class="btn btn-primary rounded-full h-12 px-7">
+          Check out <span class="display-italic ml-1">→</span>
+        </button>
+        <p class="mt-3 text-sm text-base-content/50">
+          ${@selected.price_dollars}/mo · Cancel or pause any time.
+        </p>
+      </form>
+    </section>
+    """
+  end
+
+  defp format_tokens(n) when n >= 1_000_000, do: "#{div(n, 1_000_000)}M"
+  defp format_tokens(n) when n >= 1_000, do: "#{div(n, 1_000)}K"
+  defp format_tokens(n), do: Integer.to_string(n)
+
+  # ── Step styling helpers ──────────────────────────────────────────
+
   defp step_number_class(:done), do: "text-accent"
   defp step_number_class(:active), do: "text-primary"
   defp step_number_class(:pending), do: "text-base-content/30"
@@ -165,7 +251,7 @@ defmodule GStackWeb.SetupLive do
 
     brain_step = %{
       title: "Pick a brain",
-      description: "Choose a brain tier. Starts at $169/mo — pause or cancel any time.",
+      description: "Choose a tier below.",
       cta: nil,
       href: nil,
       done?: false
@@ -202,6 +288,13 @@ defmodule GStackWeb.SetupLive do
     |> Enum.with_index(1)
     |> Enum.map(fn {step, i} -> %{step | number: i} end)
   end
+
+  defp all_providers_connected?(provider_groups, connected) do
+    provider_groups
+    |> Enum.all?(fn {provider, _} -> MapSet.member?(connected, provider_key(provider)) end)
+  end
+
+  # ── Session reading ───────────────────────────────────────────────
 
   # ── Provider helpers ──────────────────────────────────────────────
 
