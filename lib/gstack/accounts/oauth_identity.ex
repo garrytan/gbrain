@@ -1,0 +1,25 @@
+defmodule GStack.Accounts.OAuthIdentity do
+  use Ecto.Schema
+  import Ecto.Changeset
+
+  schema "oauth_identities" do
+    field :provider, :string
+    field :uid, :string
+    field :email, :string
+
+    field :access_token, GStack.Encrypted.Binary
+    field :refresh_token, GStack.Encrypted.Binary
+    field :token_expires_at, :utc_datetime_usec
+
+    belongs_to :user, GStack.Accounts.User
+
+    timestamps(type: :utc_datetime_usec)
+  end
+
+  def changeset(identity, attrs) do
+    identity
+    |> cast(attrs, [:provider, :uid, :email, :access_token, :refresh_token, :token_expires_at, :user_id])
+    |> validate_required([:provider, :uid, :user_id])
+    |> unique_constraint([:provider, :uid])
+  end
+end

@@ -1,0 +1,100 @@
+defmodule GStackWeb.SetupLiveTest do
+  use GStackWeb.ConnCase, async: true
+
+  import Phoenix.LiveViewTest
+
+  alias GStack.Accounts
+
+  describe "GET /abilities/:slug/setup — anonymous" do
+    test "renders the setup steps for an ability with required channels", %{conn: conn} do
+      {:ok, _view, html} = live(conn, ~p"/abilities/people_notes/setup")
+
+      assert html =~ "Setting up"
+      assert html =~ "Keep notes on everyone you talk to"
+      assert html =~ "Sign in to Google"
+      assert html =~ "Connects Gmail, Google Calendar"
+      assert html =~ "Pick a brain"
+      assert html =~ "Check out"
+    end
+
+    test "renders steps for a multi-provider ability", %{conn: conn} do
+      {:ok, _view, html} = live(conn, ~p"/abilities/signal_detection/setup")
+
+      assert html =~ "Sign in to Google"
+      assert html =~ "Sign in to Slack"
+    end
+
+    test "zero-channel ability skips connect steps", %{conn: conn} do
+      {:ok, _view, html} = live(conn, ~p"/abilities/ask_anything/setup")
+
+      refute html =~ "Sign in to"
+      assert html =~ "Pick a brain"
+      assert html =~ "Check out"
+    end
+
+    test "redirects to / on unknown ability", %{conn: conn} do
+      assert {:error, {:redirect, %{to: "/", flash: %{"error" => "Not found."}}}} =
+               live(conn, ~p"/abilities/not-a-thing/setup")
+    end
+
+    test "back link points to the ability page", %{conn: conn} do
+      {:ok, _view, html} = live(conn, ~p"/abilities/people_notes/setup")
+
+      assert html =~ ~s(href="/abilities/people_notes")
+      assert html =~ "← Back"
+    end
+
+    test "Google sign-in button links to /auth/google with ability param", %{conn: conn} do
+      {:ok, _view, html} = live(conn, ~p"/abilities/people_notes/setup")
+
+      assert html =~ ~s(href="/auth/google?)
+      assert html =~ "ability=people_notes"
+    end
+
+    test "first connect step is active, later steps are pending", %{conn: conn} do
+      {:ok, _view, html} = live(conn, ~p"/abilities/signal_detection/setup")
+
+      assert html =~ "btn btn-primary"
+      assert html =~ "opacity-40"
+    end
+  end
+
+  describe "GET /abilities/:slug/setup — with a logged-in user" do
+    test "shows Google as connected when user has a Google OAuth identity", %{conn: conn} do
+      {:ok, user} =
+        Accounts.find_or_create_from_oauth(
+          :google,
+          %{email: "brad@example.com", name: "Brad", picture: nil},
+          %{access_token: "tok", refresh_token: "ref", expires_in: 3600}
+        )
+
+      conn =
+        conn
+        |> Plug.Test.init_test_session(%{"user_id" => user.id})
+
+      {:ok, _view, html} = live(conn, ~p"/abilities/people_notes/setup")
+
+      assert html =~ "Connected"
+      assert html =~ "✓"
+      assert html =~ "brad@example.com"
+    end
+
+    test "shows next step as active after Google is connected", %{conn: conn} do
+      {:ok, user} =
+        Accounts.find_or_create_from_oauth(
+          :google,
+          %{email: "brad@example.com", name: "Brad", picture: nil},
+          %{access_token: "tok", refresh_token: "ref", expires_in: 3600}
+        )
+
+      conn =
+        conn
+        |> Plug.Test.init_test_session(%{"user_id" => user.id})
+
+      {:ok, _view, html} = live(conn, ~p"/abilities/people_notes/setup")
+
+      # Google step is done, "Pick a brain" should not be dimmed
+      refute html =~ ~s(Sign in to Google</a>)
+    end
+  end
+end

@@ -1,0 +1,107 @@
+defmodule GStack.OAuth.Google do
+  @moduledoc """
+  Google OAuth 2.0 flow: authorization URL, code-for-token exchange,
+  and profile fetch. Uses `Req` for HTTP — no OAuth library needed.
+
+  Scopes requested in one consent screen:
+    - openid, email, profile (identity)
+    - gmail.readonly (Gmail channel)
+    - calendar.readonly (Calendar channel)
+
+  All functions are pure (config in, result out) so they're easy to test
+  and to swap for a mock in controller tests.
+  """
+
+  @authorize_url "https://accounts.google.com/o/oauth2/v2/auth"
+  @token_url "https://oauth2.googleapis.com/token"
+  @userinfo_url "https://www.googleapis.com/oauth2/v3/userinfo"
+
+  @doc """
+  Build the Google authorization URL the user's browser should redirect to.
+
+  Options:
+    - `:state` — opaque string for CSRF protection (required)
+    - `:redirect_uri` — the callback URL (required)
+  """
+  @spec authorize_url(keyword()) :: String.t()
+  def authorize_url(opts) do
+    config = config()
+
+    params = %{
+      client_id: config[:client_id],
+      redirect_uri: Keyword.fetch!(opts, :redirect_uri),
+      response_type: "code",
+      scope: Enum.join(config[:scopes], " "),
+      state: Keyword.fetch!(opts, :state),
+      access_type: "offline",
+      prompt: "consent"
+    }
+
+    "#{@authorize_url}?#{URI.encode_query(params)}"
+  end
+
+  @doc """
+  Exchange an authorization code for tokens.
+
+  Returns `{:ok, %{access_token, refresh_token, expires_in}}` or
+  `{:error, reason}`.
+  """
+  @spec exchange_code(String.t(), String.t()) ::
+          {:ok, map()} | {:error, term()}
+  def exchange_code(code, redirect_uri) do
+    config = config()
+
+    body = %{
+      code: code,
+      client_id: config[:client_id],
+      client_secret: config[:client_secret],
+      redirect_uri: redirect_uri,
+      grant_type: "authorization_code"
+    }
+
+    case Req.post(@token_url, form: body) do
+      {:ok, %{status: 200, body: %{"access_token" => _} = resp}} ->
+        {:ok,
+         %{
+           access_token: resp["access_token"],
+           refresh_token: resp["refresh_token"],
+           expires_in: resp["expires_in"]
+         }}
+
+      {:ok, %{body: body}} ->
+        {:error, body["error_description"] || body["error"] || "token exchange failed"}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
+  Fetch the user's profile (email, name, picture) using an access token.
+
+  Returns `{:ok, %{email, name, picture}}` or `{:error, reason}`.
+  """
+  @spec fetch_profile(String.t()) :: {:ok, map()} | {:error, term()}
+  def fetch_profile(access_token) do
+    case Req.get(@userinfo_url, headers: [{"authorization", "Bearer #{access_token}"}]) do
+      {:ok, %{status: 200, body: body}} ->
+        {:ok,
+         %{
+           email: body["email"],
+           name: body["name"],
+           picture: body["picture"]
+         }}
+
+      {:ok, %{status: status, body: body}} ->
+        {:error, "Google userinfo returned #{status}: #{inspect(body)}"}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp config do
+    Application.get_env(:gstack, :oauth)[:google] ||
+      raise "Missing :gstack, :oauth, :google config"
+  end
+end
