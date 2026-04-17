@@ -1,0 +1,443 @@
+/* GStack — warm editorial design system.
+   Inspired by thoughtful book design rather than generic SaaS. */
+
+@import "tailwindcss" source(none);
+@source "../css";
+@source "../js";
+@source "../../lib/gstack_web";
+
+@plugin "../vendor/heroicons";
+
+@plugin "../vendor/daisyui" {
+  themes: false;
+}
+
+/* Primary theme: "paper" — cream/ink/terracotta/sage. Serif-forward, warm. */
+@plugin "../vendor/daisyui-theme" {
+  name: "paper";
+  default: true;
+  prefersdark: false;
+  color-scheme: "light";
+
+  /* Cream paper stock */
+  --color-base-100: oklch(96.5% 0.018 80);
+  --color-base-200: oklch(93% 0.022 78);
+  --color-base-300: oklch(87% 0.028 76);
+  --color-base-content: oklch(22% 0.018 50);
+
+  /* Terracotta — the voice of the product */
+  --color-primary: oklch(58% 0.155 38);
+  --color-primary-content: oklch(97% 0.022 80);
+
+  /* Deep ink for strong statements */
+  --color-secondary: oklch(26% 0.020 55);
+  --color-secondary-content: oklch(97% 0.022 80);
+
+  /* Sage accent for positive / ready states */
+  --color-accent: oklch(58% 0.072 155);
+  --color-accent-content: oklch(97% 0.022 80);
+
+  --color-neutral: oklch(35% 0.015 60);
+  --color-neutral-content: oklch(96% 0.018 80);
+
+  --color-info: oklch(55% 0.090 220);
+  --color-info-content: oklch(97% 0.022 80);
+  --color-success: oklch(58% 0.072 155);
+  --color-success-content: oklch(97% 0.022 80);
+  --color-warning: oklch(68% 0.155 68);
+  --color-warning-content: oklch(22% 0.018 50);
+  --color-error: oklch(52% 0.200 28);
+  --color-error-content: oklch(97% 0.022 80);
+
+  --radius-selector: 0.125rem;
+  --radius-field: 0.375rem;
+  --radius-box: 0.75rem;
+  --size-selector: 0.21875rem;
+  --size-field: 0.21875rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+/* Dark companion: "ink" — for night reading. Deep ink with warm highlights. */
+@plugin "../vendor/daisyui-theme" {
+  name: "ink";
+  default: false;
+  prefersdark: true;
+  color-scheme: "dark";
+
+  --color-base-100: oklch(18% 0.012 55);
+  --color-base-200: oklch(22% 0.014 55);
+  --color-base-300: oklch(26% 0.016 55);
+  --color-base-content: oklch(93% 0.022 78);
+
+  --color-primary: oklch(68% 0.150 42);
+  --color-primary-content: oklch(16% 0.012 55);
+
+  --color-secondary: oklch(93% 0.022 78);
+  --color-secondary-content: oklch(18% 0.012 55);
+
+  --color-accent: oklch(68% 0.080 155);
+  --color-accent-content: oklch(16% 0.012 55);
+
+  --color-neutral: oklch(85% 0.018 78);
+  --color-neutral-content: oklch(18% 0.012 55);
+
+  --color-info: oklch(70% 0.100 220);
+  --color-info-content: oklch(16% 0.012 55);
+  --color-success: oklch(68% 0.080 155);
+  --color-success-content: oklch(16% 0.012 55);
+  --color-warning: oklch(75% 0.150 68);
+  --color-warning-content: oklch(16% 0.012 55);
+  --color-error: oklch(65% 0.200 28);
+  --color-error-content: oklch(16% 0.012 55);
+
+  --radius-selector: 0.125rem;
+  --radius-field: 0.375rem;
+  --radius-box: 0.75rem;
+  --size-selector: 0.21875rem;
+  --size-field: 0.21875rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+@custom-variant phx-click-loading (.phx-click-loading&, .phx-click-loading &);
+@custom-variant phx-submit-loading (.phx-submit-loading&, .phx-submit-loading &);
+@custom-variant phx-change-loading (.phx-change-loading&, .phx-change-loading &);
+
+@custom-variant dark (&:where([data-theme=ink], [data-theme=ink] *));
+
+[data-phx-session], [data-phx-teleported-src] { display: contents }
+
+/* ------------------------------------------------------------------
+   Typography — Fraunces for display, Instrument Sans for body.
+   Both loaded from Google Fonts in root.html.heex.
+   ------------------------------------------------------------------ */
+
+:root {
+  --font-display: "Fraunces", "Iowan Old Style", Georgia, serif;
+  --font-body: "Instrument Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
+
+  --text-ink: oklch(22% 0.018 50);
+  --text-ink-soft: oklch(35% 0.020 52);
+  --text-cream: oklch(96.5% 0.018 80);
+  --accent-terracotta: oklch(58% 0.155 38);
+  --accent-sage: oklch(58% 0.072 155);
+}
+
+html, body {
+  font-family: var(--font-body);
+  font-feature-settings: "ss01", "cv11";
+}
+
+h1, h2, h3, h4, h5, h6,
+.display {
+  font-family: var(--font-display);
+  font-variation-settings: "opsz" 144, "SOFT" 30, "WONK" 0;
+  letter-spacing: -0.02em;
+}
+
+.display-xl {
+  font-family: var(--font-display);
+  font-variation-settings: "opsz" 144, "SOFT" 50, "WONK" 1;
+  font-weight: 400;
+  letter-spacing: -0.035em;
+  line-height: 0.95;
+}
+
+.display-italic {
+  font-style: italic;
+  font-variation-settings: "opsz" 144, "SOFT" 100, "WONK" 1;
+}
+
+.tracking-caps {
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.body-serif {
+  font-family: var(--font-display);
+  font-variation-settings: "opsz" 14, "SOFT" 0, "WONK" 0;
+}
+
+/* ------------------------------------------------------------------
+   Paper grain — subtle noise overlay that warms the cream background
+   ------------------------------------------------------------------ */
+
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0.045;
+  mix-blend-mode: multiply;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+
+[data-theme=ink] body::before {
+  opacity: 0.08;
+  mix-blend-mode: screen;
+}
+
+body > * { position: relative; z-index: 2; }
+
+/* ------------------------------------------------------------------
+   Component styles — refined, not generic
+   ------------------------------------------------------------------ */
+
+.paper-rule {
+  height: 1px;
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in oklch, var(--text-ink) 25%, transparent) 15%,
+    color-mix(in oklch, var(--text-ink) 25%, transparent) 85%,
+    transparent
+  );
+}
+
+.channel-card {
+  position: relative;
+  background: var(--color-base-100);
+  border: 1px solid color-mix(in oklch, var(--text-ink) 12%, transparent);
+  border-radius: 0.75rem;
+  padding: 1.75rem;
+  transition:
+    transform 400ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 400ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 300ms ease;
+}
+
+.channel-card:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in oklch, var(--text-ink) 30%, transparent);
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.04),
+    0 12px 24px -12px color-mix(in oklch, var(--accent-terracotta) 35%, transparent);
+}
+
+.channel-card[data-connected="true"] {
+  border-color: color-mix(in oklch, var(--accent-sage) 55%, transparent);
+  background: color-mix(in oklch, var(--accent-sage) 5%, var(--color-base-100));
+}
+
+.ornament {
+  display: inline-block;
+  width: 1.5em;
+  text-align: center;
+  color: var(--accent-terracotta);
+}
+
+/* Slow "breathing" pulse for provisioning states — not a spinner */
+@keyframes breathe {
+  0%, 100% { opacity: 0.35; transform: scale(1); }
+  50%      { opacity: 1;    transform: scale(1.02); }
+}
+.breathe { animation: breathe 2.4s ease-in-out infinite; }
+
+/* Staggered entrance */
+@keyframes rise {
+  from { opacity: 0; transform: translateY(12px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.rise {
+  opacity: 0;
+  animation: rise 700ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.rise-1 { animation-delay: 80ms; }
+.rise-2 { animation-delay: 180ms; }
+.rise-3 { animation-delay: 280ms; }
+.rise-4 { animation-delay: 380ms; }
+.rise-5 { animation-delay: 480ms; }
+.rise-6 { animation-delay: 580ms; }
+
+/* ------------------------------------------------------------------
+   Editorial prose — for ability bodies, the privacy page, and anything
+   else rendered from markdown. Hand-tuned to match Fraunces + Instrument
+   rather than using the generic Tailwind Typography plugin, which has
+   its own aesthetic that fights our voice.
+   ------------------------------------------------------------------ */
+
+.prose {
+  max-width: 65ch;
+  color: var(--color-base-content);
+  font-size: 1.0625rem;
+  line-height: 1.7;
+}
+
+.prose p,
+.prose ul,
+.prose ol,
+.prose blockquote,
+.prose pre,
+.prose hr {
+  margin-top: 1.25em;
+  margin-bottom: 1.25em;
+}
+
+.prose > :first-child { margin-top: 0; }
+.prose > :last-child  { margin-bottom: 0; }
+
+.prose h1,
+.prose h2,
+.prose h3,
+.prose h4 {
+  font-family: var(--font-display);
+  font-variation-settings: "opsz" 144, "SOFT" 30, "WONK" 0;
+  letter-spacing: -0.02em;
+  color: var(--color-base-content);
+  line-height: 1.15;
+}
+
+.prose h1 {
+  font-size: 2.25rem;
+  margin-top: 2.4em;
+  margin-bottom: 0.75em;
+}
+
+.prose h2 {
+  font-size: 1.75rem;
+  margin-top: 2em;
+  margin-bottom: 0.6em;
+}
+
+.prose h3 {
+  font-size: 1.375rem;
+  margin-top: 1.75em;
+  margin-bottom: 0.5em;
+}
+
+.prose h4 {
+  font-size: 1.125rem;
+  margin-top: 1.5em;
+  margin-bottom: 0.5em;
+}
+
+/* When a heading is first in the flow, kill the big top margin
+   (the page's own hero already establishes spacing). */
+.prose > h1:first-child,
+.prose > h2:first-child,
+.prose > h3:first-child { margin-top: 0; }
+
+.prose a {
+  color: var(--accent-terracotta);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklch, var(--accent-terracotta) 35%, transparent);
+  text-underline-offset: 3px;
+  transition: text-decoration-color 200ms ease;
+}
+
+.prose a:hover {
+  text-decoration-color: var(--accent-terracotta);
+}
+
+.prose strong {
+  color: var(--color-base-content);
+  font-weight: 600;
+}
+
+.prose em {
+  font-style: italic;
+}
+
+.prose ul,
+.prose ol {
+  padding-left: 1.5rem;
+}
+
+.prose ul { list-style: none; }
+.prose ol { list-style: decimal; }
+
+.prose ul > li {
+  position: relative;
+  padding-left: 1.25rem;
+}
+
+.prose ul > li::before {
+  content: "❧";
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: var(--accent-terracotta);
+  opacity: 0.6;
+  font-size: 0.9em;
+  line-height: inherit;
+}
+
+.prose li + li { margin-top: 0.4em; }
+.prose li > p   { margin: 0.3em 0; }
+
+.prose blockquote {
+  border-left: 2px solid color-mix(in oklch, var(--accent-terracotta) 55%, transparent);
+  padding-left: 1.25rem;
+  font-family: var(--font-display);
+  font-variation-settings: "opsz" 72, "SOFT" 40, "WONK" 0;
+  font-size: 1.125rem;
+  font-style: italic;
+  color: color-mix(in oklch, var(--color-base-content) 80%, transparent);
+}
+
+.prose code {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  padding: 0.12em 0.35em;
+  background: color-mix(in oklch, var(--color-base-content) 7%, transparent);
+  border-radius: 0.25rem;
+}
+
+.prose pre {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+  background: var(--color-base-200);
+  padding: 1rem 1.25rem;
+  border-radius: 0.5rem;
+  overflow-x: auto;
+  line-height: 1.55;
+}
+
+.prose pre code {
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+}
+
+.prose hr {
+  border: none;
+  height: 1px;
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in oklch, var(--color-base-content) 22%, transparent) 15%,
+    color-mix(in oklch, var(--color-base-content) 22%, transparent) 85%,
+    transparent
+  );
+  margin-top: 2.75em;
+  margin-bottom: 2.75em;
+}
+
+/* Input that feels like writing in a book */
+.input-editorial {
+  border: none;
+  border-bottom: 1.5px solid color-mix(in oklch, var(--text-ink) 35%, transparent);
+  background: transparent;
+  border-radius: 0;
+  font-family: var(--font-display);
+  font-variation-settings: "opsz" 72, "SOFT" 30;
+  font-size: 2rem;
+  padding: 0.5rem 0;
+  width: 100%;
+  transition: border-color 200ms ease;
+}
+.input-editorial:focus {
+  outline: none;
+  border-bottom-color: var(--accent-terracotta);
+}
+.input-editorial::placeholder {
+  color: color-mix(in oklch, var(--text-ink) 30%, transparent);
+  font-style: italic;
+}

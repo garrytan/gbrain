@@ -1,0 +1,185 @@
+# Architecture
+
+## Terminology
+
+| Term | Meaning |
+|------|---------|
+| **Tenant** | One customer's gbrain instance — a Fly Machine + Volume + channel connections |
+| **Control plane** | Our Phoenix app at `<ourdomain>` — manages tenants, billing, auth, admin |
+| **Tenant machine** | A Fly Machine running `gbrain serve` for a specific tenant at `{slug}.brain.<ourdomain>` |
+| **Channel** | An integration a tenant can connect (Gmail, Slack, WhatsApp, Claude Desktop, API keys) |
+| **Plan** | A pricing tier (config-driven) with associated machine size, volume size, features |
+
+## Two-plane architecture
+
+The system is split into two planes that scale and fail independently:
+
+1. **Control plane** — our Phoenix app. Handles auth, billing, tenant lifecycle, admin, health aggregation. Single region (multi-region later). Postgres-backed. Low traffic, low latency sensitivity.
+
+2. **Tenant data plane** — one Fly Machine + Volume per customer, anywhere Fly can run. Each machine runs `gbrain serve` independently. No shared state between tenants. User traffic (Claude Desktop, MCP calls) hits these directly via Fly-proxy — no control plane hop.
+
+Control plane outages don't break customer brains. Tenant failures are isolated to that tenant.
+
+## Directory structure
+
+```
+lib/
+├── gstack/                          # Business logic (context modules)
+│   ├── accounts/                    # Users, auth, OAuth identities
+│   ├── tenants/                     # Tenant lifecycle, channels, state
+│   ├── billing/                     # Stripe plans, checkout, webhooks
+│   ├── infra/
+│   │   ├── fly_machines.ex          # Thin Fly Machines REST wrapper
+│   │   └── gbrain.ex                # Higher-level gbrain ops (provision, teardown)
+│   └── workers/                     # Oban jobs
+│       ├── provision_job.ex
+│       ├── teardown_job.ex
+│       ├── health_check_job.ex
+│       └── stripe_reconcile_job.ex
+└── gstack_web/
+    ├── live/                        # LiveViews (thin — delegate to contexts)
+    │   ├── dashboard_live.ex        # Customer home + channel connections
+    │   ├── provisioning_live.ex     # "Launching your brain..."
+    │   └── admin_tenants_live.ex    # Admin fleet management
+    ├── controllers/
+    │   └── stripe_webhook_controller.ex
+    └── components/                  # UI components (channel cards, etc.)
+```
+
+## Data model (control plane Postgres)
+
+```
+users(id, email, password_hash, name, inserted_at)
+user_identities(user_id, provider, uid, token_jsonb)
+
+tenants(
+  id, user_id, slug, status, plan_id, region,
+  stripe_customer_id, stripe_subscription_id,
+  fly_machine_id, fly_volume_id,
+  gbrain_ref, mcp_token_encrypted,
+  credentials_jsonb_encrypted,         -- API keys, OAuth tokens
+  connected_channels_jsonb,             -- status per channel
+  always_on, last_active_at,
+  last_healthy_at, suspended_at,
+  inserted_at, updated_at
+)
+-- status: pending | provisioning | ready_for_onboarding | running
+--         | degraded | suspended | past_due | archived
+
+tenant_health_checks(tenant_id, kind, ok, latency_ms, payload_jsonb, inserted_at)
+tenant_cron_schedules(tenant_id, cron_expr, skill, last_run_at, next_run_at, last_status)
+
+stripe_events(id PRIMARY KEY, type, payload_jsonb, processed_at)
+oban_jobs  -- standard Oban schema
+```
+
+Per-tenant data (the actual brain) lives in PGLite on the tenant's Fly Volume — NOT in our control plane Postgres.
+
+## Tenant lifecycle
+
+```
+created          (user signed up, no tenant yet)
+   ↓ Stripe checkout complete
+:pending         (tenant row exists, waiting for provision)
+   ↓ ProvisionJob starts
+:provisioning    (creating volume + machine)
+   ↓ Fly Machine healthy + gbrain init complete
+:ready_for_onboarding   (user on channel connection page)
+   ↓ first channel connected
+:running         (active, auto-stop enabled)
+   ↓ payment fails or machine dies
+:degraded        (auto-restart attempts running)
+:past_due        (Stripe subscription past_due)
+:suspended       (stopped, volume retained 30d)
+:archived        (volume destroyed, final backup retained)
+```
+
+All transitions go through the `Tenants` context. Never flip state directly on the schema.
+
+## Provisioning flow
+
+```
+Stripe webhook → /webhooks/stripe
+   ↓
+create_tenant_from_session/1 (Tenants context)
+   ↓
+enqueue ProvisionJob
+   ↓
+Oban runs ProvisionJob (idempotent, retry-safe):
+   1. Infra.FlyMachines.create_volume(slug, region, size_gb)
+   2. Infra.FlyMachines.create_machine(slug, region, image, size, env)
+   3. Wait for /health on {slug}.brain.<domain>
+   4. Infra.FlyMachines.exec(machine_id, "gbrain init")
+   5. Infra.FlyMachines.exec(machine_id, "bun run src/commands/auth.ts create")
+   6. Tenants.complete_provisioning(tenant, machine_id, volume_id, mcp_token)
+   ↓
+Phoenix.PubSub.broadcast("tenant:#{id}", :ready)
+   ↓
+ProvisioningLive receives → redirects to DashboardLive
+```
+
+## Health check strategy
+
+**Sleep-aware** — we don't want health checks waking idle machines.
+
+```
+Per minute (Oban cron):
+  for each tenant where status in (:running, :degraded):
+    case Infra.FlyMachines.get_status(machine_id):
+      :started  → probe /health (machine was awake anyway)
+      :stopped  → mark :healthy (expected, no wake)
+      :failed   → mark :degraded, alert, auto-restart
+
+Per hour (Oban cron, only on awake machines):
+  exec "gbrain doctor" → parse JSON → record metrics
+```
+
+## Cron wake strategy
+
+Each tenant's gbrain crons (signal-detector, briefings, etc.) are mirrored into `tenant_cron_schedules`. An Oban scheduler at the control plane:
+
+```
+Per minute (Oban cron):
+  for each row in tenant_cron_schedules where next_run_at <= now:
+    - Infra.FlyMachines.start_machine(machine_id)  -- wake if asleep
+    - wait for /health
+    - Infra.FlyMachines.exec(machine_id, "gbrain run <skill>")
+    - update last_run_at, next_run_at
+    - machine idles back to sleep via auto-stop after 5 min
+```
+
+Hourly job syncs gbrain's actual cron registry → `tenant_cron_schedules` to catch changes.
+
+## Multi-region readiness
+
+Single-region at launch but architected to move:
+- Every tenant row has `region`
+- No cross-tenant shared state
+- Tenants are portable units (volume fork + new machine + same subdomain)
+- Fly anycast handles routing; no DNS changes per region
+- Control plane stays centralized (not on the hot path)
+
+## Key modules
+
+| Module | Purpose |
+|--------|---------|
+| `GStack.Infra.FlyMachines` | Thin wrapper around Fly Machines REST API |
+| `GStack.Infra.GBrain` | provision/teardown/health_check composed ops |
+| `GStack.Accounts` | Users, sessions, OAuth identity linking |
+| `GStack.Tenants` | Tenant lifecycle, channel connections, credentials |
+| `GStack.Tenants.Tenant` | Ecto schema with state machine |
+| `GStack.Billing` | Plans (config-driven), checkout, portal |
+| `GStack.Billing.Webhooks` | Stripe webhook handling (idempotent) |
+| `GStack.Workers.ProvisionJob` | Oban job: create volume+machine, run gbrain init |
+| `GStack.Workers.TeardownJob` | Oban job: snapshot+destroy |
+| `GStack.Workers.HealthCheckJob` | Oban cron: per-tenant health |
+| `GStack.Workers.CronWakeJob` | Oban cron: wake tenants for scheduled gbrain skills |
+| `GStack.Workers.StripeReconcileJob` | Oban cron: drift between Stripe and tenant state |
+
+## Layer rules
+
+- **LiveViews are thin.** They handle events and render. All business logic lives in context modules.
+- **Contexts are the public API.** Controllers, LiveViews, and Oban jobs call `Tenants.*`, `Billing.*`, `Accounts.*` — never Ecto directly.
+- **Infra modules are stateless.** `Infra.FlyMachines` is just a wrapper. No caching, no state, no side effects beyond the HTTP call.
+- **Workers don't own business logic.** Oban jobs orchestrate context calls. If a worker is doing real logic, extract it to the context.
+- **Idempotency everywhere.** Every Oban job, every webhook handler, every Fly API call must be safe to repeat.

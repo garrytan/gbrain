@@ -1,0 +1,150 @@
+# GStack — Managed Hosting for GBrain
+
+A Phoenix LiveView app that lets non-technical users run [gbrain](https://github.com/garrytan/gbrain) as a managed service. Pick an ability, connect the services it reads (Gmail, Slack, WhatsApp, Claude Desktop), then pay to spin up a brain — no terminal required.
+
+**Core thesis:** gbrain (and tools like it — Hermes, OpenClaw, etc.) are powerful but require a terminal and deep knowledge of what's even possible. We remove the terminal AND teach the user what they can do. DIY gbrain is free — the business is packaging powerful agent tech for people who don't know they can do any of this yet.
+
+## The signup flow (read before touching onboarding)
+
+```
+Landing (ability gallery)
+  ↓
+Pick an ability — "Keep notes on everyone you talk to"
+  ↓
+Connect the channels it reads (Gmail OAuth, Slack OAuth, …)
+  ↓  ← first OAuth also creates the user account (no email/password form, no "sign up" step)
+"Here's the brain we'll build for you" — plan + price
+  ↓
+Stripe Checkout ($169/mo default for the biz-pro tier; configurable)
+  ↓
+Provision the Fly Machine + Volume, install the ability, connect the channels
+  ↓
+"You're live" — brain is running, ability is already pitched/ready
+```
+
+**Rules that follow from this order:**
+
+- **Connections come before accounts.** OAuth into Google / Slack / etc. is *also* the account-creation step — we pull email + name from the first OAuth provider and move on. Do not gate channel connection behind a signup form. Every form field is a drop-off.
+- **No brain exists before payment.** We do not provision a Fly Machine until the Stripe webhook confirms the subscription. Pre-payment state lives in a `setup_session` (OAuth identities + pitched ability + connected channels). The `tenant` record is born at `checkout.session.completed`.
+- **Investment happens before price.** By the time we show "$169/mo," the user has already picked an ability, clicked through OAuth, and seen which of their real accounts will flow in. That's sunk cost and it's doing work for us — don't throw it away by asking for payment up front.
+- **Channel connections survive provisioning.** The OAuth tokens collected during the setup session are migrated onto the new tenant at provision time and written to the Fly Machine as secrets. The user does not re-connect anything post-payment.
+
+## Product principles (read these before building anything user-facing)
+
+### 1. Non-CLI first
+The target user never opens a terminal. Every feature the CLI exposes must have a web equivalent. Tenants run `gbrain autopilot` + `hermes gateway run` as daemons; the Phoenix UI drives everything else by `exec`ing into the container via `MachineAdapter.exec/2`. `gbrain serve` (stdio MCP) is a power-user feature, not the critical path.
+
+### 2. Teach what's possible — don't just configure
+Most users have no idea what a "brain" can actually do for them. We tell them. Every connection is paired with **concrete, tangible outcomes** they can try immediately. Example: after connecting Gmail + Calendar, surface "your brain can now keep notes on every person you email — try it" with a one-click setup. The reveal — showing them something they didn't know was possible — is the "wow" moment that makes the product stick.
+
+### 3. Abilities, not settings
+The centerpiece of the UI is **abilities** (pre-built, one-click unlocks with clear outcomes), not a channel-connection grid. "Weekly digest of what I learned," "Track conversations with someone," "Summarize long emails" — each is a packaged experience with a clear before/after. Abilities install the required channels and configure the gbrain skills/reflexes automatically.
+
+Both **abilities** and **brains** (the thing a user pays for) live on disk as folders, not database rows — see [Catalog layout](#catalog-layout) below. A folder is a unit of inventory: structured specs in frontmatter, prose in markdown, and any other artifacts (Dockerfiles, example configs, icons) as siblings. Git-first: one PR adds an ability or a new brain tier, and the product shows it.
+
+### 4. Agent-driven setup where possible, point-and-click elsewhere
+If an agent can walk the user through getting a Gmail key (or bypass the key entirely via OAuth), it should. The only manual steps should be the ones where an agent literally can't act on the user's behalf (OAuth consent, paste-this-API-key). Minimize clicks — every extra step is a dropoff. OAuth into Google/Slack also creates the account; never ask for email+password at the signup moment if an OAuth flow is about to pull those same fields anyway.
+
+### 5. Polish is the product
+Anything that looks like a developer built it is a failure mode. The competition is free DIY gbrain. The gap — and the entire reason to pay — is measured in UX quality. Generic SaaS aesthetics, technical language leaking into the UI (`status: ready_for_onboarding`, `machine_id`, `slug`), or janky flows fail the premise.
+
+## Catalog layout
+
+Abilities and brains are folder-based content, loaded at compile time. Same pattern for both: a single `.md` with YAML frontmatter for structured fields plus markdown prose, and sibling files for anything that isn't data.
+
+```
+priv/
+├── abilities/
+│   └── <ability-id>/
+│       └── ability.md         # frontmatter (title, channels, ornament) + SEO body
+└── brains/
+    └── <brain-id>/
+        ├── brain.md           # frontmatter (price, machine size, description) + marketing body
+        ├── Dockerfile         # the gbrain+Hermes+supervisord image for this tier
+        └── supervisord.conf   # other per-tier artifacts as needed
+```
+
+- The folder name is the id is the URL slug. One string ties filesystem, URL, and data together.
+- Structured data always goes in frontmatter. Prose, explanations, and anything a human writes for humans goes in the markdown body.
+- Adding an ability or a new brain tier is a PR that drops a folder in. No migrations, no admin UI, no database writes.
+- `GStack.Abilities` (and the upcoming `GStack.Brains`) compile the catalog into the binary via `@external_resource` — edits recompile the module automatically.
+
+## Docs
+
+- **[PLAN.md](PLAN.md)** — Full build plan, architecture decisions, phase order
+- **[docs/TESTING.md](docs/TESTING.md)** — Test strategy, contracts, when to write tests
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System design, modules, data flow
+
+## Quick start
+
+```bash
+mix setup
+mix phx.server
+```
+
+## Code rules
+
+These rules exist because they prevent real bugs. Each one is non-negotiable.
+
+### Every feature needs tests — no exceptions
+
+Write a failing test first, then implement. Not optional. See [docs/TESTING.md](docs/TESTING.md).
+
+If you're fixing a bug, write a test that reproduces it BEFORE writing the fix. Run the test, watch it fail, then fix the code, then watch it pass.
+
+### Isolate logic into testable modules
+
+Don't bury behavior in LiveView private functions. If it has logic worth getting right, it belongs in its own module with its own tests. LiveViews should be thin — they handle events, delegate to modules, and render.
+
+**The pattern:** if you find yourself writing complex logic inside `defp` in a LiveView, stop. Extract it. Test it. Wire the LiveView to call it.
+
+### Keep tests fast
+
+Unit tests should run in under 2 seconds total. If a test needs external services or takes >1 second, tag it with `@tag :external` or `@tag :slow` and exclude from default runs. Run full suite in CI.
+
+### Test the real path, not a mock of it
+
+If the production path goes through a GenServer, the test should too. A unit test that passes on an isolated layer while the integration is broken is worse than no test.
+
+Concretely:
+- **Inject dependencies** so tests can substitute local processes for external services
+- **Prove the bug exists before fixing it.** Write a failing test, THEN fix, THEN confirm pass
+- **Don't test rendering alone** — render tests prove HTML structure but not behavior
+
+### All state mutations go through GenServers
+
+Never write directly to ETS or shared state from outside the owning GenServer. Route through the GenServer.
+
+### Operations must be idempotent
+
+Check if running before starting. Never destroy-then-create unconditionally.
+
+### Keep it simple
+
+Don't add infrastructure users have to install, configure, or manage. If a feature requires `sudo`, system packages, or manual setup steps, it's too complex. The app should work with `mix phx.server` and standard Fly deployment.
+
+Don't add toggles for things that should just be on. Don't add config files for things that have sensible defaults.
+
+## Stack
+
+Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background jobs), Fly Machines API (tenant compute), Stripe Checkout (billing), Tailwind CSS.
+
+## Key modules
+
+| Module | Purpose |
+|--------|---------|
+| `Infra.FlyMachines` | Thin wrapper around Fly Machines REST API |
+| `Infra.GBrain` | Higher-level gbrain ops (provision, teardown, health check) |
+| `Accounts` | Users, auth, OAuth identities |
+| `Tenants` | Tenant lifecycle, channel connections, config |
+| `Billing` | Stripe Checkout sessions, webhooks, plans |
+
+## Terminology
+
+- **Tenant** = one customer's gbrain instance (Fly Machine + Volume + config). Created *only* after Stripe confirms payment.
+- **Setup session** = pre-tenant state: OAuth identities + pitched ability + connected channel tokens, held server-side before the user pays. Converts into a tenant at checkout.
+- **Channel** = an integration (Gmail, Slack, WhatsApp, Claude Desktop, etc.)
+- **Ability** = a folder under `priv/abilities/<id>/` — an outcome-driven, packaged unlock (frontmatter + markdown body).
+- **Brain** = a folder under `priv/brains/<id>/` — a sellable tier (frontmatter carries price, machine size, image spec; siblings include the Dockerfile and any per-tier artifacts). A tenant always runs one brain.
+- **Control plane** = our Phoenix app (manages tenants, billing, auth)
+- **Tenant machine** = the Fly Machine running `gbrain serve` for a customer
