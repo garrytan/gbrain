@@ -7,9 +7,19 @@
 #   JSONB. An empty filter intentionally returns User.none — never accidentally
 #   email everyone.
 class EmailRunRecipientResolver
-  MEMBERSHIP_STATUS_GROUPS = {
-    "member" => %w[active approved],
-    "non_member" => %w[draft applied],
+  # Users with an active or approved membership.
+  MEMBER_STATUSES = %w[active approved].freeze
+
+  # Memberships that should NEVER receive email regardless of audience
+  # selector. rejected = we declined them. archived = account dormant.
+  # blocked = explicit membership-level block.
+  EXCLUDED_MEMBERSHIP_STATUSES = %w[rejected archived blocked].freeze
+
+  # Legacy fine-grained membership_status keys (used by older saved runs).
+  # "member" and "non_member" are handled directly by membership_scope and
+  # are intentionally NOT in this map — they have richer semantics than a
+  # simple whitelist can express.
+  LEGACY_MEMBERSHIP_STATUS_GROUPS = {
     "draft" => %w[draft],
     "applied" => %w[applied]
   }.freeze
@@ -53,21 +63,13 @@ class EmailRunRecipientResolver
     # Caller-supplied user ID cohort — the recipient set is exactly the
     # provided IDs minus hard-safety filters (admin-blocked, bounced, no
     # email). Used for one-off sends where the cohort was pre-vetted
-    # upstream (e.g. re-targeting users missed by a prior run).
+    # upstream.
     if filter["audience_choice"] == "specific_user_ids"
       return resolve_specific_user_ids(filter)
     end
 
-    statuses = Array(filter["membership_status"])
-      .flat_map { |key| MEMBERSHIP_STATUS_GROUPS[key.to_s] || [] }
-      .uniq
-
-    return User.none if statuses.empty?
-
-    scope = User.real.not_blocked
-      .left_joins(:membership)
-      .where(memberships: { status: statuses })
-      .where.not(email_address: [nil, ""])
+    scope = membership_scope(filter["membership_status"])
+    return User.none if scope.nil?
 
     if filter.fetch("exclude_press", true)
       scope = scope.where(member_of_press: false)
@@ -85,6 +87,49 @@ class EmailRunRecipientResolver
     end
 
     scope
+  end
+
+  # Builds the base user scope from the audience_filter's membership_status
+  # selector.
+  #
+  # "member" = users whose membership is active/approved.
+  # "non_member" = users who are NOT active/approved members — either they
+  #   have no membership row at all, or their status is something else
+  #   (draft, applied, etc.). This is a complement, not a whitelist, which
+  #   is what "non-member" means in plain English and what admins expect
+  #   when they pick that option.
+  # "member" + "non_member" = everyone reasonable (any user with any
+  #   non-excluded membership state, plus users with no membership row).
+  # Legacy "draft"/"applied" keys fall through to a straight status
+  #   whitelist for backwards compatibility.
+  #
+  # Regardless of selector, users with rejected/archived/blocked memberships
+  # are always excluded — those are explicit "never email" states.
+  #
+  # Returns nil when the selector yields no recipients by construction
+  # (empty keys, or legacy keys that match no known groups).
+  def membership_scope(keys)
+    keys = Array(keys)
+    return nil if keys.empty?
+
+    base = User.real.not_blocked
+      .left_joins(:membership)
+      .where.not(email_address: [nil, ""])
+      .where("memberships.id IS NULL OR memberships.status NOT IN (?)", EXCLUDED_MEMBERSHIP_STATUSES)
+
+    member = keys.include?("member")
+    non_member = keys.include?("non_member")
+
+    if member && non_member
+      base
+    elsif member
+      base.where(memberships: { status: MEMBER_STATUSES })
+    elsif non_member
+      base.where("memberships.id IS NULL OR memberships.status NOT IN (?)", MEMBER_STATUSES)
+    else
+      statuses = keys.flat_map { |k| LEGACY_MEMBERSHIP_STATUS_GROUPS[k.to_s] || [] }.uniq
+      statuses.empty? ? nil : base.where(memberships: { status: statuses })
+    end
   end
 
   def resolve_specific_user_ids(filter)

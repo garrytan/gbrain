@@ -43,6 +43,48 @@ class EmailRunRecipientResolverTest < ActiveSupport::TestCase
     assert_equal 0, EmailRunRecipientResolver.new(run).users.count
   end
 
+  test "GenericEmailRun member+non_member includes users with no membership row" do
+    u = users(:regular_user)
+    u.membership&.destroy
+    run = GenericEmailRun.new(name: "x", audience_filter: { "membership_status" => %w[member non_member] })
+    assert_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id
+  end
+
+  test "GenericEmailRun non_member alone includes users with no membership row" do
+    u = users(:regular_user)
+    u.membership&.destroy
+    run = GenericEmailRun.new(name: "x", audience_filter: { "membership_status" => ["non_member"] })
+    assert_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id
+  end
+
+  test "GenericEmailRun non_member alone includes applied/draft memberships" do
+    u = users(:applicant_user)
+    run = GenericEmailRun.new(name: "x", audience_filter: { "membership_status" => ["non_member"] })
+    assert_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id
+  end
+
+  test "GenericEmailRun member alone excludes users with no membership row" do
+    u = users(:regular_user)
+    u.membership&.destroy
+    run = GenericEmailRun.new(name: "x", audience_filter: { "membership_status" => ["member"] })
+    assert_not_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id
+  end
+
+  test "GenericEmailRun excludes rejected/archived/blocked memberships regardless of selector" do
+    u = users(:regular_user)
+    u.membership&.destroy
+    m = Membership.new(user: u, status: "rejected")
+    m.save!(validate: false)
+
+    %w[member non_member].each do |key|
+      run = GenericEmailRun.new(name: "x", audience_filter: { "membership_status" => [key] })
+      assert_not_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id, "failed for selector #{key}"
+    end
+
+    run_both = GenericEmailRun.new(name: "x", audience_filter: { "membership_status" => %w[member non_member] })
+    assert_not_includes EmailRunRecipientResolver.new(run_both).users.pluck(:id), u.id, "failed for member+non_member"
+  end
+
   test "GenericEmailRun with specific_user_ids returns exactly those users" do
     u1 = users(:regular_user)
     u2 = users(:two)

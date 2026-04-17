@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.30.2.0] - 2026-04-16
+
+### Fixed
+- **`EmailRunRecipientResolver` "non-member" semantics** — `membership_status: ["non_member"]` and `["member", "non_member"]` now correctly include users with no membership row. Previous behavior was an INNER JOIN with a `status IN (draft, applied)` whitelist, which silently dropped anyone who signed up but never started an application — 1,026 users at the time of discovery. Root cause of the Lurie event miss (run 4 dropped 864 eligible recipients, recovered via run 5). `non_member` is now the complement of `member` (anyone not active/approved), not a whitelist. `member + non_member` now means "everyone reasonable" as admins expect. Rejected/archived/blocked memberships are excluded regardless of selector — those are explicit never-email states.
+
+### Removed
+- **`LurieMissedCohortService` + `lurie:send_missed_cohort` rake task** — the one-off recovery tool from v1.30.1.0 that re-targeted the 864 users run 4 dropped. Obsolete now that the resolver correctly handles "non-member" semantics — any future recovery is a normal `GenericEmailRun` with `membership_status: ["member", "non_member"]`. Service + rake task + tests deleted.
+
 ## [1.30.1.0] - 2026-04-16
 
 ### Added
