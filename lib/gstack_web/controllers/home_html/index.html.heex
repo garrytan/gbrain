@@ -1,0 +1,77 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-5xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
+    <span class="display text-2xl tracking-tight">gbrain</span>
+    <div :if={@has_brain?} class="flex items-center gap-5 text-sm">
+      <.link
+        navigate={~p"/brain"}
+        class="opacity-60 hover:opacity-100 transition-opacity"
+      >
+        Your brain →
+      </.link>
+      <.link
+        href={~p"/session"}
+        method="delete"
+        class="opacity-40 hover:opacity-100 transition-opacity"
+      >
+        Sign out
+      </.link>
+    </div>
+  </header>
+
+  <section class="max-w-5xl mx-auto w-full px-6 pt-20 pb-24">
+    <div class="max-w-3xl rise rise-1">
+      <h1 class="display text-5xl md:text-7xl leading-[1.02] tracking-tight">
+        A brain that remembers <span class="display-italic">for you.</span>
+      </h1>
+      <p class="mt-8 text-lg md:text-xl text-base-content/70 leading-relaxed max-w-2xl">
+        Reads what you read. Remembers who you talked to. Tells you, in your
+        own words, what it's found — without you having to ask the same
+        question twice.
+      </p>
+    </div>
+  </section>
+
+  <section class="max-w-5xl mx-auto w-full px-6 pb-24">
+    <div class="rise rise-2 mb-10">
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60">Here's what it can do</p>
+      <h2 class="display text-3xl md:text-4xl mt-3 leading-tight">
+        Pick one <span class="display-italic">— your brain will start there.</span>
+      </h2>
+    </div>
+
+    <ul class="grid md:grid-cols-2 gap-x-10 border-t border-base-300/60">
+      <li
+        :for={{r, i} <- Enum.with_index(@abilities)}
+        class={"rise rise-#{rem(i, 4) + 2} h-full"}
+      >
+        <.link
+          navigate={~p"/abilities/#{r.id}"}
+          class="group flex items-start gap-3 h-full py-5 border-b border-base-300/60 hover:border-base-content/40 transition-colors"
+        >
+          <span class="ornament text-lg opacity-50 group-hover:opacity-100 transition-opacity pt-1">
+            {r.ornament}
+          </span>
+          <div class="flex-1">
+            <h3 class="display text-xl leading-snug group-hover:text-primary transition-colors">
+              {r.title}
+            </h3>
+            <p class="text-sm text-base-content/60 mt-1">{r.tagline}</p>
+          </div>
+          <span class="opacity-0 group-hover:opacity-100 transition-opacity text-sm text-primary self-center">
+            →
+          </span>
+        </.link>
+      </li>
+    </ul>
+  </section>
+
+  <footer class="max-w-5xl mx-auto w-full px-6 py-8 border-t border-base-300/60 text-sm text-base-content/50 flex items-center justify-between gap-4 flex-wrap">
+    <span>No card, no account to make, no terminal to open.</span>
+    <.link
+      navigate={~p"/privacy"}
+      class="opacity-80 hover:opacity-100 hover:text-base-content transition-opacity"
+    >
+      How we handle your data
+    </.link>
+  </footer>
+</div>

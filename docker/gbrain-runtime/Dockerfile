@@ -1,0 +1,34 @@
+FROM oven/bun:1
+
+RUN apt-get update && apt-get install -y \
+    python3 python3-pip python3-venv git supervisor curl ca-certificates jq \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh -s -- --quiet \
+    && mv /root/.local/bin/uv /usr/local/bin/uv \
+    && mv /root/.local/bin/uvx /usr/local/bin/uvx
+
+RUN useradd --create-home --home-dir /home/gbrain --shell /bin/bash gbrain
+
+RUN git clone --depth 1 https://github.com/garrytan/gbrain.git /opt/gbrain \
+    && cd /opt/gbrain \
+    && bun install
+
+RUN printf '#!/usr/bin/env bash\nexec bun run /opt/gbrain/src/cli.ts "$@"\n' > /usr/local/bin/gbrain \
+    && chmod +x /usr/local/bin/gbrain
+
+RUN git clone --depth 1 https://github.com/NousResearch/hermes-agent.git /opt/hermes \
+    && cd /opt/hermes \
+    && uv sync
+
+RUN mkdir -p /data && chown -R gbrain:gbrain /data /opt/gbrain /opt/hermes /home/gbrain
+
+COPY supervisord.conf /etc/supervisor/conf.d/services.conf
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+
+USER gbrain
+ENV HOME=/data
+WORKDIR /data
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

@@ -1,0 +1,47 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <.link
+      navigate={if @has_brain?, do: ~p"/brain", else: ~p"/"}
+      class="text-sm opacity-60 hover:opacity-100 transition-opacity"
+    >
+      ← {if @has_brain?, do: "Back to your brain", else: "Back"}
+    </.link>
+  </header>
+
+  <main class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-16">
+    <div class="rise rise-1">
+      <div class="ornament text-2xl opacity-50 mb-4">{@ability.ornament}</div>
+      <hgroup>
+        <h1 class="display text-4xl md:text-5xl leading-[1.08] tracking-tight">
+          {@ability.title}<span class="display-italic">.</span>
+        </h1>
+        <p class="mt-2 text-lg md:text-xl text-base-content/70 leading-relaxed">
+          {@ability.tagline}
+        </p>
+      </hgroup>
+    </div>
+
+    <.launch_flow :if={not @has_brain?} required={@required} />
+
+    <.required_panel
+      :if={@has_brain? and @required != []}
+      required={@required}
+      missing={@missing_channels}
+      has_brain?={@has_brain?}
+    />
+
+    <div class={"rise rise-3 #{if @has_brain?, do: "mt-10", else: "mt-8"}"}>
+      <.primary_cta
+        ability={@ability}
+        has_brain?={@has_brain?}
+        ready?={@ready?}
+        missing={@missing_channels}
+        required={@required}
+      />
+    </div>
+
+    <article class="prose mt-16 rise rise-4">
+      {Phoenix.HTML.raw(@ability.body_html)}
+    </article>
+  </main>
+</div>
