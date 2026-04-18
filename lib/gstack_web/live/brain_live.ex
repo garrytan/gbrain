@@ -118,7 +118,19 @@ defmodule GStackWeb.BrainLive do
   defp exec_ask(tenant, message) do
     case GStack.Infra.MachineAdapter.adapter().exec(
            tenant.machine_id,
-           ["gbrain", "ask", message]
+           [
+             "openclaw",
+             "agent",
+             "--local",
+             "--agent",
+             "main",
+             "--thinking",
+             "minimal",
+             "--timeout",
+             "120",
+             "-m",
+             message
+           ]
          ) do
       {:ok, output} -> String.trim(output)
       {:error, _} -> "I couldn't process that right now. Try again in a moment."
