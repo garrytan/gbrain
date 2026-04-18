@@ -106,6 +106,67 @@ defmodule GStack.TenantsTest do
     end
   end
 
+  describe "create_from_checkout/1" do
+    test "creates a pending tenant with generated slug" do
+      {:ok, user} =
+        GStack.Accounts.find_or_create_from_oauth(
+          :google,
+          %{email: "test@example.com", name: "Test", picture: nil},
+          %{access_token: "tok", refresh_token: "ref", expires_in: 3600}
+        )
+
+      assert {:ok, tenant} =
+               Tenants.create_from_checkout(%{
+                 user_id: user.id,
+                 ability: "people_notes",
+                 plan_id: "starter",
+                 stripe_subscription_id: "sub_123",
+                 stripe_customer_id: "cus_456"
+               })
+
+      assert tenant.status == :pending
+      assert tenant.user_id == user.id
+      assert tenant.ability == "people_notes"
+      assert tenant.plan_id == "starter"
+      assert tenant.stripe_subscription_id == "sub_123"
+      assert tenant.stripe_customer_id == "cus_456"
+      assert String.starts_with?(tenant.slug, "brain-people-notes-")
+
+      # Google OAuth channels should be synced automatically
+      assert tenant.connected_channels["gmail"]["connected"] == true
+      assert tenant.connected_channels["calendar"]["connected"] == true
+    end
+
+    test "enforces unique stripe_subscription_id" do
+      {:ok, user} =
+        GStack.Accounts.find_or_create_from_oauth(
+          :google,
+          %{email: "dup@example.com", name: "Dup", picture: nil},
+          %{access_token: "tok", refresh_token: "ref", expires_in: 3600}
+        )
+
+      attrs = %{
+        user_id: user.id,
+        ability: "ask_anything",
+        plan_id: "starter",
+        stripe_subscription_id: "sub_dup",
+        stripe_customer_id: "cus_dup"
+      }
+
+      assert {:ok, _} = Tenants.create_from_checkout(attrs)
+      assert {:error, cs} = Tenants.create_from_checkout(attrs)
+      assert %{stripe_subscription_id: _} = errors_on(cs)
+    end
+  end
+
+  describe "get_by_stripe_subscription/1" do
+    test "finds tenant by subscription id" do
+      {:ok, t} = Tenants.create(%{slug: "stripe-find", stripe_subscription_id: "sub_abc"})
+      assert Tenants.get_by_stripe_subscription("sub_abc").id == t.id
+      assert Tenants.get_by_stripe_subscription("sub_nope") == nil
+    end
+  end
+
   describe "list/0 and get_by_slug/1" do
     test "list returns newest first" do
       _a = tenant_fixture(%{slug: "aa"})

@@ -38,9 +38,16 @@ defmodule GStack.Infra.GBrain do
       Keyword.get(opts, :sleep) ||
         Application.get_env(:gstack, :gbrain_sleep, &Process.sleep/1)
 
+    env = Keyword.get(opts, :env, [])
+    on_progress = Keyword.get(opts, :on_progress, fn _step -> :ok end)
+
+    on_progress.(:creating_storage)
+
     with {:ok, %{id: volume_id}} <- adapter.create_volume(slug),
+         _ = on_progress.(:starting_machine),
          {:ok, %{id: machine_id, endpoint: endpoint}} <-
-           adapter.create_machine(slug, image: image),
+           adapter.create_machine(slug, image: image, env: env),
+         _ = on_progress.(:booting),
          :ok <- wait_for_healthy(adapter, machine_id, health_timeout, sleep) do
       {:ok,
        %{

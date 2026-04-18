@@ -1,23 +1,23 @@
 defmodule GStackWeb.BrainLive do
   @moduledoc """
-  The one page a user lives on between "named it" and "using it."
+  The brain dashboard — boot progress, then chat.
 
-  Principles:
-    * One decision on the screen at a time.
-    * While the brain is provisioning, connecting channels is the productive
-      thing to do — we don't make the user wait on a breathing animation.
-    * Every primary call-to-action is either "Connect X" (grant a token) or
-      "Try X" (unlock an ability). Never both at once.
-    * The brain's readiness is a small chip, never a splash.
+  After "Turn brain on", streams provisioning progress step by step.
+  Once the brain is up, drops a chat interface so the user can start
+  talking to it immediately.
   """
 
   use GStackWeb, :live_view
 
   alias GStack.{Abilities, Channels, Tenants}
 
-  # Priority order for "what channel should we ask for next?" The first
-  # unconnected channel in this list is the one we pitch.
-  @channel_priority [:gmail, :calendar, :slack, :files, :claude_desktop]
+  @provision_steps [
+    :creating_storage,
+    :starting_machine,
+    :booting,
+    :connecting_channels,
+    :activating_ability
+  ]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -40,78 +40,133 @@ defmodule GStackWeb.BrainLive do
     {:noreply, load(socket, tenant)}
   end
 
+  def handle_info({:provision_progress, step}, socket) do
+    completed = socket.assigns.completed_steps
+
+    completed =
+      if socket.assigns.provision_step && socket.assigns.provision_step != step do
+        [socket.assigns.provision_step | completed]
+      else
+        completed
+      end
+
+    {:noreply,
+     socket
+     |> assign(:provision_step, step)
+     |> assign(:completed_steps, completed)}
+  end
+
+  def handle_info({ref, {:brain_reply, text}}, socket) when is_reference(ref) do
+    Process.demonitor(ref, [:flush])
+
+    messages =
+      socket.assigns.messages
+      |> Enum.map(fn
+        %{role: :brain, text: nil} -> %{role: :brain, text: text}
+        msg -> msg
+      end)
+
+    {:noreply, assign(socket, messages: messages, sending?: false)}
+  end
+
+  def handle_info({:DOWN, _ref, :process, _pid, _reason}, socket) do
+    messages =
+      socket.assigns.messages
+      |> Enum.map(fn
+        %{role: :brain, text: nil} -> %{role: :brain, text: "Something went wrong. Try again."}
+        msg -> msg
+      end)
+
+    {:noreply, assign(socket, messages: messages, sending?: false)}
+  end
+
+  @impl true
+  def handle_event("provision", _params, socket) do
+    tenant = socket.assigns.current_tenant
+
+    case Tenants.enqueue_provision(tenant) do
+      {:ok, _tenant} ->
+        tenant = Tenants.get!(tenant.id)
+        {:noreply, load(socket, tenant)}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Failed to start provisioning.")}
+    end
+  end
+
+  def handle_event("send_message", %{"message" => ""}, socket), do: {:noreply, socket}
+
+  def handle_event("send_message", %{"message" => text}, socket) do
+    tenant = socket.assigns.current_tenant
+
+    messages =
+      socket.assigns.messages ++
+        [%{role: :user, text: text}, %{role: :brain, text: nil}]
+
+    task =
+      Task.async(fn ->
+        result = exec_ask(tenant, text)
+        {:brain_reply, result}
+      end)
+
+    # We only care about the result via handle_info, not the Task return
+    _ = task
+
+    {:noreply, assign(socket, messages: messages, sending?: true)}
+  end
+
+  defp exec_ask(tenant, message) do
+    case GStack.Infra.MachineAdapter.adapter().exec(
+           tenant.machine_id,
+           ["gbrain", "ask", message]
+         ) do
+      {:ok, output} -> String.trim(output)
+      {:error, _} -> "I couldn't process that right now. Try again in a moment."
+    end
+  end
+
   defp load(socket, tenant) do
     connected = tenant.connected_channels || %{}
-    awake? = tenant.status not in [:pending, :provisioning]
-
-    next_channel =
-      Enum.find(@channel_priority, fn id ->
-        not Channels.connected?(connected, id)
-      end)
-      |> case do
-        nil -> nil
-        id -> Channels.get(id)
-      end
-
-    {connected_list, _unconnected} = Channels.split_by_connection(connected)
-
-    pitched =
-      socket.assigns[:pitched_ability_id] && Abilities.get(socket.assigns.pitched_ability_id)
-
-    primary_ability = pitched || Abilities.primary_next_step(connected)
-
-    # When an ability is pitched, the "what to connect next" question is
-    # scoped to what that ability needs — not the global channel priority.
-    # Otherwise we'd tell an ask_anything user to connect Gmail for no
-    # reason.
-    next_channel_for_hero =
-      if pitched do
-        pitched
-        |> Abilities.missing_channels(connected)
-        |> List.first()
-        |> case do
-          nil -> nil
-          id -> Channels.get(id)
-        end
-      else
-        next_channel
-      end
+    {connected_list, _} = Channels.split_by_connection(connected)
+    ability = tenant.ability && Abilities.get(tenant.ability)
 
     socket
     |> assign(:current_tenant, tenant)
-    |> assign(:awake?, awake?)
+    |> assign(:tenant_status, tenant.status)
+    |> assign(:ability, ability)
     |> assign(:connected_channels, connected_list)
-    |> assign(:has_connections?, connected_list != [])
-    |> assign(:next_channel, next_channel_for_hero)
-    |> assign(:primary_ability, primary_ability)
-    |> assign(:pitched?, pitched != nil)
+    |> assign(:provision_step, nil)
+    |> assign(:completed_steps, [])
+    |> assign(:messages, [])
+    |> assign(:sending?, false)
   end
 
   @impl true
   def render(assigns) do
     ~H"""
     <div class="min-h-dvh flex flex-col">
-      <.top_bar tenant={@current_tenant} awake?={@awake?} />
+      <.top_bar tenant={@current_tenant} />
 
       <main class="flex-1 flex items-center justify-center px-6 py-10">
         <div class="w-full max-w-xl">
-          <.hero
-            awake?={@awake?}
-            next_channel={@next_channel}
-            has_connections?={@has_connections?}
-            primary_ability={@primary_ability}
-            pitched?={@pitched?}
+          <.brain_state
+            tenant_status={@tenant_status}
+            provision_step={@provision_step}
+            completed_steps={@completed_steps}
+            ability={@ability}
+            connected_channels={@connected_channels}
+            messages={@messages}
+            sending?={@sending?}
           />
         </div>
       </main>
-
-      <.connections_footer connected={@connected_channels} />
     </div>
     """
   end
 
+  # ── Top bar ──────────────────────────────────────────────────────
+
   attr :tenant, :map, required: true
-  attr :awake?, :boolean, required: true
 
   defp top_bar(assigns) do
     ~H"""
@@ -119,7 +174,6 @@ defmodule GStackWeb.BrainLive do
       <.link navigate={~p"/"} class="display text-2xl tracking-tight">gbrain</.link>
 
       <div class="flex items-center gap-5 text-sm">
-        <.status_chip awake?={@awake?} />
         <.link
           href={~p"/session"}
           method="delete"
@@ -132,173 +186,156 @@ defmodule GStackWeb.BrainLive do
     """
   end
 
-  attr :awake?, :boolean, required: true
+  # ── Brain state machine ──────────────────────────────────────────
 
-  defp status_chip(%{awake?: true} = assigns) do
+  attr :tenant_status, :atom, required: true
+  attr :provision_step, :atom, default: nil
+  attr :completed_steps, :list, default: []
+  attr :ability, :map, default: nil
+  attr :connected_channels, :list, default: []
+  attr :messages, :list, default: []
+  attr :sending?, :boolean, default: false
+
+  # 1. Pending — user just paid, brain not started yet
+  defp brain_state(%{tenant_status: :pending} = assigns) do
     ~H"""
-    <span class="inline-flex items-center gap-2 text-xs text-base-content/60">
-      <span class="w-1.5 h-1.5 rounded-full bg-accent"></span> Ready
-    </span>
-    """
-  end
-
-  defp status_chip(%{awake?: false} = assigns) do
-    ~H"""
-    <span class="inline-flex items-center gap-2 text-xs text-base-content/60">
-      <span class="w-1.5 h-1.5 rounded-full bg-warning breathe"></span> Getting ready
-    </span>
-    """
-  end
-
-  # Hero state machine — one CTA on the screen, picked by what's most useful next.
-  attr :awake?, :boolean, required: true
-  attr :next_channel, :any, required: true
-  attr :has_connections?, :boolean, required: true
-  attr :primary_ability, :map, required: true
-  attr :pitched?, :boolean, default: false
-
-  # Came in from an ability page: lead with that ability's promise, then send
-  # them to the first channel it still needs (or the ability itself if ready).
-  defp hero(%{pitched?: true, primary_ability: ability} = assigns) when not is_nil(ability) do
-    ~H"""
-    <div class="rise rise-1">
-      <p class="text-sm text-primary mb-3">What you're unlocking</p>
+    <div class="rise rise-1 text-center">
+      <p class="text-sm text-primary mb-3">Your brain is ready to go</p>
       <h1 class="display text-4xl md:text-5xl leading-tight">
-        {@primary_ability.title}<span class="display-italic">.</span>
+        Turn it on<span class="display-italic">.</span>
       </h1>
       <p class="mt-6 text-base-content/70">
-        {@primary_ability.tagline}
+        One click and your brain starts learning from your Google data.
       </p>
-      <%= if @next_channel do %>
-        <p class="mt-8 text-sm text-base-content/60">
-          Start by connecting {@next_channel.title} — that's what it reads from.
-        </p>
-        <.link
-          navigate={~p"/channels/#{@next_channel.id}"}
-          class="btn btn-primary rounded-full h-12 px-7 mt-4"
-        >
-          Connect {@next_channel.title}
-        </.link>
-      <% else %>
-        <.link
-          navigate={~p"/abilities/#{@primary_ability.id}"}
-          class="btn btn-primary rounded-full h-12 px-7 mt-8"
-        >
-          Turn it on
-        </.link>
-      <% end %>
+      <button phx-click="provision" class="btn btn-primary rounded-full h-12 px-7 mt-8">
+        Turn brain on
+      </button>
     </div>
     """
   end
 
-  # First visit, nothing connected yet — whether waking or awake, pitch a channel.
-  defp hero(%{has_connections?: false, next_channel: nil} = assigns), do: ~H""
+  # 2. Provisioning — show step-by-step progress
+  defp brain_state(%{tenant_status: :provisioning} = assigns) do
+    assigns = assign(assigns, :steps, provision_steps(assigns))
 
-  defp hero(%{has_connections?: false} = assigns) do
     ~H"""
     <div class="rise rise-1">
-      <p class="text-sm text-primary mb-3">Start here</p>
-      <h1 class="display text-4xl md:text-5xl leading-tight">
-        Connect {@next_channel.title} <span class="display-italic">—</span>
-        <br />and your brain <span class="display-italic">keeps notes on everyone you talk to.</span>
+      <h1 class="display text-3xl md:text-4xl leading-tight mb-10 text-center">
+        Waking up your brain<span class="display-italic">.</span>
       </h1>
-      <p class="mt-6 text-base-content/70">
-        One click. Read-only. You can disconnect any time.
-      </p>
-      <.link
-        navigate={~p"/channels/#{@next_channel.id}"}
-        class="btn btn-primary rounded-full h-12 px-7 mt-8"
-      >
-        Connect {@next_channel.title}
-      </.link>
-    </div>
-    """
-  end
 
-  # They've connected something, brain's still waking — offer the next channel
-  # (or a calm "you're all set for now" if they've connected everything).
-  defp hero(%{awake?: false, next_channel: nil} = assigns) do
-    ~H"""
-    <div class="rise rise-1">
-      <p class="text-sm text-primary mb-3">Almost there</p>
-      <h1 class="display text-4xl md:text-5xl leading-tight">
-        You're all set.
-      </h1>
-      <p class="mt-6 text-base-content/70">
-        Your brain is waking up — we'll refresh this page the moment it's ready.
-      </p>
-    </div>
-    """
-  end
-
-  defp hero(%{awake?: false} = assigns) do
-    ~H"""
-    <div class="rise rise-1">
-      <p class="text-sm text-primary mb-3">Keep going</p>
-      <h1 class="display text-4xl md:text-5xl leading-tight">
-        Add {@next_channel.title}
-        <span class="display-italic">while your brain wakes up.</span>
-      </h1>
-      <p class="mt-6 text-base-content/70">
-        The more it can see, the more it can do for you. One click — read-only.
-      </p>
-      <.link
-        navigate={~p"/channels/#{@next_channel.id}"}
-        class="btn btn-primary rounded-full h-12 px-7 mt-8"
-      >
-        Connect {@next_channel.title}
-      </.link>
-    </div>
-    """
-  end
-
-  # Brain awake, they've got connections — suggest one clear ability.
-  defp hero(%{awake?: true} = assigns) do
-    ~H"""
-    <div class="rise rise-1">
-      <p class="text-sm text-primary mb-3">Your brain's ready</p>
-      <h1 class="display text-4xl md:text-5xl leading-tight">
-        {@primary_ability.title}<span class="display-italic">.</span>
-      </h1>
-      <p class="mt-6 text-base-content/70">
-        {@primary_ability.tagline}
-      </p>
-      <.link
-        navigate={~p"/abilities/#{@primary_ability.id}"}
-        class="btn btn-primary rounded-full h-12 px-7 mt-8"
-      >
-        Show me how
-      </.link>
-    </div>
-    """
-  end
-
-  attr :connected, :list, required: true
-
-  defp connections_footer(assigns) do
-    ~H"""
-    <footer class="max-w-5xl mx-auto w-full px-6 py-6 border-t border-base-300/60">
-      <div class="flex items-center justify-between text-sm">
-        <div class="flex items-center gap-3 text-base-content/60">
-          <%= if @connected == [] do %>
-            <span class="italic">No connections yet</span>
-          <% else %>
-            <span>Connected:</span>
-            <span class="flex items-center gap-3">
-              <.link
-                :for={c <- @connected}
-                navigate={~p"/channels/#{c.id}"}
-                class="flex items-center gap-1 hover:text-base-content"
-                title={"Manage " <> c.title}
-              >
-                <span class="ornament">{c.ornament}</span>
-                <span>{c.title}</span>
-              </.link>
-            </span>
-          <% end %>
+      <div class="space-y-5 max-w-sm mx-auto">
+        <div :for={step <- @steps} class={"provision-step #{step.state}"}>
+          <span class="step-indicator">
+            <%= case step.state do %>
+              <% :done -> %>
+                <span class="step-done">✓</span>
+              <% :active -> %>
+                <span class="step-active breathe">●</span>
+              <% :pending -> %>
+                <span class="step-pending">○</span>
+            <% end %>
+          </span>
+          <span class="step-label">{step.label}</span>
         </div>
       </div>
-    </footer>
+    </div>
     """
   end
+
+  # 3. Ready — chat interface
+  defp brain_state(assigns) do
+    ~H"""
+    <div class="rise rise-1">
+      <div class="text-center mb-8">
+        <p class="text-sm text-accent mb-2">
+          <span class="inline-flex items-center gap-2">
+            <span class="w-1.5 h-1.5 rounded-full bg-accent"></span> Live
+          </span>
+        </p>
+        <h1 class="display text-3xl leading-tight">
+          Your brain is ready<span class="display-italic">.</span>
+        </h1>
+      </div>
+
+      <div class="chat-container">
+        <div class="chat-messages" id="chat-messages" phx-hook="ScrollBottom">
+          <%= if @messages == [] do %>
+            <div class="text-center py-12 text-base-content/40">
+              <p class="body-serif text-lg italic">Say something — your brain is listening.</p>
+            </div>
+          <% else %>
+            <div :for={{msg, i} <- Enum.with_index(@messages)} id={"msg-#{i}"} class={"chat-msg chat-msg-#{msg.role}"}>
+              <%= if msg.text do %>
+                <div class={"chat-bubble chat-bubble-#{msg.role}"}>{msg.text}</div>
+              <% else %>
+                <div class="chat-bubble chat-bubble-brain">
+                  <span class="thinking-dots">
+                    <span>·</span><span>·</span><span>·</span>
+                  </span>
+                </div>
+              <% end %>
+            </div>
+          <% end %>
+        </div>
+
+        <form phx-submit="send_message" class="chat-input-bar">
+          <input
+            type="text"
+            name="message"
+            placeholder="Talk to your brain..."
+            autocomplete="off"
+            autofocus
+            disabled={@sending?}
+            class="chat-input"
+            phx-debounce="100"
+          />
+          <button type="submit" class="chat-send" disabled={@sending?}>
+            →
+          </button>
+        </form>
+      </div>
+
+      <div class="mt-6 flex items-center justify-center gap-3 text-xs text-base-content/40">
+        <span :for={c <- @connected_channels} class="flex items-center gap-1">
+          <span class="ornament text-xs">{c.ornament}</span>
+          {c.title}
+        </span>
+      </div>
+    </div>
+    """
+  end
+
+  # ── Provision step helpers ───────────────────────────────────────
+
+  defp provision_steps(assigns) do
+    current = assigns.provision_step
+    completed = assigns.completed_steps || []
+
+    @provision_steps
+    |> Enum.map(fn step ->
+      %{
+        id: step,
+        label: step_label(step, assigns),
+        state:
+          cond do
+            step in completed -> :done
+            step == current -> :active
+            true -> :pending
+          end
+      }
+    end)
+  end
+
+  defp step_label(:creating_storage, _), do: "Creating storage"
+  defp step_label(:starting_machine, _), do: "Starting machine"
+  defp step_label(:booting, _), do: "Booting up"
+
+  defp step_label(:connecting_channels, %{connected_channels: channels}) do
+    names = Enum.map(channels, & &1.title) |> Enum.join(" & ")
+    if names == "", do: "Connecting channels", else: "Connecting #{names}"
+  end
+
+  defp step_label(:activating_ability, %{ability: %{title: title}}), do: "Starting #{title}"
+  defp step_label(:activating_ability, _), do: "Activating ability"
 end

@@ -1,18 +1,22 @@
 # GStack
 
-To start your Phoenix server:
+Managed hosting for [gbrain](https://github.com/garrytan/gbrain). Pick an ability, connect your accounts, pay, and your brain starts running — no terminal required.
 
-* Run `mix setup` to install and setup dependencies
-* Start Phoenix endpoint with `mix phx.server` or inside IEx with `iex -S mix phx.server`
+## Setup
 
-Now you can visit [`localhost:4000`](http://localhost:4000) from your browser.
+```bash
+mix setup
+mix phx.server
+```
 
-Ready to run in production? Please [check our deployment guides](https://hexdocs.pm/phoenix/deployment.html).
+Visit [`localhost:4000`](http://localhost:4000).
 
-## Learn more
+## Running tests
 
-* Official website: https://www.phoenixframework.org/
-* Guides: https://hexdocs.pm/phoenix/overview.html
-* Docs: https://hexdocs.pm/phoenix
-* Forum: https://elixirforum.com/c/phoenix-forum
-* Source: https://github.com/phoenixframework/phoenix
+```bash
+mix test
+```
+
+## Stack
+
+Elixir / Phoenix LiveView, Postgres, Oban, Fly Machines, Stripe, Tailwind CSS.

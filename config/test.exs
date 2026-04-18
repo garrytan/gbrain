@@ -14,6 +14,7 @@ config :gstack, Oban, testing: :manual
 config :gstack, :machine_adapter, GStack.Infra.Adapters.Stub
 config :gstack, :gbrain_health_check, fn _ -> true end
 config :gstack, :gbrain_sleep, fn _ -> :ok end
+config :gstack, :provision_sleep, fn _ -> :ok end
 
 # Configure your database
 #

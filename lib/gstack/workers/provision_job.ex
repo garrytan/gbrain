@@ -4,13 +4,14 @@ defmodule GStack.Workers.ProvisionJob do
 
   Idempotent: each step is safe to re-run. If the tenant is already
   past :ready_for_onboarding the job is a no-op.
+
+  Broadcasts `{:provision_progress, step}` on PubSub so BrainLive can
+  show real-time boot progress.
   """
 
   use Oban.Worker, queue: :provisioning, max_attempts: 5
 
-  alias GStack.Infra.GBrain
-  alias GStack.Tenants
-  alias GStack.Tenants.Tenant
+  alias GStack.{Accounts, Infra.GBrain, Tenants, Tenants.Tenant}
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"tenant_id" => tenant_id}}) do
@@ -30,9 +31,20 @@ defmodule GStack.Workers.ProvisionJob do
   end
 
   defp do_perform(%Tenant{status: :provisioning} = tenant) do
-    with {:ok, result} <- GBrain.provision(tenant.slug),
+    env = oauth_env(tenant.user_id)
+    topic = "tenant:#{tenant.id}"
+
+    on_progress = fn step ->
+      broadcast(topic, {:provision_progress, step})
+    end
+
+    with {:ok, result} <- GBrain.provision(tenant.slug, env: env, on_progress: on_progress),
+         _ = broadcast(topic, {:provision_progress, :connecting_channels}),
+         _ = sleep(800),
+         _ = broadcast(topic, {:provision_progress, :activating_ability}),
+         _ = sleep(800),
          {:ok, tenant} <- Tenants.complete_provisioning(tenant, result) do
-      broadcast_ready(tenant)
+      broadcast(topic, :ready)
       {:ok, tenant}
     end
   end
@@ -41,7 +53,27 @@ defmodule GStack.Workers.ProvisionJob do
     {:cancel, "tenant in unexpected status #{other}"}
   end
 
-  defp broadcast_ready(%Tenant{id: id}) do
-    Phoenix.PubSub.broadcast(GStack.PubSub, "tenant:#{id}", :ready)
+  defp broadcast(topic, event) do
+    Phoenix.PubSub.broadcast(GStack.PubSub, topic, event)
+  end
+
+  defp sleep(ms) do
+    sleeper = Application.get_env(:gstack, :provision_sleep, &Process.sleep/1)
+    sleeper.(ms)
+  end
+
+  defp oauth_env(nil), do: []
+
+  defp oauth_env(user_id) do
+    case Accounts.get_oauth_identity(user_id, :google) do
+      nil ->
+        []
+
+      identity ->
+        [
+          {"GOOGLE_ACCESS_TOKEN", identity.access_token || ""},
+          {"GOOGLE_REFRESH_TOKEN", identity.refresh_token || ""}
+        ]
+    end
   end
 end

@@ -17,79 +17,75 @@ defmodule GStackWeb.BrainLiveTest do
     end
   end
 
+  test "pending tenant shows 'Turn brain on' button", %{conn: conn} do
+    tenant = tenant_fixture(%{slug: "just-paid"})
+    conn = session_as(conn, tenant)
+
+    {:ok, _view, html} = live(conn, ~p"/brain")
+    assert html =~ "Turn it on"
+    assert html =~ "Turn brain on"
+    assert html =~ "Your brain is ready to go"
+  end
+
+  test "pending tenant accessible via /brain/:slug", %{conn: conn} do
+    tenant = tenant_fixture(%{slug: "slug-access"})
+    conn = session_as(conn, tenant)
+
+    {:ok, _view, html} = live(conn, ~p"/brain/slug-access")
+    assert html =~ "Turn brain on"
+  end
+
   test "redirects to / when there's no current_tenant in the session", %{conn: conn} do
     assert {:error, {:redirect, %{to: "/"}}} = live(conn, ~p"/brain")
   end
 
-  test "while provisioning with no connections, pushes the first channel connect", %{conn: conn} do
+  test "provisioning shows step-by-step progress", %{conn: conn} do
     tenant = tenant_fixture(%{slug: "waking-soon", status: :provisioning})
     conn = session_as(conn, tenant)
 
     {:ok, _view, html} = live(conn, ~p"/brain")
-    assert html =~ "Start here"
-    assert html =~ "Connect Gmail"
-    assert html =~ "Getting ready"
-    # Brand should still be present
-    assert html =~ "gbrain"
+    assert html =~ "Waking up your brain"
+    assert html =~ "Creating storage"
+    assert html =~ "Starting machine"
+    assert html =~ "Booting up"
   end
 
-  test "while provisioning with one connection, pitches the next channel", %{conn: conn} do
-    tenant = tenant_fixture(%{slug: "halfway", status: :provisioning})
+  test "provisioning with connected channels shows channel names in steps", %{conn: conn} do
+    tenant = tenant_fixture(%{slug: "has-gmail", status: :provisioning})
     {:ok, tenant} = Tenants.set_channel_connected(tenant, :gmail)
     conn = session_as(conn, tenant)
 
     {:ok, _view, html} = live(conn, ~p"/brain")
-    assert html =~ "Keep going"
-    assert html =~ "while your brain wakes up"
-    assert html =~ "Connect Google Calendar"
-    # Connected strip shows Gmail
-    assert html =~ "Gmail"
+    assert html =~ "Connecting Gmail"
   end
 
-  test "when awake with connections, suggests an ability", %{conn: conn} do
+  test "progress events update the active step", %{conn: conn} do
+    tenant = tenant_fixture(%{slug: "progress-test", status: :provisioning})
+    conn = session_as(conn, tenant)
+
+    {:ok, view, html} = live(conn, ~p"/brain")
+    assert html =~ "Waking up your brain"
+
+    send(view.pid, {:provision_progress, :creating_storage})
+    html = render(view)
+    assert html =~ "step-active"
+    assert html =~ "Creating storage"
+
+    send(view.pid, {:provision_progress, :starting_machine})
+    html = render(view)
+    # creating_storage should now be done
+    assert html =~ "step-done"
+  end
+
+  test "when awake, shows chat interface", %{conn: conn} do
     tenant = tenant_fixture(%{slug: "all-set", status: :ready_for_onboarding})
     {:ok, tenant} = Tenants.set_channel_connected(tenant, :gmail)
-    {:ok, tenant} = Tenants.set_channel_connected(tenant, :calendar)
     conn = session_as(conn, tenant)
 
     {:ok, _view, html} = live(conn, ~p"/brain")
-    assert html =~ "Your brain&#39;s ready"
-    assert html =~ "Keep notes on everyone you talk to"
-    assert html =~ "Show me how"
-    assert html =~ "Ready"
-  end
-
-  test "when awake with no connections, still pushes the first channel", %{conn: conn} do
-    tenant = tenant_fixture(%{slug: "awake-empty", status: :ready_for_onboarding})
-    conn = session_as(conn, tenant)
-
-    {:ok, _view, html} = live(conn, ~p"/brain")
-    assert html =~ "Start here"
-    assert html =~ "Connect Gmail"
-    assert html =~ "Ready"
-  end
-
-  test "when an ability was pitched at /begin, the hero leads with that ability", %{conn: conn} do
-    tenant = tenant_fixture(%{slug: "pitched", status: :provisioning})
-    conn = session_as(conn, tenant, pitched_ability: "people_notes")
-
-    {:ok, _view, html} = live(conn, ~p"/brain")
-
-    assert html =~ "What you&#39;re unlocking"
-    assert html =~ "Keep notes on everyone you talk to"
-    # The first missing channel is still pitched as the next action
-    assert html =~ "Connect Gmail"
-    refute html =~ "Start here"
-  end
-
-  test "pitched zero-channel ability jumps straight to 'Turn it on' once awake", %{conn: conn} do
-    tenant = tenant_fixture(%{slug: "pitched-ready", status: :ready_for_onboarding})
-    # ask_anything needs no channels — and this brain is awake
-    conn = session_as(conn, tenant, pitched_ability: "ask_anything")
-
-    {:ok, _view, html} = live(conn, ~p"/brain")
-    assert html =~ "Ask your brain anything"
-    assert html =~ "Turn it on"
+    assert html =~ "Your brain is ready"
+    assert html =~ "Talk to your brain"
+    assert html =~ "Say something"
   end
 
   test "refreshes when it receives the :ready broadcast", %{conn: conn} do
@@ -97,7 +93,7 @@ defmodule GStackWeb.BrainLiveTest do
     conn = session_as(conn, tenant)
 
     {:ok, view, html} = live(conn, ~p"/brain")
-    assert html =~ "Getting ready"
+    assert html =~ "Waking up your brain"
 
     {:ok, _} =
       Tenants.complete_provisioning(tenant, %{
@@ -111,7 +107,7 @@ defmodule GStackWeb.BrainLiveTest do
     send(view.pid, :ready)
 
     refreshed = render(view)
-    assert refreshed =~ "Ready"
-    refute refreshed =~ "Getting ready"
+    assert refreshed =~ "Your brain is ready"
+    refute refreshed =~ "Waking up your brain"
   end
 end

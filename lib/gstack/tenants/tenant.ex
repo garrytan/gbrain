@@ -11,6 +11,12 @@ defmodule GStack.Tenants.Tenant do
     field :status, Ecto.Enum, values: @statuses, default: :pending
     field :plan_id, :string
     field :region, :string
+    field :ability, :string
+
+    belongs_to :user, GStack.Accounts.User
+
+    field :stripe_subscription_id, :string
+    field :stripe_customer_id, :string
 
     field :machine_id, :string
     field :volume_id, :string
@@ -36,12 +42,13 @@ defmodule GStack.Tenants.Tenant do
   @doc "Changeset for creating a brand-new tenant (no machine yet)."
   def create_changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:slug, :plan_id, :region])
+    |> cast(attrs, [:slug, :plan_id, :region, :user_id, :ability, :stripe_subscription_id, :stripe_customer_id])
     |> validate_required([:slug])
     |> validate_format(:slug, @slug_regex,
       message: "must be lowercase alphanumeric with dashes, 2-63 chars"
     )
     |> unique_constraint(:slug)
+    |> unique_constraint(:stripe_subscription_id)
   end
 
   @doc """

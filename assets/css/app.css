@@ -420,6 +420,178 @@ body > * { position: relative; z-index: 2; }
   margin-bottom: 2.75em;
 }
 
+/* ------------------------------------------------------------------
+   Provisioning progress steps
+   ------------------------------------------------------------------ */
+
+.provision-step {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  transition: opacity 400ms ease;
+}
+
+.provision-step.pending {
+  opacity: 0.35;
+}
+
+.provision-step.active {
+  opacity: 1;
+}
+
+.provision-step.done {
+  opacity: 0.7;
+}
+
+.step-indicator {
+  width: 1.5rem;
+  text-align: center;
+  font-size: 1rem;
+  flex-shrink: 0;
+}
+
+.step-done {
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.step-active {
+  color: var(--color-primary);
+  font-size: 0.75rem;
+}
+
+.step-pending {
+  color: var(--color-base-content);
+  opacity: 0.3;
+  font-size: 0.75rem;
+}
+
+.step-label {
+  font-size: 0.9375rem;
+}
+
+/* ------------------------------------------------------------------
+   Chat interface
+   ------------------------------------------------------------------ */
+
+.chat-container {
+  border: 1px solid color-mix(in oklch, var(--color-base-content) 10%, transparent);
+  border-radius: 0.75rem;
+  overflow: hidden;
+  background: color-mix(in oklch, var(--color-base-100) 60%, transparent);
+}
+
+.chat-messages {
+  min-height: 16rem;
+  max-height: 28rem;
+  overflow-y: auto;
+  padding: 1.25rem;
+  scroll-behavior: smooth;
+}
+
+.chat-msg {
+  margin-bottom: 1rem;
+}
+
+.chat-msg:last-child {
+  margin-bottom: 0;
+}
+
+.chat-msg-user {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.chat-msg-brain {
+  display: flex;
+  justify-content: flex-start;
+}
+
+.chat-bubble {
+  max-width: 80%;
+  padding: 0.625rem 0.875rem;
+  border-radius: 0.75rem;
+  font-size: 0.9375rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.chat-bubble-user {
+  background: var(--color-primary);
+  color: var(--color-primary-content);
+  border-bottom-right-radius: 0.25rem;
+}
+
+.chat-bubble-brain {
+  background: color-mix(in oklch, var(--color-base-content) 8%, transparent);
+  color: var(--color-base-content);
+  border-bottom-left-radius: 0.25rem;
+  font-family: var(--font-display);
+  font-variation-settings: "opsz" 14, "SOFT" 0, "WONK" 0;
+}
+
+.chat-input-bar {
+  display: flex;
+  border-top: 1px solid color-mix(in oklch, var(--color-base-content) 10%, transparent);
+}
+
+.chat-input {
+  flex: 1;
+  padding: 0.875rem 1rem;
+  background: transparent;
+  border: none;
+  font-family: var(--font-body);
+  font-size: 0.9375rem;
+  color: var(--color-base-content);
+  outline: none;
+}
+
+.chat-input::placeholder {
+  color: color-mix(in oklch, var(--color-base-content) 35%, transparent);
+  font-style: italic;
+}
+
+.chat-input:disabled {
+  opacity: 0.5;
+}
+
+.chat-send {
+  padding: 0.875rem 1.25rem;
+  background: transparent;
+  border: none;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  color: var(--color-primary);
+  cursor: pointer;
+  transition: opacity 200ms ease;
+}
+
+.chat-send:hover {
+  opacity: 0.7;
+}
+
+.chat-send:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+/* Thinking dots animation */
+@keyframes thinking {
+  0%, 80%, 100% { opacity: 0.2; }
+  40% { opacity: 1; }
+}
+
+.thinking-dots span {
+  animation: thinking 1.4s infinite ease-in-out;
+  font-size: 1.5rem;
+  letter-spacing: 0.15em;
+}
+
+.thinking-dots span:nth-child(1) { animation-delay: 0s; }
+.thinking-dots span:nth-child(2) { animation-delay: 0.2s; }
+.thinking-dots span:nth-child(3) { animation-delay: 0.4s; }
+
 /* Input that feels like writing in a book */
 .input-editorial {
   border: none;

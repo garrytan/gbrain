@@ -57,11 +57,17 @@ defmodule GStack.Billing.Stripe do
     }
 
     body =
-      if client_ref = opts[:client_reference_id] do
-        Map.put(body, "client_reference_id", client_ref)
-      else
-        body
-      end
+      Enum.reduce(
+        [
+          {"client_reference_id", opts[:client_reference_id]},
+          {"customer_email", opts[:customer_email]}
+        ],
+        body,
+        fn
+          {_key, nil}, acc -> acc
+          {key, val}, acc -> Map.put(acc, key, val)
+        end
+      )
 
     case post("/checkout/sessions", body) do
       {:ok, %{"id" => id, "url" => url}} ->
@@ -70,6 +76,17 @@ defmodule GStack.Billing.Stripe do
       {:error, _} = err ->
         err
     end
+  end
+
+  @doc """
+  Retrieve a completed Checkout Session by its ID.
+
+  Returns `{:ok, session_map}` with keys like `"client_reference_id"`,
+  `"subscription"`, `"customer"`, `"payment_status"`, etc.
+  """
+  @spec retrieve_checkout_session(String.t()) :: {:ok, map()} | {:error, term()}
+  def retrieve_checkout_session(session_id) do
+    get("/checkout/sessions/#{session_id}", %{})
   end
 
   # ── Internals ─────────────────────────────────────────────────────
