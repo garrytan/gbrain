@@ -122,10 +122,13 @@ defmodule GStack.Infra.GBrain do
       Keyword.get(opts, :timeout_seconds) ||
         get_in(Application.get_env(:gstack, :openclaw, []), [:timeout_seconds]) || 120
 
+    # No --local flag: routes through the supervisord-managed `openclaw
+    # gateway` process inside the container. That warm process already has
+    # plugins loaded, MCP servers mounted, and auth resolved, so we skip
+    # the ~8s cold start `--local` would pay on every call.
     argv = [
       "openclaw",
       "agent",
-      "--local",
       "--agent",
       "main",
       "--thinking",

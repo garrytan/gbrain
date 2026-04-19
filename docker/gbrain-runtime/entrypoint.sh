@@ -37,6 +37,8 @@ fi
 
 openclaw config set agents.defaults.model anthropic/claude-sonnet-4-5 \
   || echo "[entrypoint] WARNING: openclaw config set agents.defaults.model failed" >&2
+openclaw config set gateway.mode local \
+  || echo "[entrypoint] WARNING: openclaw config set gateway.mode failed" >&2
 openclaw mcp set gbrain '{"command":"gbrain","args":["serve"]}' \
   || echo "[entrypoint] WARNING: openclaw mcp set gbrain failed" >&2
 

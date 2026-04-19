@@ -170,7 +170,6 @@ defmodule GStack.Infra.GBrainTest do
                       [
                         "openclaw",
                         "agent",
-                        "--local",
                         "--agent",
                         "main",
                         "--thinking",
