@@ -102,36 +102,53 @@ class ActbluePaymentProcessorTest < ActiveSupport::TestCase
     assert_equal "AB-104", invitation.actblue_receipt_id
   end
 
-  # ── unmatched_non_member: user exists but not a member ──────────────────
+  # ── non-member auto-confirm: user exists but not a member ──────────────
+  # Non-members who pay a recognized tier auto-confirm as paying guests.
+  # The "Non-member" pill in the admin list is derived from
+  # user.display_member_status, not invitation state.
 
-  test "unmatched_non_member: user exists but has no membership; creates review invitation" do
+  test "non-member with matching tier auto-confirms (no review)" do
     @user.membership&.delete
     @user.reload
     EventInvitation.where(event: @event, user: @user).delete_all
 
     assert_difference "EventInvitation.count", 1 do
       result = @processor.process(parsed(receipt_id: "AB-105", amount_cents: 10000, donor_email: @user.email_address))
-      assert_equal "unmatched_non_member", result.status
+      assert_equal "processed", result.status
       assert_equal @user, result.user
-      assert_not_nil result.invitation
+      assert_equal "Reserved Seat (GA)", result.tier_name
     end
 
     inv = EventInvitation.find_by(event: @event, user: @user)
-    assert inv.needs_review?
-    assert_equal "non_member", inv.review_reason
+    assert_not inv.needs_review?
+    assert_nil inv.review_reason
+    assert_equal "confirmed", inv.status
     assert_equal "paid", inv.payment_status
-    assert_equal "awaiting_reply", inv.status
     assert_equal 10000, inv.amount_cents
   end
 
-  test "unmatched_non_member: user has a pending (draft) membership" do
+  test "non-member with pending (draft) membership auto-confirms" do
     @user.membership.update_column(:status, "draft")
     EventInvitation.where(event: @event, user: @user).delete_all
     result = @processor.process(parsed(receipt_id: "AB-106", amount_cents: 10000, donor_email: @user.email_address))
-    assert_equal "unmatched_non_member", result.status
+    assert_equal "processed", result.status
+    inv = EventInvitation.find_by(event: @event, user: @user)
+    assert_not inv.needs_review?
+    assert_equal "confirmed", inv.status
+  end
+
+  test "non-member with custom amount still flags custom_amount review" do
+    @user.membership&.delete
+    @user.reload
+    EventInvitation.where(event: @event, user: @user).delete_all
+
+    result = @processor.process(parsed(receipt_id: "AB-105b", amount_cents: 100, donor_email: @user.email_address))
+    assert_equal "custom_amount", result.status
+
     inv = EventInvitation.find_by(event: @event, user: @user)
     assert inv.needs_review?
-    assert_equal "non_member", inv.review_reason
+    assert_equal "custom_amount", inv.review_reason
+    assert_equal "awaiting_reply", inv.status
   end
 
   # ── unmatched_no_user: unknown email → shadow user + review invitation ──
@@ -185,18 +202,17 @@ class ActbluePaymentProcessorTest < ActiveSupport::TestCase
     # as success and 200'd back to ActBlue with no invitation created.
     # Now the top-level process() rescue turns model/DB violations into
     # a `failed` Result so the webhook row lands in the inbox visibly.
-    @user.membership&.delete
-    @user.reload
     EventInvitation.where(event: @event, user: @user).delete_all
 
     # Force a validation failure on flag_for_review! — simulating any
     # future model or DB constraint regression (seats out of range,
-    # review_reason enum drift, etc).
+    # review_reason enum drift, etc). Use a custom amount to hit the
+    # review path where flag_for_review! is called.
     EventInvitation.any_instance.stubs(:flag_for_review!).raises(
       ActiveRecord::RecordInvalid.new(EventInvitation.new)
     )
 
-    result = @processor.process(parsed(receipt_id: "AB-RI", amount_cents: 10000, donor_email: @user.email_address))
+    result = @processor.process(parsed(receipt_id: "AB-RI", amount_cents: 100, donor_email: @user.email_address))
 
     assert_equal "failed", result.status, "errors must not disguise themselves as success"
     assert_match(/RecordInvalid/, result.error.to_s)
@@ -220,12 +236,10 @@ class ActbluePaymentProcessorTest < ActiveSupport::TestCase
     # required `needs_review?` to still be true, a same-receipt webhook
     # replay after admin confirmation would fall through the guard and
     # re-flag the row, undoing the organizer's decision.
-    @user.membership&.delete
-    @user.reload
     EventInvitation.where(event: @event, user: @user).delete_all
 
-    # First webhook: non-member path creates a flagged review row.
-    @processor.process(parsed(receipt_id: "AB-NM", amount_cents: 10000, donor_email: @user.email_address))
+    # First webhook: custom amount creates a flagged review row.
+    @processor.process(parsed(receipt_id: "AB-NM", amount_cents: 100, donor_email: @user.email_address))
     inv = EventInvitation.find_by(event: @event, user: @user)
     assert inv.needs_review?
 
@@ -236,7 +250,7 @@ class ActbluePaymentProcessorTest < ActiveSupport::TestCase
     assert_not inv.needs_review?
 
     # Same receipt arrives again (ActBlue retry, webhook replay).
-    @processor.process(parsed(receipt_id: "AB-NM", amount_cents: 10000, donor_email: @user.email_address))
+    @processor.process(parsed(receipt_id: "AB-NM", amount_cents: 100, donor_email: @user.email_address))
     inv.reload
 
     assert_equal "confirmed", inv.status, "admin confirmation must be preserved"
@@ -289,19 +303,17 @@ class ActbluePaymentProcessorTest < ActiveSupport::TestCase
   end
 
   test "repeat review-path purchase does NOT overwrite original review_reason" do
-    # First webhook: non-member pays → flagged as non_member.
-    @user.membership&.delete
-    @user.reload
+    # First webhook: custom amount → flagged as custom_amount.
     EventInvitation.where(event: @event, user: @user).delete_all
 
-    @processor.process(parsed(receipt_id: "AB-first", amount_cents: 10000, donor_email: @user.email_address))
+    @processor.process(parsed(receipt_id: "AB-first", amount_cents: 100, donor_email: @user.email_address))
     inv = EventInvitation.find_by(event: @event, user: @user)
-    assert_equal "non_member", inv.review_reason
+    assert_equal "custom_amount", inv.review_reason
 
     # Second webhook from the same person — should NOT overwrite the reason.
-    @processor.process(parsed(receipt_id: "AB-second", amount_cents: 10000, donor_email: @user.email_address))
+    @processor.process(parsed(receipt_id: "AB-second", amount_cents: 100, donor_email: @user.email_address))
     inv.reload
-    assert_equal "non_member", inv.review_reason, "review_reason should not be overwritten on repeat"
+    assert_equal "custom_amount", inv.review_reason, "review_reason should not be overwritten on repeat"
     assert_equal "AB-first", inv.actblue_receipt_id, "first receipt still wins"
     assert inv.needs_review?
   end

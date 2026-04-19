@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.30.3.0] - 2026-04-19
+
+### Changed
+- **ActBlue non-member auto-confirm** — `ActbluePaymentProcessor` no longer routes non-member users to the review queue when their payment matches a ticket tier. Recognized email + matching tier now auto-confirms as a paying guest, even if the user has no active/approved membership. The "Non-member" pill in the admin confirmed list still renders correctly because it derives from `user.display_member_status`, not invitation state. Custom amounts, shadow users (unknown email), capacity overflow, and repeat purchases still flag for review. Removed the dead `member?` helper and `MEMBER_STATUSES` constant.
+
+### Added
+- **`events:backfill_non_member_reviews` rake task** — one-shot backfill for `EventInvitation` rows already flagged `review_reason: "non_member"`. `DRY_RUN=1` previews without writes. Re-runs tier matching + capacity check against the stored payment and either auto-confirms (writes an `AdminAuditEvent` attributed to the first admin, source: `system_backfill`) or reclassifies to `custom_amount` / `at_capacity`. Wrapped in `with_lock` + transaction for concurrency safety. Errors log full stack traces to `Rails.logger`.
+
 ## [1.30.2.1] - 2026-04-19
 
 ### Fixed

@@ -174,23 +174,23 @@ class ActblueWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_equal "actblue_webhook", shadow.discovered_via
   end
 
-  test "unmatched_non_member when user exists but is not a member" do
+  test "non-member with matching tier auto-confirms" do
     # verified_user's membership gets revoked — they can still show up but aren't a member.
+    # They pay a recognized tier amount → auto-confirm as paying guest (no membership
+    # granted; the "Non-member" pill in the admin list derives from display_member_status).
     @user.membership.delete
     @user.reload
 
     post webhooks_actblue_path,
-      params: real_payload(donor_email: @user.email_address).to_json,
+      params: real_payload(amount: "100.0", donor_email: @user.email_address).to_json,
       headers: json_headers
     assert_response :ok
-    assert_equal "unmatched_non_member", ActblueWebhookEvent.last.match_status
+    assert_equal "processed", ActblueWebhookEvent.last.match_status
 
-    # Existing invitation is flagged for review. Non-members still get a seat
-    # row so the confirmed count can include them once an admin confirms.
     @invitation.reload
     assert_equal "paid", @invitation.payment_status
-    assert @invitation.needs_review?
-    assert_equal "non_member", @invitation.review_reason
+    assert_equal "confirmed", @invitation.status
+    assert_not @invitation.needs_review?
   end
 
   test "auto-creates EventInvitation for a member with no prior invitation" do

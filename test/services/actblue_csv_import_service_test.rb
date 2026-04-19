@@ -121,7 +121,10 @@ class ActblueCsvImportServiceTest < ActiveSupport::TestCase
     assert_match "unmatched_no_user", result.errors.first
   end
 
-  test "reports unmatched_non_member for non-member donors" do
+  test "auto-confirms non-member donors who pay a recognized tier" do
+    # Non-members no longer go to review for tier-matching payments — they
+    # auto-confirm as paying guests. The "Non-member" pill in the admin list
+    # derives from user.display_member_status, not invitation state.
     @user.membership.delete
     @user.reload
 
@@ -133,8 +136,8 @@ class ActblueCsvImportServiceTest < ActiveSupport::TestCase
     result = @service.import(csv)
 
     assert_equal 1, result.processed
-    assert_equal 0, result.matched
-    assert_match "unmatched_non_member", result.errors.first
+    assert_equal 1, result.matched
+    assert_empty result.errors
   end
 
   test "reports custom_amount for members paying an unknown tier amount" do

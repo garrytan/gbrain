@@ -12,38 +12,31 @@ class ActbluePaymentProcessor
   #              no                       yes
   #               │                       │
   #               ▼                       ▼
-  #       create shadow user    ┌──────────────────────┐
-  #       (ContactDiscovery)    │ user is a member?    │
-  #               │             │ (approved or active) │
-  #               ▼             └─┬──────────────────┬─┘
-  #      needs_review: true      no                 yes
-  #      reason: shadow_user      │                  │
-  #         (+invitation)         ▼                  ▼
-  #                         needs_review:true   tier_for(amount) ?
-  #                         reason:non_member   ┌────┴─────┐
-  #                          (+invitation)     nil        hit
-  #                                             │          │
-  #                                             ▼          ▼
-  #                                  needs_review:true  capacity?
-  #                                  reason:custom      ┌───┴────┐
-  #                                   (+invitation)    no       yes
-  #                                                     │        │
-  #                                                     ▼        ▼
-  #                                              repeat receipt? needs_review:true
-  #                                              ┌──────┴──────┐  reason:at_capacity
-  #                                             no            yes  (+invitation)
-  #                                              │             │
-  #                                              ▼             ▼
-  #                                           processed    needs_review:true
-  #                                           (confirmed)  reason:repeat_purchase
-  #                                                         (leaves existing inv)
+  #       create shadow user       tier_for(amount) ?
+  #       (ContactDiscovery)       ┌────┴─────┐
+  #               │               nil        hit
+  #               ▼                │          │
+  #      needs_review: true        ▼          ▼
+  #      reason: shadow_user   needs_review:true  capacity?
+  #         (+invitation)      reason:custom      ┌───┴────┐
+  #                             (+invitation)    no       yes
+  #                                               │        │
+  #                                               ▼        ▼
+  #                                        repeat receipt? needs_review:true
+  #                                        ┌──────┴──────┐  reason:at_capacity
+  #                                       no            yes  (+invitation)
+  #                                        │             │
+  #                                        ▼             ▼
+  #                                     processed    needs_review:true
+  #                                     (confirmed)  reason:repeat_purchase
+  #                                                   (leaves existing inv)
   #
-  # Only the member-happy-path-no-repeat branch auto-confirms. Every other
-  # branch creates (or keeps) an EventInvitation with needs_review=true so
-  # an admin adjudicates from the event admin page. Shadows get real User
-  # rows via ContactDiscoveryService so the invitation has somewhere to live.
+  # Membership is not gating: non-members who pay a recognized tier auto-
+  # confirm as paying guests. The "Non-member" pill in the admin list
+  # derives from user.display_member_status, not invitation state. Shadows
+  # (unknown email) still go to review via ContactDiscoveryService.
   #
-  # build_review_invitation (called for shadow/non_member/custom_amount):
+  # build_review_invitation (called for shadow_user and custom_amount):
   #   ┌─────────────────────┐
   #   │ find_or_create_by   │
   #   └──────────┬──────────┘
@@ -70,7 +63,7 @@ class ActbluePaymentProcessor
   # ParsedPayment is the subset of the ActBlue webhook payload that matters
   # to matching. We deliberately do NOT carry refcode — ActBlue's real 2026
   # payload sends it as null on donation forms, and our matching is
-  # member-first by email. seats always ships 1 until we see a real
+  # email-first. seats always ships 1 until we see a real
   # multi-ticket webhook and update the parser; the repeat-purchase path
   # catches the "second separate payment" shape in the meantime.
   ParsedPayment = Data.define(
@@ -79,8 +72,6 @@ class ActbluePaymentProcessor
     :donor_email,
     :donor_name
   )
-
-  MEMBER_STATUSES = %w[approved active].freeze
 
   def initialize(event:, logger: Rails.logger)
     @event = event
@@ -102,11 +93,11 @@ class ActbluePaymentProcessor
       return Result.new(status: "unmatched_no_user", invitation: invitation, user: user, tier_name: nil, error: nil)
     end
 
-    unless member?(user)
-      invitation = build_review_invitation(user: user, payment: payment, reason: "non_member", tier_name: nil)
-      return Result.new(status: "unmatched_non_member", invitation: invitation, user: user, tier_name: nil, error: nil)
-    end
-
+    # Non-members who pay a recognized tier amount auto-confirm as paying
+    # guests (no membership granted — the "Non-member" pill in the admin
+    # list derives from user.display_member_status, not invitation state).
+    # Non-members with custom amounts still hit the custom_amount review
+    # branch below.
     tier = @event.tier_for(payment.amount_cents)
     unless tier
       # Soft signal for investigation — log any custom amount that's above
@@ -210,17 +201,6 @@ class ActbluePaymentProcessor
   rescue StandardError => e
     @logger.warn "[ActbluePaymentProcessor] Shadow user creation failed: #{e.class}: #{e.message}"
     nil
-  end
-
-  def member?(user)
-    user.respond_to?(:membership) && user.membership.present? &&
-      MEMBER_STATUSES.include?(user.membership.status)
-  rescue StandardError => e
-    # Data integrity bugs (stale fixtures, ghost memberships) shouldn't
-    # crash the webhook pipeline. Log and treat as non-member so the row
-    # lands in the review queue for manual inspection.
-    @logger.warn "[ActbluePaymentProcessor] member? check raised for user=#{user&.id}: #{e.class}: #{e.message}"
-    false
   end
 
   # Builds-or-finds an EventInvitation that represents a payment we can't

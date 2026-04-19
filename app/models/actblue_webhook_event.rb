@@ -10,7 +10,9 @@ class ActblueWebhookEvent < ApplicationRecord
   # skipped_non_approved     — contribution.status != "approved" (refund, failed, test)
   # unmatched_form           — form slug did not resolve to a known event
   # unmatched_no_user        — donor email did not match any user; shadow user created
-  # unmatched_non_member     — donor is a user but not an approved/active member
+  # unmatched_non_member     — [legacy, v1.30.3.0+ no longer emitted] non-member donors
+  #                             with a matching tier now auto-confirm as paying guests.
+  #                             Kept in enum for historical rows.
   # multi_lineitem           — lineitems.length > 1; admin must reconcile manually
   # custom_amount            — amount did not match any configured ticket_tier
   # at_capacity              — event is at capacity; payment recorded, invitation NOT confirmed
