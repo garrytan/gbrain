@@ -109,9 +109,9 @@ defmodule GStack.TenantsTest do
   describe "create_from_checkout/1" do
     test "creates a pending tenant with generated slug" do
       {:ok, user} =
-        GStack.Accounts.find_or_create_from_oauth(
+        GStack.Accounts.sign_in_with_oauth(
           :google,
-          %{email: "test@example.com", name: "Test", picture: nil},
+          %{sub: "sub-test-1", email: "test@example.com", name: "Test", picture: nil},
           %{access_token: "tok", refresh_token: "ref", expires_in: 3600}
         )
 
@@ -139,9 +139,9 @@ defmodule GStack.TenantsTest do
 
     test "enforces unique stripe_subscription_id" do
       {:ok, user} =
-        GStack.Accounts.find_or_create_from_oauth(
+        GStack.Accounts.sign_in_with_oauth(
           :google,
-          %{email: "dup@example.com", name: "Dup", picture: nil},
+          %{sub: "sub-dup-1", email: "dup@example.com", name: "Dup", picture: nil},
           %{access_token: "tok", refresh_token: "ref", expires_in: 3600}
         )
 
