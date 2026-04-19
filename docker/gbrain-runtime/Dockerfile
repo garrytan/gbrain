@@ -12,7 +12,8 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y nodejs \
     && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g openclaw
+ARG OPENCLAW_VERSION=2026.4.15
+RUN npm install -g openclaw@${OPENCLAW_VERSION}
 
 RUN useradd --create-home --home-dir /home/gbrain --shell /bin/bash gbrain
 

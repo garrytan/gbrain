@@ -19,6 +19,10 @@ config :gstack, Oban,
 
 config :gstack, :machine_adapter, GStack.Infra.Adapters.Docker
 
+config :gstack, :openclaw,
+  timeout_seconds: 120,
+  slow_hint_ms: 5_000
+
 # Configure the endpoint
 config :gstack, GStackWeb.Endpoint,
   url: [host: "localhost"],

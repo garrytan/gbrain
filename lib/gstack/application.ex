@@ -13,6 +13,7 @@ defmodule GStack.Application do
       GStack.Vault,
       {DNSCluster, query: Application.get_env(:gstack, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: GStack.PubSub},
+      {Task.Supervisor, name: GStack.ChatTaskSupervisor},
       {Oban, Application.fetch_env!(:gstack, Oban)},
       GStackWeb.Endpoint
     ]
