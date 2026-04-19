@@ -110,6 +110,47 @@ defmodule GStack.Infra.GBrain do
   end
 
   @doc """
+  Ask the openclaw agent running inside a tenant container a question and
+  return its synthesized reply. The agent has access to gbrain pages via an
+  MCP bridge configured at container boot.
+
+  Retries once on transient adapter errors before giving up.
+  """
+  @spec ask(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def ask(machine_id, message, opts \\ []) when is_binary(machine_id) and is_binary(message) do
+    timeout_s =
+      Keyword.get(opts, :timeout_seconds) ||
+        get_in(Application.get_env(:gstack, :openclaw, []), [:timeout_seconds]) || 120
+
+    argv = [
+      "openclaw",
+      "agent",
+      "--local",
+      "--agent",
+      "main",
+      "--thinking",
+      "minimal",
+      "--timeout",
+      Integer.to_string(timeout_s),
+      "-m",
+      message
+    ]
+
+    adapter = adapter(opts)
+
+    case adapter.exec(machine_id, argv) do
+      {:ok, output} ->
+        {:ok, String.trim(output)}
+
+      {:error, _reason} = first_err ->
+        case adapter.exec(machine_id, argv) do
+          {:ok, output} -> {:ok, String.trim(output)}
+          {:error, _} -> first_err
+        end
+    end
+  end
+
+  @doc """
   Start a supervisor-managed daemon inside the container (autopilot, gateway).
   Called by the UI once the user configures the prerequisite (a repo for
   autopilot; a messaging channel for gateway).
