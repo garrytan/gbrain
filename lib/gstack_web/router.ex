@@ -53,6 +53,15 @@ defmodule GStackWeb.Router do
     live "/fleet", AdminTenantsLive, :index
   end
 
+  # Tenant-facing API — called from inside tenant containers.
+  # Bearer auth against tenants.mcp_token_encrypted.
+  scope "/api/tenants/:slug", GStackWeb.API do
+    pipe_through [:api, GStackWeb.Plugs.TenantBearerAuth]
+
+    get "/google/access-token", TenantTokenController, :show
+    get "/google/accounts", TenantTokenController, :accounts
+  end
+
   # Enable LiveDashboard in development
   if Application.compile_env(:gstack, :dev_routes) do
     import Phoenix.LiveDashboard.Router

@@ -30,6 +30,15 @@ RUN git clone --depth 1 https://github.com/NousResearch/hermes-agent.git /opt/he
 
 RUN mkdir -p /data && chown -R gbrain:gbrain /data /opt/gbrain /opt/hermes /home/gbrain
 
+# Pre-built email collector — the deterministic "code for data" layer the
+# email-to-brain recipe already calls for. See docker/gbrain-runtime/email-collector/README.md
+# for why this ships pre-built instead of LLM-authored per install.
+COPY email-collector/collector.mjs /opt/email-collector/collector.mjs
+RUN chmod +x /opt/email-collector/collector.mjs \
+    && printf '#!/usr/bin/env bash\nexec /usr/bin/node /opt/email-collector/collector.mjs "$@"\n' \
+       > /usr/local/bin/gbrain-email-collector \
+    && chmod +x /usr/local/bin/gbrain-email-collector
+
 COPY supervisord.conf /etc/supervisor/conf.d/services.conf
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh

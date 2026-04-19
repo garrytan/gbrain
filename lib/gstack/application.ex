@@ -14,6 +14,7 @@ defmodule GStack.Application do
       {DNSCluster, query: Application.get_env(:gstack, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: GStack.PubSub},
       {Task.Supervisor, name: GStack.ChatTaskSupervisor},
+      GStack.RateLimit,
       {Oban, Application.fetch_env!(:gstack, Oban)},
       GStackWeb.Endpoint
     ]

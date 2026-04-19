@@ -149,6 +149,21 @@ defmodule GStack.Accounts do
   end
 
   @doc """
+  Get the OAuth identity for a user + provider + specific account email.
+
+  Used by the hosted token-mint endpoint to look up *which* Google refresh
+  token to exchange when a tenant asks for a token for a specific account.
+  """
+  @spec get_oauth_identity(integer(), atom(), String.t()) :: OAuthIdentity.t() | nil
+  def get_oauth_identity(user_id, provider, email) do
+    Repo.get_by(OAuthIdentity,
+      user_id: user_id,
+      provider: to_string(provider),
+      email: email
+    )
+  end
+
+  @doc """
   Remove an OAuth identity. Refuses if it would leave the user with zero
   identities — they'd have no way to sign back in.
 

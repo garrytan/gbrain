@@ -116,6 +116,44 @@ defmodule GStack.OAuth.Google do
     end
   end
 
+  @doc """
+  Exchange a refresh token for a fresh access token. Used by the hosted
+  token-mint endpoint so tenant containers never hold long-lived Google
+  credentials — they call Phoenix to get a short-lived access token and
+  Phoenix does the refresh on their behalf using our app's client_secret.
+
+  Returns `{:ok, %{access_token, expires_in, scope}}` or `{:error, reason}`.
+  """
+  @spec refresh_access_token(String.t()) :: {:ok, map()} | {:error, term()}
+  def refresh_access_token(refresh_token) when is_binary(refresh_token) and refresh_token != "" do
+    config = config()
+
+    body = %{
+      client_id: config[:client_id],
+      client_secret: config[:client_secret],
+      refresh_token: refresh_token,
+      grant_type: "refresh_token"
+    }
+
+    case Req.post(@token_url, form: body) do
+      {:ok, %{status: 200, body: %{"access_token" => token} = resp}} ->
+        {:ok,
+         %{
+           access_token: token,
+           expires_in: resp["expires_in"] || 3600,
+           scope: resp["scope"]
+         }}
+
+      {:ok, %{body: body}} ->
+        {:error, body["error_description"] || body["error"] || "refresh failed"}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  def refresh_access_token(_), do: {:error, :no_refresh_token}
+
   defp config do
     Application.get_env(:gstack, :oauth)[:google] ||
       raise "Missing :gstack, :oauth, :google config"
