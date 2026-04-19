@@ -2,14 +2,33 @@ defmodule GStack.Accounts do
   @moduledoc """
   User accounts, OAuth identities, and setup sessions.
 
-  Users are created implicitly via OAuth — there's no signup form.
-  The first OAuth provider supplies the email and name. Subsequent
-  providers are linked to the same user by email.
+  Users are created implicitly via OAuth — there's no signup form. One user
+  can have many OAuth identities per provider (e.g., two Gmails linked to
+  one account). Identity key is the provider's stable `sub` claim.
+
+  ```
+  OAuth callback routes
+  ─────────────────────
+  not signed in       → sign_in_with_oauth/3
+                          ├─ match by (provider, sub)   → update tokens, return user
+                          ├─ match user by email        → attach new identity to user
+                          └─ else                       → create user + identity
+
+  signed in + link    → link_oauth_identity/4
+                          ├─ (provider, sub) on another user → {:error, :already_linked}
+                          ├─ (provider, sub) on same user    → update tokens (idempotent)
+                          └─ else                             → attach identity to current user
+
+  signed in, re-auth  → link_oauth_identity/4 with current user (D1=B behavior)
+  ```
   """
 
   import Ecto.Query
   alias GStack.Repo
   alias GStack.Accounts.{User, OAuthIdentity, SetupSession}
+  alias GStack.OAuth.Google
+
+  @type profile :: Google.profile()
 
   # ── Users ───────────────────────────────────────────────────────
 
@@ -19,63 +38,196 @@ defmodule GStack.Accounts do
   @doc "Find a user by email."
   def get_user_by_email(email), do: Repo.get_by(User, email: email)
 
+  # ── Sign-in / Link ──────────────────────────────────────────────
+
   @doc """
-  Find or create a user from an OAuth profile, and upsert the OAuth
-  identity with fresh tokens.
+  Sign-in path. Not logged in → find or create a user and identity.
+
+  Identity lookup order:
+    1. Match by (provider, sub) — existing identity. Update tokens, return its user.
+    2. Match user by email — attach a new identity to that user.
+    3. Otherwise create user + identity.
 
   Returns `{:ok, user}` or `{:error, changeset}`.
   """
-  def find_or_create_from_oauth(provider, %{email: email, name: name, picture: picture}, tokens) do
+  @spec sign_in_with_oauth(atom(), profile(), map()) ::
+          {:ok, User.t()} | {:error, Ecto.Changeset.t()}
+  def sign_in_with_oauth(provider, %{sub: sub, email: email} = profile, tokens) do
     Repo.transaction(fn ->
-      user =
-        case get_user_by_email(email) do
-          nil ->
-            %User{}
-            |> User.changeset(%{email: email, name: name, picture: picture})
-            |> Repo.insert!()
+      case get_identity_by_sub(provider, sub) do
+        nil ->
+          user =
+            case get_user_by_email(email) do
+              nil -> insert_user!(email, profile[:name], profile[:picture])
+              existing -> existing
+            end
 
-          existing ->
-            existing
-        end
+          upsert_identity!(user, provider, profile, tokens)
+          user
 
-      upsert_oauth_identity!(user, provider, %{
-        uid: email,
-        email: email,
-        access_token: tokens.access_token,
-        refresh_token: tokens.refresh_token,
-        token_expires_at: token_expiry(tokens[:expires_in])
-      })
+        identity ->
+          refresh_identity_tokens!(identity, profile, tokens)
+          Repo.get!(User, identity.user_id)
+      end
+    end)
+  end
 
-      user
+  @doc """
+  Link path. Already signed in → attach (or refresh) an identity on the current user.
+
+  Refuses to move identities between users: if the (provider, sub) pair is already
+  linked to a different user, returns `{:error, :already_linked}`.
+
+  Returns `{:ok, identity}` or `{:error, :already_linked | changeset}`.
+  """
+  @spec link_oauth_identity(User.t(), atom(), profile(), map()) ::
+          {:ok, OAuthIdentity.t()} | {:error, :already_linked | Ecto.Changeset.t()}
+  def link_oauth_identity(%User{id: user_id} = user, provider, %{sub: sub} = profile, tokens) do
+    # Race fix: concurrent links of the same (provider, sub) by two users
+    # would both see nil from get_identity_by_sub, both run upsert, and the
+    # loser would get back a row owned by the winner's user_id (because
+    # the ON CONFLICT replace list excludes :user_id). We close the window
+    # by verifying ownership post-upsert inside a transaction.
+    Repo.transaction(fn ->
+      case get_identity_by_sub(provider, sub) do
+        nil ->
+          identity = upsert_identity!(user, provider, profile, tokens)
+
+          if identity.user_id == user_id do
+            identity
+          else
+            Repo.rollback(:already_linked)
+          end
+
+        %OAuthIdentity{user_id: ^user_id} = identity ->
+          refresh_identity_tokens!(identity, profile, tokens)
+
+        %OAuthIdentity{} ->
+          Repo.rollback(:already_linked)
+      end
     end)
   end
 
   # ── OAuth Identities ──────────────────────────────────────────
 
-  @doc "All OAuth identities for a user, as a list of provider atoms."
+  @doc "Set of provider atoms the user has any identity for."
   def connected_providers(user_id) do
     OAuthIdentity
     |> where(user_id: ^user_id)
     |> select([o], o.provider)
+    |> distinct(true)
     |> Repo.all()
     |> Enum.map(&String.to_existing_atom/1)
     |> MapSet.new()
   end
 
-  @doc "Get the OAuth identity for a user + provider."
-  def get_oauth_identity(user_id, provider) do
-    Repo.get_by(OAuthIdentity, user_id: user_id, provider: to_string(provider))
+  @doc """
+  List all OAuth identities for a user (optionally filtered by provider).
+
+  Ordered by insertion so the first-linked identity is the natural "primary."
+  """
+  @spec list_oauth_identities(integer(), atom() | nil) :: [OAuthIdentity.t()]
+  def list_oauth_identities(user_id, provider \\ nil) do
+    query =
+      OAuthIdentity
+      |> where(user_id: ^user_id)
+      |> order_by(asc: :inserted_at)
+
+    query =
+      case provider do
+        nil -> query
+        p -> where(query, [o], o.provider == ^to_string(p))
+      end
+
+    Repo.all(query)
   end
 
-  defp upsert_oauth_identity!(user, provider, attrs) do
-    attrs = Map.merge(attrs, %{provider: to_string(provider), user_id: user.id})
+  @doc "Fetch a single OAuth identity for a user by identity id."
+  @spec get_oauth_identity!(integer(), integer()) :: OAuthIdentity.t()
+  def get_oauth_identity!(user_id, identity_id) do
+    Repo.get_by!(OAuthIdentity, id: identity_id, user_id: user_id)
+  end
+
+  @doc """
+  Remove an OAuth identity. Refuses if it would leave the user with zero
+  identities — they'd have no way to sign back in.
+
+  Returns `{:ok, identity}` or `{:error, :last_identity}`.
+  """
+  @spec remove_oauth_identity(integer(), integer()) ::
+          {:ok, OAuthIdentity.t()} | {:error, :last_identity}
+  def remove_oauth_identity(user_id, identity_id) do
+    # Race fix: count-then-delete TOCTOU. Two concurrent disconnects on a
+    # 2-identity user could both see count=2 and both delete, leaving the
+    # user with zero identities. We lock the user's identity rows in a
+    # transaction so the count is guaranteed stable across the delete.
+    result =
+      Repo.transaction(fn ->
+        # Lock all of this user's identity rows for the duration of the
+        # transaction. Postgres doesn't allow FOR UPDATE with aggregates,
+        # so we SELECT the ids (locking them) and count in Elixir.
+        locked =
+          OAuthIdentity
+          |> where(user_id: ^user_id)
+          |> select([o], o.id)
+          |> lock("FOR UPDATE")
+          |> Repo.all()
+
+        identity = get_oauth_identity!(user_id, identity_id)
+
+        if length(locked) <= 1 do
+          Repo.rollback(:last_identity)
+        else
+          Repo.delete!(identity)
+        end
+      end)
+
+    case result do
+      {:ok, identity} -> {:ok, identity}
+      {:error, :last_identity} -> {:error, :last_identity}
+    end
+  end
+
+  # ── Private ───────────────────────────────────────────────────
+
+  defp get_identity_by_sub(provider, sub) do
+    Repo.get_by(OAuthIdentity, provider: to_string(provider), sub: sub)
+  end
+
+  defp insert_user!(email, name, picture) do
+    %User{}
+    |> User.changeset(%{email: email, name: name, picture: picture})
+    |> Repo.insert!()
+  end
+
+  defp upsert_identity!(user, provider, profile, tokens) do
+    attrs = %{
+      provider: to_string(provider),
+      user_id: user.id,
+      sub: profile.sub,
+      email: profile.email,
+      access_token: tokens.access_token,
+      refresh_token: tokens.refresh_token,
+      token_expires_at: token_expiry(tokens[:expires_in])
+    }
 
     %OAuthIdentity{}
     |> OAuthIdentity.changeset(attrs)
     |> Repo.insert!(
-      on_conflict: {:replace, [:access_token, :refresh_token, :token_expires_at, :updated_at]},
-      conflict_target: [:provider, :uid]
+      on_conflict: {:replace, [:email, :access_token, :refresh_token, :token_expires_at, :updated_at]},
+      conflict_target: [:provider, :sub]
     )
+  end
+
+  defp refresh_identity_tokens!(identity, profile, tokens) do
+    identity
+    |> OAuthIdentity.changeset(%{
+      email: profile.email,
+      access_token: tokens.access_token,
+      refresh_token: tokens.refresh_token,
+      token_expires_at: token_expiry(tokens[:expires_in])
+    })
+    |> Repo.update!()
   end
 
   defp token_expiry(nil), do: nil

@@ -4,8 +4,9 @@ defmodule GStack.Accounts.OAuthIdentity do
 
   schema "oauth_identities" do
     field :provider, :string
-    field :uid, :string
+    field :sub, :string
     field :email, :string
+    field :uid, :string
 
     field :access_token, GStack.Encrypted.Binary
     field :refresh_token, GStack.Encrypted.Binary
@@ -18,8 +19,16 @@ defmodule GStack.Accounts.OAuthIdentity do
 
   def changeset(identity, attrs) do
     identity
-    |> cast(attrs, [:provider, :uid, :email, :access_token, :refresh_token, :token_expires_at, :user_id])
-    |> validate_required([:provider, :uid, :user_id])
-    |> unique_constraint([:provider, :uid])
+    |> cast(attrs, [
+      :provider,
+      :sub,
+      :email,
+      :access_token,
+      :refresh_token,
+      :token_expires_at,
+      :user_id
+    ])
+    |> validate_required([:provider, :sub, :user_id])
+    |> unique_constraint([:provider, :sub])
   end
 end

@@ -70,9 +70,9 @@ defmodule GStackWeb.SetupLiveTest do
   describe "GET /abilities/:slug/setup — with a logged-in user" do
     setup do
       {:ok, user} =
-        Accounts.find_or_create_from_oauth(
+        Accounts.sign_in_with_oauth(
           :google,
-          %{email: "brad@example.com", name: "Brad", picture: nil},
+          %{sub: "sub-brad-1", email: "brad@example.com", name: "Brad", picture: nil},
           %{access_token: "tok", refresh_token: "ref", expires_in: 3600}
         )
 

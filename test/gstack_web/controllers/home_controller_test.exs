@@ -44,6 +44,33 @@ defmodule GStackWeb.HomeControllerTest do
     assert html =~ ~s(href="/brain")
   end
 
+  test "signed-out users see a 'Sign in' button", %{conn: conn} do
+    html = conn |> get(~p"/") |> html_response(200)
+    assert html =~ "Sign in"
+    assert html =~ ~s(href="/auth/google")
+    refute html =~ "Account"
+  end
+
+  test "signed-in users see 'Account' + 'Sign out' instead of 'Sign in'", %{conn: conn} do
+    {:ok, user} =
+      GStack.Accounts.sign_in_with_oauth(
+        :google,
+        %{sub: "home-test", email: "home@example.com", name: "H", picture: nil},
+        %{access_token: "t", refresh_token: "r", expires_in: 60}
+      )
+
+    html =
+      conn
+      |> Plug.Test.init_test_session(%{"user_id" => user.id})
+      |> get(~p"/")
+      |> html_response(200)
+
+    assert html =~ "Account"
+    assert html =~ ~s(href="/account")
+    assert html =~ "Sign out"
+    refute html =~ ">Sign in<"
+  end
+
   test "footer links to the privacy page", %{conn: conn} do
     html = conn |> get(~p"/") |> html_response(200)
     assert html =~ ~s(href="/privacy")

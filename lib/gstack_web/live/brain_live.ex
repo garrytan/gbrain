@@ -190,7 +190,7 @@ defmodule GStackWeb.BrainLive do
   def render(assigns) do
     ~H"""
     <div class="min-h-dvh flex flex-col">
-      <.top_bar tenant={@current_tenant} />
+      <.top_bar tenant={@current_tenant} current_user={@current_user} />
 
       <main class="flex-1 flex items-center justify-center px-6 py-10">
         <div class="w-full max-w-xl">
@@ -213,6 +213,7 @@ defmodule GStackWeb.BrainLive do
   # ── Top bar ──────────────────────────────────────────────────────
 
   attr :tenant, :map, required: true
+  attr :current_user, :any, default: nil
 
   defp top_bar(assigns) do
     ~H"""
@@ -220,6 +221,13 @@ defmodule GStackWeb.BrainLive do
       <.link navigate={~p"/"} class="display text-2xl tracking-tight">gbrain</.link>
 
       <div class="flex items-center gap-5 text-sm">
+        <.link
+          :if={@current_user}
+          navigate={~p"/account"}
+          class="opacity-60 hover:opacity-100 transition-opacity"
+        >
+          Account
+        </.link>
         <.link
           href={~p"/session"}
           method="delete"

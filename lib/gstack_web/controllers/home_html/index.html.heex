@@ -1,19 +1,35 @@
 <div class="min-h-dvh flex flex-col">
   <header class="max-w-5xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
     <span class="display text-2xl tracking-tight">gbrain</span>
-    <div :if={@has_brain?} class="flex items-center gap-5 text-sm">
+    <div class="flex items-center gap-5 text-sm">
       <.link
+        :if={@has_brain?}
         navigate={~p"/brain"}
         class="opacity-60 hover:opacity-100 transition-opacity"
       >
         Your brain →
       </.link>
       <.link
+        :if={@current_user}
+        navigate={~p"/account"}
+        class="opacity-60 hover:opacity-100 transition-opacity"
+      >
+        Account
+      </.link>
+      <.link
+        :if={@current_user}
         href={~p"/session"}
         method="delete"
         class="opacity-40 hover:opacity-100 transition-opacity"
       >
         Sign out
+      </.link>
+      <.link
+        :if={!@current_user}
+        href={~p"/auth/google"}
+        class="btn btn-ghost btn-sm rounded-full"
+      >
+        Sign in
       </.link>
     </div>
   </header>

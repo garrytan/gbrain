@@ -76,21 +76,37 @@ defmodule GStack.OAuth.Google do
     end
   end
 
-  @doc """
-  Fetch the user's profile (email, name, picture) using an access token.
-
-  Returns `{:ok, %{email, name, picture}}` or `{:error, reason}`.
+  @typedoc """
+  Google profile returned from /userinfo. `sub` is Google's stable account ID —
+  the identity key. `email` can change (user renames) so it's treated as display only.
   """
-  @spec fetch_profile(String.t()) :: {:ok, map()} | {:error, term()}
+  @type profile :: %{
+          sub: String.t(),
+          email: String.t(),
+          name: String.t() | nil,
+          picture: String.t() | nil
+        }
+
+  @doc """
+  Fetch the user's profile using an access token.
+
+  Returns `{:ok, profile}` or `{:error, reason}`. Rejects responses missing `sub` —
+  without it we can't establish a stable identity.
+  """
+  @spec fetch_profile(String.t()) :: {:ok, profile()} | {:error, term()}
   def fetch_profile(access_token) do
     case Req.get(@userinfo_url, headers: [{"authorization", "Bearer #{access_token}"}]) do
-      {:ok, %{status: 200, body: body}} ->
+      {:ok, %{status: 200, body: %{"sub" => sub} = body}} when is_binary(sub) and sub != "" ->
         {:ok,
          %{
+           sub: sub,
            email: body["email"],
            name: body["name"],
            picture: body["picture"]
          }}
+
+      {:ok, %{status: 200, body: body}} ->
+        {:error, "Google userinfo missing sub: #{inspect(body)}"}
 
       {:ok, %{status: status, body: body}} ->
         {:error, "Google userinfo returned #{status}: #{inspect(body)}"}

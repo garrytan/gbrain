@@ -40,6 +40,7 @@ defmodule GStackWeb.Router do
     live_session :app,
       on_mount: [{GStackWeb.LiveHelpers, :assign_current_tenant}] do
       live "/abilities/:slug/setup", SetupLive, :show
+      live "/account", AccountLive, :show
       live "/brain", BrainLive, :show
       live "/brain/:slug", BrainLive, :show
       live "/channels/:id", ChannelLive, :show

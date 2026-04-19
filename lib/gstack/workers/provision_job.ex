@@ -71,12 +71,16 @@ defmodule GStack.Workers.ProvisionJob do
 
   defp oauth_env(nil), do: []
 
+  # TODO (multi-gmail): propagate all linked identities to the tenant as
+  # GOOGLE_ACCOUNTS_JSON or numbered env vars. Today we pass only the
+  # primary (first-linked) identity — regression to pre-multi behavior,
+  # not worse.
   defp oauth_env(user_id) do
-    case Accounts.get_oauth_identity(user_id, :google) do
-      nil ->
+    case Accounts.list_oauth_identities(user_id, :google) do
+      [] ->
         []
 
-      identity ->
+      [identity | _rest] ->
         [
           {"GOOGLE_ACCESS_TOKEN", identity.access_token || ""},
           {"GOOGLE_REFRESH_TOKEN", identity.refresh_token || ""}

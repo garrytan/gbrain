@@ -27,6 +27,26 @@ defmodule GStackWeb.BrainLiveTest do
     assert html =~ "Your brain is ready to go"
   end
 
+  test "top bar links to the account page for signed-in users", %{conn: conn} do
+    {:ok, user} =
+      GStack.Accounts.sign_in_with_oauth(
+        :google,
+        %{sub: "brain-nav", email: "brain@example.com", name: "B", picture: nil},
+        %{access_token: "t", refresh_token: "r", expires_in: 60}
+      )
+
+    tenant = tenant_fixture(%{slug: "brain-nav-test", user_id: user.id})
+
+    conn =
+      conn
+      |> Plug.Test.init_test_session(%{"user_id" => user.id})
+      |> CurrentTenant.put_current_tenant(tenant)
+
+    {:ok, _view, html} = live(conn, ~p"/brain")
+    assert html =~ "Account"
+    assert html =~ ~s(href="/account")
+  end
+
   test "pending tenant accessible via /brain/:slug", %{conn: conn} do
     tenant = tenant_fixture(%{slug: "slug-access"})
     conn = session_as(conn, tenant)
