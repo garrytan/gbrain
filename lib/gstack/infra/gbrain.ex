@@ -141,11 +141,21 @@ defmodule GStack.Infra.GBrain do
 
     adapter = adapter(opts)
 
+    backoff_ms =
+      Keyword.get(opts, :retry_backoff_ms) ||
+        get_in(Application.get_env(:gstack, :openclaw, []), [:retry_backoff_ms]) || 1_000
+
+    sleep = Keyword.get(opts, :sleep, &Process.sleep/1)
+
     case adapter.exec(machine_id, argv) do
       {:ok, output} ->
         {:ok, String.trim(output)}
 
       {:error, _reason} = first_err ->
+        # Wait before retry so supervisord has a chance to finish restarting
+        # a crashed gateway (startsecs=3) before we knock on the port again.
+        sleep.(backoff_ms)
+
         case adapter.exec(machine_id, argv) do
           {:ok, output} -> {:ok, String.trim(output)}
           {:error, _} -> first_err

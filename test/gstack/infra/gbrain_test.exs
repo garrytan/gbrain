@@ -190,13 +190,34 @@ defmodule GStack.Infra.GBrainTest do
       counter = :counters.new(1, [])
       Process.put(:counter, counter)
 
-      assert {:ok, "ok"} = GBrain.ask("mach-x", "hi", adapter: FlakeStub)
+      assert {:ok, "ok"} =
+               GBrain.ask("mach-x", "hi", adapter: FlakeStub, sleep: fn _ -> :ok end)
+
       assert :counters.get(counter, 1) == 2
     end
 
     test "returns the first error after both attempts fail" do
       Process.put(:ask_reply, {:error, :boom})
-      assert {:error, :boom} = GBrain.ask("mach-x", "hi", adapter: AskStub)
+
+      assert {:error, :boom} =
+               GBrain.ask("mach-x", "hi", adapter: AskStub, sleep: fn _ -> :ok end)
+    end
+
+    test "waits between attempts on retry" do
+      counter = :counters.new(1, [])
+      Process.put(:counter, counter)
+
+      parent = self()
+      slept = fn ms -> send(parent, {:slept, ms}) end
+
+      assert {:ok, "ok"} =
+               GBrain.ask("mach-x", "hi",
+                 adapter: FlakeStub,
+                 sleep: slept,
+                 retry_backoff_ms: 1_234
+               )
+
+      assert_receive {:slept, 1_234}
     end
 
     test "honors the :timeout_seconds option" do
