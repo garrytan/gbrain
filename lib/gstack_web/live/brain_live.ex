@@ -322,7 +322,7 @@ defmodule GStackWeb.BrainLive do
                   </span>
                   <%= if @sending_slow? do %>
                     <div class="text-xs text-base-content/40 mt-2">
-                      Thinking — this usually takes 20–40 seconds.
+                      Thinking — this usually takes 10–15 seconds.
                     </div>
                     <button
                       type="button"
