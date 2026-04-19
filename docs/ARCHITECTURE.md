@@ -170,11 +170,30 @@ Single-region at launch but architected to move:
 | `GStack.Tenants.Tenant` | Ecto schema with state machine |
 | `GStack.Billing` | Plans (config-driven), checkout, portal |
 | `GStack.Billing.Webhooks` | Stripe webhook handling (idempotent) |
+| `GStack.Credentials` | Per-env AES-GCM encrypted secrets, loaded in `runtime.exs` |
 | `GStack.Workers.ProvisionJob` | Oban job: create volume+machine, run gbrain init |
 | `GStack.Workers.TeardownJob` | Oban job: snapshot+destroy |
 | `GStack.Workers.HealthCheckJob` | Oban cron: per-tenant health |
 | `GStack.Workers.CronWakeJob` | Oban cron: wake tenants for scheduled gbrain skills |
 | `GStack.Workers.StripeReconcileJob` | Oban cron: drift between Stripe and tenant state |
+
+## Credentials
+
+App secrets (Stripe, Google OAuth, Anthropic, Cloak master key) live in
+`config/credentials/<env>.yml.enc` — a Rails-style encrypted YAML file
+committed to the repo. A 32-byte master key per env unlocks it:
+
+- **dev/test/staging:** key at `config/credentials/<env>.key` (gitignored,
+  shared out-of-band between teammates).
+- **prod:** key in `CREDENTIALS_KEY` env var (Fly secret).
+
+`runtime.exs` decrypts the file at boot via `GStack.Credentials.load/1` and
+wires values into `config :gstack, ...`. `mix release` ships only the current
+`MIX_ENV`'s encrypted file — never dev ciphertext in a prod tarball.
+
+Editing: `mix credentials.edit ENV=<env>` decrypts to a tmp file, opens
+`$EDITOR` (nano, vim, code --wait), validates YAML on save, and atomically
+re-encrypts. Bootstrap a new env with `mix credentials.generate ENV=<env>`.
 
 ## Layer rules
 
