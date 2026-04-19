@@ -23,33 +23,44 @@ end
 config :gstack, GStackWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
-# Encryption vault — CLOAK_KEY must be set in .env (dev) or env vars (prod).
-# test.exs sets its own key, so skip here for test env.
-if config_env() != :test do
-  cloak_key =
-    System.get_env("CLOAK_KEY") ||
-      raise "environment variable CLOAK_KEY is missing. Generate with: 32 |> :crypto.strong_rand_bytes() |> Base.encode64()"
+# Load encrypted credentials (test.exs configures its own secrets).
+creds =
+  if config_env() == :test do
+    %{}
+  else
+    GStack.Credentials.load(config_env())
+  end
 
+# Cloak vault (DB field encryption)
+if config_env() != :test do
   config :gstack, GStack.Vault,
     ciphers: [
       default: {
         Cloak.Ciphers.AES.GCM,
         tag: "AES.GCM.V1",
-        key: Base.decode64!(cloak_key)
+        key: Base.decode64!(GStack.Credentials.fetch!(creds, ["cloak_key"]))
       }
     ]
 end
 
-# Stripe
-config :gstack, :stripe,
-  secret_key: System.get_env("STRIPE_SECRET_KEY", ""),
-  publishable_key: System.get_env("STRIPE_PUBLISHABLE_KEY", "")
+# Export credential values that are consumed via System.get_env (e.g. ANTHROPIC_API_KEY,
+# which provision_job.ex forwards to tenant containers).
+GStack.Credentials.export_env(creds)
 
-# OAuth — always read from env so dev can override too
+# Stripe
+stripe = creds["stripe"] || %{}
+
+config :gstack, :stripe,
+  secret_key: stripe["secret_key"] || "",
+  publishable_key: stripe["publishable_key"] || ""
+
+# OAuth
+google = creds["google_oauth"] || %{}
+
 config :gstack, :oauth,
   google: [
-    client_id: System.get_env("GOOGLE_CLIENT_ID", ""),
-    client_secret: System.get_env("GOOGLE_CLIENT_SECRET", ""),
+    client_id: google["client_id"] || "",
+    client_secret: google["client_secret"] || "",
     scopes:
       Application.get_env(:gstack, :oauth)[:google][:scopes] ||
         ~w(openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly)

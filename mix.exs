@@ -11,8 +11,35 @@ defmodule GStack.MixProject do
       aliases: aliases(),
       deps: deps(),
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
-      listeners: [Phoenix.CodeReloader]
+      listeners: [Phoenix.CodeReloader],
+      releases: releases()
     ]
+  end
+
+  defp releases do
+    [
+      gstack: [
+        steps: [:assemble, &copy_credentials/1]
+      ]
+    ]
+  end
+
+  # Bundle config/credentials/*.yml.enc into the release tarball.
+  # mix release doesn't ship config/ by default; overlays are one option, but
+  # we only want the .enc files (not the .key files, not runtime.exs).
+  defp copy_credentials(release) do
+    src = Path.join(File.cwd!(), "config/credentials")
+    dest = Path.join(release.path, "config/credentials")
+    File.mkdir_p!(dest)
+
+    src
+    |> Path.join("*.yml.enc")
+    |> Path.wildcard()
+    |> Enum.each(fn file ->
+      File.cp!(file, Path.join(dest, Path.basename(file)))
+    end)
+
+    release
   end
 
   # Configuration for the OTP application.
@@ -66,7 +93,8 @@ defmodule GStack.MixProject do
       {:req, "~> 0.5"},
       {:oban, "~> 2.18"},
       {:cloak_ecto, "~> 1.3"},
-      {:earmark, "~> 1.4"}
+      {:earmark, "~> 1.4"},
+      {:yaml_elixir, "~> 2.11"}
     ]
   end
 

@@ -2,7 +2,7 @@ import Config
 
 # Configure your database
 config :gstack, GStack.Repo,
-  username: System.get_env("PGUSER", "bradgessler"),
+  username: System.get_env("PGUSER") || System.get_env("USER"),
   password: System.get_env("PGPASSWORD", ""),
   hostname: System.get_env("PGHOST", "localhost"),
   database: "gstack_dev",
