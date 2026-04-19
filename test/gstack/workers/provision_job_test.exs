@@ -54,4 +54,47 @@ defmodule GStack.Workers.ProvisionJobTest do
     assert {:ok, _} = run(tenant.id)
     assert {:ok, %{status: :ready_for_onboarding}} = run(tenant.id)
   end
+
+  describe "ANTHROPIC_API_KEY forwarding" do
+    defp env_for_last_create_machine(agent) do
+      {:create_machine, _slug, opts} =
+        agent
+        |> Stub.calls()
+        |> Enum.find(&match?({:create_machine, _, _}, &1))
+
+      Keyword.get(opts, :env, [])
+    end
+
+    test "forwards ANTHROPIC_API_KEY from host env to tenant container", %{agent: agent} do
+      System.put_env("ANTHROPIC_API_KEY", "sk-ant-test-key")
+      on_exit(fn -> System.delete_env("ANTHROPIC_API_KEY") end)
+
+      tenant = tenant_fixture()
+      assert {:ok, _} = run(tenant.id)
+
+      env = env_for_last_create_machine(agent)
+      assert {"ANTHROPIC_API_KEY", "sk-ant-test-key"} in env
+    end
+
+    test "omits ANTHROPIC_API_KEY when the host env var is unset", %{agent: agent} do
+      System.delete_env("ANTHROPIC_API_KEY")
+
+      tenant = tenant_fixture()
+      assert {:ok, _} = run(tenant.id)
+
+      env = env_for_last_create_machine(agent)
+      refute Enum.any?(env, fn {k, _v} -> k == "ANTHROPIC_API_KEY" end)
+    end
+
+    test "omits ANTHROPIC_API_KEY when the host env var is empty", %{agent: agent} do
+      System.put_env("ANTHROPIC_API_KEY", "")
+      on_exit(fn -> System.delete_env("ANTHROPIC_API_KEY") end)
+
+      tenant = tenant_fixture()
+      assert {:ok, _} = run(tenant.id)
+
+      env = env_for_last_create_machine(agent)
+      refute Enum.any?(env, fn {k, _v} -> k == "ANTHROPIC_API_KEY" end)
+    end
+  end
 end

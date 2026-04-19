@@ -9,7 +9,9 @@ defmodule GStackWeb.BrainLive do
 
   use GStackWeb, :live_view
 
-  alias GStack.{Abilities, Channels, Tenants}
+  require Logger
+
+  alias GStack.{Abilities, Channels, Infra.GBrain, Tenants}
 
   @provision_steps [
     :creating_storage,
@@ -58,26 +60,24 @@ defmodule GStackWeb.BrainLive do
 
   def handle_info({ref, {:brain_reply, text}}, socket) when is_reference(ref) do
     Process.demonitor(ref, [:flush])
-
-    messages =
-      socket.assigns.messages
-      |> Enum.map(fn
-        %{role: :brain, text: nil} -> %{role: :brain, text: text}
-        msg -> msg
-      end)
-
-    {:noreply, assign(socket, messages: messages, sending?: false)}
+    {:noreply, finish_reply(socket, text)}
   end
 
-  def handle_info({:DOWN, _ref, :process, _pid, _reason}, socket) do
-    messages =
-      socket.assigns.messages
-      |> Enum.map(fn
-        %{role: :brain, text: nil} -> %{role: :brain, text: "Something went wrong. Try again."}
-        msg -> msg
-      end)
+  def handle_info({:DOWN, ref, :process, _pid, reason}, socket) do
+    if socket.assigns[:sending_ref] == ref do
+      Logger.warning("brain chat task crashed: #{inspect(reason)}")
+      {:noreply, finish_reply(socket, "Something went wrong. Try again.")}
+    else
+      {:noreply, socket}
+    end
+  end
 
-    {:noreply, assign(socket, messages: messages, sending?: false)}
+  def handle_info({:slow_hint, ref}, socket) do
+    if socket.assigns[:sending_ref] == ref and socket.assigns[:sending?] do
+      {:noreply, assign(socket, sending_slow?: true)}
+    else
+      {:noreply, socket}
+    end
   end
 
   @impl true
@@ -103,26 +103,68 @@ defmodule GStackWeb.BrainLive do
       socket.assigns.messages ++
         [%{role: :user, text: text}, %{role: :brain, text: nil}]
 
+    tenant_id = tenant.id
+    machine_id = tenant.machine_id
+
     task =
-      Task.async(fn ->
-        result = exec_ask(tenant, text)
+      Task.Supervisor.async_nolink(GStack.ChatTaskSupervisor, fn ->
+        result =
+          case GBrain.ask(machine_id, text) do
+            {:ok, reply} ->
+              reply
+
+            {:error, reason} ->
+              Logger.warning("openclaw exec failed",
+                reason: inspect(reason),
+                tenant_id: tenant_id
+              )
+
+              "I couldn't process that right now. Try again in a moment."
+          end
+
         {:brain_reply, result}
       end)
 
-    # We only care about the result via handle_info, not the Task return
-    _ = task
+    slow_hint_ms = get_in(Application.get_env(:gstack, :openclaw, []), [:slow_hint_ms]) || 5_000
+    Process.send_after(self(), {:slow_hint, task.ref}, slow_hint_ms)
 
-    {:noreply, assign(socket, messages: messages, sending?: true)}
+    {:noreply,
+     assign(socket,
+       messages: messages,
+       sending?: true,
+       sending_slow?: false,
+       sending_ref: task.ref,
+       sending_pid: task.pid
+     )}
   end
 
-  defp exec_ask(tenant, message) do
-    case GStack.Infra.MachineAdapter.adapter().exec(
-           tenant.machine_id,
-           ["gbrain", "ask", message]
-         ) do
-      {:ok, output} -> String.trim(output)
-      {:error, _} -> "I couldn't process that right now. Try again in a moment."
+  def handle_event("cancel_message", _params, socket) do
+    case socket.assigns[:sending_pid] do
+      pid when is_pid(pid) ->
+        Process.exit(pid, :kill)
+
+      _ ->
+        :noop
     end
+
+    {:noreply, finish_reply(socket, "Cancelled.")}
+  end
+
+  defp finish_reply(socket, text) do
+    messages =
+      socket.assigns.messages
+      |> Enum.map(fn
+        %{role: :brain, text: nil} -> %{role: :brain, text: text}
+        msg -> msg
+      end)
+
+    assign(socket,
+      messages: messages,
+      sending?: false,
+      sending_slow?: false,
+      sending_ref: nil,
+      sending_pid: nil
+    )
   end
 
   defp load(socket, tenant) do
@@ -139,6 +181,9 @@ defmodule GStackWeb.BrainLive do
     |> assign(:completed_steps, [])
     |> assign(:messages, [])
     |> assign(:sending?, false)
+    |> assign(:sending_slow?, false)
+    |> assign(:sending_ref, nil)
+    |> assign(:sending_pid, nil)
   end
 
   @impl true
@@ -157,6 +202,7 @@ defmodule GStackWeb.BrainLive do
             connected_channels={@connected_channels}
             messages={@messages}
             sending?={@sending?}
+            sending_slow?={@sending_slow?}
           />
         </div>
       </main>
@@ -195,6 +241,7 @@ defmodule GStackWeb.BrainLive do
   attr :connected_channels, :list, default: []
   attr :messages, :list, default: []
   attr :sending?, :boolean, default: false
+  attr :sending_slow?, :boolean, default: false
 
   # 1. Pending — user just paid, brain not started yet
   defp brain_state(%{tenant_status: :pending} = assigns) do
@@ -273,6 +320,18 @@ defmodule GStackWeb.BrainLive do
                   <span class="thinking-dots">
                     <span>·</span><span>·</span><span>·</span>
                   </span>
+                  <%= if @sending_slow? do %>
+                    <div class="text-xs text-base-content/40 mt-2">
+                      Thinking — this usually takes 10–15 seconds.
+                    </div>
+                    <button
+                      type="button"
+                      phx-click="cancel_message"
+                      class="text-xs text-base-content/60 hover:text-base-content mt-1 underline"
+                    >
+                      Cancel
+                    </button>
+                  <% end %>
                 </div>
               <% end %>
             </div>

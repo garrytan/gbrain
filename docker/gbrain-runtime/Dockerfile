@@ -8,6 +8,13 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | sh -s -- --quiet \
     && mv /root/.local/bin/uv /usr/local/bin/uv \
     && mv /root/.local/bin/uvx /usr/local/bin/uvx
 
+RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y nodejs \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG OPENCLAW_VERSION=2026.4.15
+RUN npm install -g openclaw@${OPENCLAW_VERSION}
+
 RUN useradd --create-home --home-dir /home/gbrain --shell /bin/bash gbrain
 
 RUN git clone --depth 1 https://github.com/garrytan/gbrain.git /opt/gbrain \

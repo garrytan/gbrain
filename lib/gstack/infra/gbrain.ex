@@ -110,6 +110,60 @@ defmodule GStack.Infra.GBrain do
   end
 
   @doc """
+  Ask the openclaw agent running inside a tenant container a question and
+  return its synthesized reply. The agent has access to gbrain pages via an
+  MCP bridge configured at container boot.
+
+  Retries once on transient adapter errors before giving up.
+  """
+  @spec ask(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def ask(machine_id, message, opts \\ []) when is_binary(machine_id) and is_binary(message) do
+    timeout_s =
+      Keyword.get(opts, :timeout_seconds) ||
+        get_in(Application.get_env(:gstack, :openclaw, []), [:timeout_seconds]) || 120
+
+    # No --local flag: routes through the supervisord-managed `openclaw
+    # gateway` process inside the container. That warm process already has
+    # plugins loaded, MCP servers mounted, and auth resolved, so we skip
+    # the ~8s cold start `--local` would pay on every call.
+    argv = [
+      "openclaw",
+      "agent",
+      "--agent",
+      "main",
+      "--thinking",
+      "minimal",
+      "--timeout",
+      Integer.to_string(timeout_s),
+      "-m",
+      message
+    ]
+
+    adapter = adapter(opts)
+
+    backoff_ms =
+      Keyword.get(opts, :retry_backoff_ms) ||
+        get_in(Application.get_env(:gstack, :openclaw, []), [:retry_backoff_ms]) || 1_000
+
+    sleep = Keyword.get(opts, :sleep, &Process.sleep/1)
+
+    case adapter.exec(machine_id, argv) do
+      {:ok, output} ->
+        {:ok, String.trim(output)}
+
+      {:error, _reason} = first_err ->
+        # Wait before retry so supervisord has a chance to finish restarting
+        # a crashed gateway (startsecs=3) before we knock on the port again.
+        sleep.(backoff_ms)
+
+        case adapter.exec(machine_id, argv) do
+          {:ok, output} -> {:ok, String.trim(output)}
+          {:error, _} -> first_err
+        end
+    end
+  end
+
+  @doc """
   Start a supervisor-managed daemon inside the container (autopilot, gateway).
   Called by the UI once the user configures the prerequisite (a repo for
   autopilot; a messaging channel for gateway).

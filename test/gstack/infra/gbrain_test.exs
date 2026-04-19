@@ -118,4 +118,115 @@ defmodule GStack.Infra.GBrainTest do
       end)
     end
   end
+
+  describe "ask/3" do
+    defmodule AskStub do
+      @behaviour GStack.Infra.MachineAdapter
+      def create_volume(_, _opts \\ []), do: {:ok, %{id: "v"}}
+      def destroy_volume(_), do: :ok
+      def create_machine(_, _opts \\ []), do: {:ok, %{id: "m", endpoint: %{host: "h", port: 1}}}
+      def start_machine(_), do: :ok
+      def stop_machine(_), do: :ok
+      def restart_machine(_), do: :ok
+      def destroy_machine(_), do: :ok
+      def get_status(_), do: {:ok, :started}
+
+      def exec(_id, cmd) do
+        send(Process.get(:test_pid), {:exec_called, cmd})
+        Process.get(:ask_reply, {:ok, "hello\n"})
+      end
+    end
+
+    defmodule FlakeStub do
+      @behaviour GStack.Infra.MachineAdapter
+      def create_volume(_, _opts \\ []), do: {:ok, %{id: "v"}}
+      def destroy_volume(_), do: :ok
+      def create_machine(_, _opts \\ []), do: {:ok, %{id: "m", endpoint: %{host: "h", port: 1}}}
+      def start_machine(_), do: :ok
+      def stop_machine(_), do: :ok
+      def restart_machine(_), do: :ok
+      def destroy_machine(_), do: :ok
+      def get_status(_), do: {:ok, :started}
+
+      def exec(_id, _cmd) do
+        counter = Process.get(:counter)
+        n = :counters.get(counter, 1)
+        :counters.add(counter, 1, 1)
+        if n == 0, do: {:error, :transient}, else: {:ok, "ok\n"}
+      end
+    end
+
+    setup do
+      Process.put(:test_pid, self())
+      :ok
+    end
+
+    test "invokes openclaw agent --local with the right argv" do
+      Process.put(:ask_reply, {:ok, "  answer  \n"})
+
+      assert {:ok, "answer"} = GBrain.ask("mach-x", "what's up?", adapter: AskStub)
+
+      assert_receive {:exec_called,
+                      [
+                        "openclaw",
+                        "agent",
+                        "--agent",
+                        "main",
+                        "--thinking",
+                        "minimal",
+                        "--timeout",
+                        "120",
+                        "-m",
+                        "what's up?"
+                      ]}
+    end
+
+    test "trims whitespace from the reply" do
+      Process.put(:ask_reply, {:ok, "\n  trimmed  \n"})
+      assert {:ok, "trimmed"} = GBrain.ask("mach-x", "hi", adapter: AskStub)
+    end
+
+    test "retries once on transient adapter error, then succeeds" do
+      counter = :counters.new(1, [])
+      Process.put(:counter, counter)
+
+      assert {:ok, "ok"} =
+               GBrain.ask("mach-x", "hi", adapter: FlakeStub, sleep: fn _ -> :ok end)
+
+      assert :counters.get(counter, 1) == 2
+    end
+
+    test "returns the first error after both attempts fail" do
+      Process.put(:ask_reply, {:error, :boom})
+
+      assert {:error, :boom} =
+               GBrain.ask("mach-x", "hi", adapter: AskStub, sleep: fn _ -> :ok end)
+    end
+
+    test "waits between attempts on retry" do
+      counter = :counters.new(1, [])
+      Process.put(:counter, counter)
+
+      parent = self()
+      slept = fn ms -> send(parent, {:slept, ms}) end
+
+      assert {:ok, "ok"} =
+               GBrain.ask("mach-x", "hi",
+                 adapter: FlakeStub,
+                 sleep: slept,
+                 retry_backoff_ms: 1_234
+               )
+
+      assert_receive {:slept, 1_234}
+    end
+
+    test "honors the :timeout_seconds option" do
+      Process.put(:ask_reply, {:ok, "x"})
+
+      assert {:ok, "x"} = GBrain.ask("mach-x", "hi", adapter: AskStub, timeout_seconds: 45)
+
+      assert_receive {:exec_called, argv}
+      assert "45" in argv
+    end
+  end
 end

@@ -31,7 +31,7 @@ defmodule GStack.Workers.ProvisionJob do
   end
 
   defp do_perform(%Tenant{status: :provisioning} = tenant) do
-    env = oauth_env(tenant.user_id)
+    env = oauth_env(tenant.user_id) ++ anthropic_env()
     topic = "tenant:#{tenant.id}"
 
     on_progress = fn step ->
@@ -60,6 +60,13 @@ defmodule GStack.Workers.ProvisionJob do
   defp sleep(ms) do
     sleeper = Application.get_env(:gstack, :provision_sleep, &Process.sleep/1)
     sleeper.(ms)
+  end
+
+  defp anthropic_env do
+    case System.get_env("ANTHROPIC_API_KEY") do
+      key when is_binary(key) and key != "" -> [{"ANTHROPIC_API_KEY", key}]
+      _ -> []
+    end
   end
 
   defp oauth_env(nil), do: []
