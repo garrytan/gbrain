@@ -16,8 +16,9 @@ We collect money, spin up a dedicated Fly Machine per customer, and make connect
 - **Postgres** — control plane (users, tenants, billing, health, backups index)
 - **Oban** — provisioning, health checks, backups, Stripe reconciliation
 - **Stripe Checkout** (hosted) — subscription billing; webhook is source of truth
-- **Fly Machines + Fly Volumes** — one machine + one volume per tenant; runs gbrain (MCP server) + Hermes (autonomous agent) side-by-side under supervisord
-- **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** (bundled inside tenant image) — MIT, Python, ~90k stars, drives autonomous gbrain operation (crons, signal-detector, briefings). Chosen over OpenClaw for simplicity, security, maturity, and smaller footprint.
+- **Fly Machines + Fly Volumes** — one machine + one volume per tenant; runs the OpenClaw gateway (warm agent backend for chat) with gbrain reachable as an MCP tool, all under supervisord
+- **[OpenClaw](https://openclaw.ai)** (bundled inside tenant image) — Node.js, agent runtime that powers the LiveView chat. Runs as a warm WebSocket gateway under supervisord so chat requests avoid the ~8s per-turn cold start. Exposes gbrain to Claude via an MCP bridge configured at container boot.
+- **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** (also bundled, off by default) — MIT, Python, stays idle until the user connects a messaging channel (Telegram/Discord/WhatsApp/etc.); then `hermes gateway run` turns on to route those channels.
 - **Fly Volume Snapshots** — automatic daily backups, 60-day retention
 - **Anthropic API** — drives the setup chat (server-side, our key, prompt-cached)
 - **Ueberauth** — email/password + Google + Apple
@@ -108,7 +109,7 @@ EXPOSE 8787
 ENTRYPOINT ["/usr/bin/supervisord", "-n", "-c", "/etc/supervisor/conf.d/services.conf"]
 ```
 
-`supervisord.conf` runs `gbrain serve` on :8787 and `uv run hermes daemon` side by side, both logging to stdout.
+`supervisord.conf` autostarts `openclaw gateway run` (warm, loopback-bound). OpenClaw spawns `gbrain serve` as an MCP subprocess on demand. Hermes's `gateway run` and `gbrain autopilot` are defined but `autostart=false` — they turn on only when the user configures a messaging channel or connects a repo. All processes log to stdout.
 
 Quick hand-validation: `docker run` the image with a named volume, confirm gbrain responds on :8787 and Hermes is alive. That's it — don't overthink this step.
 
@@ -138,7 +139,7 @@ Adapter-agnostic orchestration:
 - `provision(slug)` → adapter.create_volume, adapter.create_machine, poll `/health`, adapter.exec(`gbrain init`), adapter.exec(`auth.ts create`), return token
 - `teardown(machine_id, volume_id)` → snapshot + destroy
 - `health_check(machine_id)`
-- `configure_hermes(machine_id, mcp_token, llm_key)` → writes Hermes config + registers gbrain as MCP server via adapter.exec
+- Container entrypoint handles agent config at boot: seeds `openclaw` auth profile from `$ANTHROPIC_API_KEY`, sets the default model, and registers `gbrain serve` as an MCP server. No separate Elixir-side `configure_*` call needed.
 
 **1e — Oban jobs + admin LiveView (1 day)**
 
