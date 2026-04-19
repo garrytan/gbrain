@@ -45,12 +45,11 @@ defmodule Mix.Tasks.Credentials.Edit do
       editor = System.get_env("EDITOR") || "vi"
       Mix.shell().info("Opening #{tmp_path} in #{editor}...")
 
-      # Split on whitespace so `EDITOR="code --wait"` works. Avoids going
-      # through `sh -c`, which would let a malicious EDITOR value inject
-      # shell commands via tmp_path (tmp_path is ours, but EDITOR is not).
-      [cmd | extra_args] = String.split(editor, " ", trim: true)
-      {_out, status} =
-        System.cmd(cmd, extra_args ++ [tmp_path], into: IO.stream(:stdio, :line))
+      # Spawn the editor via Port with :nouse_stdio so fd 0/1/2 are inherited
+      # from BEAM (the user's terminal), giving nano/vim a real TTY. The
+      # usual System.cmd / Mix.shell().cmd paths go through ports that pipe
+      # stdio, detaching the child from the TTY — which breaks raw-mode input.
+      status = run_editor(editor, tmp_path)
 
       if status != 0 do
         Mix.shell().error("Editor exited with status #{status} — discarding changes")
@@ -70,6 +69,21 @@ defmodule Mix.Tasks.Credentials.Edit do
       end
     after
       _ = File.rm(tmp_path)
+    end
+  end
+
+  defp run_editor(editor, tmp_path) do
+    [cmd | extra_args] = String.split(editor, " ", trim: true)
+    exe = System.find_executable(cmd) || cmd
+
+    port =
+      Port.open(
+        {:spawn_executable, exe},
+        [:exit_status, :nouse_stdio, args: extra_args ++ [tmp_path]]
+      )
+
+    receive do
+      {^port, {:exit_status, status}} -> status
     end
   end
 
