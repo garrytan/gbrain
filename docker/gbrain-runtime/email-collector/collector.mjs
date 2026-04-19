@@ -95,7 +95,14 @@ async function getAccessToken(account) {
 async function gmail(path, token, params = {}) {
   const url = new URL(`${GMAIL_BASE}${path}`);
   for (const [k, v] of Object.entries(params)) {
-    if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
+    if (v === undefined || v === null) continue;
+    if (Array.isArray(v)) {
+      // Google APIs expect repeated query params for list values,
+      // not a single comma-joined value. `metadataHeaders=From&metadataHeaders=Subject`.
+      for (const item of v) url.searchParams.append(k, String(item));
+    } else {
+      url.searchParams.set(k, String(v));
+    }
   }
   const res = await fetch(url, {
     headers: { authorization: `Bearer ${token}` }
