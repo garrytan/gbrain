@@ -1,5 +1,54 @@
 # TODOS
 
+## Email Ingestion
+
+- **Install hosted recipes into tenant containers at provision time.**
+  **Priority:** P2
+
+  `priv/recipes/credential-gateway-hosted.md` and `email-to-brain-hosted.md`
+  exist in the repo but `ProvisionJob` doesn't copy them into the tenant's
+  `/opt/gbrain/recipes/` directory. New tenants won't auto-use hosted mode
+  until this lands — in PR #15 the cc6273 container was hot-configured
+  manually to prove end-to-end.
+
+  Fix: either `docker cp` the recipes at provision boot, or bake them into
+  the runtime image via `COPY priv/recipes/*-hosted.md` in the Dockerfile.
+  Files: `lib/gstack/workers/provision_job.ex`, `docker/gbrain-runtime/Dockerfile`.
+
+- **Per-tenant envelope encryption of collector digest files.**
+  **Priority:** P3
+
+  `/data/email-collector/messages/*.json` and `digests/*.md` store real
+  email metadata (sender, subject, snippet) in plaintext on the tenant
+  volume. Fly volumes are encrypted at rest at the platform level, but a
+  container-level compromise reads everything. Wrap writes in a per-tenant
+  key we rotate independently of the volume.
+
+- **Retention policy for collector messages.**
+  **Priority:** P3
+
+  Collector keeps every `messages/{date}/{account}.json` forever. Once the
+  enrichment agent has consumed a digest and written brain pages, the raw
+  JSON is redundant. Drop messages/ older than N days (configurable,
+  default 30).
+
+- **Access audit for `gbrain-email-collector` invocations.**
+  **Priority:** P4
+
+  Token mints go through `token_mint_audit` but the collector itself has
+  no invocation log. A shell-session read of past digests wouldn't leave
+  a trace. Log every `gbrain-email-collector collect|digest` call with
+  argv + timestamp.
+
+- **Upstream the pre-built collector to `garrytan/gbrain`.**
+  **Priority:** P4
+
+  Right now the collector lives under `docker/gbrain-runtime/email-collector/`.
+  Offer it to Garry as an opt-in reference implementation of his
+  `email-to-brain` recipe's deterministic layer. Upstreaming avoids
+  carrying a private fork forever and lets solo CLI users skip the
+  20-minute LLM-authored install.
+
 ## Chat / OpenClaw
 
 - **Fail loud when ANTHROPIC_API_KEY is missing at provision time.**
