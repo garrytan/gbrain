@@ -110,5 +110,43 @@ defmodule Mix.Tasks.CredentialsTasksTest do
         Mix.Tasks.Credentials.Edit.run(["ENV=nonexistent"])
       end
     end
+
+    test "nonexistent EDITOR raises a clear Mix error", %{dir: _dir} do
+      System.put_env("EDITOR", "nonexistent-editor-xyz-#{System.unique_integer([:positive])}")
+
+      assert_raise Mix.Error, ~r/EDITOR command not found/, fn ->
+        Mix.Tasks.Credentials.Edit.run(["ENV=stg"])
+      end
+    end
+
+    test "EDITOR with arguments tokenizes correctly", %{dir: dir, key: key} do
+      # `sh -c 'echo baz: qux >> "$0"' <tmp_path>` uses the tmp_path as $0,
+      # exercising the multi-arg EDITOR tokenization path.
+      original = File.read!(Path.join(dir, "stg.yml.enc"))
+      System.put_env("EDITOR", ~s|sh -c 'echo "baz: qux" >> "$0"'|)
+
+      Mix.Tasks.Credentials.Edit.run(["ENV=stg"])
+
+      updated = File.read!(Path.join(dir, "stg.yml.enc"))
+      assert updated != original
+      plaintext = Credentials.decrypt!(updated, key)
+      assert plaintext =~ "baz: qux"
+    end
+
+    test "invalid YAML output refuses to save", %{dir: dir} do
+      original = File.read!(Path.join(dir, "stg.yml.enc"))
+      # Fake editor that writes syntactically broken YAML.
+      editor_script = Path.join(dir, "bad-yaml-editor.sh")
+      File.write!(editor_script, "#!/bin/sh\nprintf 'foo: [unclosed\\n' > \"$1\"\n")
+      File.chmod!(editor_script, 0o755)
+      System.put_env("EDITOR", editor_script)
+
+      assert_raise Mix.Error, ~r/not valid YAML/, fn ->
+        Mix.Tasks.Credentials.Edit.run(["ENV=stg"])
+      end
+
+      # Original ciphertext untouched.
+      assert File.read!(Path.join(dir, "stg.yml.enc")) == original
+    end
   end
 end

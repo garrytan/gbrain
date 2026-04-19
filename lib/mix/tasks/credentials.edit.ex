@@ -5,12 +5,16 @@ defmodule Mix.Tasks.Credentials.Edit do
       mix credentials.edit ENV=dev
       EDITOR=nano mix credentials.edit ENV=prod
 
-  Safety (per plan issue 4A):
+  Safety:
     - Tmp file always deleted (try/after), even on editor crash or ctrl-c.
+    - Edited content is parsed as YAML before re-encrypting; invalid YAML
+      aborts the save so you never end up with an un-bootable file.
     - No-op detection: if content unchanged, skip re-encrypt (avoids noisy
       git diffs where only the IV rotates).
-    - Atomic rename: write to `.enc.new`, fsync, rename over original.
-      If the re-encrypt fails, the original is untouched.
+    - Atomic rename: write to a unique `.enc.new.<random>` staging file,
+      fsync it, then rename over the original. If the re-encrypt fails,
+      the original is untouched. The unique suffix avoids concurrent-edit
+      collisions on the staging path.
   """
   use Mix.Task
 
@@ -57,14 +61,24 @@ defmodule Mix.Tasks.Credentials.Edit do
         new_plaintext = File.read!(tmp_path)
         after_hash = :crypto.hash(:sha256, new_plaintext)
 
-        if before_hash == after_hash do
-          Mix.shell().info("No changes — skipping re-encrypt")
-        else
-          ciphertext = Credentials.encrypt(new_plaintext, key)
-          new_path = enc_path <> ".new"
-          File.write!(new_path, ciphertext)
-          File.rename!(new_path, enc_path)
-          Mix.shell().info("Updated #{enc_path}")
+        cond do
+          before_hash == after_hash ->
+            Mix.shell().info("No changes — skipping re-encrypt")
+
+          not valid_yaml?(new_plaintext) ->
+            Mix.raise("""
+            Edited content is not valid YAML — refusing to save.
+            Your changes are still in #{tmp_path} (will be cleaned up on exit).
+            """)
+
+          true ->
+            ciphertext = Credentials.encrypt(new_plaintext, key)
+            # Unique staging suffix so two concurrent edits can't clobber each
+            # other's .new file mid-rename.
+            new_path = enc_path <> ".new." <> Integer.to_string(System.unique_integer([:positive]))
+            write_and_sync!(new_path, ciphertext)
+            File.rename!(new_path, enc_path)
+            Mix.shell().info("Updated #{enc_path}")
         end
       end
     after
@@ -73,8 +87,17 @@ defmodule Mix.Tasks.Credentials.Edit do
   end
 
   defp run_editor(editor, tmp_path) do
-    [cmd | extra_args] = String.split(editor, " ", trim: true)
-    exe = System.find_executable(cmd) || cmd
+    # OptionParser.split handles shell-style quoting, so EDITOR values like
+    # `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" --wait`
+    # tokenize correctly.
+    [cmd | extra_args] = OptionParser.split(editor)
+
+    exe =
+      System.find_executable(cmd) ||
+        Mix.raise("""
+        EDITOR command not found on PATH: #{inspect(cmd)}
+        Set EDITOR to an absolute path or an executable on your PATH.
+        """)
 
     port =
       Port.open(
@@ -84,6 +107,30 @@ defmodule Mix.Tasks.Credentials.Edit do
 
     receive do
       {^port, {:exit_status, status}} -> status
+    after
+      # 1h ceiling so a stuck editor doesn't hang the Mix task forever.
+      # Ctrl-C is still the primary escape hatch.
+      60 * 60 * 1000 ->
+        Port.close(port)
+        Mix.raise("Editor did not exit within 1 hour — aborting.")
+    end
+  end
+
+  defp valid_yaml?(content) do
+    case YamlElixir.read_from_string(content) do
+      {:ok, _} -> true
+      _ -> false
+    end
+  end
+
+  defp write_and_sync!(path, content) do
+    {:ok, fd} = :file.open(path, [:write, :binary, :raw])
+
+    try do
+      :ok = :file.write(fd, content)
+      :ok = :file.sync(fd)
+    after
+      :file.close(fd)
     end
   end
 
