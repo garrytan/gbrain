@@ -105,6 +105,38 @@ class ActionGroupsControllerTest < ActionDispatch::IntegrationTest
     assert_match @fraud_group.name, response.body
   end
 
+  test "show page displays action group's join_info when present (members only)" do
+    sign_in_as @member
+    get action_group_path(@fraud_group)
+    assert_match @fraud_group.join_info, response.body
+    assert_no_match(/#{Regexp.escape(ActionGroupsController::DEFAULT_JOIN_INFO)}/, response.body)
+  end
+
+  test "show page falls back to DEFAULT_JOIN_INFO when join_info is blank" do
+    sign_in_as @member
+    @housing_group.update!(join_info: nil)
+    # join the housing group so the members-only banner renders
+    @member.action_group_memberships.create!(action_group: @housing_group)
+    get action_group_path(@housing_group)
+    assert_match "Once we hit critical mass", response.body
+  end
+
+  test "show page auto-links URLs in join_info" do
+    sign_in_as @member
+    url = "https://signal.group/#ABC123"
+    @fraud_group.update!(join_info: "Join here -> #{url}")
+    get action_group_path(@fraud_group)
+    assert_match %(href="#{url}"), response.body
+    assert_match "target=\"_blank\"", response.body
+  end
+
+  test "show page hides join_info banner from non-members" do
+    sign_in_as @member
+    # @member is not a member of housing_group
+    get action_group_path(@housing_group)
+    assert_no_match(/Next meeting/, response.body)
+  end
+
   test "show page displays topics" do
     sign_in_as @member
     get action_group_path(@fraud_group)

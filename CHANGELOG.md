@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.30.2.1] - 2026-04-19
+
+### Fixed
+- **Action group "Next meeting" banner now reads `join_info` from the database** — the view was hardcoded to render `ActionGroupsController::DEFAULT_JOIN_INFO`, so editing join instructions in admin had no effect on the page members actually see. URLs in `join_info` are auto-linked (`target="_blank"`, `rel="noopener"`) so a Signal/WhatsApp/etc. group-chat link is tappable on mobile. Falls back to the default constant when `join_info` is blank. New `ActionGroupsHelper#linkify_join_info` + controller tests cover the present/blank/URL/non-member branches.
+
 ## [1.30.2.0] - 2026-04-16
 
 ### Fixed

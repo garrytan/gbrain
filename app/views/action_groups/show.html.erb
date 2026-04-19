@@ -27,7 +27,7 @@
   <% if @is_member %>
     <div class="mb-6" style="padding: 14px 18px; border-radius: 8px; background: #E8F5E9;">
       <p class="text-sm font-semibold text-earth-dark">Next meeting</p>
-      <p class="text-sm text-earth mt-1"><%= ActionGroupsController::DEFAULT_JOIN_INFO %></p>
+      <p class="text-sm text-earth mt-1 whitespace-pre-line"><%= linkify_join_info(@action_group.join_info.presence || ActionGroupsController::DEFAULT_JOIN_INFO) %></p>
     </div>
   <% end %>
 
