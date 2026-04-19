@@ -80,24 +80,40 @@ defmodule GStack.Workers.ProvisionJob do
   end
 
   defp hosted_url do
-    # On local docker, containers reach the host via host.docker.internal.
-    # In prod this is whatever the app's public origin is.
-    Application.get_env(:gstack, :hosted_url) ||
-      System.get_env("GBRAIN_HOSTED_URL") ||
-      "http://host.docker.internal:4300"
+    configured =
+      Application.get_env(:gstack, :hosted_url) || System.get_env("GBRAIN_HOSTED_URL")
+
+    cond do
+      is_binary(configured) and configured != "" ->
+        configured
+
+      Application.get_env(:gstack, :environment, :dev) == :prod ->
+        raise """
+        hosted_url is not configured. Tenant containers call back to this URL
+        to mint Google access tokens. Set :gstack, :hosted_url in prod config
+        or export GBRAIN_HOSTED_URL before booting.
+        """
+
+      true ->
+        # Dev-only default: macOS Docker Desktop routes this back to the host.
+        "http://host.docker.internal:4300"
+    end
   end
 
   # ---------------------------------------------------------------------
   # Per-tenant bearer token — generated once, persisted on the tenant row.
   # ---------------------------------------------------------------------
 
+  # Public so tests can exercise it directly without standing up the full
+  # provision pipeline. Internal callers are do_perform/1 only.
+  @doc false
   @spec ensure_mcp_token!(Tenant.t()) :: Tenant.t()
-  defp ensure_mcp_token!(%Tenant{mcp_token_encrypted: token} = tenant)
-       when is_binary(token) and byte_size(token) > 0 do
+  def ensure_mcp_token!(%Tenant{mcp_token_encrypted: token} = tenant)
+      when is_binary(token) and byte_size(token) > 0 do
     tenant
   end
 
-  defp ensure_mcp_token!(%Tenant{} = tenant) do
+  def ensure_mcp_token!(%Tenant{} = tenant) do
     token = generate_mcp_token()
 
     {:ok, updated} =

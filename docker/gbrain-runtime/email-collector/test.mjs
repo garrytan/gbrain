@@ -33,6 +33,12 @@ function gmailLink(messageId, account) {
   return `https://mail.google.com/mail/u/?authuser=${encodeURIComponent(account)}#inbox/${messageId}`;
 }
 
+function parseSince(s) {
+  if (s === undefined || s === null) return "3d";
+  if (/^\d+[dmy]$/.test(s)) return s;
+  throw new Error(`invalid --since value: "${s}" (expected e.g. 3d, 1m, 1y)`);
+}
+
 // --- tests --------------------------------------------------------
 
 let passed = 0, failed = 0;
@@ -65,6 +71,15 @@ t("url-encodes account email", () => {
   const link = gmailLink("id1", "a+b@x.com");
   assert.match(link, /a%2Bb%40x\.com/);
 });
+
+console.log("\nparseSince:");
+t("default when undefined", () => assert.equal(parseSince(undefined), "3d"));
+t("accepts 3d", () => assert.equal(parseSince("3d"), "3d"));
+t("accepts 1m", () => assert.equal(parseSince("1m"), "1m"));
+t("accepts 1y", () => assert.equal(parseSince("1y"), "1y"));
+t("rejects typo", () => assert.throws(() => parseSince("3days"), /invalid/));
+t("rejects empty string", () => assert.throws(() => parseSince(""), /invalid/));
+t("rejects letters only", () => assert.throws(() => parseSince("abc"), /invalid/));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

@@ -260,9 +260,11 @@ async function writeMessages(account, records) {
 }
 
 function parseSince(s) {
-  // gbrain-style `newer_than:` expects Nd/Nm/Ny
+  // gbrain-style `newer_than:` expects Nd/Nm/Ny. Reject typos loudly rather
+  // than silently defaulting — silent defaults hide misconfig.
+  if (s === undefined || s === null) return "3d";
   if (/^\d+[dmy]$/.test(s)) return s;
-  return "3d";
+  throw new Error(`invalid --since value: "${s}" (expected e.g. 3d, 1m, 1y)`);
 }
 
 // --- DIGEST -------------------------------------------------------

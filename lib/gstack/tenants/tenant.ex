@@ -24,7 +24,9 @@ defmodule GStack.Tenants.Tenant do
     field :port, :integer
 
     field :gbrain_ref, :string
-    field :mcp_token_encrypted, :binary
+    # Per-tenant bearer for calls to our /api/tenants/:slug/... endpoints.
+    # Encrypted at rest via Cloak (auto-decrypts on read).
+    field :mcp_token_encrypted, GStack.Encrypted.Binary
 
     field :connected_channels, :map, default: %{}
 

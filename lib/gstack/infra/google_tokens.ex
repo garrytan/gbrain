@@ -13,9 +13,15 @@ defmodule GStack.Infra.GoogleTokens do
     - refresh tokens never leave the DB
     - revocation is instant (stop minting)
     - rotation is one env var change
+
+  Every mint attempt — success and failure — writes a row to
+  `token_mint_audit` via `GStack.Audit`. That's the forensic trail for
+  "what Gmail data did tenant X pull, and when?" during incident
+  response.
   """
 
-  alias GStack.{Accounts, OAuth}
+  require Logger
+  alias GStack.{Accounts, Audit, OAuth}
 
   @type mint_result :: %{
           access_token: String.t(),
@@ -30,32 +36,64 @@ defmodule GStack.Infra.GoogleTokens do
   Multi-account aware: if the user has both jamison@overton.xyz and
   jamison@garryslist.org connected, the caller must specify which one.
 
+  Options:
+    - `:refresher` — injectable refresh function for tests (default: OAuth.Google.refresh_access_token/1)
+    - `:caller_ip` — optional string, recorded on the audit row
+
   Returns `{:error, :not_connected}` if no matching identity exists.
   """
   @spec mint(GStack.Tenants.Tenant.t(), String.t(), keyword()) ::
           {:ok, mint_result()} | {:error, term()}
   def mint(tenant, account, opts \\ [])
 
-  def mint(%{user_id: nil}, _account, _opts), do: {:error, :tenant_has_no_user}
+  def mint(%{user_id: nil} = tenant, account, opts) do
+    audit(tenant, account, :other, "tenant_has_no_user", opts)
+    {:error, :tenant_has_no_user}
+  end
 
-  def mint(%{user_id: user_id}, account, opts) when is_binary(account) and account != "" do
+  def mint(%{user_id: user_id} = tenant, account, opts)
+      when is_binary(account) and account != "" do
     refresher = Keyword.get(opts, :refresher, &OAuth.Google.refresh_access_token/1)
 
-    with identity when not is_nil(identity) <-
-           Accounts.get_oauth_identity(user_id, :google, account),
-         refresh_token when is_binary(refresh_token) and refresh_token != "" <-
-           identity.refresh_token,
-         {:ok, resp} <- refresher.(refresh_token) do
-      {:ok, Map.put(resp, :account, account)}
-    else
-      nil -> {:error, :not_connected}
-      "" -> {:error, :no_refresh_token}
-      {:error, _} = err -> err
-      _ -> {:error, :unknown}
+    case Accounts.get_oauth_identity(user_id, :google, account) do
+      nil ->
+        audit(tenant, account, :not_connected, nil, opts)
+        {:error, :not_connected}
+
+      identity ->
+        do_mint_with_identity(tenant, account, identity, refresher, opts)
     end
   end
 
-  def mint(_tenant, _account, _opts), do: {:error, :invalid_account}
+  def mint(tenant, account, opts) do
+    audit(tenant, inspect(account), :invalid_account, "non-string or empty", opts)
+    {:error, :invalid_account}
+  end
+
+  defp do_mint_with_identity(tenant, account, identity, refresher, opts) do
+    case identity.refresh_token do
+      rt when is_binary(rt) and rt != "" ->
+        case refresher.(rt) do
+          {:ok, resp} ->
+            audit(tenant, account, :success, nil, Keyword.put(opts, :scope, resp[:scope]))
+            {:ok, Map.put(resp, :account, account)}
+
+          {:error, reason} = err ->
+            audit(tenant, account, :refresh_failed, stringify(reason), opts)
+            err
+
+          other ->
+            # Surface unexpected shapes instead of masking as `:unknown`.
+            Logger.warning("GoogleTokens.mint: unexpected refresher return: #{inspect(other)}")
+            audit(tenant, account, :other, "unexpected_refresher_return: #{inspect(other)}", opts)
+            {:error, {:unexpected_refresher_return, other}}
+        end
+
+      _ ->
+        audit(tenant, account, :no_refresh_token, nil, opts)
+        {:error, :no_refresh_token}
+    end
+  end
 
   @doc "List the Google account emails connected to a tenant's user."
   @spec accounts(GStack.Tenants.Tenant.t()) :: [String.t()]
@@ -67,4 +105,21 @@ defmodule GStack.Infra.GoogleTokens do
     |> Enum.map(& &1.email)
     |> Enum.reject(&is_nil/1)
   end
+
+  # --- audit -----------------------------------------------------
+
+  defp audit(tenant, account, outcome, reason, opts) do
+    Audit.record_token_mint(%{
+      tenant_id: Map.get(tenant, :id),
+      account_email: account,
+      outcome: outcome,
+      error_reason: reason,
+      scope: Keyword.get(opts, :scope),
+      caller_ip: Keyword.get(opts, :caller_ip)
+    })
+  end
+
+  defp stringify(reason) when is_binary(reason), do: reason
+  defp stringify(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp stringify(reason), do: inspect(reason)
 end

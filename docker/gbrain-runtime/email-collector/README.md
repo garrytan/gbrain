@@ -51,6 +51,29 @@ $GBRAIN_DATA_DIR/
         └── <account>.md            # agent-readable digest
 ```
 
+## Data exposure note
+
+The collector writes email **subjects, senders, and snippets** to
+`$GBRAIN_DATA_DIR/messages/*.json` and `$GBRAIN_DATA_DIR/digests/*.md`
+in plain text. This is PII at rest on the tenant's volume.
+
+Mitigations in place today:
+
+- Each tenant runs in its own container with its own volume. Cross-tenant
+  access requires host-level compromise.
+- Fly volumes are encrypted at rest (platform-level).
+- Collector uses Gmail `format: metadata` — headers + snippet only, not
+  full message bodies.
+
+Mitigations still TODO (tracked as follow-up):
+
+- Per-tenant envelope encryption of digest files so even a compromised
+  container can't read past digests without a key we rotate.
+- Retention policy: drop `messages/*.json` older than N days after
+  enrichment has successfully consumed them.
+- Access audit: log every `gbrain-email-collector` invocation so
+  operators can spot shell-session reads.
+
 ## Philosophy alignment
 
 This is NOT a pivot away from gbrain's agent-driven model. Gbrain's recipe

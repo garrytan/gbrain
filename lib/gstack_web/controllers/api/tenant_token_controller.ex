@@ -5,43 +5,62 @@ defmodule GStackWeb.API.TenantTokenController do
   Called from inside tenant containers by the credential-gateway recipe
   (hosted-provider mode). Bearer auth via `TenantBearerAuth` plug.
 
-  Response is cache-friendly for the duration returned by Google — the
-  container-side gateway caches for `expires_in - 60s`.
+  Rate-limited per tenant: 20 mints/minute. A compromised bearer can't
+  use the endpoint to drain our Google API quota.
+
+  Every mint — success or failure — writes a row to `token_mint_audit`
+  via GoogleTokens.mint/3. Audit is non-blocking.
   """
 
   use GStackWeb, :controller
 
   alias GStack.Infra.GoogleTokens
+  alias GStack.RateLimit
+
+  @mint_limit_per_minute 20
+  @accounts_limit_per_minute 60
 
   def show(conn, %{"account" => account}) do
     tenant = conn.assigns.tenant
 
-    case GoogleTokens.mint(tenant, account) do
-      {:ok, %{access_token: token, expires_in: expires, scope: scope, account: acct}} ->
-        conn
-        |> put_status(200)
-        |> json(%{
-          access_token: token,
-          expires_in: expires,
-          scope: scope,
-          account: acct,
-          token_type: "Bearer"
-        })
+    with :ok <- RateLimit.check(:token_mint, tenant.id, @mint_limit_per_minute, 60) do
+      mint_opts = [caller_ip: caller_ip(conn)]
 
-      {:error, :not_connected} ->
-        conn
-        |> put_status(404)
-        |> json(%{error: "account not connected", account: account})
+      case GoogleTokens.mint(tenant, account, mint_opts) do
+        {:ok, %{access_token: token, expires_in: expires, scope: scope, account: acct}} ->
+          conn
+          |> put_status(200)
+          |> json(%{
+            access_token: token,
+            expires_in: expires,
+            scope: scope,
+            account: acct,
+            token_type: "Bearer"
+          })
 
-      {:error, :no_refresh_token} ->
-        conn
-        |> put_status(409)
-        |> json(%{error: "refresh token missing for account", account: account})
+        {:error, :not_connected} ->
+          conn |> put_status(404) |> json(%{error: "account not connected", account: account})
 
-      {:error, reason} ->
+        {:error, :no_refresh_token} ->
+          conn |> put_status(409) |> json(%{error: "refresh token missing for account", account: account})
+
+        {:error, :invalid_account} ->
+          conn |> put_status(400) |> json(%{error: "invalid account parameter"})
+
+        {:error, :tenant_has_no_user} ->
+          conn |> put_status(409) |> json(%{error: "tenant has no linked user"})
+
+        {:error, reason} ->
+          conn
+          |> put_status(502)
+          |> json(%{error: "token refresh failed", detail: inspect(reason)})
+      end
+    else
+      {:error, {:rate_limited, retry_after}} ->
         conn
-        |> put_status(502)
-        |> json(%{error: "token refresh failed", detail: inspect(reason)})
+        |> put_resp_header("retry-after", Integer.to_string(retry_after))
+        |> put_status(429)
+        |> json(%{error: "rate limit exceeded", retry_after_seconds: retry_after})
     end
   end
 
@@ -56,10 +75,24 @@ defmodule GStackWeb.API.TenantTokenController do
 
   def accounts(conn, _params) do
     tenant = conn.assigns.tenant
-    accounts = GoogleTokens.accounts(tenant)
 
-    conn
-    |> put_status(200)
-    |> json(%{accounts: accounts})
+    with :ok <- RateLimit.check(:token_accounts, tenant.id, @accounts_limit_per_minute, 60) do
+      conn
+      |> put_status(200)
+      |> json(%{accounts: GoogleTokens.accounts(tenant)})
+    else
+      {:error, {:rate_limited, retry_after}} ->
+        conn
+        |> put_resp_header("retry-after", Integer.to_string(retry_after))
+        |> put_status(429)
+        |> json(%{error: "rate limit exceeded", retry_after_seconds: retry_after})
+    end
+  end
+
+  defp caller_ip(conn) do
+    case conn.remote_ip do
+      nil -> nil
+      ip -> ip |> :inet.ntoa() |> to_string()
+    end
   end
 end
