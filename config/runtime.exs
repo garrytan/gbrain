@@ -23,22 +23,27 @@ end
 config :gstack, GStackWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
-# Load encrypted credentials (test.exs configures its own secrets).
+# Load encrypted credentials (test.exs configures its own secrets). We skip
+# loading when the enc file is missing so that bootstrap tasks like
+# `mix credentials.generate` can run on a fresh checkout without chicken-
+# and-egg'ing against themselves.
 creds =
-  if config_env() == :test do
-    %{}
-  else
-    GStack.Credentials.load(config_env())
+  cond do
+    config_env() == :test -> %{}
+    File.exists?(GStack.Credentials.enc_path(config_env())) -> GStack.Credentials.load(config_env())
+    true -> %{}
   end
 
-# Cloak vault (DB field encryption)
-if config_env() != :test do
+# Cloak vault (DB field encryption). Skipped when credentials haven't been
+# generated yet; the app won't be able to read encrypted DB fields until
+# they exist, which matches the intended bootstrap flow.
+if config_env() != :test and creds != %{} do
   config :gstack, GStack.Vault,
     ciphers: [
       default: {
         Cloak.Ciphers.AES.GCM,
         tag: "AES.GCM.V1",
-        key: Base.decode64!(GStack.Credentials.fetch!(creds, ["cloak_key"]))
+        key: GStack.Credentials.decode_key!(GStack.Credentials.fetch!(creds, ["cloak_key"]))
       }
     ]
 end

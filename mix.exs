@@ -24,20 +24,19 @@ defmodule GStack.MixProject do
     ]
   end
 
-  # Bundle config/credentials/*.yml.enc into the release tarball.
-  # mix release doesn't ship config/ by default; overlays are one option, but
-  # we only want the .enc files (not the .key files, not runtime.exs).
+  # Bundle the current env's encrypted credentials file into the release
+  # tarball. Only the file matching MIX_ENV ships — shipping dev/staging
+  # ciphertext in a prod artifact would widen the blast radius of any dev
+  # key leak.
   defp copy_credentials(release) do
-    src = Path.join(File.cwd!(), "config/credentials")
-    dest = Path.join(release.path, "config/credentials")
-    File.mkdir_p!(dest)
+    env = to_string(Mix.env())
+    src = Path.join([File.cwd!(), "config/credentials", "#{env}.yml.enc"])
+    dest_dir = Path.join(release.path, "config/credentials")
 
-    src
-    |> Path.join("*.yml.enc")
-    |> Path.wildcard()
-    |> Enum.each(fn file ->
-      File.cp!(file, Path.join(dest, Path.basename(file)))
-    end)
+    if File.exists?(src) do
+      File.mkdir_p!(dest_dir)
+      File.cp!(src, Path.join(dest_dir, "#{env}.yml.enc"))
+    end
 
     release
   end

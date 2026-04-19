@@ -106,9 +106,18 @@ defmodule GStack.Credentials do
   def key_path(env), do: Path.join(dir(), "#{env}.key")
 
   # `CREDENTIALS_DIR` is a test seam so we can point at a tmp dir per test.
-  # Production and dev always use the default `config/credentials`.
+  # In a release, mix's `copy_credentials` step ships `config/credentials/*.yml.enc`
+  # under `$RELEASE_ROOT/config/credentials`, so we prefer that when available.
+  # Outside a release we fall back to `config/credentials` relative to cwd,
+  # which is correct for `mix` invocations (cwd == project root).
   @doc false
-  def dir, do: System.get_env("CREDENTIALS_DIR") || Path.join(["config", "credentials"])
+  def dir do
+    cond do
+      dir = System.get_env("CREDENTIALS_DIR") -> dir
+      root = System.get_env("RELEASE_ROOT") -> Path.join([root, "config", "credentials"])
+      true -> Path.join(["config", "credentials"])
+    end
+  end
 
   defp read_key_file(env) do
     path = key_path(env)
