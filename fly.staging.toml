@@ -14,7 +14,7 @@ primary_region = 'sjc'
 
 [deploy]
   # Minimal pools — release only needs 1-2 connections per DB.
-  release_command = '/bin/bash -c "DB_POOL=2 CACHE_DB_POOL=1 QUEUE_DB_POOL=1 CABLE_DB_POOL=1 bin/rails db:prepare && DB_POOL=2 CACHE_DB_POOL=1 QUEUE_DB_POOL=1 CABLE_DB_POOL=1 bin/rails cache:clear_pages"'
+  release_command = '/bin/bash -c "DB_POOL=2 CACHE_DB_POOL=1 QUEUE_DB_POOL=1 CABLE_DB_POOL=1 ANALYTICS_DB_POOL=1 bin/rails db:prepare && DB_POOL=2 CACHE_DB_POOL=1 QUEUE_DB_POOL=1 CABLE_DB_POOL=1 ANALYTICS_DB_POOL=1 bin/rails cache:clear_pages"'
 
 [deploy.release_command_vm]
   size = "shared-cpu-2x"
@@ -45,13 +45,17 @@ kill_timeout = 2760
   # QUEUE_DB_POOL=5: web enqueues jobs (link clicks, OG images, analytics). Default of 2
   # starved under burst (Sentry: ConnectionTimeoutError on OgImagesController, EnqueueError
   # on link-click paths). Fixed in #874.
-  # Math: 8 web VMs × 1 proc × (15 + 3 + 5 + 3) = 208 / 500 PgBouncer.
-  web = '/bin/bash -c "DB_POOL=15 QUEUE_DB_POOL=5 bundle exec falcon serve -b http://0.0.0.0:3000 --count 1 --no-restart"'
+  # ANALYTICS_DB_POOL=5: Ahoy runs a `track_ahoy_visit` before_action on every request,
+  # writing to the analytics DB. Defaulting to 3 (database.yml fallback) starved fiber-
+  # concurrent requests; made explicit here so the budget reflects real usage.
+  # Math: 8 web VMs × 1 proc × (15 + 3 + 5 + 3 + 5) = 248 / 500 PgBouncer.
+  web = '/bin/bash -c "DB_POOL=15 QUEUE_DB_POOL=5 ANALYTICS_DB_POOL=5 bundle exec falcon serve -b http://0.0.0.0:3000 --count 1 --no-restart"'
   # Worker threads per VM: 5 realtime + 10 wildcard + 3 high_memory = 18.
   # Plus 2 dispatcher/scheduler → min QUEUE_DB_POOL = 20. Set to 22 for headroom.
-  # Math: 4 VMs × (20 + 2 + 22 + 2) = 184 / 500 PgBouncer (pool budget, not actual).
-  # Total: 150 web + 184 worker + 5 release = 339 / 500.
-  worker = '/bin/bash -c "DB_POOL=20 QUEUE_DB_POOL=22 CABLE_DB_POOL=2 bin/rails solid_queue:start"'
+  # ANALYTICS_DB_POOL=3: only FunnelSnapshotJob queries Ahoy::Visit (hourly cron).
+  # Math: 4 VMs × (20 + 2 + 22 + 2 + 3) = 196 / 500 PgBouncer (pool budget, not actual).
+  # Total: 248 web + 196 worker + 5 release = 449 / 500.
+  worker = '/bin/bash -c "DB_POOL=20 QUEUE_DB_POOL=22 CABLE_DB_POOL=2 ANALYTICS_DB_POOL=3 bin/rails solid_queue:start"'
 
 # Auto-restart worker if it exits (OOM, crash, etc.)
 [[restart]]

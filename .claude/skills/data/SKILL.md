@@ -46,6 +46,7 @@ When docs/schema are unclear or incomplete, query the database directly via
 5. **Denormalized:** view_count, view_count_7d, median_time_on_page on posts — may be stale.
 6. **Merge chains:** content_bundles.merged_into_id forms chains. Follow to canonical.
 7. **Email type determines associations:** digest → digest_run_id, event types → event_email_run_id.
+8. **Analytics lives in a separate database.** `ahoy_visits` and `ahoy_events` are in the `analytics` database, not the primary DB. Cross-DB JOINs between ahoy tables and users/newsrooms/posts will NOT work — use the two-step query pattern (pluck IDs from analytics, lookup in primary). See `docs/schema/analytics.md`.
 
 ## Safety
 - All queries via `mcp__garryslist__query_database` (read-only, AST-validated)

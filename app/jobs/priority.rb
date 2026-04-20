@@ -36,7 +36,7 @@ module Priority
   end
 
   # Content pipeline and analytics. Reingestion, post writers, recurring
-  # cron jobs, posthog flushes, click tracking. No human expectation —
+  # cron jobs, analytics pruning, click tracking. No human expectation —
   # runs whenever the wildcard pool has capacity.
   Pipeline = 50
 

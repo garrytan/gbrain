@@ -14,7 +14,6 @@ const EXCLUDE_SELECTORS = [
   '#dev-toolbar',           // Dev-only login switcher
   '[data-dev-toolbar]',     // Alt selector for dev toolbar
   'form[action*="dev/"]',   // Dev login forms
-  '.posthog-survey',        // PostHog widgets
 ];
 
 function buildScanner(page) {

@@ -105,16 +105,24 @@
     <h2 class="text-sm font-semibold mb-3">Onboarding Funnel</h2>
 
     <%= turbo_frame_tag "onboarding_funnel" do %>
-    <div class="flex gap-2 mb-2">
+    <div class="flex gap-2 mb-2 items-center">
       <% [
         [1, "Today"],
         [7, "7 days"],
         [30, "30 days"],
         [90, "90 days"]
       ].each do |days, label| %>
-        <%= link_to label, admin_root_path(days: days, channel: @channel),
+        <%= link_to label, admin_root_path(days: days, channel: @channel, newsroom: @funnel_newsroom&.slug),
           class: "btn #{@days == days ? 'btn-tab-active' : 'btn-tab'}",
           data: { turbo_frame: "onboarding_funnel" } %>
+      <% end %>
+      <% if @newsrooms.size > 1 %>
+        <select data-action="change->funnel-channel#navigate" class="channel-select ml-auto" data-newsroom-select>
+          <% @newsrooms.each do |n| %>
+            <option value="<%= admin_root_path(days: @days, channel: @channel, newsroom: n.slug) %>"
+                    <%= "selected" if @funnel_newsroom&.id == n.id %>><%= n.name %></option>
+          <% end %>
+        </select>
       <% end %>
     </div>
 
@@ -158,7 +166,7 @@
                 ["apply", "Apply Page"],
                 ["login", "Login Page"]
               ].each do |channel, label| %>
-                <option value="<%= admin_root_path(days: @days, channel: channel) %>"
+                <option value="<%= admin_root_path(days: @days, channel: channel, newsroom: @funnel_newsroom&.slug) %>"
                         <%= "selected" if @channel == channel %>><%= label %></option>
               <% end %>
             </select>

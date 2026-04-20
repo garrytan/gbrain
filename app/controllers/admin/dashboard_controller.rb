@@ -15,13 +15,15 @@ class Admin::DashboardController < Admin::BaseController
       .where("approved_at >= ?", Time.current.beginning_of_day).count
 
     # Onboarding funnel
-    # Visitors from denormalized snapshots (PostHog is slow); everything else live.
+    # Visitors from denormalized Ahoy snapshots; everything else live.
     #
     #   [Visitors] → [Signups] → [Address] → [Civic] → [Essays] → [Submitted]
     #    snapshot     ←────────── live cohort queries ──────────────→
     #
     @days = parse_days
     @channel = parse_channel
+    @newsrooms = Newsroom.order(:name).to_a
+    @funnel_newsroom = parse_newsroom
     current = funnel_for_range((@days - 1).days.ago.beginning_of_day..Time.current.end_of_day)
 
     @visitors      = current[:visitors]
@@ -73,8 +75,19 @@ class Admin::DashboardController < Admin::BaseController
     %w[email_grabber apply login].include?(channel) ? channel : nil
   end
 
+  # Picks the newsroom to scope funnel visitors/snapshots to. Falls back to
+  # Current.newsroom (set from the request host) and then to the default.
+  def parse_newsroom
+    slug = params[:newsroom]
+    if slug.present?
+      Newsroom.find_by(slug: slug) || Current.newsroom || Newsroom.default
+    else
+      Current.newsroom || Newsroom.default
+    end
+  end
+
   def funnel_for_range(range)
-    visitors = FunnelSnapshot.visitors_for(range.begin.to_date..range.end.to_date)
+    visitors = FunnelSnapshot.visitors_for(range.begin.to_date..range.end.to_date, newsroom: @funnel_newsroom)
 
     users_scope = User.real.where(created_at: range)
     users_scope = users_scope.where("signup_metadata->>'account_creation_channel' = ?", @channel) if @channel

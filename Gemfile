@@ -65,6 +65,9 @@ gem "solid_cache"
 gem "solid_queue"
 gem "solid_cable"
 
+# First-party analytics. Visits + events stored in the analytics database.
+gem "ahoy_matey"
+
 # Reduces boot times through caching; required in config/boot.rb
 gem "bootsnap", require: false
 

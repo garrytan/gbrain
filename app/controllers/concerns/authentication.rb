@@ -164,6 +164,11 @@ module Authentication
         if device_id.present?
           DeviceFingerprint.record_sighting!(device_id: device_id, user: user, ip: ip)
         end
+
+        # Associate the in-flight Ahoy visit with this user so pre-login
+        # pageviews attribute to them. No-op if Ahoy is disabled or the
+        # visit was never created.
+        ahoy.authenticate(user) if respond_to?(:ahoy)
       end
     end
 

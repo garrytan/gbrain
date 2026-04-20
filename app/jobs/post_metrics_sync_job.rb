@@ -1,10 +1,10 @@
-class PosthogViewSyncJob < ApplicationJob
+class PostMetricsSyncJob < ApplicationJob
   include CronRunnable
 
   self.priority = Priority::Admin::Scheduled
-  limits_concurrency to: 1, key: "posthog_view_sync"
+  limits_concurrency to: 1, key: "post_metrics_sync"
 
-  CRON_KEY = "posthog-view-sync"
+  CRON_KEY = "post-metrics-sync"
   CRON_MONITOR_INTERVAL = 15 # minutes
 
   def perform
@@ -12,6 +12,6 @@ class PosthogViewSyncJob < ApplicationJob
   end
 
   def perform_cron
-    PosthogViewSyncService.new.sync_all
+    PostMetricsSync.new.sync_all
   end
 end

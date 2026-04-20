@@ -105,8 +105,8 @@ class SchemaAnnotationTest < ActiveSupport::TestCase
 
   private
 
-  # Non-AR files to skip: base class, CurrentAttributes, plain Ruby, aliases
-  SKIP_FILES = %w[application_record current admin_session digest_email digest_reply].freeze
+  # Non-AR files to skip: base classes, CurrentAttributes, plain Ruby, aliases
+  SKIP_FILES = %w[application_record analytics_record current admin_session digest_email digest_reply].freeze
 
   def ar_model_files
     Dir.glob(Rails.root.join("app/models/*.rb")).reject do |f|

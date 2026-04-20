@@ -164,9 +164,10 @@ jobs:
           RAILS_ENV: test
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_queue
+          ANALYTICS_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_analytics
           REDIS_URL: redis://localhost:6379/1
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
-        run: bin/rails db:test:prepare db:migrate:queue
+        run: bin/rails db:test:prepare db:migrate:queue db:migrate:analytics
 
       - name: Restore test timing cache
         uses: actions/cache/restore@v4
@@ -181,6 +182,7 @@ jobs:
           RAILS_ENV: test
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_queue
+          ANALYTICS_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_analytics
           REDIS_URL: redis://localhost:6379/1
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
           PARALLEL_WORKERS: "8"
@@ -389,15 +391,17 @@ jobs:
           RAILS_ENV: test
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_queue
+          ANALYTICS_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_analytics
           REDIS_URL: redis://localhost:6379/1
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
-        run: bin/rails db:test:prepare db:migrate:queue
+        run: bin/rails db:test:prepare db:migrate:queue db:migrate:analytics
 
       - name: Run system tests
         env:
           RAILS_ENV: test
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_queue
+          ANALYTICS_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_analytics
           REDIS_URL: redis://localhost:6379/1
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
         run: bin/rails test:system
@@ -497,17 +501,20 @@ jobs:
           RAILS_ENV: test
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e_queue
+          ANALYTICS_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e_analytics
           REDIS_URL: redis://localhost:6379/1
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
         run: |
           bin/rails db:test:prepare
           bin/rails db:migrate:queue
+          bin/rails db:migrate:analytics
 
       - name: Load E2E fixtures
         env:
           RAILS_ENV: test
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e_queue
+          ANALYTICS_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e_analytics
           REDIS_URL: redis://localhost:6379/1
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
         run: bin/rails runner bin/e2e-load-fixtures.rb
@@ -518,6 +525,7 @@ jobs:
           CI: "true"
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e
           QUEUE_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e_queue
+          ANALYTICS_DATABASE_URL: postgres://postgres:postgres@localhost:5432/garryslist_ci_e2e_analytics
           REDIS_URL: redis://localhost:6379/1
           RAILS_MASTER_KEY: ${{ secrets.RAILS_MASTER_KEY }}
           # Must exceed Playwright workers count (currently 8) to avoid request queuing

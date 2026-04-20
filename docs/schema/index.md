@@ -13,6 +13,7 @@
 | [chat_and_ai.md](chat_and_ai.md) | Chat & Ai models |
 | [organizations_and_action.md](organizations_and_action.md) | Organizations & Action models |
 | [infrastructure.md](infrastructure.md) | Infrastructure models |
+| [analytics.md](analytics.md) | Ahoy visits/events (separate analytics database) |
 
 ## All Tables (quick lookup)
 
@@ -148,3 +149,5 @@
 | processing_runs | infrastructure | status, degraded_details, current_step_detail | status |
 | processing_outcomes | infrastructure | error_context, status | status |
 | admin_audit_events | infrastructure | metadata | no |
+| ahoy_visits | analytics (separate DB) | visitor_token, landing_page, newsroom_id | no |
+| ahoy_events | analytics (separate DB) | properties (jsonb), visit_id, newsroom_id | no |

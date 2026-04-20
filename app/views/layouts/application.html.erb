@@ -49,42 +49,6 @@
     <%= javascript_importmap_tags %>
     <%= javascript_include_tag "AdminBar", "data-turbo-track": "reload", defer: true if current_user&.admin? && File.exist?(Rails.root.join("app/assets/builds/AdminBar.js")) %>
 
-    <!-- LLMs eat X threads about performance for breakfast 🥣🐻 -->
-    <script nonce="<%= content_security_policy_nonce %>">
-      // PostHog stub: queues method calls until the SDK loads
-      !function() {
-        var ph = window.posthog = window.posthog || [];
-        if (ph.__loaded) return;
-        ph._i = [];
-        ph.init = function(token, config, name) { ph._i.push([token, config, name]); };
-        var methods = "capture identify alias set_config register register_once register_for_session unregister unregister_for_session reset get_distinct_id getGroups get_session_id get_session_replay_url setPersonProperties group resetGroups getFeatureFlag getFeatureFlagPayload isFeatureEnabled reloadFeatureFlags opt_in_capturing opt_out_capturing has_opted_in_capturing has_opted_out_capturing debug createPersonProfile".split(" ");
-        for (var i = 0; i < methods.length; i++) {
-          (function(m) { ph[m] = function() { ph.push([m].concat(Array.prototype.slice.call(arguments, 0))); }; })(methods[i]);
-        }
-        // Defer SDK load until browser is idle to avoid blocking first paint
-        var loadSDK = function() {
-          var script = document.createElement("script");
-          script.type = "text/javascript";
-          script.async = true;
-          script.crossOrigin = "anonymous";
-          script.src = "/s/static/array.js";
-          var first = document.getElementsByTagName("script")[0];
-          first.parentNode.insertBefore(script, first);
-        };
-        if (typeof requestIdleCallback === 'function') { requestIdleCallback(loadSDK); } else { setTimeout(loadSDK, 1); }
-      }();
-
-      posthog.init('phc_oTIFT0ZjuHtkTe6hqaqyRxl75nvidJYFXWdRchXu9Sq', {
-        api_host: '/s',
-        ui_host: 'https://us.posthog.com',
-        defaults: '2025-11-30',
-        person_profiles: 'identified_only',
-      });
-      <% if current_user %>
-        posthog.identify('<%= current_user.id %>');
-      <% end %>
-    </script>
-
     <!-- Twitter Embedded Tweets -->
     <script nonce="<%= content_security_policy_nonce %>">
       window.twttr = (function(d, s, id) {

@@ -2,6 +2,7 @@ class PostsController < ApplicationController
   allow_unauthenticated_access only: [:index, :show, :feed]
   skip_before_action :require_invite_or_login, only: [:show, :feed]
   before_action :require_admin, only: [:drafts]
+  after_action :track_pageview, only: :show
 
   def index
     posts = Post.published.newest_first
@@ -104,6 +105,15 @@ class PostsController < ApplicationController
   end
 
   private
+
+  # Record a pageview after a successful public post render. Excludes 301
+  # redirects, 404s, and admin-only drafts/archived/rejected views so the
+  # count reflects actual content consumption.
+  def track_pageview
+    return unless response.successful?
+    return unless @post&.published? || @post&.hidden?
+    ahoy.track("$pageview", slug: @post.slug)
+  end
 
   def preload_associations
     ActiveRecord::Associations::Preloader.new(

@@ -3,13 +3,22 @@ require "test_helper"
 class FunnelSnapshotServiceTest < ActiveSupport::TestCase
   setup do
     @service = FunnelSnapshotService.new
+    @newsroom = newsrooms(:garrys_list)
     FunnelSnapshot.delete_all
-    stub_posthog_response(1234)
+    Ahoy::Visit.delete_all
+  end
+
+  teardown do
+    Ahoy::Visit.delete_all
   end
 
   # ─── record_today ──────────────────────────────────────────
 
-  test "record_today creates snapshot with correct counts" do
+  test "record_today creates snapshots for every newsroom with visitor counts from Ahoy" do
+    create_visit(newsroom: @newsroom, started_at: Time.current, token: "v1")
+    create_visit(newsroom: @newsroom, started_at: Time.current, token: "v2")
+    create_visit(newsroom: @newsroom, started_at: Time.current, token: "v1") # dupe visitor
+
     user = User.create!(email_address: "funnel-today@test.com", created_at: Time.current)
     membership = Membership.create!(
       user: user, status: "applied", membership_type: "standard",
@@ -19,84 +28,84 @@ class FunnelSnapshotServiceTest < ActiveSupport::TestCase
 
     @service.record_today
 
-    snapshot = FunnelSnapshot.find_by!(date: Date.current)
-    assert_equal 1234, snapshot.visitors
-    assert snapshot.signups >= 1, "Expected at least 1 signup"
-    assert snapshot.applications >= 1, "Expected at least 1 application"
+    snapshot = FunnelSnapshot.find_by!(date: Date.current, newsroom_id: @newsroom.id)
+    assert_equal 2, snapshot.visitors
+    assert snapshot.signups >= 1
+    assert snapshot.applications >= 1
+
+    # Every newsroom gets a row, even if visitors are zero.
+    assert_equal Newsroom.count, FunnelSnapshot.where(date: Date.current).count
   ensure
     membership&.destroy
     user&.destroy
   end
 
   test "record_today upserts existing row for today" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 5, applications: 2)
+    FunnelSnapshot.create!(
+      date: Date.current, newsroom_id: @newsroom.id,
+      visitors: 100, signups: 5, applications: 2
+    )
+    create_visit(newsroom: @newsroom, started_at: Time.current, token: "v1")
 
     @service.record_today
 
-    assert_equal 1, FunnelSnapshot.where(date: Date.current).count
-    snapshot = FunnelSnapshot.find_by!(date: Date.current)
-    assert_equal 1234, snapshot.visitors
+    assert_equal 1, FunnelSnapshot.where(date: Date.current, newsroom_id: @newsroom.id).count
+    snapshot = FunnelSnapshot.find_by!(date: Date.current, newsroom_id: @newsroom.id)
+    assert_equal 1, snapshot.visitors
   end
 
-  test "record_today sets visitors nil when PostHog fails" do
-    Net::HTTP.any_instance.stubs(:request).raises(Net::ReadTimeout)
+  test "record_today sets visitors to 0 when Ahoy has no visits for that newsroom" do
+    @service.record_today
+
+    snapshot = FunnelSnapshot.find_by!(date: Date.current, newsroom_id: @newsroom.id)
+    assert_equal 0, snapshot.visitors
+  end
+
+  test "record_today only records signups/applications against default newsroom" do
+    user = User.create!(email_address: "secondary@test.com", created_at: Time.current)
+    Membership.create!(
+      user: user, status: "applied", membership_type: "standard",
+      location: "SF", civic_issues: "x", applied_at: Time.current,
+      grew_up: "a" * 80, civic_anger_story: "b" * 80, most_broken: "c" * 80, influential_leader: "d" * 80
+    )
 
     @service.record_today
 
-    snapshot = FunnelSnapshot.find_by!(date: Date.current)
-    assert_nil snapshot.visitors
-    assert_kind_of Integer, snapshot.signups
+    other = Newsroom.where.not(id: Newsroom.default.id).first
+    if other
+      other_snap = FunnelSnapshot.find_by!(date: Date.current, newsroom_id: other.id)
+      assert_equal 0, other_snap.signups
+      assert_equal 0, other_snap.applications
+    end
   end
 
   # ─── backfill ──────────────────────────────────────────────
 
-  test "backfill creates rows for past dates" do
+  test "backfill creates rows for past dates across all newsrooms" do
     @service.backfill(days: 3)
 
-    # Should create rows for 3.days.ago, 2.days.ago, yesterday (not today)
-    assert_equal 3, FunnelSnapshot.count
-    assert FunnelSnapshot.exists?(date: 3.days.ago.to_date)
-    assert FunnelSnapshot.exists?(date: 2.days.ago.to_date)
-    assert FunnelSnapshot.exists?(date: 1.day.ago.to_date)
+    expected = 3 * Newsroom.count
+    assert_equal expected, FunnelSnapshot.count
+    [3.days.ago, 2.days.ago, 1.day.ago].each do |d|
+      assert FunnelSnapshot.exists?(date: d.to_date, newsroom_id: @newsroom.id)
+    end
     refute FunnelSnapshot.exists?(date: Date.current)
   end
 
-  test "backfill skips dates with existing non-nil visitors" do
-    FunnelSnapshot.create!(date: 2.days.ago.to_date, visitors: 999, signups: 50, applications: 10)
+  test "backfill overwrites existing rows with current Ahoy count" do
+    # The skip-if-visitors-present guard was removed once the visitor source
+    # moved from PostHog (expensive API) to Ahoy (cheap local query). Backfill
+    # now always re-upserts so corrected/late-arriving data self-heals.
+    FunnelSnapshot.create!(
+      date: 2.days.ago.to_date, newsroom_id: @newsroom.id,
+      visitors: 999, signups: 50, applications: 10
+    )
+    create_visit(newsroom: @newsroom, started_at: 2.days.ago.beginning_of_day + 4.hours, token: "v1")
 
     @service.backfill(days: 3)
 
-    # Original row should be untouched
-    snapshot = FunnelSnapshot.find_by!(date: 2.days.ago.to_date)
-    assert_equal 999, snapshot.visitors
-    assert_equal 50, snapshot.signups
-  end
-
-  test "backfill retries dates with nil visitors" do
-    FunnelSnapshot.create!(date: 2.days.ago.to_date, visitors: nil, signups: 50, applications: 10)
-
-    @service.backfill(days: 3)
-
-    snapshot = FunnelSnapshot.find_by!(date: 2.days.ago.to_date)
-    assert_equal 1234, snapshot.visitors
-  end
-
-  test "backfill continues when PostHog fails for one date" do
-    call_count = 0
-    Net::HTTP.any_instance.stubs(:request).with { |req|
-      call_count += 1
-      true
-    }.returns(stub(is_a?: false, code: "500", body: "error")).then
-      .returns(posthog_success_response(100)).then
-      .returns(posthog_success_response(200))
-
-    @service.backfill(days: 3)
-
-    assert_equal 3, FunnelSnapshot.count
-    # At least one should have nil visitors (the failed one)
-    assert FunnelSnapshot.where(visitors: nil).exists?
-    # At least one should have non-nil visitors
-    assert FunnelSnapshot.where.not(visitors: nil).exists?
+    snapshot = FunnelSnapshot.find_by!(date: 2.days.ago.to_date, newsroom_id: @newsroom.id)
+    assert_equal 1, snapshot.visitors, "stale visitor count should be overwritten with Ahoy count"
   end
 
   test "backfill accepts logger" do
@@ -105,20 +114,17 @@ class FunnelSnapshotServiceTest < ActiveSupport::TestCase
 
     @service.backfill(days: 2, logger: logger)
 
-    assert messages.any? { |m| m.include?("visitors:") }, "Expected progress logging"
+    assert messages.any? { |m| m.include?("visitors:") }
   end
 
   private
 
-  def stub_posthog_response(count)
-    Rails.application.credentials.stubs(:dig).with(:posthog, :api_key).returns("test_key")
-    Net::HTTP.any_instance.stubs(:request).returns(posthog_success_response(count))
-  end
-
-  def posthog_success_response(count)
-    stub(
-      is_a?: true,
-      body: { results: [[count]] }.to_json
+  def create_visit(newsroom:, started_at:, token:)
+    Ahoy::Visit.create!(
+      visit_token: SecureRandom.uuid,
+      visitor_token: token,
+      started_at: started_at,
+      newsroom_id: newsroom.id
     )
   end
 end

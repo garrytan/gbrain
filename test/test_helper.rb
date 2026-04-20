@@ -1,5 +1,13 @@
 ENV["RAILS_ENV"] ||= "test"
 require_relative "../config/environment"
+
+# Rails' maintain_test_schema re-shells `db:test:prepare` at test boot if any
+# DB's schema looks out-of-date. `db:test:prepare` truncates schema_migrations
+# on DBs with schema_dump: false (queue), which then makes queue look "pending"
+# and crashes the suite. CI and bin/test-lane prepare all DBs explicitly before
+# `bin/rails test`, so we don't need the auto-prepare.
+ActiveRecord.maintain_test_schema = false
+
 require "rails/test_help"
 require "mocha/minitest"
 require "ostruct"

@@ -38,10 +38,15 @@ production: &production_jobs
     class: FunnelSnapshotJob
     schedule: every hour at minute 30
 
-  # PostHog view counts - sync every 15 minutes
-  posthog_view_sync:
-    class: PosthogViewSyncJob
+  # Post metrics (views, median time-on-page) - sync from Ahoy every 15 minutes
+  post_metrics_sync:
+    class: PostMetricsSyncJob
     schedule: every 15 minutes
+
+  # Ahoy retention - delete visits and events older than 180 days, daily at 4:30am PT
+  ahoy_prune_daily:
+    class: AhoyPruneJob
+    schedule: "30 12 * * *"  # 4:30am PT = 12:30 UTC
 
   # Block list sync - daily incremental sync at 5am
   blocklist_sync_daily:

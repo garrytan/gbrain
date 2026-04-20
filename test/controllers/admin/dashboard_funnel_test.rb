@@ -3,6 +3,7 @@ require "test_helper"
 class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   setup do
     @admin = users(:admin_user)
+    @newsroom = newsrooms(:garrys_list)
     sign_in_as(@admin)
     FunnelSnapshot.delete_all
   end
@@ -10,14 +11,14 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   # ─── Rendering ─────────────────────────────────────────────
 
   test "renders funnel section on dashboard" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 1000, signups: 100, applications: 50)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 1000, signups: 100, applications: 50)
     get admin_root_path
     assert_response :success
     assert_select "h2", "Onboarding Funnel"
   end
 
   test "shows all 6 funnel stage labels" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 5000, signups: 200, applications: 80)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 5000, signups: 200, applications: 80)
     get admin_root_path
     assert_response :success
 
@@ -33,14 +34,14 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   end
 
   test "signups stage has channel info tooltip" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
     get admin_root_path
     assert_select "[data-funnel-stage='signups'] .stat-label span[data-controller='toggle-tip']", count: 1
     assert_select "[data-funnel-stage='signups'] .stat-label .info-tip", count: 1
   end
 
   test "shows N/A when visitors nil" do
-    FunnelSnapshot.create!(date: Date.current, visitors: nil, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: nil, signups: 10, applications: 5)
     get admin_root_path
     assert_response :success
     assert_select "[data-funnel-stage='visitors'] .stat-value", text: /N\/A/
@@ -53,7 +54,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   end
 
   test "conversion rates are stage-to-stage" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 1000, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 1000, signups: 10, applications: 5)
 
     get admin_root_path(days: 30)
     assert_response :success
@@ -79,7 +80,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   # ─── Cohort queries ──────────────────────────────────────────
 
   test "application stages reflect memberships created in range" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
     get admin_root_path(days: 7)
     baseline = funnel_stage_counts
 
@@ -111,7 +112,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   end
 
   test "stages decrease monotonically" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
 
     # 3 memberships at various stages, all created 1 day ago
     [
@@ -138,7 +139,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   end
 
   test "funnel stages are present and non-negative" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
 
     get admin_root_path
     assert_response :success
@@ -149,7 +150,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   end
 
   test "days param correctly scopes cohort queries" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
 
     # Membership created 3 days ago (within 7 days, outside 1 day)
     u = User.create!(email_address: "scope-#{SecureRandom.hex(4)}@test.com", created_at: 3.days.ago)
@@ -195,7 +196,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   # ─── Conversion rates ─────────────────────────────────────
 
   test "renders visitor-to-signup conversion rate with correct value" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 1000, signups: 50, applications: 10)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 1000, signups: 50, applications: 10)
     # Create signups in range so there's a non-zero rate
     5.times do |i|
       User.create!(email_address: "rate-#{i}-#{SecureRandom.hex(4)}@test.com", created_at: 1.day.ago)
@@ -210,7 +211,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   end
 
   test "shows exactly 1 mdash in funnel arrows when visitors nil" do
-    FunnelSnapshot.create!(date: Date.current, visitors: nil, signups: 0, applications: 0)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: nil, signups: 0, applications: 0)
     get admin_root_path
     assert_response :success
 
@@ -223,7 +224,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   # ─── Weekly trends ─────────────────────────────────────────
 
   test "weekly trends section renders with 5 rows" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 500, signups: 50, applications: 10)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 500, signups: 50, applications: 10)
     get admin_root_path
     assert_response :success
 
@@ -310,7 +311,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   # ─── Edge cases ────────────────────────────────────────────
 
   test "discovered users do not inflate funnel stage counts" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
     get admin_root_path(days: 7)
     baseline = funnel_stage_counts
 
@@ -335,7 +336,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   end
 
   test "days=90 renders with correct active tab" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
     get admin_root_path(days: 90)
     assert_response :success
     assert_select "a.btn-tab-active", "90 days"
@@ -344,28 +345,28 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   # ─── Channel filter ─────────────────────────────────────────
 
   test "channel filter defaults to All channels" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
     get admin_root_path
     assert_response :success
     assert_select "select[data-channel-select] option[selected]", "All channels"
   end
 
   test "channel filter highlights selected channel" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
     get admin_root_path(channel: "apply")
     assert_response :success
     assert_select "select[data-channel-select] option[selected]", "Apply Page"
   end
 
   test "invalid channel param defaults to All channels" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
     get admin_root_path(channel: "bogus")
     assert_response :success
     assert_select "select[data-channel-select] option[selected]", "All channels"
   end
 
   test "channel filter scopes signup count" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
 
     # Create users with different channels
     User.create!(email_address: "apply-ch@test.com", created_at: 1.day.ago,
@@ -389,7 +390,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   end
 
   test "channel filter still shows visitors but suppresses visitor-to-signup rate" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 1000, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 1000, signups: 10, applications: 5)
     get admin_root_path(channel: "apply")
     assert_response :success
     # Visitors still visible (site-wide number)
@@ -401,7 +402,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   end
 
   test "channel filter preserves days param" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
     get admin_root_path(days: 7, channel: "login")
     assert_response :success
     assert_select "a.btn-tab-active", "7 days"
@@ -409,7 +410,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   end
 
   test "step 3 membership counts in address, civic, and essays but not submitted" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
     get admin_root_path(days: 7)
     baseline = funnel_stage_counts
 
@@ -430,7 +431,7 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   end
 
   test "days=1 includes same-day membership" do
-    FunnelSnapshot.create!(date: Date.current, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 100, signups: 10, applications: 5)
 
     u = User.create!(email_address: "today-#{SecureRandom.hex(4)}@test.com", created_at: Time.current)
     Membership.create!(
@@ -447,17 +448,17 @@ class Admin::DashboardFunnelTest < ActionDispatch::IntegrationTest
   end
 
   test "FunnelSnapshot.visitors_for returns nil when any day has nil visitors" do
-    FunnelSnapshot.create!(date: 2.days.ago.to_date, visitors: 100, signups: 10, applications: 5)
-    FunnelSnapshot.create!(date: 1.day.ago.to_date, visitors: nil, signups: 5, applications: 2)
-    FunnelSnapshot.create!(date: Date.current, visitors: 200, signups: 20, applications: 10)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: 2.days.ago.to_date, visitors: 100, signups: 10, applications: 5)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: 1.day.ago.to_date, visitors: nil, signups: 5, applications: 2)
+    FunnelSnapshot.create!(newsroom: @newsroom, date: Date.current, visitors: 200, signups: 20, applications: 10)
 
     date_range = 2.days.ago.to_date..Date.current
-    assert_nil FunnelSnapshot.visitors_for(date_range),
+    assert_nil FunnelSnapshot.visitors_for(date_range, newsroom: @newsroom),
       "Should return nil when any day has nil visitors (conservative: partial data → N/A)"
 
     # Happy path: all visitors present
-    FunnelSnapshot.find_by(date: 1.day.ago.to_date).update!(visitors: 150)
-    assert_equal 450, FunnelSnapshot.visitors_for(date_range),
+    FunnelSnapshot.find_by(date: 1.day.ago.to_date, newsroom_id: @newsroom.id).update!(visitors: 150)
+    assert_equal 450, FunnelSnapshot.visitors_for(date_range, newsroom: @newsroom),
       "Should return sum when all days have visitor data"
   end
 

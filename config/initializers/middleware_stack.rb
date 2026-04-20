@@ -8,8 +8,3 @@ Rails.application.config.middleware.insert_before 0, FlyClientIpMiddleware
 # Must be AFTER ActionDispatch::Executor so Rails autoloading works
 # (IpBlock model needs to be loadable in the blocklist lambda).
 Rails.application.config.middleware.move_after ActionDispatch::Executor, Rack::Attack
-
-# Insert PostHog proxy middleware after Rack::Attack so proxy requests
-# are still rate-limited (prevents abuse as open relay to PostHog).
-require_relative "../../lib/posthog_proxy_middleware"
-Rails.application.config.middleware.insert_after Rack::Attack, PosthogProxyMiddleware

@@ -193,7 +193,7 @@ Tracked tasks and future work for Garry's List. Organized by feature area, with 
 - [ ] **P3: GIN index on ContentSource.metadata** — Add when tweet_media_pending queries slow down.
 - [ ] **P3: God class decomposition** — PostPromptBuilder (1,667 LOC, partially addressed by Odo PR 1), PostResearchService (1,992 LOC), ThreadIngestionService (1,076 LOC), ContentMediaProcessor (949 LOC). See `docs/designs/ODO_WORKBENCH_TODOS.md` for PPB decomposition details.
 - [ ] **P3: Save Opus reasoning traces** — Capture extended thinking during post generation.
-- [ ] **P3: PostHog proxy analytics comparison** — Compare PostHog event volume 7 days pre/post proxy deployment to quantify ad-blocker analytics loss (industry average 15-30%). Check PostHog dashboard event counts around deployment date. **Depends on:** PostHog proxy deployed to production (v1.16.6.0).
+- [x] **P3: PostHog proxy analytics comparison** — Superseded: PostHog removed entirely in the Ahoy migration (PR #907). No longer relevant.
 - [ ] **P3: Google OAuth setup** — Add production keys, test flow end-to-end.
 - [ ] **P3: Soft delete infrastructure** — Add `deleted_at` to user-owned tables. Required for account deletion.
 - [ ] **P3: Delete account feature** — Depends on soft delete.

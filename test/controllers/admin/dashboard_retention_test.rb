@@ -6,7 +6,7 @@ class Admin::DashboardRetentionTest < ActionDispatch::IntegrationTest
     sign_in_as(@admin)
     RetentionSnapshot.delete_all
     # Ensure a FunnelSnapshot exists so the page renders fully
-    FunnelSnapshot.find_or_create_by!(date: Date.current) do |s|
+    FunnelSnapshot.find_or_create_by!(date: Date.current, newsroom: newsrooms(:garrys_list)) do |s|
       s.visitors = 100
       s.signups = 10
       s.applications = 5

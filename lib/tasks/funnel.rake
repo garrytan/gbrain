@@ -1,5 +1,5 @@
 namespace :funnel do
-  desc "Backfill funnel snapshots from PostHog + DB (default: 90 days)"
+  desc "Backfill funnel snapshots from Ahoy + DB (default: 90 days)"
   task :backfill, [:days] => :environment do |_t, args|
     days = (args[:days] || 90).to_i
     log_path = Rails.root.join("log/funnel_backfill.log")
