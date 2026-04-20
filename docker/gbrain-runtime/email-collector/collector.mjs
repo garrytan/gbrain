@@ -229,6 +229,7 @@ function buildRecord(msg, account, extra = {}) {
   return {
     id: msg.id,
     threadId: msg.threadId,
+    internalDate: msg.internalDate,
     account,
     from,
     to,
@@ -246,17 +247,47 @@ function buildRecord(msg, account, extra = {}) {
 
 async function writeMessages(account, records) {
   if (records.length === 0) return;
-  const today = new Date().toISOString().slice(0, 10);
-  const path = join(DATA_DIR, "messages", today, `${safe(account)}.json`);
-  await mkdir(dirname(path), { recursive: true });
 
-  let existing = [];
-  if (existsSync(path)) {
-    try { existing = JSON.parse(await readFile(path, "utf8")); } catch {}
+  // Bucket records by the MESSAGE'S date, not collection date. Otherwise a
+  // 3-month backfill dumps 90 days of email into a single file and the
+  // enrichment agent has to process them as one massive digest (context
+  // explodes, nothing works). Grouping by message date means every day gets
+  // its own file and its own digest, matching how users think about email.
+  const byDate = {};
+  for (const r of records) {
+    const key = messageDateKey(r);
+    (byDate[key] ||= []).push(r);
   }
-  const combined = [...existing, ...records];
-  await writeFile(path, JSON.stringify(combined, null, 2));
-  console.log(`  wrote ${combined.length} total records → ${path}`);
+
+  for (const [date, dateRecords] of Object.entries(byDate)) {
+    const path = join(DATA_DIR, "messages", date, `${safe(account)}.json`);
+    await mkdir(dirname(path), { recursive: true });
+
+    let existing = [];
+    if (existsSync(path)) {
+      try { existing = JSON.parse(await readFile(path, "utf8")); } catch {}
+    }
+    // Dedupe by id in case a message shifted timezones across runs.
+    const seen = new Set(existing.map(e => e.id));
+    const added = dateRecords.filter(r => !seen.has(r.id));
+    const combined = [...existing, ...added];
+    await writeFile(path, JSON.stringify(combined, null, 2));
+    console.log(`  wrote ${combined.length} total records (${added.length} new) → ${path}`);
+  }
+}
+
+function messageDateKey(record) {
+  // Prefer Gmail internalDate when we have it — it's UTC milliseconds.
+  // Fall back to the Date header, which can be weird but is usually fine.
+  if (record.internalDate) {
+    return new Date(Number(record.internalDate)).toISOString().slice(0, 10);
+  }
+  if (record.date) {
+    const parsed = new Date(record.date);
+    if (!isNaN(parsed.getTime())) return parsed.toISOString().slice(0, 10);
+  }
+  // Last resort — shouldn't happen but don't crash the whole run.
+  return new Date().toISOString().slice(0, 10);
 }
 
 function parseSince(s) {
@@ -270,7 +301,29 @@ function parseSince(s) {
 // --- DIGEST -------------------------------------------------------
 
 async function digest(dateArg) {
-  const date = dateArg || new Date().toISOString().slice(0, 10);
+  // If no date given, render digests for EVERY day that has messages but
+  // doesn't yet have a digest. This is what the 30-min steady-state loop
+  // (and the first-boot backfill) wants — "produce digests for whatever
+  // messages are new on disk." A specific --date produces only that day's.
+  const messagesRoot = join(DATA_DIR, "messages");
+  if (!existsSync(messagesRoot)) {
+    console.log("no messages root directory");
+    return;
+  }
+
+  let dates;
+  if (dateArg) {
+    dates = [dateArg];
+  } else {
+    dates = (await readdir(messagesRoot)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+  }
+
+  for (const date of dates) {
+    await digestOneDay(date);
+  }
+}
+
+async function digestOneDay(date) {
   const messagesDir = join(DATA_DIR, "messages", date);
   if (!existsSync(messagesDir)) {
     console.log(`no messages for ${date}`);

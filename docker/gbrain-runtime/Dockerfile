@@ -33,14 +33,27 @@ RUN mkdir -p /data && chown -R gbrain:gbrain /data /opt/gbrain /opt/hermes /home
 # Pre-built email collector — the deterministic "code for data" layer the
 # email-to-brain recipe already calls for. See docker/gbrain-runtime/email-collector/README.md
 # for why this ships pre-built instead of LLM-authored per install.
-COPY email-collector/collector.mjs /opt/email-collector/collector.mjs
+COPY docker/gbrain-runtime/email-collector/collector.mjs /opt/email-collector/collector.mjs
 RUN chmod +x /opt/email-collector/collector.mjs \
     && printf '#!/usr/bin/env bash\nexec /usr/bin/node /opt/email-collector/collector.mjs "$@"\n' \
        > /usr/local/bin/gbrain-email-collector \
     && chmod +x /usr/local/bin/gbrain-email-collector
 
-COPY supervisord.conf /etc/supervisor/conf.d/services.conf
-COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+# Ingestion scheduling scripts: first-boot backfill + steady-state loops.
+# These replace the "user sets up cron" step from Garry's upstream recipe —
+# supervisord runs them, and our scripts handle backoff, jitter, idempotency,
+# and SIGTERM propagation. See bin/*.sh headers for details.
+COPY docker/gbrain-runtime/bin/ /opt/gbrain-runtime/bin/
+RUN chmod +x /opt/gbrain-runtime/bin/*.sh
+
+# Hosted-mode recipes — markdown files the openclaw agent reads when a user's
+# message matches a recipe's `triggers:`. Discovery path is the `AGENTS.md`
+# file the entrypoint writes at the workspace root, which openclaw reads as
+# session context.
+COPY priv/recipes /opt/gstack-recipes
+
+COPY docker/gbrain-runtime/supervisord.conf /etc/supervisor/conf.d/services.conf
+COPY docker/gbrain-runtime/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
 USER gbrain
