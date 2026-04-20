@@ -39,13 +39,6 @@ RUN chmod +x /opt/email-collector/collector.mjs \
        > /usr/local/bin/gbrain-email-collector \
     && chmod +x /usr/local/bin/gbrain-email-collector
 
-# Ingestion scheduling scripts: first-boot backfill + steady-state loops.
-# These replace the "user sets up cron" step from Garry's upstream recipe —
-# supervisord runs them, and our scripts handle backoff, jitter, idempotency,
-# and SIGTERM propagation. See bin/*.sh headers for details.
-COPY docker/gbrain-runtime/bin/ /opt/gbrain-runtime/bin/
-RUN chmod +x /opt/gbrain-runtime/bin/*.sh
-
 # Hosted-mode recipes — markdown files the openclaw agent reads when a user's
 # message matches a recipe's `triggers:`. Discovery path is the `AGENTS.md`
 # file the entrypoint writes at the workspace root, which openclaw reads as
@@ -53,6 +46,10 @@ RUN chmod +x /opt/gbrain-runtime/bin/*.sh
 COPY priv/recipes /opt/gstack-recipes
 
 COPY docker/gbrain-runtime/supervisord.conf /etc/supervisor/conf.d/services.conf
+# Default supervisorctl config lookup points at /etc/supervisord.conf.
+# Symlink so hosted-mode recipes can run plain `supervisorctl update`
+# without needing to know our non-default config path.
+RUN ln -sf /etc/supervisor/conf.d/services.conf /etc/supervisord.conf
 COPY docker/gbrain-runtime/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 

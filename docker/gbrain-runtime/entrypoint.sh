@@ -8,6 +8,12 @@ command -v gbrain >/dev/null || { echo "[entrypoint] FATAL: gbrain missing from 
 
 mkdir -p "$HOME/.gbrain"
 
+# Tenant-owned supervisord config directory. Hosted-mode recipes (at
+# /opt/gstack-recipes/*.md) instruct the in-container agent to write
+# .conf files here for things like scheduled email ingestion. Base
+# supervisord.conf has an [include] directive pointing at this dir.
+mkdir -p "$HOME/supervisord.d"
+
 if [ ! -f "$HOME/.gbrain/brain.pglite" ]; then
   echo "[entrypoint] initializing brain (pglite) at $HOME/.gbrain/brain.pglite"
   gbrain init --pglite
@@ -42,55 +48,32 @@ openclaw config set gateway.mode local \
 openclaw mcp set gbrain '{"command":"gbrain","args":["serve"]}' \
   || echo "[entrypoint] WARNING: openclaw mcp set gbrain failed" >&2
 
-# Hosted-recipe discovery. openclaw reads AGENTS.md from the workspace root
-# into session context on every chat turn, so a short index here is what
-# tells the agent "hosted-mode recipes live in /opt/gstack-recipes — read
-# the file whose `triggers:` match the user's message, then follow it."
-# Always rewrite so newly-shipped recipes show up after an image rebuild.
-if [ -d /opt/gstack-recipes ]; then
-  {
-    echo "# Agent instructions (hosted-mode tenant)"
-    echo ""
-    echo "This is a gstack-hosted tenant container. The user is chatting with"
-    echo "you through a Phoenix LiveView; they cannot access the CLI."
-    echo ""
-    echo "## Hosted recipes"
-    echo ""
-    echo "Recipes at \`/opt/gstack-recipes/\` are pre-packaged workflows the"
-    echo "platform ships. When the user's message matches a recipe's"
-    echo "\`triggers:\` list (YAML frontmatter at the top of each file),"
-    echo "**read that file first and follow its installer instructions.** Do"
-    echo "not reinvent a workflow when a recipe covers it."
-    echo ""
-    echo "Installed recipes:"
-    for f in /opt/gstack-recipes/*.md; do
-      [ -f "$f" ] || continue
-      id=$(grep -m1 '^id:' "$f" | sed 's/^id:[[:space:]]*//' | tr -d '"')
-      desc=$(grep -m1 '^description:' "$f" | sed 's/^description:[[:space:]]*//' | tr -d '"')
-      echo ""
-      echo "- **\`$f\`** — id: \`$id\`"
-      [ -n "$desc" ] && echo "  $desc"
+# Workspace bootstrap. Don't hand-author AGENTS.md — gbrain's own `setup`
+# skill knows the canonical shape (RESOLVER.md pointer, brain-first protocol,
+# always-on signal-detector + brain-ops). Fire it once in the background
+# after the gateway warms up. Marker = AGENTS.md existing. Zero-op on
+# restart. Only runs if the Anthropic key is wired up (otherwise the agent
+# call would fail anyway).
+if [ ! -f "$HOME/AGENTS.md" ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+  (
+    # Wait for the supervisord-managed gateway to report OK (usually ~3-5s)
+    for _ in $(seq 1 30); do
+      openclaw gateway health 2>/dev/null | grep -q "OK" && break
+      sleep 2
     done
-    echo ""
-    echo "## Writing to the brain"
-    echo ""
-    echo "The \`gbrain\` MCP server is connected. Use \`gbrain__put_page\`,"
-    echo "\`gbrain__get_page\`, and \`gbrain__query\` for anything that should"
-    echo "persist across sessions. Findings pages go under \`findings/\`,"
-    echo "canonical rollups under \`trackers/\`."
-  } > "$HOME/AGENTS.md"
-  echo "[entrypoint] wrote AGENTS.md ($(wc -l < "$HOME/AGENTS.md") lines, $(ls /opt/gstack-recipes/*.md 2>/dev/null | wc -l | tr -d ' ') recipes)"
-fi
 
-# First-boot email ingestion runs in the BACKGROUND so we don't block the
-# container's health check on a 3-month Gmail backfill. The user sees
-# "brain is ready" within seconds; the backfill fills in behind the scenes.
-# boot-ingestion.sh is idempotent (marker file), so it's a no-op on restart.
-if command -v gbrain-email-collector >/dev/null 2>&1; then
-  nohup /opt/gbrain-runtime/bin/boot-ingestion.sh >> /data/boot-ingestion.log 2>&1 &
-  echo "[entrypoint] spawned boot-ingestion.sh (pid=$!) — logs at /data/boot-ingestion.log"
-else
-  echo "[entrypoint] WARNING: gbrain-email-collector not installed — ingestion disabled" >&2
+    prompt="Bootstrap this workspace. The brain is already initialized (pglite at \$HOME/.gbrain/brain.pglite). Run the gbrain setup skill's AGENTS.md injection step ONLY — skip install, skip brain init, skip first import. The AGENTS.md you write MUST include: (1) a pointer to /opt/gbrain/skills/RESOLVER.md with instructions to consult it on every inbound, (2) the brain-first lookup protocol from skills/brain-ops, (3) the always-on signal-detector + brain-ops skills, (4) an additional section listing hosted-mode recipes from /opt/gstack-recipes/ (read each file's YAML frontmatter for id and description), with instructions to read and follow any recipe whose triggers match the user's message. Write the file to \$HOME/AGENTS.md. Confirm with a one-line summary."
+
+    openclaw agent --agent main --thinking minimal --timeout 300 -m "$prompt" \
+      > /data/bootstrap-agents-md.log 2>&1
+
+    if [ -f "$HOME/AGENTS.md" ]; then
+      echo "[bootstrap] AGENTS.md written ($(wc -l < "$HOME/AGENTS.md") lines)" >> /data/bootstrap-agents-md.log
+    else
+      echo "[bootstrap] FAILED — AGENTS.md not present after setup run" >> /data/bootstrap-agents-md.log
+    fi
+  ) &
+  echo "[entrypoint] spawned background AGENTS.md bootstrap (pid=$!) — logs at /data/bootstrap-agents-md.log"
 fi
 
 exec /usr/bin/supervisord -n -c /etc/supervisor/conf.d/services.conf
