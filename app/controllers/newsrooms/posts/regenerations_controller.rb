@@ -122,17 +122,29 @@ module Newsrooms
         total = config[:total_override] || steps.size
         offset = config[:offset] || 0
 
-        if config[:dynamic_writer_step] && status&.match?(/\Awriter_step_(\d+)_of_(\d+)\z/)
-          match = status.match(/\Awriter_step_(\d+)_of_(\d+)\z/)
-          step_num, step_total = match[1].to_i, match[2].to_i
-          return { number: step_num, total: step_total, label: "Applying edit #{step_num} of #{step_total}" }
+        if config[:dynamic_writer_step]
+          if status&.match?(/\Awriter_step_(\d+)_of_(\d+)\z/)
+            match = status.match(/\Awriter_step_(\d+)_of_(\d+)\z/)
+            step_num, step_total = match[1].to_i, match[2].to_i
+            return { number: step_num, total: step_total, label: "Applying edit #{step_num} of #{step_total}" }
+          end
+
+          # Prelude before the first writer_step_N arrives. `steps` is empty
+          # for dynamic_writer_step configs, so return a synthetic step instead
+          # of indexing into it.
+          return { number: 1, total: nil, label: "Starting edits..." } if config[:transitional]&.key?(status)
+
+          return nil
         end
 
         step_index = steps.index { |key, _| key == status }
         step_index ||= config[:transitional]&.dig(status)
         return nil unless step_index
 
-        { number: step_index + 1 + offset, total: total, label: steps[step_index][1] }
+        step = steps[step_index]
+        return nil unless step
+
+        { number: step_index + 1 + offset, total: total, label: step[1] }
       end
 
       def enqueue_generation_job!(job_class:, initial_status:, async_type_prefix:, async_type_lfg_mega:, notice:, extra_status_fields: {})

@@ -403,6 +403,35 @@ class Admin::PostsControllerGenerationTest < ActionDispatch::IntegrationTest
     assert_includes json["step"]["label"], "Part B"
   end
 
+  test "generation_status handles writer_edit prelude (generating) without crashing" do
+    # Regression: writer_edit config has steps: [] with transitional "generating" => 0.
+    # Nil-guard was bypassed because 0 is truthy, causing steps[0][1] to raise
+    # NoMethodError: undefined method '[]' for nil and 500 the status poll. That
+    # killed the Writer Chat "Execute" button UX — endless loading, then UI reset.
+    @new_post.update!(generation_status: "generating", async_job_type: "writer_edit")
+
+    get generation_status_admin_post_path(@new_post), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "generating", json["status"]
+    assert_equal 1, json["step"]["number"]
+    assert_nil json["step"]["total"]
+    assert_match(/starting/i, json["step"]["label"])
+  end
+
+  test "generation_status returns step info for writer_edit dynamic steps" do
+    @new_post.update!(generation_status: "writer_step_2_of_5", async_job_type: "writer_edit")
+
+    get generation_status_admin_post_path(@new_post), as: :json
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal 2, json["step"]["number"]
+    assert_equal 5, json["step"]["total"]
+    assert_equal "Applying edit 2 of 5", json["step"]["label"]
+  end
+
   test "generation_status returns nil step for non-step statuses" do
     @new_post.update!(generation_status: "generated")
 

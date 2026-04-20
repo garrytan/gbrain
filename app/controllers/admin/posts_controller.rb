@@ -1425,10 +1425,19 @@ class Admin::PostsController < Admin::BaseController
     offset = config[:offset] || 0
 
     # Handle dynamic writer_step_N_of_M statuses from PostWriterJob
-    if config[:dynamic_writer_step] && status&.match?(/\Awriter_step_(\d+)_of_(\d+)\z/)
-      match = status.match(/\Awriter_step_(\d+)_of_(\d+)\z/)
-      step_num, step_total = match[1].to_i, match[2].to_i
-      return { number: step_num, total: step_total, label: "Applying edit #{step_num} of #{step_total}" }
+    if config[:dynamic_writer_step]
+      if status&.match?(/\Awriter_step_(\d+)_of_(\d+)\z/)
+        match = status.match(/\Awriter_step_(\d+)_of_(\d+)\z/)
+        step_num, step_total = match[1].to_i, match[2].to_i
+        return { number: step_num, total: step_total, label: "Applying edit #{step_num} of #{step_total}" }
+      end
+
+      # Prelude before the first writer_step_N arrives. We don't know the step
+      # total yet, so return a synthetic step without indexing into `steps`
+      # (which is empty for dynamic_writer_step configs).
+      return { number: 1, total: nil, label: "Starting edits..." } if config[:transitional]&.key?(status)
+
+      return nil
     end
 
     # Find matching step by status key
@@ -1439,7 +1448,10 @@ class Admin::PostsController < Admin::BaseController
 
     return nil unless step_index
 
-    { number: step_index + 1 + offset, total: total, label: steps[step_index][1] }
+    step = steps[step_index]
+    return nil unless step
+
+    { number: step_index + 1 + offset, total: total, label: step[1] }
   end
 
   def posts_scope

@@ -35,6 +35,34 @@ class Newsrooms::Posts::RegenerationsControllerTest < ActionDispatch::Integratio
     assert_redirected_to new_session_path
   end
 
+  test "show handles writer_edit prelude (generating) without crashing" do
+    # Regression: mirrors the Admin::PostsController bug — writer_edit config has
+    # steps: [] with transitional "generating" => 0. Nil-guard was bypassed
+    # because 0 is truthy, crashing step_info on steps[0][1].
+    @post.update!(generation_status: "generating", async_job_type: "writer_edit")
+
+    get newsrooms_post_regeneration_path(@newsroom, @post, id: "current")
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal "generating", json["status"]
+    assert_equal 1, json["step"]["number"]
+    assert_nil json["step"]["total"]
+    assert_match(/starting/i, json["step"]["label"])
+  end
+
+  test "show returns step info for writer_edit dynamic steps" do
+    @post.update!(generation_status: "writer_step_3_of_4", async_job_type: "writer_edit")
+
+    get newsrooms_post_regeneration_path(@newsroom, @post, id: "current")
+
+    assert_response :success
+    json = JSON.parse(response.body)
+    assert_equal 3, json["step"]["number"]
+    assert_equal 4, json["step"]["total"]
+    assert_equal "Applying edit 3 of 4", json["step"]["label"]
+  end
+
   private
 
   def sign_in_as(user)
