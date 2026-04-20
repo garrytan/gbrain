@@ -23,7 +23,7 @@ config :gstack, :provision_sleep, fn _ -> :ok end
 # to provide built-in test partitioning in CI environment.
 # Run `mix help test` for more information.
 config :gstack, GStack.Repo,
-  username: System.get_env("PGUSER", "bradgessler"),
+  username: System.get_env("PGUSER") || System.get_env("USER"),
   password: System.get_env("PGPASSWORD", ""),
   hostname: System.get_env("PGHOST", "localhost"),
   database: "gstack_test#{System.get_env("MIX_TEST_PARTITION")}",

@@ -462,12 +462,26 @@ Encrypted columns (`mcp_token_encrypted`, `llm_key_encrypted`, OAuth tokens on b
 
 ## Environment / secrets
 
-- `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_MONTHLY`, `STRIPE_PRICE_ANNUAL`
+Application secrets live in **encrypted per-env credentials files** rather than
+the process environment. See `lib/gstack/credentials.ex` and the README
+"Credentials" section for the full model.
+
+- `config/credentials/<env>.yml.enc` — committed, AES-GCM encrypted YAML.
+  Contains `cloak_key`, `stripe.secret_key`, `stripe.publishable_key`,
+  `google_oauth.client_id`/`client_secret`, `anthropic_api_key`, and any other
+  app-level secrets. Edit with `mix credentials.edit ENV=<env>`.
+- `config/credentials/<env>.key` — the master key. Gitignored. Lives on each
+  developer's machine and as `CREDENTIALS_KEY` in Fly secrets for prod.
+- `ANTHROPIC_API_KEY` is the one value surfaced into the OS environment at boot
+  (via `Credentials.export_env/1`) so that provisioning code can forward it to
+  tenant containers.
+
+Infrastructure/platform creds that need to be available at `mix release` time
+or to ops tooling still live in the environment:
+
 - `FLY_API_TOKEN`, `FLY_APP_TENANT_NAMESPACE`, `FLY_RUNTIME_IMAGE`
 - `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID`, `Tigris_BUCKET`, `Tigris_ACCESS_KEY`, `Tigris_SECRET_KEY`
-- `ANTHROPIC_API_KEY` (for setup chat)
-- `GOOGLE_CLIENT_ID`/`SECRET`, `APPLE_CLIENT_ID`/`TEAM_ID`/`KEY_ID`/`PRIVATE_KEY`
-- `CLOAK_KEY` (Ecto encryption)
+- `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_MONTHLY`, `STRIPE_PRICE_ANNUAL` (webhook routing / price IDs — not secrets in the same sense)
 - `SLACK_ALERT_WEBHOOK` or PagerDuty key
 
 ---

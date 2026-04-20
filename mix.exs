@@ -11,8 +11,34 @@ defmodule GStack.MixProject do
       aliases: aliases(),
       deps: deps(),
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
-      listeners: [Phoenix.CodeReloader]
+      listeners: [Phoenix.CodeReloader],
+      releases: releases()
     ]
+  end
+
+  defp releases do
+    [
+      gstack: [
+        steps: [:assemble, &copy_credentials/1]
+      ]
+    ]
+  end
+
+  # Bundle the current env's encrypted credentials file into the release
+  # tarball. Only the file matching MIX_ENV ships — shipping dev/staging
+  # ciphertext in a prod artifact would widen the blast radius of any dev
+  # key leak.
+  defp copy_credentials(release) do
+    env = to_string(Mix.env())
+    src = Path.join([File.cwd!(), "config/credentials", "#{env}.yml.enc"])
+    dest_dir = Path.join(release.path, "config/credentials")
+
+    if File.exists?(src) do
+      File.mkdir_p!(dest_dir)
+      File.cp!(src, Path.join(dest_dir, "#{env}.yml.enc"))
+    end
+
+    release
   end
 
   # Configuration for the OTP application.
@@ -66,7 +92,8 @@ defmodule GStack.MixProject do
       {:req, "~> 0.5"},
       {:oban, "~> 2.18"},
       {:cloak_ecto, "~> 1.3"},
-      {:earmark, "~> 1.4"}
+      {:earmark, "~> 1.4"},
+      {:yaml_elixir, "~> 2.11"}
     ]
   end
 

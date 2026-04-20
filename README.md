@@ -17,27 +17,16 @@ Make sure Docker is running (Docker Desktop, OrbStack, or Colima). Provisioning 
 docker build -t gbrain-runtime:dev docker/gbrain-runtime/
 ```
 
-Create a `.env` file with the required keys:
+Get the dev credentials key from a teammate and place it at `config/credentials/dev.key`.
+The encrypted file `config/credentials/dev.yml.enc` is already in the repo; the key
+unlocks it at boot. It carries Cloak, Stripe, Google OAuth, and the Anthropic API
+key that drives the chat agent inside each tenant container. See
+[Credentials](#credentials) below for details.
 
-```
-CLOAK_KEY=<base64-encoded 32-byte key — generate with: elixir -e "32 |> :crypto.strong_rand_bytes() |> Base.encode64() |> IO.puts()">
-GOOGLE_CLIENT_ID=<from Google Cloud Console>
-GOOGLE_CLIENT_SECRET=<from Google Cloud Console>
-STRIPE_SECRET_KEY=<from Stripe Dashboard>
-STRIPE_PUBLISHABLE_KEY=<from Stripe Dashboard>
-ANTHROPIC_API_KEY=<from console.anthropic.com — drives the chat agent inside each tenant container>
-```
-
-Source the env and run setup:
+Run setup and start the server:
 
 ```bash
-export $(cat .env | xargs)
 mix setup
-```
-
-Start the server:
-
-```bash
 mix phx.server
 ```
 
@@ -46,9 +35,51 @@ Visit [`localhost:4000`](http://localhost:4000).
 ## Running tests
 
 ```bash
-export $(cat .env | xargs)
 mix test
 ```
+
+Test credentials (`config/credentials/test.{key,yml.enc}`) are committed with
+fake values, so tests work with zero setup.
+
+## Credentials
+
+Secrets live in per-environment encrypted files under `config/credentials/`:
+
+```
+config/credentials/
+  dev.yml.enc      ← committed
+  dev.key          ← gitignored, ask a teammate
+  test.yml.enc     ← committed (fake values only)
+  test.key         ← committed (fake values only)
+  prod.yml.enc     ← committed
+  prod.key         ← gitignored, kept in Fly secrets as CREDENTIALS_KEY
+```
+
+### Editing credentials
+
+```bash
+mix credentials.edit ENV=dev      # opens $EDITOR on decrypted contents
+mix credentials.generate ENV=new  # create a new env's key + empty file
+```
+
+The edit flow uses atomic rename, so a failed re-encrypt leaves the original
+file untouched.
+
+### Rotating a key
+
+1. `mix credentials.edit ENV=prod` — save current plaintext somewhere temporarily.
+2. `rm config/credentials/prod.{key,yml.enc}`
+3. `mix credentials.generate ENV=prod`
+4. `mix credentials.edit ENV=prod` — paste the plaintext back.
+5. `fly secrets set CREDENTIALS_KEY="$(cat config/credentials/prod.key)"`
+6. Commit the new `prod.yml.enc`, deploy.
+
+### Production
+
+Fly only needs one secret: `CREDENTIALS_KEY` (the contents of `prod.key`).
+The encrypted `prod.yml.enc` ships inside the release via a `:steps` callback
+in `mix.exs`. At boot, `config/runtime.exs` calls `GStack.Credentials.load/1`
+to decrypt it.
 
 ## Stack
 
