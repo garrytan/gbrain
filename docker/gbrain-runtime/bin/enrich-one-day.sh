@@ -83,7 +83,14 @@ Keep it focused: 1 to 5 person pages for this day is normal; 20 or more is proba
 
 start_ms=$(date +%s%3N 2>/dev/null || echo "0")
 
-if ! timeout "$OPENCLAW_TIMEOUT_S" openclaw agent --agent main --local \
+# IMPORTANT: no --local flag. The warm openclaw gateway (managed by
+# supervisord) owns the long-lived gbrain MCP connection (`bun gbrain serve`)
+# and therefore the PGLite file lock. If we ran with --local here we'd spawn
+# a second gbrain MCP process; PGLite would serialize via lock contention
+# AND the warm gateway's cached snapshot wouldn't see our writes, so the
+# chat UI would continue showing an "empty brain" until the container
+# restarted. Routing through the gateway keeps the write+read view unified.
+if ! timeout "$OPENCLAW_TIMEOUT_S" openclaw agent --agent main \
        --thinking minimal -m "$PROMPT" > "/tmp/enrich-$DATE.out" 2>&1; then
   err "openclaw failed (exit $?). Output:"
   tail -30 "/tmp/enrich-$DATE.out" >&2 || true
