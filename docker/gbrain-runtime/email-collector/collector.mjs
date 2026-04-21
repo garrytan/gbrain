@@ -25,12 +25,17 @@ import { existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 
 // --- env / config -------------------------------------------------
+//
+// Env reads are lazy (function-scope, not module-scope) so the module can
+// be imported by tests without needing real credentials. Only the CLI
+// entry point at the bottom actually invokes these.
 
-const HOSTED_URL = requiredEnv("GBRAIN_HOSTED_URL");
-const TENANT_TOKEN = requiredEnv("GBRAIN_TENANT_TOKEN");
-const TENANT_SLUG = requiredEnv("GBRAIN_TENANT_SLUG");
-const DATA_DIR = process.env.GBRAIN_DATA_DIR || "/data/email-collector";
 const GMAIL_BASE = "https://gmail.googleapis.com/gmail/v1";
+
+function hostedUrl()   { return requiredEnv("GBRAIN_HOSTED_URL"); }
+function tenantToken() { return requiredEnv("GBRAIN_TENANT_TOKEN"); }
+function tenantSlug()  { return requiredEnv("GBRAIN_TENANT_SLUG"); }
+function dataDir()     { return process.env.GBRAIN_DATA_DIR || "/data/email-collector"; }
 
 function requiredEnv(name) {
   const v = process.env[name];
@@ -69,9 +74,9 @@ function isSignature(subject, from) {
 // --- Phoenix token-mint client -----------------------------------
 
 async function phoenix(path) {
-  const url = `${HOSTED_URL}/api/tenants/${encodeURIComponent(TENANT_SLUG)}${path}`;
+  const url = `${hostedUrl()}/api/tenants/${encodeURIComponent(tenantSlug())}${path}`;
   const res = await fetch(url, {
-    headers: { authorization: `Bearer ${TENANT_TOKEN}` }
+    headers: { authorization: `Bearer ${tenantToken()}` }
   });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
@@ -140,6 +145,30 @@ async function fetchMessage(token, id) {
     metadataHeaders: ["From", "To", "Cc", "Subject", "Date", "Message-ID"] });
 }
 
+// Top-level so it's unit-testable. Access tokens expire after ~1hr.
+// A long backfill can outlast one token; on 401 or "Invalid Credentials",
+// re-mint once via the provided refresher and retry. If the retry also
+// fails (or the error isn't auth-related), surface it.
+//
+// holder is a mutable object `{ token }` so both this function and the
+// caller's loop observe the fresh token after a refresh, without needing
+// an extra mutable closure.
+export async function fetchWithRefresh(id, holder, refresher, fetcher = fetchMessage) {
+  try {
+    return await fetcher(holder.token, id);
+  } catch (err) {
+    if (isAuthError(err)) {
+      holder.token = await refresher();
+      return await fetcher(holder.token, id);
+    }
+    throw err;
+  }
+}
+
+export function isAuthError(err) {
+  return /401|Invalid Credentials|invalid_grant/i.test(err?.message || "");
+}
+
 function header(msg, name) {
   const h = (msg.payload?.headers || []).find(h => h.name.toLowerCase() === name.toLowerCase());
   return h?.value || "";
@@ -152,7 +181,7 @@ function gmailLink(messageId, account) {
 // --- state (dedup + pagination) ----------------------------------
 
 async function loadState(account) {
-  const path = join(DATA_DIR, "state", `${safe(account)}.json`);
+  const path = join(dataDir(), "state", `${safe(account)}.json`);
   if (!existsSync(path)) return { knownIds: {}, lastCollect: null };
   try {
     return JSON.parse(await readFile(path, "utf8"));
@@ -162,7 +191,7 @@ async function loadState(account) {
 }
 
 async function saveState(account, state) {
-  const path = join(DATA_DIR, "state", `${safe(account)}.json`);
+  const path = join(dataDir(), "state", `${safe(account)}.json`);
   await mkdir(dirname(path), { recursive: true });
   await writeFile(path, JSON.stringify(state, null, 2));
 }
@@ -182,10 +211,10 @@ async function collect(sinceArg) {
   const summary = [];
   for (const account of accounts) {
     try {
-      let token = await getAccessToken(account);
+      const tokenHolder = { token: await getAccessToken(account) };
       const query = `newer_than:${since}`;
       // No cap: for a 2-month backfill we want every message in the window.
-      const ids = await listMessageIds(token, query);
+      const ids = await listMessageIds(tokenHolder.token, query);
       console.log(`[${account}] ${ids.length} messages for query "${query}"`);
 
       const state = await loadState(account);
@@ -193,24 +222,14 @@ async function collect(sinceArg) {
       let fresh = 0;
       let processed = 0;
 
-      const fetchWithRefresh = async (id, extra = {}) => {
-        try {
-          return await fetchMessage(token, id);
-        } catch (err) {
-          // Access tokens expire after ~1hr. A long backfill can blow past
-          // that. On 401 or "Invalid Credentials", re-mint and retry once.
-          if (/401|Invalid Credentials|invalid_grant/i.test(err.message)) {
-            console.log(`  [${account}] token expired, re-minting`);
-            token = await getAccessToken(account);
-            return await fetchMessage(token, id);
-          }
-          throw err;
-        }
+      const refreshAccount = async () => {
+        console.log(`  [${account}] token expired, re-minting`);
+        return getAccessToken(account);
       };
 
       for (const id of ids) {
         if (state.knownIds[id]) continue;
-        const msg = await fetchWithRefresh(id);
+        const msg = await fetchWithRefresh(id, tokenHolder, refreshAccount);
         const record = buildRecord(msg, account);
         records.push(record);
         state.knownIds[id] = { collected_at: new Date().toISOString(), subject: record.subject };
@@ -224,10 +243,10 @@ async function collect(sinceArg) {
       }
 
       // Also pull sent mail in the window — tells the agent who already got replies.
-      const sentIds = await listMessageIds(token, `from:${account} ${query}`);
+      const sentIds = await listMessageIds(tokenHolder.token, `from:${account} ${query}`);
       for (const id of sentIds) {
         if (state.knownIds[id]) continue;
-        const msg = await fetchWithRefresh(id);
+        const msg = await fetchWithRefresh(id, tokenHolder, refreshAccount);
         const record = buildRecord(msg, account, { is_sent: true });
         records.push(record);
         state.knownIds[id] = { collected_at: new Date().toISOString(), sent: true };
@@ -281,14 +300,10 @@ async function writeMessages(account, records) {
   // enrichment agent has to process them as one massive digest (context
   // explodes, nothing works). Grouping by message date means every day gets
   // its own file and its own digest, matching how users think about email.
-  const byDate = {};
-  for (const r of records) {
-    const key = messageDateKey(r);
-    (byDate[key] ||= []).push(r);
-  }
+  const byDate = bucketByDate(records);
 
   for (const [date, dateRecords] of Object.entries(byDate)) {
-    const path = join(DATA_DIR, "messages", date, `${safe(account)}.json`);
+    const path = join(dataDir(), "messages", date, `${safe(account)}.json`);
     await mkdir(dirname(path), { recursive: true });
 
     let existing = [];
@@ -304,7 +319,7 @@ async function writeMessages(account, records) {
   }
 }
 
-function messageDateKey(record) {
+export function messageDateKey(record) {
   // Prefer Gmail internalDate when we have it — it's UTC milliseconds.
   // Fall back to the Date header, which can be weird but is usually fine.
   if (record.internalDate) {
@@ -316,6 +331,16 @@ function messageDateKey(record) {
   }
   // Last resort — shouldn't happen but don't crash the whole run.
   return new Date().toISOString().slice(0, 10);
+}
+
+export function bucketByDate(records) {
+  // Groups records by messageDateKey. Pure — no file I/O.
+  const byDate = {};
+  for (const r of records) {
+    const key = messageDateKey(r);
+    (byDate[key] ||= []).push(r);
+  }
+  return byDate;
 }
 
 function parseSince(s) {
@@ -333,7 +358,7 @@ async function digest(dateArg) {
   // doesn't yet have a digest. This is what the 30-min steady-state loop
   // (and the first-boot backfill) wants — "produce digests for whatever
   // messages are new on disk." A specific --date produces only that day's.
-  const messagesRoot = join(DATA_DIR, "messages");
+  const messagesRoot = join(dataDir(), "messages");
   if (!existsSync(messagesRoot)) {
     console.log("no messages root directory");
     return;
@@ -352,7 +377,7 @@ async function digest(dateArg) {
 }
 
 async function digestOneDay(date) {
-  const messagesDir = join(DATA_DIR, "messages", date);
+  const messagesDir = join(dataDir(), "messages", date);
   if (!existsSync(messagesDir)) {
     console.log(`no messages for ${date}`);
     return;
@@ -365,7 +390,7 @@ async function digestOneDay(date) {
     const records = JSON.parse(await readFile(join(messagesDir, file), "utf8"));
     const md = renderDigest(account, date, records);
 
-    const outPath = join(DATA_DIR, "digests", date, `${account}.md`);
+    const outPath = join(dataDir(), "digests", date, `${account}.md`);
     await mkdir(dirname(outPath), { recursive: true });
     await writeFile(outPath, md);
     console.log(`  wrote digest → ${outPath}`);
@@ -429,24 +454,33 @@ function formatEntry(r) {
   ].join("\n");
 }
 
+// Also export the file I/O functions tests need.
+export { writeMessages, parseSince };
+
 // --- entry --------------------------------------------------------
+//
+// Guarded so tests can `import` this module without triggering the CLI
+// parser or env-read side effects. Only fires when executed directly as
+// `node collector.mjs <cmd>`.
+const invokedDirectly = import.meta.url === `file://${process.argv[1]}`;
+if (invokedDirectly) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  const args = Object.fromEntries(
+    rest.reduce((acc, cur, i, arr) => {
+      if (cur.startsWith("--")) acc.push([cur.slice(2), arr[i + 1]]);
+      return acc;
+    }, [])
+  );
 
-const [cmd, ...rest] = process.argv.slice(2);
-const args = Object.fromEntries(
-  rest.reduce((acc, cur, i, arr) => {
-    if (cur.startsWith("--")) acc.push([cur.slice(2), arr[i + 1]]);
-    return acc;
-  }, [])
-);
-
-try {
-  if (cmd === "collect") await collect(args.since);
-  else if (cmd === "digest") await digest(args.date);
-  else {
-    console.error(`usage: collector.mjs collect [--since 3d] | digest [--date YYYY-MM-DD]`);
+  try {
+    if (cmd === "collect") await collect(args.since);
+    else if (cmd === "digest") await digest(args.date);
+    else {
+      console.error(`usage: collector.mjs collect [--since 3d] | digest [--date YYYY-MM-DD]`);
+      process.exit(1);
+    }
+  } catch (err) {
+    console.error(`FATAL: ${err.message}`);
     process.exit(1);
   }
-} catch (err) {
-  console.error(`FATAL: ${err.message}`);
-  process.exit(1);
 }

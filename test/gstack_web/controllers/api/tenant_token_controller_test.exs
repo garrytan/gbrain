@@ -159,5 +159,70 @@ defmodule GStackWeb.API.TenantTokenControllerTest do
       # Retry-After header set for compliance.
       assert get_resp_header(over, "retry-after") |> List.first() =~ ~r/^\d+$/
     end
+
+    test "returns 429 once /access-token limit (20/min) is exceeded", %{conn: conn} do
+      t = tenant_with_user_and_google("tok-mint", "only@x.com")
+
+      # /access-token has tighter limit: 20/min. Burn through it. Each call
+      # tries to refresh the token with Google; we expect 502 back because
+      # the refresh token isn't real, but the rate limiter counts the
+      # attempt regardless — that's the whole point.
+      for _ <- 1..20 do
+        c =
+          conn
+          |> auth("tok-mint")
+          |> get(~p"/api/tenants/#{t.slug}/google/access-token?account=only@x.com")
+
+        assert c.status in [502], "pre-limit requests should pass rate-limit but fail refresh"
+      end
+
+      over =
+        conn
+        |> auth("tok-mint")
+        |> get(~p"/api/tenants/#{t.slug}/google/access-token?account=only@x.com")
+
+      assert over.status == 429
+      body = json_response(over, 429)
+      assert body["retry_after_seconds"] >= 1
+    end
+
+    test "rate limiter is per-tenant (exceeding tenant A does not lock out tenant B)", %{conn: conn} do
+      a = tenant_with_user_and_google("tok-A", "acct-a@x.com")
+      b = tenant_with_user_and_google("tok-B", "acct-b@x.com")
+
+      # Max out tenant A on /accounts (60/min).
+      for _ <- 1..60 do
+        c = conn |> auth("tok-A") |> get(~p"/api/tenants/#{a.slug}/google/accounts")
+        assert c.status == 200
+      end
+
+      locked_a = conn |> auth("tok-A") |> get(~p"/api/tenants/#{a.slug}/google/accounts")
+      assert locked_a.status == 429, "tenant A should be over the limit"
+
+      free_b = conn |> auth("tok-B") |> get(~p"/api/tenants/#{b.slug}/google/accounts")
+      assert free_b.status == 200,
+             "tenant B must not be affected by tenant A's rate limit"
+    end
+
+    test "large-backfill profile: one tenant within /access-token budget completes without 429",
+         %{conn: conn} do
+      # Simulate what a steady-state ingest loop looks like: well under the
+      # 20/min limit over a short window. Every call is rate-checked but
+      # none should be blocked. This is the regression test for tuning the
+      # limit down too far in the future.
+      t = tenant_with_user_and_google("tok-steady", "acct@x.com")
+
+      # 10 calls / 60s simulates a 1-call-every-6s cadence.
+      statuses =
+        for _ <- 1..10 do
+          conn
+          |> auth("tok-steady")
+          |> get(~p"/api/tenants/#{t.slug}/google/access-token?account=acct@x.com")
+          |> Map.get(:status)
+        end
+
+      refute Enum.any?(statuses, &(&1 == 429)),
+             "steady-state load should not trigger rate limits; got statuses: #{inspect(statuses)}"
+    end
   end
 end
