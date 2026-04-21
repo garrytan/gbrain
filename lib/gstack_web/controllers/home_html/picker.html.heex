@@ -1,0 +1,48 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-5xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
+    <span class="display text-2xl tracking-tight">gbrain</span>
+    <div class="flex items-center gap-5 text-sm">
+      <.link
+        navigate={~p"/account"}
+        class="opacity-60 hover:opacity-100 transition-opacity"
+      >
+        Account
+      </.link>
+      <.link
+        href={~p"/session"}
+        method="delete"
+        class="opacity-40 hover:opacity-100 transition-opacity"
+      >
+        Sign out
+      </.link>
+    </div>
+  </header>
+
+  <section class="max-w-3xl mx-auto w-full px-6 pt-20 pb-24">
+    <div class="rise rise-1 mb-10">
+      <h1 class="display text-4xl md:text-5xl leading-tight tracking-tight">
+        Pick a brain <span class="display-italic">to open.</span>
+      </h1>
+      <p class="mt-4 text-base-content/70">You have more than one. Click to jump in.</p>
+    </div>
+
+    <ul class="border-t border-base-300/60">
+      <li :for={t <- @tenants} class="rise rise-2">
+        <.link
+          navigate={~p"/brain/#{t.slug}"}
+          class="group flex items-center justify-between py-5 border-b border-base-300/60 hover:border-base-content/40 transition-colors"
+        >
+          <div>
+            <h3 class="display text-xl leading-snug group-hover:text-primary transition-colors">
+              {brain_title(t)}
+            </h3>
+            <p class="text-sm text-base-content/60 mt-1 font-mono opacity-60">{t.slug}</p>
+          </div>
+          <span class="opacity-0 group-hover:opacity-100 transition-opacity text-sm text-primary">
+            →
+          </span>
+        </.link>
+      </li>
+    </ul>
+  </section>
+</div>

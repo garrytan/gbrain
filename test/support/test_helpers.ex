@@ -10,7 +10,11 @@ defmodule GStack.TestHelpers do
     slug =
       Map.get(attrs, :slug, "t-" <> Integer.to_string(System.unique_integer([:positive])))
 
-    {:ok, tenant} = Tenants.create(%{slug: slug, plan_id: "test", region: "local"})
+    base =
+      %{slug: slug, plan_id: "test", region: "local"}
+      |> Map.merge(Map.take(attrs, [:user_id, :ability]))
+
+    {:ok, tenant} = Tenants.create(base)
     advance_to(tenant, status)
   end
 
