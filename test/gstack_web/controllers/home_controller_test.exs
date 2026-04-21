@@ -99,4 +99,68 @@ defmodule GStackWeb.HomeControllerTest do
     html = html_response(conn, 200)
     assert html =~ "A brain that remembers"
   end
+
+  describe "signed-in users with tenants" do
+    setup do
+      {:ok, user} =
+        GStack.Accounts.sign_in_with_oauth(
+          :google,
+          %{sub: "owner-#{System.unique_integer([:positive])}", email: "o@example.com", name: "O", picture: nil},
+          %{access_token: "t", refresh_token: "r", expires_in: 60}
+        )
+
+      %{user: user}
+    end
+
+    test "with one tenant: redirects straight to that brain", %{conn: conn, user: user} do
+      tenant = tenant_fixture(%{slug: "solo-brain", user_id: user.id})
+
+      conn =
+        conn
+        |> Plug.Test.init_test_session(%{"user_id" => user.id})
+        |> get(~p"/")
+
+      assert redirected_to(conn) == ~p"/brain/#{tenant.slug}"
+    end
+
+    test "with multiple tenants: renders a picker with a link to each", %{conn: conn, user: user} do
+      a = tenant_fixture(%{slug: "brain-a", user_id: user.id})
+      b = tenant_fixture(%{slug: "brain-b", user_id: user.id})
+
+      html =
+        conn
+        |> Plug.Test.init_test_session(%{"user_id" => user.id})
+        |> get(~p"/")
+        |> html_response(200)
+
+      assert html =~ ~s(href="/brain/#{a.slug}")
+      assert html =~ ~s(href="/brain/#{b.slug}")
+      refute html =~ "A brain that remembers"
+    end
+
+    test "picker heading resolves ability id to its human title", %{conn: conn, user: user} do
+      tenant_fixture(%{slug: "has-ability", user_id: user.id, ability: "people_notes"})
+      tenant_fixture(%{slug: "no-ability", user_id: user.id})
+
+      html =
+        conn
+        |> Plug.Test.init_test_session(%{"user_id" => user.id})
+        |> get(~p"/")
+        |> html_response(200)
+
+      assert html =~ "Keep notes on everyone you talk to"
+      assert html =~ "Your brain"
+      refute html =~ ">people_notes<"
+    end
+
+    test "with zero tenants: still sees the marketing page", %{conn: conn, user: user} do
+      html =
+        conn
+        |> Plug.Test.init_test_session(%{"user_id" => user.id})
+        |> get(~p"/")
+        |> html_response(200)
+
+      assert html =~ "A brain that remembers"
+    end
+  end
 end
