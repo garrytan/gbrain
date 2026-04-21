@@ -114,17 +114,22 @@ async function gmail(path, token, params = {}) {
   return res.json();
 }
 
-async function listMessageIds(token, query, maxResults = 100) {
+async function listMessageIds(token, query, maxResults = Infinity) {
   const ids = [];
   let pageToken;
+  let pageCount = 0;
   do {
+    const remaining = maxResults - ids.length;
+    const pageSize = remaining === Infinity ? 100 : Math.min(remaining, 100);
     const resp = await gmail(`/users/me/messages`, token, {
       q: query,
-      maxResults: Math.min(maxResults - ids.length, 100),
+      maxResults: pageSize,
       pageToken
     });
     for (const m of resp.messages || []) ids.push(m.id);
     pageToken = resp.nextPageToken;
+    pageCount++;
+    if (pageCount % 5 === 0) console.log(`  [${query}] paginated ${ids.length} ids so far...`);
     if (ids.length >= maxResults) break;
   } while (pageToken);
   return ids;
@@ -177,29 +182,52 @@ async function collect(sinceArg) {
   const summary = [];
   for (const account of accounts) {
     try {
-      const token = await getAccessToken(account);
+      let token = await getAccessToken(account);
       const query = `newer_than:${since}`;
-      const ids = await listMessageIds(token, query, 200);
+      // No cap: for a 2-month backfill we want every message in the window.
+      const ids = await listMessageIds(token, query);
       console.log(`[${account}] ${ids.length} messages for query "${query}"`);
 
       const state = await loadState(account);
       const records = [];
       let fresh = 0;
+      let processed = 0;
+
+      const fetchWithRefresh = async (id, extra = {}) => {
+        try {
+          return await fetchMessage(token, id);
+        } catch (err) {
+          // Access tokens expire after ~1hr. A long backfill can blow past
+          // that. On 401 or "Invalid Credentials", re-mint and retry once.
+          if (/401|Invalid Credentials|invalid_grant/i.test(err.message)) {
+            console.log(`  [${account}] token expired, re-minting`);
+            token = await getAccessToken(account);
+            return await fetchMessage(token, id);
+          }
+          throw err;
+        }
+      };
 
       for (const id of ids) {
         if (state.knownIds[id]) continue;
-        const msg = await fetchMessage(token, id);
+        const msg = await fetchWithRefresh(id);
         const record = buildRecord(msg, account);
         records.push(record);
         state.knownIds[id] = { collected_at: new Date().toISOString(), subject: record.subject };
         fresh++;
+        processed++;
+        if (processed % 100 === 0) {
+          console.log(`  [${account}] fetched ${processed}/${ids.length} messages...`);
+          // Incremental save so a crash mid-backfill doesn't lose everything.
+          await saveState(account, state);
+        }
       }
 
       // Also pull sent mail in the window — tells the agent who already got replies.
-      const sentIds = await listMessageIds(token, `from:${account} ${query}`, 100);
+      const sentIds = await listMessageIds(token, `from:${account} ${query}`);
       for (const id of sentIds) {
         if (state.knownIds[id]) continue;
-        const msg = await fetchMessage(token, id);
+        const msg = await fetchWithRefresh(id);
         const record = buildRecord(msg, account, { is_sent: true });
         records.push(record);
         state.knownIds[id] = { collected_at: new Date().toISOString(), sent: true };

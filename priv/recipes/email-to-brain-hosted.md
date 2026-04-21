@@ -83,29 +83,34 @@ You should see one `YYYY-MM-DD` folder per day that had messages. If you see zer
 
 ## Step 4 — enrichment pass (the judgment layer, your job)
 
-**This is what you were designed for.** For each day's digest, decide who the real humans are, and turn them into brain pages.
+**This is what you were designed for.** You decide who the real humans are and turn them into brain pages.
 
-Walk the digests oldest to newest. For each `/data/email-collector/digests/YYYY-MM-DD/*.md`:
+**Batch 3 days at a time.** Digest files are small (5-20 KB each). Processing three days per agent iteration is 3x faster than one-at-a-time and still fits comfortably in your context window. Process oldest to newest.
 
-1. **Read the file.** It already separates "Triage" (real mail), "Signatures pending" (DocuSign-style), "Sent" (you replied), "Noise" (filtered automated). Focus on Triage.
-2. **Identify real humans.** A real human sends mail from their personal or work address (not `noreply@`, not `notifications@`, not platform alerts). If you're unsure, skip them — it's fine to err on the side of less.
-3. **For each real human**, use the gbrain MCP tools (available to you via the `gbrain` MCP server) to:
-   - Check if a page already exists at `people/<first-initial>-<last-name>` (lowercase, dashes, no spaces).
+For each **batch of 3 consecutive unprocessed days**, e.g. 2026-02-20 through 2026-02-22:
+
+1. **Read all digests for those 3 days.** Each day's folder at `/data/email-collector/digests/YYYY-MM-DD/` contains one `.md` per connected Google account. Each digest separates "Triage" (real mail), "Signatures pending" (DocuSign-style), "Sent" (you replied), "Noise" (filtered automated). Focus on Triage.
+2. **Identify real humans across the whole 3-day batch.** A real human sends mail from their personal or work address (not `noreply@`, not `notifications@`, not platform alerts). Group emails by sender first — someone who sent 4 emails across the 3 days should get ONE person page with 4 timeline entries, not 4 separate writes.
+3. **For each real human across the batch**, use the gbrain MCP tools:
+   - Check if a page already exists at `people/<first-initial>-<last-name>` (lowercase, dashes).
    - If no page: create one with frontmatter `type: person`, `email: <their email>`, `source: email-ingestion`, `created: <today's date>`.
-   - If page exists: leave frontmatter alone but APPEND timeline entries for any emails you haven't already recorded. Don't duplicate.
-4. **Body paragraph.** One short paragraph of what you learned about them from the emails (role, company, ongoing threads, things they care about). Rewrite it as new info comes in — don't let it grow forever.
+   - If page exists: leave frontmatter alone but APPEND any timeline entries you haven't already recorded. Don't duplicate.
+4. **Body paragraph.** One short paragraph of what you learned about them. Rewrite as new info comes in — don't let it grow forever.
 5. **Timeline section.** For each email, add: `- YYYY-MM-DD — <subject> — [Open in Gmail](<link from the digest>)`. Newest first.
-6. **Companies.** If several senders share a company domain (or you see explicit company context), also create a `companies/<name>` page and use `gbrain_link <person> <company> --type works-at` to connect them.
-7. **Write a "done for this day" marker** so you (or a future scheduled run) knows not to re-process:
+6. **Companies.** If several senders share a company domain, create a `companies/<name>` page and use `gbrain_link <person> <company> --type works-at` to connect them.
+7. **Write the three "done" markers for the batch.** ONE marker per day, covering all three:
    ```bash
    mkdir -p /data/email-collector/digests/.processed
-   echo '{"date":"YYYY-MM-DD","processed_at":"<ISO timestamp>","pages_touched":N}' \
-     > /data/email-collector/digests/.processed/YYYY-MM-DD.json
+   for day in 2026-02-20 2026-02-21 2026-02-22; do
+     echo '{"date":"'$day'","processed_at":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","pages_touched":N}' \
+       > /data/email-collector/digests/.processed/$day.json
+   done
    ```
+   Only write a marker after you've actually processed that day's emails. Never skip this step — the markers are what let you resume.
 
-**Budget guidance.** Full 3-month backfill could be 60-90 days of digests. Don't try to process all of them in one agent call — you'll run out of context. Do one day at a time. If you run out of time mid-backfill, stop. The day markers mean the next run picks up where you left off.
+**Budget guidance.** For a 2-month backfill (~60 days) at 3 days per batch, that's ~20 agent iterations. Roughly 20-30 minutes of total work. If you run out of time mid-backfill, stop cleanly — the day markers make the next run pick up where you left off. Never process a batch without writing its markers.
 
-After a few days, **tell the user** how many person pages you've created so they can see the brain filling up in real time.
+After a few batches, **tell the user** how many person pages you've created so they can see the brain filling up in real time.
 
 ## Step 5 — schedule ongoing collection
 
