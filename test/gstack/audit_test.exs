@@ -2,7 +2,7 @@ defmodule GStack.AuditTest do
   use GStack.DataCase, async: true
 
   alias GStack.{Audit, Repo}
-  alias GStack.Audit.TokenMintAudit
+  alias GStack.Audit.{EnrichmentAudit, TokenMintAudit}
   import GStack.TestHelpers
 
   describe "record_token_mint/1" do
@@ -43,6 +43,53 @@ defmodule GStack.AuditTest do
                Audit.record_token_mint(%{
                  account_email: "x@x.com",
                  outcome: :success
+               })
+    end
+  end
+
+  describe "record_enrichment/1" do
+    test "inserts a row on success" do
+      t = tenant_fixture()
+
+      :ok =
+        Audit.record_enrichment(%{
+          tenant_id: t.id,
+          digest_date: ~D[2026-04-19],
+          outcome: :success,
+          digests_processed: 2,
+          pages_created: 5,
+          duration_ms: 18_432
+        })
+
+      assert [row] = Repo.all(EnrichmentAudit)
+      assert row.tenant_id == t.id
+      assert row.outcome == :success
+      assert row.pages_created == 5
+      assert row.duration_ms == 18_432
+    end
+
+    test "records failures with an error reason" do
+      t = tenant_fixture()
+
+      :ok =
+        Audit.record_enrichment(%{
+          tenant_id: t.id,
+          digest_date: ~D[2026-04-19],
+          outcome: :failed,
+          error_reason: "openclaw timeout after 900s"
+        })
+
+      assert [row] = Repo.all(EnrichmentAudit)
+      assert row.outcome == :failed
+      assert row.error_reason =~ "timeout"
+    end
+
+    test "swallows errors instead of raising" do
+      assert :ok =
+               Audit.record_enrichment(%{
+                 digest_date: ~D[2026-04-19],
+                 outcome: :success
+                 # missing required tenant_id
                })
     end
   end

@@ -8,6 +8,12 @@ command -v gbrain >/dev/null || { echo "[entrypoint] FATAL: gbrain missing from 
 
 mkdir -p "$HOME/.gbrain"
 
+# Tenant-owned supervisord config directory. Hosted-mode recipes (at
+# /opt/gstack-recipes/*.md) instruct the in-container agent to write
+# .conf files here for things like scheduled email ingestion. Base
+# supervisord.conf has an [include] directive pointing at this dir.
+mkdir -p "$HOME/supervisord.d"
+
 if [ ! -f "$HOME/.gbrain/brain.pglite" ]; then
   echo "[entrypoint] initializing brain (pglite) at $HOME/.gbrain/brain.pglite"
   gbrain init --pglite
@@ -41,5 +47,33 @@ openclaw config set gateway.mode local \
   || echo "[entrypoint] WARNING: openclaw config set gateway.mode failed" >&2
 openclaw mcp set gbrain '{"command":"gbrain","args":["serve"]}' \
   || echo "[entrypoint] WARNING: openclaw mcp set gbrain failed" >&2
+
+# Workspace bootstrap. Don't hand-author AGENTS.md — gbrain's own `setup`
+# skill knows the canonical shape (RESOLVER.md pointer, brain-first protocol,
+# always-on signal-detector + brain-ops). Fire it once in the background
+# after the gateway warms up. Marker = AGENTS.md existing. Zero-op on
+# restart. Only runs if the Anthropic key is wired up (otherwise the agent
+# call would fail anyway).
+if [ ! -f "$HOME/AGENTS.md" ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+  (
+    # Wait for the supervisord-managed gateway to report OK (usually ~3-5s)
+    for _ in $(seq 1 30); do
+      openclaw gateway health 2>/dev/null | grep -q "OK" && break
+      sleep 2
+    done
+
+    prompt="Bootstrap this workspace. The brain is already initialized (pglite at \$HOME/.gbrain/brain.pglite). Run the gbrain setup skill's AGENTS.md injection step ONLY — skip install, skip brain init, skip first import. The AGENTS.md you write MUST include: (1) a pointer to /opt/gbrain/skills/RESOLVER.md with instructions to consult it on every inbound, (2) the brain-first lookup protocol from skills/brain-ops, (3) the always-on signal-detector + brain-ops skills, (4) an additional section listing hosted-mode recipes from /opt/gstack-recipes/ (read each file's YAML frontmatter for id and description), with instructions to read and follow any recipe whose triggers match the user's message. Write the file to \$HOME/AGENTS.md. Confirm with a one-line summary."
+
+    openclaw agent --agent main --thinking minimal --timeout 300 -m "$prompt" \
+      > /data/bootstrap-agents-md.log 2>&1
+
+    if [ -f "$HOME/AGENTS.md" ]; then
+      echo "[bootstrap] AGENTS.md written ($(wc -l < "$HOME/AGENTS.md") lines)" >> /data/bootstrap-agents-md.log
+    else
+      echo "[bootstrap] FAILED — AGENTS.md not present after setup run" >> /data/bootstrap-agents-md.log
+    fi
+  ) &
+  echo "[entrypoint] spawned background AGENTS.md bootstrap (pid=$!) — logs at /data/bootstrap-agents-md.log"
+fi
 
 exec /usr/bin/supervisord -n -c /etc/supervisor/conf.d/services.conf

@@ -1,187 +1,237 @@
 ---
 id: email-to-brain-hosted
 name: Email-to-Brain (Hosted)
-version: 0.1.0
-description: Gmail messages flow into brain pages. Pre-built deterministic collector pulls emails via the hosted credential gateway; agent enriches pages.
+version: 0.2.0
+description: Pull Gmail into the brain as person/company pages. One-time backfill followed by a recurring collector loop the agent schedules via supervisord.
 category: sense
-requires: [credential-gateway-hosted]
-health_checks:
-  - type: command
-    cmd: "which gbrain-email-collector"
-    label: "Collector installed"
-  - type: env_exists
-    name: GBRAIN_TENANT_SLUG
-    label: "Tenant slug configured"
-setup_time: 1 min
-cost_estimate: "$0"
+triggers:
+  - "install email-to-brain"
+  - "start email ingestion"
+  - "pull my emails"
+  - "ingest my email"
+  - "sync my gmail"
+  - "remember people from email"
+requires:
+  - credential-gateway-hosted (already installed at boot — Phoenix provides the tokens)
+setup_time: 1 min (plus ~1-5 min for the backfill to finish)
+cost_estimate: "$0 collection, ~$0.30–1 per 30 days of email for the enrichment pass"
 ---
 
 # Email-to-Brain (Hosted Mode)
 
-Emails arrive. Brain pages get smarter. The deterministic collector
-(`gbrain-email-collector`) pulls messages via the hosted credential
-gateway and writes digests. You — the agent — read those digests and
-update person/company/timeline pages.
+**Purpose.** Turn the user's Gmail into a living brain. Backfill the last few months, then keep pulling new mail on a schedule. For each real human the user corresponds with, create a person page in the brain with a timeline of their emails (Gmail deep links included).
 
-## IMPORTANT: Instructions for the Agent
+**This file is written FOR YOU, the agent inside the tenant container.** Read it top to bottom, then execute the steps. Don't skip steps. Confirm with the user at the checkpoints marked **ASK USER**.
 
-**You are the installer AND the enricher.** This recipe keeps gbrain's
-core pattern: CODE pulls data deterministically, LLM makes judgment
-calls. The only difference from upstream `email-to-brain` is that the
-collector is pre-built and shipped in the tenant image instead of
-written by you at install time.
+## The split you need to understand
 
-Why this matters:
-- The collector is identical across every tenant — upgrades are a single
-  image rebuild instead of per-install LLM re-authoring
-- You don't burn 20 minutes authoring Node.js at install; you get
-  straight to the judgment work
-- Gmail links, pagination, and dedup are guaranteed correct (not reliant
-  on any single LLM install pass)
+Two layers, two different actors:
 
-### Step 1: Verify prerequisites
+- **CODE pulls data deterministically.** `gbrain-email-collector` is a pre-built Node binary already installed in this container. You don't write it. You just invoke it. It calls Phoenix to mint a Google access token, hits Gmail, writes messages + digests to `/data/email-collector/`.
+- **YOU make judgment calls.** Read the digests. Decide which senders are real humans. Create or update person/company pages via the gbrain MCP. This is where you matter.
+
+Don't blur the layers. Don't try to fetch Gmail directly — use the collector. Don't ask the collector to decide who's important — that's your job.
+
+## Step 1 — verify prerequisites
+
+Run these and confirm all pass:
 
 ```bash
-which gbrain-email-collector || { echo "FAIL: collector not installed"; exit 1; }
-[ -n "$GBRAIN_HOSTED_URL" ] && [ -n "$GBRAIN_TENANT_TOKEN" ] && [ -n "$GBRAIN_TENANT_SLUG" ] \
-  || { echo "FAIL: credential-gateway-hosted env missing"; exit 1; }
+which gbrain-email-collector >/dev/null && echo "collector: OK" || echo "collector: MISSING"
+[ -n "$GBRAIN_HOSTED_URL" ]   && echo "hosted url: OK"   || echo "hosted url: MISSING"
+[ -n "$GBRAIN_TENANT_TOKEN" ] && echo "tenant token: OK" || echo "tenant token: MISSING"
+[ -n "$GBRAIN_TENANT_SLUG" ]  && echo "tenant slug: OK"  || echo "tenant slug: MISSING"
 ```
 
-If credential-gateway-hosted isn't installed, install it first.
+If any say MISSING, stop. Tell the user: "The platform hasn't wired credentials into this container yet. Ask whoever provisioned it to check `GBRAIN_HOSTED_URL`, `GBRAIN_TENANT_TOKEN`, `GBRAIN_TENANT_SLUG`." Do NOT proceed.
 
-### Step 2: First backfill (last 3 days)
+If all pass, confirm Phoenix is reachable:
 
 ```bash
-gbrain-email-collector collect --since 3d
+curl -sf -H "Authorization: Bearer $GBRAIN_TENANT_TOKEN" \
+  "$GBRAIN_HOSTED_URL/api/tenants/$GBRAIN_TENANT_SLUG/google/accounts"
+```
+
+Expect JSON like `{"accounts":["user@example.com"]}`. If it returns `{"error":"unauthorized"}` or HTML, stop and tell the user the platform side isn't ready yet.
+
+## Step 2 — ASK USER — scope
+
+Ask, in chat, in your own words:
+
+> "How far back should I pull your email, and how often should I check for new messages going forward? Sensible defaults are **3 months back** and **every 30 minutes** — say the word and I'll use those, or give me your own numbers."
+
+Acceptable values: `Nd`, `Nm`, `Ny` for the backfill window (so `3m` = 3 months). For the check interval use seconds (`1800` = 30 min). Save the user's answers — you'll need them again in Step 4.
+
+## Step 3 — first-run backfill
+
+Run the collector with the backfill window the user picked (default `3m`):
+
+```bash
+gbrain-email-collector collect --since 3m
 gbrain-email-collector digest
 ```
 
-Verify:
+Verify that per-day folders got created:
 
 ```bash
-ls $GBRAIN_DATA_DIR/digests/ 2>/dev/null || ls /data/email-collector/digests/
+ls /data/email-collector/digests/
 ```
 
-You should see one `YYYY-MM-DD/<account>.md` file per connected account.
-Read each one — confirm it contains real emails with working Gmail links.
+You should see one `YYYY-MM-DD` folder per day that had messages. If you see zero folders, investigate: maybe the user has no mail in that window, or the token mint failed (check the collector's stderr).
 
-### Step 3: Enrich brain pages (YOUR job — the judgment layer)
+**Tell the user** how many days of messages landed and roughly how many messages total (count the lines in a couple of the digest files to eyeball it). Don't proceed to enrichment until they've acknowledged — a big backfill is going to cost LLM tokens and they should know that's about to happen.
 
-This is where gbrain's "LLM for judgment" pattern kicks in. For each
-email in the digest's "Triage" section:
+## Step 4 — enrichment pass (the judgment layer, your job)
 
-1. **Identify entities.** Who sent it? Who else is mentioned? What
-   companies? What projects?
-2. **Check the brain.** `gbrain search "sender name"` — does a person
-   page already exist?
-3. **Update or create person pages.** If the page exists, append a
-   timeline entry. If not and the sender looks notable (real human,
-   non-noise, ongoing thread), create one.
-4. **Create company pages** for domains that keep appearing (multiple
-   senders from the same company).
-5. **Link entities.** Use `gbrain link <person> <company> --type works-at`
-   to build the graph.
-6. **Log action items.** If the email is blocking someone or needs a
-   response, note it in the person's page or a dedicated action-items
-   page.
-7. **Attribute every fact.** Every timeline entry gets a source line:
-   `[Source: Gmail, <date>] <link>`
+**This is what you were designed for.** You decide who the real humans are and turn them into brain pages.
 
-After all enrichment:
+**Batch 3 days at a time.** Digest files are small (5-20 KB each). Processing three days per agent iteration is 3x faster than one-at-a-time and still fits comfortably in your context window. Process oldest to newest.
+
+For each **batch of 3 consecutive unprocessed days**, e.g. 2026-02-20 through 2026-02-22:
+
+1. **Read all digests for those 3 days.** Each day's folder at `/data/email-collector/digests/YYYY-MM-DD/` contains one `.md` per connected Google account. Each digest separates "Triage" (real mail), "Signatures pending" (DocuSign-style), "Sent" (you replied), "Noise" (filtered automated). Focus on Triage.
+2. **Identify real humans across the whole 3-day batch.** A real human sends mail from their personal or work address (not `noreply@`, not `notifications@`, not platform alerts). Group emails by sender first — someone who sent 4 emails across the 3 days should get ONE person page with 4 timeline entries, not 4 separate writes.
+3. **For each real human across the batch**, use the gbrain MCP tools:
+   - Check if a page already exists at `people/<first-initial>-<last-name>` (lowercase, dashes).
+   - If no page: create one with frontmatter `type: person`, `email: <their email>`, `source: email-ingestion`, `created: <today's date>`.
+   - If page exists: leave frontmatter alone but APPEND any timeline entries you haven't already recorded. Don't duplicate.
+4. **Body paragraph.** One short paragraph of what you learned about them. Rewrite as new info comes in — don't let it grow forever.
+5. **Timeline section.** For each email, add: `- YYYY-MM-DD — <subject> — [Open in Gmail](<link from the digest>)`. Newest first.
+6. **Companies.** If several senders share a company domain, create a `companies/<name>` page and use `gbrain_link <person> <company> --type works-at` to connect them.
+7. **Write the three "done" markers for the batch.** ONE marker per day, covering all three:
+   ```bash
+   mkdir -p /data/email-collector/digests/.processed
+   for day in 2026-02-20 2026-02-21 2026-02-22; do
+     echo '{"date":"'$day'","processed_at":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","pages_touched":N}' \
+       > /data/email-collector/digests/.processed/$day.json
+   done
+   ```
+   Only write a marker after you've actually processed that day's emails. Never skip this step — the markers are what let you resume.
+
+**Budget guidance.** For a 2-month backfill (~60 days) at 3 days per batch, that's ~20 agent iterations. Roughly 20-30 minutes of total work. If you run out of time mid-backfill, stop cleanly — the day markers make the next run pick up where you left off. Never process a batch without writing its markers.
+
+After a few batches, **tell the user** how many person pages you've created so they can see the brain filling up in real time.
+
+## Step 5 — schedule ongoing collection
+
+The user picked an interval in Step 2 (default 30 min). Write a supervisord config that keeps pulling new mail on that cadence. Supervisord owns `/data/supervisord.d/` — put a file there and run `supervisorctl update`.
+
+First, write the loop into its own script file. **Don't put the loop logic directly in `command=` — supervisord interprets `%` as a format character and chokes on shell arithmetic.** A standalone `.sh` sidesteps that entirely and is easier to read later.
 
 ```bash
-gbrain sync --no-pull --no-embed
+mkdir -p /data/bin
+cat > /data/bin/email-ingest-loop.sh <<'EOF'
+#!/usr/bin/env bash
+# Written by the email-to-brain-hosted recipe. Invoked by
+# /data/supervisord.d/email-ingest.conf. Pulls new mail every
+# $INTERVAL_S seconds with ±2.5 min jitter.
+trap "exit 0" TERM INT
+: "${INTERVAL_S:=1800}"
+while true; do
+  gbrain-email-collector collect --since 3d && gbrain-email-collector digest
+  jitter=$((RANDOM % 300 - 150))
+  sleep $((INTERVAL_S + jitter))
+done
+EOF
+chmod +x /data/bin/email-ingest-loop.sh
 ```
 
-### Step 4: Set up recurring collection (handled by autopilot)
-
-The hosting platform wires autopilot to run the collect+digest loop on a
-schedule. You don't need to install cron — just verify autopilot is
-running:
+Then write the supervisord config that runs it:
 
 ```bash
-supervisorctl status autopilot
+cat > /data/supervisord.d/email-ingest.conf <<'EOF'
+; Written by the email-to-brain-hosted recipe. Edit cautiously — the
+; agent installer will rewrite it if the user asks to change cadence.
+[program:email-ingest-loop]
+command=/data/bin/email-ingest-loop.sh
+environment=INTERVAL_S="1800"
+directory=/data
+stdout_logfile=/dev/stdout
+stdout_logfile_maxbytes=0
+stderr_logfile=/dev/stderr
+stderr_logfile_maxbytes=0
+autostart=true
+autorestart=true
+startsecs=5
+priority=30
+stopsignal=TERM
+stopwaitsecs=15
+EOF
+
+supervisorctl reread
+supervisorctl update
+supervisorctl status email-ingest-loop
 ```
 
-If it's not running, ask the provisioner to start it.
+If the user asked for a non-default interval, substitute the value into `INTERVAL_S=` in the `.conf` file before writing. `1800` = 30 min, `900` = 15 min, `3600` = 60 min.
 
-### Step 5: Log setup completion
+## Step 6 — ongoing enrichment (optional scheduled)
+
+Steady-state collection just keeps the digests fresh. Enrichment (Step 4) is an agent task, not a shell task, so it either:
+
+- **Runs on demand** — the user asks "process my new emails" in chat and you walk the unprocessed digests. Good enough for low-volume inboxes. Default to this.
+- **Runs on a schedule** — if the user specifically asks for hands-off operation, write a second supervisord entry that invokes `openclaw agent` every 3 hours with a prompt like "enrich any digest dates under /data/email-collector/digests/ that don't have a marker in .processed/." Only do this if asked.
+
+For the default path, just tell the user:
+> "I'll keep pulling your mail every 30 minutes. When you want the new messages turned into notes, say 'process my emails' and I'll walk through them."
+
+## Step 7 — heartbeat and confirm
+
+Write a setup-complete marker and tell the user in plain English what you just did:
 
 ```bash
 mkdir -p $HOME/.gbrain/integrations/email-to-brain-hosted
-echo '{"ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","event":"setup_complete","source_version":"0.1.0"}' \
+echo '{"ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","event":"setup_complete","version":"0.2.0"}' \
   >> $HOME/.gbrain/integrations/email-to-brain-hosted/heartbeat.jsonl
 ```
 
-## Architecture
+Then a chat message in the shape of:
+
+> "Done. I pulled the last <window> of email — <N> days with activity, <M> total messages across <K> Google account(s). From those I wrote <P> person pages including <a couple of names>. New mail will be pulled every <interval>. Say 'process my emails' whenever you want me to update the brain with the latest."
+
+## Architecture diagram (for your own debugging)
 
 ```
-                ┌────────────────┐
-                │  Gmail         │
-                │  (per account) │
-                └────────┬───────┘
-                         │
-                         │ short-lived token
-                         │ (Phoenix mints it)
-                         │
-              ┌──────────▼──────────────┐
-              │ gbrain-email-collector  │     <- DETERMINISTIC
-              │  - pagination           │        (code layer,
-              │  - dedup                │         pre-built)
-              │  - noise filter         │
-              │  - signature detection  │
-              │  - Gmail link gen       │
-              └──────────┬──────────────┘
-                         │
-          ┌──────────────┴───────────────┐
-          ▼                              ▼
-  messages/{date}/{acct}.json   digests/{date}/{acct}.md
-          │                              │
-          │                              │ agent reads this
-          │                              ▼
-          │                    ┌────────────────────┐
-          │                    │  Openclaw agent    │   <- JUDGMENT
-          │                    │  - who's notable?  │      (LLM layer,
-          │                    │  - what entities?  │       per-install)
-          │                    │  - priority?       │
-          │                    │  - action items?   │
-          │                    └─────────┬──────────┘
-          │                              │
-          ▼                              ▼
-                       ┌─────────────────────┐
-                       │  Brain pages        │
-                       │  - people/<name>.md │
-                       │  - companies/*.md   │
-                       │  - timeline entries │
-                       │  - typed links      │
-                       └─────────────────────┘
+                                                      ┌──────────────────┐
+                                                      │ Phoenix control  │
+                                                      │ plane            │
+                                                      │                  │
+                                                      │ /api/tenants/:x/ │
+                                                      │   google/        │
+                                                      │   access-token   │
+                                                      └────────┬─────────┘
+                                                               │
+                                                               │ short-lived
+                                                               │ tokens
+                                                               │
+┌───────────────────────────────────────────────────────────────┼──────────┐
+│ THIS CONTAINER                                                │          │
+│                                                               ▼          │
+│   supervisord ──► email-ingest-loop ──► gbrain-email-collector (code)    │
+│                                             │                            │
+│                                             ▼                            │
+│                   /data/email-collector/messages/YYYY-MM-DD/*.json       │
+│                   /data/email-collector/digests/YYYY-MM-DD/*.md          │
+│                                             │                            │
+│                                             ▼                            │
+│                                 YOU (the agent, judgment layer)          │
+│                                 read digests via shell                   │
+│                                 write pages via gbrain MCP               │
+│                                             │                            │
+│                                             ▼                            │
+│                                   people/*, companies/*, timeline        │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
-## Opinionated defaults
+## Troubleshooting for you (the agent)
 
-Same as upstream `email-to-brain`:
+- **`{"error":"unauthorized"}` on the token endpoint** → wrong `GBRAIN_TENANT_TOKEN` or the tenant's mcp_token was nulled by a migration. Tell the user, stop.
+- **Collector runs but writes no files** → the Google account likely has no mail in the window OR the refresh token was revoked. Check `/data/email-collector/state/*.json` for `lastCollect`.
+- **gbrain MCP calls succeed but chat says "0 pages"** → this means your write and the chat's read are on different gbrain processes fighting over PGLite. Make sure you invoke `openclaw agent` (which uses the warm gateway) rather than `openclaw agent --local` (which spawns a throwaway gbrain). The recipe scheduler in Step 5 uses the collector directly and doesn't hit this.
+- **supervisorctl says "can't find config"** → double-check the file ended up at `/data/supervisord.d/email-ingest.conf` and that the base supervisord.conf has `[include] files = /data/supervisord.d/*.conf`.
 
-- Noise filter: `noreply@`, `notifications@`, `calendar-notification`,
-  `mailer-daemon`, `postmaster`, `donotreply`, `bounces@`, `alerts@`,
-  `updates@`
-- Signature detection: DocuSign, Dropbox Sign, HelloSign, PandaDoc,
-  AdobeSign — matched in subject AND from
-- Deduplication by Gmail message ID in `state.json`
-- Also pulls sent mail (negative filter — threads you already replied to)
-- Every email gets a baked-in Gmail link with correct `authuser`
+## Why this recipe exists
 
-## Troubleshooting
+Upstream `gbrain` `email-to-brain` delegates scheduling to OS cron and asks the installing agent to author a Node collector from scratch. Both fail in a hosted container: no cron daemon, no browser for OAuth, no consistent-install guarantee across tenants. This recipe is the hosted-mode adaptation — agent-driven install (markdown recipe), deterministic collector shipped in the image, supervisord as the cron replacement, Phoenix as the OAuth custodian.
 
-**No emails collected:**
-- `curl -sf -H "Authorization: Bearer $GBRAIN_TENANT_TOKEN" $GBRAIN_HOSTED_URL/api/tenants/$GBRAIN_TENANT_SLUG/google/accounts` — should return connected accounts
-- Check the user actually OAuthed Gmail in the hosting platform UI
-- Check the Phoenix server logs for token-mint errors
-
-**Digest is empty but collection ran:**
-- Check `/data/email-collector/messages/{date}/*.json` — if it has data,
-  the digest renderer filtered everything as noise. Check noise patterns.
-
-**"mint endpoint unreachable" during setup:**
-- On dev, Phoenix runs on the host — the container must use
-  `http://host.docker.internal:4300` as `GBRAIN_HOSTED_URL`, not
-  `localhost:4300`
+Long-term plan: upstream the collector + a generalized recipe-scheduler to `garrytan/gbrain` so solo CLI users can also skip the 20-minute LLM-authored install.
