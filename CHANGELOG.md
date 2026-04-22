@@ -4,6 +4,36 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.30.4.0] - 2026-04-21
+
+### Added
+- **Alternate ActBlue form slugs on events** — a single `Event` can accept webhooks from multiple ActBlue forms via a new `alternate_form_slugs` string array. Useful when a replacement form is published but the original must stay live. The Lurie event is seeded with `garryslistaction427` alongside the existing `lurie-fireside-chat`. `Event.matching_actblue_slug(slug)` scope powers the lookup; admin form adds a comma-separated text field.
+- **"ActBlue contributors" audience** for generic email runs. Targets `EventInvitation.confirmed` for the attached event — includes members, non-members comped via webhook, and shadow users auto-confirmed above the min tier. Resolver branch in `EmailRunRecipientResolver#resolve_actblue_contributors` deliberately skips `User.real` so shadow donors (who have real ActBlue-verified emails) are reachable.
+- **"Not yet RSVPed" audience** — base Members + Non-Members minus anyone with a confirmed invitation to the event. Uses a correlated `NOT EXISTS` subquery so the planner stays sane at any cohort size.
+- **Sentence-based audience chip builder** in the New Generic Email Run modal. Three chips: cohort (Members/Non-Members checkboxes), RSVP status (Any / Haven't RSVPed / Have RSVPed), and press (toggle). Reads like English, live count updates on every change, no cross-product explosion when we add future filters. Backend still serializes to one of 5 `audience_choice` values — the chip UI is a thinner, more composable frontend.
+- **Static email runs** — the AI block in the email builder is now deletable, turning a run into a fully static send with zero LLM calls. `EmailBlockRenderer` prepends the greeting itself when there's no AI block; `GenericEmailWriterService` and `EventEmailWriterService` short-circuit the LLM call path entirely. Verified 50 recipients generated in 228ms with `llm_model=nil`, `input_tokens=nil`.
+- **Unapprove button** in the generic email reviewer. After clicking Approve, the button swaps to Unapprove so admins can tell at a glance that an email is queued. Atomic conditional flip keeps `approved_count` consistent across double-clicks.
+
+### Changed
+- **ActBlue processor auto-confirms shadow users and custom-amount donors above the min tier price.** Previously, only recognized tier matches auto-confirmed; everyone else sat in `awaiting_reply + needs_review`. Now: if they paid at least the cheapest ticket price, `confirm!` fires, the "Shadow user" / "Custom amount" badge renders via `needs_review: true`, and the row shows up as a real attendee in the admin table. Below-min amounts still stay in `awaiting_reply` for organizer triage. At-capacity and repeat-purchase still require explicit admin decisions. Backfill migration retroactively applies the rule to existing invitations and fills `confirmed_at` / `responded_at` from `paid_at`.
+- **Admin event page — unified attendees table.** Confirmed non-members and shadow users used to render in a separate "Additional attendees" card below the members list. Folded into one table via a LEFT JOIN in the presenter's `base_members_query`. Badges on `_member_pill` now render "Shadow user" and "Custom amount" inline alongside Member / Non-member / Applicant when the invitation is flagged for review.
+- **Admin event page — unified Needs Review section.** Two separate sections (invitation-level 38 rows + raw webhook 53 rows with ~38 overlap) collapsed into one webhook-driven list with rich Confirm cards for invitation-backed rows and compact rows for webhook-only issues (unmatched_form, multi_lineitem, etc). Collapsible, collapsed by default. Queries hoisted into the presenter so the count is computed once per page.
+- **New Email Run picker simplified.** Dropped the "Event Email" entrypoint (event-scoped runs are still reachable from the event admin page). "Generic Email" renamed to "All other emails" with a matching subtitle.
+- **`EmailBlockable` validation loosened** — `blocks` may now have zero AI blocks (static run). Two or more is still invalid.
+- **Docs prefer the lite DB backup for local dev.** CLAUDE.md quick ref, MAINTENANCE.md command table, and the human QUICKSTART all default to `db:backup:restore_lite` (130 MB) with full listed as the archival-data fallback. MAINTENANCE.md adds a warning about the structure.sql regeneration landmine (`db:migrate` on a lite-restored DB silently strips `content_chunks` and friends — the trap that broke CI for PRs #404, #472, #558 and this one).
+
+### Fixed
+- **Shadow users were being excluded from "ActBlue contributors" audience.** `User.real` scope drops anyone with `discovered_via` set, which is exactly the flag the ActBlue webhook sets on auto-created shadow donors. On Lurie this dropped 26 of 76 contributors. Swapped `User.real.not_blocked` → `User.not_blocked` in the `actblue_contributors` branch only.
+- **Admin reviewer rendered "No body yet." for static runs.** Three layers had to give: `GenericEmailMailer` raised on blank body, `preview_html_for` gated on `body.present?`, and the view hid the whole detail pane. All three now accept blank-body static runs and render the server-side preview from blocks.
+- **Structure.sql restored after lite-backup regeneration dropped 5 tables.** `content_chunks`, `ingest_logs`, `processing_runs`, `x_posts`, `x_account_newsrooms` were stripped during `db:migrate` and got committed. Reset to main's version with only the intentional branch deltas (alternate_form_slugs column + schema_migrations rows) re-applied.
+- **"Event invite list" audience correctly scoped to free events; "ActBlue contributors" to ActBlue events.** Both options now check `data-event-ticketing` against the selected event's mode so you don't see a misleading "Event invite list — 2 awaiting reply" on an ActBlue event where the 2 rows are really paid-but-flagged edge cases.
+- **Target words input is a plain text field now** (was a `type=number` with fiddly up/down arrows). `inputmode="numeric"` keeps the mobile number keypad.
+- **Needs Review section renders collapsed by default** using native `<details>` / `<summary>` so the rich Confirm cards don't push the attendees table off-screen.
+- **Backfill migration preserves `confirmed_at` timestamps.** First pass used `update_columns(status: "confirmed")` which left `confirmed_at` / `responded_at` null, so the admin "Confirm ✓" column showed blank for 48 rows. Fixed in the source migration; added a corrective one-way migration for DBs that already ran v1.
+- **`EventEmailWriterService` static-run guard tightened** to require `blocks.any?` — the original check accidentally intercepted legacy `static_content` runs that have `blocks=[]` and go through a different interpolation path.
+- **`GenericEmailRun` validation test** updated for the relaxed "at most one AI block" rule (was "exactly one").
+- **`EmailBlockRenderer` skips the empty body paragraph when `ai_body` is blank** — no more silent `<p></p>` in sent emails if an AI generation goes blank.
+
 ## [1.30.3.0] - 2026-04-19
 
 ### Changed

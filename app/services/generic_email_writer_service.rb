@@ -23,6 +23,14 @@ class GenericEmailWriterService
 
     return apply_fallback("no user") if @user.nil?
 
+    # Static run — no AI block in the builder. Skip the LLM entirely and
+    # mark this UserEmail generated with blank ai_body. The EmailBlockRenderer
+    # still emits the greeting and every Text/CTA/Image/Divider block; the
+    # send just costs nothing and has zero failure surface from the model.
+    if static_run?
+      return store_static_result
+    end
+
     context = build_context
     if context.nil?
       @user_email.update!(status: "skipped")
@@ -73,6 +81,21 @@ class GenericEmailWriterService
   end
 
   private
+
+  def static_run?
+    Array(@run.blocks).none? { |b| b["type"] == "ai" }
+  end
+
+  def store_static_result
+    @user_email.update!(
+      status: "generated",
+      generated_subject: @run.name.presence || "A note from Garry's List",
+      generated_body: "",
+      personal_references: {},
+      generated_at: Time.current
+    )
+    @user_email
+  end
 
   def build_context
     return nil if @user.email_address.blank?

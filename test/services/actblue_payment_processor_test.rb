@@ -69,8 +69,11 @@ class ActbluePaymentProcessorTest < ActiveSupport::TestCase
   end
 
   # ── custom_amount: member + tier miss → review invitation ───────────────
+  # Below-min custom amounts (e.g. $1 when min tier is $50) stay in
+  # awaiting_reply — organizer adjudicates. At-or-above-min custom amounts
+  # auto-confirm with the "Custom amount" badge (new behavior).
 
-  test "custom_amount: member pays an unknown amount; creates review invitation" do
+  test "custom_amount below min tier: stays awaiting_reply for organizer triage" do
     EventInvitation.where(event: @event, user: @user).delete_all
 
     assert_difference "EventInvitation.count", 1 do
@@ -87,6 +90,20 @@ class ActbluePaymentProcessorTest < ActiveSupport::TestCase
     assert_equal "awaiting_reply", inv.status
     assert_equal "Custom", inv.actblue_tier_name
     assert_equal 1, inv.seats
+  end
+
+  test "custom_amount at-or-above min tier: auto-confirms, review_reason set but needs_review stays false" do
+    EventInvitation.where(event: @event, user: @user).delete_all
+
+    # Min tier is $50 (5000 cents); $75 is a custom amount above min.
+    result = @processor.process(parsed(receipt_id: "AB-103b", amount_cents: 7500, donor_email: @user.email_address))
+    assert_equal "custom_amount", result.status
+
+    inv = EventInvitation.find_by(event: @event, user: @user)
+    assert_equal "confirmed", inv.status, "above-min custom amount should auto-confirm"
+    assert_not inv.needs_review?, "auto-confirmed rows should NOT sit in the Needs Review queue"
+    assert_equal "custom_amount", inv.review_reason, "reason stays so the 'Custom amount' pill renders on the attendee row"
+    assert_equal "paid", inv.payment_status
   end
 
   test "custom_amount: member with existing invitation gets flagged for review" do
@@ -137,7 +154,7 @@ class ActbluePaymentProcessorTest < ActiveSupport::TestCase
     assert_equal "confirmed", inv.status
   end
 
-  test "non-member with custom amount still flags custom_amount review" do
+  test "non-member with custom amount below min stays awaiting_reply" do
     @user.membership&.delete
     @user.reload
     EventInvitation.where(event: @event, user: @user).delete_all
@@ -149,6 +166,20 @@ class ActbluePaymentProcessorTest < ActiveSupport::TestCase
     assert inv.needs_review?
     assert_equal "custom_amount", inv.review_reason
     assert_equal "awaiting_reply", inv.status
+  end
+
+  test "non-member custom amount at-or-above min tier: auto-confirms with informational reason (no review flag)" do
+    @user.membership&.delete
+    @user.reload
+    EventInvitation.where(event: @event, user: @user).delete_all
+
+    result = @processor.process(parsed(receipt_id: "AB-105c", amount_cents: 7500, donor_email: @user.email_address))
+    assert_equal "custom_amount", result.status
+
+    inv = EventInvitation.find_by(event: @event, user: @user)
+    assert_equal "confirmed", inv.status
+    assert_not inv.needs_review?, "auto-confirmed rows don't clog the organizer's triage queue"
+    assert_equal "custom_amount", inv.review_reason, "reason still drives the attendee row pill"
   end
 
   # ── unmatched_no_user: unknown email → shadow user + review invitation ──
@@ -169,10 +200,24 @@ class ActbluePaymentProcessorTest < ActiveSupport::TestCase
 
     shadow = User.find_by(email_address: unknown)
     inv = EventInvitation.find_by(event: @event, user: shadow)
-    assert inv.needs_review?
-    assert_equal "shadow_user", inv.review_reason
+    assert_not inv.needs_review?, "auto-confirmed shadows don't need organizer triage"
+    assert_equal "shadow_user", inv.review_reason, "reason stays so the 'Shadow user' pill renders"
     assert_equal "paid", inv.payment_status
     assert_equal 10000, inv.amount_cents
+    # Paid at the tier price ($100, well above $50 min) → auto-confirms.
+    assert_equal "confirmed", inv.status
+  end
+
+  test "unmatched_no_user with tiny donation below min tier: stays awaiting_reply" do
+    unknown = "stranger.#{SecureRandom.hex(4)}@example.com"
+
+    result = @processor.process(parsed(receipt_id: "AB-107b", amount_cents: 100, donor_email: unknown, donor_name: "Low Roller"))
+    assert_equal "unmatched_no_user", result.status
+
+    inv = EventInvitation.find_by(event: @event, user: result.user)
+    assert inv.needs_review?
+    assert_equal "shadow_user", inv.review_reason
+    assert_equal "awaiting_reply", inv.status, "below-min shadow donation waits for organizer decision"
   end
 
   test "unmatched_no_user: shadow creation failure falls back to inbox-only" do

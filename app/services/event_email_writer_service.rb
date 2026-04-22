@@ -13,6 +13,24 @@ class EventEmailWriterService
   def generate!
     log "[EventEmailWriterService:#{@user_email.id}].generate! - starting for #{@user.name}"
 
+    # Block-builder static run — admin deleted the AI block from the builder
+    # but kept Text/CTA/Image blocks. Skip the LLM entirely; the renderer
+    # emits the greeting + remaining blocks. Must require blocks.any? so we
+    # don't accidentally intercept legacy static_content runs (blocks=[])
+    # that have their own static_subject/static_body interpolation path.
+    blocks = Array(@run.blocks)
+    if blocks.any? && blocks.none? { |b| b["type"] == "ai" }
+      log "[EventEmailWriterService:#{@user_email.id}].generate! - static run (no AI block), skipping LLM"
+      @user_email.update!(
+        status: "generated",
+        generated_subject: @event.name,
+        generated_body: "",
+        personal_references: {},
+        generated_at: Time.current
+      )
+      return @user_email
+    end
+
     # Pre-tagged thin profiles skip context building + LLM entirely
     if @user_email.user_context&.dig("use_static")
       log "[EventEmailWriterService:#{@user_email.id}].generate! - use_static flag set, using static email"

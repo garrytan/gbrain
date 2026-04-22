@@ -865,6 +865,7 @@ Rails.application.routes.draw do
         member do
           post :preview
           post :approve
+          post :unapprove
           post :skip
           post :unskip
           post :send_single

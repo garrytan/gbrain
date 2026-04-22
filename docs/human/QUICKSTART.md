@@ -37,12 +37,19 @@ bin/rails "db:backup:list[prod]"
 3.2 - Then, restore the latest one (look at latest date) ->
 
 ```
+bin/rails "db:backup:restore_lite[latest,dev]"
+```
+
+**Prefer the lite backup for local work** — it's ~130 MB (vs 1.85 GB full), downloads in seconds, and keeps everything except bulk-data tables (email history, posts, RAG chunks, analytics). Schema is identical to prod. Use the full backup only when you specifically need archival data.
+
+Full backup command:
+```
 bin/rails "db:backup:restore[latest,prod]"
 ```
 
-For example -> `"db:backup:restore[2026-02-18-xgmc5.sql,prod]"`
+For example -> `"db:backup:restore_lite[2026-02-18-xgmc5.sql,dev]"` or `"db:backup:restore[2026-02-18-xgmc5.sql,prod]"`
 
-Note - this may timeout and need rerunning.
+Note - full restore may timeout and need rerunning; lite rarely does.
 
 3.3 -
 Clear the cache if you already fired this up without any database yet synced

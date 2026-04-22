@@ -9,10 +9,23 @@ class EmailBlockRendererTest < ActiveSupport::TestCase
     EmailBlockRenderer.new(blocks: blocks, ai_body: ai_body, first_name: first_name).render
   end
 
-  test "raises when no ai block present" do
-    assert_raises(EmailBlockRenderer::NoAiBlockError) do
-      render([{ "id" => "t", "type" => "text", "content" => "hi" }])
-    end
+  test "static run (no ai block) still renders greeting + remaining blocks" do
+    out = render([{ "id" => "t", "type" => "text", "content" => "hello" }], first_name: "Sam")
+    assert_includes out[:html], "Hi Sam,"
+    assert_includes out[:html], "hello"
+    assert_includes out[:text], "Hi Sam,"
+    assert_includes out[:text], "hello"
+    # ai_body is unused when there's no ai block
+    assert_not_includes out[:html], "Body text."
+  end
+
+  test "static run with only a signature renders greeting + sig" do
+    out = render(
+      [{ "id" => "s", "type" => "text", "content" => "— Garry", "style" => "signature" }],
+      first_name: "Sam"
+    )
+    assert_includes out[:html], "Hi Sam,"
+    assert_includes out[:html], "— Garry"
   end
 
   test "ai block injects greeting and body" do

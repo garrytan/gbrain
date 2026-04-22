@@ -118,6 +118,12 @@
         <p class="form-hint">Webhook matches by the slug (last path segment) — derived automatically on save.</p>
 
         <div style="margin-top: 12px;">
+          <%= form.label :alternate_form_slugs_text, "Alternate ActBlue slugs", class: "form-label" %>
+          <%= form.text_field :alternate_form_slugs_text, class: "form-input", placeholder: "garryslistaction427, another-slug" %>
+          <p class="form-hint">Comma-separated. Webhooks posting to any of these slugs also route to this event. Use when a replacement form is published but the original must stay live.</p>
+        </div>
+
+        <div style="margin-top: 12px;">
           <label class="form-label" style="margin-bottom: 4px;">Ticket tiers</label>
           <p class="form-hint" style="margin-bottom: 8px;">Enter one tier per line as <code>Name | amount in dollars</code>. Webhooks map by exact dollar amount.</p>
           <%= text_area_tag "event[ticket_tiers_text]",

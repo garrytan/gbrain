@@ -8,9 +8,10 @@ class GenericEmailMailer < ApplicationMailer
 
   # AI-generated audience-filtered email. Body composition happens in the view
   # via EmailBlockRenderer — the mailer only wires up subject + unsubscribe.
+  # Static runs (no AI block) have a blank body and render greeting + blocks
+  # only; EmailBlockRenderer handles the empty ai_body case.
   def ai_generic_email(user_email, body_override: nil)
-    body = body_override || user_email.body
-    raise ArgumentError, "user_email.body is blank" if body.blank?
+    body = body_override || user_email.body.to_s
 
     @user_email = user_email
     @user = user_email.user

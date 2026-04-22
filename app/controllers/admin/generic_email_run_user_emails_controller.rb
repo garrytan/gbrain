@@ -39,6 +39,16 @@ class Admin::GenericEmailRunUserEmailsController < Admin::BaseController
     render_detail
   end
 
+  # Reverse of approve — flips approved → generated so the admin can make
+  # edits or skip without having to regenerate. Atomic conditional flip
+  # mirrors approve to keep the counter consistent.
+  def unapprove
+    flipped = UserEmail.where(id: @email.id, status: "approved")
+      .update_all(status: "generated", approved_at: nil)
+    GenericEmailRun.decrement_counter(:approved_count, @run.id) if flipped > 0
+    render_detail
+  end
+
   def skip
     # Only decrement when transitioning OUT of approved. Atomic conditional
     # flip mirrors approve — protects the counter from double-click drift.
@@ -125,6 +135,10 @@ class Admin::GenericEmailRunUserEmailsController < Admin::BaseController
   def render_detail
     email = @email.reload
     @run.reload
+    # Broadcast the updated header to any OTHER admin tab watching this run
+    # via turbo_stream_from @run. The inline turbo_stream below handles the
+    # acting admin's own tab; the broadcast covers everyone else.
+    @run.broadcast_header_refresh
     # Use turbo_stream so we can update BOTH the detail frame AND the header
     # counts in one response. Plain HTML response fallback for non-turbo
     # clients (tests, curl) still renders the detail partial on its own.
@@ -147,7 +161,10 @@ class Admin::GenericEmailRunUserEmailsController < Admin::BaseController
   end
 
   def preview_html_for(email)
-    return nil unless email.body.present?
+    # Static runs (no AI block) have an empty body but still render a valid
+    # email via EmailBlockRenderer — greeting + static blocks. Don't gate on
+    # body.present? or those previews would silently disappear.
+    return nil unless %w[generated approved sent].include?(email.status)
     GenericEmailMailer.ai_generic_email(email).html_part&.body&.to_s
   rescue => e
     Rails.logger.warn("[GenericEmailRunUserEmails#preview_html_for] #{e.class}: #{e.message}")

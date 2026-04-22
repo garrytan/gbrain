@@ -16,25 +16,26 @@ class ActbluePaymentProcessor
   #       (ContactDiscovery)       ┌────┴─────┐
   #               │               nil        hit
   #               ▼                │          │
-  #      needs_review: true        ▼          ▼
-  #      reason: shadow_user   needs_review:true  capacity?
-  #         (+invitation)      reason:custom      ┌───┴────┐
-  #                             (+invitation)    no       yes
-  #                                               │        │
-  #                                               ▼        ▼
-  #                                        repeat receipt? needs_review:true
-  #                                        ┌──────┴──────┐  reason:at_capacity
-  #                                       no            yes  (+invitation)
-  #                                        │             │
-  #                                        ▼             ▼
-  #                                     processed    needs_review:true
-  #                                     (confirmed)  reason:repeat_purchase
-  #                                                   (leaves existing inv)
+  #      build_review_invitation   ▼          ▼
+  #      reason: shadow_user   build_review   capacity?
+  #        (see below)         _invitation    ┌───┴────┐
+  #                            reason:custom  no       yes
+  #                            (see below)     │        │
+  #                                            ▼        ▼
+  #                                   repeat receipt?  needs_review:true
+  #                                   ┌──────┴──────┐  reason:at_capacity
+  #                                  no            yes (paid, not confirmed)
+  #                                   │             │
+  #                                   ▼             ▼
+  #                                processed    needs_review:true
+  #                                (confirmed)  reason:repeat_purchase
+  #                                              (leaves existing inv)
   #
   # Membership is not gating: non-members who pay a recognized tier auto-
-  # confirm as paying guests. The "Non-member" pill in the admin list
-  # derives from user.display_member_status, not invitation state. Shadows
-  # (unknown email) still go to review via ContactDiscoveryService.
+  # confirm as paying guests. Shadow users and custom-amount donors are now
+  # also auto-confirmed when they paid at least the cheapest tier price
+  # (see build_review_invitation below) — they get a `needs_review: true`
+  # badge in the admin UI but are counted as attendees.
   #
   # build_review_invitation (called for shadow_user and custom_amount):
   #   ┌─────────────────────┐
@@ -51,11 +52,17 @@ class ActbluePaymentProcessor
   #   │   yes → don't overwrite the         │
   #   │         original review_reason,     │
   #   │         just log the repeat.        │
-  #   │         (first-write-wins on        │
-  #   │          receipt + reason)          │
   #   │                                     │
-  #   │ fresh row → mark_paid + flag with   │
-  #   │             this reason             │
+  #   │ fresh row:                          │
+  #   │   mark_paid!(receipt, amount, tier) │
+  #   │   ├── amount >= min_tier_cents?     │
+  #   │   │   yes → confirm! + flag_review  │
+  #   │   │         (shows as attendee with │
+  #   │   │          "Shadow user" / "Custom│
+  #   │   │          amount" badge)         │
+  #   │   │   no  → flag_for_review only    │
+  #   │   │         (stays awaiting_reply,  │
+  #   │   │          organizer adjudicates) │
   #   └─────────────────────────────────────┘
 
   Result = Data.define(:status, :invitation, :user, :tier_name, :error)
@@ -238,10 +245,39 @@ class ActbluePaymentProcessor
         amount_cents: payment.amount_cents,
         tier_name:    tier_name
       )
-      invitation.flag_for_review!(reason)
+
+      # A donor who paid at least the cheapest tier amount clearly meant to
+      # buy a ticket — auto-confirm them so they're counted as attendees and
+      # reachable via the "ActBlue contributors" email audience. Reason is
+      # recorded on the row (powers the "Shadow user" / "Custom amount" pill)
+      # but needs_review stays false so these don't clog the organizer's
+      # triage queue — there's nothing for the organizer to do.
+      #
+      # Three guards for NOT auto-confirming:
+      #   1. amount below min tier → organizer decides
+      #   2. event already at capacity → admin has to make the call on
+      #      whether to overbook (same guard the recognized-tier path uses)
+      #   3. row already confirmed → idempotent replay; just re-tag reason
+      min_cents = min_tier_cents
+      above_min = min_cents && payment.amount_cents >= min_cents
+      at_capacity = @event.at_capacity? && invitation.status != "confirmed"
+
+      if above_min && !at_capacity
+        invitation.confirm! unless invitation.status == "confirmed"
+        invitation.tag_reason_without_flag!(reason)
+      elsif at_capacity
+        invitation.flag_for_review!("at_capacity")
+      else
+        invitation.flag_for_review!(reason)
+      end
     end
 
     invitation
+  end
+
+  # The cheapest tier amount for this event, or nil if no tiers configured.
+  def min_tier_cents
+    @min_tier_cents ||= Array(@event.ticket_tiers).filter_map { |t| t["amount_cents"].to_i }.min
   end
 
   # Logs a custom-amount payment when it's >= the smallest tier price.
@@ -249,7 +285,6 @@ class ActbluePaymentProcessor
   # the amount is at least as big as the smallest tier — otherwise it's
   # a tiny donation, not a suspected multi-ticket.
   def log_possible_overpayment(payment)
-    min_tier_cents = Array(@event.ticket_tiers).filter_map { |t| t["amount_cents"].to_i }.min
     return if min_tier_cents.nil? || payment.amount_cents < min_tier_cents
     @logger.warn "[ActbluePaymentProcessor] custom amount ($#{cents_to_dollars(payment.amount_cents)}) >= smallest tier ($#{cents_to_dollars(min_tier_cents)}) — possible overpayment or multi-ticket. event=#{@event.id} receipt=#{payment.receipt_id}"
   end

@@ -14,10 +14,11 @@ class EmailBlockableTest < ActiveSupport::TestCase
     { "id" => SecureRandom.uuid, "type" => "text", "content" => "hello" }.merge(extra)
   end
 
-  test "zero ai blocks in a non-empty list is invalid" do
+  test "zero ai blocks in a non-empty list is valid (static run)" do
+    # Allowed: admin deleted the AI block to send a fully static email.
+    # Writer services short-circuit the LLM, renderer emits greeting + blocks.
     @run.blocks = [text_block]
-    assert_not @run.valid?
-    assert_match(/exactly one ai block/, @run.errors[:blocks].join)
+    assert @run.valid?, @run.errors.full_messages.join("; ")
   end
 
   test "exactly one ai block is valid" do
@@ -26,8 +27,10 @@ class EmailBlockableTest < ActiveSupport::TestCase
   end
 
   test "two ai blocks is invalid" do
+    # Still bad — the renderer wouldn't know which block to substitute ai_body into.
     @run.blocks = [ai_block, ai_block]
     assert_not @run.valid?
+    assert_match(/at most one ai block/, @run.errors[:blocks].join)
   end
 
   test "text block missing content is invalid" do

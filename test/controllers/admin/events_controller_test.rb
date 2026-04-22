@@ -65,7 +65,10 @@ class Admin::EventsControllerTest < ActionDispatch::IntegrationTest
     member = users(:verified_user)
     member.update!(event_notifications: false)
 
-    get admin_event_path(@event)
+    # Use status=all explicitly — the event has confirmed invitations so
+    # the no-status landing page now defaults to the Confirmed tab, which
+    # won't include verified_user (awaiting_reply in the fixture).
+    get admin_event_path(@event, status: "all")
     assert_response :success
     assert_select "span.badge-neutral", text: "Opted Out"
   end

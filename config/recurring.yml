@@ -64,11 +64,13 @@ production: &production_jobs
   #   args: ["daily", "cron"]
   #   schedule: at 6am every day
 
-  # Weekly digest generation - Sunday midnight PT (Garry reviews Monday, sends Tuesday)
-  weekly_digest_generation:
-    class: DigestGenerationJob
-    args: ["weekly", "cron"]
-    schedule: "0 8 * * 0 America/Los_Angeles"
+  # Weekly digest generation - DISABLED
+  # No auto-generation while the digest pipeline is paused. Re-enable when
+  # the digest product relaunches. Manual runs still work via /admin/email_runs.
+  # weekly_digest_generation:
+  #   class: DigestGenerationJob
+  #   args: ["weekly", "cron"]
+  #   schedule: "0 8 * * 0 America/Los_Angeles"
 
   # Weekly digest send - DISABLED (was Tuesday 7pm PT)
   # weekly_digest_send:

@@ -21,9 +21,19 @@ class GenericEmailRunTest < ActiveSupport::TestCase
   end
 
   test "validates blocks via EmailBlockable" do
+    # Zero AI blocks is valid (static run — no LLM). Two+ AI blocks is not.
+    run = GenericEmailRun.new(name: "x")
+    run.blocks = [
+      { "id" => SecureRandom.uuid, "type" => "ai", "instructions" => "first" },
+      { "id" => SecureRandom.uuid, "type" => "ai", "instructions" => "second" }
+    ]
+    assert_not run.valid?
+    assert_match(/at most one ai block/, run.errors[:blocks].join)
+  end
+
+  test "zero AI blocks is valid (static run)" do
     run = GenericEmailRun.new(name: "x")
     run.blocks = [{ "id" => SecureRandom.uuid, "type" => "text", "content" => "no ai here" }]
-    assert_not run.valid?
-    assert_match(/exactly one ai block/, run.errors[:blocks].join)
+    assert run.valid?, run.errors.full_messages.join("; ")
   end
 end

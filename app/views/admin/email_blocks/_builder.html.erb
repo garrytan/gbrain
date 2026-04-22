@@ -97,14 +97,19 @@
     border-top: 1px solid var(--color-fog-dark);
   }
   .email-builder__add-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     border: 1px solid var(--color-fog-dark);
     background: white;
     color: var(--color-earth);
     border-radius: 999px;
     padding: 8px 16px;
     font-size: 14px;
+    line-height: 1;
     cursor: pointer;
     min-height: 44px;
+    box-sizing: border-box;
   }
   .email-builder__add-pill:hover { border-color: var(--color-bridge); color: var(--color-bridge); }
   .email-builder__field {

@@ -14,13 +14,26 @@
       </div>
 
       <div style="display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end;">
-        <% if %w[generated approved].include?(email.status) %>
+        <% if email.status == "generated" %>
           <%= button_to "Approve",
                 approve_admin_generic_email_run_email_path(run, email),
                 method: :post,
                 class: "admin-btn admin-btn--primary",
                 form: { data: { turbo_frame: "generic_email_detail" } },
                 style: "background: var(--color-bridge); color: white;" %>
+          <%= button_to "Skip",
+                skip_admin_generic_email_run_email_path(run, email),
+                method: :post,
+                class: "admin-btn",
+                form: { data: { turbo_frame: "generic_email_detail" } } %>
+        <% elsif email.status == "approved" %>
+          <%= button_to "Unapprove",
+                unapprove_admin_generic_email_run_email_path(run, email),
+                method: :post,
+                class: "admin-btn",
+                form: { data: { turbo_frame: "generic_email_detail" } },
+                style: "background: var(--color-fog); color: var(--color-earth);",
+                title: "Move back to generated — lets you edit or skip this email." %>
           <%= button_to "Skip",
                 skip_admin_generic_email_run_email_path(run, email),
                 method: :post,
@@ -54,7 +67,7 @@
 
     <% if email.status == "pending" || email.status == "generating" %>
       <p style="color: var(--color-hills); font-style: italic; font-size: 14px;">Generating...</p>
-    <% elsif email.body.present? %>
+    <% elsif email.body.present? || rendered_preview_html.present? %>
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
         <%# Editor %>
         <div>
@@ -69,16 +82,23 @@
                   style: "width: 100%; margin-bottom: 12px;",
                   onblur: "this.form.requestSubmit()" %>
 
-            <label style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills);">Body (Markdown)</label>
-            <%= f.text_area :final_body,
-                  value: email.body,
-                  rows: 18,
-                  class: "email-builder__field",
-                  style: "width: 100%; font-family: ui-monospace, monospace; font-size: 13px;",
-                  onblur: "this.form.requestSubmit()" %>
-            <p style="font-size: 11px; color: var(--color-hills); margin: 6px 0 0;">
-              Blur to save. The preview pane refreshes on save.
-            </p>
+            <% if email.body.blank? %>
+              <label style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills);">Body</label>
+              <div style="padding: 12px; background: var(--color-fog); border: 1px dashed var(--color-fog-dark); font-size: 12px; color: var(--color-hills); line-height: 1.5;">
+                Static run — no LLM body to edit. The rendered preview on the right is composed from the Text / CTA / Image blocks. To change the body for everyone, use <strong>Edit blocks</strong>.
+              </div>
+            <% else %>
+              <label style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills);">Body (Markdown)</label>
+              <%= f.text_area :final_body,
+                    value: email.body,
+                    rows: 18,
+                    class: "email-builder__field",
+                    style: "width: 100%; font-family: ui-monospace, monospace; font-size: 13px;",
+                    onblur: "this.form.requestSubmit()" %>
+              <p style="font-size: 11px; color: var(--color-hills); margin: 6px 0 0;">
+                Blur to save. The preview pane refreshes on save.
+              </p>
+            <% end %>
           <% end %>
         </div>
 

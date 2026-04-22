@@ -126,6 +126,20 @@ class ActblueWebhooksControllerTest < ActionDispatch::IntegrationTest
     assert_equal "unpaid", @invitation.reload.payment_status
   end
 
+  test "routes to event via alternate_form_slugs when primary slug does not match" do
+    @event.update!(alternate_form_slugs: ["replacement-form-slug"])
+
+    post webhooks_actblue_path,
+      params: real_payload(amount: "100.0", form_slug: "replacement-form-slug").to_json,
+      headers: json_headers
+
+    assert_response :ok
+    webhook_event = ActblueWebhookEvent.last
+    assert_equal @event.id, webhook_event.event_id
+    assert_equal "processed", webhook_event.match_status
+    assert_equal "paid", @invitation.reload.payment_status
+  end
+
   test "multi_lineitem transactions are flagged and not auto-processed" do
     payload = real_payload
     payload[:lineitems] = [

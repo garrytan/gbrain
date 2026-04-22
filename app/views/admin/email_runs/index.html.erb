@@ -115,6 +115,7 @@
             <th>Created</th>
             <th>#</th>
             <th>Type</th>
+            <th>Name</th>
             <th>Context</th>
             <th>Status</th>
             <th>Users</th>
@@ -129,11 +130,20 @@
               <td><%= local_time(run.created_at, format: "%b %d, %Y %l:%M%P") %></td>
               <td class="admin-text-muted" style="font-size: 12px;">#<%= run.id %></td>
               <td><%= type_badge.call(run) %></td>
-              <td class="admin-text-muted" style="font-size: 13px;">
-                <% if run.event_admin_path(self) %>
-                  <%= link_to run.subtype_label, run.event_admin_path(self), class: "admin-link" %>
+              <td style="max-width: 260px;">
+                <% run_name = run.respond_to?(:name) ? run.name.to_s : "" %>
+                <% if run_name.present? %>
+                  <span title="<%= run_name %>" style="display: inline-block; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom;"><%= run_name %></span>
                 <% else %>
-                  <%= run.subtype_label %>
+                  <span class="admin-text-muted" style="font-size: 12px;">—</span>
+                <% end %>
+              </td>
+              <td class="admin-text-muted" style="font-size: 13px; max-width: 200px;">
+                <% context_text = run.subtype_label.to_s %>
+                <% if run.event_admin_path(self) %>
+                  <%= link_to context_text, run.event_admin_path(self), class: "admin-link", style: "display: inline-block; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom;", title: context_text %>
+                <% else %>
+                  <span title="<%= context_text %>" style="display: inline-block; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom;"><%= context_text %></span>
                 <% end %>
               </td>
               <td>
@@ -254,22 +264,13 @@
           <div style="font-size: 12px; color: var(--color-hills);">Personalized newsletter for members</div>
         </div>
       </button>
-      <button data-action="modal#switch" data-modal-from-param="create-type-picker" data-modal-to-param="event-email-modal" style="display: flex; align-items: center; gap: 12px; padding: 12px 16px; border: 1px solid var(--color-fog-dark); border-radius: 6px; background: white; cursor: pointer; text-align: left; width: 100%;">
-        <div style="width: 36px; height: 36px; border-radius: 8px; background: rgba(176, 74, 50, 0.08); display: flex; align-items: center; justify-content: center;">
-          <svg width="18" height="18" fill="none" stroke="var(--color-bridge)" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-        </div>
-        <div>
-          <div style="font-weight: 500; font-size: 14px;">Event Email</div>
-          <div style="font-size: 12px; color: var(--color-hills);">Invites and updates for an event</div>
-        </div>
-      </button>
       <button data-action="modal#switch" data-modal-from-param="create-type-picker" data-modal-to-param="generic-email-modal" style="display: flex; align-items: center; gap: 12px; padding: 12px 16px; border: 1px solid var(--color-fog-dark); border-radius: 6px; background: white; cursor: pointer; text-align: left; width: 100%;">
         <div style="width: 36px; height: 36px; border-radius: 8px; background: rgba(158, 154, 148, 0.16); display: flex; align-items: center; justify-content: center;">
           <svg width="18" height="18" fill="none" stroke="var(--color-water)" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
         </div>
         <div>
-          <div style="font-weight: 500; font-size: 14px;">Generic Email</div>
-          <div style="font-size: 12px; color: var(--color-hills);">Audience-filtered AI email (no event)</div>
+          <div style="font-weight: 500; font-size: 14px;">All other emails</div>
+          <div style="font-size: 12px; color: var(--color-hills);">Audience-filtered email, optional event attachment</div>
         </div>
       </button>
     </div>
@@ -470,10 +471,19 @@
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;" for="generic_email_run_event_id">Attach an event (optional)</label>
         <select name="generic_email_run[event_id]" id="generic_email_run_event_id" data-generic-email-form-target="eventSelect" data-action="change->generic-email-form#eventChanged"
                 style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; background: white;">
-          <option value="">No event (generic audience blast)</option>
+          <option value=""
+                  data-count-all="<%= @generic_audience_counts[:all] %>"
+                  data-count-members="<%= @generic_audience_counts[:members_only] %>"
+                  data-count-non-members="<%= @generic_audience_counts[:non_members_only] %>">No event (generic audience blast)</option>
           <% @events.each do |event| %>
             <option value="<%= event.id %>"
-                    data-invite-list-count="<%= @event_invite_list_counts[event.id].to_i %>">
+                    data-invite-list-count="<%= @event_invite_list_counts[event.id].to_i %>"
+                    data-actblue-contributor-count="<%= @event_actblue_contributor_counts[event.id].to_i %>"
+                    data-not-rsvped-count="<%= @event_not_rsvped_counts[event.id].to_i %>"
+                    data-count-all="<%= @generic_audience_counts[:all] %>"
+                    data-count-members="<%= @generic_audience_counts[:members_only] %>"
+                    data-count-non-members="<%= @generic_audience_counts[:non_members_only] %>"
+                    data-ticketing-mode="<%= event.ticketing_mode %>">
               <%= event.name %><%= " (#{event.event_date.strftime('%b %d')})" if event.event_date %>
             </option>
           <% end %>
@@ -484,14 +494,98 @@
       </div>
 
       <div style="margin-bottom: 12px;">
-        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;" for="generic_email_run_audience_choice">Audience</label>
-        <select name="generic_email_run[audience_choice]" id="generic_email_run_audience_choice" data-generic-email-form-target="audienceSelect"
-                style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; background: white;">
-          <option value="all">Members &amp; Non-Members (no press) — ~<%= number_with_delimiter(@generic_audience_counts[:all]) %></option>
-          <option value="members_only" selected>Members Only (no press) — ~<%= number_with_delimiter(@generic_audience_counts[:members_only]) %></option>
-          <option value="non_members_only">Non-Members Only (no press) — ~<%= number_with_delimiter(@generic_audience_counts[:non_members_only]) %></option>
-          <option value="event_invite_list" data-event-only="true" data-generic-email-form-target="eventOnlyOption" style="display: none;">Event invite list — <span data-invite-count>0</span> awaiting reply</option>
-        </select>
+        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 6px;">Audience</label>
+        <%# Sentence-based chip builder — each chip is a popover that edits one axis.
+            Hidden input at the bottom carries the computed audience_choice (one of
+            5 values the resolver already understands). %>
+        <div data-generic-email-form-target="audienceSentence"
+             style="background: var(--color-fog, #F5F3EF); border: 1px solid var(--color-fog-dark); border-radius: 6px; padding: 12px 14px; font-size: 15px; line-height: 1.9; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;">
+
+          <span>Email</span>
+
+          <%# Cohort chip %>
+          <span style="position: relative; display: inline-block;" data-generic-email-form-target="cohortChipWrap">
+            <button type="button"
+                    data-action="click->generic-email-form#toggleCohortPopover"
+                    data-generic-email-form-target="cohortChip"
+                    style="font-family: inherit; font-size: 14px; padding: 4px 10px; background: white; border: 1px solid var(--color-fog-dark); border-radius: 16px; cursor: pointer; color: var(--color-earth); display: inline-flex; align-items: center; gap: 4px;">
+              <span data-generic-email-form-target="cohortLabel">Members and Non-Members</span>
+              <span style="font-size: 10px; color: var(--color-hills);">▾</span>
+            </button>
+            <div data-generic-email-form-target="cohortPopover"
+                 style="display: none; position: absolute; top: 100%; left: 0; margin-top: 4px; background: white; border: 1px solid var(--color-fog-dark); border-radius: 6px; padding: 8px 12px; box-shadow: 0 4px 16px rgba(0,0,0,0.08); z-index: 10; min-width: 200px;">
+              <label style="display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 14px; cursor: pointer;">
+                <input type="checkbox" data-generic-email-form-target="memberToggle" data-action="change->generic-email-form#cohortChanged" checked>
+                Members
+              </label>
+              <label style="display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 14px; cursor: pointer;">
+                <input type="checkbox" data-generic-email-form-target="nonMemberToggle" data-action="change->generic-email-form#cohortChanged" checked>
+                Non-Members
+              </label>
+            </div>
+          </span>
+
+          <%# RSVP chip — hidden unless an ActBlue event is attached %>
+          <span data-generic-email-form-target="rsvpClauseWrap" style="display: none; align-items: center; gap: 6px;">
+            <span>who</span>
+            <span style="position: relative; display: inline-block;">
+              <button type="button"
+                      data-action="click->generic-email-form#toggleRsvpPopover"
+                      data-generic-email-form-target="rsvpChip"
+                      style="font-family: inherit; font-size: 14px; padding: 4px 10px; background: white; border: 1px solid var(--color-fog-dark); border-radius: 16px; cursor: pointer; color: var(--color-earth); display: inline-flex; align-items: center; gap: 4px;">
+                <span data-generic-email-form-target="rsvpLabel">have not RSVPed</span>
+                <span style="font-size: 10px; color: var(--color-hills);">▾</span>
+              </button>
+              <div data-generic-email-form-target="rsvpPopover"
+                   style="display: none; position: absolute; top: 100%; left: 0; margin-top: 4px; background: white; border: 1px solid var(--color-fog-dark); border-radius: 6px; padding: 8px 12px; box-shadow: 0 4px 16px rgba(0,0,0,0.08); z-index: 10; min-width: 240px;">
+                <label style="display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 14px; cursor: pointer;">
+                  <input type="radio" name="generic-email-rsvp" value="all" data-action="change->generic-email-form#rsvpChanged">
+                  Any RSVP status
+                </label>
+                <label style="display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 14px; cursor: pointer;">
+                  <input type="radio" name="generic-email-rsvp" value="not_rsvped" data-action="change->generic-email-form#rsvpChanged" checked>
+                  Haven't RSVPed
+                </label>
+                <label style="display: flex; align-items: center; gap: 8px; padding: 4px 0; font-size: 14px; cursor: pointer;">
+                  <input type="radio" name="generic-email-rsvp" value="rsvped" data-action="change->generic-email-form#rsvpChanged">
+                  Have RSVPed
+                </label>
+              </div>
+            </span>
+          </span>
+
+          <%# Press chip %>
+          <span style="display: inline-flex; align-items: center; gap: 6px;">
+            <span>and</span>
+            <button type="button"
+                    data-action="click->generic-email-form#togglePress"
+                    data-generic-email-form-target="pressChip"
+                    style="font-family: inherit; font-size: 14px; padding: 4px 10px; background: white; border: 1px solid var(--color-fog-dark); border-radius: 16px; cursor: pointer; color: var(--color-earth);"
+                    title="Click to toggle press inclusion">
+              <span data-generic-email-form-target="pressLabel">are not press</span>
+            </button>
+          </span>
+        </div>
+
+        <div style="margin-top: 8px; font-size: 13px; color: var(--color-earth); display: flex; justify-content: space-between; align-items: baseline;">
+          <span>
+            → <strong data-generic-email-form-target="countDisplay"><%= number_with_delimiter(@generic_audience_counts[:all]) %></strong>
+            recipient<span data-generic-email-form-target="countPluralS">s</span>
+          </span>
+          <span data-generic-email-form-target="countHint" style="font-size: 12px; color: var(--color-hills); font-style: italic;"></span>
+        </div>
+
+        <%# Hidden inputs — the chip UI syncs these on every refresh. The
+            backend combines `audience_choice` (dispatch), `include[]` (cohort),
+            and `exclude_press` (opt-out toggle) into the audience_filter JSON. %>
+        <input type="hidden" name="generic_email_run[audience_choice]"
+               data-generic-email-form-target="audienceChoice" value="all">
+        <input type="hidden" name="generic_email_run[exclude_press]"
+               data-generic-email-form-target="excludePressInput" value="1">
+        <input type="hidden" name="generic_email_run[include][]"
+               data-generic-email-form-target="includeMemberInput" value="member">
+        <input type="hidden" name="generic_email_run[include][]"
+               data-generic-email-form-target="includeNonMemberInput" value="non_member">
       </div>
 
       <div style="margin-bottom: 16px;" data-controller="limit-toggle">

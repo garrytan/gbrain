@@ -383,6 +383,56 @@ class EventTest < ActiveSupport::TestCase
     assert_nil event.actblue_form_slug
   end
 
+  # ─── matching_actblue_slug scope ─────────────────────────────────────────
+
+  test "matching_actblue_slug finds by primary slug" do
+    event = Event.create!(
+      name: "Slug Primary Match",
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/primary-slug"
+    )
+    assert_equal event, Event.matching_actblue_slug("primary-slug").first
+  end
+
+  test "matching_actblue_slug finds by alternate slug" do
+    event = Event.create!(
+      name: "Slug Alternate Match",
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/original",
+      alternate_form_slugs: ["replacement-a", "replacement-b"]
+    )
+    assert_equal event, Event.matching_actblue_slug("replacement-a").first
+    assert_equal event, Event.matching_actblue_slug("replacement-b").first
+  end
+
+  test "matching_actblue_slug returns empty when slug matches nothing" do
+    Event.create!(
+      name: "Slug No Match",
+      ticketing_mode: "actblue",
+      actblue_form_url: "https://secure.actblue.com/donate/unrelated"
+    )
+    assert_empty Event.matching_actblue_slug("nope-not-a-slug")
+  end
+
+  # ─── alternate_form_slugs_text serialization ─────────────────────────────
+
+  test "alternate_form_slugs_text= parses comma-separated input" do
+    event = Event.new
+    event.alternate_form_slugs_text = "first-alt, second-alt , third-alt"
+    assert_equal %w[first-alt second-alt third-alt], event.alternate_form_slugs
+  end
+
+  test "alternate_form_slugs_text= rejects blanks" do
+    event = Event.new
+    event.alternate_form_slugs_text = "first, , ,second"
+    assert_equal %w[first second], event.alternate_form_slugs
+  end
+
+  test "alternate_form_slugs_text renders stored array" do
+    event = Event.new(alternate_form_slugs: %w[alpha beta])
+    assert_equal "alpha, beta", event.alternate_form_slugs_text
+  end
+
   # ─── ticket_tiers validation ────────────────────────────────────────────
 
   test "ticket_tiers validates structure — rejects missing name" do

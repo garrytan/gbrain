@@ -1,20 +1,30 @@
 <%#
-  Renders a single "what kind of account is this?" pill next to a user's name
-  in event admin views. Single source of truth is User#display_member_status.
-
-  Usage: <%= render "admin/events/member_pill", user: some_user %>
+  Renders a "what kind of account is this?" pill next to a user's name in
+  event admin views. Prefers review_reason when set (even after needs_review
+  is cleared) so auto-confirmed shadow/custom donors keep their informational
+  badge. Falls back to User#display_member_status when there's no reason.
+  The `flagged` local is accepted for backwards compat but no longer gates
+  the reason-based branch.
 %>
 <%
-  status = user.display_member_status
-  label, bg, fg = case status
-                  when :member     then ["Member",     "#E8E4D8", "#2F2C27"]
-                  when :applicant  then ["Applicant",  "#F0E7D6", "#6B5A3A"]
-                  when :non_member then ["Non-member", "#E2DFDA", "#4A4840"]
-                  when :unknown    then ["Unknown",    "#F4DDD4", "#8A3A24"]
-                  end
+  review_reason = local_assigns[:review_reason]
+
+  label, bg, fg =
+    if review_reason == "shadow_user"
+      ["Shadow user",   "#F4DDD4", "#8A3A24"]
+    elsif review_reason == "custom_amount"
+      ["Custom amount", "#F0E7D6", "#6B5A3A"]
+    else
+      case user.display_member_status
+      when :member     then ["Member",     "#E8E4D8", "#2F2C27"]
+      when :applicant  then ["Applicant",  "#F0E7D6", "#6B5A3A"]
+      when :non_member then ["Non-member", "#E2DFDA", "#4A4840"]
+      when :unknown    then ["Unknown",    "#F4DDD4", "#8A3A24"]
+      end
+    end
 %>
 <span class="inline-block text-xs font-medium px-2 py-0.5 rounded"
       style="background-color: <%= bg %>; color: <%= fg %>;"
-      title="<%= status.to_s.humanize %>">
+      title="<%= label %>">
   <%= label %>
 </span>

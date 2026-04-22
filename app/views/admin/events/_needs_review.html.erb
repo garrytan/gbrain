@@ -1,0 +1,126 @@
+<%#
+  Unified "needs review" section for an event. One list, keyed off
+  ActblueWebhookEvent.needs_attention. For each webhook row:
+
+    - Has an event_invitation flagged needs_review?
+        → render the rich card with Confirm / seats / merge actions
+    - No invitation, or invitation already resolved?
+        → render a compact row with the webhook match_status + "View" link
+          (org can dig into the raw payload in the webhook inbox)
+
+  This replaces the two "Needs review" sections that previously rendered
+  side-by-side with overlapping counts. Single count, no double-counting.
+
+  Locals:
+    event — the Event
+%>
+<%
+  presenter   = local_assigns[:presenter] || Admin::EventShowPresenter.new(event, nil)
+  webhook_rows = presenter.needs_review_webhook_rows
+  total_count  = presenter.needs_review_webhook_count
+
+  review_reason_copy = {
+    "shadow_user"     => "Unknown email — no account on file. Paid via ActBlue and got a placeholder account. Confirm to keep as guest, or merge into an existing user if you know who this is.",
+    "non_member"      => "Account exists but is not a member. Confirm to comp them into this event as a paying guest (does not grant membership).",
+    "custom_amount"   => "Paid an amount that doesn't match any configured ticket tier. Confirm to accept at the paid amount.",
+    "at_capacity"     => "Paid after the event hit capacity. Confirm to override capacity and add them to the list.",
+    "repeat_purchase" => "Second payment from this person for this event. Set seats to the real count and confirm."
+  }
+%>
+<% if webhook_rows.any? %>
+  <details class="card p-4 mb-4 border-l-4" style="border-left-color: var(--bridge, #B04A32);">
+    <summary class="flex items-center justify-between mb-3" style="cursor: pointer; list-style: none;">
+      <h2 class="text-sm font-semibold uppercase tracking-wide" style="color: var(--bridge, #B04A32);">
+        Needs review · <%= total_count %>
+        <span class="text-xs font-normal text-muted" style="text-transform: none; letter-spacing: normal;">(click to expand)</span>
+      </h2>
+      <%= link_to "Open inbox →", admin_actblue_webhook_events_path(filter: "needs_attention"), class: "link text-xs", data: { turbo: false } %>
+    </summary>
+
+    <div class="space-y-3 mt-3">
+      <% webhook_rows.each do |row| %>
+        <% inv = row.event_invitation %>
+        <% if inv&.needs_review? %>
+          <%# ─── Invitation-level: organizer can Confirm / adjust seats / merge ─── %>
+          <% user = inv.user %>
+          <div class="border border-fog-dark rounded p-3 flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="font-medium"><%= user.name.presence || "(no name)" %></span>
+                <%= render "admin/events/member_pill",
+                           user: user,
+                           review_reason: inv.review_reason,
+                           flagged: true %>
+                <span class="text-xs font-mono px-2 py-0.5 rounded"
+                      style="background-color: var(--fog, #E2DFDA); color: var(--earth-dark, #2F2C27);">
+                  <%= inv.review_reason&.humanize %>
+                </span>
+              </div>
+              <div class="text-xs text-muted mt-1"><%= user.email_address %></div>
+              <div class="text-xs text-muted mt-1">
+                Paid
+                <span class="font-mono"><%= number_to_currency(inv.amount_cents.to_i / 100.0) %></span>
+                <% if inv.actblue_tier_name.present? %>
+                  · <%= inv.actblue_tier_name %>
+                <% end %>
+                <% if inv.paid_at %>
+                  · <%= webhook_time_pt(inv.paid_at) %>
+                <% end %>
+              </div>
+              <p class="text-xs mt-2" style="color: var(--earth-mid, #4A4840); line-height: 1.4;">
+                <%= review_reason_copy[inv.review_reason] %>
+              </p>
+            </div>
+
+            <div class="flex flex-col gap-2 md:w-64 md:flex-shrink-0">
+              <%= form_with url: update_invitation_status_admin_event_path(event),
+                            method: :patch,
+                            data: { turbo: false },
+                            class: "flex flex-col gap-2" do |f| %>
+                <%= hidden_field_tag :invitation_id, inv.id %>
+                <%= hidden_field_tag :status, "confirmed" %>
+                <% if inv.review_reason == "repeat_purchase" %>
+                  <label class="text-xs text-muted flex items-center gap-2">
+                    Seats
+                    <%= number_field_tag :seats, inv.seats, min: 1, max: 100, step: 1,
+                          class: "w-16 px-2 py-1 text-sm border border-fog-dark rounded bg-white" %>
+                  </label>
+                <% end %>
+                <%= f.submit "Confirm", class: "btn btn-primary btn-sm" %>
+              <% end %>
+
+              <% if inv.review_reason == "shadow_user" %>
+                <%= link_to "Merge into existing user →",
+                      merge_admin_user_path(user, return_to: admin_event_path(event)),
+                      class: "link text-xs text-center mt-1",
+                      title: "Opens the existing admin merge flow." %>
+              <% end %>
+            </div>
+          </div>
+        <% else %>
+          <%# ─── Webhook-only: no invitation, or invitation already resolved ─── %>
+          <%# These are payloads the processor couldn't fully turn into an invitation %>
+          <%# (unmatched_form, multi_lineitem, failed, skipped_non_approved, etc.) or %>
+          <%# whose invitation the admin has already cleared — we still list them so %>
+          <%# the organizer has a single place to see all unresolved webhook noise. %>
+          <div class="border border-fog-dark rounded p-3 flex items-center justify-between gap-3 text-sm">
+            <div class="flex items-center gap-3 min-w-0 flex-wrap">
+              <span class="px-2 py-0.5 rounded text-xs font-mono <%= status_badge_class(row.match_status) %>">
+                <%= row.match_status %>
+              </span>
+              <div class="min-w-0">
+                <div class="font-medium truncate"><%= row.donor_name.presence || "—" %></div>
+                <div class="text-xs text-muted truncate"><%= row.donor_email.presence || "—" %></div>
+              </div>
+              <div class="text-xs text-muted font-mono">
+                <%= row.amount_cents ? number_to_currency(row.amount_cents / 100.0) : "—" %>
+              </div>
+              <div class="text-xs text-muted"><%= webhook_time_pt(row.received_at) %></div>
+            </div>
+            <%= link_to "View", admin_actblue_webhook_event_path(row), class: "link text-xs flex-shrink-0" %>
+          </div>
+        <% end %>
+      <% end %>
+    </div>
+  </details>
+<% end %>

@@ -38,6 +38,22 @@ class GenericEmailRun < ApplicationRecord
 
   after_initialize :set_default_blocks, if: :new_record?
 
+  # Re-renders the reviewer page header (run name + counts) to any admin
+  # currently subscribed via `turbo_stream_from @run`. Called explicitly after
+  # mutations that change counters — the counters are bumped via
+  # `increment_counter` which bypasses AR callbacks, so we can't hook this
+  # in as an after_commit.
+  def broadcast_header_refresh
+    Turbo::StreamsChannel.broadcast_replace_to(
+      self,
+      target: "generic_run_header",
+      partial: "admin/generic_email_runs/header",
+      locals: { run: reload }
+    )
+  rescue => e
+    Rails.logger.warn("[GenericEmailRun#broadcast_header_refresh] #{e.class}: #{e.message}")
+  end
+
   private
 
   # Pass `event` (not nil) when attached so the shared default_blocks_for seeds

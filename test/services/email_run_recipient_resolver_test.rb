@@ -144,6 +144,126 @@ class EmailRunRecipientResolverTest < ActiveSupport::TestCase
     assert_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id
   end
 
+  # ── actblue_contributors audience ────────────────────────────────────────
+
+  test "GenericEmailRun actblue_contributors includes users with confirmed invitations" do
+    event = events(:launch_party)
+    u = users(:regular_user)
+    EventInvitation.create!(event: event, user: u, status: "confirmed",
+                            confirmed_at: Time.current, seats: 1)
+
+    run = GenericEmailRun.new(
+      name: "x",
+      event: event,
+      audience_filter: { "audience_choice" => "actblue_contributors", "exclude_press" => true }
+    )
+    assert_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id
+  end
+
+  test "GenericEmailRun actblue_contributors excludes awaiting_reply invitations" do
+    event = events(:launch_party)
+    u = users(:regular_user)
+    EventInvitation.create!(event: event, user: u, status: "awaiting_reply", seats: 1)
+
+    run = GenericEmailRun.new(
+      name: "x",
+      event: event,
+      audience_filter: { "audience_choice" => "actblue_contributors" }
+    )
+    assert_not_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id
+  end
+
+  test "GenericEmailRun actblue_contributors excludes declined invitations" do
+    event = events(:launch_party)
+    u = users(:regular_user)
+    EventInvitation.create!(event: event, user: u, status: "declined", seats: 1)
+
+    run = GenericEmailRun.new(
+      name: "x",
+      event: event,
+      audience_filter: { "audience_choice" => "actblue_contributors" }
+    )
+    assert_not_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id
+  end
+
+  test "GenericEmailRun actblue_contributors includes confirmed non-member (shadow/custom flow)" do
+    event = events(:launch_party)
+    u = users(:regular_user)
+    u.membership&.destroy
+    u.reload
+    EventInvitation.create!(event: event, user: u, status: "confirmed",
+                            needs_review: true, review_reason: "custom_amount",
+                            confirmed_at: Time.current, seats: 1)
+
+    run = GenericEmailRun.new(
+      name: "x",
+      event: event,
+      audience_filter: { "audience_choice" => "actblue_contributors" }
+    )
+    assert_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id
+  end
+
+  # ── not_rsvped audience ──────────────────────────────────────────────────
+
+  test "GenericEmailRun not_rsvped excludes users with confirmed invitation" do
+    event = events(:launch_party)
+    confirmed_user = users(:regular_user)
+    EventInvitation.create!(event: event, user: confirmed_user, status: "confirmed",
+                            confirmed_at: Time.current, seats: 1)
+
+    run = GenericEmailRun.new(
+      name: "x",
+      event: event,
+      audience_filter: { "audience_choice" => "not_rsvped", "exclude_press" => true }
+    )
+    ids = EmailRunRecipientResolver.new(run).users.pluck(:id)
+    assert_not_includes ids, confirmed_user.id, "confirmed attendee must be excluded from not_rsvped audience"
+  end
+
+  test "GenericEmailRun not_rsvped includes users with awaiting_reply invitation (they paid below min)" do
+    event = events(:launch_party)
+    awaiting_user = users(:regular_user)
+    EventInvitation.create!(event: event, user: awaiting_user, status: "awaiting_reply", seats: 1)
+
+    run = GenericEmailRun.new(
+      name: "x",
+      event: event,
+      audience_filter: { "audience_choice" => "not_rsvped" }
+    )
+    # Only "confirmed" is subtracted — awaiting/declined rows don't count as "RSVPed".
+    assert_includes EmailRunRecipientResolver.new(run).users.pluck(:id), awaiting_user.id
+  end
+
+  test "GenericEmailRun not_rsvped includes members who have no invitation at all" do
+    event = events(:launch_party)
+    u = users(:regular_user)
+    EventInvitation.where(event: event, user: u).delete_all
+
+    run = GenericEmailRun.new(
+      name: "x",
+      event: event,
+      audience_filter: { "audience_choice" => "not_rsvped" }
+    )
+    assert_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id
+  end
+
+  test "GenericEmailRun not_rsvped with no event returns none" do
+    run = GenericEmailRun.new(
+      name: "x",
+      audience_filter: { "audience_choice" => "not_rsvped" }
+    )
+    assert_equal 0, EmailRunRecipientResolver.new(run).users.count
+  end
+
+  test "GenericEmailRun actblue_contributors with no event returns none" do
+    run = GenericEmailRun.new(
+      name: "x",
+      audience_filter: { "audience_choice" => "actblue_contributors" }
+    )
+    # Falls through to membership_scope with no membership_status key → User.none
+    assert_equal 0, EmailRunRecipientResolver.new(run).users.count
+  end
+
   test "EventEmailRun delegates to EventEmailGenerationService eligibility" do
     run = event_email_runs(:ready_event_run)
     expected = EventEmailGenerationService.new.send(:eligible_users, run.event, run.email_type, audience: run.audience)

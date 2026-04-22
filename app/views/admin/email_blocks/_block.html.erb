@@ -24,16 +24,16 @@
     <span style="flex: 1; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills); padding-left: 6px;">
       <%= block["type"] %>
     </span>
-    <% unless block["type"] == "ai" %>
-      <%= button_to "✕",
-            admin_email_block_path(runnable_type: runnable.class.name, runnable_id: runnable.id, id: block["id"]),
-            method: :delete,
-            form: { data: { turbo_stream: true }, style: "margin: 0;" },
-            class: "email-builder__icon-btn",
-            aria: { label: "Delete block" },
-            data: { confirm: "Delete this block?" },
-            style: "font-size: 14px; padding: 2px 6px;" %>
-    <% end %>
+    <%# All block types (including AI) are deletable — removing the AI block
+        turns the run into a fully static send with no LLM calls. %>
+    <%= button_to "✕",
+          admin_email_block_path(runnable_type: runnable.class.name, runnable_id: runnable.id, id: block["id"]),
+          method: :delete,
+          form: { data: { turbo_stream: true }, style: "margin: 0;" },
+          class: "email-builder__icon-btn",
+          aria: { label: "Delete block" },
+          data: { confirm: "Delete this block?" },
+          style: "font-size: 14px; padding: 2px 6px;" %>
   </div>
 
   <%= form_with url: admin_email_block_path(runnable_type: runnable.class.name, runnable_id: runnable.id, id: block["id"]),
@@ -53,11 +53,11 @@
       <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px;">
         <label class="email-builder__label" style="margin: 0; font-size: 10px;" for="block_<%= block['id'] %>_target">Target words</label>
         <input id="block_<%= block['id'] %>_target"
-               type="number"
+               type="text"
+               inputmode="numeric"
+               pattern="[0-9]*"
                name="target_length"
                value="<%= block['target_length'] || 80 %>"
-               min="20"
-               max="400"
                class="email-builder__field"
                style="width: 70px; font-size: 12px; padding: 2px 4px;"
                data-controller="form-auto-submit" data-action="blur->form-auto-submit#submit">

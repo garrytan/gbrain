@@ -87,13 +87,16 @@ class Admin::EmailBlocksControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
-  test "destroy refuses to delete the only ai block" do
+  test "destroy allows deleting the only ai block (static run)" do
+    # Static runs (zero AI blocks) are supported — writer services short-circuit
+    # the LLM. The controller no longer refuses this delete.
     block = @event_run.blocks.find { |b| b["type"] == "ai" }
-    assert_no_difference -> { @event_run.reload.blocks.length } do
+    assert_difference -> { @event_run.reload.blocks.length }, -1 do
       delete admin_email_block_path(**base_params(@event_run), id: block["id"]),
         as: :turbo_stream
     end
-    assert_response :unprocessable_entity
+    assert_response :success
+    assert_equal 0, @event_run.reload.blocks.count { |b| b["type"] == "ai" }
   end
 
   # ─── Reorder ────────────────────────────────────────────

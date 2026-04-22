@@ -10,6 +10,11 @@
 <div class="generic-reviewer"
      style="height: 100vh; display: flex; flex-direction: column; background: var(--color-fog);">
 
+  <%# Subscribe to Turbo Stream updates scoped to this run. Server broadcasts
+      a replace of the "generic_run_header" frame whenever a UserEmail status
+      changes, so counts update live without a full page reload. %>
+  <%= turbo_stream_from @run %>
+
   <%= render partial: "admin/generic_email_runs/header", locals: { run: @run } %>
 
   <div class="generic-reviewer__body"

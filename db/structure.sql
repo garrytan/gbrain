@@ -1285,6 +1285,7 @@ CREATE TABLE public.events (
     CONSTRAINT chk_events_ticketing_mode CHECK (((ticketing_mode)::text = ANY ((ARRAY['free'::character varying, 'actblue'::character varying])::text[]))),
     actblue_form_slug character varying,
     actblue_form_url character varying,
+    alternate_form_slugs character varying[] DEFAULT '{}'::character varying[] NOT NULL,
     auto_invite_enabled boolean DEFAULT false NOT NULL,
     capacity integer DEFAULT 888,
     created_at timestamp(6) without time zone NOT NULL,
@@ -7227,5 +7228,9 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260415223155')
 ,('20260416050406')
 ,('20260416120000')
+,('20260421111308')
+,('20260421111634')
+,('20260421171500')
+,('20260421172620')
 ;
 

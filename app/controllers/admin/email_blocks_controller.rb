@@ -45,11 +45,8 @@ class Admin::EmailBlocksController < Admin::BaseController
     block = blocks.find { |b| b["id"] == params[:id] }
     return render_error("Block not found") if block.nil?
 
-    if block["type"] == "ai"
-      ai_count = blocks.count { |b| b["type"] == "ai" }
-      return render_error("Cannot delete the only AI block") if ai_count <= 1
-    end
-
+    # AI blocks are deletable — removing the only AI block turns the run
+    # into a fully static send (writer services short-circuit the LLM).
     blocks.reject! { |b| b["id"] == params[:id] }
     if @runnable.update(blocks: blocks)
       render_builder

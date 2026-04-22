@@ -21,6 +21,7 @@ class Event < ApplicationRecord
   # ticketing_mode: string — "free" (RSVP-only) or "actblue" (paid tickets via ActBlue).
   # actblue_form_url: string (nullable) — full ActBlue contribution form URL.
   # actblue_form_slug: string (nullable, unique) — slug extracted from actblue_form_url, used to match incoming webhooks to events.
+  # alternate_form_slugs: string[] — additional ActBlue form slugs that also route to this event (e.g. when a replacement form is published but the original must stay live). Matched via `? = ANY(alternate_form_slugs)` in Event.matching_actblue_slug.
   # ticket_tiers: jsonb — array of {name, amount_cents} pairs, e.g. [{"name": "VIP", "amount_cents": 25000}]. Webhook amount matching resolves to the first tier with matching amount_cents; unmatched amounts are flagged as custom_amount.
 
   has_many :event_invitations, dependent: :destroy
@@ -46,6 +47,13 @@ class Event < ApplicationRecord
   validates :actblue_form_url, presence: true, if: :ticketed?
   validates :actblue_form_url, format: { with: /\Ahttps:\/\//i, message: "must be an HTTPS URL" }, allow_blank: true
   validate :ticket_tiers_structure
+
+  # Matches an incoming ActBlue webhook slug against both the primary
+  # actblue_form_slug and any alternate_form_slugs. Used when a replacement
+  # ActBlue form is published but the original must keep working.
+  scope :matching_actblue_slug, ->(slug) {
+    where(actblue_form_slug: slug).or(where("? = ANY(alternate_form_slugs)", slug))
+  }
 
   before_validation :combine_date_and_time
   before_validation :derive_actblue_form_slug
@@ -91,6 +99,15 @@ class Event < ApplicationRecord
       { "name" => name, "amount_cents" => cents }
     end.compact
     self.ticket_tiers = parsed
+  end
+
+  def alternate_form_slugs_text
+    Array(alternate_form_slugs).join(", ")
+  end
+
+  def alternate_form_slugs_text=(text)
+    return if text.nil?
+    self.alternate_form_slugs = text.to_s.split(",").map(&:strip).reject(&:blank?)
   end
 
   def has_confirmed_time?

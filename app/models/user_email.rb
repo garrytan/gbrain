@@ -127,6 +127,7 @@ class UserEmail < ApplicationRecord
   before_create :generate_reply_token
   after_create :set_conversation_id
 
+
   # Returns final subject if edited, otherwise generated subject
   def subject
     final_subject.presence || generated_subject

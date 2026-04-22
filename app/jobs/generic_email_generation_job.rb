@@ -20,6 +20,9 @@ class GenericEmailGenerationJob < ApplicationJob
 
     run.reload
     run.mark_ready_for_review! if run.generation_complete?
+    # Push live counts to any admin watching the reviewer page — keeps
+    # "N/M generated" in sync without a page refresh.
+    run.broadcast_header_refresh
   rescue => e
     Rails.logger.error("[GenericEmailGenerationJob] Failed for email ##{user_email_id}: #{e.class} - #{e.message}")
     user_email&.update!(status: "failed", failed_stage: "generation", error_message: "#{e.class}: #{e.message}".truncate(500))
@@ -32,6 +35,8 @@ class GenericEmailGenerationJob < ApplicationJob
       rescue => transition_error
         Rails.logger.error("[GenericEmailGenerationJob] Failed to transition run ##{run.id}: #{transition_error.class} - #{transition_error.message}")
       end
+      # Even on failure, let open reviewer tabs see the skipped counter tick up.
+      run.broadcast_header_refresh
     end
   end
 end

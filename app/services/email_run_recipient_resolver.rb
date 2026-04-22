@@ -60,6 +60,21 @@ class EmailRunRecipientResolver
       return resolve_event_invite_list(filter)
     end
 
+    # "ActBlue contributors" audience — everyone confirmed for the event.
+    # Includes non-members comped via webhook and shadow users, since the
+    # processor auto-confirms paid webhooks above min tier.
+    if filter["audience_choice"] == "actblue_contributors" && @run.event
+      return resolve_actblue_contributors(filter)
+    end
+
+    # "Not yet RSVPed" — the standard Members + Non-Members audience minus
+    # anyone already confirmed for the attached event. Useful for nudging
+    # people who got the initial blast but haven't paid yet. Only meaningful
+    # when an event is attached.
+    if filter["audience_choice"] == "not_rsvped" && @run.event
+      return resolve_not_rsvped(filter)
+    end
+
     # Caller-supplied user ID cohort — the recipient set is exactly the
     # provided IDs minus hard-safety filters (admin-blocked, bounced, no
     # email). Used for one-off sends where the cohort was pre-vetted
@@ -154,6 +169,76 @@ class EmailRunRecipientResolver
     scope = User.real.not_blocked
       .where(id: invitee_ids)
       .where.not(email_address: [nil, ""])
+
+    bounced = EmailEvent.bounced.select(:email_address).distinct
+    scope = scope.where.not(email_address: bounced)
+
+    if (n = filter["limit"]).is_a?(Integer) && n.positive?
+      scope = scope.order(:id).limit(n)
+    end
+
+    scope
+  end
+
+  def resolve_actblue_contributors(filter)
+    contributor_ids = @run.event.event_invitations
+      .where(status: "confirmed")
+      .pluck(:user_id)
+
+    # Deliberately skip User.real — shadow users (discovered_via set) were
+    # created BY the ActBlue webhook with the donor's real email address.
+    # They ARE the people we want to email; filtering them out would drop
+    # every contributor we don't have a prior real signup for.
+    scope = User.not_blocked
+      .where(id: contributor_ids)
+      .where.not(email_address: [nil, ""])
+
+    # Honor the same opt-out filters every other audience applies. Dropping
+    # these would send to users the UI says are excluded (press flag,
+    # event-email unsubscribe), which is a trust regression.
+    if filter.fetch("exclude_press", true)
+      scope = scope.where(member_of_press: false)
+    end
+
+    if filter.fetch("exclude_unsubscribed", true) && User.column_names.include?("event_notifications")
+      scope = scope.where(event_notifications: true)
+    end
+
+    bounced = EmailEvent.bounced.select(:email_address).distinct
+    scope = scope.where.not(email_address: bounced)
+
+    if (n = filter["limit"]).is_a?(Integer) && n.positive?
+      scope = scope.order(:id).limit(n)
+    end
+
+    scope
+  end
+
+  # Same base set as all-members + non-members (real signups with active or
+  # no membership), minus anyone with a confirmed invitation to the attached
+  # event. For ActBlue events this answers "who did we blast that hasn't
+  # paid yet?" — the count shrinks as contributors come in. Honors a
+  # caller-supplied `membership_status` array so "Members only — not yet
+  # RSVPed" narrows to members.
+  def resolve_not_rsvped(filter)
+    cohort = Array(filter["membership_status"]).presence || %w[member non_member]
+    scope = membership_scope(cohort)
+    return User.none if scope.nil?
+
+    # Correlated NOT EXISTS keeps the planner happy whether the confirmed
+    # cohort is 76 or 76,000 — no materialized IN(...) list of user_ids.
+    scope = scope.where(
+      "NOT EXISTS (SELECT 1 FROM event_invitations ei WHERE ei.user_id = users.id AND ei.event_id = ? AND ei.status = 'confirmed')",
+      @run.event.id
+    )
+
+    if filter.fetch("exclude_press", true)
+      scope = scope.where(member_of_press: false)
+    end
+
+    if filter.fetch("exclude_unsubscribed", true) && User.column_names.include?("event_notifications")
+      scope = scope.where(event_notifications: true)
+    end
 
     bounced = EmailEvent.bounced.select(:email_address).distinct
     scope = scope.where.not(email_address: bounced)

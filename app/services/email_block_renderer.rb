@@ -1,13 +1,13 @@
-# Renders an EmailBlockable run's `blocks` to HTML and plain text. Substitutes
-# the LLM-generated `ai_body` into the single ai block, prepends a "Hi {first_name},"
-# greeting, and emits the rest of the blocks in declared order.
+# Renders an EmailBlockable run's `blocks` to HTML and plain text.
+# Substitutes the LLM-generated `ai_body` into the (optional) ai block and
+# emits the rest of the blocks in declared order. When no ai block exists
+# the run is a fully static send — we prepend the "Hi {first_name}," greeting
+# as its own opening paragraph so the email still reads personally.
 #
 # Returns: { html:, text: }
 #
 # HTML output is fragment-only (no <html>/<body>) — the mailer layout owns those.
 class EmailBlockRenderer
-  class NoAiBlockError < StandardError; end
-
   def initialize(blocks:, ai_body:, first_name:, parent: nil)
     @blocks = Array(blocks)
     @ai_body = ai_body.to_s
@@ -16,10 +16,15 @@ class EmailBlockRenderer
   end
 
   def render
-    raise NoAiBlockError, "no ai block in blocks list" unless @blocks.any? { |b| b["type"] == "ai" }
-
     html_parts = []
     text_parts = []
+
+    # Static runs (no AI block) still need the personalized greeting so the
+    # email doesn't open abruptly with the first Text/CTA/Image block.
+    unless @blocks.any? { |b| b["type"] == "ai" }
+      html_parts << %(<p style="margin: 0 0 16px;">Hi #{ERB::Util.html_escape(@first_name)},</p>)
+      text_parts << "Hi #{@first_name},\n"
+    end
 
     @blocks.each do |block|
       type = block["type"]
@@ -37,14 +42,18 @@ class EmailBlockRenderer
 
   # ── ai ───────────────────────────────────────────────────
   def render_ai_html(_block)
+    greeting = %(<p style="margin: 0 0 16px;">Hi #{ERB::Util.html_escape(@first_name)},</p>)
+    # Skip the body paragraph entirely when ai_body is blank — otherwise we'd
+    # emit <p></p> in the sent email, which looks like a bug to recipients
+    # and hides LLM-failure paths behind a silently half-empty layout.
+    return greeting if @ai_body.blank?
+
     body_html = ERB::Util.html_escape(@ai_body).gsub("\n", "<br>\n")
-    [
-      %(<p style="margin: 0 0 16px;">Hi #{ERB::Util.html_escape(@first_name)},</p>),
-      %(<p style="margin: 0 0 16px;">#{body_html}</p>)
-    ].join("\n")
+    [greeting, %(<p style="margin: 0 0 16px;">#{body_html}</p>)].join("\n")
   end
 
   def render_ai_text(_block)
+    return "Hi #{@first_name},\n" if @ai_body.blank?
     "Hi #{@first_name},\n\n#{@ai_body}\n"
   end
 

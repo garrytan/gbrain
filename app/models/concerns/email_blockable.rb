@@ -135,9 +135,12 @@ module EmailBlockable
 
   def exactly_one_ai_block
     return if blocks.blank?
+    # Zero AI blocks = static run (no LLM call); allowed. Two or more is
+    # still a bug — the renderer substitutes ai_body into the single ai
+    # block and wouldn't know which one to pick.
     ai_count = Array(blocks).count { |b| b.is_a?(Hash) && b["type"] == "ai" }
-    if ai_count != 1
-      errors.add(:blocks, "must contain exactly one ai block (found #{ai_count})")
+    if ai_count > 1
+      errors.add(:blocks, "must contain at most one ai block (found #{ai_count})")
     end
   end
 

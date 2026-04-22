@@ -198,7 +198,7 @@ When a changeset exceeds 10 files, propose 2-4 logical commit boundaries before 
 ### Workspaces & Database
 > **Full setup docs:** See [MAINTENANCE.md](MAINTENANCE.md#workspace-management)
 
-Quick ref: `bin/setup-workspace`, `CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]" 2>&1`, `bin/rails db:prod:start`
+Quick ref: `bin/setup-workspace`, `CONFIRM_RESTORE=1 bin/rails "db:backup:restore_lite[latest,dev]" 2>&1` (preferred — ~15× faster, excludes data from heavy tables like `user_emails`/`posts`/`user_memories` but keeps schema + all event/invitation/webhook data), `CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]" 2>&1` (full), `bin/rails db:prod:start`
 
 **For Claude (prod DB):** Track proxy state across session. Check `~/.garryslist/prod_db/proxy.pid` for state. If proxy not running, ask user to run `bin/rails db:prod:start`. Once confirmed running, use `PROD_DB=1 bin/rails runner "..."` freely without re-checking. Safety: read-only queries only.
 

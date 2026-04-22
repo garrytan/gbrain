@@ -59,6 +59,14 @@ class Admin::EventShowPresenter
       .order(:created_at)
   end
 
+  # Which filter tab should render active when the admin lands on the page
+  # without an explicit ?status= param. "confirmed" when the event actually
+  # has attendees so organizers see the most useful view first; "all" on
+  # empty events so a tab is always highlighted.
+  def default_status_filter
+    @default_status_filter ||= (confirmed_count.to_i.positive? ? "confirmed" : "all")
+  end
+
   def needs_review_count
     # Excludes already-confirmed rows so the confirmed-member repeat-purchase
     # path (which flags an existing confirmed invitation without changing its
@@ -70,18 +78,25 @@ class Admin::EventShowPresenter
       .sum(:seats)
   end
 
-  # Confirmed attendees who do NOT have an active/approved membership —
-  # non-members comped in via the review flow, and shadow users created
-  # from ActBlue webhooks. The main members list filters to members-only
-  # (it's scoped to `User.joins(:membership)`), so these attendees would
-  # otherwise vanish from the organizer's view even though they paid and
-  # the count reflects their seats. Rendered as a separate "Guests" table
-  # below the main members list.
+  # Unified needs-review webhook rows (most recent 50) + their count. Single
+  # relation, two cheap terminal ops — one query for count, one for load.
+  # Used by the _needs_review partial.
+  def needs_review_webhook_rows
+    @needs_review_webhook_rows ||= needs_review_webhook_scope
+      .recent
+      .includes(event_invitation: { user: :membership })
+      .limit(50)
+  end
+
+  def needs_review_webhook_count
+    @needs_review_webhook_count ||= needs_review_webhook_scope.count
+  end
+
+  # Deprecated — confirmed non-member attendees are now folded into the main
+  # `members` list via `base_members_query`. Kept for any external callers
+  # but returns an empty array so the view can be simplified.
   def guest_attendees
-    @guest_attendees ||= event.event_invitations
-      .confirmed
-      .includes(user: :membership)
-      .reject { |inv| inv.user&.member? }
+    []
   end
 
   def not_invited_count
@@ -127,6 +142,24 @@ class Admin::EventShowPresenter
 
   private
 
+  # Webhook rows that actually need organizer attention. Starts from the
+  # ActblueWebhookEvent `needs_attention` scope (non-benign match_status,
+  # unresolved) and filters out rows whose linked invitation is already
+  # resolved (status=confirmed AND needs_review=false). Those rows are
+  # effectively done — the processor / backfill auto-confirmed them and
+  # there's nothing left for the organizer to do.
+  def needs_review_webhook_scope
+    ActblueWebhookEvent
+      .needs_attention
+      .where(event: event)
+      .left_outer_joins(:event_invitation)
+      .where(
+        "event_invitations.id IS NULL OR " \
+        "event_invitations.status != 'confirmed' OR " \
+        "event_invitations.needs_review = true"
+      )
+  end
+
   # Member-scoped `awaiting_reply` relation. Used by both `awaiting_count`
   # and `not_contacted_count` to avoid counting non-member / shadow-user
   # review rows that happen to sit in `awaiting_reply` status.
@@ -165,13 +198,23 @@ class Admin::EventShowPresenter
     ])
   end
 
+  # Unified attendees query: active members AND anyone with a confirmed
+  # invitation for this event (non-members comped in via ActBlue, shadow
+  # users created from webhooks). Previously non-members were rendered in a
+  # separate "Additional attendees" card; folding them into one list lets
+  # badges on member_pill tell the whole story (Member / Non-member / Shadow
+  # user / Custom amount) with inline payment amounts on paid rows.
   def base_members_query
-    User.joins(:membership).where(memberships: { status: %w[approved active] })
-      .includes(:membership, :applicant_screening)
+    User
       .joins(ActiveRecord::Base.sanitize_sql_array([
         "LEFT OUTER JOIN event_invitations ON event_invitations.user_id = users.id AND event_invitations.event_id = ?",
         event.id
       ]))
+      .joins("LEFT OUTER JOIN memberships ON memberships.user_id = users.id")
+      .where(
+        "memberships.status IN ('approved', 'active') OR event_invitations.status = 'confirmed'"
+      )
+      .includes(:membership, :applicant_screening)
       .select(
         "users.*",
         "event_invitations.id AS invitation_id",
@@ -181,10 +224,13 @@ class Admin::EventShowPresenter
         "event_invitations.payment_status AS invitation_payment_status",
         "event_invitations.amount_cents AS invitation_amount_cents",
         "event_invitations.actblue_tier_name AS invitation_tier_name",
+        "event_invitations.review_reason AS invitation_review_reason",
+        "event_invitations.needs_review AS invitation_needs_review",
         "#{initial_invite_subquery} AS initial_invite_count",
         "#{follow_up_subquery} AS follow_up_count",
         "#{ysm_subquery} AS ysm_count"
       )
       .order("users.name ASC")
+      .distinct
   end
 end

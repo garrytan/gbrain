@@ -139,7 +139,17 @@ class Admin::GenericEmailRunsController < Admin::BaseController
     audience_choice = params.dig(:generic_email_run, :audience_choice).presence || params[:audience_choice].presence || "members_only"
     event_id = params.dig(:generic_email_run, :event_id).presence
 
-    filter = audience_filter_for(audience_choice)
+    # Chip UI submits an explicit exclude_press toggle (default: true). The
+    # sentence builder's "press is OK" chip flips it to false.
+    exclude_press_param = params.dig(:generic_email_run, :exclude_press)
+    exclude_press = exclude_press_param.nil? ? true : ActiveModel::Type::Boolean.new.cast(exclude_press_param)
+
+    # For the not_rsvped audience, the cohort chip narrows Members/Non-Members.
+    # Other audiences ignore this param.
+    include_param = Array(params.dig(:generic_email_run, :include))
+    include_cohort = include_param.map(&:to_s) & %w[member non_member]
+
+    filter = audience_filter_for(audience_choice, exclude_press: exclude_press, include_cohort: include_cohort)
     if ActiveModel::Type::Boolean.new.cast(params.dig(:generic_email_run, :limit_enabled))
       limit = params.dig(:generic_email_run, :limit).to_i
       filter["limit"] = limit if limit.positive?
@@ -155,19 +165,34 @@ class Admin::GenericEmailRunsController < Admin::BaseController
     attrs
   end
 
-  def audience_filter_for(choice)
+  def audience_filter_for(choice, exclude_press: true, include_cohort: [])
+    base = { "exclude_press" => exclude_press, "exclude_unsubscribed" => true }
+
     case choice
     when "all"
-      { "membership_status" => %w[member non_member], "exclude_press" => true, "exclude_unsubscribed" => true }
+      base.merge("membership_status" => %w[member non_member])
     when "non_members_only"
-      { "membership_status" => ["non_member"], "exclude_press" => true, "exclude_unsubscribed" => true }
+      base.merge("membership_status" => ["non_member"])
     when "event_invite_list"
       # Recipients come from event.event_invitations (awaiting_reply) via
       # EmailRunRecipientResolver#resolve_event_invite_list. Membership status
       # filter is irrelevant — whoever's on the list gets emailed.
-      { "audience_choice" => "event_invite_list", "exclude_press" => true, "exclude_unsubscribed" => true }
+      base.merge("audience_choice" => "event_invite_list")
+    when "actblue_contributors"
+      # Everyone confirmed for this event — members, non-members comped via
+      # webhooks, shadow users. Resolver queries EventInvitation.confirmed.
+      # After the processor auto-confirms custom amounts >= min tier, this
+      # is "everyone we got a paid webhook for above the threshold."
+      base.merge("audience_choice" => "actblue_contributors")
+    when "not_rsvped"
+      # Base Members + Non-Members audience minus anyone confirmed for this
+      # event. Useful for nudging the initial-blast recipients who haven't
+      # paid yet. Respects the cohort chip so "Members only — haven't RSVPed"
+      # actually narrows to members.
+      cohort = include_cohort.presence || %w[member non_member]
+      base.merge("audience_choice" => "not_rsvped", "membership_status" => cohort)
     else
-      { "membership_status" => ["member"], "exclude_press" => true, "exclude_unsubscribed" => true }
+      base.merge("membership_status" => ["member"])
     end
   end
 end

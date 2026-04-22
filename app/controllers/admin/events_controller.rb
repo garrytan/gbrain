@@ -6,7 +6,15 @@ class Admin::EventsController < Admin::BaseController
   end
 
   def show
-    @presenter = Admin::EventShowPresenter.new(@event, params[:status])
+    # Default to the "Confirmed" tab when the event has confirmed attendees,
+    # otherwise "All" (so there's always a highlighted tab, no nil edge).
+    # Respect an explicit ?status= param regardless. Pass the resolved filter
+    # into the presenter so the members list matches the highlighted tab —
+    # otherwise admins would see "Confirmed" selected but the full list
+    # rendered underneath.
+    bootstrap = Admin::EventShowPresenter.new(@event, params[:status])
+    @active_filter = params[:status].presence || bootstrap.default_status_filter
+    @presenter = Admin::EventShowPresenter.new(@event, @active_filter)
   end
 
   def new
@@ -162,7 +170,7 @@ class Admin::EventsController < Admin::BaseController
   end
 
   def event_params
-    params.require(:event).permit(:name, :description, :event_date_date, :event_time, :capacity, :location, :location_confirmed, :ticketing_mode, :actblue_form_url, :ticket_tiers_text)
+    params.require(:event).permit(:name, :description, :event_date_date, :event_time, :capacity, :location, :location_confirmed, :ticketing_mode, :actblue_form_url, :ticket_tiers_text, :alternate_form_slugs_text)
   end
 
   def campaign_settings_params

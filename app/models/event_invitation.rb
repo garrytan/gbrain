@@ -95,6 +95,25 @@ class EventInvitation < ApplicationRecord
     update!(needs_review: true, review_reason: reason.to_s)
   end
 
+  # Record the reason a paid invitation was non-standard (shadow user, custom
+  # amount) without putting it into the admin's Needs Review queue. The pill
+  # on the attendees row stays informational via review_reason; needs_review
+  # stays false so it doesn't noise up the triage section.
+  #
+  # First-write-wins on review_reason — a second webhook that classifies the
+  # same row differently is logged but does NOT overwrite the original label,
+  # so the audit trail of "how did this person end up as an attendee" stays
+  # stable.
+  def tag_reason_without_flag!(reason)
+    raise ArgumentError, "unknown review reason: #{reason}" unless REVIEW_REASONS.include?(reason.to_s)
+    if review_reason.present? && review_reason != reason.to_s
+      Rails.logger.info("[EventInvitation##{id}] tag_reason_without_flag! ignoring #{reason} — existing reason=#{review_reason}")
+      update!(needs_review: false) if needs_review?
+      return
+    end
+    update!(needs_review: false, review_reason: reason.to_s)
+  end
+
   # Clear the review flag. Called by admin Confirm/Decline actions.
   def clear_review!
     return unless needs_review?

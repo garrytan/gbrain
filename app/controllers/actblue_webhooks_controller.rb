@@ -63,7 +63,7 @@ class ActblueWebhooksController < ApplicationController
     end
 
     form_slug = contribution["contributionForm"].presence || form["name"].to_s.presence
-    event     = form_slug.present? ? Event.find_by(actblue_form_slug: form_slug) : nil
+    event     = form_slug.present? ? Event.matching_actblue_slug(form_slug).first : nil
 
     unless event
       finalize!("unmatched_form")

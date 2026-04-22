@@ -42,6 +42,15 @@ class Admin::EmailRunsController < Admin::BaseController
     @event_invite_list_counts = EventInvitation.where(event_id: @events.map(&:id), status: "awaiting_reply")
       .group(:event_id)
       .count
+    @event_actblue_contributor_counts = EventInvitation.where(event_id: @events.map(&:id), status: "confirmed")
+      .group(:event_id)
+      .count
+    # "Not yet RSVPed" shows the base audience minus confirmed attendees.
+    # Base = members + non-members (matches the "all" generic audience).
+    @event_not_rsvped_counts = @events.map(&:id).index_with do |eid|
+      confirmed = @event_actblue_contributor_counts[eid].to_i
+      [@generic_audience_counts[:all].to_i - confirmed, 0].max
+    end
   end
 
   private

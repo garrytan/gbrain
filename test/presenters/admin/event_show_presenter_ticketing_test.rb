@@ -204,22 +204,31 @@ class Admin::EventShowPresenterTicketingTest < ActiveSupport::TestCase
     assert presenter.not_invited_count >= 0, "not_invited_count must never go negative"
   end
 
-  test "guest_attendees returns confirmed non-members only" do
+  test "members list includes confirmed non-members (folded in from guest_attendees)" do
     @non_member = users(:regular_user)
     @non_member.membership&.delete
     @non_member.reload
     EventInvitation.create!(event: @event, user: @non_member, status: "confirmed",
                             confirmed_at: Time.current, seats: 2)
 
-    # Also create a confirmed-member invitation — should NOT appear in guests.
+    # Also create a confirmed-member invitation — should appear in the same list.
     member_inv = event_invitations(:verified_user_launch)
     member_inv.update!(status: "confirmed", confirmed_at: Time.current)
 
     presenter = Admin::EventShowPresenter.new(@event, nil)
-    guests = presenter.guest_attendees
-    assert_equal 1, guests.size
-    assert_equal @non_member, guests.first.user
-    assert_equal 2, guests.first.seats
+    member_ids = presenter.members.map(&:id)
+    assert_includes member_ids, @non_member.id, "confirmed non-member should appear in unified attendees list"
+    assert_includes member_ids, member_inv.user_id, "confirmed member should still appear"
+
+    # The row for the non-member carries invitation fields via the LEFT JOIN select.
+    non_member_row = presenter.members.find { |m| m.id == @non_member.id }
+    assert_equal "confirmed", non_member_row.try(:invitation_status)
+  end
+
+  test "guest_attendees is now a no-op stub returning an empty array" do
+    # Callers that still use guest_attendees get an empty list — the concept
+    # is folded into `members`. Kept to avoid breaking external callers.
+    assert_equal [], Admin::EventShowPresenter.new(@event, nil).guest_attendees
   end
 
   test "total_revenue returns $0.00 with no payments" do

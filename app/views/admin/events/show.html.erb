@@ -42,12 +42,11 @@
   <% if @event.ticketed? %>
     <%# ═══ Revenue Stats ═══ %>
     <%
-      # Invitation-level review count (admin-actionable) and webhook-inbox
-      # count (raw audit log) are distinct signals. The invitation count is
-      # the primary number — those are the seats waiting on an organizer
-      # decision. The webhook inbox count is shown for legacy/orphan rows.
-      needs_review_invitations = @presenter.needs_review_count
-      needs_attention_count    = ActblueWebhookEvent.needs_attention.where(event: @event).count
+      # Unified needs-review count: every ActBlue webhook that couldn't be
+      # fully resolved (either the payload didn't map to an invitation, or
+      # the invitation it created is still flagged for organizer review).
+      # Shares the cached count with the unified partial below.
+      needs_attention_count = @presenter.needs_review_webhook_count
     %>
     <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
       <div class="stat-card">
@@ -64,13 +63,8 @@
       </div>
       <div class="stat-card">
         <div class="stat-label">Needs review</div>
-        <div class="stat-value <%= needs_review_invitations > 0 ? 'warning' : '' %>" style="font-size: 13px;">
-          <%= needs_review_invitations %> seat<%= 's' if needs_review_invitations != 1 %>
-          <% if needs_attention_count > 0 %>
-            <div class="text-xs text-muted" style="font-weight: normal;">
-              <%= link_to "#{needs_attention_count} webhook#{'s' if needs_attention_count != 1}", admin_actblue_webhook_events_path(filter: "needs_attention"), class: "link" %>
-            </div>
-          <% end %>
+        <div class="stat-value <%= needs_attention_count > 0 ? 'warning' : '' %>" style="font-size: 13px;">
+          <%= needs_attention_count %> webhook<%= 's' if needs_attention_count != 1 %>
         </div>
       </div>
       <div class="stat-card">
@@ -97,65 +91,8 @@
       </div>
     <% end %>
 
-    <%# ═══ Invitation-level review (primary, actionable) ═══ %>
-    <%= render "admin/events/review_list", event: @event, invitations: @presenter.review_invitations %>
-
-    <%# ═══ Raw ActBlue webhook inbox (audit log view) ═══ %>
-    <%
-      review_rows = ActblueWebhookEvent
-                      .needs_attention
-                      .where(event: @event)
-                      .recent
-                      .includes(:event_invitation)
-                      .limit(50)
-    %>
-    <% if review_rows.any? %>
-      <div class="card p-4 mb-4 border-l-4" style="border-left-color: var(--bridge, #B04A32);">
-        <div class="flex items-center justify-between mb-3">
-          <h2 class="text-sm font-semibold uppercase tracking-wide" style="color: var(--bridge, #B04A32);">
-            Needs review · <%= needs_attention_count %>
-          </h2>
-          <%= link_to "Open inbox →", admin_actblue_webhook_events_path(filter: "needs_attention"), class: "link text-xs" %>
-        </div>
-        <div class="overflow-x-auto">
-          <table class="w-full text-sm">
-            <thead>
-              <tr class="text-xs text-muted border-b border-fog-dark">
-                <th class="text-left px-2 py-1">Status</th>
-                <th class="text-left px-2 py-1">Donor</th>
-                <th class="text-left px-2 py-1">Amount</th>
-                <th class="text-left px-2 py-1">Received</th>
-                <th class="text-right px-2 py-1"></th>
-              </tr>
-            </thead>
-            <tbody>
-              <% review_rows.each do |row| %>
-                <tr class="border-b border-fog-light">
-                  <td class="px-2 py-1">
-                    <span class="px-2 py-0.5 rounded text-xs font-mono <%= status_badge_class(row.match_status) %>">
-                      <%= row.match_status %>
-                    </span>
-                  </td>
-                  <td class="px-2 py-1">
-                    <div class="font-medium"><%= row.donor_name.presence || "—" %></div>
-                    <div class="text-xs text-muted"><%= row.donor_email.presence || "—" %></div>
-                  </td>
-                  <td class="px-2 py-1 font-mono">
-                    <%= row.amount_cents ? number_to_currency(row.amount_cents / 100.0) : "—" %>
-                  </td>
-                  <td class="px-2 py-1 text-xs text-muted">
-                    <%= webhook_time_pt(row.received_at) %>
-                  </td>
-                  <td class="px-2 py-1 text-right">
-                    <%= link_to "View", admin_actblue_webhook_event_path(row), class: "link text-xs" %>
-                  </td>
-                </tr>
-              <% end %>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    <% end %>
+    <%# ═══ Unified Needs Review (webhook-driven, invitation actions inline) ═══ %>
+    <%= render "admin/events/needs_review", event: @event, presenter: @presenter %>
   <% end %>
 
   <%# ═══ Action Cards ═══ %>
@@ -243,12 +180,12 @@
 
   <%# ═══ Filter Tabs ═══ %>
   <div class="flex gap-1 flex-wrap mb-4">
-    <%= link_to "All", admin_event_path(@event), class: "btn #{params[:status].blank? ? 'btn-tab-active' : 'btn-tab'}" %>
-    <%= link_to "Not on List", admin_event_path(@event, status: "not_invited"), class: "btn #{params[:status] == 'not_invited' ? 'btn-tab-active' : 'btn-tab'}" %>
-    <%= link_to "Not Contacted", admin_event_path(@event, status: "not_contacted"), class: "btn #{params[:status] == 'not_contacted' ? 'btn-tab-active' : 'btn-tab'}" %>
-    <%= link_to "Awaiting Reply", admin_event_path(@event, status: "awaiting_reply"), class: "btn #{params[:status] == 'awaiting_reply' ? 'btn-tab-active' : 'btn-tab'}" %>
-    <%= link_to "Confirmed", admin_event_path(@event, status: "confirmed"), class: "btn #{params[:status] == 'confirmed' ? 'btn-tab-active' : 'btn-tab'}" %>
-    <%= link_to "Declined", admin_event_path(@event, status: "declined"), class: "btn #{params[:status] == 'declined' ? 'btn-tab-active' : 'btn-tab'}" %>
+    <%= link_to "All", admin_event_path(@event, status: "all"), class: "btn #{@active_filter == 'all' ? 'btn-tab-active' : 'btn-tab'}" %>
+    <%= link_to "Not on List", admin_event_path(@event, status: "not_invited"), class: "btn #{@active_filter == 'not_invited' ? 'btn-tab-active' : 'btn-tab'}" %>
+    <%= link_to "Not Contacted", admin_event_path(@event, status: "not_contacted"), class: "btn #{@active_filter == 'not_contacted' ? 'btn-tab-active' : 'btn-tab'}" %>
+    <%= link_to "Awaiting Reply", admin_event_path(@event, status: "awaiting_reply"), class: "btn #{@active_filter == 'awaiting_reply' ? 'btn-tab-active' : 'btn-tab'}" %>
+    <%= link_to "Confirmed", admin_event_path(@event, status: "confirmed"), class: "btn #{@active_filter == 'confirmed' ? 'btn-tab-active' : 'btn-tab'}" %>
+    <%= link_to "Declined", admin_event_path(@event, status: "declined"), class: "btn #{@active_filter == 'declined' ? 'btn-tab-active' : 'btn-tab'}" %>
   </div>
 
   <%# ═══ Members Table ═══ %>
@@ -284,7 +221,10 @@
             <tr>
               <td>
                 <%= link_to member.name || member.email_address, admin_user_path(member), class: "link" %>
-                <%= render "admin/events/member_pill", user: member %>
+                <%= render "admin/events/member_pill",
+                           user: member,
+                           review_reason: member.try(:invitation_review_reason),
+                           flagged: member.try(:invitation_needs_review) %>
                 <% if member.comments_require_approval %>
                   <span title="Beware: Known bad commenter" style="cursor: help;">&#9888;&#65039;</span>
                 <% end %>
@@ -374,35 +314,6 @@
       </table>
     </div>
 
-    <%# ═══ Non-member guests (confirmed attendees outside the membership list) ═══ %>
-    <% if @presenter.guest_attendees.any? %>
-      <div class="card p-4 mb-4">
-        <h2 class="text-sm font-semibold uppercase tracking-wide mb-2" style="color: var(--earth-mid, #4A4840);">
-          Additional attendees · <%= @presenter.guest_attendees.sum(&:seats) %> seat<%= "s" if @presenter.guest_attendees.sum(&:seats) != 1 %>
-        </h2>
-        <p class="text-xs text-muted mb-3">
-          Paid guests without an active membership. These come from ActBlue webhooks and are counted in the confirmed total.
-        </p>
-        <div class="space-y-2">
-          <% @presenter.guest_attendees.each do |inv| %>
-            <% u = inv.user %>
-            <div class="flex items-center justify-between gap-3 py-2 border-b border-fog-light last:border-b-0">
-              <div class="flex items-center gap-2 flex-wrap min-w-0">
-                <%= link_to (u.name.presence || u.email_address), admin_user_path(u), class: "link font-medium truncate" %>
-                <%= render "admin/events/member_pill", user: u %>
-                <% if inv.seats > 1 %>
-                  <span class="text-xs text-muted">· <%= inv.seats %> seats</span>
-                <% end %>
-                <% if inv.amount_cents %>
-                  <span class="text-xs text-muted font-mono">· <%= number_to_currency(inv.amount_cents / 100.0) %></span>
-                <% end %>
-              </div>
-              <div class="text-xs text-muted truncate"><%= u.email_address %></div>
-            </div>
-          <% end %>
-        </div>
-      </div>
-    <% end %>
 
     <%# Mobile Cards %>
     <div class="md:hidden card">
@@ -413,7 +324,10 @@
               <%= link_to admin_user_path(member), class: "link", style: "text-decoration: none;" do %>
                 <div class="font-medium text-primary">
                   <%= member.name || member.email_address %>
-                  <%= render "admin/events/member_pill", user: member %>
+                  <%= render "admin/events/member_pill",
+                             user: member,
+                             review_reason: member.try(:invitation_review_reason),
+                             flagged: member.try(:invitation_needs_review) %>
                   <% unless member.event_notifications %>
                     <span class="badge badge-neutral" title="Opted out">Opted Out</span>
                   <% end %>
