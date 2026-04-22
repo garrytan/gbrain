@@ -73,6 +73,7 @@ priv/
 
 - **[PLAN.md](PLAN.md)** — Full build plan, architecture decisions, phase order
 - **[docs/TESTING.md](docs/TESTING.md)** — Test strategy, contracts, when to write tests
+- **[docs/GIT.md](docs/GIT.md)** — Commit hygiene, Conventional Commits format, amend/revert policy
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System design, modules, data flow
 - **[docs/tenants/](docs/tenants/)** — Everything about tenants: data model + state machine ([README](docs/tenants/README.md)), upgrade machinery + volume safety ([upgrades.md](docs/tenants/upgrades.md)), multi-region target shape ([topology.md](docs/tenants/topology.md)), pages + git substrate + sharing ([pages.md](docs/tenants/pages.md)). Read the one you need for the task at hand.
 - **[docs/plans/](docs/plans/)** — Per-project scoping docs. One file per initiative, each describing what we're building, prerequisites, milestone breakdown with tests, open questions. Start here before building anything non-trivial — add a plan, get alignment, then execute.
@@ -129,34 +130,7 @@ Don't add toggles for things that should just be on. Don't add config files for 
 
 ### Git hygiene — one commit, one logical change
 
-Every commit must be cleanly revertable. That means a single commit does exactly one thing: a feature, a fix, a refactor, a doc update — not a mix. If the subject line needs "and" to describe the commit, split it.
-
-**Why this matters:** when something breaks in production, `git revert <sha>` has to undo the broken change without also undoing unrelated work that shipped alongside it. A commit that bundles a feature with a drive-by refactor can't be reverted cleanly — you get the bug back *and* you lose the refactor. Bundle commits make the audit trail lie.
-
-**Concretely:**
-- Unrelated changes in the working tree get separate commits. Use `git add -p` to stage by hunk.
-- A bug fix does not carry surrounding cleanup, rename, or formatting. Those are their own commits.
-- Tests ship with the code they test, in the same commit — they are part of the same logical change.
-- Never amend a commit that has been pushed. If you realize a pushed commit was wrong, make a new commit — the history matters.
-
-**Commit message format — [Conventional Commits](https://www.conventionalcommits.org/):**
-
-```
-type(scope): short subject under ~70 chars
-
-Optional body: *why*, not *what* — the diff shows what.
-```
-
-Types:
-- `feat` — new user-facing behavior
-- `fix` — bug fix
-- `refactor` — internal change, no behavior difference
-- `docs` — documentation only
-- `chore` — tooling, deps, config, repo maintenance
-- `test` — tests only (rare; usually bundled with `feat`/`fix`)
-- `perf` — performance change
-
-Scope is the part of the codebase touched — e.g., `brain-chat`, `runtime`, `credentials`, `provisioning`. Pick whatever a reader grepping the log would search for.
+Every commit must be cleanly revertable: one feature, one fix, one refactor — never a mix. Use [Conventional Commits](https://www.conventionalcommits.org/) format (`type(scope): subject`). See [docs/GIT.md](docs/GIT.md).
 
 ## Stack
 
