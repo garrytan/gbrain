@@ -1,0 +1,100 @@
+name: Nightly
+
+# Runs the test suite multiple times on main to surface flakes. Any failure
+# opens an issue tagged "flake" so an agent can pick it up. Never blocks
+# anything — this workflow only runs on the default branch, on a schedule.
+
+on:
+  schedule:
+    - cron: "17 7 * * *"  # 07:17 UTC daily
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  MIX_ENV: test
+  ELIXIR_VERSION: "1.19.5"
+  OTP_VERSION: "28.1"
+
+jobs:
+  flake-detect:
+    name: repeat tests to surface flakes
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGHOST: localhost
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
+      - run: mix deps.get
+      - run: mix compile
+      - name: run tests 10 times with fresh seeds
+        id: run
+        run: |
+          set +e
+          fail_log="$(mktemp)"
+          for i in $(seq 1 10); do
+            echo "::group::run $i"
+            # Fresh random seed each run so ordering-dependent flakes surface.
+            mix test 2>&1 | tee "run-$i.log"
+            rc=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            if [[ $rc -ne 0 ]]; then
+              echo "FLAKE on run $i (exit $rc)" >> "$fail_log"
+              # Grab failing test ids for the issue body.
+              grep -E "^\s+[0-9]+\) " "run-$i.log" | head -20 >> "$fail_log"
+              echo "---" >> "$fail_log"
+            fi
+          done
+          if [[ -s "$fail_log" ]]; then
+            {
+              echo 'body<<EOF'
+              cat "$fail_log"
+              echo EOF
+            } >> "$GITHUB_OUTPUT"
+            echo "flaked=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "flaked=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: open flake issue
+        if: steps.run.outputs.flaked == 'true'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const body = `Nightly flake detection run failed on main.\n\n\`\`\`\n${process.env.FLAKE_BODY}\n\`\`\`\n\nWorkflow: ${process.env.RUN_URL}`;
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `flake: nightly test run ${new Date().toISOString().slice(0,10)}`,
+              body,
+              labels: ['flake', 'ci']
+            });
+        env:
+          FLAKE_BODY: ${{ steps.run.outputs.body }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
