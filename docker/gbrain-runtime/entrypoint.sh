@@ -14,7 +14,7 @@ mkdir -p "$HOME/.gbrain"
 # supervisord.conf has an [include] directive pointing at this dir.
 mkdir -p "$HOME/supervisord.d"
 
-if [ ! -f "$HOME/.gbrain/brain.pglite" ]; then
+if [ ! -e "$HOME/.gbrain/brain.pglite" ]; then
   echo "[entrypoint] initializing brain (pglite) at $HOME/.gbrain/brain.pglite"
   gbrain init --pglite
 else
