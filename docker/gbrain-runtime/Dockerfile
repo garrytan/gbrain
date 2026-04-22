@@ -24,11 +24,7 @@ RUN git clone --depth 1 https://github.com/garrytan/gbrain.git /opt/gbrain \
 RUN printf '#!/usr/bin/env bash\nexec bun run /opt/gbrain/src/cli.ts "$@"\n' > /usr/local/bin/gbrain \
     && chmod +x /usr/local/bin/gbrain
 
-RUN git clone --depth 1 https://github.com/NousResearch/hermes-agent.git /opt/hermes \
-    && cd /opt/hermes \
-    && uv sync
-
-RUN mkdir -p /data && chown -R gbrain:gbrain /data /opt/gbrain /opt/hermes /home/gbrain
+RUN mkdir -p /data && chown -R gbrain:gbrain /data /opt/gbrain /home/gbrain
 
 # Pre-built email collector — the deterministic "code for data" layer the
 # email-to-brain recipe already calls for. See docker/gbrain-runtime/email-collector/README.md

@@ -17,8 +17,7 @@ We collect money, spin up a dedicated Fly Machine per customer, and make connect
 - **Oban** — provisioning, health checks, backups, Stripe reconciliation
 - **Stripe Checkout** (hosted) — subscription billing; webhook is source of truth
 - **Fly Machines + Fly Volumes** — one machine + one volume per tenant; runs the OpenClaw gateway (warm agent backend for chat) with gbrain reachable as an MCP tool, all under supervisord
-- **[OpenClaw](https://openclaw.ai)** (bundled inside tenant image) — Node.js, agent runtime that powers the LiveView chat. Runs as a warm WebSocket gateway under supervisord so chat requests avoid the ~8s per-turn cold start. Exposes gbrain to Claude via an MCP bridge configured at container boot.
-- **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** (also bundled, off by default) — MIT, Python, stays idle until the user connects a messaging channel (Telegram/Discord/WhatsApp/etc.); then `hermes gateway run` turns on to route those channels.
+- **[OpenClaw](https://openclaw.ai)** (bundled inside tenant image) — Node.js, agent runtime that powers the LiveView chat. Runs as a warm WebSocket gateway under supervisord so chat requests avoid the ~8s per-turn cold start. Exposes gbrain to Claude via an MCP bridge configured at container boot. `gbrain autopilot` runs alongside it for scheduled ingest + enrichment loops.
 - **Fly Volume Snapshots** — automatic daily backups, 60-day retention
 - **Anthropic API** — drives the setup chat (server-side, our key, prompt-cached)
 - **Ueberauth** — email/password + Google + Apple
@@ -57,16 +56,16 @@ Landing (ability gallery) → Pick an ability (e.g. "Keep notes on everyone you 
 
 Per tenant:
 - Subdomain: `{slug}.brain.<ourdomain>`
-- Fly Machine: shared-cpu-2x / **8GB** (gbrain + Bun + PGLite + Hermes agent + embedding work)
-- Fly Volume: 25GB at `/data` (holds PGLite DB + markdown brain repo + Hermes state)
+- Fly Machine: shared-cpu-2x / **8GB** (gbrain + Bun + PGLite + OpenClaw + embedding work)
+- Fly Volume: 25GB at `/data` (holds PGLite DB + markdown brain repo + openclaw state)
 - **Two processes on the machine:**
-  - `gbrain serve` — MCP HTTP server (external clients: Claude Desktop, Cursor, Windsurf connect here)
-  - `hermes` — autonomous agent (runs crons, handles webhooks, connects to local gbrain via MCP)
-- Supervised by `s6-overlay` (or `supervisord`) so both restart cleanly
+  - `openclaw gateway` — warm agent runtime for LiveView chat; spawns `gbrain serve` as an MCP subprocess on demand. External clients (Claude Desktop, Cursor, Windsurf) connect via the same gateway.
+  - `gbrain autopilot` — scheduled ingest + enrichment loops (email backfill, nightly enrichment, etc.)
+- Supervised by `supervisord` so both restart cleanly
 - Bearer token for MCP, generated via `gbrain` CLI on the machine
 - **Auto-stop when idle** (see Sleep strategy below) — biggest single cost lever
 
-**Why Hermes bundled:** gbrain's value prop includes autonomous operation — "wake up and the brain is smarter than when you went to bed." Without an agent running continuously, signal-detector doesn't fire, nightly briefings don't generate, enrichment doesn't happen. Claude Desktop / Cursor are reactive clients. Hermes is the autonomous driver. Chosen over OpenClaw/AlphaClaw because: simpler (single Python CLI vs multi-process stack), more mature (~90k stars, Nous Research), better security posture, smaller footprint, first-class MCP integration, and gbrain's lineage is OpenClaw → Hermes (Hermes ships `claw migrate` specifically).
+**Why OpenClaw:** gbrain's value prop includes autonomous operation — "wake up and the brain is smarter than when you went to bed." Without an agent running continuously, signal-detector doesn't fire, nightly briefings don't generate, enrichment doesn't happen. Claude Desktop / Cursor are reactive clients. OpenClaw is the autonomous driver: warm, always-on WebSocket gateway so chat has no cold start, `gbrain serve` spawned on demand as an MCP subprocess, and `gbrain autopilot` running alongside for scheduled ingest + enrichment.
 
 ---
 
@@ -78,7 +77,7 @@ Build order: value-creation first, monetization later. Get the product right bef
 
 ### Phase 1 — Phoenix + Docker adapter + end-to-end local provisioning
 
-The whole interesting problem is Phoenix orchestrating gbrain + Hermes. Fly is a known quantity; it's just HTTP calls swapped in for `docker` CLI calls. Build and validate everything locally with the Docker adapter. Fly comes later.
+The whole interesting problem is Phoenix orchestrating gbrain + OpenClaw. Fly is a known quantity; it's just HTTP calls swapped in for `docker` CLI calls. Build and validate everything locally with the Docker adapter. Fly comes later.
 
 **1a — Build the `gbrain-runtime` image (half day)**
 
@@ -96,22 +95,21 @@ RUN git clone https://github.com/garrytan/gbrain.git /opt/gbrain \
     && cd /opt/gbrain && git checkout <pinned-gbrain-ref> \
     && bun install && bun link
 
-RUN git clone https://github.com/NousResearch/hermes-agent.git /opt/hermes \
-    && cd /opt/hermes && git checkout <pinned-hermes-ref> \
-    && uv sync
+RUN git clone https://github.com/overtonxyz/openclaw.git /opt/openclaw \
+    && cd /opt/openclaw && git checkout <pinned-openclaw-ref> \
+    && bun install
 
 COPY supervisord.conf /etc/supervisor/conf.d/services.conf
 
 ENV GBRAIN_HOME=/data
-ENV HERMES_HOME=/data/hermes
 EXPOSE 8787
 
 ENTRYPOINT ["/usr/bin/supervisord", "-n", "-c", "/etc/supervisor/conf.d/services.conf"]
 ```
 
-`supervisord.conf` autostarts `openclaw gateway run` (warm, loopback-bound). OpenClaw spawns `gbrain serve` as an MCP subprocess on demand. Hermes's `gateway run` and `gbrain autopilot` are defined but `autostart=false` — they turn on only when the user configures a messaging channel or connects a repo. All processes log to stdout.
+`supervisord.conf` autostarts `openclaw gateway run` (warm, loopback-bound). OpenClaw spawns `gbrain serve` as an MCP subprocess on demand. `gbrain autopilot` runs alongside for scheduled ingest + enrichment. All processes log to stdout.
 
-Quick hand-validation: `docker run` the image with a named volume, confirm gbrain responds on :8787 and Hermes is alive. That's it — don't overthink this step.
+Quick hand-validation: `docker run` the image with a named volume, confirm gbrain responds on :8787 and the OpenClaw gateway is alive. That's it — don't overthink this step.
 
 **1b — Phoenix scaffold (half day)**
 
@@ -151,7 +149,7 @@ Adapter-agnostic orchestration:
 
 - Open `localhost:4000/admin/tenants` in your browser
 - Click "Create tenant" → type `test1` → hit go
-- Watch progress stream in live: "Creating volume... Starting machine... Waiting for gbrain... Running init... Configuring Hermes... Ready!"
+- Watch progress stream in live: "Creating volume... Starting machine... Waiting for gbrain... Running init... Configuring agent... Ready!"
 - See `test1` appear in the list with a "Running" badge and a `localhost:41287` link
 - Copy the generated MCP config JSON, paste into Claude Desktop → query the brain, it works
 - Hit "Stop" on `test1`, status flips. Hit "Start", it resumes. State persists.

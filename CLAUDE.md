@@ -2,7 +2,7 @@
 
 A Phoenix LiveView app that lets non-technical users run [gbrain](https://github.com/garrytan/gbrain) as a managed service. Pick an ability, connect the services it reads (Gmail, Slack, WhatsApp, Claude Desktop), then pay to spin up a brain — no terminal required.
 
-**Core thesis:** gbrain (and tools like it — Hermes, OpenClaw, etc.) are powerful but require a terminal and deep knowledge of what's even possible. We remove the terminal AND teach the user what they can do. DIY gbrain is free — the business is packaging powerful agent tech for people who don't know they can do any of this yet.
+**Core thesis:** gbrain (and tools like it — OpenClaw, etc.) are powerful but require a terminal and deep knowledge of what's even possible. We remove the terminal AND teach the user what they can do. DIY gbrain is free — the business is packaging powerful agent tech for people who don't know they can do any of this yet.
 
 ## The signup flow (read before touching onboarding)
 
@@ -32,7 +32,7 @@ Provision the Fly Machine + Volume, install the ability, connect the channels
 ## Product principles (read these before building anything user-facing)
 
 ### 1. Non-CLI first
-The target user never opens a terminal. Every feature the CLI exposes must have a web equivalent. Tenants run `gbrain autopilot` + `hermes gateway run` as daemons; the Phoenix UI drives everything else by `exec`ing into the container via `MachineAdapter.exec/2`. `gbrain serve` (stdio MCP) is a power-user feature, not the critical path.
+The target user never opens a terminal. Every feature the CLI exposes must have a web equivalent. Tenants run `openclaw gateway run` (warm chat + autopilot loops) as a daemon; the Phoenix UI drives everything else by `exec`ing into the container via `MachineAdapter.exec/2`. `gbrain serve` (stdio MCP) is a power-user feature, not the critical path.
 
 ### 2. Teach what's possible — don't just configure
 Most users have no idea what a "brain" can actually do for them. We tell them. Every connection is paired with **concrete, tangible outcomes** they can try immediately. Example: after connecting Gmail + Calendar, surface "your brain can now keep notes on every person you email — try it" with a one-click setup. The reveal — showing them something they didn't know was possible — is the "wow" moment that makes the product stick.
@@ -60,7 +60,7 @@ priv/
 └── brains/
     └── <brain-id>/
         ├── brain.md           # frontmatter (price, machine size, description) + marketing body
-        ├── Dockerfile         # the gbrain+Hermes+supervisord image for this tier
+        ├── Dockerfile         # the gbrain+openclaw+supervisord image for this tier
         └── supervisord.conf   # other per-tier artifacts as needed
 ```
 
