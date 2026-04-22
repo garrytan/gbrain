@@ -8,6 +8,7 @@ defmodule GStack.Tenants do
 
   alias GStack.Repo
   alias GStack.{Accounts, Channels}
+  alias GStack.Infra.{GBrain, MachineAdapter}
   alias GStack.Tenants.Tenant
 
   # ---------------------------------------------------------------------
@@ -88,6 +89,29 @@ defmodule GStack.Tenants do
     |> GStack.Workers.TeardownJob.new()
     |> Oban.insert()
   end
+
+  # ---------------------------------------------------------------------
+  # Machine ops — passthroughs to Infra so the web layer never touches
+  # MachineAdapter / GBrain directly.
+  # ---------------------------------------------------------------------
+
+  @doc "Start a tenant's machine. No-op if the tenant has no machine_id."
+  @spec start_machine(Tenant.t()) :: {:ok, map()} | {:error, term()} | :noop
+  def start_machine(%Tenant{machine_id: nil}), do: :noop
+  def start_machine(%Tenant{machine_id: id}), do: MachineAdapter.adapter().start_machine(id)
+
+  @doc "Stop a tenant's machine. No-op if the tenant has no machine_id."
+  @spec stop_machine(Tenant.t()) :: {:ok, map()} | {:error, term()} | :noop
+  def stop_machine(%Tenant{machine_id: nil}), do: :noop
+  def stop_machine(%Tenant{machine_id: id}), do: MachineAdapter.adapter().stop_machine(id)
+
+  @doc """
+  Ask a tenant's brain a question. Returns `{:ok, reply}` or `{:error, reason}`.
+  `{:error, :no_machine}` if the tenant isn't provisioned yet.
+  """
+  @spec ask_brain(Tenant.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def ask_brain(%Tenant{machine_id: nil}, _message), do: {:error, :no_machine}
+  def ask_brain(%Tenant{machine_id: id}, message), do: GBrain.ask(id, message)
 
   @spec start_provisioning(Tenant.t()) :: {:ok, Tenant.t()} | {:error, Ecto.Changeset.t()}
   def start_provisioning(%Tenant{} = tenant),

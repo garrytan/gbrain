@@ -11,7 +11,7 @@ defmodule GStackWeb.BrainLive do
 
   require Logger
 
-  alias GStack.{Abilities, Channels, Infra.GBrain, Tenants}
+  alias GStack.{Abilities, Channels, Tenants}
 
   @provision_steps [
     :creating_storage,
@@ -104,12 +104,11 @@ defmodule GStackWeb.BrainLive do
         [%{role: :user, text: text}, %{role: :brain, text: nil}]
 
     tenant_id = tenant.id
-    machine_id = tenant.machine_id
 
     task =
       Task.Supervisor.async_nolink(GStack.ChatTaskSupervisor, fn ->
         result =
-          case GBrain.ask(machine_id, text) do
+          case Tenants.ask_brain(tenant, text) do
             {:ok, reply} ->
               reply
 

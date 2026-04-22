@@ -37,22 +37,12 @@ defmodule GStackWeb.AdminTenantsLive do
   end
 
   def handle_event("start", %{"id" => id}, socket) do
-    tenant = Tenants.get!(id)
-
-    if tenant.machine_id do
-      _ = GStack.Infra.MachineAdapter.adapter().start_machine(tenant.machine_id)
-    end
-
+    _ = id |> Tenants.get!() |> Tenants.start_machine()
     {:noreply, load_tenants(socket)}
   end
 
   def handle_event("stop", %{"id" => id}, socket) do
-    tenant = Tenants.get!(id)
-
-    if tenant.machine_id do
-      _ = GStack.Infra.MachineAdapter.adapter().stop_machine(tenant.machine_id)
-    end
-
+    _ = id |> Tenants.get!() |> Tenants.stop_machine()
     {:noreply, load_tenants(socket)}
   end
 
