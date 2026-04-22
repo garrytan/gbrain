@@ -43,8 +43,15 @@ jobs:
           key: mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('**/mix.lock') }}
           restore-keys: |
             mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
-      - run: mix deps.get
+      - run: mix deps.get --check-locked
+      - run: mix deps.unlock --check-unused
       - run: mix compile --warnings-as-errors
+      # Ratchet on module cycles: gate against regression from the current
+      # count (16-long gstack_web router/controller loop + oban worker loop
+      # + user/oauth_identity schema pair — all structural Phoenix/Ecto/Oban
+      # patterns, not worth an untangling sprint). Raise the threshold only
+      # after intentionally adding a cycle; lower it when one is removed.
+      - run: mix xref graph --format cycles --fail-above 3
 
   test:
     name: test
