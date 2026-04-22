@@ -132,6 +132,21 @@ Don't add toggles for things that should just be on. Don't add config files for 
 
 Every commit must be cleanly revertable: one feature, one fix, one refactor — never a mix. Use [Conventional Commits](https://www.conventionalcommits.org/) format (`type(scope): subject`). See [docs/GIT.md](docs/GIT.md).
 
+### Migrations must be reversible — or explicitly marked irreversible
+
+Every migration's `down/0` must either undo the `up/0` cleanly, or raise `Ecto.MigrationError` with a message starting `"irreversible: …"` explaining why. CI runs `mix migrations.check` — applies every migration, rolls them all back, and fails if a rollback crashes with anything other than a deliberate `Ecto.MigrationError`.
+
+Default to reversible. The moment you reach for the irreversible escape hatch — typically dropping columns that hold data that can't be rebuilt — say so out loud in the `down/0`:
+
+```elixir
+def down do
+  raise Ecto.MigrationError,
+    message: "irreversible: dropped hermes_api_key and hermes_tenant_id, original tokens unrecoverable"
+end
+```
+
+This matters because rollback is the escape hatch when a deploy goes wrong. A migration that *silently* can't be reversed (broken `down/0`, forgotten `down/0`) hides that failure mode until you're at 3am trying to undo a bad deploy. Better to fail the build and surface it before merge.
+
 ## Architecture boundaries
 
 Module dependencies are enforced at compile time by the [`:boundary`](https://hex.pm/packages/boundary) library. `mix compile --warnings-as-errors` (a CI hard gate) fails the build if any module reaches across a boundary it isn't allowed to cross.
