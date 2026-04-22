@@ -10,6 +10,8 @@ defmodule GStackTest.OAuth.GoogleStub do
       GStackTest.OAuth.GoogleStub.stub_fetch_profile({:ok, %{sub: "s1", email: "a@example.com", name: "A", picture: nil}})
   """
 
+  use Boundary, check: [in: false, out: false]
+
   def stub_exchange_code(response), do: Process.put(:google_stub_exchange, response)
   def stub_fetch_profile(response), do: Process.put(:google_stub_profile, response)
 

@@ -15,6 +15,7 @@ defmodule GStack.DataCase do
   """
 
   use ExUnit.CaseTemplate
+  use Boundary, top_level?: true, check: [in: false, out: false]
 
   using do
     quote do
