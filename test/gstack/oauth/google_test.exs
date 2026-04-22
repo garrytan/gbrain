@@ -18,7 +18,7 @@ defmodule GStack.OAuth.GoogleTest do
     end
 
     # NOTE: the happy-path HTTP branch (calls Google's /token) is verified by:
-    #   1. GStack.Infra.GoogleTokensTest — exercises the full mint pipeline
+    #   1. GStack.OAuth.Google.TokensTest — exercises the full mint pipeline
     #      with an injected refresher, which proves the caller contract.
     #   2. The end-to-end backfill run documented in PR #15's screenshots —
     #      the Phoenix endpoint actually minted a live Google access_token

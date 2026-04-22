@@ -1,4 +1,4 @@
-defmodule GStack.Infra.GoogleTokens do
+defmodule GStack.OAuth.Google.Tokens do
   @moduledoc """
   Mints short-lived Google access tokens for tenant containers.
 
@@ -21,7 +21,8 @@ defmodule GStack.Infra.GoogleTokens do
   """
 
   require Logger
-  alias GStack.{Accounts, Audit, OAuth}
+  alias GStack.{Accounts, Audit}
+  alias GStack.OAuth.Google
 
   @type mint_result :: %{
           access_token: String.t(),
@@ -53,7 +54,7 @@ defmodule GStack.Infra.GoogleTokens do
 
   def mint(%{user_id: user_id} = tenant, account, opts)
       when is_binary(account) and account != "" do
-    refresher = Keyword.get(opts, :refresher, &OAuth.Google.refresh_access_token/1)
+    refresher = Keyword.get(opts, :refresher, &Google.refresh_access_token/1)
 
     case Accounts.get_oauth_identity(user_id, :google, account) do
       nil ->

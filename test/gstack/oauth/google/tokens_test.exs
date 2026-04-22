@@ -1,7 +1,7 @@
-defmodule GStack.Infra.GoogleTokensTest do
+defmodule GStack.OAuth.Google.TokensTest do
   use GStack.DataCase, async: true
 
-  alias GStack.Infra.GoogleTokens
+  alias GStack.OAuth.Google.Tokens, as: GoogleTokens
   import GStack.TestHelpers
 
   defp user_with_google(email) do

@@ -1,7 +1,7 @@
 defmodule GStack.Audit.TokenMintAudit do
   @moduledoc """
   Audit log for every Google access-token mint. Written from
-  `GStack.Infra.GoogleTokens.mint/3` on both success and failure so
+  `GStack.OAuth.Google.Tokens.mint/3` on both success and failure so
   operators can answer "what Gmail data did tenant X pull, and when?"
   during incident response.
   """

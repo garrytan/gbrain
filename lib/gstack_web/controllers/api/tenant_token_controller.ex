@@ -14,7 +14,7 @@ defmodule GStackWeb.API.TenantTokenController do
 
   use GStackWeb, :controller
 
-  alias GStack.Infra.GoogleTokens
+  alias GStack.OAuth.Google.Tokens, as: GoogleTokens
   alias GStack.RateLimit
 
   @mint_limit_per_minute 20
