@@ -60,8 +60,27 @@ allowlist_paths=(
   '\.github/scripts/secret-scan\.sh$'
 )
 
-# Build a single ERE filter for allowlisted paths.
+# Paths that must NEVER appear in the repo, regardless of content.
+# Defense in depth: a plaintext credentials file can slip past the
+# content scan when the diff doesn't capture a pattern-matched secret
+# in an added line (e.g. the secrets live in an untracked file that
+# gets accidentally staged). Fail on the filename alone.
+forbidden_paths=(
+  'config/credentials/[^/]*\.yml$'
+)
+
+# Build single ERE filters.
 allow_re="$(IFS='|'; echo "${allowlist_paths[*]}")"
+forbidden_re="$(IFS='|'; echo "${forbidden_paths[*]}")"
+
+check_forbidden() {
+  local file="$1"
+  if [[ -n "$forbidden_re" && "$file" =~ $forbidden_re ]]; then
+    echo "::error file=${file}::forbidden path — this file must not be committed (likely a plaintext credentials file)"
+    return 1
+  fi
+  return 0
+}
 
 echo "Secret scan mode: $mode"
 
@@ -79,6 +98,8 @@ if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]]; then
   while IFS= read -r line; do
     if [[ "$line" == diff\ --git* ]]; then
       current_file="$(printf '%s' "$line" | sed -E 's|^diff --git a/([^ ]+) b/.*|\1|')"
+      # Forbidden filename check fires once per file, up-front.
+      check_forbidden "$current_file" || hits=$((hits + 1))
       continue
     fi
     # Only inspect added lines ("+" but not the "+++" file header).
@@ -100,6 +121,7 @@ else
   # Full-tree scan (push to main). Walk all tracked files.
   while IFS= read -r file; do
     [[ -z "$file" ]] && continue
+    check_forbidden "$file" || { hits=$((hits + 1)); continue; }
     [[ -n "$allow_re" && "$file" =~ $allow_re ]] && continue
     [[ ! -f "$file" ]] && continue
     # Skip binaries.
