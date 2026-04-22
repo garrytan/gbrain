@@ -17,6 +17,13 @@ defmodule GStackWeb do
   those modules here.
   """
 
+  # Boundary: web depends on the contexts, not on Infra. Any controller
+  # or LiveView that reaches into `GStack.Infra.*` directly triggers a
+  # compile warning — flipped to an error in CI via `--warnings-as-errors`.
+  # `Endpoint` and `Telemetry` are exported so `GStack.Application` can
+  # start them in its supervision tree.
+  use Boundary, deps: [GStack], exports: [Endpoint, Telemetry]
+
   def static_paths, do: ~w(assets fonts images favicon.ico robots.txt)
 
   def router do

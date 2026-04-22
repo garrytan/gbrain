@@ -6,4 +6,27 @@ defmodule GStack do
   Contexts are also responsible for managing your data, regardless
   if it comes from the database, an external API or others.
   """
+
+  # Boundary: the contexts. GStackWeb gets access to these; anything not
+  # in `exports` can't be used from outside. GStack.Infra is a nested
+  # child boundary so web cannot reach into it directly.
+  use Boundary,
+    deps: [],
+    exports: [
+      Abilities,
+      Accounts,
+      Audit,
+      Brains,
+      Channels,
+      Content,
+      Credentials,
+      RateLimit,
+      Repo,
+      Tenants,
+      Tenants.Tenant,
+      Vault,
+      Billing.Stripe,
+      OAuth.Google,
+      OAuth.Google.Tokens
+    ]
 end

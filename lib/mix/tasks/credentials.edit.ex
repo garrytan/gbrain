@@ -17,6 +17,7 @@ defmodule Mix.Tasks.Credentials.Edit do
       collisions on the staging path.
   """
   use Mix.Task
+  use Boundary, top_level?: true, deps: [GStack]
 
   alias GStack.Credentials
 

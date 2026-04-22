@@ -132,6 +132,40 @@ Don't add toggles for things that should just be on. Don't add config files for 
 
 Every commit must be cleanly revertable: one feature, one fix, one refactor — never a mix. Use [Conventional Commits](https://www.conventionalcommits.org/) format (`type(scope): subject`). See [docs/GIT.md](docs/GIT.md).
 
+## Architecture boundaries
+
+Module dependencies are enforced at compile time by the [`:boundary`](https://hex.pm/packages/boundary) library. `mix compile --warnings-as-errors` (a CI hard gate) fails the build if any module reaches across a boundary it isn't allowed to cross.
+
+The layering:
+
+```
+GStackWeb  ──→  GStack  ──→  GStack.Infra
+ (web)         (contexts)    (external systems)
+```
+
+Rules:
+
+- **Web never touches Infra.** Controllers and LiveViews import from `GStack.*` contexts (`Tenants`, `Accounts`, `Billing`, …). They never call `GStack.Infra.MachineAdapter`, `GStack.Infra.GBrain`, etc. directly.
+- **Infra never calls back into contexts.** `Infra.*` is leaf-level — it talks to Fly, Docker, Google, and returns plain data. If `Infra` code needs something from a context, it's a smell: the call probably belongs in the context, wrapping an Infra primitive.
+- **Only `exports:` in a boundary declaration are reachable from outside.** Internal helper modules under `GStack.*` or `GStack.Infra.*` stay private by default. Adding a new public context module = add it to the `exports:` list in `lib/gstack.ex`.
+
+### When you see a boundary warning
+
+`forbidden reference to GStack.Infra.Foo` from a web module means: **don't widen the boundary — add a passthrough**. The pattern:
+
+1. The web layer needed to do something (start a machine, ask the brain, …).
+2. That operation belongs in a context — usually `Tenants`, because it acts on a tenant.
+3. Add a thin function on `Tenants` that takes a `%Tenant{}` and calls the Infra adapter.
+4. Update the caller to use `Tenants.the_new_function(tenant)`.
+
+Example — `Tenants.start_machine/1`, `Tenants.stop_machine/1`, `Tenants.ask_brain/2` all exist for this reason: they wrap `MachineAdapter` / `GBrain` calls so LiveViews don't have to know those modules exist.
+
+**Don't** "fix" a boundary warning by adding the Infra module to `exports:`. The warning is the rule working. Write the passthrough.
+
+### The point
+
+Agents (and humans) editing the web layer can't accidentally bypass tenant lifecycle invariants, audit logging, or rate limiting by calling an adapter directly. Every operation on tenant-owned infrastructure routes through a context function that can enforce those invariants in one place.
+
 ## Stack
 
 Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background jobs), Fly Machines API (tenant compute), Stripe Checkout (billing), Tailwind CSS.
