@@ -321,26 +321,31 @@ defmodule GStackWeb.BrainLive do
             </div>
           <% else %>
             <div :for={{msg, i} <- Enum.with_index(@messages)} id={"msg-#{i}"} class={"chat-msg chat-msg-#{msg.role}"}>
-              <%= if msg.text do %>
-                <div class={"chat-bubble chat-bubble-#{msg.role}"}>{msg.text}</div>
-              <% else %>
-                <div class="chat-bubble chat-bubble-brain">
-                  <span class="thinking-dots">
-                    <span>·</span><span>·</span><span>·</span>
-                  </span>
-                  <%= if @sending_slow? do %>
-                    <div class="text-xs text-base-content/40 mt-2">
-                      Thinking — this usually takes 10–15 seconds.
-                    </div>
-                    <button
-                      type="button"
-                      phx-click="cancel_message"
-                      class="text-xs text-base-content/60 hover:text-base-content mt-1 underline"
-                    >
-                      Cancel
-                    </button>
-                  <% end %>
-                </div>
+              <%= cond do %>
+                <% is_nil(msg.text) -> %>
+                  <div class="chat-bubble chat-bubble-brain chat-bubble-thinking">
+                    <span class="thinking-dots" aria-label="Thinking">
+                      <span></span><span></span><span></span>
+                    </span>
+                    <%= if @sending_slow? do %>
+                      <div class="text-xs text-base-content/40 mt-2">
+                        Thinking — this usually takes 10–15 seconds.
+                      </div>
+                      <button
+                        type="button"
+                        phx-click="cancel_message"
+                        class="text-xs text-base-content/60 hover:text-base-content mt-1 underline"
+                      >
+                        Cancel
+                      </button>
+                    <% end %>
+                  </div>
+                <% msg.role == :brain -> %>
+                  <div class="chat-bubble chat-bubble-brain chat-prose">
+                    {raw(render_markdown(msg.text))}
+                  </div>
+                <% true -> %>
+                  <div class={"chat-bubble chat-bubble-#{msg.role}"}>{msg.text}</div>
               <% end %>
             </div>
           <% end %>
@@ -405,4 +410,21 @@ defmodule GStackWeb.BrainLive do
 
   defp step_label(:activating_ability, %{ability: %{title: title}}), do: "Starting #{title}"
   defp step_label(:activating_ability, _), do: "Activating ability"
+
+  # ── Markdown rendering for brain replies ─────────────────────────
+
+  # Agent output is LLM-generated — treat it as untrusted and strip
+  # any raw HTML tags the model might have emitted. `escape: true`
+  # tells Earmark to HTML-encode instead of passing through.
+  @doc false
+  def render_markdown(nil), do: ""
+
+  def render_markdown(text) when is_binary(text) do
+    # smartypants: false — keep literal apostrophes/quotes from LLM output
+    # intact instead of auto-curling them into Unicode smart quotes.
+    case Earmark.as_html(text, compact_output: true, escape: true, smartypants: false) do
+      {:ok, html, _} -> html
+      {:error, html, _} -> html
+    end
+  end
 end

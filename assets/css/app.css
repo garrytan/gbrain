@@ -510,25 +510,77 @@ body > * { position: relative; z-index: 2; }
 .chat-bubble {
   max-width: 80%;
   padding: 0.625rem 0.875rem;
-  border-radius: 0.75rem;
+  border-radius: 1.25rem;
   font-size: 0.9375rem;
   line-height: 1.55;
-  white-space: pre-wrap;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .chat-bubble-user {
   background: var(--color-primary);
   color: var(--color-primary-content);
-  border-bottom-right-radius: 0.25rem;
+  white-space: pre-wrap;
 }
 
 .chat-bubble-brain {
-  background: color-mix(in oklch, var(--color-base-content) 8%, transparent);
+  background: color-mix(in oklch, var(--color-base-content) 7%, transparent);
   color: var(--color-base-content);
-  border-bottom-left-radius: 0.25rem;
-  font-family: var(--font-display);
-  font-variation-settings: "opsz" 14, "SOFT" 0, "WONK" 0;
+}
+
+.chat-bubble-thinking {
+  padding: 0.75rem 1rem;
+}
+
+/* Typography for rendered-markdown brain replies. Keeps the bubble
+   tight: first/last children never add outside margins. */
+.chat-prose > :first-child { margin-top: 0; }
+.chat-prose > :last-child { margin-bottom: 0; }
+.chat-prose p { margin: 0.5em 0; }
+.chat-prose ul,
+.chat-prose ol { margin: 0.5em 0; padding-left: 1.25rem; }
+.chat-prose li { margin: 0.15em 0; }
+.chat-prose ul { list-style: disc; }
+.chat-prose ol { list-style: decimal; }
+.chat-prose a {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.chat-prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.875em;
+  padding: 0.1em 0.35em;
+  border-radius: 0.35em;
+  background: color-mix(in oklch, var(--color-base-content) 10%, transparent);
+}
+.chat-prose pre {
+  margin: 0.5em 0;
+  padding: 0.75em 0.9em;
+  border-radius: 0.5em;
+  background: color-mix(in oklch, var(--color-base-content) 10%, transparent);
+  overflow-x: auto;
+  font-size: 0.875em;
+}
+.chat-prose pre code {
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+}
+.chat-prose strong { font-weight: 600; }
+.chat-prose em { font-style: italic; }
+.chat-prose h1,
+.chat-prose h2,
+.chat-prose h3 {
+  font-weight: 600;
+  margin: 0.6em 0 0.3em;
+  font-size: 1em;
+}
+.chat-prose blockquote {
+  margin: 0.5em 0;
+  padding-left: 0.75em;
+  border-left: 2px solid color-mix(in oklch, var(--color-base-content) 20%, transparent);
+  color: color-mix(in oklch, var(--color-base-content) 70%, transparent);
 }
 
 .chat-input-bar {
@@ -576,21 +628,33 @@ body > * { position: relative; z-index: 2; }
   cursor: not-allowed;
 }
 
-/* Thinking dots animation */
+/* Thinking dots animation — CSS-drawn so we don't depend on the
+   display font having middle-dot glyphs. */
 @keyframes thinking {
-  0%, 80%, 100% { opacity: 0.2; }
-  40% { opacity: 1; }
+  0%, 80%, 100% { opacity: 0.25; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-2px); }
 }
 
-.thinking-dots span {
+.thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 0;
+}
+
+.thinking-dots > span {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.4;
   animation: thinking 1.4s infinite ease-in-out;
-  font-size: 1.5rem;
-  letter-spacing: 0.15em;
 }
 
-.thinking-dots span:nth-child(1) { animation-delay: 0s; }
-.thinking-dots span:nth-child(2) { animation-delay: 0.2s; }
-.thinking-dots span:nth-child(3) { animation-delay: 0.4s; }
+.thinking-dots > span:nth-child(1) { animation-delay: 0s; }
+.thinking-dots > span:nth-child(2) { animation-delay: 0.2s; }
+.thinking-dots > span:nth-child(3) { animation-delay: 0.4s; }
 
 /* Input that feels like writing in a book */
 .input-editorial {

@@ -285,6 +285,35 @@ defmodule GStackWeb.BrainLiveTest do
     end)
   end
 
+  test "brain replies render markdown as HTML", %{conn: conn} do
+    reply = "Here's a list:\n\n- **one**\n- two\n\nAnd `inline code`."
+
+    with_chat_adapter({:ok, reply}, fn ->
+      {:ok, view, _} = live_chat(conn)
+
+      view |> form("form", %{"message" => "give me a list"}) |> render_submit()
+
+      html = await_render(view, "<strong>one</strong>")
+      assert html =~ "<ul>"
+      assert html =~ "<li><strong>one</strong></li>"
+      assert html =~ ~r|<code[^>]*>inline code</code>|
+      # Raw markdown source should not leak through.
+      refute html =~ "**one**"
+    end)
+  end
+
+  test "brain reply markdown escapes raw HTML the model might emit", %{conn: conn} do
+    with_chat_adapter({:ok, "Run <script>alert('xss')</script> now"}, fn ->
+      {:ok, view, _} = live_chat(conn)
+
+      view |> form("form", %{"message" => "inject"}) |> render_submit()
+
+      html = await_render(view, "alert")
+      refute html =~ "<script>alert"
+      assert html =~ "&lt;script&gt;"
+    end)
+  end
+
   test "a task crash ({:DOWN, ref, ...}) renders the fallback message", %{conn: conn} do
     with_chat_adapter(:hang, fn ->
       {:ok, view, _} = live_chat(conn)
