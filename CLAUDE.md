@@ -74,6 +74,8 @@ priv/
 - **[PLAN.md](PLAN.md)** — Full build plan, architecture decisions, phase order
 - **[docs/TESTING.md](docs/TESTING.md)** — Test strategy, contracts, when to write tests
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System design, modules, data flow
+- **[docs/tenants/](docs/tenants/)** — Everything about tenants: data model + state machine ([README](docs/tenants/README.md)), upgrade machinery + volume safety ([upgrades.md](docs/tenants/upgrades.md)), multi-region target shape ([topology.md](docs/tenants/topology.md)), pages + git substrate + sharing ([pages.md](docs/tenants/pages.md)). Read the one you need for the task at hand.
+- **[docs/plans/](docs/plans/)** — Per-project scoping docs. One file per initiative, each describing what we're building, prerequisites, milestone breakdown with tests, open questions. Start here before building anything non-trivial — add a plan, get alignment, then execute.
 
 ## Quick start
 

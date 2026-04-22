@@ -1,5 +1,7 @@
 # Architecture
 
+Everything specific to tenants — data model, state machine, upgrades, scaling topology — lives under [tenants/](tenants/). Start at [tenants/README.md](tenants/README.md).
+
 ## Terminology
 
 | Term | Meaning |
