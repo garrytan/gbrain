@@ -127,6 +127,37 @@ Don't add infrastructure users have to install, configure, or manage. If a featu
 
 Don't add toggles for things that should just be on. Don't add config files for things that have sensible defaults.
 
+### Git hygiene — one commit, one logical change
+
+Every commit must be cleanly revertable. That means a single commit does exactly one thing: a feature, a fix, a refactor, a doc update — not a mix. If the subject line needs "and" to describe the commit, split it.
+
+**Why this matters:** when something breaks in production, `git revert <sha>` has to undo the broken change without also undoing unrelated work that shipped alongside it. A commit that bundles a feature with a drive-by refactor can't be reverted cleanly — you get the bug back *and* you lose the refactor. Bundle commits make the audit trail lie.
+
+**Concretely:**
+- Unrelated changes in the working tree get separate commits. Use `git add -p` to stage by hunk.
+- A bug fix does not carry surrounding cleanup, rename, or formatting. Those are their own commits.
+- Tests ship with the code they test, in the same commit — they are part of the same logical change.
+- Never amend a commit that has been pushed. If you realize a pushed commit was wrong, make a new commit — the history matters.
+
+**Commit message format — [Conventional Commits](https://www.conventionalcommits.org/):**
+
+```
+type(scope): short subject under ~70 chars
+
+Optional body: *why*, not *what* — the diff shows what.
+```
+
+Types:
+- `feat` — new user-facing behavior
+- `fix` — bug fix
+- `refactor` — internal change, no behavior difference
+- `docs` — documentation only
+- `chore` — tooling, deps, config, repo maintenance
+- `test` — tests only (rare; usually bundled with `feat`/`fix`)
+- `perf` — performance change
+
+Scope is the part of the codebase touched — e.g., `brain-chat`, `runtime`, `credentials`, `provisioning`. Pick whatever a reader grepping the log would search for.
+
 ## Stack
 
 Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background jobs), Fly Machines API (tenant compute), Stripe Checkout (billing), Tailwind CSS.
