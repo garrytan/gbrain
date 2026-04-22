@@ -1,0 +1,358 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+  checks: write
+
+env:
+  MIX_ENV: test
+  ELIXIR_VERSION: "1.19.5"
+  OTP_VERSION: "28.1"
+
+jobs:
+  # ────────────────────────────────────────────────────────────
+  # Hard gates — must pass. See docs/GIT.md for the policy:
+  # only compile errors, failing tests, and leaked secrets block.
+  # ────────────────────────────────────────────────────────────
+
+  compile:
+    name: compile (warnings-as-errors)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
+      - run: mix deps.get
+      - run: mix compile --warnings-as-errors
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    needs: compile
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGHOST: localhost
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
+      - run: mix deps.get
+      - run: mix coveralls.json --slowest 10 2>&1 | tee test-output.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-artifacts
+          path: |
+            cover/excoveralls.json
+            test-output.log
+          retention-days: 7
+
+  secret-scan:
+    name: secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: .github/scripts/secret-scan.sh
+
+  # ────────────────────────────────────────────────────────────
+  # Autofix — never blocks. Pushes a bot commit to the PR branch
+  # if formatting drifts. Only runs on PRs from within the repo
+  # (not forks, where the token can't push back).
+  # ────────────────────────────────────────────────────────────
+
+  format-autofix:
+    name: autofix (mix format)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
+      - run: mix deps.get
+      - run: mix format
+      - name: commit formatting fixes
+        run: |
+          if ! git diff --quiet; then
+            git config user.name "gstack-bot"
+            git config user.email "gstack-bot@users.noreply.github.com"
+            git add -u
+            git commit -m "chore(autofix): mix format"
+            git push
+          fi
+
+  # ────────────────────────────────────────────────────────────
+  # Reports — never block. Findings land as PR comments, inline
+  # review annotations, or GitHub Code Scanning entries. An agent
+  # reads these and cleans them up in follow-up commits.
+  # ────────────────────────────────────────────────────────────
+
+  sobelow:
+    name: sobelow (security scan)
+    runs-on: ubuntu-latest
+    needs: compile
+    continue-on-error: true
+    permissions:
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
+      - run: mix deps.get
+      - run: mix sobelow --format sarif > sobelow.sarif || true
+      - uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: sobelow.sarif
+          category: sobelow
+
+  credo:
+    name: credo (linter)
+    runs-on: ubuntu-latest
+    needs: compile
+    continue-on-error: true
+    permissions:
+      pull-requests: write
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
+      - run: mix deps.get
+      - uses: reviewdog/action-setup@v1
+      - name: credo via reviewdog
+        env:
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mix credo --format=flycheck | \
+            reviewdog -f=flycheck -name=credo -reporter=github-pr-review -level=info -filter-mode=added || true
+
+  dialyzer:
+    name: dialyzer (type check)
+    runs-on: ubuntu-latest
+    needs: compile
+    continue-on-error: true
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
+      - uses: actions/cache@v4
+        with:
+          path: priv/plts
+          key: plt-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            plt-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
+      - run: mix deps.get
+      - run: mkdir -p priv/plts
+      - run: mix dialyzer --format short 2>&1 | tee dialyzer.txt || true
+      - name: post PR comment
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let body = '';
+            try {
+              const raw = fs.readFileSync('dialyzer.txt', 'utf8').trim();
+              const clean = raw.replace(/\x1b\[[0-9;]*m/g, '');
+              const truncated = clean.length > 55000 ? clean.slice(0, 55000) + '\n... (truncated) ...' : clean;
+              body = '## Dialyzer\n\n<details><summary>Report</summary>\n\n```\n' + (truncated || 'No findings.') + '\n```\n\n</details>';
+            } catch (e) {
+              body = '## Dialyzer\n\n_run failed — see workflow logs_';
+            }
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body
+            });
+
+  audit:
+    name: dep audit (mix_audit)
+    runs-on: ubuntu-latest
+    needs: compile
+    continue-on-error: true
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
+      - run: mix deps.get
+      - run: mix deps.audit --format json > audit.json || true
+      - name: post PR comment
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let body = '## Dep audit\n\n';
+            try {
+              const data = JSON.parse(fs.readFileSync('audit.json', 'utf8'));
+              const vulns = data.vulnerabilities || [];
+              if (vulns.length === 0) {
+                body += '_No known vulnerabilities._';
+              } else {
+                body += vulns.map(v => {
+                  const a = v.advisory || {};
+                  return `- **${v.package}** ${v.version} — ${a.title || a.id || 'vulnerability'}`;
+                }).join('\n');
+              }
+            } catch (e) {
+              body += '_audit output unparseable — see workflow logs_';
+            }
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body
+            });
+
+  test-reports:
+    name: test reports (coverage + slowest)
+    runs-on: ubuntu-latest
+    needs: test
+    continue-on-error: true
+    if: github.event_name == 'pull_request'
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: test-artifacts
+      - name: post PR comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let cov = '_(no coverage data)_';
+            try {
+              const data = JSON.parse(fs.readFileSync('cover/excoveralls.json', 'utf8'));
+              const files = data.source_files || [];
+              let total = 0, covered = 0;
+              for (const f of files) {
+                for (const n of f.coverage || []) {
+                  if (n === null) continue;
+                  total += 1;
+                  if (n > 0) covered += 1;
+                }
+              }
+              const pct = total ? ((covered * 100) / total).toFixed(2) : '0.00';
+              cov = `**${pct}%** — ${covered}/${total} relevant lines`;
+            } catch (e) {}
+
+            let slow = '';
+            try {
+              const log = fs.readFileSync('test-output.log', 'utf8').replace(/\x1b\[[0-9;]*m/g, '');
+              const m = log.match(/Top \d+ slowest[\s\S]*?(?=\n\nFinished in|\nRandomized|$)/);
+              if (m) slow = '\n\n### Slowest tests\n\n```\n' + m[0].trim() + '\n```';
+            } catch (e) {}
+
+            const body = '## Test reports\n\n### Coverage\n\n' + cov + slow;
+            await github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body
+            });
