@@ -81,6 +81,31 @@ The encrypted `prod.yml.enc` ships inside the release via a `:steps` callback
 in `mix.exs`. At boot, `config/runtime.exs` calls `GStack.Credentials.load/1`
 to decrypt it.
 
+## Guardrails
+
+This project ships with a deliberate stack of CI guardrails — compile-time
+boundary checks, test coverage, secret scanning, migration-reversibility
+verification, dependency auditing, and more. The philosophy is **hard gates
+only for things that would break prod or leak secrets; everything else is a
+non-blocking report**. The full inventory lives in
+[CLAUDE.md → Guardrails](CLAUDE.md#guardrails).
+
+### Asking the agent about them
+
+The rails are designed to be agent-friendly: CLAUDE.md explains what each one
+does, *why* it exists, and what the standard fix is when it fires. When you
+work on this repo with Claude Code (or any agent that reads `CLAUDE.md`), you
+can ask things like:
+
+- *"What guardrails does this project have?"* — agent summarizes the table.
+- *"Why did `mix compile` reject my change with a `forbidden reference` warning?"* — agent explains the boundary rule and points at the standard fix (add a passthrough on the context module, don't widen `exports:`).
+- *"How do I mark a migration as irreversible?"* — agent points at the `Ecto.MigrationError` convention.
+- *"What does the secret scanner look for?"* — agent reads `.github/scripts/secret-scan.sh` and explains the patterns and allowlist.
+- *"Why is the `test` job red but `sobelow` green?"* — agent explains the hard-gate / report-tier split.
+
+The agent will read `CLAUDE.md`, the workflow files in `.github/workflows/`,
+and any referenced scripts to give a focused answer instead of guessing.
+
 ## Stack
 
 Elixir / Phoenix LiveView, Postgres, Oban, Fly Machines, Stripe, Tailwind CSS.

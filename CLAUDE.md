@@ -181,6 +181,58 @@ Example — `Tenants.start_machine/1`, `Tenants.stop_machine/1`, `Tenants.ask_br
 
 Agents (and humans) editing the web layer can't accidentally bypass tenant lifecycle invariants, audit logging, or rate limiting by calling an adapter directly. Every operation on tenant-owned infrastructure routes through a context function that can enforce those invariants in one place.
 
+## Guardrails
+
+This project is set up with a deliberate stack of guardrails — compile-time checks and CI jobs that catch real bugs before they ship. The philosophy: **hard gates only for things that would break prod or leak secrets; everything else is a non-blocking report**. Full config in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
+### Hard gates (blocking — failure = red build)
+
+| Gate | What it catches | Where |
+|------|-----------------|-------|
+| `mix compile --warnings-as-errors` | Unused vars, undefined references, `:boundary` violations, deprecation warnings | [ci.yml](.github/workflows/ci.yml) `compile` job |
+| `mix deps.get --check-locked` + `mix deps.unlock --check-unused` | `mix.lock` out of sync, orphaned entries in lockfile | `compile` job |
+| `mix xref graph --format cycles --fail-above 3` | New module-level dependency cycles | `compile` job — ratcheted at 3 (structural Phoenix/Oban/Ecto patterns) |
+| `mix test` (full suite, real Postgres) | Failing tests, coverage reports | `test` job |
+| `.github/scripts/secret-scan.sh` | AWS/GitHub/Google/Slack/Stripe/OpenAI/Anthropic keys, private keys, JWTs — scans diff on PRs, full tree on push to `main` | `secret-scan` job |
+| `mix migrations.check` | Migrations with broken `down/0` — see ["Migrations must be reversible"](#migrations-must-be-reversible--or-explicitly-marked-irreversible) above | `migrations` job |
+
+### Autofix tier (never blocks)
+
+| Check | Behavior |
+|-------|----------|
+| `mix format` | Bot pushes `chore(autofix): mix format` commit back to the PR branch if formatting drifts. Only runs on in-repo PRs (not forks — token can't push). |
+
+### Report tier (never blocks — findings appear as PR comments, inline review annotations, or GitHub Code Scanning)
+
+| Report | Where the findings land |
+|--------|------------------------|
+| Credo (style/consistency lint) | Inline PR review comments via reviewdog |
+| Sobelow (Phoenix security scanner) | GitHub Code Scanning alerts (SARIF) |
+| Dialyzer (type check) | PR comment with collapsible report |
+| mix_audit (dep CVE check) | PR comment listing known vulnerabilities |
+| Coverage + slowest tests | PR comment (via ExCoveralls) |
+
+### Nightly
+
+| Job | Purpose |
+|-----|---------|
+| `mix test` × 10 with random seeds | Detects flaky tests. Opens a `flake`/`ci`-tagged GitHub issue on any failure. See [.github/workflows/nightly.yml](.github/workflows/nightly.yml). |
+
+### How the guardrails map to the code rules above
+
+- **Tests required** → enforced by the `test` job (all PRs run the full suite)
+- **Architecture boundaries** → enforced by `:boundary` during `mix compile`
+- **Migration reversibility** → enforced by `mix migrations.check`
+- **Git hygiene** → not automated; reviewed at PR time per [docs/GIT.md](docs/GIT.md)
+- **Code style** → non-blocking (credo + format autofix) so style nits don't stall real work
+
+### When a guardrail fires
+
+- **Compile error / boundary warning**: the message names the file, line, and specific rule. Don't widen `exports:` to silence it — see ["When you see a boundary warning"](#when-you-see-a-boundary-warning).
+- **Migration rollback fails in CI**: either fix the `down/0`, or if the migration is genuinely one-way, `raise Ecto.MigrationError` with `"irreversible: …"`.
+- **Secret-scan hit**: remove the secret, rotate it, and if it's a false positive add the pattern to the scanner's allowlist (`.github/scripts/secret-scan.sh`).
+- **Credo / Sobelow / Dialyzer / audit**: non-blocking. Address in a follow-up commit if the finding is real; ignore if false positive.
+
 ## Stack
 
 Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background jobs), Fly Machines API (tenant compute), Stripe Checkout (billing), Tailwind CSS.
