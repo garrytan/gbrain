@@ -2594,6 +2594,7 @@ CREATE TABLE public.users (
     country character varying DEFAULT 'US'::character varying,
     county character varying,
     created_at timestamp(6) without time zone NOT NULL,
+    data_sharing_opt_out jsonb,
     date_of_birth date,
     discovered_at timestamp(6) without time zone,
     discovered_via character varying,
@@ -7236,5 +7237,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260421172620')
 ,('20260422100000')
 ,('20260422110000')
+,('20260422173810')
 ;
 

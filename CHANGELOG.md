@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.31.1.0] - 2026-04-23
+
+### Added
+- **`users.data_sharing_opt_out` JSONB column** — durable ledger for CCPA-style opt-outs from the three data-sharing practices disclosed in the privacy policy: Advertising Partners (§D), Sale of Personal Information (§E), and Partners/Causes with Similar Viewpoints (§C.7). Shape: `{requested_at, source, categories, verbatim}`. `nil` = no opt-out on file. Valid category keys live in `User::DATA_SHARING_OPT_OUT_CATEGORIES`. Seeds Andrew King's opt-out (user_id=3256, emailed info@ on 2026-04-22) inline in the migration via raw SQL so the record survives future changes to the `User` model. Migration `down` raises `IrreversibleMigration` to protect the legal paper trail.
+- **`User#data_sharing_opt_out?` / `User#opted_out_of_data_sharing_category?(key)`** helpers plus full test coverage (nil/empty-hash/symbol-vs-string/unknown-key edge cases). Not wired into any sharing pipeline yet because we don't currently share data with any of the three third-party categories — the column is a ledger, and the helpers are ready for the day a sharing pipeline is added.
+
 ## [1.31.0.0] - 2026-04-22
 
 ### Added

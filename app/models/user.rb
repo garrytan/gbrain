@@ -54,6 +54,13 @@ class User < ApplicationRecord
   # press_outlet: Text. Publication or outlet name (e.g. "SF Chronicle", "KQED").
   # press_role: Text. Role at the outlet (e.g. "Reporter", "Editor").
   # phone_number: String. Write-once (setter silently ignores if already set).
+  # data_sharing_opt_out: JSONB, nullable. Records CCPA-style opt-outs from the
+  #   three sharing practices in app/views/pages/privacy.html.erb (C.7 similar-
+  #   viewpoint partners, D advertising partners, E sale of personal info).
+  #   Shape: {requested_at, source, categories: [String], verbatim}. Valid
+  #   category keys are defined in DATA_SHARING_OPT_OUT_CATEGORIES — treat that
+  #   constant as the source of truth. nil = no opt-out on file.
+  #   Use #data_sharing_opt_out? and #opted_out_of_data_sharing_category?(key).
   #
   # == Quirks ==
   # - verified? delegates to membership&.active? — there is NO boolean on users
@@ -74,6 +81,14 @@ class User < ApplicationRecord
   GARRY_TAN_EMAIL = "garry@garryslist.org".freeze
   EMAIL_FREQUENCIES = %w[off daily weekly].freeze
   DEFAULT_EMAIL_FREQUENCY = "daily".freeze
+
+  # Data-sharing opt-out categories. Mirror the three named sections of
+  # app/views/pages/privacy.html.erb that invite users to email info@ to opt out.
+  DATA_SHARING_OPT_OUT_CATEGORIES = %w[
+    advertising_partners
+    sale_of_personal_info
+    similar_viewpoint_partners
+  ].freeze
 
   has_secure_password validations: false
   has_one_attached :avatar
@@ -140,6 +155,14 @@ class User < ApplicationRecord
   # Phone number is write-once — only set if currently blank
   def phone_number=(value)
     super if phone_number.blank? && value.present?
+  end
+
+  def data_sharing_opt_out?
+    data_sharing_opt_out.present?
+  end
+
+  def opted_out_of_data_sharing_category?(category)
+    Array(data_sharing_opt_out&.dig("categories")).include?(category.to_s)
   end
 
   validates :email_address, presence: true, uniqueness: true, format: { with: URI::MailTo::EMAIL_REGEXP }
