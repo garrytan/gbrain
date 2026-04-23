@@ -104,6 +104,7 @@ class AccountMergeService
     { model: "Session",         fk: :impersonating_user_id },
     { model: "SpamTest",        fk: :triggered_by_id },
     { model: "UserEmail",       fk: :edited_by_id },
+    { model: "UserEmail",       fk: :sent_by_id },
     { model: "Investigation",   fk: :created_by_id },
     { model: "User",            fk: :merged_into_id },
     { model: "UserDeletion",    fk: :deleted_by_id },

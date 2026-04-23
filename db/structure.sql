@@ -2480,6 +2480,7 @@ CREATE TABLE public.user_emails (
     reply_token character varying,
     retry_count integer DEFAULT 0 NOT NULL,
     sent_at timestamp(6) without time zone,
+    sent_by_id bigint,
     sent_message_id character varying,
     status character varying DEFAULT 'pending'::character varying NOT NULL,
     updated_at timestamp(6) without time zone NOT NULL,
@@ -4980,6 +4981,10 @@ CREATE INDEX index_user_emails_on_reminder_for_email_id ON public.user_emails US
 
 CREATE UNIQUE INDEX index_user_emails_on_reply_token ON public.user_emails USING btree (reply_token) WHERE (reply_token IS NOT NULL);
 
+-- Name: index_user_emails_on_sent_by_id; Type: INDEX
+
+CREATE INDEX index_user_emails_on_sent_by_id ON public.user_emails USING btree (sent_by_id);
+
 -- Name: index_user_emails_on_sent_message_id; Type: INDEX
 
 CREATE INDEX index_user_emails_on_sent_message_id ON public.user_emails USING btree (sent_message_id) WHERE (sent_message_id IS NOT NULL);
@@ -6047,6 +6052,11 @@ ALTER TABLE ONLY public.sessions
 
 ALTER TABLE ONLY public.sessions
     ADD CONSTRAINT fk_rails_7771cddb5b FOREIGN KEY (impersonating_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+-- Name: user_emails fk_rails_09afe22b4d; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.user_emails
+    ADD CONSTRAINT fk_rails_09afe22b4d FOREIGN KEY (sent_by_id) REFERENCES public.users(id);
 
 -- Name: user_emails fk_rails_782cfed63c; Type: FK CONSTRAINT
 
@@ -7244,5 +7254,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260422110000')
 ,('20260422120000')
 ,('20260422173810')
+,('20260423103000')
 ;
 

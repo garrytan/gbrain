@@ -161,6 +161,20 @@ class Admin::MembershipsController < Admin::BaseController
     outreach_email = outreach_emails.first
     conversation_thread = membership.conversation_thread if membership.outreach_conversation_id.present?
 
+    # Preview-time signoff resolution: for drafts not yet sent, resolve {{signoff}}
+    # in the body using the viewing admin's name so each admin sees their own signature
+    # in the editor (keyed on current_user, not persisted). Send/queue actions persist
+    # the resolved value to final_body. Once sent_by is set, show the body as it was
+    # actually sent (don't re-resolve).
+    resolve_preview = ->(email) {
+      return email.body if email.sent_by.present? || email.final_body.present?
+      UserEmail.resolve_signoff_in(email.body, current_user.name)
+    }
+    resolve_generated = ->(email) {
+      return email.generated_body if email.sent_by.present? || email.final_body.present?
+      UserEmail.resolve_signoff_in(email.generated_body, current_user.name)
+    }
+
     render json: serialize_for_review(membership, welcome_email, delivery_events, address_bounces).merge(
       outreach: {
         step: membership.outreach_step,
@@ -174,9 +188,9 @@ class Admin::MembershipsController < Admin::BaseController
           step: outreach_email.outreach_step,
           status: outreach_email.status,
           subject: outreach_email.subject,
-          body: outreach_email.body,
+          body: resolve_preview.call(outreach_email),
           generated_subject: outreach_email.generated_subject,
-          generated_body: outreach_email.generated_body,
+          generated_body: resolve_generated.call(outreach_email),
           metadata: outreach_email.try(:metadata) || {}
         } : nil,
         drafts: outreach_emails.map { |e|
@@ -185,9 +199,9 @@ class Admin::MembershipsController < Admin::BaseController
             step: e.outreach_step,
             status: e.status,
             subject: e.subject,
-            body: e.body,
+            body: resolve_preview.call(e),
             generated_subject: e.generated_subject,
-            generated_body: e.generated_body,
+            generated_body: resolve_generated.call(e),
             final_subject: e.final_subject,
             final_body: e.final_body,
             sent_at: e.sent_at&.iso8601,
@@ -662,11 +676,21 @@ class Admin::MembershipsController < Admin::BaseController
       return
     end
 
-    # Save edits if provided
+    # Save edits if provided. If admin didn't edit, resolve the {{signoff}}
+    # placeholder using the sending admin's name so recipients see the real
+    # sender's sign-off (not a stale template token).
     if params[:final_body].present?
       email.update!(final_subject: params[:final_subject], final_body: params[:final_body])
       email.compute_diff! if email.respond_to?(:compute_diff!)
+    elsif email.final_body.blank?
+      email.update!(
+        final_subject: email.generated_subject,
+        final_body: UserEmail.resolve_signoff_in(email.generated_body, current_user.name)
+      )
+      email.compute_diff! if email.respond_to?(:compute_diff!)
     end
+
+    email.update!(sent_by_id: current_user.id) if email.sent_by_id.nil?
 
     OutreachStepService.approve_and_queue!(email)
 
@@ -694,7 +718,8 @@ class Admin::MembershipsController < Admin::BaseController
       return
     end
 
-    # Save edits if provided
+    # Save edits if provided. Otherwise resolve the {{signoff}} placeholder so
+    # recipients see the real sender's sign-off (not a stale template token).
     if params[:final_body].present?
       email.update!(final_subject: params[:final_subject], final_body: params[:final_body])
       email.compute_diff! if email.respond_to?(:compute_diff!)
@@ -704,8 +729,9 @@ class Admin::MembershipsController < Admin::BaseController
     email.update!(
       status: "approved",
       approved_at: Time.current,
+      sent_by_id: email.sent_by_id || current_user.id,
       final_subject: email.final_subject || email.generated_subject,
-      final_body: email.final_body || email.generated_body
+      final_body: email.final_body || UserEmail.resolve_signoff_in(email.generated_body, current_user.name)
     )
 
     # Update outreach step on membership

@@ -1725,11 +1725,11 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_equal generating.id, generating.conversation_id
   end
 
-  test "send_outreach sends generated email" do
+  test "send_outreach sends generated email and resolves {{signoff}} with sender name" do
     FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
     email = UserEmail.create!(
       user: @user, email_type: "outreach", outreach_step: "step_1",
-      status: "generated", generated_subject: "Hey", generated_body: "What issues matter?\n\n-Garry",
+      status: "generated", generated_subject: "Hey", generated_body: "What issues matter?\n{{signoff}}",
       generated_at: Time.current
     )
 
@@ -1739,6 +1739,10 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     email.reload
     assert_equal "approved", email.status
+    assert_equal @admin.id, email.sent_by_id
+    # {{signoff}} resolved to admin's full name + Garryslist.org at send time.
+    # admin_user fixture has name "Admin User" — unified format: -<full name>\nGarryslist.org.
+    assert_equal "What issues matter?\n-Admin User\nGarryslist.org", email.final_body
     @membership.reload
     assert_equal "step_1", @membership.outreach_step
   end
@@ -1870,10 +1874,10 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
   # queue_outreach
   # ============================================
 
-  test "queue_outreach marks generated email as approved without sending" do
+  test "queue_outreach marks generated email as approved and resolves {{signoff}} with sending admin's full name" do
     email = UserEmail.create!(
       user: @user, email_type: "outreach", outreach_step: "step_1",
-      status: "generated", generated_subject: "Hey", generated_body: "What issues matter?\n\n-Garry",
+      status: "generated", generated_subject: "Hey", generated_body: "What issues matter? {{signoff}}",
       generated_at: Time.current
     )
 
@@ -1888,10 +1892,35 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "approved", email.status
     assert_not_nil email.approved_at
     assert_equal "Hey", email.final_subject
-    assert_equal "What issues matter?\n\n-Garry", email.final_body
+    # {{signoff}} resolved: admin_user ("Admin User", not Garry) → full name + Garryslist.org.
+    assert_equal "What issues matter? -Admin User\nGarryslist.org", email.final_body
+    assert_equal @admin.id, email.sent_by_id
 
     @membership.reload
     assert_equal "step_1", @membership.outreach_step
+  end
+
+  test "queue_outreach resolves {{signoff}} to just -Garry when sender is Garry" do
+    garry_email = "garry-test-#{SecureRandom.hex(4)}@garryslist.org"
+    garry = User.create!(
+      name: "Garry Tan", email_address: garry_email, canonical_email: garry_email,
+      password_digest: BCrypt::Password.create("password"), admin: true, accepted_tos_at: Time.current
+    )
+    sign_in_as(garry)
+
+    email = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "generated", generated_subject: "Hey", generated_body: "What issues matter? {{signoff}}",
+      generated_at: Time.current
+    )
+
+    post queue_outreach_admin_membership_path(@membership), params: { outreach_email_id: email.id }, as: :json
+    assert_response :success
+
+    email.reload
+    # Garry's sign-off stays terse: just "-Garry", no org line.
+    assert_equal "What issues matter? -Garry", email.final_body
+    assert_equal garry.id, email.sent_by_id
   end
 
   test "queue_outreach rejects non-generated email" do

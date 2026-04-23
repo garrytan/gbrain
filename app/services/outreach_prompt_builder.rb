@@ -136,11 +136,11 @@ class OutreachPromptBuilder
       "[Name], saw you just signed up. [SHORT fragment referencing their profile, max 8 words.
        Like 'Building ADUs in Oakland, wild.' or 'Community dev in Oakland, love it.']
       [One direct question, max 15 words] #{example_usage_instruction}
-      -g"
+      {{signoff}}"
 
       CRITICAL RULES:
-      - NO BLANK LINES. Write it as one continuous block, then "-g" on the next line.
-        Like a phone email, not a formatted letter.
+      - NO BLANK LINES before the sign-off. Write it as one continuous block, then
+        {{signoff}} on its own line. Like a phone email, not a formatted letter.
       - The profile reference must be a SHORT FRAGMENT. Not a thesis. Not an analysis.
         Think "ADUs in Oakland, wild." NOT "I noticed you're working on affordable
         housing solutions in the Oakland community." The second one sounds like AI.
@@ -149,7 +149,9 @@ class OutreachPromptBuilder
       - ONE question only. Short and direct. No setup paragraph before the question.
       - Ask about ONE of these:
       #{question_fields_description}
-      - Sign off is "-g". Not "-Garry". Not "Founder".
+      - Sign off: end with the literal text {{signoff}} on its own line. It will be
+        replaced with the sending admin's name. Do NOT write "-g", "-Garry", or any
+        other sign-off yourself.
       - The email's only job is to get a reply.
     SECTION
   end
@@ -175,7 +177,7 @@ class OutreachPromptBuilder
       "[Brief acknowledgment, max 5 words. Like 'Love it.' or 'That's awesome.']
       [Redirect if off-topic: 'For Garry's List though, I want to know —']
       [#{num_questions > 1 ? "2-3 direct questions" : "One direct question"}, max 15 words each]
-      -g"
+      {{signoff}}"
 
       CRITICAL RULES:
       - If they went off-topic (startup talk, tech, personal stuff), acknowledge in max 5 words
@@ -217,9 +219,9 @@ class OutreachPromptBuilder
          - Weekly email with local civic news and analysis
          - Community of engaged civic participants
       3. Specific comment about what makes them a good fit (from conversation or screening)
-      4. Sign off:
-         -g
-         Founder, garryslist.org
+      4. Sign off: end the email with the literal text {{signoff}} on its own line.
+         It will be replaced with the sending admin's name at send time.
+         Do NOT write "-g" or a name yourself.
     SECTION
   end
 
@@ -235,7 +237,7 @@ class OutreachPromptBuilder
       **Content**:
       1. "Hey [name], thanks for your interest in Garry's List."
       2. "It's not a fit right now."
-      3. Sign off as -g
+      3. End with {{signoff}} on its own line (replaced with sender's name at send time).
 
       Do NOT explain why. Do NOT apologize at length. Do NOT offer alternatives.
     SECTION
@@ -254,7 +256,7 @@ class OutreachPromptBuilder
       1. **Answer their specific question first** — don't skip what they asked about
       2. Acknowledge any info they shared
       3. Keep the conversation going naturally
-      4. Sign off as -g
+      4. End with {{signoff}} on its own line (replaced with sender's name at send time).
 
       IMPORTANT: If they asked a question, answer it directly and concretely.
       Don't deflect or only ask questions back. Give them real information first.
@@ -423,7 +425,7 @@ class OutreachPromptBuilder
             },
             body: {
               type: "string",
-              description: "The email body. 40-60 words max. Plain text. Must end with -g sign-off."
+              description: "The email body. 40-60 words max. Plain text. Must end with the literal text {{signoff}} on its own line (replaced with sender's name at send time)."
             }
           },
           required: ["subject", "body"]
@@ -463,7 +465,7 @@ class OutreachPromptBuilder
             },
             body: {
               type: "string",
-              description: "The email body. 40-60 words max for step emails. Plain text. Must end with -g sign-off."
+              description: "The email body. 40-60 words max for step emails. Plain text. Must end with the literal text {{signoff}} on its own line (replaced with sender's name at send time)."
             }
           },
           required: ["body"]

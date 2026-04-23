@@ -515,7 +515,7 @@ bin/rails channels:backfill_users
 # Scrape avatars from social connections for users without avatars
 bin/rails avatars:scrape
 
-# Backfill funnel snapshots (visitors/signups/applications per day from Ahoy + DB)
+# Backfill funnel snapshots (visitors/signups/applications per day from PostHog + DB)
 bin/rails funnel:backfill           # last 90 days (default)
 bin/rails "funnel:backfill[180]"    # custom range
 
@@ -585,6 +585,26 @@ bin/rails welcome:regenerate
 - `welcome:regenerate` — After changing the welcome prompt (regenerates all unsent emails)
 
 **Logs:** `log/welcome_generate.log`, `log/welcome_regenerate.log`
+
+### Backfill stuck v2 applicants (outreach + welcome)
+
+For v2 (conversational onboarding) applicants left stranded by a SolidQueue blip during a submission spike — both the missing-outreach-draft case and the welcome-stuck-in-generating case. Mirrors the admin "Batch Generate" button but adds safety rails: preserves admin-cancelled drafts, replays missing screenings, isolates per-record failures, and caps total job count by default.
+
+```bash
+# Dry-run (default) — lists who would be processed, enqueues nothing
+bin/rails applicants:generate_missing_outreach
+
+# Actually enqueue (capped at 50 jobs by default; logs to log/applicants_generate_missing_outreach.log)
+EXECUTE=1 bin/rails applicants:generate_missing_outreach
+
+# Raise the cap or bypass entirely
+MAX_BATCH=100 EXECUTE=1 bin/rails applicants:generate_missing_outreach
+FORCE=1 EXECUTE=1 bin/rails applicants:generate_missing_outreach
+```
+
+**Behavior:**
+1. **Outreach phase** — for each v2 applied membership with no `outreach_conversation_id` and no non-cancelled step_1 outreach draft, enqueues `OutreachEmailGenerationJob` (and `ApplicantScreeningJob` if the user lacks a screening). Drafts then appear in the admin Membership Reviewer for manual review and send.
+2. **Welcome phase** — for each v2 applied user whose `welcome` UserEmail is stuck in `generating`, re-enqueues `WelcomeEmailGenerationJob`. The job's `find_or_create_email` reuses the existing row, so the stuck record is not destroyed. Important: `WelcomeMailJob` (`app/jobs/welcome_mail_job.rb:8`) refuses to send anything not in `approved`/`sending`, so a stuck `generating` row blocks the admin "Approve" action from firing the welcome email — fixing both phases together is required to actually approve these applicants.
 
 ### Admin UI
 
@@ -944,26 +964,15 @@ bin/rails db:reset                   # Drop, create, migrate, seed
 Automated daily backups to S3 with smart retention (7 daily, 3 weekly, 12 monthly).
 
 ```bash
-bin/rails db:backup:create           # Create full backup and upload to S3
-bin/rails db:backup:create_lite      # Create lite backup (excludes heavy-table data) and upload to S3
-bin/rails db:backup:list             # List backups with retention status (shows both full and lite)
-bin/rails db:backup:restore[file]    # Download and restore full backup (prompts for confirmation)
-bin/rails db:backup:restore_lite[file,dev]  # Restore lite backup — ~15× faster, preferred for local dev
-CONFIRM_RESTORE=1 bin/rails "db:backup:restore_lite[latest,dev]" 2>&1  # Non-interactive lite restore
-CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]" 2>&1      # Non-interactive full restore
+bin/rails db:backup:create           # Create backup and upload to S3
+bin/rails db:backup:list             # List backups with retention status
+bin/rails db:backup:restore[file]    # Download and restore (prompts for confirmation)
+CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]" 2>&1  # Non-interactive restore of latest prod backup
 bin/rails db:backup:rotate           # Apply retention policy manually
 bin/rails db:backup:cron             # Create + rotate (what the scheduled job runs)
 bin/rails db:backup:cache:list       # Show locally cached backup files
 bin/rails db:backup:cache:clear      # Delete all cached backups
 ```
-
-**Lite vs full — which to use:**
-- **Lite (preferred for local dev):** ~130 MB vs ~1.85 GB. Downloads and restores in a fraction of the time. Schema is identical to full; only *data* from heavy tables is excluded — `user_emails`, `email_events`, `posts`, `user_memories`, `content_sources`, `article_crawls`, `article_analyses`, `content_bundle_items`, `tweet_links`, `link_clicks`, `user_replies`, `video_gens`, `post_versions`, `article_entity_mentions`, `article_figure_mentions`, `email_attachments`, `follow_ups`, `highlight_sets`, plus a few entirely-excluded tables (`content_chunks`, `x_posts`, `processing_runs`, `ingest_logs`, `x_account_newsrooms`). Everything event/invitation/webhook/user/membership-related is intact. Use lite for 95% of local validation work.
-- **Full:** needed only when you specifically need to exercise the excluded-data paths (generated email history, post archive, RAG chunks, analytics). Costs ~10 minutes of download + restore that lite doesn't.
-
-**⚠️ structure.sql landmine after a lite restore:** the entirely-excluded tables (`content_chunks`, `x_posts`, `processing_runs`, `ingest_logs`, `x_account_newsrooms`) are absent from your dev DB after a lite restore. `bin/rails db:migrate` regenerates `structure.sql` from whatever tables currently exist, so running it on a lite-restored DB and committing the result will silently drop those tables from schema, breaking CI (every test shard fails with `relation "content_chunks" does not exist`). Before committing structure.sql, run `git diff db/structure.sql` — if you see `CREATE TABLE` lines being removed, revert with `git checkout origin/main -- db/structure.sql` and hand-apply only the columns/indexes/schema_migrations rows your migration actually introduced. This bit us in PR #922.
-
-Both are stored under `s3://garryslist-prod/db_backups/dev-lite/` and `.../dev/`. Lite is created daily by the same `DbBackupJob`.
 
 **Storage:** `s3://garryslist-prod/db_backups/dev/` or `db_backups/prod/`
 
@@ -975,10 +984,9 @@ Both are stored under `s3://garryslist-prod/db_backups/dev-lite/` and `.../dev/`
 
 **Restore examples:**
 ```bash
-bin/rails db:backup:list                                                   # Find the backup (shows both lite and full)
-CONFIRM_RESTORE=1 bin/rails "db:backup:restore_lite[latest,dev]" 2>&1      # PREFERRED for local validation — ~15× faster
-bin/rails db:backup:restore[2026-01-31-a3f2x.sql]                         # Restore specific full backup (interactive)
-CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]" 2>&1          # Full prod backup (non-interactive)
+bin/rails db:backup:list                                              # Find the backup
+bin/rails db:backup:restore[2026-01-31-a3f2x.sql]                    # Restore specific backup (interactive)
+CONFIRM_RESTORE=1 bin/rails "db:backup:restore[latest,prod]" 2>&1    # Load latest prod backup (non-interactive)
 ```
 
 ### Staging DB Restore (Fly Managed Postgres)

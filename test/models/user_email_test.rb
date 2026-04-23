@@ -28,8 +28,8 @@ class UserEmailTest < ActiveSupport::TestCase
 
   # ─── Signoff resolution ──────────────────────────────────────
 
-  test "resolve_signoff replaces placeholder with admin first name" do
-    admin = users(:admin_user)
+  test "resolve_signoff replaces placeholder with full name + Garryslist.org for non-Garry admins" do
+    admin = users(:admin_user) # name: "Admin User"
     email = UserEmail.create!(
       user: users(:verified_user),
       email_type: "response",
@@ -38,10 +38,10 @@ class UserEmailTest < ActiveSupport::TestCase
     )
 
     result = email.resolve_signoff(admin)
-    assert_equal "Great question about housing.\n\n-#{admin.first_name}", result
+    assert_equal "Great question about housing.\n\n-Admin User\nGarryslist.org", result
   end
 
-  test "resolve_signoff falls back to Garry when no admin" do
+  test "resolve_signoff falls back to -Garry when no admin" do
     email = UserEmail.create!(
       user: users(:verified_user),
       email_type: "response",
@@ -51,6 +51,19 @@ class UserEmailTest < ActiveSupport::TestCase
 
     result = email.resolve_signoff
     assert_equal "Hello!\n\n-Garry", result
+  end
+
+  test "resolve_signoff keeps Garry's sign-off short (-Garry, no org line)" do
+    garry = User.new(name: "Garry Tan")
+    email = UserEmail.create!(
+      user: users(:verified_user),
+      email_type: "response",
+      status: "generated",
+      generated_body: "Hi.\n\n{{signoff}}"
+    )
+
+    result = email.resolve_signoff(garry)
+    assert_equal "Hi.\n\n-Garry", result
   end
 
   test "resolve_signoff is a no-op when no placeholder in body" do
@@ -77,7 +90,7 @@ class UserEmailTest < ActiveSupport::TestCase
     email.resolve_signoff!(admin)
     email.reload
 
-    assert_equal "Great question.\n\n-#{admin.first_name}", email.final_body
+    assert_equal "Great question.\n\n-Admin User\nGarryslist.org", email.final_body
   end
 
   test "resolve_signoff! preserves generated_body unchanged" do
@@ -95,9 +108,14 @@ class UserEmailTest < ActiveSupport::TestCase
     assert_equal "Great question.\n\n{{signoff}}", email.generated_body
   end
 
-  test "resolve_signoff_in class method works standalone" do
-    result = UserEmail.resolve_signoff_in("Hello {{signoff}}", "Forrest")
-    assert_equal "Hello -Forrest", result
+  test "resolve_signoff_in class method — non-Garry gets full name + org line" do
+    result = UserEmail.resolve_signoff_in("Hello {{signoff}}", "Forrest Meyer")
+    assert_equal "Hello -Forrest Meyer\nGarryslist.org", result
+  end
+
+  test "resolve_signoff_in class method — Garry gets short form" do
+    result = UserEmail.resolve_signoff_in("Hello {{signoff}}", "Garry Tan")
+    assert_equal "Hello -Garry", result
   end
 
   # ─── derived_mailer_class ──────────────────────────────────

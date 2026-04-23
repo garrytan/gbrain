@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.31.3.0] - 2026-04-23
+
+### Added
+- **`applicants:generate_missing_outreach` rake task** — two-phase recovery for v2 applicants stranded by the 2026-04-11 SolidQueue blip. Phase 1: finds v2 applied memberships with no step_1 outreach draft, enqueues `OutreachEmailGenerationJob` + `ApplicantScreeningJob` (when screening is missing). Phase 2: re-enqueues `WelcomeEmailGenerationJob` for users whose welcome row is stuck in `generating` — required because `WelcomeMailJob` gates sends on `approved`/`sending`, so a frozen `generating` row blocks admin Approve from delivering the welcome. Hardened: preserves admin-cancelled drafts as terminal (never overridden), `MAX_BATCH=50` cap covering union of both phases (`FORCE=1` to bypass), per-record begin/rescue, structured log file per `docs/BATCH_PROCESSING.md`. Documented in `MAINTENANCE.md`. 18 tests.
+- **`sent_by_id` on `user_emails`** — attribution for who actually sent each outreach, independent of who generated the draft.
+
+### Changed
+- **Unified outreach + response signoff on `{{signoff}}` placeholder.** Two parallel systems existed: response mailer (LLM writes `{{signoff}}` → `-Jamison`) and outreach mailer (LLM writes `-g` → regex swap). Now one path: LLM always writes `{{signoff}}`; `UserEmail.resolve_signoff_in` produces `-Garry` when sender is Garry (short form) or `-{full name}\nGarryslist.org` for everyone else. Outreach prompt (9 places) converted to the placeholder; the standalone swapper service deleted. `UserMailer#outreach` resolves at send time using `sent_by` (parallel to how `#response` uses `edited_by`). Response emails signed by non-Garry admins now show `-Jamison Mercurio / Garryslist.org` instead of the previous `-Jamison`.
+- **Outreach From display name follows `sent_by`** — previously hardcoded "Garry Tan" regardless of sender. Now reflects the actual sender (`"Jamison Mercurio <garry@…>"`). `local_part` stays `garry` so deliverability rides the warmed mailbox (SPF/DKIM/DMARC unchanged). Reply-To is still the reply-token address, so unified-inbox webhook routing is unaffected.
+
+### Fixed
+- **Desktop v2 membership reviewer rendered outreach text in the welcome pane.** Shared `editSubject`/`editBody` state populated from the active tab bled into the side-by-side welcome editor, so the right pane showed outreach copy and any keystroke saved to the outreach endpoint. Desktop v2 right pane now has its own `welcomeEditSubject`/`welcomeEditBody` state populated from `welcome_email` independently of `activeOutreachTab`, plus its own autosave writing to `save_welcome_edits.json`. Mobile tab-based flow and v1 path untouched. Regression test added.
+- **Outreach eval `reply_applicant_question` was silently broken on main** — production `Membership#conversation_thread` uses symbol keys (`{type:, body:, ...}`) but eval fixtures load from YAML as string keys. `OutreachPromptBuilder` reads `msg[:body]` (symbol), so fixture inbound messages rendered as `nil` → the LLM saw an empty thread and replied "looks like your email came through blank" to every fixture-driven reply test. Eval-infrastructure bug only — production was never affected. Fixed by `deep_symbolize_keys` on fixture load. Outreach suite now 6/6 pass (was 5/6).
+
 ## [1.31.2.0] - 2026-04-23
 
 ### Removed

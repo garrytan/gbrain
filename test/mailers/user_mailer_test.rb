@@ -223,7 +223,7 @@ class UserMailerTest < ActionMailer::TestCase
     mail = UserMailer.response(response)
     body_text = mail.text_part.body.to_s
     refute_includes body_text, "{{signoff}}"
-    assert_includes body_text, "-#{admin.first_name}"
+    assert_includes body_text, "-#{admin.name}"
   end
 
   test "mailer passes through already-resolved signoff unchanged" do
@@ -231,7 +231,7 @@ class UserMailerTest < ActionMailer::TestCase
     response = UserEmail.create!(
       user: @user, email_type: "response", status: "approved",
       generated_body: "Draft.\n\n{{signoff}}",
-      final_body: "Final.\n\n-#{admin.first_name}",
+      final_body: "Final.\n\n-#{admin.name}",
       in_response_to_reply: @reply,
       conversation_id: @thread_root.id,
       edited_by: admin
@@ -239,7 +239,7 @@ class UserMailerTest < ActionMailer::TestCase
 
     mail = UserMailer.response(response)
     body_text = mail.text_part.body.to_s
-    assert_includes body_text, "-#{admin.first_name}"
+    assert_includes body_text, "-#{admin.name}"
     refute_includes body_text, "{{signoff}}"
   end
 
@@ -313,10 +313,29 @@ class UserMailerTest < ActionMailer::TestCase
 
     mail = UserMailer.outreach(outreach)
     assert_equal [@user.email_address], mail.to
+    # No sent_by set → falls back to "Garry Tan" display name.
     assert_equal "Garry Tan <garry@mail.localhost>", mail[:from].to_s
     assert_equal "Hey - saw your profile", mail.subject
     assert_includes mail.text_part.body.to_s, "What issues matter to you?"
     assert_includes mail.html_part.body.to_s, "What issues matter to you?"
+  end
+
+  test "outreach From display name reflects sent_by admin, keeps warmed garry@ local-part" do
+    admin_email = "jamison-test-#{SecureRandom.hex(4)}@garryslist.org"
+    admin = User.create!(
+      name: "Jamison Mercurio", email_address: admin_email, canonical_email: admin_email,
+      password_digest: BCrypt::Password.create("password"), admin: true, accepted_tos_at: Time.current
+    )
+    outreach = UserEmail.create!(
+      user: @user, email_type: "outreach", outreach_step: "step_1",
+      status: "approved", generated_subject: "Hey", generated_body: "Body.",
+      sent_by: admin
+    )
+
+    mail = UserMailer.outreach(outreach)
+    # Display name = admin's name. local_part stays "garry" so deliverability
+    # rides the warmed mailbox; Reply-To still routes to the reply-token address.
+    assert_equal "Jamison Mercurio <garry@mail.localhost>", mail[:from].to_s
   end
 
   test "outreach In-Reply-To references most recent message, References includes root" do

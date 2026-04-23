@@ -195,6 +195,14 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
   const { toast: actionToast, showToast } = useToast();
   const [editSubject, setEditSubject] = useState('');
   const [editBody, setEditBody] = useState('');
+  // Desktop v2 only: the welcome editor is visible alongside the outreach editor,
+  // so it needs its own state (editSubject/editBody is claimed by whichever tab
+  // is "active" in the v1/mobile tab-based flow). Without this, both desktop
+  // panes render the same text whenever the conversation tab is "active."
+  const [welcomeEditSubject, setWelcomeEditSubject] = useState('');
+  const [welcomeEditBody, setWelcomeEditBody] = useState('');
+  const welcomeAutosaveTimerRef = useRef<number | null>(null);
+  const welcomeAutosaveAbortRef = useRef<AbortController | null>(null);
   const pollingRef = useRef<number | null>(null);
   const [activeFilter, setActiveFilter] = useState<string>('to_review');
   const activeFilterRef = useRef(activeFilter);
@@ -406,7 +414,22 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     }
     setEditSubject('');
     setEditBody('');
+    setWelcomeEditSubject('');
+    setWelcomeEditBody('');
   }, [current?.id, isV2]);
+
+  // Desktop v2 only: keep the welcome editor's state in sync with welcome_email
+  // independently of activeOutreachTab, so the right pane isn't clobbered when
+  // the left pane's conversation tab populates editSubject/editBody.
+  useEffect(() => {
+    if (current?.welcome_email) {
+      setWelcomeEditSubject(current.welcome_email.final_subject || current.welcome_email.generated_subject || '');
+      setWelcomeEditBody(current.welcome_email.final_body || current.welcome_email.generated_body || '');
+    } else {
+      setWelcomeEditSubject('');
+      setWelcomeEditBody('');
+    }
+  }, [current?.id, current?.welcome_email?.id, current?.welcome_email?.status, current?.welcome_email?.generated_subject, current?.welcome_email?.generated_body, current?.welcome_email?.final_subject, current?.welcome_email?.final_body]);
 
   // Sync editor fields when drafts/welcome email status changes (without resetting tab)
   useEffect(() => {
@@ -559,11 +582,64 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     };
   }, [editSubject, editBody, current?.id, current?.welcome_email?.id, current?.welcome_email?.status, activeOutreachTab, activeOutreachDraft?.id, activeOutreachDraft?.status, isV2, reviewUrl, csrfToken]);
 
+  // Desktop v2 only: autosave for the independent welcome editor state.
+  // Mirrors the decision-tab branch of the main autosave useEffect but reads
+  // welcomeEditSubject/welcomeEditBody so it doesn't step on the outreach
+  // editor's state.
+  useEffect(() => {
+    if (!isV2) return;
+    if (!welcomeEditSubject && !welcomeEditBody) return;
+    if (!current?.welcome_email || current.welcome_email.status !== 'generated') return;
+
+    const generatedSubject = current.welcome_email.generated_subject || '';
+    const generatedBody = current.welcome_email.generated_body || '';
+    const isEdited = welcomeEditSubject !== generatedSubject || welcomeEditBody !== generatedBody;
+    if (!isEdited) { setAutosaveStatus('idle'); return; }
+
+    if (welcomeAutosaveTimerRef.current) clearTimeout(welcomeAutosaveTimerRef.current);
+
+    welcomeAutosaveTimerRef.current = window.setTimeout(async () => {
+      if (welcomeAutosaveAbortRef.current) welcomeAutosaveAbortRef.current.abort();
+      const abort = new AbortController();
+      welcomeAutosaveAbortRef.current = abort;
+
+      setAutosaveStatus('saving');
+      try {
+        const url = reviewUrl.replace('/review.json', `/${current!.id}/save_welcome_edits.json`);
+        const payload = { welcome_email_id: current!.welcome_email!.id, final_subject: welcomeEditSubject, final_body: welcomeEditBody };
+
+        const res = await apiFetch(url, csrfToken, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+          signal: abort.signal,
+        });
+        if (!abort.signal.aborted) {
+          if (!res.ok) { setAutosaveStatus('idle'); return; }
+          const data = await res.json();
+          setAutosaveStatus('saved');
+          setDetail(prev => prev && prev.welcome_email
+            ? { ...prev, welcome_email: { ...prev.welcome_email!, edited: data.edited, final_subject: welcomeEditSubject, final_body: welcomeEditBody } }
+            : prev
+          );
+          setTimeout(() => setAutosaveStatus(prev => prev === 'saved' ? 'idle' : prev), 2000);
+        }
+      } catch (e: any) {
+        if (e.name !== 'AbortError') setAutosaveStatus('idle');
+      }
+    }, 1500);
+
+    return () => {
+      if (welcomeAutosaveTimerRef.current) clearTimeout(welcomeAutosaveTimerRef.current);
+    };
+  }, [welcomeEditSubject, welcomeEditBody, current?.id, current?.welcome_email?.id, current?.welcome_email?.status, isV2, reviewUrl, csrfToken]);
+
   // Cancel autosave on navigation
   useEffect(() => {
     return () => {
       if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
       if (autosaveAbortRef.current) autosaveAbortRef.current.abort();
+      if (welcomeAutosaveTimerRef.current) clearTimeout(welcomeAutosaveTimerRef.current);
+      if (welcomeAutosaveAbortRef.current) welcomeAutosaveAbortRef.current.abort();
       setAutosaveStatus('idle');
     };
   }, [current?.id]);
@@ -601,6 +677,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     if (!current?.welcome_email) return;
     setEditSubject(current.welcome_email.generated_subject || '');
     setEditBody(current.welcome_email.generated_body || '');
+    setWelcomeEditSubject(current.welcome_email.generated_subject || '');
+    setWelcomeEditBody(current.welcome_email.generated_body || '');
   }, [current]);
 
   const removeAndAdvance = useCallback((membershipId: number) => {
@@ -1704,10 +1782,10 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                               welcomeEmail={current.welcome_email}
                               onRegenerate={handleRegenerateWelcome}
                               loadingAction={loadingAction}
-                              editSubject={editSubject}
-                              editBody={editBody}
-                              onEditSubject={setEditSubject}
-                              onEditBody={setEditBody}
+                              editSubject={welcomeEditSubject}
+                              editBody={welcomeEditBody}
+                              onEditSubject={setWelcomeEditSubject}
+                              onEditBody={setWelcomeEditBody}
                               onResetEdits={handleResetEdits}
                               autosaveStatus={autosaveStatus}
                             />

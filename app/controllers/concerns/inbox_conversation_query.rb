@@ -244,7 +244,7 @@ module InboxConversationQuery
 
         if reply.response_email
           resp = reply.response_email
-          admin_name = current_user.first_name
+          admin_name = current_user.name
           messages << {
             direction: "draft",
             body: UserEmail.resolve_signoff_in(resp.body, admin_name),
@@ -265,7 +265,7 @@ module InboxConversationQuery
 
       # Inject active reminder drafts (not yet sent/bounced/skipped)
       conv_emails.select { |e| e.email_type == "reminder" && !e.status.in?(%w[sent bounced skipped]) }.each do |reminder|
-        admin_name = current_user.first_name
+        admin_name = current_user.name
         cold_from = conv_replies.first&.from_email
         messages << {
           direction: "reminder_draft",

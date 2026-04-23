@@ -127,7 +127,13 @@ class OutreachEmailEvalRunner
 
     applicant = @test_case["applicant"] || {}
     step = @test_case["step"] || "step_1"
-    conversation_thread = @test_case["conversation_thread"] || []
+    # Production builds conversation_thread entries with symbol keys
+    # (Membership#conversation_thread → {type:, at:, body:, subject:, step:}).
+    # Fixture YAML loads them as string keys, which makes OutreachPromptBuilder's
+    # `msg[:body]` lookups return nil → the LLM sees an empty inbound message and
+    # replies with "looks like your email came through blank". Normalize here so
+    # eval input matches production shape.
+    conversation_thread = (@test_case["conversation_thread"] || []).map(&:deep_symbolize_keys)
 
     # Build ephemeral objects
     user = User.new(
@@ -284,8 +290,12 @@ class OutreachEmailEvalRunner
 
   def evaluate_has_signoff(body)
     text = body.to_s
-    unless text.include?("-g") || text.include?("-Garry") || text.include?("- Garry")
-      return { type: "has_signoff", error: "Missing '-g' sign-off" }
+    # Prompt instructs LLM to end with {{signoff}} placeholder. It gets resolved
+    # to "-Garry" or "-{full name}\nGarryslist.org" at send time by
+    # UserEmail.resolve_signoff_in. Accept legacy "-g"/"-Garry" literals too so
+    # this validator keeps working if a fixture is ever regenerated against old state.
+    unless text.include?("{{signoff}}") || text.include?("-g") || text.include?("-Garry") || text.include?("- Garry")
+      return { type: "has_signoff", error: "Missing {{signoff}} placeholder" }
     end
     nil
   end

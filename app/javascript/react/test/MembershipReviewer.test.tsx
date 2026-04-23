@@ -2597,4 +2597,102 @@ describe('MembershipReviewer', () => {
       expect(sendCalls).toHaveLength(0);
     });
   });
+
+  describe('v2 desktop pane independence', () => {
+    // Regression: before this fix, the outreach and welcome editors shared a
+    // single editSubject/editBody state. On desktop v2 both editors render
+    // side-by-side, so the "conversation" tab activation caused both panes to
+    // show outreach text. Both panes must now pull from independent state.
+    const v2WithBoth: MembershipData = {
+      id: 80,
+      status: 'applied',
+      membership_version: 2,
+      skipped_at: null,
+      user: {
+        id: 80, name: 'Both Ready', email: 'both@example.com', location: 'SF, CA',
+        why_join: 'testing two-pane', civic_issues: null, most_broken: null,
+        influential_leader: null, grew_up: null, civic_anger_story: null,
+      },
+      applied_at: '2026-03-10T10:00:00Z',
+      approved_at: null,
+      approved_by: null,
+      lifetime: false,
+      memories: [],
+      screening: { affinity_score: 50, affinity_reasoning: 'test', admin_summary: 'test', recommendation: 'approve', flags: [] },
+      social_connections: [],
+      welcome_email: {
+        id: 900, status: 'generated',
+        subject: "You're in, Both", body: 'Welcome body content',
+        generated_subject: "You're in, Both", generated_body: 'Welcome body content',
+        final_subject: null, final_body: null,
+        edited: false, diff: null,
+        generated_at: '2026-03-10T10:01:00Z', approved_at: null, sent_at: null,
+        error_message: null, sent_message_id: null, retry_count: 0, delivery_events: [],
+      },
+      outreach: {
+        step: 'step_1',
+        conversation_id: 1,
+        shared_personal_example: false,
+        extracted_profile_data: null,
+        score_history: null,
+        conversation_thread: [],
+        current_draft: null,
+        drafts: [{
+          id: 800, step: 'step_1', status: 'generated',
+          subject: 'Hey Both - the question', body: 'Outreach body content',
+          generated_subject: 'Hey Both - the question', generated_body: 'Outreach body content',
+          final_subject: null, final_body: null,
+          sent_at: null, approved_at: null, metadata: null,
+        }],
+      },
+    };
+
+    beforeEach(() => { Element.prototype.scrollIntoView = vi.fn(); });
+
+    function serverMock() {
+      return vi.fn().mockImplementation((url: string) => {
+        if (url.includes('/review.json')) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({
+              items: [{ id: 80, label: 'Both Ready', sub_label: 'both@example.com', status: 'pending', score: 50, outreach_step: 'step_1' }],
+              counts: { to_review: 1, skipped: 0, sent: 0, all: 1, queued: 0, skipped_only: 0, bounced: 0, sending: 0, failed: 0, ungenerated: 0, outreach_queued: 0 },
+              page: 1, pages: 1, has_more: false,
+            }),
+          });
+        }
+        if (url.includes('/review_detail.json')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(v2WithBoth) });
+        }
+        if (url.includes('/user_notes.json')) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+    }
+
+    it('renders outreach content on the left pane and welcome content on the right pane (desktop v2)', async () => {
+      vi.stubGlobal('fetch', serverMock());
+      mockMatchMedia(false); // desktop — both panes visible
+
+      render(<MembershipReviewer {...defaultProps} />);
+      await waitFor(() => expect(screen.getByText('Both Ready')).toBeInTheDocument());
+
+      // Wait for both editors to populate
+      await waitFor(() => {
+        const subjects = Array.from(document.querySelectorAll('input[type="text"]'))
+          .map((i: any) => i.value)
+          .filter(v => v && v.length > 0);
+        // Expect two distinct subject values — one per pane.
+        expect(subjects).toContain('Hey Both - the question');
+        expect(subjects).toContain("You're in, Both");
+      });
+
+      const bodies = Array.from(document.querySelectorAll('textarea'))
+        .map((t: any) => t.value)
+        .filter(v => v && v.length > 0);
+      expect(bodies).toContain('Outreach body content');
+      expect(bodies).toContain('Welcome body content');
+    });
+  });
 });

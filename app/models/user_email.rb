@@ -103,6 +103,7 @@ class UserEmail < ApplicationRecord
   belongs_to :user, optional: true
   belongs_to :in_response_to_reply, class_name: "UserReply", optional: true
   belongs_to :edited_by, class_name: "User", optional: true
+  belongs_to :sent_by, class_name: "User", optional: true
   belongs_to :reminder_for_email, class_name: "UserEmail", optional: true
   belongs_to :event_invitation, optional: true
   has_many :user_replies, dependent: :destroy
@@ -235,23 +236,31 @@ class UserEmail < ApplicationRecord
     (emails + replies).sort_by(&:created_at)
   end
 
-  # Replace {{signoff}} placeholder in arbitrary text.
-  # Single place for the gsub logic — used by controller, mailer, and instance methods.
+  # Replace {{signoff}} placeholder with an admin-appropriate sign-off.
+  #
+  # Format rules:
+  #   Garry (first_name == "Garry") → "-Garry"                  (his native short style)
+  #   Anyone else                   → "-{full name}\nGarryslist.org"
+  #
+  # Accepts a full name string (e.g., "Jamison Mercurio"). Callers that
+  # previously passed first_name should switch to passing `admin.name`.
   def self.resolve_signoff_in(text, admin_name)
     name = admin_name.presence || "Garry"
-    text.to_s.gsub(SIGNOFF_PLACEHOLDER, "-#{name}")
+    first = name.split.first
+    signoff = (first == "Garry") ? "-Garry" : "-#{name}\nGarryslist.org"
+    text.to_s.gsub(SIGNOFF_PLACEHOLDER, signoff)
   end
 
-  # Replace {{signoff}} with the admin's first name. Returns a new string.
+  # Replace {{signoff}} with the admin's sign-off. Returns a new string.
   def resolve_signoff(admin = nil)
-    name = admin&.first_name || edited_by&.first_name || "Garry"
+    name = admin&.name || edited_by&.name || "Garry"
     self.class.resolve_signoff_in(body, name)
   end
 
   # Resolve {{signoff}} and persist to final_body.
   # Preserves generated_body as the raw LLM output for audit.
   def resolve_signoff!(admin)
-    name = admin&.first_name || "Garry"
+    name = admin&.name || "Garry"
     resolved = self.class.resolve_signoff_in(final_body.presence || generated_body, name)
     update!(final_body: resolved) if resolved != final_body
   end

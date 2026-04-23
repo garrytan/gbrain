@@ -348,14 +348,14 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
 
   # ─── signoff resolution ──────────────────────────────────────────
 
-  test "show resolves signoff placeholder to admin first name" do
+  test "show resolves signoff placeholder to admin full name + Garryslist.org" do
     @inbox_response.update!(generated_body: "Great question.\n\n{{signoff}}")
 
     get admin_inbox_response_path(@inbox_response), as: :json
     assert_response :success
 
     data = JSON.parse(response.body)
-    assert_includes data["generated_body"], "-#{@admin.first_name}"
+    assert_includes data["generated_body"], "-#{@admin.name}\nGarryslist.org"
     refute_includes data["generated_body"], "{{signoff}}"
   end
 
@@ -366,7 +366,7 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
 
     @inbox_response.reload
-    assert_equal "Hello!\n\n-#{@admin.first_name}", @inbox_response.final_body
+    assert_equal "Hello!\n\n-#{@admin.name}\nGarryslist.org", @inbox_response.final_body
     assert_equal "Hello!\n\n{{signoff}}", @inbox_response.generated_body
   end
 
@@ -377,7 +377,7 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
 
     @inbox_response.reload
-    assert_equal "Hello!\n\n-#{@admin.first_name}", @inbox_response.final_body
+    assert_equal "Hello!\n\n-#{@admin.name}\nGarryslist.org", @inbox_response.final_body
   end
 
   test "different admin gets different signoff" do
@@ -397,7 +397,7 @@ class Admin::InboxResponsesControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
 
     @inbox_response.reload
-    assert_equal "Great question.\n\n-#{shaudi.first_name}", @inbox_response.final_body
+    assert_equal "Great question.\n\n-#{shaudi.name}\nGarryslist.org", @inbox_response.final_body
   end
 
   test "approve with manual signoff leaves body unchanged" do

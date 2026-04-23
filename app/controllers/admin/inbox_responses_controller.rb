@@ -5,7 +5,7 @@ class Admin::InboxResponsesController < Admin::BaseController
   def show
     can_send = current_user.email_address.ends_with?("@garryslist.org")
     warning = can_send ? nil : "Your email (#{current_user.email_address}) is not @garryslist.org — sending is disabled"
-    admin_name = current_user.first_name
+    admin_name = current_user.name
     render json: {
       id: @response.id,
       generated_body: UserEmail.resolve_signoff_in(@response.generated_body, admin_name),

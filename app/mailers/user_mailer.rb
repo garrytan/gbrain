@@ -28,7 +28,11 @@ class UserMailer < ApplicationMailer
   def outreach(user_email)
     @user_email = user_email
     @magic_link_urls = build_magic_link_urls(user_email.user)
-    @body = user_email.body
+    # Safety net: resolve any remaining {{signoff}} placeholder using the
+    # sending admin's name. If the body was already resolved at approve/queue
+    # time (final_body set by the controller), this is a no-op.
+    sender_name = user_email.sent_by&.name.presence || "Garry Tan"
+    @body = UserEmail.resolve_signoff_in(user_email.body, sender_name)
     raise ArgumentError, "user_email.body is blank" if @body.blank?
 
     # Build RFC 2822 threading headers for Gmail conversation grouping.
@@ -53,9 +57,14 @@ class UserMailer < ApplicationMailer
       headers["References"] = refs
     end
 
+    # From display name attributes the actual human sender (sent_by). local_part
+    # stays "garry" so deliverability/SPF/DKIM/DMARC ride the existing warmed
+    # mailbox. Replies route via Reply-To (reply-token address) — unified inbox
+    # is unaffected.
+    sender_name = user_email.sent_by&.name.presence || "Garry Tan"
     mail(
       to: user_email.user.email_address,
-      from: from_address(:transactional, display_name: "Garry Tan", local_part: "garry"),
+      from: from_address(:transactional, display_name: sender_name, local_part: "garry"),
       reply_to: user_email.reply_to_address,
       subject: user_email.subject,
       **headers
@@ -96,7 +105,7 @@ class UserMailer < ApplicationMailer
     admin = user_email.edited_by
 
     # Safety net: resolve any remaining {{signoff}} placeholder
-    @body = UserEmail.resolve_signoff_in(user_email.body, admin&.first_name || "Garry")
+    @body = UserEmail.resolve_signoff_in(user_email.body, admin&.name || "Garry")
     raise ArgumentError, "user_email.body is blank" if @body.blank?
 
     # Build quoted original for Gmail-style reply threading
