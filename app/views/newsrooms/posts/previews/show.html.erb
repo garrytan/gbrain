@@ -2,11 +2,24 @@
 <% overall_comments = @draft_comments.select(&:overall?) %>
 <% inline_comments = @draft_comments.reject(&:overall?) %>
 
-<%= render "shared/draft_overall_comments", comments: overall_comments %>
+<% content_for :editor_actions do %>
+  <%= link_to post_path(@post), target: "_blank", rel: "noopener",
+        class: "inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded border transition-colors",
+        style: "border-color: var(--fog-dark); color: var(--earth-dark); background: white;" do %>
+    View on Site
+    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M14 5l7 0 0 7M21 5l-9 9M10 5H5a2 2 0 00-2 2v12a2 2 0 002 2h12a2 2 0 002-2v-5"/></svg>
+  <% end %>
+<% end %>
 
-<div id="draft-preview-root">
-  <%= render "posts/show_body" %>
-</div>
+<% preview_body = capture do %>
+  <%= render "shared/draft_overall_comments", comments: overall_comments %>
+
+  <div id="draft-preview-root">
+    <%= render "posts/show_body" %>
+  </div>
+<% end %>
+
+<%= preview_body %>
 
 <% if inline_comments.any? %>
   <script nonce="<%= content_security_policy_nonce %>" type="application/json" id="draft-comments-data">
@@ -26,12 +39,12 @@
 
   <style>
     mark.draft-highlight {
-      background: rgba(176, 74, 50, 0.12);
-      border-bottom: 2px solid rgba(176, 74, 50, 0.4);
+      background: color-mix(in srgb, var(--color-bridge) 12%, transparent);
+      border-bottom: 2px solid color-mix(in srgb, var(--color-bridge) 40%, transparent);
       cursor: pointer;
     }
     mark.draft-highlight:hover {
-      background: rgba(176, 74, 50, 0.25);
+      background: color-mix(in srgb, var(--color-bridge) 25%, transparent);
     }
     .draft-preview-grid {
       display: grid;
@@ -89,8 +102,8 @@
                   // Flash all mark segments for this comment
                   var marks = searchRoot.querySelectorAll('mark[data-draft-comment-id="' + comment.id + '"]');
                   if (marks.length) {
-                    marks.forEach(function(m) { m.style.background = "rgba(176, 74, 50, 0.3)"; });
-                    setTimeout(function() { marks.forEach(function(m) { m.style.background = "rgba(176, 74, 50, 0.12)"; }); }, 1000);
+                    marks.forEach(function(m) { m.style.background = "color-mix(in srgb, var(--color-bridge) 30%, transparent)"; });
+                    setTimeout(function() { marks.forEach(function(m) { m.style.background = "color-mix(in srgb, var(--color-bridge) 12%, transparent)"; }); }, 1000);
                     marks[0].scrollIntoView({ behavior: "smooth", block: "center" });
                   }
                 }
@@ -103,8 +116,8 @@
               // Click highlight to focus annotation card
               if (markEl) {
                 markEl.addEventListener("click", function() {
-                  card.style.borderColor = "#B04A32";
-                  card.style.boxShadow = "0 2px 8px rgba(176, 74, 50, 0.15)";
+                  card.style.borderColor = "var(--color-bridge)";
+                  card.style.boxShadow = "0 2px 8px color-mix(in srgb, var(--color-bridge) 15%, transparent)";
                   card.scrollIntoView({ behavior: "smooth", block: "nearest" });
                 });
               }

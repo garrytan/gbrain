@@ -1,0 +1,49 @@
+<% if @bundle.blank? || @bundle_items.empty? %>
+  <div class="empty-state py-10 text-center text-gray-600">
+    <p>No sources bundled yet.</p>
+  </div>
+<% else %>
+  <div class="sources-panel">
+    <div class="sources-summary text-sm text-gray-600 mb-4">
+      <%= pluralize(@bundle_items.size, "source") %>
+      <% if @bundle.bundle_type.present? %>
+        · bundle type: <%= @bundle.bundle_type %>
+      <% end %>
+    </div>
+
+    <ul class="sources-list space-y-3">
+      <% @bundle_items.each do |item| %>
+        <% source = item.content_source %>
+        <% next unless source %>
+        <li class="source-item border-t pt-3">
+          <div class="flex items-baseline gap-2">
+            <span class="source-type-badge text-xs uppercase tracking-wide text-gray-500">
+              <%= source.source_type&.humanize %>
+            </span>
+            <% if item.role.present? %>
+              <span class="text-xs text-gray-400">· <%= item.role.humanize %></span>
+            <% end %>
+          </div>
+          <div class="source-title text-sm font-medium mt-1">
+            <% if source.source_url.present? %>
+              <%= link_to (source.title.presence || source.source_url), source.source_url, target: "_blank", rel: "noopener" %>
+            <% else %>
+              <%= source.title.presence || "Untitled source" %>
+            <% end %>
+          </div>
+          <div class="source-meta text-xs text-gray-500 mt-1">
+            <% if source.author.present? %><span><%= source.author %></span><% end %>
+            <% if source.last_fetched_at.present? %>
+              <span>· <%= source.last_fetched_at.to_date.iso8601 %></span>
+            <% end %>
+          </div>
+          <% if source.clean_content.present? %>
+            <p class="source-excerpt text-sm text-gray-700 mt-2 line-clamp-2">
+              <%= source.clean_content.to_s.truncate(240) %>
+            </p>
+          <% end %>
+        </li>
+      <% end %>
+    </ul>
+  </div>
+<% end %>

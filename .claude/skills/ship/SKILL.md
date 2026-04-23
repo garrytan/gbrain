@@ -1,1 +1,1 @@
-../gstack/ship/SKILL.md
+/Users/bradgessler/Projects/Garry-s-List/garryslist-writer-chat-turbo-port/.claude/skills/gstack/ship/SKILL.md

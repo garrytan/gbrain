@@ -1,0 +1,54 @@
+<%# Shared newsroom left nav. Used by both the plain newsrooms layout
+    and the post editor layout. Sticky, full viewport height on md+. %>
+
+<aside data-sidebar-target="menu" class="newsroom-sidebar h-screen hidden md:flex md:flex-col fixed md:sticky top-0 left-0 w-[220px] z-50">
+  <div class="md:hidden flex justify-end p-2">
+    <button type="button" data-action="click->sidebar#close" class="p-2 text-fog-dark hover:text-white">
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+    </button>
+  </div>
+
+  <div class="p-4 pt-0 md:pt-4">
+    <% if @newsroom&.theme&.logo_dark.present? %>
+      <%= image_tag @newsroom.theme.logo_dark, alt: @newsroom.name, class: "w-full h-auto" %>
+    <% else %>
+      <div class="text-white font-semibold text-lg"><%= @newsroom&.name || "Newsroom" %></div>
+    <% end %>
+  </div>
+
+  <nav class="mt-2 flex-1 overflow-y-auto">
+    <%= link_to newsrooms_root_path(@newsroom), class: "nav-item #{controller_name == 'dashboard' ? 'active' : ''}" do %>
+      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg>
+      Dashboard
+    <% end %>
+
+    <div class="nav-separator"></div>
+
+    <%= link_to newsrooms_posts_path(@newsroom), class: "nav-item #{controller_path.start_with?('newsrooms/posts') ? 'active' : ''}" do %>
+      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 20H5a2 2 0 01-2-2V6a2 2 0 012-2h10a2 2 0 012 2v1m2 13a2 2 0 01-2-2V7m2 13a2 2 0 002-2V9a2 2 0 00-2-2h-2m-4-3H9M7 16h6M7 8h6v4H7V8z"/></svg>
+      Posts
+    <% end %>
+
+    <%= link_to newsrooms_channels_path(@newsroom), class: "nav-item #{controller_name == 'channels' ? 'active' : ''}" do %>
+      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 20l4-16m2 16l4-16M6 9h14M4 15h14"/></svg>
+      Channels
+    <% end %>
+
+    <%= link_to newsrooms_sources_path(@newsroom), class: "nav-item #{controller_path.start_with?('newsrooms/sources') ? 'active' : ''}" do %>
+      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h7"/></svg>
+      Sources
+    <% end %>
+
+    <%= link_to newsrooms_memberships_path(@newsroom), class: "nav-item #{%w[memberships invitations].include?(controller_name) ? 'active' : ''}" do %>
+      <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/></svg>
+      Team
+    <% end %>
+  </nav>
+
+  <div class="nav-separator"></div>
+  <div class="p-4 pt-0">
+    <%= link_to newsrooms_home_path, class: "text-water text-xs block hover:text-white transition-colors" do %>
+      Switch Newsroom
+    <% end %>
+  </div>
+</aside>

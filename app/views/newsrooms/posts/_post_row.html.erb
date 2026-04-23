@@ -3,7 +3,7 @@
   <%# Story: Title + subtitle + channels + notes %>
   <td class="px-3 py-2.5 border-b border-fog align-top">
     <div class="flex items-start gap-1.5">
-      <%= link_to post.title, edit_newsrooms_post_path(@newsroom, post), class: "font-semibold text-earth-dark hover:underline" %>
+      <%= link_to post.title, newsrooms_post_preview_path(@newsroom, post), class: "font-semibold text-earth-dark hover:underline" %>
       <% if post.respond_to?(:cached_cost_cents) && post.cached_cost_cents.to_i > 0 %>
         <span class="text-xs text-hills">$<%= "%.2f" % (post.cached_cost_cents / 100.0) %></span>
       <% end %>

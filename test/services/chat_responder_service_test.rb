@@ -450,6 +450,54 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     admin.update!(blocked_at: nil)
   end
 
+  # ─── Writer Chat tools gate ───
+  # Admins always get POST_WRITER_TOOLS on a post-context conversation. Any
+  # newsroom membership (admin/editor/author) on the post's newsroom also
+  # qualifies — matches the controller `permit roles: [...]` gate.
+
+  test "admin gets POST_WRITER_TOOLS on post-context conversation" do
+    admin = users(:admin_user)
+    post = posts(:published_post)
+    conversation = ChatConversation.create!(user: admin, context_type: "Post", context_id: post.id)
+    service = ChatResponderService.new(conversation: conversation, user_message: "Tighten lead")
+
+    tools = service.send(:tool_classes)
+    assert_includes tools, PostWriterTools::CreateEditPlanTool
+    assert_includes tools, PostWriterTools::ExecuteEditPlanTool
+  end
+
+  test "newsroom member gets POST_WRITER_TOOLS on post-context conversation" do
+    editor = users(:regular_user) # editor in garrys_list via fixtures
+    post = posts(:published_post)
+    conversation = ChatConversation.create!(user: editor, context_type: "Post", context_id: post.id)
+    service = ChatResponderService.new(conversation: conversation, user_message: "Tighten lead")
+
+    tools = service.send(:tool_classes)
+    assert_includes tools, PostWriterTools::CreateEditPlanTool
+    assert_includes tools, PostWriterTools::ExecuteEditPlanTool
+  end
+
+  test "non-member excluded from POST_WRITER_TOOLS on post-context conversation" do
+    outsider = users(:verified_user) # no newsroom_memberships
+    post = posts(:published_post)
+    conversation = ChatConversation.create!(user: outsider, context_type: "Post", context_id: post.id)
+    service = ChatResponderService.new(conversation: conversation, user_message: "Tighten lead")
+
+    tools = service.send(:tool_classes)
+    refute_includes tools, PostWriterTools::CreateEditPlanTool
+    refute_includes tools, PostWriterTools::ExecuteEditPlanTool
+  end
+
+  test "non-post-context conversation never gets POST_WRITER_TOOLS" do
+    admin = users(:admin_user)
+    conversation = admin.chat_conversations.create!(title: "Generic chat")
+    service = ChatResponderService.new(conversation: conversation, user_message: "Hello")
+
+    tools = service.send(:tool_classes)
+    refute_includes tools, PostWriterTools::CreateEditPlanTool
+    refute_includes tools, PostWriterTools::ExecuteEditPlanTool
+  end
+
   # ─── Model override ───
 
   test "admin with model_override opus uses MODEL_OPUS" do
@@ -699,18 +747,18 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
   test "writer chat terminal tool with no preamble saves message without error" do
     admin = users(:admin_user)
     post = posts(:published_post)
-    post.update_columns(structured_content: { "body" => "Test body content for edit plan." })
+    post.update_columns(structured_content: { "body" => "Test body content for fact check." })
 
     conversation = ChatConversation.create!(user: admin, context_type: "Post", context_id: post.id)
-    service = ChatResponderService.new(conversation: conversation, user_message: "Turn the first paragraph into iambic pentameter")
+    service = ChatResponderService.new(conversation: conversation, user_message: "Fact check this post")
 
-    # LLM goes straight to create_edit_plan with NO preamble text
+    # LLM goes straight to a terminal tool (run_fact_check) with NO preamble text
     tool_response = {
       content: "",  # No text before tool call
       tool_use: [{
         id: "tool_1",
-        name: "create_edit_plan",
-        input: { strategy: "surgical_edit", edits: [{ section: "body", instruction: "Rewrite in iambic pentameter" }] }
+        name: "run_fact_check",
+        input: {}
       }],
       thinking_blocks: [],
       metadata: { model: "claude-sonnet-4-6" }
@@ -718,7 +766,7 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
 
     llm = service.instance_variable_get(:@llm)
     llm.stubs(:chat).returns(tool_response)
-    PostWriterTools::CreateEditPlanTool.any_instance.stubs(:call).returns('{"strategy":"surgical_edit"}')
+    PostWriterTools::RunFactCheckTool.any_instance.stubs(:call).returns('{"issues":[]}')
 
     # CRITICAL: this must NOT raise ActiveRecord::RecordInvalid
     assert_nothing_raised do
@@ -727,7 +775,7 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
 
     msg = conversation.chat_messages.where(role: "assistant").last
     assert msg.content.present?, "Terminal tool must save non-blank content"
-    assert_includes msg.content, "edit plan"
+    assert_includes msg.content, "fact check"
   end
 
   test "writer chat terminal tool with preamble text preserves that text" do
@@ -736,14 +784,14 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
     post.update_columns(structured_content: { "body" => "Test body" })
 
     conversation = ChatConversation.create!(user: admin, context_type: "Post", context_id: post.id)
-    service = ChatResponderService.new(conversation: conversation, user_message: "Create a plan")
+    service = ChatResponderService.new(conversation: conversation, user_message: "Run a fact check")
 
     tool_response = {
-      content: "I'll create an edit plan to restructure the opening.",
+      content: "I'll run a fact check on this post now.",
       tool_use: [{
         id: "tool_1",
-        name: "create_edit_plan",
-        input: { strategy: "surgical_edit", edits: [] }
+        name: "run_fact_check",
+        input: {}
       }],
       thinking_blocks: [],
       metadata: { model: "claude-sonnet-4-6" }
@@ -751,12 +799,12 @@ class ChatResponderServiceTest < ActiveSupport::TestCase
 
     llm = service.instance_variable_get(:@llm)
     llm.stubs(:chat).returns(tool_response)
-    PostWriterTools::CreateEditPlanTool.any_instance.stubs(:call).returns('{"strategy":"surgical_edit"}')
+    PostWriterTools::RunFactCheckTool.any_instance.stubs(:call).returns('{"issues":[]}')
 
     service.call
 
     msg = conversation.chat_messages.where(role: "assistant").last
-    assert_equal "I'll create an edit plan to restructure the opening.", msg.content,
+    assert_equal "I'll run a fact check on this post now.", msg.content,
       "When LLM provides preamble text, that text should be the content (not the summary)"
   end
 

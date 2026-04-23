@@ -49,6 +49,20 @@ class Newsrooms::Posts::BookmarksControllerTest < ActionDispatch::IntegrationTes
     refute other_post.reload.bookmarked_by?(users(:regular_user))
   end
 
+  # Same attack as above, but via the numeric-ID path that newsroom URLs now
+  # emit. Guessing another newsroom's post ID must also 404.
+  test "cannot bookmark a post from a different newsroom via numeric ID URL" do
+    delete session_path
+    other_newsroom = newsrooms(:root_access)
+    other_post = Post.create!(title: "Other Newsroom Post", status: "draft", visibility: "public",
+      author: users(:admin_user), newsroom: other_newsroom, display_date: Time.current)
+    sign_in_as(users(:regular_user))
+
+    post "/newsrooms/#{@newsroom.slug}/posts/#{other_post.id}/bookmark", params: { body: "exfil" }
+    assert_response :not_found
+    refute other_post.reload.bookmarked_by?(users(:regular_user))
+  end
+
   private
 
   def sign_in_as(user)

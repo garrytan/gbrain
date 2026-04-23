@@ -1,0 +1,21 @@
+<%# Writer Chat input form.
+    Submits the user message; controller persists + enqueues ChatResponderJob.
+    Locals: post, conversation, form_url (explicit URL — callers pass newsroom or admin path) %>
+
+<%= form_with url: form_url,
+      method: :post,
+      id: "writer-chat-form",
+      data: { controller: "writer-chat-form",
+              action: "turbo:submit-start->writer-chat-form#submitStart " \
+                      "turbo:submit-end->writer-chat-form#submitEnd" },
+      class: "block" do |f| %>
+  <%= label_tag :content, "Writer Chat message", class: "sr-only" %>
+  <%= f.text_area :content,
+        placeholder: "Ask Writer Chat to edit this post... (Enter to send, Shift+Enter for newline)",
+        rows: 3,
+        autocomplete: "off",
+        aria: { label: "Writer Chat message" },
+        data: { writer_chat_form_target: "input",
+                action: "keydown->writer-chat-form#keydown" },
+        class: "w-full px-3 py-2 text-sm border border-fog-dark rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-bridge focus:border-transparent resize-none disabled:opacity-60" %>
+<% end %>

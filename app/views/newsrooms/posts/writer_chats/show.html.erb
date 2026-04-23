@@ -1,78 +1,27 @@
-<!DOCTYPE html>
-<html style="height: 100%; margin: 0; overflow: hidden;">
-  <head>
-    <title>Writer Chat — <%= @post.title&.truncate(60) %></title>
-    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
-    <%= csrf_meta_tags %>
-    <%= csp_meta_tag %>
+<%# Standalone full-page Writer Chat. Hosts its own turbo_stream_from. %>
+<% turbo_refreshes_with method: :morph, scroll: :preserve %>
+<%= turbo_stream_from [@post, :editor] %>
 
-    <link rel="icon" href="/icon.png" type="image/png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <%= stylesheet_link_tag "tailwind", "application", "actiontext", "admin_panels", "data-turbo-track": "reload" %>
-    <%= javascript_importmap_tags "admin" %>
-    <%= javascript_include_tag "WriterChat", defer: true %>
+<div class="writer-chat-standalone p-4 md:p-6 max-w-3xl mx-auto">
+  <div class="flex items-center justify-between mb-4">
+    <%= link_to edit_newsrooms_post_path(@newsroom, @post),
+          class: "text-sm inline-flex items-center gap-1",
+          style: "color: var(--hills);" do %>
+      <svg style="width: 14px; height: 14px;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/>
+      </svg>
+      Back to post
+    <% end %>
+    <h1 class="text-lg font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+      <%= @post.title&.truncate(60) %>
+    </h1>
+    <span></span>
+  </div>
 
-    <style>
-      :root {
-        --bridge: #B04A32; --bridge-dark: #8A3A28;
-        --fog: #E2DFDA; --fog-dark: #C9C5C0;
-        --water: #9E9A94; --earth-dark: #2F2C27;
-        --earth-mid: #4A4840; --hills: #7A7570;
-      }
-      body { height: 100%; margin: 0; overflow: hidden; font-family: 'Source Sans 3', -apple-system, sans-serif; }
-      .wc-topbar {
-        display: flex; align-items: center; gap: 12px;
-        height: 48px; padding: 0 16px; flex-shrink: 0;
-        background: var(--earth-dark); color: var(--fog-dark);
-        font-size: 13px;
-      }
-      .wc-topbar a { color: var(--fog-dark); text-decoration: none; transition: color 0.15s; display: flex; align-items: center; gap: 4px; }
-      .wc-topbar a:hover { color: white; }
-      .wc-topbar .post-title {
-        color: white; font-size: 13px; font-weight: 500;
-        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-        max-width: 400px;
-      }
-      .wc-topbar .spacer { flex: 1; }
-      .wc-topbar .label {
-        font-size: 11px; color: var(--hills); letter-spacing: 0.05em;
-        text-transform: uppercase; font-weight: 500;
-      }
-      .wc-app { display: flex; flex-direction: column; height: 100%; }
-    </style>
-  </head>
-
-  <body style="background: var(--fog);">
-    <%= render "shared/dev_toolbar" if respond_to?(:dev_toolbar?) && dev_toolbar? %>
-
-    <div class="wc-app">
-      <div class="wc-topbar">
-        <%= link_to edit_newsrooms_post_path(@newsroom, @post) do %>
-          <svg style="width: 16px; height: 16px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
-          Back to Post
-        <% end %>
-
-        <div class="post-title"><%= @post.title&.truncate(80) %></div>
-
-        <div class="spacer"></div>
-
-        <%= link_to post_path(@post), target: "_blank", rel: "noopener noreferrer", title: "View post", style: "display: flex; align-items: center; color: white; opacity: 0.85;" do %>
-          <svg style="width: 16px; height: 16px;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
-        <% end %>
-      </div>
-
-      <div id="writer-chat-app"
-           style="flex: 1; min-height: 0;"
-           data-react-component="WriterChat"
-           data-post="<%= @post_context.to_json %>"
-           data-conversation-id="<%= @conversation.id %>"
-           data-messages="<%= @messages_json.to_json %>"
-           data-csrf-token="<%= form_authenticity_token %>"
-           data-execute-url="<%= newsrooms_post_writer_chat_path(@newsroom, @post) %>"
-           data-edit-url="<%= edit_newsrooms_post_path(@newsroom, @post) %>">
-      </div>
-    </div>
-  </body>
-</html>
+  <div style="min-height: 75vh;">
+    <%= render "newsrooms/writer_chat/panel",
+          post: @post,
+          conversation: @conversation,
+          form_url: newsrooms_post_writer_chat_path(@newsroom, @post) %>
+  </div>
+</div>

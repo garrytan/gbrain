@@ -417,7 +417,9 @@ class PostTest < ActiveSupport::TestCase
       visibility: "public"
     )
 
-    expected = "#{AppConstants.site_base_url}/posts/#{post.to_param}"
+    # article_url stays slug-based even when called in a newsroom-scoped
+    # request (to_param flips to numeric id inside Current.newsroom).
+    expected = "#{AppConstants.site_base_url}/posts/#{post.slug}"
     assert_equal expected, post.article_url
     assert post.article_url.start_with?("http"), "article_url should start with http"
   end
@@ -503,9 +505,18 @@ class PostTest < ActiveSupport::TestCase
     assert_nil found_post
   end
 
-  test "to_param returns slug" do
+  test "to_param returns slug regardless of newsroom scope" do
     post = posts(:published_post)
+    # to_param returns primary_permaslug.slug in both admin/editor and public
+    # contexts — the permaslug history handles mid-session retitles, so there's
+    # no need for a numeric-ID branch inside the editor.
+    original = Current.newsroom
+    Current.newsroom = nil
     assert_equal post.slug, post.to_param
+    Current.newsroom = newsrooms(:garrys_list)
+    assert_equal post.slug, post.to_param
+  ensure
+    Current.newsroom = original
   end
 
   test "updates permaslug when title changes" do

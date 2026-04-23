@@ -36,6 +36,12 @@ class Newsrooms::Posts::FactChecksControllerTest < ActionDispatch::IntegrationTe
     assert_response :success
   end
 
+  test "show renders the writer chat panel (regression: set_post must run before set_conversation)" do
+    get newsrooms_post_fact_check_path(@newsroom, @post)
+    assert_response :success
+    assert_match 'id="writer-chat-messages"', response.body, "Writer Chat panel did not render — @conversation is likely nil"
+  end
+
   test "requires auth" do
     delete session_path
     post newsrooms_post_fact_check_path(@newsroom, @post)

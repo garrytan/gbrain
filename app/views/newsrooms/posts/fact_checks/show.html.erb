@@ -1,20 +1,401 @@
-<div class="admin-panel min-h-screen p-4 md:p-6">
-  <h1 class="text-xl font-semibold">Fact Check: "<%= @post.title %>"</h1>
+<% items = @fact_check["items"] || [] %>
+<% summary = @fact_check["summary"] || {} %>
+<% decisions = @fact_check["decisions"] || {} %>
+<% skip_reasons = @fact_check["skip_reasons"] || {} %>
+<% patch_methods = @fact_check["patch_methods"] || {} %>
+<% reviewed = @fact_check["status"] == "reviewed" %>
+<% actionable = items.select { |i| i["type"] == "actionable" } %>
+<% advisory = items.select { |i| i["type"] == "advisory" } %>
+<% verified = items.select { |i| i["type"] == "verified" } %>
+<% red_count = summary["red"] || 0 %>
+<% yellow_count = summary["yellow"] || 0 %>
+<% green_count = summary["green"] || 0 %>
+<% fact_checking = @post.generation_status == "fact_checking" %>
 
-  <% if @fact_check.present? %>
-    <p class="mt-2">Status: <strong><%= @fact_check["status"] %></strong></p>
-    <% if @fact_check["claims"].present? %>
-      <h2 class="text-lg font-semibold mt-4">Claims</h2>
-      <% @fact_check["claims"].each do |claim| %>
-        <div class="border-b py-2">
-          <p><strong><%= claim["claim"] %></strong></p>
-          <p class="text-sm text-earth-light"><%= claim["verdict"] %> — <%= claim["explanation"] %></p>
+<%
+  severity_border_style = ->(item) {
+    case item["severity"]
+    when "red" then "border-left: 3px solid var(--color-red-500);"
+    when "yellow" then "border-left: 3px solid var(--color-amber-500);"
+    else "border-left: 3px solid var(--color-emerald-500);"
+    end
+  }
+  severity_pill_class = ->(item) {
+    case item["severity"]
+    when "red" then "bg-red-100 text-red-700"
+    when "yellow" then "bg-amber-100 text-amber-800"
+    else "bg-emerald-100 text-emerald-700"
+    end
+  }
+  severity_label = ->(item) {
+    if item["type"] == "verified"
+      "Verified"
+    elsif item["category"] == "uncited"
+      "Uncited"
+    else
+      "#{item["severity"]&.upcase} · #{item["category"]&.humanize}"
+    end
+  }
+  confidence_text = ->(item) {
+    if item["confidence"].present? && item["confidence"].to_f > 0
+      "#{(item["confidence"].to_f * 100).round}% confidence"
+    end
+  }
+%>
+
+<% content_for :editor_actions do %>
+  <% if items.any? && !fact_checking %>
+    <%= button_to "Re-run", newsrooms_post_fact_check_path(@newsroom, @post), method: :post,
+          class: "inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded border transition-colors",
+          style: "border-color: var(--fog-dark); color: var(--earth-dark); background: white;",
+          data: { turbo_confirm: "Re-run fact check? This may take a minute." } %>
+  <% end %>
+<% end %>
+
+<div data-controller="fact-check">
+
+  <% if fact_checking %>
+    <div class="p-8 text-center rounded" style="background: var(--fog); border: 1px solid var(--fog-dark);">
+      <div class="text-lg font-medium mb-1" style="color: var(--earth-dark);">Fact-check running</div>
+      <p class="text-sm" style="color: var(--hills);">
+        Extracting claims, gathering evidence, judging. This takes 1–3 minutes.
+        Results will appear when complete.
+      </p>
+    </div>
+  <% elsif items.empty? %>
+    <div class="p-8 text-center rounded" style="background: var(--fog); border: 1px solid var(--fog-dark);">
+      <div class="text-lg font-medium mb-1" style="color: var(--earth-dark);">No fact-check yet</div>
+      <p class="text-sm mb-4" style="color: var(--hills);">
+        Run a fact check to extract claims from this post, search for evidence, and surface anything that needs review.
+      </p>
+      <%= button_to "Run fact-check", newsrooms_post_fact_check_path(@newsroom, @post), method: :post,
+            class: "inline-flex items-center px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90",
+            style: "background: var(--bridge);" %>
+    </div>
+  <% else %>
+
+    <%# Stat row %>
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+      <div class="p-3 rounded" style="background: white; border: 1px solid var(--fog-dark);">
+        <div class="text-xs uppercase tracking-wide" style="color: var(--hills);">Claims</div>
+        <div class="text-2xl font-semibold" style="color: var(--earth-dark);"><%= summary["total"] || items.size %></div>
+      </div>
+      <div class="p-3 rounded" style="background: white; border: 1px solid var(--fog-dark);">
+        <div class="text-xs uppercase tracking-wide" style="color: var(--hills);">Errors</div>
+        <div class="text-2xl font-semibold <%= red_count > 0 ? 'text-red-600' : '' %>" style="<%= 'color: var(--earth-dark);' if red_count.zero? %>"><%= red_count %></div>
+      </div>
+      <div class="p-3 rounded" style="background: white; border: 1px solid var(--fog-dark);">
+        <div class="text-xs uppercase tracking-wide" style="color: var(--hills);">Needs Review</div>
+        <div class="text-2xl font-semibold <%= yellow_count > 0 ? 'text-amber-600' : '' %>" style="<%= 'color: var(--earth-dark);' if yellow_count.zero? %>"><%= yellow_count %></div>
+      </div>
+      <div class="p-3 rounded" style="background: white; border: 1px solid var(--fog-dark);">
+        <div class="text-xs uppercase tracking-wide" style="color: var(--hills);">Verified</div>
+        <div class="text-2xl font-semibold <%= green_count > 0 ? 'text-emerald-600' : '' %>" style="<%= 'color: var(--earth-dark);' if green_count.zero? %>"><%= green_count %></div>
+      </div>
+    </div>
+
+    <% if @fact_check["ran_at"] %>
+      <p class="text-xs mb-4" style="color: var(--hills);">Ran <%= time_ago_in_words(Time.parse(@fact_check["ran_at"])) %> ago</p>
+    <% end %>
+
+    <%= form_with url: newsrooms_post_fact_check_path(@newsroom, @post), method: :patch,
+          data: { "fact-check-target": "form" } do |f| %>
+
+      <%# Hidden decision inputs — outside panels so they persist across tab switches %>
+      <% (actionable + advisory).each do |item| %>
+        <input type="hidden" name="decisions[<%= item["id"] %>]" value=""
+               data-fact-check-target="decision" data-item-id="<%= item["id"] %>">
+      <% end %>
+
+      <%# Tabs %>
+      <div data-controller="tabs" data-tabs-default-value="issues">
+        <div class="tabs">
+          <div data-tabs-target="tab" data-action="click->tabs#switch" data-tabs-id-param="issues"
+               class="tab cursor-pointer">
+            Issues (<%= actionable.size + advisory.size %>)
+          </div>
+          <div data-tabs-target="tab" data-action="click->tabs#switch" data-tabs-id-param="diff"
+               class="tab cursor-pointer">
+            Diff View
+          </div>
+        </div>
+
+        <%# Issues panel %>
+        <div data-tabs-target="panel" data-tabs-id="issues" class="pt-4">
+
+          <% if actionable.any? %>
+            <% actionable.sort_by { |i| i["severity"] == "red" ? 0 : 1 }.each do |item| %>
+              <% decision = decisions[item["id"]] %>
+              <div class="pl-4 py-2 mb-5 <%= decision ? 'opacity-60' : '' %>"
+                   style="<%= severity_border_style.call(item) %>"
+                   data-fact-check-target="item" data-item-id="<%= item["id"] %>">
+
+                <div class="flex items-start justify-between gap-4 mb-3">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="inline-block px-2 py-0.5 text-xs font-medium rounded <%= severity_pill_class.call(item) %>"><%= severity_label.call(item) %></span>
+                    <% if decision == "applied" || decision == "accepted" %>
+                      <span class="inline-block px-2 py-0.5 text-xs font-medium rounded bg-emerald-100 text-emerald-700">Applied</span>
+                      <% if patch_methods[item["id"]] == "llm" %>
+                        <span class="inline-block px-2 py-0.5 text-xs rounded bg-fog text-earth-mid">AI-edited</span>
+                      <% end %>
+                    <% elsif decision == "skipped" %>
+                      <span class="inline-block px-2 py-0.5 text-xs font-medium rounded bg-amber-100 text-amber-800">Skipped</span>
+                      <% if skip_reasons[item["id"]].present? %>
+                        <span class="text-xs" style="color: var(--hills);"><%= skip_reasons[item["id"]] %></span>
+                      <% end %>
+                    <% elsif decision == "ignored" %>
+                      <span class="inline-block px-2 py-0.5 text-xs rounded bg-fog text-earth-mid">Ignored</span>
+                    <% end %>
+                    <% if confidence_text.call(item) %>
+                      <span class="text-xs" style="color: var(--hills);"><%= confidence_text.call(item) %></span>
+                    <% end %>
+                  </div>
+                  <% unless decision || reviewed %>
+                    <div class="flex gap-2 shrink-0" data-fact-check-target="buttons" data-item-id="<%= item["id"] %>">
+                      <button type="button"
+                              class="px-3 py-1.5 text-xs font-medium rounded text-white transition-opacity hover:opacity-90"
+                              style="background: var(--color-emerald-700);"
+                              data-action="click->fact-check#accept" data-item-id="<%= item["id"] %>">Accept</button>
+                      <button type="button"
+                              class="px-3 py-1.5 text-xs font-medium rounded transition-colors"
+                              style="border: 1px solid var(--fog-dark); color: var(--earth-dark); background: white;"
+                              data-action="click->fact-check#ignore" data-item-id="<%= item["id"] %>">Ignore</button>
+                    </div>
+                  <% end %>
+                </div>
+
+                <p class="text-sm mb-3" style="color: var(--earth-dark);"><%= item["commentary"] %></p>
+
+                <% if item["current_text"].present? && item["proposed_text"].present? %>
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+                    <div class="p-3 rounded" style="background: var(--color-red-50);">
+                      <div class="text-xs font-medium mb-1" style="color: var(--color-red-700);">Current</div>
+                      <div class="text-sm"><%= item["current_text"] %></div>
+                    </div>
+                    <div class="p-3 rounded" style="background: var(--color-emerald-50);">
+                      <div class="text-xs font-medium mb-1" style="color: var(--color-emerald-700);">Suggested</div>
+                      <div class="text-sm"><%= item["proposed_text"] %></div>
+                    </div>
+                  </div>
+                <% end %>
+
+                <% if item["source_url"].present? %>
+                  <div class="text-xs" style="color: var(--hills);">
+                    Source:
+                    <%= link_to item["source_title"].presence || item["source_url"].truncate(80),
+                          item["source_url"], target: "_blank", rel: "noopener",
+                          class: "underline", style: "color: var(--bridge);" %>
+                  </div>
+                <% end %>
+              </div>
+            <% end %>
+          <% end %>
+
+          <% if advisory.any? %>
+            <h2 class="text-xs font-semibold uppercase tracking-wide mt-6 mb-3" style="color: var(--hills);">Advisory (<%= advisory.size %>)</h2>
+            <% advisory.each do |item| %>
+              <% decision = decisions[item["id"]] %>
+              <% uncited = item["category"] == "uncited" %>
+              <div class="pl-4 py-2 mb-5 <%= decision ? 'opacity-60' : '' %>"
+                   style="border-left: 3px solid <%= uncited ? "var(--color-amber-400)" : "var(--color-amber-500)" %>;"
+                   data-fact-check-target="item" data-item-id="<%= item["id"] %>">
+                <div class="flex items-start justify-between gap-4 mb-2">
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="inline-block px-2 py-0.5 text-xs font-medium rounded <%= uncited ? 'bg-fog text-earth-mid' : 'bg-amber-100 text-amber-800' %>"><%= severity_label.call(item) %></span>
+                    <% if decision == "applied" || decision == "accepted" %>
+                      <span class="inline-block px-2 py-0.5 text-xs font-medium rounded bg-emerald-100 text-emerald-700">Applied</span>
+                    <% elsif decision == "skipped" %>
+                      <span class="inline-block px-2 py-0.5 text-xs font-medium rounded bg-amber-100 text-amber-800">Skipped</span>
+                    <% elsif decision == "ignored" %>
+                      <span class="inline-block px-2 py-0.5 text-xs rounded bg-fog text-earth-mid">Ignored</span>
+                    <% end %>
+                    <% if confidence_text.call(item) %>
+                      <span class="text-xs" style="color: var(--hills);"><%= confidence_text.call(item) %></span>
+                    <% end %>
+                  </div>
+                  <% unless decision || reviewed %>
+                    <div class="flex gap-2 shrink-0" data-fact-check-target="buttons" data-item-id="<%= item["id"] %>">
+                      <% if item["proposed_text"].present? %>
+                        <button type="button"
+                                class="px-3 py-1.5 text-xs font-medium rounded text-white transition-opacity hover:opacity-90"
+                                style="background: var(--color-emerald-700);"
+                                data-action="click->fact-check#accept" data-item-id="<%= item["id"] %>">Accept</button>
+                      <% end %>
+                      <button type="button"
+                              class="px-3 py-1.5 text-xs font-medium rounded transition-colors"
+                              style="border: 1px solid var(--fog-dark); color: var(--earth-dark); background: white;"
+                              data-action="click->fact-check#ignore" data-item-id="<%= item["id"] %>">Ignore</button>
+                    </div>
+                  <% end %>
+                </div>
+                <p class="text-sm" style="color: var(--earth-dark);"><%= item["commentary"] %></p>
+                <% if item["context_sentence"].present? %>
+                  <p class="text-xs mt-2 italic" style="color: var(--hills);">"<%= item["context_sentence"] %>"</p>
+                <% end %>
+                <% if item["source_url"].present? %>
+                  <div class="text-xs mt-2" style="color: var(--hills);">
+                    Source:
+                    <%= link_to item["source_title"].presence || item["source_url"].truncate(80),
+                          item["source_url"], target: "_blank", rel: "noopener",
+                          class: "underline", style: "color: var(--bridge);" %>
+                  </div>
+                <% end %>
+              </div>
+            <% end %>
+          <% end %>
+
+          <% if verified.any? %>
+            <details class="mt-6 mb-4">
+              <summary class="text-xs font-semibold uppercase tracking-wide cursor-pointer" style="color: var(--hills);">
+                Verified (<%= verified.size %>)
+              </summary>
+              <div class="mt-3 space-y-2">
+                <% verified.each do |item| %>
+                  <div class="pl-3 py-1" style="border-left: 2px solid var(--color-emerald-500);">
+                    <div class="flex items-start gap-2">
+                      <span class="shrink-0 mt-0.5" style="color: var(--color-emerald-700);">&#10003;</span>
+                      <div class="text-sm" style="color: var(--earth-dark);">
+                        <span><%= item["commentary"] || item["context_sentence"] %></span>
+                        <% if item["source_url"].present? %>
+                          <span style="color: var(--hills);"> &mdash; </span>
+                          <%= link_to "source", item["source_url"], target: "_blank", rel: "noopener",
+                                class: "text-xs underline", style: "color: var(--bridge);" %>
+                        <% end %>
+                      </div>
+                    </div>
+                  </div>
+                <% end %>
+              </div>
+            </details>
+          <% end %>
+
+        </div>
+
+        <%# Diff panel %>
+        <div data-tabs-target="panel" data-tabs-id="diff" class="hidden pt-4">
+          <% body_text = @post.structured_content&.dig("body").to_s %>
+          <% body_lines = body_text.split("\n") %>
+          <% items_by_line = items.select { |i| i["position"] }.group_by { |i| i.dig("position", "line") } %>
+
+          <div class="rounded overflow-hidden" style="background: white; border: 1px solid var(--fog-dark);">
+            <% body_lines.each_with_index do |line, idx| %>
+              <% line_num = idx + 1 %>
+              <% line_items = items_by_line[line_num] || [] %>
+              <% has_issue = line_items.any? { |i| i["type"] != "verified" } %>
+              <% has_verified = line_items.any? { |i| i["type"] == "verified" } %>
+
+              <div class="flex" style="<%= has_issue ? 'border-left: 3px solid var(--color-red-500); background: var(--color-red-50);' : has_verified ? 'border-left: 3px solid var(--color-emerald-500); background: var(--color-emerald-50);' : 'border-left: 3px solid transparent;' %>">
+                <div class="w-10 text-right pr-2 select-none shrink-0 font-mono text-xs leading-6" style="color: var(--hills);"><%= line_num %></div>
+                <div class="flex-1 whitespace-pre-wrap break-words leading-6 text-sm" style="<%= 'color: var(--hills);' if line_items.empty? %>"><%= line.presence || "&nbsp;".html_safe %></div>
+              </div>
+
+              <% line_items.each do |item| %>
+                <div class="my-2 pl-3 pr-3 py-2 text-xs"
+                     style="<%= severity_border_style.call(item) %> margin-left: 2.5rem;"
+                     data-fact-check-target="item" data-item-id="<%= item["id"] %>">
+                  <div class="flex items-start justify-between gap-3">
+                    <div class="flex-1">
+                      <div class="flex items-center gap-2 flex-wrap mb-1">
+                        <span class="inline-block px-2 py-0.5 text-xs font-medium rounded <%= severity_pill_class.call(item) %>"><%= severity_label.call(item) %></span>
+                        <% if confidence_text.call(item) %>
+                          <span style="color: var(--hills);"><%= confidence_text.call(item) %></span>
+                        <% end %>
+                      </div>
+                      <p class="text-sm mt-1" style="color: var(--earth-dark);"><%= item["commentary"] %></p>
+
+                      <% if item["current_text"].present? && item["proposed_text"].present? %>
+                        <div class="mt-2 grid grid-cols-2 gap-2">
+                          <div class="p-2 rounded text-sm" style="background: var(--color-red-50);"><del><%= item["current_text"] %></del></div>
+                          <div class="p-2 rounded text-sm" style="background: var(--color-emerald-50);"><%= item["proposed_text"] %></div>
+                        </div>
+                      <% end %>
+
+                      <% if item["source_url"].present? %>
+                        <div class="mt-2" style="color: var(--hills);">
+                          Source:
+                          <%= link_to item["source_title"].presence || item["source_url"].truncate(60),
+                                item["source_url"], target: "_blank", rel: "noopener",
+                                class: "underline", style: "color: var(--bridge);" %>
+                        </div>
+                      <% end %>
+                    </div>
+
+                    <% if item["type"].in?(%w[actionable advisory]) && !reviewed %>
+                      <div class="flex gap-1 shrink-0" data-fact-check-target="buttons" data-item-id="<%= item["id"] %>">
+                        <% if item["proposed_text"].present? %>
+                          <button type="button"
+                                  class="px-2.5 py-1 text-xs font-medium rounded text-white"
+                                  style="background: var(--color-emerald-700);"
+                                  data-action="click->fact-check#accept" data-item-id="<%= item["id"] %>">Accept</button>
+                        <% end %>
+                        <button type="button"
+                                class="px-2.5 py-1 text-xs font-medium rounded"
+                                style="border: 1px solid var(--fog-dark); color: var(--earth-dark); background: white;"
+                                data-action="click->fact-check#ignore" data-item-id="<%= item["id"] %>">Ignore</button>
+                      </div>
+                    <% end %>
+                  </div>
+                </div>
+              <% end %>
+            <% end %>
+          </div>
+
+          <% unlocated = items.reject { |i| i["position"] } %>
+          <% if unlocated.any? %>
+            <h3 class="text-xs font-semibold uppercase tracking-wide mt-6 mb-3" style="color: var(--hills);">Unlocated Items (<%= unlocated.size %>)</h3>
+            <% unlocated.each do |item| %>
+              <div class="pl-4 py-2 mb-4"
+                   style="<%= severity_border_style.call(item) %>"
+                   data-fact-check-target="item" data-item-id="<%= item["id"] %>">
+                <div class="flex items-start justify-between gap-3">
+                  <div class="flex-1">
+                    <div class="flex items-center gap-2 flex-wrap mb-1">
+                      <span class="inline-block px-2 py-0.5 text-xs font-medium rounded <%= severity_pill_class.call(item) %>"><%= severity_label.call(item) %></span>
+                    </div>
+                    <p class="text-sm mt-1" style="color: var(--earth-dark);"><%= item["commentary"] %></p>
+                    <% if item["context_sentence"].present? %>
+                      <p class="text-xs mt-1 italic" style="color: var(--hills);">"<%= item["context_sentence"] %>"</p>
+                    <% end %>
+                  </div>
+                  <% if item["type"].in?(%w[actionable advisory]) && !reviewed %>
+                    <div class="flex gap-1 shrink-0" data-fact-check-target="buttons" data-item-id="<%= item["id"] %>">
+                      <% if item["proposed_text"].present? %>
+                        <button type="button"
+                                class="px-2.5 py-1 text-xs font-medium rounded text-white"
+                                style="background: var(--color-emerald-700);"
+                                data-action="click->fact-check#accept" data-item-id="<%= item["id"] %>">Accept</button>
+                      <% end %>
+                      <button type="button"
+                              class="px-2.5 py-1 text-xs font-medium rounded"
+                              style="border: 1px solid var(--fog-dark); color: var(--earth-dark); background: white;"
+                              data-action="click->fact-check#ignore" data-item-id="<%= item["id"] %>">Ignore</button>
+                    </div>
+                  <% end %>
+                </div>
+              </div>
+            <% end %>
+          <% end %>
+        </div>
+
+      </div>
+
+      <%# Sticky save bar %>
+      <% if (actionable.any? || advisory.any?) && !reviewed %>
+        <div class="sticky bottom-0 py-4 mt-6 px-4 md:px-6 -mx-4 md:-mx-6"
+             style="background: var(--fog); border-top: 1px solid var(--fog-dark);">
+          <div class="flex items-center gap-3">
+            <button type="submit"
+                    class="px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90"
+                    style="background: var(--bridge);"
+                    data-fact-check-target="submit">
+              Apply decisions
+            </button>
+            <span class="text-sm" style="color: var(--hills);" data-fact-check-target="status"></span>
+          </div>
         </div>
       <% end %>
     <% end %>
-  <% else %>
-    <p class="text-earth-light mt-4">No fact check results yet.</p>
+
   <% end %>
 
-  <%= link_to "Back", newsrooms_post_path(@newsroom, @post), class: "btn mt-4" %>
 </div>

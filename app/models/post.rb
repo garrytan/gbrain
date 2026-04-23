@@ -82,6 +82,7 @@ class Post < ApplicationRecord
   include Positionable
   include Featurable
   include UrlExtraction
+  include Turbo::Broadcastable
 
   # Skip callbacks during seed import
   cattr_accessor :skip_callbacks_for_import, default: false
@@ -701,14 +702,17 @@ class Post < ApplicationRecord
     host == site_host || host == "www.#{site_host}"
   end
 
-  # URL generation uses primary permaslug
+  # Slug-based URLs everywhere. Old slugs still resolve via permaslug history
+  # (see update_slug! / find_by_slug_or_permaslug), so mid-session re-titling
+  # doesn't invalidate open editor tabs.
   def to_param
     primary_permaslug&.slug || id.to_s
   end
 
   # Canonical public URL for this post (used in thread prompts, link cards, etc.)
+  # Bypass to_param so this stays slug-based even when called in a newsroom request.
   def article_url
-    "#{AppConstants.site_base_url}/posts/#{to_param}"
+    "#{AppConstants.site_base_url}/posts/#{primary_permaslug&.slug || id}"
   end
 
   # Get the current primary slug
@@ -729,9 +733,12 @@ class Post < ApplicationRecord
     Permaslug.find_post_by_slug(slug)
   end
 
-  # Alias for backwards compatibility
+  # Accepts a permaslug OR a numeric ID. Slugs can't be purely numeric
+  # (Permaslug#slug_not_purely_numeric) so the two namespaces don't collide.
+  # Used by the public posts#show to resolve both /posts/trump-tariffs and
+  # /posts/1883 — the controller 301-redirects IDs to the canonical slug.
   def self.find_by_slug_or_permaslug(slug)
-    find_by_slug(slug)
+    find_by_slug(slug) || (slug.to_s.match?(/\A\d+\z/) ? find_by(id: slug) : nil)
   end
 
   private

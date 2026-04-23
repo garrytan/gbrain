@@ -126,6 +126,7 @@ class PostWriterJob < ApplicationJob
       @post.update!(generation_status: :generated, generated_at: Time.current,
                     async_job_type: nil, async_job_started_at: nil)
     end
+    @post.broadcast_refresh_later_to(@post, :editor)
     complete_processing_run!(final_step: "complete")
     fire_content_callbacks!
 
@@ -415,6 +416,7 @@ class PostWriterJob < ApplicationJob
     Rails.logger.error("[PostWriterJob] Failed: #{error.message}")
     @post.update!(generation_status: :failed,
                   async_job_type: nil, async_job_started_at: nil)
+    @post.broadcast_refresh_later_to(@post, :editor)
     fail_processing_run!(error: error) if @processing_run
     fire_content_callbacks! if @results&.any? { |r| r[:status] == "done" }
   end

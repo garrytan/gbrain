@@ -9,11 +9,12 @@ class Newsrooms::PostsController < Newsrooms::BaseController
     :new, :create, :edit, :update
   ]
 
-  layout "newsrooms"
+  layout -> { action_name == "edit" ? "newsrooms_post_editor" : "newsrooms" }
   after_action :bust_nav_cache, only: %i[destroy]
 
   before_action :set_post, only: [:show, :edit, :update, :destroy, :generation_status]
   before_action :load_bookmark_metadata, only: [:index, :pending, :archived, :rejected, :published, :show, :edit]
+  before_action :set_conversation, only: [:edit]
 
   def index
     posts = posts_scope.newest_first.includes(:author, :channels, :page_positions, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
@@ -70,7 +71,7 @@ class Newsrooms::PostsController < Newsrooms::BaseController
 
   def show
     respond_to do |format|
-      format.html { redirect_to edit_newsrooms_post_path(@newsroom, @post) }
+      format.html { redirect_to newsrooms_post_preview_path(@newsroom, @post) }
       format.json { render json: { post: post_json(@post) } }
     end
   end
@@ -169,6 +170,15 @@ class Newsrooms::PostsController < Newsrooms::BaseController
   end
 
   private
+
+  def set_conversation
+    return unless @post
+    @conversation = ChatConversation.find_or_create_by!(
+      user: current_user,
+      context_type: "Post",
+      context_id: @post.id,
+    )
+  end
 
   def post_params
     params.require(:post).permit(

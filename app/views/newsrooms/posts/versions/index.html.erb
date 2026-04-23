@@ -1,30 +1,30 @@
-<div class="admin-panel min-h-screen p-4 md:p-6">
-  <h1 class="text-xl font-semibold">Versions for "<%= @post.title %>"</h1>
-
-  <% if @versions.any? %>
-    <table class="w-full mt-4">
-      <thead>
+<% if @versions.any? %>
+  <table class="w-full text-sm">
+    <thead>
+      <tr class="text-xs uppercase tracking-wide font-semibold" style="color: var(--hills);">
+        <th class="text-left px-3 py-2 border-b" style="border-color: var(--fog);">Trigger</th>
+        <th class="text-left px-3 py-2 border-b" style="border-color: var(--fog);">Created</th>
+        <th class="text-right px-3 py-2 border-b" style="border-color: var(--fog);"></th>
+      </tr>
+    </thead>
+    <tbody>
+      <% @versions.each do |version| %>
         <tr>
-          <th class="text-left p-2">Trigger</th>
-          <th class="text-left p-2">Created</th>
-          <th class="text-left p-2">Actions</th>
+          <td class="px-3 py-2.5 border-b align-top font-medium" style="border-color: var(--fog); color: var(--earth-dark);">
+            <%= version.snapshot_trigger %>
+          </td>
+          <td class="px-3 py-2.5 border-b align-top text-xs" style="border-color: var(--fog); color: var(--hills);">
+            <%= version.created_at.to_fs(:short) %>
+          </td>
+          <td class="px-3 py-2.5 border-b align-top text-right" style="border-color: var(--fog);">
+            <%= link_to "View", preview_newsrooms_post_version_path(@newsroom, @post, version),
+                  class: "hover:underline",
+                  style: "color: var(--hills);" %>
+          </td>
         </tr>
-      </thead>
-      <tbody>
-        <% @versions.each do |version| %>
-          <tr>
-            <td class="p-2"><%= version.snapshot_trigger %></td>
-            <td class="p-2"><%= version.created_at.to_fs(:short) %></td>
-            <td class="p-2">
-              <%= button_to "Restore", restore_newsrooms_post_version_path(@newsroom, @post, version), data: { turbo_confirm: "Restore this version?" } %>
-            </td>
-          </tr>
-        <% end %>
-      </tbody>
-    </table>
-  <% else %>
-    <p class="text-earth-light mt-4">No versions yet.</p>
-  <% end %>
-
-  <%= link_to "Back", newsrooms_post_path(@newsroom, @post), class: "btn mt-4" %>
-</div>
+      <% end %>
+    </tbody>
+  </table>
+<% else %>
+  <p style="color: var(--hills);">No versions yet.</p>
+<% end %>

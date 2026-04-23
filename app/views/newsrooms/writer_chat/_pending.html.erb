@@ -1,0 +1,14 @@
+<%# Pending indicator bubble. Rendered in two situations:
+    - Last message is a user message → waiting on LLM ("Thinking…")
+    - Post is locked by a background job → waiting on job ("Working…")
+    The label local overrides the default. Removed by morph refresh when the
+    next assistant message arrives or the job finishes. %>
+
+<% label = local_assigns.fetch(:label, "Thinking…") %>
+<div id="writer-chat-pending" role="status" aria-live="polite"
+     class="flex items-center gap-2 text-sm py-2 px-1" style="color: var(--hills);">
+  <span class="writer-chat-dots" aria-hidden="true">
+    <span></span><span></span><span></span>
+  </span>
+  <span><%= label %></span>
+</div>

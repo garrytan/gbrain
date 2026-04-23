@@ -1,0 +1,8 @@
+<% if @post.research_briefing.present? %>
+  <%= render "shared/posts/research_briefing", post: @post %>
+<% else %>
+  <div class="empty-state py-10 text-center text-gray-600">
+    <p>No research briefing yet.</p>
+    <p class="text-sm mt-2">Run Writer Chat or regeneration to generate.</p>
+  </div>
+<% end %>

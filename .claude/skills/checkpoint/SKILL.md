@@ -1,1 +1,1 @@
-../gstack/checkpoint/SKILL.md
+/Users/bradgessler/Projects/Garry-s-List/garryslist-writer-chat-turbo-port/.claude/skills/gstack/checkpoint/SKILL.md

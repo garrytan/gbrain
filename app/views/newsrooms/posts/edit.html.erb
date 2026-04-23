@@ -1,4 +1,3 @@
-<%# Dispatch to the appropriate partial based on generation status %>
 <% if @post.generation_processing? && !params[:force_edit] %>
   <%= render "edit_processing", post: @post %>
 <% elsif @post.generation_status_failed? && !params[:force_edit] %>

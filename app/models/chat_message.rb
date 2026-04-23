@@ -35,16 +35,30 @@ class ChatMessage < ApplicationRecord
     { role: role, content: content }
   end
 
-  # Get cited ContentSource records, preserving the order they were cited
+  # Get cited ContentSource records, preserving the order they were cited.
+  # Honors preload_cited_sources! (sets @cached_cited_sources) to avoid N+1
+  # when rendering a list of messages.
   def cited_sources
+    return @cached_cited_sources if defined?(@cached_cited_sources)
     return ContentSource.none if cited_source_ids.blank?
-    # Preserve order by fetching and sorting by the original array order
     sources = ContentSource.where(id: cited_source_ids).index_by(&:id)
     cited_source_ids.map { |id| sources[id] }.compact
   end
 
   def has_citations?
     cited_source_ids.present? && cited_source_ids.any?
+  end
+
+  # Preloads cited_sources across a batch of messages with ONE query.
+  # Call before iterating to render messages in a chat panel.
+  def self.preload_cited_sources!(messages)
+    all_ids = messages.flat_map { |m| Array(m.cited_source_ids) }.uniq.compact
+    return if all_ids.empty?
+    sources = ContentSource.where(id: all_ids).index_by(&:id)
+    messages.each do |m|
+      ordered = Array(m.cited_source_ids).filter_map { |id| sources[id] }
+      m.instance_variable_set(:@cached_cited_sources, ordered)
+    end
   end
 
   # ──────────────────────────────────────────────────────────

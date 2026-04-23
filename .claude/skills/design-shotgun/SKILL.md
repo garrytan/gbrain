@@ -1,1 +1,1 @@
-../gstack/design-shotgun/SKILL.md
+/Users/bradgessler/Projects/Garry-s-List/garryslist-writer-chat-turbo-port/.claude/skills/gstack/design-shotgun/SKILL.md

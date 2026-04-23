@@ -1,0 +1,48 @@
+<%# Single message renderer: dispatches on role + metadata.
+    Locals: message, post %>
+
+<div id="writer_chat_message_<%= message.id %>" class="writer-chat-message">
+  <% if message.user? %>
+    <div class="flex justify-end">
+      <div class="max-w-[85%] rounded-2xl px-3 py-2 text-sm"
+           style="background: var(--fog); color: var(--earth-dark);">
+        <%= simple_format(message.content, {}, wrapper_tag: "div") %>
+      </div>
+    </div>
+  <% else %>
+    <div class="chat-message text-sm" style="color: var(--earth-dark);">
+      <% if message.content.present? %>
+        <%= markdown_with_chat_embeds(message.content, message.cited_sources,
+              citation_metadata: message.metadata&.dig("citation_metadata")) %>
+      <% end %>
+    </div>
+
+    <% tool_calls = Array(message.metadata&.dig("tool_calls")) %>
+    <% if tool_calls.any? %>
+      <div class="writer-chat-tool-calls mt-3 space-y-4">
+        <% tool_calls.each do |tc| %>
+          <%= render "newsrooms/writer_chat/tool_call", tool_call: tc, post: post, message: message %>
+        <% end %>
+      </div>
+    <% end %>
+
+    <% if message.has_citations? %>
+      <%# Citations as plain gray superscripts with footnotes (per design preferences) %>
+      <% cited_sources = cited_sources_with_numbers(message.cited_sources) %>
+      <% if cited_sources.any? %>
+        <div class="mt-2 text-xs space-y-0.5" style="color: var(--hills);">
+          <% cited_sources.each do |display_num, source| %>
+            <% url = source.source_url.start_with?('garryslist://') ? post_path(source.source_url.split('/').last) : source.source_url %>
+            <% is_internal = source.source_url.start_with?('garryslist://') %>
+            <% domain = (URI.parse(source.source_url).host&.sub(/^www\./, '') rescue source.source_url) %>
+            <div>
+              <sup class="font-medium"><%= display_num %></sup>
+              <%= source.title.to_s.truncate(80) %>
+              (<%= link_to domain, url, target: is_internal ? "_self" : "_blank", rel: is_internal ? nil : "noopener", style: "color: var(--hills);", class: "hover:underline" %>)
+            </div>
+          <% end %>
+        </div>
+      <% end %>
+    <% end %>
+  <% end %>
+</div>

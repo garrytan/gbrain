@@ -46,25 +46,11 @@
       .newsroom-sidebar .nav-separator { height: 1px; background: var(--admin-border, #4A4840); margin: 12px 16px; opacity: 0.5; }
 
       .newsroom-main { background: var(--admin-content-bg, #f5f3f0); min-height: 100vh; }
-
-      .newsroom-flash {
-        position: fixed; top: 16px; right: 16px; z-index: 1000;
-        max-width: 400px; padding: 12px 16px; border-radius: 6px;
-        font-size: 14px; animation: slideIn 0.3s ease;
-      }
-      .newsroom-flash.notice { background: #d1fae5; color: #065f46; border: 1px solid #a7f3d0; }
-      .newsroom-flash.alert { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
-      @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
     </style>
   </head>
 
   <body class="min-h-screen" style="background: var(--admin-content-bg, #f5f3f0);">
-    <% if flash[:notice] || flash[:alert] %>
-      <div class="newsroom-flash <%= flash[:notice] ? 'notice' : 'alert' %>" data-controller="auto-dismiss">
-        <%= flash[:notice] || flash[:alert] %>
-      </div>
-    <% end %>
-
+    <%= render "shared/flash" %>
     <%= yield %>
   </body>
 </html>

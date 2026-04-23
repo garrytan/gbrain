@@ -319,7 +319,12 @@ Rails.application.routes.draw do
       resource :fact_check, only: [:create, :show, :update], controller: "posts/fact_checks"
 
       # Writer chat
-      resource :writer_chat, only: [:show, :create], controller: "posts/writer_chats"
+      resource :writer_chat, only: [:show, :create, :destroy], controller: "posts/writer_chats"
+
+      # Editor sub-resource tabs
+      resource :research, only: :show, controller: "posts/research"
+      resource :sources,  only: :show, controller: "posts/sources"
+      resource :status,   only: :show, controller: "posts/statuses"
 
       # Revision instructions
       resource :revision, only: [:update], controller: "posts/revisions"

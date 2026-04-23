@@ -1,4 +1,4 @@
-# Queue topology: three pools, priority-ranked.
+# Queue topology: four pools, priority-ranked.
 #
 # Pool 1: realtime (dedicated threads)
 #   Magic links, login, chat, scheduled publishing. Fast jobs only (sub-second).
@@ -8,7 +8,14 @@
 #   index_solid_queue_poll_all. Priority constants defined in app/jobs/priority.rb.
 #   The wildcard pool also picks up realtime queue jobs as overflow.
 #
-# Pool 3: high_memory (dedicated threads, small count)
+# Pool 3: ai_chat (dedicated threads)
+#   ChatResponderJob — Writer Chat tool loop. 10-30s per turn. Isolated so a
+#   backlog of default jobs can't starve writer chat. On 2026-04-21 a 2400-job
+#   default backlog left ai_chat jobs stuck for 30+ minutes because the wildcard
+#   worker's threads kept rotating through default jobs without ever picking
+#   priority-0 ai_chat jobs. Dedicated pool = never again.
+#
+# Pool 4: high_memory (dedicated threads, small count)
 #   RAM-hungry jobs — image gen, video processing, OCR, TTS, variant preprocessing.
 #   Inherit from HighMemoryJob to route here. Low thread count is the fleet-wide
 #   memory throttle: ~3 GiB per VM at 3 threads with ~1 GiB/job. See docs/JOBS.md.
@@ -41,6 +48,15 @@ default: &default
       # the memory rate limiter — the queue is the buffer. Crank up and monitor
       # if throughput is the bottleneck.
       threads: 10
+      processes: 1
+      polling_interval: 0.5
+    - queues:
+        - ai_chat
+      # 3 threads × 4 VMs = 12 concurrent Writer Chat turns fleet-wide. Isolated
+      # from default so a backlog of email/bundle jobs can't starve chat.
+      # Each turn is ~10-30s (tool loop) so 3 threads handles steady writer load
+      # with headroom for bursts.
+      threads: 3
       processes: 1
       polling_interval: 0.5
     - queues:
@@ -81,6 +97,12 @@ staging:
         - default
         - realtime
       threads: 10
+      processes: 1
+      polling_interval: 0.5
+    - queues:
+        - ai_chat
+      # Dedicated pool — see default block for rationale.
+      threads: 3
       processes: 1
       polling_interval: 0.5
     - queues:

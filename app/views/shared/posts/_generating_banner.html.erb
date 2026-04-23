@@ -1,0 +1,26 @@
+<%# Banner states:
+    - editing: Writer Chat is currently editing this post (generation_processing)
+    - failed: last generation failed
+    - nil (no banner): normal state %>
+
+<% state = if post.generation_status_failed?
+             :failed
+           elsif post.generation_processing?
+             :editing
+           end %>
+
+<% if state == :editing %>
+  <div class="generating-banner generating-banner--editing rounded-md p-3 mb-4 text-sm"
+       style="background: #FFF3CD; color: #664d03; border: 1px solid #ffe69c;">
+    Writer Chat is editing this post... this page will refresh when the edit finishes.
+  </div>
+<% elsif state == :failed %>
+  <div class="generating-banner generating-banner--failed rounded-md p-3 mb-4 text-sm"
+       style="background: #fde8e8; color: #8b1f1f; border: 1px solid #f5b5b5;">
+    <div class="flex items-center justify-between gap-3">
+      <span>Writer Chat edit failed.</span>
+      <%= link_to "Retry", edit_newsrooms_post_path(@newsroom, post, force_edit: 1),
+            class: "underline", style: "color: #8b1f1f;" %>
+    </div>
+  </div>
+<% end %>

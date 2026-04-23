@@ -1,0 +1,91 @@
+<%# Post editor layout — extends the newsroom shell with a top action bar,
+    tab nav, and a full-height Writer Chat rail on the right.
+
+    Layout (md+):
+    ┌──────────┬──────────────────────────────────┬──────────────┐
+    │          │  Top bar: title · actions        │              │
+    │ Left nav │  Tab nav                         │  Writer Chat │
+    │ (220px)  │  Generating banner               │  (360px)     │
+    │          │  yield                           │  full height │
+    └──────────┴──────────────────────────────────┴──────────────┘
+
+    On < md the chat rail stacks below main content. %>
+
+<% turbo_refreshes_with method: :morph, scroll: :preserve %>
+<!DOCTYPE html>
+<html>
+  <head>
+    <title><%= @post&.title.presence || "Post" %> — <%= @newsroom&.name || "Newsroom" %></title>
+    <%= render "layouts/newsroom_head" %>
+  </head>
+
+  <body class="min-h-screen" style="background: var(--admin-content-bg, #f5f3f0);" data-controller="sidebar">
+    <%= render "shared/flash" %>
+
+    <%= turbo_stream_from [@post, :editor] if @post %>
+
+    <div class="post-editor-grid">
+      <%= render "layouts/newsroom_mobile_header" %>
+      <%= render "layouts/newsroom_sidebar" %>
+
+      <main class="newsroom-main min-w-0">
+        <div class="post-editor-sticky sticky top-0 z-20" style="background: var(--admin-content-bg, #f5f3f0);">
+          <div class="post-editor-topbar flex flex-wrap items-start gap-4 px-4 md:px-8 pt-6 pb-4">
+            <div class="min-w-0 flex-1">
+              <h1 class="text-xl md:text-2xl font-semibold truncate leading-tight" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+                <%= @post.title.presence || "Untitled" %>
+              </h1>
+              <div class="flex items-center gap-2 mt-1.5 text-xs" style="color: var(--hills);">
+                <%= render "shared/posts/status_pill", post: @post %>
+                <span>· <%= @post.byline_text %></span>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-3 shrink-0 pt-1">
+              <% case @post.status
+                 when "draft" %>
+                <%= link_to "Publish…", new_newsrooms_post_approval_path(@newsroom, @post),
+                      class: "text-sm underline hover:no-underline",
+                      style: "color: var(--hills);" %>
+              <% when "published" %>
+                <%= link_to "Unpublish…", edit_newsrooms_post_approval_path(@newsroom, @post),
+                      class: "text-sm underline hover:no-underline",
+                      style: "color: var(--hills);" %>
+              <% when "hidden" %>
+                <%= link_to "Republish…", new_newsrooms_post_approval_path(@newsroom, @post),
+                      class: "text-sm underline hover:no-underline",
+                      style: "color: var(--hills);" %>
+              <% end %>
+
+              <%= yield :editor_actions %>
+            </div>
+          </div>
+
+          <div class="px-4 md:px-8">
+            <%= render_tabs do |t| %>
+              <%= t.tab "Preview",    newsrooms_post_preview_path(@newsroom, @post) %>
+              <%= t.tab "Content",    edit_newsrooms_post_path(@newsroom, @post) %>
+              <%= t.tab "Research",   newsrooms_post_research_path(@newsroom, @post) %>
+              <%= t.tab "Sources",    newsrooms_post_sources_path(@newsroom, @post) %>
+              <%= t.tab "Fact Check", newsrooms_post_fact_check_path(@newsroom, @post) %>
+              <%= t.tab "Versions",   newsrooms_post_versions_path(@newsroom, @post) %>
+            <% end %>
+          </div>
+        </div>
+
+        <div class="px-4 md:px-8 pt-4 pb-6">
+          <div class="post-editor-content">
+            <%= yield %>
+          </div>
+        </div>
+      </main>
+
+      <aside id="writer-chat-aside" class="post-editor-chat h-screen md:sticky md:top-0 right-0 w-full md:w-[360px] z-30">
+        <%= render "newsrooms/writer_chat/panel",
+              post: @post,
+              conversation: @conversation,
+              form_url: newsrooms_post_writer_chat_path(@newsroom, @post) %>
+      </aside>
+    </div>
+  </body>
+</html>

@@ -21,13 +21,12 @@ module PostWriterTools
   class CreateEditPlanTool < BaseTool
     VALID_STRATEGIES = %w[surgical_edit quality_upgrade research_then_edit full_regen].freeze
 
-    def self.terminal? = true
     def self.name = "create_edit_plan"
 
     def self.description
       "Submit the structured edit plan. Call this when you've finished discussing the post " \
-      "and are ready to propose specific changes. The admin will review the plan and click " \
-      "Execute to run it as a background job.\n\n" \
+      "and are ready to propose specific changes. The plan is shown to the admin in chat; " \
+      "when they approve (e.g. \"do it\", \"go ahead\"), call execute_edit_plan to run it.\n\n" \
       "Each edit should have specific editorial notes — not vague direction, but precise " \
       "instructions the Opus writer can follow with full context."
     end
@@ -151,7 +150,7 @@ module PostWriterTools
         ### Edits (#{plan[:edits].length}):
         #{edit_summary}
 
-        The admin can now review this plan and click **Execute** to run it.
+        Ready to run this plan? Reply "do it" and I'll execute it.
       RESULT
     end
 
@@ -171,7 +170,10 @@ module PostWriterTools
       body_sections = PostSectionParser.parse(body)
       body_section_count = body_sections.length
 
-      edits = input["edits"] || []
+      # LLM sometimes sends edits as a JSON-encoded String instead of an Array.
+      # Line 167 already queued the "must be a non-empty array" error; coerce so the
+      # rest of validation doesn't NoMethodError on String#each_index.
+      edits = input["edits"].is_a?(Array) ? input["edits"] : []
 
       # synthesize_versions must be first edit if present
       synth_indices = edits.each_index.select { |i| edits[i]["type"] == "synthesize_versions" }

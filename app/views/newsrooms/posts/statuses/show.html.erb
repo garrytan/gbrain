@@ -1,0 +1,89 @@
+<% processing_run = @post.processing_runs.where(status: %w[failed timeout]).order(created_at: :desc).first %>
+
+<div class="max-w-2xl space-y-6">
+  <section>
+    <div class="flex items-center gap-3 mb-1">
+      <%= render "shared/posts/status_pill", post: @post %>
+      <span class="text-xs" style="color: var(--hills);">Current state</span>
+    </div>
+
+    <% if @post.generation_status_failed? %>
+      <p class="text-sm" style="color: var(--earth-dark);">
+        The last Writer Chat edit failed. The draft is intact — retry from the Content tab.
+      </p>
+    <% elsif @post.content_locked? %>
+      <p class="text-sm" style="color: var(--earth-dark);">
+        Writer Chat is editing this post. The page will refresh when the edit finishes.
+      </p>
+    <% else %>
+      <p class="text-sm" style="color: var(--earth-dark);">
+        <%= @post.status.titleize %> · <%= @post.byline_text %>
+      </p>
+    <% end %>
+  </section>
+
+  <section>
+    <h2 class="text-xs uppercase tracking-wide font-semibold mb-2" style="color: var(--hills);">Publishing</h2>
+    <dl class="text-sm space-y-1.5" style="color: var(--earth-dark);">
+      <div class="flex gap-3">
+        <dt class="w-32 shrink-0" style="color: var(--hills);">Status</dt>
+        <dd><%= @post.status.titleize %></dd>
+      </div>
+      <% if @post.published_at.present? %>
+        <div class="flex gap-3">
+          <dt class="w-32 shrink-0" style="color: var(--hills);">Published</dt>
+          <dd><%= @post.published_at.to_fs(:long) %></dd>
+        </div>
+      <% end %>
+      <% if @post.display_date.present? && @post.display_date != @post.published_at %>
+        <div class="flex gap-3">
+          <dt class="w-32 shrink-0" style="color: var(--hills);">Display date</dt>
+          <dd><%= @post.display_date.to_fs(:long) %></dd>
+        </div>
+      <% end %>
+      <div class="flex gap-3">
+        <dt class="w-32 shrink-0" style="color: var(--hills);">Visibility</dt>
+        <dd><%= @post.visibility&.titleize || "—" %></dd>
+      </div>
+      <% if @post.draft_reviewer_names.any? %>
+        <div class="flex gap-3">
+          <dt class="w-32 shrink-0" style="color: var(--hills);">Reviewers</dt>
+          <dd><%= @post.draft_reviewer_names.join(", ") %></dd>
+        </div>
+      <% end %>
+    </dl>
+  </section>
+
+  <section>
+    <h2 class="text-xs uppercase tracking-wide font-semibold mb-2" style="color: var(--hills);">AI generation</h2>
+    <dl class="text-sm space-y-1.5" style="color: var(--earth-dark);">
+      <div class="flex gap-3">
+        <dt class="w-32 shrink-0" style="color: var(--hills);">State</dt>
+        <dd><%= @post.generation_status.to_s.titleize.presence || "—" %></dd>
+      </div>
+      <% if @post.generation_tier.present? %>
+        <div class="flex gap-3">
+          <dt class="w-32 shrink-0" style="color: var(--hills);">Tier</dt>
+          <dd><%= @post.generation_tier.upcase %></dd>
+        </div>
+      <% end %>
+      <% if @post.async_job_started_at.present? %>
+        <div class="flex gap-3">
+          <dt class="w-32 shrink-0" style="color: var(--hills);">Job started</dt>
+          <dd><%= time_ago_in_words(@post.async_job_started_at) %> ago</dd>
+        </div>
+      <% end %>
+      <% if processing_run %>
+        <div class="flex gap-3">
+          <dt class="w-32 shrink-0" style="color: var(--hills);">Last failure</dt>
+          <dd>
+            <%= processing_run.error_class %> · <%= time_ago_in_words(processing_run.created_at) %> ago
+            <% if processing_run.error_message.present? %>
+              <div class="text-xs mt-0.5" style="color: var(--hills);"><%= processing_run.error_message.truncate(160) %></div>
+            <% end %>
+          </dd>
+        </div>
+      <% end %>
+    </dl>
+  </section>
+</div>

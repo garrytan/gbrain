@@ -6,6 +6,12 @@ require "test_helper"
 # Every job MUST declare a known Priority constant.
 # Queue assignment is derived from priority in ApplicationJob.
 class QueueAssignmentTest < ActiveSupport::TestCase
+  # Jobs that run on a dedicated queue pool (config/queue.yml) opt out of the
+  # priority system — their queue isn't derived from priority, so a Priority
+  # constant would be misleading. ChatResponderJob uses :ai_chat for isolation
+  # from the wildcard pool (see app/jobs/chat_responder_job.rb).
+  DEDICATED_QUEUE_JOBS = %w[ChatResponderJob].freeze
+
   test "every ApplicationJob subclass declares a known Priority" do
     job_files = Dir[Rails.root.join("app/jobs/**/*.rb")]
     job_classes = job_files.filter_map do |file|
@@ -22,6 +28,7 @@ class QueueAssignmentTest < ActiveSupport::TestCase
     end
 
     job_classes = job_classes.select { |klass| klass < ApplicationJob }
+    job_classes = job_classes.reject { |klass| DEDICATED_QUEUE_JOBS.include?(klass.name) }
 
     job_classes.each do |job_class|
       assert_includes Priority::ALL, job_class.priority,

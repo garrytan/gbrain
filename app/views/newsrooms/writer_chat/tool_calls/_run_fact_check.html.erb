@@ -1,0 +1,32 @@
+<%# Rich tool card: RunFactCheck — summary + link to Fact Check tab.
+    Locals: tool_call (Hash), post, message %>
+
+<%
+  status = tool_call["status"]
+  output = tool_call["output"] || tool_call["result"] || {}
+  summary = output.is_a?(Hash) ? (output["summary"] || output["overall"]) : nil
+  issue_count = output.is_a?(Hash) ? output["issue_count"] : nil
+  is_running = status == "running"
+  is_failed = status == "failed"
+%>
+
+<div class="tool-card tool-card--run-fact-check text-sm">
+  <div class="flex items-baseline justify-between gap-3 mb-1">
+    <span class="font-medium" style="color: var(--earth-dark);">Fact check</span>
+    <% if is_running %>
+      <span class="text-xs" style="color: var(--hills);">Running…</span>
+    <% elsif is_failed %>
+      <span class="text-xs" style="color: var(--bridge);">Failed</span>
+    <% elsif issue_count %>
+      <span class="text-xs" style="color: var(--hills);"><%= pluralize(issue_count, "issue") %></span>
+    <% end %>
+  </div>
+
+  <% if summary.present? %>
+    <p class="text-xs mb-1" style="color: var(--earth-dark);"><%= summary %></p>
+  <% end %>
+
+  <%= link_to "Open Fact Check →",
+        newsrooms_post_fact_check_path(@newsroom || post.newsroom, post),
+        class: "text-xs underline", style: "color: var(--hills);" %>
+</div>

@@ -1,0 +1,37 @@
+<%# Compact post-status affordance: colored dot + label, links to the status sub-resource.
+    Priority: ephemeral AI state (failed/editing/fact-checking) outranks durable post.status.
+    Locals: post %>
+
+<%
+  dot_color, label, pulse =
+    if post.generation_status_failed?
+      ["#dc2626", "AI edit failed", false]
+    elsif post.generation_status == "fact_checking"
+      ["#eab308", "Fact-checking", true]
+    elsif post.content_locked?
+      ["#eab308", "AI editing", true]
+    else
+      case post.status
+      when "published" then ["#2E7D32", "Published",   false]
+      when "scheduled" then ["#2E7D32", "Scheduled",   false]
+      when "rejected"  then ["#b91c1c", "Rejected",    false]
+      when "archived"  then ["#6b7280", "Archived",    false]
+      when "hidden"    then ["#6b7280", "Unpublished", false]
+      else                  ["#6b7280", "Draft",       false]
+      end
+    end
+
+  active = current_page?(newsrooms_post_status_path(@newsroom, post)) rescue false
+  base_cls = "inline-flex items-center gap-1.5 text-xs font-medium transition-colors hover:opacity-80"
+  underline_cls = active ? "underline" : ""
+%>
+
+<%= link_to newsrooms_post_status_path(@newsroom, post),
+      class: "#{base_cls} #{underline_cls}",
+      style: "color: var(--earth-dark);",
+      title: "View status details" do %>
+  <span class="status-pill-dot<%= pulse ? ' status-pill-dot--pulse' : '' %>"
+        style="background: <%= dot_color %>;"
+        aria-hidden="true"></span>
+  <%= label %>
+<% end %>

@@ -1,0 +1,11 @@
+<%# Tool call card dispatcher. Convention-based lookup:
+    renders newsrooms/writer_chat/tool_calls/_<tool_name> when it exists, else _generic.
+    Locals: tool_call (Hash), post, message %>
+
+<% tool_name = tool_call["name"].to_s %>
+<% partial_path = "newsrooms/writer_chat/tool_calls/#{tool_name}" %>
+<% if tool_name.present? && lookup_context.exists?(partial_path, [], true) %>
+  <%= render partial_path, tool_call: tool_call, post: post, message: message %>
+<% else %>
+  <%= render "newsrooms/writer_chat/tool_calls/generic", tool_call: tool_call, post: post, message: message %>
+<% end %>

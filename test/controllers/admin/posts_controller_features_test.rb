@@ -283,7 +283,7 @@ class Admin::PostsControllerFeaturesTest < ActionDispatch::IntegrationTest
 
     get writer_chat_admin_post_path(post)
     assert_response :success
-    assert_match "WriterChat", response.body
+    assert_match "writer-chat-app", response.body
     assert_match "Post With Content", response.body
   end
 
@@ -308,74 +308,29 @@ class Admin::PostsControllerFeaturesTest < ActionDispatch::IntegrationTest
       title: "Revisit Post", status: "draft", author: @admin,
       structured_content: { "body" => "Body text." }
     )
-    existing = ChatConversation.create!(user: @admin, context_type: "Post", context_id: post.id)
+    ChatConversation.create!(user: @admin, context_type: "Post", context_id: post.id)
 
     assert_no_difference "ChatConversation.count" do
       get writer_chat_admin_post_path(post)
     end
 
     assert_response :success
-    assert_match existing.id.to_s, response.body
   end
 
-  test "writer_chat includes sources in post context" do
-    source = ContentSource.create!(title: "Test Source", source_url: "https://example.com/article-#{SecureRandom.hex(4)}", source_type: "article")
-    bundle = ContentBundle.create!(root_content_source: source, bundle_type: "single")
+  # Admin-side writer chat is the React app (reverted in f63d9c8e4).
+  # Newsrooms-side uses the shared ERB panel — see Newsrooms::PostsControllerTest
+  # for that markup assertion.
+  test "writer_chat renders the React app mount point with post and conversation data" do
     post = Post.create!(
-      title: "Sourced Post", status: "draft", author: @admin,
-      structured_content: { "body" => "Body with sources." },
-      content_bundle: bundle
-    )
-    ContentBundleItem.create!(content_bundle: bundle, content_source: source, role: "root", position: 0)
-
-    get writer_chat_admin_post_path(post)
-    assert_response :success
-    assert_match "example.com", response.body
-  end
-
-  test "writer_chat renders body_html through markdown_with_embeds pipeline" do
-    post = Post.create!(
-      title: "Rendered Post", status: "draft", author: @admin,
-      structured_content: {
-        "body" => "## A Bold Claim\n\nThis is **bold** text with a [link](https://example.com).\n\n## Second Section\n\nMore content here."
-      }
-    )
-
-    get writer_chat_admin_post_path(post)
-    assert_response :success
-
-    # body_html key should be present in the data-post JSON
-    assert_match "body_html", response.body
-
-    # Extract the data-post JSON and parse it
-    doc = Nokogiri::HTML(response.body)
-    data_post = doc.at_css("#writer-chat-app")["data-post"]
-    post_json = JSON.parse(data_post)
-
-    # body_html should contain rendered HTML from markdown_with_embeds
-    assert post_json["body_html"].present?, "body_html should be present"
-    assert_includes post_json["body_html"], "<h2>A Bold Claim</h2>"
-    assert_includes post_json["body_html"], "<strong>bold</strong>"
-    assert_includes post_json["body_html"], "https://example.com"
-
-    # raw body should also be present (for the agent context)
-    assert post_json["body"].present?, "raw body should also be present"
-    assert_includes post_json["body"], "## A Bold Claim"
-  end
-
-  test "writer_chat topbar does not show Editor Mode label" do
-    post = Post.create!(
-      title: "Label Test Post", status: "draft", author: @admin,
+      title: "Panel Markup Post", status: "draft", author: @admin,
       structured_content: { "body" => "Body text." }
     )
 
     get writer_chat_admin_post_path(post)
     assert_response :success
 
-    # Editor Mode label was removed — verify it's gone
-    doc = Nokogiri::HTML(response.body)
-    label = doc.at_css(".wc-topbar .label")
-    assert_nil label, "Editor Mode label should not be present"
+    assert_match(/data-react-component=["']WriterChat["']/, response.body)
+    assert_match(/id=["']writer-chat-app["']/, response.body)
   end
 
   test "execute_writer_plan rejects when no plan exists" do

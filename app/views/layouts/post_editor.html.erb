@@ -263,6 +263,7 @@
         }
       }
     </style>
+    <%= yield :head %>
   </head>
 
   <body style="background: var(--fog);">
@@ -339,7 +340,7 @@
             <% if has_briefing %>
               <div class="preview-tab-content" data-editor-toolbar-target="previewTabContent" data-tab="research">
                 <div class="outline-scroll">
-                  <%= render "admin/posts/research_briefing", post: @post %>
+                  <%= render "shared/posts/research_briefing", post: @post %>
                 </div>
               </div>
             <% end %>

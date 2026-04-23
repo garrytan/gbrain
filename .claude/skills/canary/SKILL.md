@@ -1,1 +1,1 @@
-../gstack/canary/SKILL.md
+/Users/bradgessler/Projects/Garry-s-List/garryslist-writer-chat-turbo-port/.claude/skills/gstack/canary/SKILL.md

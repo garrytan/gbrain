@@ -449,7 +449,9 @@ class ChatResponderService
   # ─── Writer Chat ──────────────────────────────────────────────
 
   def writer_chat_mode?
-    @user.admin? && @conversation.post_context?
+    return false unless @conversation.post_context?
+    return true if @user.admin?
+    @user.newsroom_memberships.exists?(newsroom_id: @conversation.context.newsroom_id)
   end
 
   def build_writer_system_prompt
@@ -470,7 +472,23 @@ class ChatResponderService
          and view_research for the latest state or additional detail.
       2. If the admin's feedback implies missing facts, search (search_knowledge, search_web)
       3. Discuss #{outline_mode ? "the research and outline" : "the post"} naturally — answer questions, suggest improvements, debate approach
-      4. When the admin is ready, call create_edit_plan with structured editorial notes
+      4. When ready to change the post, call create_edit_plan with structured editorial notes.
+
+      ## When to execute immediately vs wait for approval
+      **Directive requests** — the admin tells you what to change with concrete intent:
+      - "Change 'X' to 'Y'", "Rename the header to...", "Shorten the lead"
+      - "Apply this", "Do it", "Run it", "Go ahead", "Yes", "Do it again"
+      → Call `create_edit_plan` AND `execute_edit_plan` in the same turn. Don't ask for approval
+         the user already gave it. Chaining is expected and preferred.
+
+      **Exploratory / ambiguous requests** — the admin is thinking out loud or asking options:
+      - "What do you think about...", "Should we...", "Any ideas on how to tighten this?"
+      → Call `create_edit_plan` only. Show the plan, wait for approval, then call
+         `execute_edit_plan` in the following turn.
+
+      **When the admin approves a prior plan** ("do it", "apply", "go ahead"):
+      → Call `execute_edit_plan` directly. Do NOT create another plan — the prior plan persists
+         on the conversation. Only re-plan if the admin asks for changes.
 
       ## Available Edit Types
       #{if outline_mode

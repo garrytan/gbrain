@@ -214,7 +214,7 @@
 }
 
 .chat-message thead {
-  border-bottom: 2px solid var(--color-fog-dark);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-fog-dark) 60%, transparent);
 }
 
 .chat-message th {
@@ -229,19 +229,12 @@
 .chat-message td {
   color: var(--color-earth);
   padding: 0.375rem 0.625rem;
-  border-bottom: 1px solid var(--color-fog);
   vertical-align: top;
 }
 
-.chat-message tbody tr:last-child td {
-  border-bottom: none;
-}
-
-/* Chat message blockquotes — indented with left border */
+/* Chat message blockquotes — indented, subtle rule (per DESIGN.md: subtle/low contrast) */
 .chat-message blockquote {
-  border-left-width: 3px;
-  border-left-style: solid;
-  border-left-color: var(--color-fog-dark);
+  border-left: 2px solid color-mix(in srgb, var(--color-fog-dark) 50%, transparent);
   padding-left: 0.75rem;
   margin: 0.75rem 0;
   color: var(--color-hills);
@@ -1248,13 +1241,72 @@
   }
 
   /* ═══════════════════════════════════════════════════════════════
+     Post Editor Layout
+     Owns the 3-column grid (nav · main · chat) used by the
+     newsrooms_post_editor layout. Chat rail is full viewport height
+     at md+, stacks below main on small screens.
+     ═══════════════════════════════════════════════════════════════ */
+
+  .post-editor-chat {
+    background: white;
+    min-height: 60vh;
+  }
+
+  @media (min-width: 768px) {
+    /* Override the default md:grid columns for post editor pages */
+    body[data-post-editor] > .post-editor-grid,
+    .post-editor-grid {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr) 360px;
+    }
+
+    .post-editor-chat {
+      height: 100vh;
+      min-height: 0;
+    }
+  }
+
+  /* ═══════════════════════════════════════════════════════════════
+     Writer Chat Tool Cards
+     No box, no accent line — bold labels, muted body, and the
+     parent .space-y-* gap do all the hierarchy. Per DESIGN.md:
+     "prefer open layouts" and the least-emphasis hierarchy rung.
+     ═══════════════════════════════════════════════════════════════ */
+
+  .tool-card {
+    /* Hook class only — no visual treatment. Spacing + color + labels
+       carry the hierarchy. Keep the class so partials can target
+       states (e.g. running/failed) without reintroducing a frame. */
+  }
+
+  /* ═══════════════════════════════════════════════════════════════
+     Post Status Pill — dot + label affordance in the editor header.
+     ═══════════════════════════════════════════════════════════════ */
+
+  .status-pill-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 9999px;
+    display: inline-block;
+  }
+
+  .status-pill-dot--pulse {
+    animation: status-pill-pulse 1.6s ease-in-out infinite;
+  }
+
+  @keyframes status-pill-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50%      { opacity: 0.5; transform: scale(0.85); }
+  }
+
+  /* ═══════════════════════════════════════════════════════════════
      Tabs Component (Server-Side)
      ═══════════════════════════════════════════════════════════════ */
 
   .tabs {
     display: flex;
     flex-wrap: wrap;
-    border-bottom: 1px solid var(--color-fog-dark);
+    border-bottom: 1px solid color-mix(in srgb, var(--color-fog-dark) 60%, transparent);
     margin-bottom: 16px;
   }
 

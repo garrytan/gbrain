@@ -4,6 +4,33 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.31.0.0] - 2026-04-22
+
+### Added
+- **Writer Chat ported from React to Hotwire/Turbo.** Full port of the newsroom writer chat UI off React/esbuild onto server-rendered ERB + Turbo Streams. React bundle deleted. Tool calls (create/execute edit plan, run fact-check, search evidence, apply fact-check) render as chat cards via server-rendered partials. `ChatResponderJob` streams assistant messages via Turbo Streams; id-based dedup prevents double-renders on retry.
+- **Dedicated post editor layout.** New `layouts/newsrooms_post_editor.html.erb` with sticky topbar (title, byline, status pill, publish action) and sticky tabs, grid layout with a sticky 360px chat rail on the right. Replaces the ad-hoc per-tab layouts. `PostEditorShell` concern centralizes the shared chrome; views use `yield :editor_actions` to inject per-tab buttons.
+- **Post status as sub-resource.** `/posts/:id/status` with a pill indicator; honoring HTTP verbs, no more inline `:post :publish` action routes.
+- **Fact-check invocations as chat cards.** `run_fact_check` tool calls surface in writer chat with severity-coded evidence lists. `FactCheckStarter` extracts the starter flow from the controller so chat and the manual Run Fact-Check button share one code path.
+- **Dedicated `ai_chat` SolidQueue pool.** `ChatResponderJob` now runs on its own queue so writer-chat responses don't queue behind the default backlog (scans, digests, etc.). Staging worker pool updated to match.
+- **Numeric-ID URLs inside newsroom editor.** Post slug param changes no longer break the editor's own internal links and Turbo cache; external post URLs still use slugs.
+- **Stale job sweeper for writer edits.** `PostStaleJobDetection` concern atomically clears `generation_status`, `async_job_type`, and `async_job_started_at` in a single UPDATE with per-type timeouts (15 min fact_check, 20 min writer_edit, 45 min reingest). Newsroom writer chat reaches parity with admin (gate, reset, stale sweep).
+
+### Changed
+- **Index rows are quiet.** Posts, versions, statuses, and other index rows follow the new `feedback_quiet_index_rows` rule: one primary View link per row, destructive/state-mutating actions move to show/edit pages. Color in tables is reserved for signal (status badges) not affordance.
+- **Writer chat UI flattened.** No panel borders, no structural boxes on tool cards. Hierarchy via font weight, color, and `.space-y-*` gaps per DESIGN.md "prefer open layouts." Writer chat and admin chat forked — no shared partials, each owns its ERB. Shared `.tool-card` CSS rule neutered; admin keeps an inline accent.
+- **Chat input ergonomics.** 3-row textarea, Enter-to-submit, submit lock during inflight, dual-state pending bubble, non-hijacking scroll when streaming below the fold. Send button removed.
+- **Editor action buttons quiet.** Quiet Publish/Unpublish/Preview/Restore/View instead of colored button rows. Status pill flattened (no box, underlined on hover only).
+- **Fact-check palette on Tailwind v4 tokens.** Severity colors, card backgrounds, and badges now flow through `app/assets/tailwind/application.css` tokens. Issue cards lose outer borders; severity edge carries the visual weight.
+
+### Fixed
+- **`CreateEditPlanTool` no longer crashes when the LLM sends `edits` as a JSON-encoded String.** Validation already queued "edits must be a non-empty array" as an error, but the method then called `edits.each_index` and `NoMethodError`'d on the String. `edits` is now coerced to `[]` when not an Array so validation returns cleanly. Staging incident 2026-04-22.
+- **Stale sweeper atomicity.** Previous implementation did three separate UPDATEs for `generation_status`, `async_job_type`, and `async_job_started_at` — a crash between them left posts in a half-cleared state. Now one UPDATE clears all three together.
+- **Stale sweeper durability.** `on_stale` cleanup runs before Sentry breadcrumb so a Sentry outage doesn't skip the cleanup callback.
+- **`execute_edit_plan` status derived from truth.** Was reading `generation_status` strings; now derives from `post.content_locked?` which is the actual business-state predicate.
+- **Post editor body textarea height preserved across Turbo morph.** Previously snapped back to default height on stream updates.
+- **Post `to_param` numeric flip reverted** — external URLs stay on slugs; numeric IDs are a newsroom-editor-internal convention only.
+- **`ChatResponderJobTest` migrated off `Minitest::Mock`** to Mocha to match the rest of the suite. Removed the last `Minitest::Mock` user in the project.
+
 ## [1.30.5.0] - 2026-04-22
 
 ### Fixed

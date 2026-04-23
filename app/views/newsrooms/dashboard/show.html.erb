@@ -62,7 +62,7 @@
       <% @recent_posts.each do |post| %>
         <tr>
           <td class="px-3 py-2.5 border-b border-fog align-top">
-            <%= link_to post.title, edit_newsrooms_post_path(@newsroom, post), class: "font-semibold text-earth-dark" %>
+            <%= link_to post.title, newsrooms_post_preview_path(@newsroom, post), class: "font-semibold text-earth-dark" %>
             <div class="text-xs text-hills mt-0.5"><%= post.author&.display_name %></div>
           </td>
           <td class="px-3 py-2.5 border-b border-fog align-top">

@@ -1,0 +1,13 @@
+<%# Inline flash banner. No fixed positioning, no animation, no auto-dismiss.
+    Persistent UI that disappears on the next request. Rendered at the top of
+    the main content area. See memory: "No toasts ever." %>
+<% if flash[:notice] || flash[:alert] %>
+  <% kind = flash[:notice] ? :notice : :alert %>
+  <% bg = kind == :notice ? "var(--fog)" : "#fdecea" %>
+  <% fg = kind == :notice ? "var(--earth-dark)" : "#7a1b0e" %>
+  <div role="status" aria-live="polite"
+       class="px-4 md:px-8 py-2 text-sm"
+       style="background: <%= bg %>; color: <%= fg %>; border-bottom: 1px solid var(--fog-dark);">
+    <%= flash[:notice] || flash[:alert] %>
+  </div>
+<% end %>

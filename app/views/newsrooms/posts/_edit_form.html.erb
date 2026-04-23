@@ -1,42 +1,21 @@
-<%# Edit form — focused on content editing. Sub-resources handle everything else. %>
+<% content_for :editor_actions do %>
+  <button type="submit"
+          form="newsroom-post-edit-form"
+          data-disable-with="Saving..."
+          class="px-3 py-1.5 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90"
+          style="background: var(--bridge);">
+    Save Changes
+  </button>
+<% end %>
 
-<div class="p-4 md:p-6 max-w-4xl">
-  <div class="flex items-center justify-between mb-6">
-    <div>
-      <h1 class="text-xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
-        Edit Post
-      </h1>
-      <p class="text-sm mt-1" style="color: var(--hills);">
-        <%= post.status.titleize %> · <%= post.byline_text %>
-      </p>
-    </div>
-    <div class="flex items-center gap-2">
-      <%= link_to "Preview", newsrooms_post_preview_path(@newsroom, post), target: "_blank", class: "px-3 py-1.5 text-sm rounded border transition-colors", style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
-
-      <%# Status Actions — context-dependent buttons based on post status %>
-      <% if post.status == "draft" %>
-        <%= link_to "Publish...", new_newsrooms_post_approval_path(@newsroom, post), class: "px-3 py-1.5 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: #2E7D32;" %>
-        <%= button_to "Reject", newsrooms_post_rejection_path(@newsroom, post), method: :post, class: "px-3 py-1.5 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90", style: "background: #dc2626;", data: { turbo_submits_with: "Rejecting..." } %>
-      <% elsif post.status == "published" %>
-        <%= link_to "Unpublish...", edit_newsrooms_post_approval_path(@newsroom, post), class: "px-3 py-1.5 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: #ea580c;" %>
-        <%= link_to "Archive...", new_newsrooms_post_archive_path(@newsroom, post), class: "px-3 py-1.5 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: #dc2626;" %>
-      <% elsif post.status == "hidden" %>
-        <%= link_to "Republish...", new_newsrooms_post_approval_path(@newsroom, post), class: "px-3 py-1.5 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: #2E7D32;" %>
-        <%= link_to "Archive...", new_newsrooms_post_archive_path(@newsroom, post), class: "px-3 py-1.5 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: #dc2626;" %>
-      <% elsif post.status == "rejected" %>
-        <%= button_to "Move to Drafts", newsrooms_post_rejection_path(@newsroom, post), method: :delete, class: "px-3 py-1.5 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90", style: "background: #ea580c;", data: { turbo_submits_with: "Moving..." } %>
-      <% elsif post.status == "archived" %>
-        <%= link_to "Republish...", new_newsrooms_post_approval_path(@newsroom, post), class: "px-3 py-1.5 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: #2E7D32;" %>
-      <% end %>
-    </div>
-  </div>
-
-  <%= form_with model: post, url: newsrooms_post_path(@newsroom, post), method: :patch do |form| %>
+<div class="max-w-4xl">
+  <%= form_with model: post, url: newsrooms_post_path(@newsroom, post), method: :patch, html: { id: "newsroom-post-edit-form" } do |form| %>
     <%= form.hidden_field :lock_version %>
 
     <% if post.errors.any? %>
-      <div class="mb-4 p-3 rounded" style="background: #fee2e2; border: 1px solid #fecaca; color: #991b1b;">
-        <ul class="list-disc list-inside text-sm">
+      <div class="mb-4 text-sm" style="color: var(--bridge);">
+        <p class="font-medium mb-1">Couldn't save:</p>
+        <ul class="list-disc list-inside space-y-0.5" style="color: var(--earth-dark);">
           <% post.errors.full_messages.each do |message| %>
             <li><%= message %></li>
           <% end %>
@@ -87,15 +66,11 @@
         <%= form.datetime_local_field :display_date, class: "w-full max-w-xs px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark);" %>
       </div>
 
-      <%# Submit %>
-      <div class="flex items-center gap-3 pt-4" style="border-top: 1px solid var(--fog-dark);">
-        <%= form.submit "Save Changes", class: "px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90", style: "background: var(--bridge);", data: { disable_with: "Saving..." } %>
-      </div>
     </div>
   <% end %>
 
-  <%# Sub-resources %>
-  <div class="mt-8 space-y-2">
+  <%# Sub-resources — flat key→value list, hover reveals affordance %>
+  <div class="mt-10">
     <% sub_resources = [
       { label: "Channels", value: post.channels.any? ? post.channels.map(&:display_name).join(", ") : "None", path: newsrooms_post_channels_path(@newsroom, post) },
       { label: "Featured Image", value: post.featured_image_url.present? ? "Set" : "None", path: newsrooms_post_featured_media_path(@newsroom, post) },
@@ -103,12 +78,14 @@
       { label: "Byline", value: post.byline_text, path: newsrooms_post_byline_path(@newsroom, post) },
       { label: "URL Slug", value: post.primary_permaslug&.slug || post.to_param, path: newsrooms_post_permaslugs_path(@newsroom, post) },
     ] %>
-    <% sub_resources.each do |sr| %>
-      <%= link_to sr[:path], class: "flex items-center justify-between rounded border px-3 py-2 text-sm hover:bg-gray-50 transition-colors", style: "border-color: var(--fog-dark);" do %>
-        <span class="font-medium" style="color: var(--earth-dark);"><%= sr[:label] %></span>
-        <span class="flex items-center gap-2">
-          <span style="color: var(--hills);"><%= truncate(sr[:value].to_s, length: 50) %></span>
-          <svg class="w-4 h-4" style="color: var(--hills);" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
+    <% sub_resources.each_with_index do |sr, i| %>
+      <%= link_to sr[:path],
+            class: "group flex items-center justify-between gap-3 px-1 py-2.5 text-sm transition-colors",
+            style: "#{'border-top: 1px solid var(--fog-dark);' if i > 0}" do %>
+        <span class="font-medium shrink-0" style="color: var(--earth-dark);"><%= sr[:label] %></span>
+        <span class="flex items-center gap-2 min-w-0">
+          <span class="truncate" style="color: var(--hills);"><%= truncate(sr[:value].to_s, length: 50) %></span>
+          <svg class="w-3.5 h-3.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" style="color: var(--hills);" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
         </span>
       <% end %>
     <% end %>

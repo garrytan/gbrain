@@ -1,1 +1,1 @@
-../gstack/plan-ceo-review/SKILL.md
+/Users/bradgessler/Projects/Garry-s-List/garryslist-writer-chat-turbo-port/.claude/skills/gstack/plan-ceo-review/SKILL.md

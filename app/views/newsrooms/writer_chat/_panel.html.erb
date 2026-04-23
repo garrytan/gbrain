@@ -1,0 +1,49 @@
+<%# Writer Chat panel. Host renders turbo_stream_from — this partial does NOT subscribe.
+    Locals: post, newsroom, conversation, execute_url %>
+
+<div class="writer-chat-panel flex flex-col h-full" style="background: white;">
+  <div class="writer-chat-header px-4 pt-3 pb-2 flex items-baseline justify-between gap-3">
+    <h3 class="text-sm font-medium" style="color: var(--earth-dark); font-family: 'Fraunces', Georgia, serif;">
+      Writer Chat
+    </h3>
+    <div class="flex items-baseline gap-3 text-xs" style="color: var(--hills);">
+      <span><%= pluralize(conversation.chat_messages.count, "message") %></span>
+      <% if conversation.chat_messages.any? %>
+        <%= button_to "Start over",
+              newsrooms_post_writer_chat_path(post.newsroom, post),
+              method: :delete,
+              form: { data: { turbo_confirm: "Start a new conversation? This archives the current thread — messages, edit plans, and tool calls will no longer be visible here." } },
+              class: "underline cursor-pointer",
+              style: "color: var(--hills); background: transparent; border: 0; padding: 0; font: inherit;" %>
+      <% end %>
+    </div>
+  </div>
+
+  <div id="writer-chat-messages" data-controller="writer-chat-scroll" class="writer-chat-messages flex-1 overflow-y-auto px-4 pb-3 space-y-6">
+    <% messages = conversation.chat_messages.order(:created_at).to_a %>
+    <% ChatMessage.preload_cited_sources!(messages) %>
+    <% if messages.empty? %>
+      <div class="text-sm text-center py-8" style="color: var(--hills);">
+        Start a conversation to edit this post.<br>
+        <span class="text-xs">Try: <em>"Tighten the lead paragraph."</em></span>
+      </div>
+    <% else %>
+      <% messages.each do |message| %>
+        <%= render "newsrooms/writer_chat/message", message: message, post: post %>
+      <% end %>
+    <% end %>
+
+    <% if messages.last&.role == "user" %>
+      <%= render "newsrooms/writer_chat/pending" %>
+    <% elsif post.content_locked? %>
+      <%= render "newsrooms/writer_chat/pending", label: "Working…" %>
+    <% end %>
+  </div>
+
+  <div class="writer-chat-footer px-4 py-3">
+    <%= render "newsrooms/writer_chat/form",
+          post: post,
+          conversation: conversation,
+          form_url: form_url %>
+  </div>
+</div>

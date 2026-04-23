@@ -132,9 +132,9 @@ class Newsrooms::PostsControllerTest < ActionDispatch::IntegrationTest
 
   # ─── Show ────────────────────────────────────────────────
 
-  test "show redirects to edit" do
+  test "show redirects to preview" do
     get newsrooms_post_path(@newsroom, @new_post)
-    assert_redirected_to edit_newsrooms_post_path(@newsroom, @new_post)
+    assert_redirected_to newsrooms_post_preview_path(@newsroom, @new_post)
   end
 
   test "show returns JSON" do
@@ -195,6 +195,61 @@ class Newsrooms::PostsControllerTest < ActionDispatch::IntegrationTest
     delete session_path
     get new_newsrooms_post_path(@newsroom)
     assert_redirected_to new_session_path
+  end
+
+  # ─── Cross-newsroom isolation ───────────────────────────
+  # An editor of newsroom A must not be able to reach newsroom B's posts by
+  # guessing a slug or ID into A's URL prefix. set_post scopes via
+  # posts_scope.exists?(id: @post.id) after the global lookup.
+
+  test "edit 404s for a post in a different newsroom (slug path)" do
+    delete session_path
+    other_newsroom = newsrooms(:root_access)
+    other_post = Post.create!(title: "Other", status: "draft", visibility: "public",
+      author: users(:admin_user), newsroom: other_newsroom, display_date: Time.current)
+    sign_in_as(users(:regular_user)) # editor of garrys_list, NOT root_access
+
+    get edit_newsrooms_post_path(@newsroom, other_post)
+    assert_response :not_found
+  end
+
+  test "edit 404s for a post in a different newsroom (numeric ID path)" do
+    delete session_path
+    other_newsroom = newsrooms(:root_access)
+    other_post = Post.create!(title: "Other", status: "draft", visibility: "public",
+      author: users(:admin_user), newsroom: other_newsroom, display_date: Time.current)
+    sign_in_as(users(:regular_user))
+
+    get "/newsrooms/#{@newsroom.slug}/posts/#{other_post.id}/edit"
+    assert_response :not_found
+  end
+
+  test "update 404s for a post in a different newsroom (numeric ID path)" do
+    delete session_path
+    other_newsroom = newsrooms(:root_access)
+    other_post = Post.create!(title: "Other", status: "draft", visibility: "public",
+      author: users(:admin_user), newsroom: other_newsroom, display_date: Time.current)
+    sign_in_as(users(:regular_user))
+
+    patch "/newsrooms/#{@newsroom.slug}/posts/#{other_post.id}",
+      params: { post: { title: "Hijacked" } }
+    assert_response :not_found
+    assert_equal "Other", other_post.reload.title
+  end
+
+  test "destroy blocks a cross-newsroom attempt (numeric ID path)" do
+    # destroy requires admin. Editors/authors never reach the newsroom-scope
+    # check — they're denied at authorization. What matters for the attack
+    # surface: the post in the other newsroom is never destroyed.
+    delete session_path
+    other_newsroom = newsrooms(:root_access)
+    other_post = Post.create!(title: "Other", status: "draft", visibility: "public",
+      author: users(:admin_user), newsroom: other_newsroom, display_date: Time.current)
+    sign_in_as(users(:regular_user))
+
+    delete "/newsrooms/#{@newsroom.slug}/posts/#{other_post.id}"
+    assert_not response.successful?, "cross-newsroom destroy must not succeed"
+    assert Post.exists?(other_post.id), "target post must still exist"
   end
 
   private

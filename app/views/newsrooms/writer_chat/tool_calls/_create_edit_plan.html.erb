@@ -1,0 +1,64 @@
+<%# Rich tool card: CreateEditPlan — strategy, notes summary, edits list.
+    Locals: tool_call (Hash), post, message %>
+
+<%
+  input = tool_call["input"] || {}
+  output = tool_call["output"] || tool_call["result"] || {}
+  plan = output.is_a?(Hash) ? output : input
+  strategy = plan["strategy"] || input["strategy"]
+  notes_summary = plan["notes_summary"] || input["notes_summary"]
+  edits = Array(plan["edits"] || input["edits"])
+
+  edit_label = ->(edit) {
+    type = edit["type"].to_s
+    case type
+    when "revise_section"
+      header = edit["section_header"].presence
+      idx = edit["section_index"]
+      header ? "Revise Section #{idx}: #{header}" : "Revise Section #{idx}"
+    when "synthesize_versions" then "Synthesize best of all versions"
+    when "source_audit"        then "Source audit — verify links and citations"
+    else
+      edit["description"].presence || type.humanize
+    end
+  }
+%>
+
+<div class="tool-card tool-card--create-edit-plan text-sm">
+  <div class="flex items-baseline justify-between gap-3 mb-1">
+    <span class="font-medium" style="color: var(--earth-dark);">Edit plan</span>
+    <span class="text-xs" style="color: var(--hills);">
+      <%= pluralize(edits.size, "edit") %><% if strategy.present? %> · <%= strategy.to_s.humanize.downcase %><% end %>
+    </span>
+  </div>
+
+  <% if notes_summary.present? %>
+    <p class="text-sm italic mb-2" style="color: var(--earth-dark);"><%= notes_summary %></p>
+  <% end %>
+
+  <% if edits.any? %>
+    <ol class="list-decimal list-inside space-y-1.5 text-xs" style="color: var(--earth-dark);">
+      <% edits.each do |edit| %>
+        <% next unless edit.is_a?(Hash) %>
+        <li>
+          <span class="font-medium"><%= edit_label.call(edit) %></span>
+          <% if edit["editorial_notes"].present? %>
+            <div class="ml-4 mt-0.5 italic" style="color: var(--hills);"><%= edit["editorial_notes"] %></div>
+          <% end %>
+          <% if edit["research_context"].present? %>
+            <div class="ml-4 mt-0.5" style="color: var(--hills);">Research: <%= edit["research_context"] %></div>
+          <% end %>
+        </li>
+      <% end %>
+    </ol>
+  <% end %>
+
+  <%# Only show the "reply do it" hint if the same assistant turn didn't already execute the plan. %>
+  <% sibling_calls = Array(message&.metadata&.dig("tool_calls")) %>
+  <% already_executed = sibling_calls.any? { |tc| tc["name"] == "execute_edit_plan" } %>
+  <% unless already_executed %>
+    <p class="text-xs mt-2" style="color: var(--hills);">
+      Reply <span class="font-medium" style="color: var(--earth-dark);">"do it"</span> to run this plan, or ask for changes.
+    </p>
+  <% end %>
+</div>

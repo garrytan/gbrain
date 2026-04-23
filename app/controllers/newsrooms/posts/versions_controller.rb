@@ -1,8 +1,9 @@
 module Newsrooms
   module Posts
     class VersionsController < Newsrooms::BaseController
+      include PostEditorShell
+
       permit roles: [:editor, :admin]
-      before_action :set_post
 
       def index
         @versions = @post.post_versions.order(created_at: :desc)
@@ -11,6 +12,7 @@ module Newsrooms
       def restore
         version = @post.post_versions.find(params[:id])
         version.restore_to_post!
+        @post.broadcast_refresh_later_to(@post, :editor)
         redirect_to edit_newsrooms_post_path(@newsroom, @post), notice: "Version restored"
       end
 

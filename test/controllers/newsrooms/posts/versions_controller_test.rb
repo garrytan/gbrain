@@ -16,6 +16,12 @@ class Newsrooms::Posts::VersionsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  test "index renders the writer chat panel (regression: set_post must run before set_conversation)" do
+    get newsrooms_post_versions_path(@newsroom, @post)
+    assert_response :success
+    assert_match 'id="writer-chat-messages"', response.body, "Writer Chat panel did not render — @conversation is likely nil"
+  end
+
   test "preview renders a single version" do
     get preview_newsrooms_post_version_path(@newsroom, @post, @version)
     assert_response :success
@@ -45,6 +51,20 @@ class Newsrooms::Posts::VersionsControllerTest < ActionDispatch::IntegrationTest
     sign_in_as(users(:regular_user)) # editor of garrys_list, NOT root_access
 
     get newsrooms_post_versions_path(@newsroom, other_post)
+    assert_response :not_found
+  end
+
+  # Same attack via numeric ID. Newsroom URLs now emit IDs (Post#to_param when
+  # Current.newsroom is set), so this is the primary cross-tenant attack path.
+  test "cannot access post from a different newsroom via numeric ID URL" do
+    delete session_path
+    other_newsroom = newsrooms(:root_access)
+    other_post = Post.create!(title: "Other Newsroom Post", status: "draft", visibility: "public",
+      author: users(:admin_user), newsroom: other_newsroom, display_date: Time.current,
+      structured_content: { "body" => "secret" })
+    sign_in_as(users(:regular_user))
+
+    get "/newsrooms/#{@newsroom.slug}/posts/#{other_post.id}/versions"
     assert_response :not_found
   end
 

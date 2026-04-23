@@ -1,0 +1,13 @@
+<%# Fallback tool-call card: one muted line — tool name + duration.
+    Intentionally terse: specific tools get their own partials
+    (e.g. _create_edit_plan, _execute_edit_plan). Everything else is ambient
+    background info the user shouldn't have to scan.
+    Locals: tool_call (Hash), post, message %>
+
+<div class="tool-card tool-card--generic flex items-baseline gap-2 text-xs" style="color: var(--hills);">
+  <span><%= (tool_call["display_name"].presence || tool_call["name"]).to_s.humanize %></span>
+  <% if tool_call["duration_ms"].present? %>
+    <span>·</span>
+    <span><%= tool_call["duration_ms"] %>ms</span>
+  <% end %>
+</div>

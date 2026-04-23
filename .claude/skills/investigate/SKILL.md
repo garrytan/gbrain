@@ -1,1 +1,1 @@
-../gstack/investigate/SKILL.md
+/Users/bradgessler/Projects/Garry-s-List/garryslist-writer-chat-turbo-port/.claude/skills/gstack/investigate/SKILL.md

@@ -66,14 +66,23 @@ module GenerationStalenessDetector
                        .update_all(updates)
 
     if rows > 0
-      if defined?(Sentry)
-        Sentry.add_breadcrumb(Sentry::Breadcrumb.new(
-          category: "stale_job_sweeper",
-          message: "Cleared stale #{status_field} for #{record.class.name}##{record.id}",
-          data: { started_at: started_at.iso8601, timeout: timeout.inspect }
-        ))
-      end
+      # Run the caller's cleanup callback FIRST so durable state changes
+      # (e.g. clearing async_job_type) don't get skipped when a telemetry
+      # call below raises.
       on_stale&.call(record)
+
+      if defined?(Sentry)
+        begin
+          Sentry.add_breadcrumb(Sentry::Breadcrumb.new(
+            category: "stale_job_sweeper",
+            message: "Cleared stale #{status_field} for #{record.class.name}##{record.id}",
+            data: { started_at: started_at.iso8601, timeout: timeout.inspect }
+          ))
+        rescue
+          # Sentry can raise in test env when not configured; swallow so the
+          # sweep's side effects still take hold.
+        end
+      end
     end
 
     record.reload

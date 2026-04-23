@@ -1,0 +1,43 @@
+<%# Rich tool card: ExecuteEditPlan.
+    The tool only ENQUEUES PostWriterJob — the actual edits happen asynchronously.
+    Status derives from the post's live generation_status (not the tool output),
+    because the tool returns before any edit has run.
+    Locals: tool_call (Hash), post, message %>
+
+<%
+  # content_locked? covers both :generating (before job picks up) and
+  # writer_step_N_of_M (while the job is iterating edits). Using
+  # generation_processing? alone misses writer_step_* and shows "Complete"
+  # prematurely.
+  status = if post.content_locked?
+             "running"
+           elsif post.generation_status_failed?
+             "failed"
+           else
+             "complete"
+           end
+
+  status_label = case status
+                 when "running" then "Editing post…"
+                 when "failed"  then "Failed"
+                 else                "Edits applied"
+                 end
+  status_color = case status
+                 when "failed"  then "var(--bridge)"
+                 when "running" then "var(--hills)"
+                 else                "var(--earth-dark)"
+                 end
+%>
+
+<div class="tool-card tool-card--execute-edit-plan text-sm">
+  <div class="flex items-baseline justify-between gap-3">
+    <span class="font-medium" style="color: var(--earth-dark);">Apply edits</span>
+    <span class="text-xs" style="color: <%= status_color %>;"><%= status_label %></span>
+  </div>
+
+  <% if status == "running" %>
+    <p class="mt-1 text-xs" style="color: var(--hills);">
+      Writer is applying the plan. This usually takes 1-5 minutes.
+    </p>
+  <% end %>
+</div>

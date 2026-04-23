@@ -90,29 +90,32 @@ class Admin::ImpersonationTest < ActionDispatch::IntegrationTest
   # Posts — PostsController
   # ─────────────────────────────────────────────────
 
+  # OutletTestHelper sets Current.newsroom for all tests, which flips
+  # Post#to_param to numeric ID. The public posts#show 301s numeric IDs to
+  # the canonical slug. Use the slug directly so the public route stays 2xx.
   test "published post accessible while impersonating" do
     post impersonate_admin_user_path(@regular_user)
-    get post_path(@post)
+    get post_path(@post.slug)
     assert_response :success
   end
 
   test "draft post NOT visible while impersonating — see what user sees" do
     draft = posts(:draft_post)
     post impersonate_admin_user_path(@regular_user)
-    get post_path(draft)
+    get post_path(draft.slug)
     assert_response :not_found
   end
 
   test "comment form NOT shown while impersonating non-member" do
     post impersonate_admin_user_path(@regular_user)
-    get post_path(@post)
+    get post_path(@post.slug)
     assert_response :success
     assert_select "#comment_form", count: 0
   end
 
   test "admin bar NOT shown while impersonating" do
     post impersonate_admin_user_path(@regular_user)
-    get post_path(@post)
+    get post_path(@post.slug)
     assert_response :success
     assert_no_match(/AdminBar/, response.body)
   end

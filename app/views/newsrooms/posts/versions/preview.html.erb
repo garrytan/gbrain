@@ -1,2 +1,23 @@
 <% @post = @post_for_preview %>
+
+<div class="flex items-center justify-between mb-4 pb-3 border-b" style="border-color: var(--fog);">
+  <div class="min-w-0">
+    <%= link_to newsrooms_post_versions_path(@newsroom, @post),
+          class: "text-xs hover:underline inline-flex items-center gap-1",
+          style: "color: var(--hills);" do %>
+      <span aria-hidden="true">&larr;</span> All versions
+    <% end %>
+    <div class="text-sm mt-1" style="color: var(--earth-dark);">
+      <span class="font-medium"><%= @version.snapshot_trigger %></span>
+      <span style="color: var(--hills);"> &middot; <%= @version.created_at.to_fs(:long) %></span>
+    </div>
+  </div>
+
+  <%= button_to "Restore this version",
+        restore_newsrooms_post_version_path(@newsroom, @post, @version),
+        class: "px-3 py-1.5 text-sm font-medium rounded text-white transition-opacity hover:opacity-90",
+        style: "background: var(--bridge);",
+        data: { turbo_confirm: "Restore this version? The current content will be overwritten." } %>
+</div>
+
 <%= render "posts/show_body" %>

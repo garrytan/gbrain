@@ -23,10 +23,11 @@ class FactCheckJob < ApplicationJob
     "FactCheckJob(Post##{post_id})"
   end
 
-  def perform(post_id, previous_status: "generated", notify: false, conversation_id: nil)
+  def perform(post_id, previous_status: "generated", notify: false, conversation_id: nil, chat_message_id: nil)
     @previous_status = previous_status
     @notify = notify
     @conversation_id = conversation_id
+    @chat_message_id = chat_message_id
     @post = Post.find(post_id)
     body = @post.structured_content&.dig("body")
 
@@ -87,6 +88,7 @@ class FactCheckJob < ApplicationJob
 
       # Bridge state to conversation for MCP review flow
       write_to_conversation!(fc_result) if @conversation_id
+      update_chat_tool_call!(status: "complete", output: chat_output(fc_result))
     end
 
     AdminMailer.post_draft_ready(@post).deliver_later if @notify
@@ -94,12 +96,15 @@ class FactCheckJob < ApplicationJob
     log "FactCheckJob complete for Post##{@post.id}"
     teardown_file_logging
     complete_processing_run!(final_step: "complete")
+    @post.broadcast_refresh_later_to(@post, :editor)
 
   rescue Timeout::Error => e
     teardown_file_logging
     log "FactCheckJob timed out for Post##{@post&.id}"
     Sentry.capture_message("FactCheckJob hit timeout", level: :warning, extra: { post_id: @post&.id })
     timeout_processing_run!(final_step: "timeout")
+    update_chat_tool_call!(status: "failed", output: { "summary" => "Fact check timed out" })
+    @post&.broadcast_refresh_later_to(@post, :editor)
 
   rescue => e
     teardown_file_logging
@@ -112,6 +117,8 @@ class FactCheckJob < ApplicationJob
     })
 
     fail_processing_run!(error: e, final_step: "failed")
+    update_chat_tool_call!(status: "failed", output: { "summary" => "Fact check failed" })
+    @post&.broadcast_refresh_later_to(@post, :editor)
     raise  # Re-raise for SolidQueue retry
   end
 
@@ -132,5 +139,46 @@ class FactCheckJob < ApplicationJob
     draft["fact_check_items"] = fc_result["items"] || []
     draft["fact_check_review"] = { "current_index" => 0, "decisions" => {}, "notes" => {} }
     conversation.update!(working_draft: draft)
+  end
+
+  def update_chat_tool_call!(status:, output: nil)
+    return unless @chat_message_id
+    message = ChatMessage.find_by(id: @chat_message_id)
+    return unless message
+
+    metadata = message.metadata.deep_dup || {}
+    tool_calls = Array(metadata["tool_calls"])
+    tc = tool_calls.first || { "name" => "run_fact_check" }
+    tc["status"] = status
+    tc["output"] = output if output
+    metadata["tool_calls"] = [tc] + tool_calls.drop(1)
+
+    content = case status
+              when "complete" then "Fact check complete."
+              when "failed"   then "Fact check failed."
+              else message.content
+    end
+
+    message.update!(content: content, metadata: metadata)
+  end
+
+  def chat_output(fc_result)
+    items = Array(fc_result["items"])
+    summary_counts = fc_result["summary"] || {}
+    actionable = summary_counts["actionable"].to_i
+    advisory = summary_counts["advisory"].to_i
+    verified = summary_counts["verified"].to_i
+
+    summary_text = if items.empty?
+      "No issues found."
+    else
+      parts = []
+      parts << "#{actionable} actionable" if actionable > 0
+      parts << "#{advisory} advisory" if advisory > 0
+      parts << "#{verified} verified" if verified > 0
+      parts.any? ? parts.join(" · ") : "#{items.size} item(s) reviewed"
+    end
+
+    { "issue_count" => actionable + advisory, "summary" => summary_text }
   end
 end

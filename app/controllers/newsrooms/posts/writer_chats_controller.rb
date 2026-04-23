@@ -6,98 +6,74 @@ module Newsrooms
 
       permit roles: [:author, :editor, :admin]
       before_action :set_post
+      before_action -> { clear_stale_async_job!(@post) }
+      before_action :set_conversation
 
-      def show
-        unless @post.structured_content.present?
-          redirect_to edit_newsrooms_post_path(@newsroom, @post), alert: "Post has no content yet — generate first."
+      # Standalone full-page Writer Chat (mobile / focused writing).
+      # Renders the shared ERB panel inside the newsroom layout.
+      def show; end
+
+      # Persist the user's ChatMessage, enqueue ChatResponderJob, and respond
+      # with a turbo_stream that appends the new message to the chat panel
+      # immediately — no redirect (would reset scroll) and no wait for the
+      # debounced broadcast_refresh (adds ~300ms of latency). The assistant
+      # reply arrives later via broadcast_refresh_later_to from the job.
+      def create
+        content = params[:content].to_s.strip
+        if content.blank?
+          head :no_content
           return
         end
 
-        clear_stale_async_job!(@post)
-
-        @conversation = ChatConversation.find_or_create_by!(
-          user: current_user,
-          context_type: "Post",
-          context_id: @post.id
+        user_message = @conversation.add_user_message(content)
+        ChatResponderJob.perform_later(
+          conversation_id: @conversation.id,
+          user_message_id: user_message.id,
         )
 
-        @messages = @conversation.chat_messages.order(created_at: :asc).last(50)
-        @messages_json = @messages.map do |msg|
-          json = msg.as_json(only: %i[id role content created_at metadata])
-          if msg.assistant?
-            json["html"] = begin
-              render_to_string(partial: "chat/messages/message", locals: { message: msg }, formats: [:html])
-            rescue => e
-              Rails.logger.warn("[WriterChat] Failed to render message ##{msg.id}: #{e.message}")
-              nil
-            end
-          end
-          json
-        end
-
-        raw_body = @post.structured_content&.dig("body") || ""
-        rendered_body = helpers.markdown_with_embeds(raw_body, post: @post)
-
-        @post_context = {
-          id: @post.id,
-          title: @post.title,
-          subtitle: @post.subtitle,
-          tldr: @post.tldr,
-          body: raw_body,
-          body_html: rendered_body,
-          generation_status: @post.generation_status,
-          generated_at: @post.generated_at&.iso8601,
-          generation_tier: @post.generation_tier,
-          outline: @post.outline,
-          research_briefing: @post.research_briefing,
-          research_context: {
-            key_facts: (@post.research_context&.dig("key_facts") || []).first(15)
-          },
-          sources: @post.content_bundle&.content_bundle_items&.includes(:content_source)&.map { |i|
-            { title: i.content_source.title, url: i.content_source.source_url }
-          } || [],
-          working_draft: @conversation.working_draft
-        }
-
-        render layout: false
+        render turbo_stream: [
+          turbo_stream.append(
+            "writer-chat-messages",
+            partial: "newsrooms/writer_chat/message",
+            locals: { message: user_message, post: @post },
+          ),
+          turbo_stream.append(
+            "writer-chat-messages",
+            partial: "newsrooms/writer_chat/pending",
+          ),
+        ]
       end
 
-      def create
-        conversation = ChatConversation.find_by!(
+      # Archive the current conversation. The next GET will find_or_create a
+      # fresh one via set_conversation. Used as the "start over" affordance in
+      # the chat panel. Redirects here because the user clicked a confirmation
+      # button and expects a navigation.
+      def destroy
+        @conversation.soft_delete!
+        @post.broadcast_refresh_later_to(@post, :editor)
+        redirect_to return_path, status: :see_other
+      end
+
+      private
+
+      def set_conversation
+        @conversation = ChatConversation.visible.find_or_create_by!(
           user: current_user,
           context_type: "Post",
-          context_id: @post.id
+          context_id: @post.id,
         )
+      end
 
-        plan = conversation.working_draft
-        unless plan.present?
-          render json: { error: "No edit plan found. Chat with the writer agent first." }, status: :unprocessable_entity
-          return
+      def return_path
+        referer = request.referer
+        if referer.present?
+          begin
+            uri = URI.parse(referer)
+            return uri.path if uri.host == request.host || uri.host.nil?
+          rescue URI::InvalidURIError
+          end
         end
-
-        if @post.content_locked?
-          render json: { error: "Post is already being processed." }, status: :conflict
-          return
-        end
-
-        PostVersion.snapshot!(@post, trigger: "writer_chat") if @post.generated_at.present?
-
-        @post.update!(
-          generation_status: :generating,
-          async_job_type: "writer_edit",
-          async_job_started_at: Time.current
-        )
-
-        PostWriterJob.perform_later(
-          @post.id,
-          plan.to_json,
-          conversation_id: conversation.id
-        )
-
-        respond_to do |format|
-          format.json { render json: { status: "executing", edits: plan["edits"]&.length || 0 } }
-          format.html { redirect_to edit_newsrooms_post_path(@newsroom, @post), notice: "Writer edits started — #{plan["edits"]&.length || 0} changes queued." }
-        end
+        edit_newsrooms_post_path(@newsroom, @post)
       end
     end
   end
