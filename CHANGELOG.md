@@ -4,6 +4,25 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.30.5.0] - 2026-04-22
+
+### Fixed
+- **Dead generic unsubscribe links.** `GenericEmailMailer` encoded tokens with `email_type: "generic"` but `UnsubscribesController::EMAIL_TYPES` only whitelisted `%w[digest event comment]`. Every click on a generic email's unsubscribe link verified fine and then rendered the "expired" page because `"generic"` wasn't in the list — 10,609 generic emails to 5,225 distinct users over the last 30 days all had dead links, and Gmail/Microsoft got `410 Gone` from the RFC 8058 one-click endpoint. Legacy tokens already in inboxes now route through the new resolver and work.
+
+### Added
+- **`users.marketing_notifications`** — boolean flag, default true, gates delivery of generic marketing emails that are NOT linked to an event. Previously there was no home for "generic announcements/fundraisers" so every generic send fell under `event_notifications`, conflating two different opt-outs.
+- **`users.previous_email_frequency`** — remembers a user's prior digest cadence before they turn digests off, so re-subscribing restores "weekly" instead of snapping everyone to "daily".
+- **`UserEmail#unsubscribe_category`** — resolves which toggle a given email belongs to (`:digests`, `:events`, `:all_others`). Generic emails with an attached event route to `:events` (the email is event-related); without an event they route to `:all_others`. Unknown email types default to `:all_others` so a future new type never crashes the unsubscribe flow.
+- **Three-toggle unsubscribe preferences page.** Replaces the single "Yes, unsubscribe" button with iOS-style toggle switches for Event alerts, The digest, and All other emails. "All other emails" bundles marketing + comment reply alerts. Clicked category is highlighted on landing so the user sees what they clicked without having to read the surrounding copy.
+- **`/account` email preferences section** with the same three toggles, wired to the same flags. Single source of truth for email preferences across the anonymous unsubscribe UI and the signed-in account page.
+- **`ApplicationMailer#generate_unsubscribe_token_for(user_email)`** — new token helper that encodes `{user_email_id, user_id}` instead of the legacy `{user_id, email_type}`. Having `user_email_id` lets the unsubscribe controller resolve the precise category dynamically.
+
+### Changed
+- **Unsubscribe GET is non-mutating.** The old controller was accidentally prefetch-safe only because the single button was a POST form. Now GET renders toggle state without mutating anything — email prefetchers (Gmail, Outlook, Defender, iMessage previews, Slack unfurls) can scan links freely without silently unsubscribing real users. Regression test asserts repeated GETs don't mutate.
+- **Generic email delivery gating** derived from the run itself. `EmailRunRecipientResolver#resolve_generic_recipients` previously filtered every generic run by `event_notifications`; now runs with an `event_id` gate by `event_notifications` and runs without gate by `marketing_notifications`. Event mailer runs keep using `event_notifications` as before.
+- **"Unsubscribe link is expired" → "This link is no longer valid."** The old page lied about expiry for every failure mode — tampered tokens, unknown email types, and deleted users all got "links expire after 90 days." New copy tells the truth and points to `/account`.
+- **`AccountsController#update`** mirrors `marketing_notifications` onto `comment_notifications` and destroys the user's `comment_subscriptions` when turning off. One toggle, two underlying flags.
+
 ## [1.30.4.0] - 2026-04-21
 
 ### Added

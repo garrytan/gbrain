@@ -2616,6 +2616,7 @@ CREATE TABLE public.users (
     latitude numeric(10,7),
     location_history jsonb DEFAULT '[]'::jsonb,
     longitude numeric(10,7),
+    marketing_notifications boolean DEFAULT true NOT NULL,
     member_of_press boolean DEFAULT false NOT NULL,
     merged_at timestamp(6) without time zone,
     merged_into_id bigint,
@@ -2628,6 +2629,7 @@ CREATE TABLE public.users (
     phone_number character varying,
     press_outlet text,
     press_role text,
+    previous_email_frequency character varying,
     primary_district_code character varying,
     primary_district_type character varying,
     profile_embedding public.vector(1536),
@@ -7232,5 +7234,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260421111634')
 ,('20260421171500')
 ,('20260421172620')
+,('20260422100000')
+,('20260422110000')
 ;
 

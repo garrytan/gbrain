@@ -30,6 +30,22 @@ class ApplicationMailer < ActionMailer::Base
     headers["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
   end
 
+  # Preferred: encode a UserEmail reference so the unsubscribe controller
+  # can resolve the category dynamically (e.g. a generic email with an
+  # attached event routes to the Events toggle). user_id is included as
+  # a fallback for the rare case the UserEmail is destroyed before the
+  # link is clicked.
+  def generate_unsubscribe_token_for(user_email)
+    Rails.application.message_verifier("email_unsubscribe").generate(
+      { user_email_id: user_email.id, user_id: user_email.user_id },
+      expires_in: 90.days
+    )
+  end
+
+  # Legacy shape used by mailers that don't have a UserEmail record
+  # (comment replies, transactional confirmation emails). Still supported
+  # by UnsubscribesController for backward compatibility with links
+  # already in inboxes.
   def generate_unsubscribe_token(user, email_type)
     Rails.application.message_verifier("email_unsubscribe").generate(
       { user_id: user.id, email_type: email_type },

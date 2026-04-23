@@ -204,4 +204,43 @@ class UserEmailTest < ActiveSupport::TestCase
     assert_equal "zzzzzzzzzz", new_email.reply_token
     assert_not_equal first_token, new_email.reply_token
   end
+
+  # ─── Unsubscribe category resolution ─────────────────────────
+
+  test "unsubscribe_category maps digest to :digests" do
+    email = UserEmail.new(email_type: "digest")
+    assert_equal :digests, email.unsubscribe_category
+  end
+
+  test "unsubscribe_category maps event mailer types to :events" do
+    UserEmail::EVENT_EMAIL_TYPES.each do |t|
+      assert_equal :events, UserEmail.new(email_type: t).unsubscribe_category, "#{t} should be :events"
+    end
+  end
+
+  test "unsubscribe_category maps event_invitation to :events" do
+    assert_equal :events, UserEmail.new(email_type: "event_invitation").unsubscribe_category
+  end
+
+  test "unsubscribe_category maps generic with event_id to :events" do
+    run = GenericEmailRun.new(event_id: events(:launch_party).id, name: "X", email_type: "initial_invite")
+    email = UserEmail.new(email_type: "generic", generic_email_run: run)
+    assert_equal :events, email.unsubscribe_category
+  end
+
+  test "unsubscribe_category maps generic without event_id to :all_others" do
+    run = GenericEmailRun.new(event_id: nil, name: "X", email_type: "initial_invite")
+    email = UserEmail.new(email_type: "generic", generic_email_run: run)
+    assert_equal :all_others, email.unsubscribe_category
+  end
+
+  test "unsubscribe_category maps comment to :all_others" do
+    assert_equal :all_others, UserEmail.new(email_type: "comment").unsubscribe_category
+  end
+
+  test "unsubscribe_category defaults unknown types to :all_others" do
+    # email_type validation would normally reject this, but the resolver
+    # must not crash — we want a safe fallback if a future type is added.
+    assert_equal :all_others, UserEmail.new(email_type: "mystery_future_type").unsubscribe_category
+  end
 end

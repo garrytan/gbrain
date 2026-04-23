@@ -1,13 +1,14 @@
-<% content_for :title, "Link expired" %>
+<% content_for :title, "Link no longer valid" %>
 
 <div class="w-full max-w-xl mx-auto px-6 py-12 sm:py-20">
   <p class="font-display italic text-hills text-base mb-2">Sorry —</p>
   <h1 class="font-display text-3xl text-earth-dark leading-[1.15] mb-5">
-    This link has expired.
+    This link is no longer valid.
   </h1>
   <div class="h-px w-14 bg-bridge mb-7"></div>
   <p class="text-earth text-base sm:text-lg leading-relaxed mb-8 max-w-md">
-    Unsubscribe links expire after 90 days. Log in to manage which emails you get from us.
+    Unsubscribe links expire after 90 days, and may also become invalid after
+    account changes. Sign in to manage which emails you get from us.
   </p>
 
   <%= link_to "Manage email preferences", account_path, class: "inline-block bg-bridge hover:bg-bridge-dark text-white px-6 py-3 rounded-md font-medium transition-all hover:-translate-y-px shadow-sm hover:shadow focus:outline-none focus-visible:ring-2 focus-visible:ring-bridge/50 focus-visible:ring-offset-2" %>

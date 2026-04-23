@@ -24,6 +24,13 @@ class AccountsController < ApplicationController
       if params[:name_flagged] == "1" && @user.saved_change_to_name?
         @user.update_columns(name_flagged: true, name_flag_reason: "confirmed_by_user", name_flagged_at: Time.current)
       end
+      # "All others" toggle on the UI binds to marketing_notifications but
+      # also gates comment reply alerts — mirror the value and destroy
+      # existing comment subscriptions when turning it off.
+      if @user.saved_change_to_marketing_notifications?
+        @user.update!(comment_notifications: @user.marketing_notifications)
+        @user.comment_subscriptions.destroy_all unless @user.marketing_notifications
+      end
       redirect_to account_path, notice: "Settings saved."
     else
       render :show, status: :unprocessable_entity
@@ -79,7 +86,8 @@ class AccountsController < ApplicationController
   def account_params
     params.require(:user).permit(
       :name, :avatar, :x_handle, :threads_handle, :instagram_handle,
-      :public_profile, :email_frequency
+      :public_profile, :email_frequency,
+      :event_notifications, :marketing_notifications, :comment_notifications
     )
   end
 

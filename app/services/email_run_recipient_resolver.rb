@@ -28,6 +28,25 @@ class EmailRunRecipientResolver
     @run = run
   end
 
+  # Which user flag gates delivery for a given run? Generic runs attached
+  # to an event fall under the Events category (users with
+  # event_notifications=false have opted out of event-related mail).
+  # Generic runs without an event are marketing/announcement blasts and
+  # fall under the All-others category (marketing_notifications).
+  # Event mailer runs always use event_notifications.
+  def self.unsubscribe_flag_for(run)
+    case run
+    when GenericEmailRun
+      run.event_id.present? ? :event_notifications : :marketing_notifications
+    else
+      :event_notifications
+    end
+  end
+
+  def unsubscribe_flag_for(run)
+    self.class.unsubscribe_flag_for(run)
+  end
+
   def users
     case @run
     when EventEmailRun
@@ -90,8 +109,8 @@ class EmailRunRecipientResolver
       scope = scope.where(member_of_press: false)
     end
 
-    if filter.fetch("exclude_unsubscribed", true) && User.column_names.include?("event_notifications")
-      scope = scope.where(event_notifications: true)
+    if filter.fetch("exclude_unsubscribed", true)
+      scope = scope.where(unsubscribe_flag_for(@run) => true)
     end
 
     bounced = EmailEvent.bounced.select(:email_address).distinct
@@ -200,8 +219,8 @@ class EmailRunRecipientResolver
       scope = scope.where(member_of_press: false)
     end
 
-    if filter.fetch("exclude_unsubscribed", true) && User.column_names.include?("event_notifications")
-      scope = scope.where(event_notifications: true)
+    if filter.fetch("exclude_unsubscribed", true)
+      scope = scope.where(unsubscribe_flag_for(@run) => true)
     end
 
     bounced = EmailEvent.bounced.select(:email_address).distinct
@@ -236,8 +255,8 @@ class EmailRunRecipientResolver
       scope = scope.where(member_of_press: false)
     end
 
-    if filter.fetch("exclude_unsubscribed", true) && User.column_names.include?("event_notifications")
-      scope = scope.where(event_notifications: true)
+    if filter.fetch("exclude_unsubscribed", true)
+      scope = scope.where(unsubscribe_flag_for(@run) => true)
     end
 
     bounced = EmailEvent.bounced.select(:email_address).distinct

@@ -43,7 +43,7 @@ class EventMailer < ApplicationMailer
           token: EventInvitation.generate_rsvp_token(user_id: @user.id, event_id: @event.id)
         )
       end
-      @unsubscribe_token = generate_unsubscribe_token(@user, "event")
+      @unsubscribe_token = generate_unsubscribe_token_for(@user_email)
     end
     # No @unsubscribe_token for YSM — transactional
 
@@ -51,7 +51,7 @@ class EventMailer < ApplicationMailer
     # Ticketed events append the ActBlue form URL at the bottom so recipients
     # can buy tickets directly from the save-the-date.
     if @email_type == "event_save_the_date"
-      @unsubscribe_token = generate_unsubscribe_token(@user, "event")
+      @unsubscribe_token = generate_unsubscribe_token_for(@user_email)
       @membership_status = @user.membership&.status
       @apply_url = @magic_link_urls[:apply] unless @user.member?
       @actblue_url = @event.actblue_form_url if @event.ticketed? && @event.actblue_form_url.present?
@@ -63,7 +63,7 @@ class EventMailer < ApplicationMailer
     # product flow from "tickets on sale". If you ever send a waitlist_invite for
     # a ticketed event, decide separately whether it should show the ActBlue link.
     if @email_type == "event_waitlist_invite"
-      @unsubscribe_token = generate_unsubscribe_token(@user, "event")
+      @unsubscribe_token = generate_unsubscribe_token_for(@user_email)
       @membership_status = @user.membership&.status || "none"
       if @user.member?
         @waitlist_url = event_waitlist_url(
@@ -77,7 +77,7 @@ class EventMailer < ApplicationMailer
     # Static Content: admin-authored body, no CTA button, unsubscribe required.
     # The admin embeds any links (e.g. ActBlue) directly in the body text.
     if @email_type == "event_static_content"
-      @unsubscribe_token = generate_unsubscribe_token(@user, "event")
+      @unsubscribe_token = generate_unsubscribe_token_for(@user_email)
     end
 
     # YSM emails use a hybrid template: AI intro + structured group/member sections

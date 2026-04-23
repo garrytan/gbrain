@@ -256,6 +256,27 @@ class UserEmail < ApplicationRecord
     MAILER_CLASS_MAP[email_type]
   end
 
+  # Which unsubscribe category does this email belong to?
+  # Drives the UnsubscribesController's per-toggle flag lookup.
+  # Generic emails route to :events when a run.event_id is set (the generic
+  # email is "about an event"), otherwise :all_others.
+  # Unknown email types default to :all_others so a future new type never
+  # crashes unsubscribe flows.
+  def unsubscribe_category
+    case email_type
+    when "digest"
+      :digests
+    when *EVENT_EMAIL_TYPES, "event_invitation"
+      :events
+    when "generic"
+      generic_email_run&.event_id.present? ? :events : :all_others
+    when "comment"
+      :all_others
+    else
+      :all_others
+    end
+  end
+
   private
 
   # Generate a random 10-char alphanumeric token for non-enumerable reply-to addresses.

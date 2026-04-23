@@ -9,7 +9,7 @@ class DigestMailer < ApplicationMailer
     @magic_link_urls = {} # No magic links in digests — digests get forwarded
     @body = digest_email.body
     raise ArgumentError, "digest_email.body is blank" if @body.blank?
-    @unsubscribe_token = generate_unsubscribe_token(digest_email.user, "digest")
+    @unsubscribe_token = generate_unsubscribe_token_for(digest_email)
 
     mail(
       to: digest_email.user.email_address,

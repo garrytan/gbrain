@@ -29,13 +29,50 @@ class EmailRunRecipientResolverTest < ActiveSupport::TestCase
     assert_kind_of ActiveRecord::Relation, relation
   end
 
-  test "GenericEmailRun excludes unsubscribed by default" do
+  test "GenericEmailRun without event excludes users with marketing_notifications=false" do
     run = GenericEmailRun.new(
       name: "x",
+      event: nil,
+      audience_filter: { "membership_status" => %w[member non_member] }
+    )
+    relation = EmailRunRecipientResolver.new(run).users
+    assert relation.where(marketing_notifications: false).none?
+  end
+
+  test "GenericEmailRun without event does NOT filter by event_notifications" do
+    # A user who opted out of event alerts but still wants announcements
+    # should receive non-event generic blasts.
+    u = users(:regular_user)
+    u.update!(event_notifications: false, marketing_notifications: true)
+    run = GenericEmailRun.new(
+      name: "x",
+      event: nil,
+      audience_filter: { "membership_status" => %w[member non_member] }
+    )
+    relation = EmailRunRecipientResolver.new(run).users
+    assert_includes relation.pluck(:id), u.id
+  end
+
+  test "GenericEmailRun attached to an event excludes users with event_notifications=false" do
+    run = GenericEmailRun.new(
+      name: "x",
+      event: events(:launch_party),
       audience_filter: { "membership_status" => %w[member non_member] }
     )
     relation = EmailRunRecipientResolver.new(run).users
     assert relation.where(event_notifications: false).none?
+  end
+
+  test "GenericEmailRun attached to an event does NOT filter by marketing_notifications" do
+    u = users(:regular_user)
+    u.update!(marketing_notifications: false, event_notifications: true)
+    run = GenericEmailRun.new(
+      name: "x",
+      event: events(:launch_party),
+      audience_filter: { "membership_status" => %w[member non_member] }
+    )
+    relation = EmailRunRecipientResolver.new(run).users
+    assert_includes relation.pluck(:id), u.id
   end
 
   test "GenericEmailRun returns none when membership_status is empty array" do

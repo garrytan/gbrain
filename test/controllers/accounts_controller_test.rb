@@ -348,6 +348,46 @@ class AccountsControllerTest < ActionDispatch::IntegrationTest
     assert_nil no_pw_user.password_digest
   end
 
+  # ─── Email preference toggles ─────────────────────────
+
+  test "update turning off marketing_notifications also flips comment_notifications off" do
+    sign_in_as(@user)
+    @user.update!(marketing_notifications: true, comment_notifications: true)
+
+    patch account_path, params: { user: { marketing_notifications: "0" } }
+
+    @user.reload
+    assert_not @user.marketing_notifications
+    assert_not @user.comment_notifications
+  end
+
+  test "update turning off marketing_notifications destroys comment_subscriptions" do
+    sign_in_as(@user)
+    post = posts(:published_post)
+    CommentSubscription.create!(user: @user, post: post)
+
+    patch account_path, params: { user: { marketing_notifications: "0" } }
+
+    assert_equal 0, @user.reload.comment_subscriptions.count
+  end
+
+  test "update turning on marketing_notifications also flips comment_notifications on" do
+    sign_in_as(@user)
+    @user.update!(marketing_notifications: false, comment_notifications: false)
+
+    patch account_path, params: { user: { marketing_notifications: "1" } }
+
+    @user.reload
+    assert @user.marketing_notifications
+    assert @user.comment_notifications
+  end
+
+  test "update event_notifications toggle works independently" do
+    sign_in_as(@user)
+    patch account_path, params: { user: { event_notifications: "0" } }
+    assert_not @user.reload.event_notifications
+  end
+
   private
 
   def sign_in_as(user)

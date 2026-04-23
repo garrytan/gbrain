@@ -105,21 +105,65 @@
         </div>
       </div>
 
-      <div class="flex flex-col sm:flex-row sm:items-center gap-4">
-        <div class="flex items-start gap-2.5">
-          <%= form.check_box :public_profile, class: "mt-0.5 w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge" %>
-          <div>
-            <%= form.label :public_profile, "Public Profile", class: "text-sm font-medium text-earth-dark" %>
-            <p class="text-xs text-hills">Visible to other members</p>
-          </div>
-        </div>
-        <div class="sm:ml-auto">
-          <%= form.label :email_frequency, "Email digest", class: "text-sm font-medium text-earth sr-only" %>
-          <%= form.select :email_frequency, [["No emails", "off"], ["Daily digest", "daily"], ["Weekly digest", "weekly"]], {}, class: "px-3 py-2 text-sm border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge bg-white" %>
+      <div class="flex items-start gap-2.5">
+        <%= form.check_box :public_profile, class: "mt-0.5 w-4 h-4 text-bridge border-fog-dark rounded focus:ring-bridge" %>
+        <div>
+          <%= form.label :public_profile, "Public Profile", class: "text-sm font-medium text-earth-dark" %>
+          <p class="text-xs text-hills">Visible to other members</p>
         </div>
       </div>
 
       <%= form.submit "Save Changes", class: "bg-bridge hover:bg-bridge-dark text-white px-5 py-2.5 rounded-md font-medium cursor-pointer transition-colors" %>
+    <% end %>
+  </section>
+
+  <hr class="mb-10">
+
+  <%# ── Email preferences ──────────────────────────────────── %>
+  <section class="mb-10">
+    <h2 class="font-display text-xl text-earth-dark mb-1">Email Preferences</h2>
+    <p class="text-sm text-hills mb-5">Choose which Garry's List emails you receive. Sign-in and receipts are always delivered.</p>
+
+    <%= form_with model: @user, url: account_path, method: :patch, class: "space-y-5", data: { turbo: true } do |form| %>
+      <%# Events ───────────────────────────────── %>
+      <div class="flex items-start gap-4">
+        <div class="flex-1 min-w-0">
+          <p class="text-earth-dark font-medium">Event alerts</p>
+          <p class="text-sm text-hills leading-snug">RSVPs, save-the-dates, follow-ups, and event-related announcements.</p>
+        </div>
+        <label class="shrink-0 relative inline-flex h-6 w-11 items-center rounded-full cursor-pointer transition-colors <%= @user.event_notifications ? "bg-bridge" : "bg-fog-dark" %>" data-toggle-switch>
+          <%= form.check_box :event_notifications, class: "sr-only peer", data: { toggle_input: true } %>
+          <span class="inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform <%= @user.event_notifications ? "translate-x-[22px]" : "translate-x-[2px]" %>" data-toggle-knob></span>
+        </label>
+      </div>
+
+      <%# Digests ──────────────────────────────── %>
+      <div class="flex items-start gap-4">
+        <div class="flex-1 min-w-0">
+          <p class="text-earth-dark font-medium">The digest</p>
+          <p class="text-sm text-hills leading-snug">The weekly roundup of top stories and commentary.</p>
+        </div>
+        <div class="shrink-0">
+          <%= form.label :email_frequency, "Digest frequency", class: "sr-only" %>
+          <%= form.select :email_frequency, [["Off", "off"], ["Daily", "daily"], ["Weekly", "weekly"]], {}, class: "px-3 py-1.5 text-sm border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge bg-white" %>
+        </div>
+      </div>
+
+      <%# All others ──────────────────────────── %>
+      <div class="flex items-start gap-4">
+        <div class="flex-1 min-w-0">
+          <p class="text-earth-dark font-medium">All other emails</p>
+          <p class="text-sm text-hills leading-snug">Announcements, fundraisers, and comment reply alerts.</p>
+        </div>
+        <%# "All others" bundles marketing + comment notifications. %>
+        <%# The controller mirrors marketing_notifications onto comment_notifications on save. %>
+        <label class="shrink-0 relative inline-flex h-6 w-11 items-center rounded-full cursor-pointer transition-colors <%= @user.marketing_notifications ? "bg-bridge" : "bg-fog-dark" %>" data-toggle-switch>
+          <%= form.check_box :marketing_notifications, class: "sr-only peer", data: { toggle_input: true } %>
+          <span class="inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform <%= @user.marketing_notifications ? "translate-x-[22px]" : "translate-x-[2px]" %>" data-toggle-knob></span>
+        </label>
+      </div>
+
+      <%= form.submit "Save Preferences", class: "bg-bridge hover:bg-bridge-dark text-white px-5 py-2.5 rounded-md font-medium cursor-pointer transition-colors" %>
     <% end %>
   </section>
 

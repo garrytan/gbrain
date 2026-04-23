@@ -17,7 +17,7 @@ class GenericEmailMailer < ApplicationMailer
     @user = user_email.user
     @run = user_email.generic_email_run
     @body = body
-    @unsubscribe_token = generate_unsubscribe_token(@user, "generic")
+    @unsubscribe_token = generate_unsubscribe_token_for(@user_email)
 
     mail(
       to: @user.email_address,

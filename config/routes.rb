@@ -136,8 +136,8 @@ Rails.application.routes.draw do
   get "og/:id.jpg", to: "og_images#show", as: :og_image, constraints: { id: /\d+/ }
 
   # Email unsubscribe (token-based, no auth required)
-  get  "unsubscribe/:token", to: "unsubscribes#show", as: :email_unsubscribe
-  post "unsubscribe/:token", to: "unsubscribes#unsubscribe", as: :email_do_unsubscribe
+  get   "unsubscribe/:token", to: "unsubscribes#show",   as: :email_unsubscribe
+  patch "unsubscribe/:token", to: "unsubscribes#update", as: :email_do_unsubscribe
   # RFC 8058 one-click unsubscribe (machine endpoint for Gmail/Microsoft)
   post "unsubscribe/one_click/:token", to: "unsubscribes#one_click", as: :one_click_unsubscribe
 

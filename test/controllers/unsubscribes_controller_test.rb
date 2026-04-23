@@ -5,95 +5,156 @@ class UnsubscribesControllerTest < ActionDispatch::IntegrationTest
     @user = users(:regular_user)
   end
 
-  # ─── Helper ────────────────────────────────────────────
+  # ─── Token helpers ─────────────────────────────────────
 
-  def generate_token(user, email_type, expires_in: 90.days)
+  # Legacy payload shape — links already in inboxes.
+  def legacy_token(user, email_type, expires_in: 90.days)
     Rails.application.message_verifier("email_unsubscribe").generate(
       { user_id: user.id, email_type: email_type },
       expires_in: expires_in
     )
   end
 
-  # ─── Digest unsubscribe ────────────────────────────────
+  # New payload shape — includes user_email_id + user_id (belt and suspenders).
+  def email_token(user_email, expires_in: 90.days)
+    Rails.application.message_verifier("email_unsubscribe").generate(
+      { user_email_id: user_email.id, user_id: user_email.user_id },
+      expires_in: expires_in
+    )
+  end
 
-  test "one_click with valid digest token sets email_frequency to off" do
+  def make_generic_run(event: nil)
+    GenericEmailRun.create!(
+      name: "Test run",
+      email_type: "initial_invite",
+      status: "pending",
+      event: event,
+      audience_filter: { "membership_status" => ["member"] }
+    )
+  end
+
+  def make_user_email(type:, generic_run: nil)
+    UserEmail.create!(
+      user: @user,
+      email_type: type,
+      status: "sent",
+      generated_body: "x",
+      generic_email_run: generic_run,
+      digest_run: (type == "digest" ? make_digest_run : nil),
+      event_email_run: (UserEmail::EVENT_EMAIL_TYPES.include?(type) ? make_event_email_run : nil)
+    )
+  end
+
+  def make_digest_run
+    DigestRun.create!(status: "pending", frequency: "weekly", audience: "all")
+  end
+
+  def make_event_email_run
+    EventEmailRun.create!(
+      event: events(:launch_party),
+      email_type: "event_initial_invite",
+      status: "pending",
+      audience: "all"
+    )
+  rescue => e
+    raise "EventEmailRun fixture setup failed: #{e.message}"
+  end
+
+  # ─── one_click: new token shape ───────────────────────
+
+  test "one_click with generic-with-event token flips event_notifications" do
+    run = make_generic_run(event: events(:launch_party))
+    email = make_user_email(type: "generic", generic_run: run)
+    assert @user.event_notifications
+
+    post one_click_unsubscribe_path(token: email_token(email)),
+         params: { "List-Unsubscribe" => "One-Click" }
+
+    assert_response :ok
+    assert_not @user.reload.event_notifications
+    assert @user.marketing_notifications, "should not touch marketing flag"
+  end
+
+  test "one_click with generic-without-event token flips marketing_notifications and comment_notifications" do
+    run = make_generic_run(event: nil)
+    email = make_user_email(type: "generic", generic_run: run)
+    assert @user.marketing_notifications
+
+    post one_click_unsubscribe_path(token: email_token(email)),
+         params: { "List-Unsubscribe" => "One-Click" }
+
+    assert_response :ok
+    @user.reload
+    assert_not @user.marketing_notifications
+    assert_not @user.comment_notifications
+    assert @user.event_notifications, "should not touch event flag"
+  end
+
+  test "one_click with digest token sets email_frequency to off" do
     @user.update!(email_frequency: "daily")
-    token = generate_token(@user, "digest")
+    email = make_user_email(type: "digest")
 
-    post one_click_unsubscribe_path(token: token), params: { "List-Unsubscribe" => "One-Click" }
+    post one_click_unsubscribe_path(token: email_token(email)),
+         params: { "List-Unsubscribe" => "One-Click" }
 
     assert_response :ok
     assert_equal "off", @user.reload.email_frequency
   end
 
-  # ─── Event unsubscribe ─────────────────────────────────
+  # ─── one_click: legacy token shape (backward compat) ──
 
-  test "one_click with valid event token sets event_notifications to false" do
-    assert @user.event_notifications # default true
-    token = generate_token(@user, "event")
+  test "one_click with legacy digest token still works" do
+    @user.update!(email_frequency: "daily")
+    post one_click_unsubscribe_path(token: legacy_token(@user, "digest")),
+         params: { "List-Unsubscribe" => "One-Click" }
 
-    post one_click_unsubscribe_path(token: token), params: { "List-Unsubscribe" => "One-Click" }
+    assert_response :ok
+    assert_equal "off", @user.reload.email_frequency
+  end
+
+  test "one_click with legacy event token still flips event_notifications" do
+    assert @user.event_notifications
+    post one_click_unsubscribe_path(token: legacy_token(@user, "event")),
+         params: { "List-Unsubscribe" => "One-Click" }
 
     assert_response :ok
     assert_not @user.reload.event_notifications
   end
 
-  # ─── Comment unsubscribe ───────────────────────────────
-
-  test "one_click with valid comment token disables notifications and destroys subscriptions" do
-    @user.update!(comment_notifications: true)
-    post_record = posts(:published_post)
-    CommentSubscription.create!(user: @user, post: post_record)
-
-    token = generate_token(@user, "comment")
-
-    post one_click_unsubscribe_path(token: token), params: { "List-Unsubscribe" => "One-Click" }
+  test "one_click with legacy generic token flips marketing (best effort)" do
+    assert @user.marketing_notifications
+    post one_click_unsubscribe_path(token: legacy_token(@user, "generic")),
+         params: { "List-Unsubscribe" => "One-Click" }
 
     assert_response :ok
-    assert_not @user.reload.comment_notifications
-    assert_equal 0, @user.comment_subscriptions.count
+    assert_not @user.reload.marketing_notifications
   end
 
-  # ─── Error cases ───────────────────────────────────────
+  # ─── one_click: error cases ───────────────────────────
 
   test "one_click without List-Unsubscribe body param returns 400" do
-    token = generate_token(@user, "digest")
-
-    post one_click_unsubscribe_path(token: token)
-
+    email = make_user_email(type: "digest")
+    post one_click_unsubscribe_path(token: email_token(email))
     assert_response :bad_request
   end
 
   test "one_click with expired token returns 410" do
-    token = generate_token(@user, "digest", expires_in: -1.second)
-
-    post one_click_unsubscribe_path(token: token), params: { "List-Unsubscribe" => "One-Click" }
-
+    email = make_user_email(type: "digest")
+    post one_click_unsubscribe_path(token: email_token(email, expires_in: -1.second)),
+         params: { "List-Unsubscribe" => "One-Click" }
     assert_response :gone
   end
 
   test "one_click with tampered token returns 410" do
-    post one_click_unsubscribe_path(token: "garbage-tampered-token"), params: { "List-Unsubscribe" => "One-Click" }
-
+    post one_click_unsubscribe_path(token: "garbage-tampered-token"),
+         params: { "List-Unsubscribe" => "One-Click" }
     assert_response :gone
   end
-
-  test "one_click with nonexistent user returns 410" do
-    token = Rails.application.message_verifier("email_unsubscribe").generate(
-      { user_id: -999, email_type: "digest" },
-      expires_in: 90.days
-    )
-
-    post one_click_unsubscribe_path(token: token), params: { "List-Unsubscribe" => "One-Click" }
-
-    assert_response :gone
-  end
-
-  # ─── Idempotency ───────────────────────────────────────
 
   test "one_click is idempotent — double unsubscribe does not error" do
     @user.update!(email_frequency: "daily")
-    token = generate_token(@user, "digest")
+    email = make_user_email(type: "digest")
+    token = email_token(email)
 
     2.times do
       post one_click_unsubscribe_path(token: token), params: { "List-Unsubscribe" => "One-Click" }
@@ -103,142 +164,198 @@ class UnsubscribesControllerTest < ActionDispatch::IntegrationTest
     assert_equal "off", @user.reload.email_frequency
   end
 
-  # ─── Unknown email type ──────────────────────────────
+  # ─── GET show: MUST NOT mutate ────────────────────────
 
-  test "one_click with unknown email_type returns 410 and changes nothing" do
-    @user.update!(email_frequency: "daily", event_notifications: true, comment_notifications: true)
-    token = generate_token(@user, "unknown_type")
+  test "GET show does not mutate state (guard against email prefetchers)" do
+    email = make_user_email(type: "generic", generic_run: make_generic_run(event: events(:launch_party)))
+    token = email_token(email)
 
-    post one_click_unsubscribe_path(token: token), params: { "List-Unsubscribe" => "One-Click" }
+    3.times { get email_unsubscribe_path(token: token) }
 
-    assert_response :gone
     @user.reload
-    assert_equal "daily", @user.email_frequency
-    assert @user.event_notifications
+    assert @user.event_notifications, "event_notifications must not flip on GET"
+    assert @user.marketing_notifications
     assert @user.comment_notifications
+  end
+
+  test "GET show renders 3-toggle preferences page for valid token" do
+    email = make_user_email(type: "digest")
+    get email_unsubscribe_path(token: email_token(email))
+
+    assert_response :ok
+    assert_select "h1", /preferences/i
+    # Three toggle rows — one per category
+    assert_select "button[role=switch]", count: 3
+  end
+
+  test "GET show highlights clicked category" do
+    email = make_user_email(type: "generic", generic_run: make_generic_run(event: nil))
+    get email_unsubscribe_path(token: email_token(email))
+
+    assert_response :ok
+    # clicked category copy present
+    assert_select "p", /You clicked unsubscribe/
+  end
+
+  test "GET show renders invalid page for tampered token" do
+    get email_unsubscribe_path(token: "not-a-real-token")
+
+    assert_response :ok
+    assert_select "h1", "This link is no longer valid."
+  end
+
+  test "GET show renders invalid page for expired token" do
+    email = make_user_email(type: "digest")
+    get email_unsubscribe_path(token: email_token(email, expires_in: -1.second))
+
+    assert_response :ok
+    assert_select "h1", "This link is no longer valid."
+  end
+
+  # ─── PATCH update: per-category toggles ───────────────
+
+  test "PATCH with category=events off flips event_notifications" do
+    email = make_user_email(type: "generic", generic_run: make_generic_run(event: events(:launch_party)))
+    token = email_token(email)
+
+    patch email_do_unsubscribe_path(token: token), params: { category: "events", value: "off" }
+
+    assert_redirected_to email_unsubscribe_path(token: token, unsubscribed: "events")
+    assert_not @user.reload.event_notifications
+  end
+
+  test "PATCH with category=digests off sets email_frequency to off" do
+    @user.update!(email_frequency: "weekly")
+    email = make_user_email(type: "generic", generic_run: make_generic_run(event: nil))
+    token = email_token(email)
+
+    patch email_do_unsubscribe_path(token: token), params: { category: "digests", value: "off" }
+
+    assert_redirected_to email_unsubscribe_path(token: token, unsubscribed: "digests")
+    assert_equal "off", @user.reload.email_frequency
+  end
+
+  test "PATCH with category=all_others off flips marketing and comments and destroys comment subscriptions" do
+    email = make_user_email(type: "generic", generic_run: make_generic_run(event: nil))
+    token = email_token(email)
+    post_record = posts(:published_post)
+    CommentSubscription.create!(user: @user, post: post_record)
+
+    patch email_do_unsubscribe_path(token: token), params: { category: "all_others", value: "off" }
+
+    assert_redirected_to email_unsubscribe_path(token: token, unsubscribed: "all_others")
+    @user.reload
+    assert_not @user.marketing_notifications
+    assert_not @user.comment_notifications
+    assert_equal 0, @user.comment_subscriptions.count
+  end
+
+  test "PATCH with value=on re-subscribes" do
+    @user.update!(event_notifications: false)
+    email = make_user_email(type: "generic", generic_run: make_generic_run(event: events(:launch_party)))
+
+    patch email_do_unsubscribe_path(token: email_token(email)),
+          params: { category: "events", value: "on" }
+
+    assert @user.reload.event_notifications
+  end
+
+  test "PATCH with no category param uses the clicked email's category" do
+    # Generic with event → should default to :events
+    email = make_user_email(type: "generic", generic_run: make_generic_run(event: events(:launch_party)))
+    token = email_token(email)
+
+    patch email_do_unsubscribe_path(token: token), params: { value: "off" }
+
+    assert_not @user.reload.event_notifications
+  end
+
+  test "PATCH with expired token renders invalid page" do
+    email = make_user_email(type: "digest")
+    patch email_do_unsubscribe_path(token: email_token(email, expires_in: -1.second)),
+          params: { category: "digests", value: "off" }
+
+    assert_response :unprocessable_entity
+    assert_select "h1", "This link is no longer valid."
+  end
+
+  test "PATCH is idempotent — toggle off twice stays off, no crash" do
+    email = make_user_email(type: "generic", generic_run: make_generic_run(event: events(:launch_party)))
+    token = email_token(email)
+
+    2.times do
+      patch email_do_unsubscribe_path(token: token), params: { category: "events", value: "off" }
+    end
+
+    assert_not @user.reload.event_notifications
   end
 
   # ─── No auth required ─────────────────────────────────
 
-  test "one_click works without authentication" do
-    token = generate_token(@user, "digest")
-
-    # No sign_in_as — request is unauthenticated
-    post one_click_unsubscribe_path(token: token), params: { "List-Unsubscribe" => "One-Click" }
-
-    assert_response :ok
-  end
-
-  # ─── Human-facing unsubscribe page (GET /unsubscribe/:token) ──
-
-  test "show renders unsubscribe page for valid digest token" do
-    token = generate_token(@user, "digest")
-
-    get email_unsubscribe_path(token: token)
-
-    assert_response :ok
-    assert_select "h1", "Unsubscribe from the digest?"
-    assert_select "button", "Yes, unsubscribe from the digest"
-  end
-
-  test "show renders expired page for invalid token" do
-    get email_unsubscribe_path(token: "garbage-token")
-
-    assert_response :ok
-    assert_select "h1", "This link has expired."
-    assert_select "p", /Unsubscribe links expire/
-  end
-
-  test "show renders expired page for expired token" do
-    token = generate_token(@user, "digest", expires_in: -1.second)
-
-    get email_unsubscribe_path(token: token)
-
-    assert_response :ok
-    assert_select "h1", "This link has expired."
-  end
-
   test "show works without authentication" do
-    token = generate_token(@user, "event")
+    email = make_user_email(type: "digest")
+    get email_unsubscribe_path(token: email_token(email))
+    assert_response :ok
+  end
+
+  test "update works without authentication" do
+    email = make_user_email(type: "digest")
+    token = email_token(email)
+    patch email_do_unsubscribe_path(token: token), params: { category: "digests", value: "off" }
+    assert_redirected_to email_unsubscribe_path(token: token, unsubscribed: "digests")
+  end
+
+  # ─── Digest re-subscribe remembers prior cadence ──────
+
+  test "PATCH digest off then on restores previous cadence (weekly, not default daily)" do
+    @user.update!(email_frequency: "weekly")
+    email = make_user_email(type: "digest")
+    token = email_token(email)
+
+    patch email_do_unsubscribe_path(token: token), params: { category: "digests", value: "off" }
+    assert_equal "off", @user.reload.email_frequency
+    assert_equal "weekly", @user.previous_email_frequency
+
+    patch email_do_unsubscribe_path(token: token), params: { category: "digests", value: "on" }
+    assert_equal "weekly", @user.reload.email_frequency
+  end
+
+  test "PATCH digest on with no previous cadence falls back to DEFAULT_EMAIL_FREQUENCY" do
+    @user.update!(email_frequency: "off", previous_email_frequency: nil)
+    email = make_user_email(type: "digest")
+
+    patch email_do_unsubscribe_path(token: email_token(email)),
+          params: { category: "digests", value: "on" }
+
+    assert_equal User::DEFAULT_EMAIL_FREQUENCY, @user.reload.email_frequency
+  end
+
+  # ─── Fallback redirect when category can't be resolved ──
+
+  test "PATCH with no category param and no resolvable clicked category redirects to show" do
+    # Legacy token with unknown email_type → legacy_email_type_to_category returns nil.
+    token = Rails.application.message_verifier("email_unsubscribe").generate(
+      { user_id: @user.id, email_type: "unknown_future_type" },
+      expires_in: 90.days
+    )
+
+    patch email_do_unsubscribe_path(token: token)
+
+    assert_redirected_to email_unsubscribe_path(token: token)
+  end
+
+  # ─── Deleted UserEmail fallback ───────────────────────
+
+  test "show renders invalid page when UserEmail has been deleted and no user_id in payload" do
+    email = make_user_email(type: "digest")
+    token = Rails.application.message_verifier("email_unsubscribe").generate(
+      { user_email_id: email.id },
+      expires_in: 90.days
+    )
+    email.destroy!
 
     get email_unsubscribe_path(token: token)
-
     assert_response :ok
-  end
-
-  # ─── Browser unsubscribe (POST /unsubscribe/:token) ───
-
-  test "unsubscribe with valid digest token sets email_frequency to off and redirects" do
-    @user.update!(email_frequency: "daily")
-    token = generate_token(@user, "digest")
-
-    post email_do_unsubscribe_path(token: token)
-
-    assert_redirected_to email_unsubscribe_path(token: token, unsubscribed: 1)
-    assert_equal "off", @user.reload.email_frequency
-  end
-
-  test "unsubscribe with valid event token sets event_notifications to false and redirects" do
-    assert @user.event_notifications
-    token = generate_token(@user, "event")
-
-    post email_do_unsubscribe_path(token: token)
-
-    assert_redirected_to email_unsubscribe_path(token: token, unsubscribed: 1)
-    assert_not @user.reload.event_notifications
-  end
-
-  test "unsubscribe with valid comment token disables notifications and redirects" do
-    @user.update!(comment_notifications: true)
-    post_record = posts(:published_post)
-    CommentSubscription.create!(user: @user, post: post_record)
-    token = generate_token(@user, "comment")
-
-    post email_do_unsubscribe_path(token: token)
-
-    assert_redirected_to email_unsubscribe_path(token: token, unsubscribed: 1)
-    assert_not @user.reload.comment_notifications
-    assert_equal 0, @user.comment_subscriptions.count
-  end
-
-  test "unsubscribe with expired token renders expired page" do
-    token = generate_token(@user, "digest", expires_in: -1.second)
-
-    post email_do_unsubscribe_path(token: token)
-
-    assert_response :unprocessable_entity
-    assert_select "h1", "This link has expired."
-  end
-
-  test "unsubscribe shows confirmation message after redirect" do
-    @user.update!(email_frequency: "daily")
-    token = generate_token(@user, "digest")
-
-    post email_do_unsubscribe_path(token: token)
-    follow_redirect!
-
-    assert_response :ok
-    assert_select "h1", "Successfully unsubscribed from the digest."
-    assert_select "p", /Digest emails will no longer be sent/
-  end
-
-  test "unsubscribe works without authentication" do
-    token = generate_token(@user, "digest")
-
-    post email_do_unsubscribe_path(token: token)
-
-    assert_redirected_to email_unsubscribe_path(token: token, unsubscribed: 1)
-  end
-
-  # ─── Route isolation ───────────────────────────────────
-
-  test "one_click route is not shadowed by browser unsubscribe route" do
-    token = generate_token(@user, "digest")
-
-    # RFC 8058 endpoint should still work — different path segment count
-    post one_click_unsubscribe_path(token: token), params: { "List-Unsubscribe" => "One-Click" }
-
-    assert_response :ok
-    assert_equal "off", @user.reload.email_frequency
+    assert_select "h1", "This link is no longer valid."
   end
 end
