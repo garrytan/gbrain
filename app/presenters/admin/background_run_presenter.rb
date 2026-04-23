@@ -15,7 +15,7 @@ class Admin::BackgroundRunPresenter
     klass = case record
     when ProcessingRun then ForProcessingRun
     when DigestRun then ForDigestRun
-    when EventEmailRun then ForEventEmailRun
+    when GenericEmailRun then ForGenericEmailRun
     when EnrichmentRun
       case record.run_type
       when "voter_guide_import" then ForVoterGuideImportRun
@@ -152,8 +152,8 @@ class Admin::BackgroundRunPresenter
     end
   end
 
-  class ForEventEmailRun < self
-    def type_label = "Event Email"
+  class ForGenericEmailRun < self
+    def type_label = "Generic Email"
     def type_badge = "badge-orange"
 
     def progress_pct
@@ -166,9 +166,11 @@ class Admin::BackgroundRunPresenter
     end
 
     def context_label
-      event = run.event
-      return "-" unless event
-      "#{event.name.to_s.truncate(30)} (#{run.email_type.titleize})"
+      if run.event
+        "#{run.event.name.to_s.truncate(30)} (#{run.email_type.titleize})"
+      else
+        run.name.presence || run.email_type.titleize
+      end
     end
 
     def duration_display

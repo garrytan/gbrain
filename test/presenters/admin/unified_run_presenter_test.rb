@@ -32,32 +32,39 @@ class Admin::UnifiedRunPresenterTest < ActiveSupport::TestCase
   end
 
   # ============================================
-  # EventEmailRun wrapping
+  # GenericEmailRun wrapping
   # ============================================
 
-  test "type returns event_email for EventEmailRun" do
-    run = event_email_runs(:ready_event_run)
+  test "type returns generic_email for GenericEmailRun" do
+    run = make_generic_run
     presenter = Admin::UnifiedRunPresenter.new(run)
-    assert_equal "event_email", presenter.type
+    assert_equal "generic_email", presenter.type
   end
 
-  test "type_label returns email type label for EventEmailRun" do
-    run = event_email_runs(:ready_event_run)
+  test "type_label returns Generic Email for GenericEmailRun" do
+    run = make_generic_run
     presenter = Admin::UnifiedRunPresenter.new(run)
-    assert_equal "Initial Invite", presenter.type_label
+    assert_equal "Generic Email", presenter.type_label
   end
 
-  test "subtype_label returns event name for EventEmailRun" do
-    run = event_email_runs(:ready_event_run)
+  test "subtype_label includes event name and email_type for event-attached runs" do
+    event = events(:launch_party)
+    run = make_generic_run(event: event, email_type: "save_the_date")
     presenter = Admin::UnifiedRunPresenter.new(run)
-    assert_equal run.event.name, presenter.subtype_label
+    assert_equal "#{event.name} · Save the Date", presenter.subtype_label
   end
 
-  test "delegates status and counts to EventEmailRun" do
-    run = event_email_runs(:ready_event_run)
+  test "subtype_label returns run name for non-event runs" do
+    run = make_generic_run(name: "April blast")
+    presenter = Admin::UnifiedRunPresenter.new(run)
+    assert_equal "April blast", presenter.subtype_label
+  end
+
+  test "delegates status and counts to GenericEmailRun" do
+    run = make_generic_run(total_count: 42)
     presenter = Admin::UnifiedRunPresenter.new(run)
     assert_equal run.status, presenter.status
-    assert_equal run.total_count, presenter.total_count
+    assert_equal 42, presenter.total_count
   end
 
   # ============================================
@@ -71,11 +78,11 @@ class Admin::UnifiedRunPresenterTest < ActiveSupport::TestCase
     assert_match %r{/admin/digests/\d+}, presenter.review_path(helpers)
   end
 
-  test "review_path returns event email run path for EventEmailRun" do
-    run = event_email_runs(:ready_event_run)
+  test "review_path returns review path for GenericEmailRun" do
+    run = make_generic_run
     presenter = Admin::UnifiedRunPresenter.new(run)
     helpers = MockHelpers.new
-    assert_match %r{/admin/events/\d+/email_runs/\d+}, presenter.review_path(helpers)
+    assert_match %r{/admin/generic_email_runs/\d+/review}, presenter.review_path(helpers)
   end
 
   # ============================================
@@ -101,12 +108,23 @@ class Admin::UnifiedRunPresenterTest < ActiveSupport::TestCase
   end
 
   test "error_message returns nil when record does not have one" do
-    run = event_email_runs(:ready_event_run)
+    run = make_generic_run
     presenter = Admin::UnifiedRunPresenter.new(run)
     assert_nil presenter.error_message
   end
 
   private
+
+  def make_generic_run(name: "Run", email_type: "initial_invite", event: nil, total_count: 0)
+    GenericEmailRun.create!(
+      name: name,
+      email_type: email_type,
+      event: event,
+      status: "ready_for_review",
+      audience_filter: { "membership_status" => ["member"] },
+      total_count: total_count
+    )
+  end
 
   class MockHelpers
     include Rails.application.routes.url_helpers

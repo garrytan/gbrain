@@ -102,7 +102,8 @@ Also: skipped (user opted out), cancelled (admin cancelled)
 | retry_count | integer | Integer. Number of send retries. |
 | edited_by_id | integer | FK → User (non-standard). Admin who last edited. |
 | event_invitation_id | integer | FK → EventInvitation, nullable. |
-| event_email_run_id | integer | FK → EventEmailRun. REQUIRED when email_type in EVENT_EMAIL_TYPES. |
+| event_email_run_id | integer | LEGACY column. Always NULL post-EventEmailRun → GenericEmailRun consolidation (PR #927). Drop scheduled in follow-up. |
+| generic_email_run_id | integer | FK → GenericEmailRun. REQUIRED when email_type == "generic" or email_type in EVENT_EMAIL_TYPES (legacy event-typed user_emails were repointed to migrated GenericEmailRun rows). |
 | outreach_step | string | String, nullable. Current step in outreach conversation. |
 | metadata | jsonb | JSONB. Additional email metadata {delivery_id, ...}. |
 | reply_token | string | String. Unique token for tracking replies. |
@@ -111,7 +112,7 @@ Also: skipped (user opted out), cancelled (admin cancelled)
 ### Associations
 
 - `belongs_to :digest_run` → DigestRun
-- `belongs_to :event_email_run` → EventEmailRun
+- `belongs_to :generic_email_run` → GenericEmailRun
 - `belongs_to :user` → User
 - `belongs_to :in_response_to_reply` → UserReply
 - `belongs_to :edited_by` → User
@@ -123,7 +124,7 @@ Also: skipped (user opted out), cancelled (admin cancelled)
 ### Quirks
 
 - email_type determines REQUIRED associations: "digest" requires digest_run_id,
-- EVENT_EMAIL_TYPES require event_email_run_id (conditional validations)
+- "generic" + EVENT_EMAIL_TYPES (legacy "event_<type>" strings preserved for audit) require generic_email_run_id (conditional validations)
 - final_to/final_cc/final_bcc are JSONB Arrays, not strings
 - membership_status is a SNAPSHOT at send time, not a live lookup
 - user_context is a SNAPSHOT of user profile data at generation time
@@ -276,9 +277,19 @@ Click tracking for ShortLink URLs.
 
 ---
 
-## EventEmailRun
+## EventEmailRun (REMOVED — see GenericEmailRun)
 
-**Table:** `event_email_runs`
+**Status:** Model deleted in PR #927 (EventEmailRun → GenericEmailRun consolidation).
+Historical rows were migrated into `generic_email_runs` (preserving timestamps,
+counts, status, blocks, special_instructions, event_id, email_type — see the
+`legacy_event_email_run_id` breadcrumb column on `generic_email_runs`). The
+`event_email_runs` table itself remains in the database for one release cycle
+of dual-deploy safety; drop is tracked as a P2 TODO under Email System.
+
+The legacy column annotations below are preserved for audit reference only —
+do not write new code against this table.
+
+**Table (legacy):** `event_email_runs`
 
 Batch event email generation run. Uses BatchRunLifecycle concern.
 
@@ -339,9 +350,9 @@ Audience-filter-based batch email run. Optionally attaches to an Event so the AI
 | Column | Type | Annotation |
 |--------|------|------------|
 | name | string | string (nullable). Admin label. |
-| email_type | string | string. One of `initial_invite` or `follow_up`. |
-| event_id | integer | FK → Event (optional, `ON DELETE SET NULL`). When set, prompt gets full event context. |
-| audience_filter | jsonb | jsonb. Keys: `membership_status`, `exclude_press`, `exclude_unsubscribed`, `audience_choice` (optional: `event_invite_list` targets the attached event's awaiting_reply invitations), `limit` (optional integer cap on recipients). |
+| email_type | string | string. One of `initial_invite`, `follow_up`, `you_should_meet`, `save_the_date`, `waitlist_invite`. The last three are "event-typed" — recipient selection is implicit in the email_type (resolved via `EmailRunRecipientResolver#resolve_event_typed`) and require `event_id` to be set. |
+| event_id | integer | FK → Event (optional, `ON DELETE SET NULL`). When set, prompt gets full event context. Required for event-typed email_types. |
+| audience_filter | jsonb | jsonb. Keys: `membership_status` (`["member"]`, `["non_member"]`, both, or legacy `["draft"]`/`["applied"]`), `exclude_press`, `exclude_unsubscribed`, `audience_choice` (`event_invite_list`, `actblue_contributors`, `not_rsvped`, `specific_user_ids`), `limit` (optional integer cap on recipients). For event-typed email_types, `audience_choice` is ignored — the type drives selection — but `membership_status` still narrows where supported (save_the_date, waitlist_invite). |
 | blocks | jsonb | jsonb. Array of block hashes driving the AI email template. See EmailBlockable concern for block shapes. |
 | status | string | string. |
 | triggered_by | string | string (nullable). |

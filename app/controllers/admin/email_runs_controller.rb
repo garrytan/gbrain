@@ -1,6 +1,5 @@
-# Unified view of all email batch runs (digests + event emails + generic
-# emails). Read-only index — create/show/actions stay on their respective
-# controllers.
+# Unified view of all email batch runs (digests + generic emails). Read-only
+# index — create/show/actions stay on their respective controllers.
 #
 # Pagination strategy:
 #   Single type: standard Pagy on the AR scope
@@ -9,6 +8,9 @@ class Admin::EmailRunsController < Admin::BaseController
   def index
     @filter = params[:filter] || "active"
     @type_filter = params[:type] || "all"
+    # Map the legacy "event_email" filter onto generic_email — admins
+    # bookmarked URLs from before the consolidation still work.
+    @type_filter = "generic_email" if @type_filter == "event_email"
     @event_filter = params[:event_id].present? ? Event.find_by(id: params[:event_id]) : nil
     @frequency_filter = params[:frequency].presence
 
@@ -17,11 +19,6 @@ class Admin::EmailRunsController < Admin::BaseController
       scope = digest_scope
       scope = scope.where(frequency: @frequency_filter) if @frequency_filter
       @pagy, records = pagy(scope.recent, limit: 20)
-      @runs = records.map { |r| Admin::UnifiedRunPresenter.new(r) }
-    when "event_email"
-      scope = event_scope
-      scope = scope.where(event_id: @event_filter.id) if @event_filter
-      @pagy, records = pagy(scope.includes(:event).recent, limit: 20)
       @runs = records.map { |r| Admin::UnifiedRunPresenter.new(r) }
     when "generic_email"
       scope = generic_scope
@@ -59,45 +56,24 @@ class Admin::EmailRunsController < Admin::BaseController
     @filter == "archived" ? DigestRun.deleted : DigestRun.not_deleted
   end
 
-  def event_scope
-    @filter == "archived" ? EventEmailRun.deleted : EventEmailRun.not_deleted
-  end
-
   def generic_scope
-    # GenericEmailRun has no soft-delete column yet; archive filter is a no-op
-    # for generic runs today — future work if they need lifecycle parity.
-    GenericEmailRun.all
+    @filter == "archived" ? GenericEmailRun.deleted : GenericEmailRun.not_deleted
   end
 
-  # SQL UNION across all three tables for the "All" view.
+  # SQL UNION across both tables for the "All" view.
   # Paginated manually, then hydrated with AR models.
   def load_union_runs
     deleted_clause = @filter == "archived" ? "IS NOT NULL" : "IS NULL"
-    event_where = @event_filter ? "AND event_id = #{@event_filter.id.to_i}" : ""
     generic_event_where = @event_filter ? "AND event_id = #{@event_filter.id.to_i}" : ""
-
-    # GenericEmailRun has no deleted_at column; the archive filter only applies
-    # to digest and event runs. When viewing archived, we exclude generic runs.
-    generic_union_part = if @filter == "archived"
-      ""
-    else
-      <<~SQL
-        UNION ALL
-        SELECT id, 'generic_email' AS run_type, created_at
-        FROM generic_email_runs
-        WHERE 1=1 #{generic_event_where}
-      SQL
-    end
 
     union_sql = <<~SQL
       SELECT id, 'digest' AS run_type, created_at
       FROM digest_runs
       WHERE deleted_at #{deleted_clause}
       UNION ALL
-      SELECT id, 'event_email' AS run_type, created_at
-      FROM event_email_runs
-      WHERE deleted_at #{deleted_clause} #{event_where}
-      #{generic_union_part}
+      SELECT id, 'generic_email' AS run_type, created_at
+      FROM generic_email_runs
+      WHERE deleted_at #{deleted_clause} #{generic_event_where}
       ORDER BY created_at DESC
     SQL
 
@@ -120,18 +96,15 @@ class Admin::EmailRunsController < Admin::BaseController
 
     # Hydrate with AR models
     digest_ids  = page_rows.select { |r| r["run_type"] == "digest"        }.map { |r| r["id"] }
-    event_ids   = page_rows.select { |r| r["run_type"] == "event_email"   }.map { |r| r["id"] }
     generic_ids = page_rows.select { |r| r["run_type"] == "generic_email" }.map { |r| r["id"] }
 
     digests_by_id  = digest_ids.any?  ? DigestRun.where(id: digest_ids).index_by(&:id) : {}
-    events_by_id   = event_ids.any?   ? EventEmailRun.where(id: event_ids).includes(:event).index_by(&:id) : {}
     generics_by_id = generic_ids.any? ? GenericEmailRun.where(id: generic_ids).includes(:event).index_by(&:id) : {}
 
     # Preserve UNION ordering
     @runs = page_rows.filter_map do |row|
       ar_record = case row["run_type"]
       when "digest"        then digests_by_id[row["id"]]
-      when "event_email"   then events_by_id[row["id"]]
       when "generic_email" then generics_by_id[row["id"]]
       end
       Admin::UnifiedRunPresenter.new(ar_record) if ar_record

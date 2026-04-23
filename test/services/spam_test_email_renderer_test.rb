@@ -17,11 +17,11 @@ class SpamTestEmailRendererTest < ActiveSupport::TestCase
     assert_includes result[:html], "Digest content"
   end
 
-  test "renders event_initial_invite from recent sent UserEmail" do
+  test "renders event_initial_invite from recent sent UserEmail (via GenericEmailMailer post-consolidation)" do
     user_email = create_sent_event_email("event_initial_invite")
 
     fake_mail = mock_mail("<html><body>Event invite</body></html>", "You're invited")
-    EventMailer.stubs(:ai_event_email).with(user_email).returns(fake_mail)
+    GenericEmailMailer.stubs(:ai_generic_email).with(user_email).returns(fake_mail)
 
     result = SpamTestEmailRenderer.render("event_initial_invite")
 
@@ -33,7 +33,7 @@ class SpamTestEmailRendererTest < ActiveSupport::TestCase
     user_email = create_sent_event_email("event_follow_up")
 
     fake_mail = mock_mail("<html><body>Follow up</body></html>", "Quick reminder")
-    EventMailer.stubs(:ai_event_email).with(user_email).returns(fake_mail)
+    GenericEmailMailer.stubs(:ai_generic_email).with(user_email).returns(fake_mail)
 
     result = SpamTestEmailRenderer.render("event_follow_up")
 
@@ -44,7 +44,7 @@ class SpamTestEmailRendererTest < ActiveSupport::TestCase
     user_email = create_sent_event_email("event_you_should_meet")
 
     fake_mail = mock_mail("<html><body>YSM content</body></html>", "People to meet")
-    EventMailer.stubs(:ai_event_email).with(user_email).returns(fake_mail)
+    GenericEmailMailer.stubs(:ai_generic_email).with(user_email).returns(fake_mail)
 
     result = SpamTestEmailRenderer.render("event_you_should_meet")
 
@@ -115,13 +115,19 @@ class SpamTestEmailRendererTest < ActiveSupport::TestCase
 
   def create_sent_event_email(email_type)
     event = events(:launch_party)
-    # EventEmailRun.email_type is without the "event_" prefix
+    # GenericEmailRun.email_type is without the "event_" prefix
     run_type = email_type.sub("event_", "")
-    run = EventEmailRun.create!(event: event, email_type: run_type, status: "sent")
+    # NB: skip validation — GenericEmailRun::EMAIL_TYPES doesn't include
+    # you_should_meet/save_the_date/waitlist_invite as default email_type
+    # values for non-event runs, but here we're constructing a sent record
+    # for spam test rendering (no UI flow involved).
+    run = GenericEmailRun.new(event: event, email_type: run_type, status: "sent",
+                              audience_filter: { "audience_choice" => "event_invite_list" })
+    run.save!(validate: false)
     user = users(:verified_user)
 
     UserEmail.create!(
-      event_email_run: run, user: user, email_type: email_type, status: "sent",
+      generic_email_run: run, user: user, email_type: email_type, status: "sent",
       generated_subject: "Test #{email_type}", generated_body: "Test body for #{email_type}",
       user_context: "{}", post_data: "{}"
     )

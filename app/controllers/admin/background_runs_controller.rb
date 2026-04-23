@@ -2,7 +2,7 @@ class Admin::BackgroundRunsController < Admin::BaseController
   RUN_SOURCES = {
     "processing" => { model: ProcessingRun, includes: [:x_post, :post, :user], time_col: :started_at },
     "digest" => { model: DigestRun, includes: [:writing_voice], time_col: :created_at },
-    "event_email" => { model: EventEmailRun, includes: [:event], time_col: :created_at },
+    "generic_email" => { model: GenericEmailRun, includes: [:event], time_col: :created_at },
     "enrichment" => { model: EnrichmentRun, includes: [:election], time_col: :created_at },
     "crawl" => { model: CrawlRun, includes: [:publication], time_col: :created_at },
     "voice_lab" => { model: VoiceLabRun, includes: [:writing_voice, :user], time_col: :created_at }

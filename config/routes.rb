@@ -721,30 +721,6 @@ Rails.application.routes.draw do
         patch :update_invitation_status
       end
       resources :actblue_csv_imports, only: [:create]
-      resources :email_runs, controller: "event_email_runs", only: [:index, :show, :create] do
-        member do
-          get :builder
-          post :generate
-          get :generation_status
-          post :send_queued
-          post :retry_failed
-          post :regenerate
-          post :approve_all
-          post :archive
-          post :restore
-        end
-        resources :emails, controller: "event_email_run_emails", only: [:index, :show, :update] do
-          member do
-            post :preview
-            post :approve
-            post :skip
-            post :unskip
-            post :send_single
-            post :reset
-            post :regenerate
-          end
-        end
-      end
       resource :you_should_meet, controller: "events/you_should_meet", only: [:show] do
         post :generate
         get :generation_status

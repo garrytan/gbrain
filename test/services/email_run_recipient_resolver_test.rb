@@ -301,16 +301,86 @@ class EmailRunRecipientResolverTest < ActiveSupport::TestCase
     assert_equal 0, EmailRunRecipientResolver.new(run).users.count
   end
 
-  test "EventEmailRun delegates to EventEmailGenerationService eligibility" do
-    run = event_email_runs(:ready_event_run)
-    expected = EventEmailGenerationService.new.send(:eligible_users, run.event, run.email_type, audience: run.audience)
-    actual = EmailRunRecipientResolver.new(run).users
-    assert_equal expected.map(&:id).sort, actual.map(&:id).sort
-  end
-
   test "raises on unknown run type" do
     assert_raises(ArgumentError) do
       EmailRunRecipientResolver.new(Object.new).users
     end
+  end
+
+  # ── event-typed GenericEmailRun (save_the_date / waitlist_invite / ...) ──
+
+  test "GenericEmailRun save_the_date includes real users without prior send" do
+    event = events(:launch_party)
+    u = users(:verified_user)
+    run = GenericEmailRun.new(name: "std", event: event, email_type: "save_the_date", audience_filter: {})
+    assert_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id
+  end
+
+  test "GenericEmailRun save_the_date excludes users already sent via prior GenericEmailRun" do
+    event = events(:launch_party)
+    u = users(:verified_user)
+    prior = GenericEmailRun.create!(name: "prev", event: event, email_type: "save_the_date",
+                                    status: "sent", audience_filter: {}, total_count: 1)
+    UserEmail.create!(generic_email_run: prior, user: u, email_type: "generic",
+                      status: "sent", user_context: {}, post_data: {})
+
+    run = GenericEmailRun.new(name: "std", event: event, email_type: "save_the_date", audience_filter: {})
+    assert_not_includes EmailRunRecipientResolver.new(run).users.pluck(:id), u.id
+  end
+
+  test "GenericEmailRun save_the_date narrows to members when membership_status: [member]" do
+    event = events(:launch_party)
+    member = users(:verified_user)
+    non_member = users(:applicant_user)
+
+    run_member = GenericEmailRun.new(name: "m", event: event, email_type: "save_the_date",
+                                     audience_filter: { "membership_status" => ["member"] })
+    ids_member = EmailRunRecipientResolver.new(run_member).users.pluck(:id)
+    assert_includes ids_member, member.id
+    assert_not_includes ids_member, non_member.id
+
+    run_non = GenericEmailRun.new(name: "nm", event: event, email_type: "save_the_date",
+                                  audience_filter: { "membership_status" => ["non_member"] })
+    ids_non = EmailRunRecipientResolver.new(run_non).users.pluck(:id)
+    assert_not_includes ids_non, member.id
+    assert_includes ids_non, non_member.id
+  end
+
+  test "GenericEmailRun you_should_meet restricts to confirmed invitations" do
+    event = events(:launch_party)
+    confirmed = users(:verified_user)
+    awaiting = users(:admin_user)
+
+    EventInvitation.where(event: event, user: confirmed).update_all(status: "confirmed")
+    EventInvitation.where(event: event, user: awaiting).update_all(status: "awaiting_reply")
+
+    run = GenericEmailRun.new(name: "ysm", event: event, email_type: "you_should_meet", audience_filter: {})
+    ids = EmailRunRecipientResolver.new(run).users.pluck(:id)
+    assert_includes ids, confirmed.id
+    assert_not_includes ids, awaiting.id
+  end
+
+  test "GenericEmailRun waitlist_invite excludes applied memberships" do
+    event = events(:launch_party)
+    applied = users(:applicant_user)
+    # applicant_user has membership status "applied" via fixtures
+
+    run = GenericEmailRun.new(name: "wl", event: event, email_type: "waitlist_invite", audience_filter: {})
+    ids = EmailRunRecipientResolver.new(run).users.pluck(:id)
+    assert_not_includes ids, applied.id
+  end
+
+  test "GenericEmailRun event_invite_list narrows to members when membership_status: [member]" do
+    event = events(:launch_party)
+    member = users(:verified_user)
+    non_member = users(:applicant_user)
+    EventInvitation.find_or_create_by!(event: event, user: non_member) { |i| i.status = "awaiting_reply"; i.seats = 1 }
+    EventInvitation.where(event: event, user: member).update_all(status: "awaiting_reply")
+
+    run = GenericEmailRun.new(name: "ml", event: event, email_type: "initial_invite",
+                              audience_filter: { "audience_choice" => "event_invite_list", "membership_status" => ["member"] })
+    ids = EmailRunRecipientResolver.new(run).users.pluck(:id)
+    assert_includes ids, member.id
+    assert_not_includes ids, non_member.id
   end
 end

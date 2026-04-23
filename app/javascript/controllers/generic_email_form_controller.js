@@ -19,6 +19,8 @@ import { Controller } from "@hotwired/stimulus"
 export default class extends Controller {
   static targets = [
     "eventSelect",
+    "emailTypeSelect", "audienceSection",
+    "eventTypedDescription", "eventTypedDescriptionText",
     "audienceSentence",
     "cohortChipWrap", "cohortChip", "cohortLabel", "cohortPopover",
     "memberToggle", "nonMemberToggle",
@@ -37,7 +39,9 @@ export default class extends Controller {
       rsvp: "not_rsvped",
       excludePress: true
     }
-    this.refresh()
+    // eventChanged also handles disabling event-typed email_type options
+    // when no event is selected (initial render).
+    this.eventChanged()
     document.addEventListener("click", this.handleOutsideClick)
   }
 
@@ -48,7 +52,35 @@ export default class extends Controller {
   // ── Event select → show RSVP chip on ActBlue events ──────────────────────
 
   eventChanged() {
+    // Event-typed email types require an event. When the admin clears the
+    // event select, snap back to initial_invite so the form stays valid.
+    if (this.hasEmailTypeSelectTarget) {
+      const opt = this.eventSelectTarget.options[this.eventSelectTarget.selectedIndex]
+      const hasEvent = !!opt.value
+      const currentOpt = this.emailTypeSelectTarget.options[this.emailTypeSelectTarget.selectedIndex]
+      if (!hasEvent && currentOpt?.dataset.eventTyped === "true") {
+        this.emailTypeSelectTarget.value = "initial_invite"
+      }
+      // Disable event-typed options when no event is attached.
+      Array.from(this.emailTypeSelectTarget.options).forEach((o) => {
+        if (o.dataset.eventTyped === "true") o.disabled = !hasEvent
+      })
+    }
     this.refresh()
+  }
+
+  // ── Email type → show/hide audience builder ───────────────────────────────
+
+  emailTypeChanged() {
+    this.refresh()
+  }
+
+  // True when the currently selected email type is event-typed (recipient
+  // selection driven by the type, not by the chip builder).
+  isEventTyped() {
+    if (!this.hasEmailTypeSelectTarget) return false
+    const opt = this.emailTypeSelectTarget.options[this.emailTypeSelectTarget.selectedIndex]
+    return opt?.dataset.eventTyped === "true"
   }
 
   // ── Cohort chip ──────────────────────────────────────────────────────────
@@ -95,6 +127,33 @@ export default class extends Controller {
     const hasEvent = !!eventOpt.value
     const ticketingMode = eventOpt.getAttribute("data-ticketing-mode") || ""
     const isActblueEvent = hasEvent && ticketingMode === "actblue"
+
+    // Event-typed runs (save_the_date / you_should_meet / waitlist_invite)
+    // bypass the audience chip builder — the email_type drives recipient
+    // selection. Hide the chip block and surface a static description so
+    // admins know who's getting the email.
+    const eventTyped = this.isEventTyped()
+    if (this.hasAudienceSectionTarget) {
+      this.audienceSectionTarget.style.display = eventTyped ? "none" : "block"
+    }
+    if (this.hasEventTypedDescriptionTarget) {
+      if (eventTyped) {
+        const opt = this.emailTypeSelectTarget.options[this.emailTypeSelectTarget.selectedIndex]
+        this.eventTypedDescriptionTextTarget.textContent =
+          opt?.dataset.audienceDescription || "Recipient selection is driven by the email type."
+        this.eventTypedDescriptionTarget.style.display = "block"
+      } else {
+        this.eventTypedDescriptionTarget.style.display = "none"
+      }
+    }
+    if (eventTyped) {
+      // Skip chip computation — server will resolve recipients from email_type.
+      // Default the hidden audience_choice to a sentinel the server ignores
+      // for event-typed runs (the controller checks email_type first).
+      if (this.hasAudienceChoiceTarget) this.audienceChoiceTarget.value = "all"
+      this.syncHiddenInputs()
+      return
+    }
 
     // RSVP chip is only relevant for ActBlue events. On non-ActBlue / no-event
     // runs we fold the whole "who X" clause away — the state persists so

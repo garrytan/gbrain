@@ -1,4 +1,0 @@
-<% content_for :fullscreen, true %>
-<% content_for :fullscreen_title, "Edit Email Blocks" %>
-<% content_for :fullscreen_back, admin_email_runs_path(type: "event_email", event_id: @event.id) %>
-<%= render partial: "admin/email_blocks/builder", locals: { runnable: @runnable, generate_path: @generate_path } %>

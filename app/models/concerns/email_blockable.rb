@@ -109,7 +109,6 @@ module EmailBlockable
     end
 
     job_class = case self
-    when EventEmailRun then EventEmailGenerationJob
     when GenericEmailRun then GenericEmailGenerationJob
     else
       raise "no generation job registered for #{self.class}"

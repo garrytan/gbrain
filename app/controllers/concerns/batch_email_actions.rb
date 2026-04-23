@@ -1,9 +1,9 @@
 # Shared per-email CRUD actions for batch email review UIs.
 #
-# Included by: Admin::UserEmailsController, Admin::EventEmailRunEmailsController
+# Included by: Admin::UserEmailsController, Admin::GenericEmailRunUserEmailsController
 #
 # Host controller must define:
-#   batch_run         → the parent run record (DigestRun or EventEmailRun)
+#   batch_run         → the parent run record (DigestRun or GenericEmailRun)
 #   batch_emails      → the email scope (run.user_emails or run.digest_emails)
 #   send_service_for(email) → send a single email
 #   generation_job_class    → job class for regeneration (e.g., UserEmailGenerationJob)
@@ -168,10 +168,12 @@ module BatchEmailActions
     body = params[:body].presence || @batch_email.body
     return render(json: { html: "" }) if body.blank?
 
-    html = case @batch_email.email_type
-    when *%w[event_you_should_meet event_initial_invite event_follow_up event_save_the_date]
-      EventMailer.ai_event_email(@batch_email, body_override: body).html_part&.body&.to_s
-    when "generic"
+    # All event-typed and generic user_emails now render through
+    # GenericEmailMailer (the EventMailer was deleted in the consolidation).
+    # Migrated user_emails preserve their legacy email_type string for audit
+    # but their parent run is a GenericEmailRun, so the mailer reads blocks
+    # and renders identically.
+    html = if @batch_email.generic_email_run_id.present?
       GenericEmailMailer.ai_generic_email(@batch_email, body_override: body).html_part&.body&.to_s
     else
       ApplicationController.helpers.body_to_html(body, magic_link_urls: {}, shorten_links: false)
@@ -265,10 +267,9 @@ module BatchEmailActions
   def server_rendered_preview(email)
     return nil unless email.body.present?
 
-    case email.email_type
-    when *%w[event_you_should_meet event_initial_invite event_follow_up event_save_the_date event_waitlist_invite]
-      EventMailer.ai_event_email(email).html_part&.body&.to_s
-    when "generic"
+    # See the preview action's note on routing — all run-attached emails
+    # render via GenericEmailMailer post-consolidation.
+    if email.generic_email_run_id.present?
       GenericEmailMailer.ai_generic_email(email).html_part&.body&.to_s
     else
       helper = ApplicationController.helpers

@@ -9,10 +9,10 @@
               class: "btn btn-xs #{@type_filter == 'all' ? 'btn-primary' : 'btn-secondary'}" %>
         <%= link_to "Digests", admin_email_runs_path(type: "digest", filter: @filter),
               class: "btn btn-xs #{@type_filter == 'digest' ? 'btn-primary' : 'btn-secondary'}" %>
-        <%= link_to "Events", admin_email_runs_path(type: "event_email", filter: @filter),
-              class: "btn btn-xs #{@type_filter == 'event_email' ? 'btn-primary' : 'btn-secondary'}" %>
+        <%= link_to "Generic", admin_email_runs_path(type: "generic_email", filter: @filter),
+              class: "btn btn-xs #{@type_filter == 'generic_email' ? 'btn-primary' : 'btn-secondary'}" %>
       </div>
-      <%# Contextual sub-filter: frequency for digests, event for events %>
+      <%# Contextual sub-filter: frequency for digests, event for generic %>
       <% if @type_filter == "digest" %>
         <%= form_with url: admin_email_runs_path, method: :get, local: true do %>
           <input type="hidden" name="type" value="digest">
@@ -23,9 +23,9 @@
             <option value="weekly" <%= "selected" if @frequency_filter == "weekly" %>>Weekly</option>
           </select>
         <% end %>
-      <% elsif @type_filter == "event_email" && @events.any? %>
+      <% elsif @type_filter == "generic_email" && @events.any? %>
         <%= form_with url: admin_email_runs_path, method: :get, local: true do %>
-          <input type="hidden" name="type" value="event_email">
+          <input type="hidden" name="type" value="generic_email">
           <input type="hidden" name="filter" value="<%= @filter %>">
           <select name="event_id" data-controller="auto-submit" data-action="change->auto-submit#submit" style="padding: 6px 10px; border: 1px solid var(--color-fog-dark); border-radius: 4px; font-size: 13px;">
             <option value="" <%= "selected" if @event_filter.blank? %>>All Events</option>
@@ -360,98 +360,6 @@
   </div>
 </div>
 
-<%# Event Email Generate Modal %>
-<div id="event-email-modal" data-controller="modal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 50; align-items: center; justify-content: center; padding: 16px;">
-  <div style="background: white; border-radius: 8px; padding: 24px; max-width: 480px; width: 100%;">
-    <h2 style="font-size: 18px; font-weight: 600; margin-bottom: 16px;">Generate Event Emails</h2>
-    <% if @events.any? %>
-      <%= form_with url: "#", method: :post, local: true, id: "event-email-form", html: { data: { controller: "event-email-form generate-form", action: "submit->generate-form#submit" } } do |f| %>
-        <div style="margin-bottom: 12px;">
-          <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Event</label>
-          <select id="event-select" name="event_id" data-event-email-form-target="eventSelect" data-action="change->event-email-form#eventChanged" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
-            <option value="">Select an event...</option>
-            <% @events.each do |event| %>
-              <option value="<%= event.id %>"
-                      data-invite-ready="<%= event.ready_for_invite_emails? %>"
-                      data-action-url="<%= admin_event_email_runs_path(event) %>">
-                <%= event.name %><%= " (#{event.event_date.strftime('%b %d')})" if event.event_date %>
-              </option>
-            <% end %>
-          </select>
-        </div>
-        <div style="margin-bottom: 12px;">
-          <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Email Type</label>
-          <select name="email_type" id="event-email-type-select" data-event-email-form-target="emailTypeSelect" data-action="change->event-email-form#updateEmailType" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
-            <option value="save_the_date" selected>Save the Date</option>
-            <option value="waitlist_invite">Waitlist Invite</option>
-            <option value="static_content">Static Content (write once, send verbatim)</option>
-            <option value="you_should_meet" disabled>You Should Meet (requires time & venue)</option>
-          </select>
-          <p id="invite-gate-note" data-event-email-form-target="inviteGateNote" style="font-size: 12px; color: var(--color-hills); margin: 4px 0 0 0;">
-            Initial Invite and Follow-up emails are created via the <strong>Generic Email</strong> flow — attach this event there.
-          </p>
-        </div>
-        <div id="event-audience-selector" data-event-email-form-target="audienceSelector" style="display: block; margin-bottom: 12px;">
-          <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Audience</label>
-          <select name="audience" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
-            <option value="all">Members & Non-Members (no press)</option>
-            <option value="members_only">Members Only (no press)</option>
-            <option value="non_members_only">Non-Members Only (no press)</option>
-          </select>
-        </div>
-        <div id="event-special-instructions" data-event-email-form-target="specialInstructions" style="margin-bottom: 12px;">
-          <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Special Instructions (optional)</label>
-          <textarea name="special_instructions" rows="3" placeholder="Extra context for the AI" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; resize: vertical; background: white;"></textarea>
-        </div>
-        <div id="event-static-content-fields" data-event-email-form-target="staticContentFields" style="display: none; margin-bottom: 12px;">
-          <div style="margin-bottom: 12px;">
-            <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Subject</label>
-            <input type="text" name="static_subject" placeholder="e.g. Tickets are live for {{event_name}}" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; background: white;">
-          </div>
-          <div style="margin-bottom: 6px;">
-            <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Body</label>
-            <textarea name="static_body" rows="10" placeholder="{{first_name}},&#10;&#10;Tickets for {{event_name}} on {{event_date}} are now live:&#10;https://secure.actblue.com/donate/your-form&#10;&#10;-Garry" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; resize: vertical; background: white; font-family: inherit;"></textarea>
-          </div>
-          <p style="font-size: 12px; color: var(--color-hills); margin: 0;">
-            Tokens: <code>{{first_name}}</code>, <code>{{event_name}}</code>, <code>{{event_date}}</code>, <code>{{event_location}}</code>. Paste URLs directly into the body (ActBlue, external links). Only <code>garryslist.org</code> URLs are click-tracked.
-          </p>
-        </div>
-        <div id="event-limit-toggle" data-event-email-form-target="limitToggle" style="margin-bottom: 16px;" data-controller="limit-toggle">
-          <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 6px;">
-            <span style="font-size: 14px; color: var(--color-hills);">All</span>
-            <label style="position: relative; display: inline-block; width: 40px; height: 22px; cursor: pointer;">
-              <input type="checkbox" data-limit-toggle-target="checkbox" data-action="limit-toggle#toggle" role="switch" aria-label="Limit to first N invitees" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0,0,0,0);">
-              <span data-limit-toggle-target="track" style="position: absolute; inset: 0; background: var(--color-fog-dark); border-radius: 11px; transition: background 0.2s;"></span>
-              <span data-limit-toggle-target="knob" style="position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; background: white; border-radius: 50%; transition: transform 0.2s; box-shadow: 0 1px 2px rgba(0,0,0,0.15);"></span>
-            </label>
-            <span style="font-size: 14px;">First</span>
-            <input type="text" inputmode="numeric" pattern="[0-9]*" data-limit-toggle-target="input" name="limit" value="20" data-default="20" disabled
-                   style="width: 60px; padding: 4px 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; text-align: center; font-size: 14px; opacity: 0.4;">
-          </div>
-          <p style="font-size: 12px; color: var(--color-hills); margin: 0;">Generate a subset first to test quality.</p>
-        </div>
-        <div style="display: flex; justify-content: flex-end; gap: 8px;">
-          <button type="button" data-action="modal#hide" data-modal-id-param="event-email-modal" class="admin-btn">Cancel</button>
-          <button type="submit" id="event-generate-btn" data-event-email-form-target="generateBtn" data-generate-form-target="btn" class="admin-btn admin-btn--primary" style="min-width: 110px;" disabled>
-            <span class="btn-label" data-generate-form-target="label">Generate</span>
-            <span class="btn-spinner" data-generate-form-target="spinner" style="display: none;">
-              <svg width="16" height="16" viewBox="0 0 24 24" style="animation: spin 1s linear infinite; vertical-align: middle; margin-right: 4px;">
-                <circle cx="12" cy="12" r="10" stroke="white" stroke-width="3" fill="none" stroke-dasharray="31 31" stroke-linecap="round"/>
-              </svg>
-              Generating...
-            </span>
-          </button>
-        </div>
-      <% end %>
-    <% else %>
-      <p class="admin-text-muted" style="font-size: 14px;">No upcoming events. Create an event first.</p>
-      <div style="display: flex; justify-content: flex-end; margin-top: 16px;">
-        <button type="button" data-action="modal#hide" data-modal-id-param="event-email-modal" class="admin-btn">Close</button>
-      </div>
-    <% end %>
-  </div>
-</div>
-
 <%# Generic Email Run Modal %>
 <div id="generic-email-modal" data-controller="modal" style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 50; align-items: center; justify-content: center; padding: 16px;">
   <div style="background: white; border-radius: 8px; padding: 24px; max-width: 480px; width: 100%;">
@@ -493,7 +401,29 @@
         </p>
       </div>
 
-      <div style="margin-bottom: 12px;">
+      <%# Email type — defaults to initial_invite. Event-typed options
+          (save_the_date / you_should_meet / waitlist_invite) only appear when an
+          event is attached and bypass the audience chip builder below
+          (the resolver dispatches on email_type for those). %>
+      <div style="margin-bottom: 12px;" data-generic-email-form-target="emailTypeWrap">
+        <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;" for="generic_email_run_email_type">Email type</label>
+        <select name="generic_email_run[email_type]" id="generic_email_run_email_type"
+                data-generic-email-form-target="emailTypeSelect"
+                data-action="change->generic-email-form#emailTypeChanged"
+                style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px; background: white;">
+          <option value="initial_invite" selected>Initial Invite / one-off blast</option>
+          <option value="follow_up">Follow-up</option>
+          <option value="save_the_date" data-event-typed="true" data-audience-description="All eligible recipients (real users with an active or open membership), excluding anyone already sent a Save the Date for this event.">Save the Date <em data-generic-email-form-target="emailTypeEventOnlyHint" style="display:none">(event required)</em></option>
+          <option value="you_should_meet" data-event-typed="true" data-audience-description="Confirmed attendees of this event who have not yet been sent a You Should Meet email.">You Should Meet</option>
+          <option value="waitlist_invite" data-event-typed="true" data-audience-description="Eligible users (members, drafts, no-membership) who have not yet been sent a Waitlist Invite. Applied users are excluded — their app is under review.">Waitlist Invite</option>
+        </select>
+        <p data-generic-email-form-target="eventTypedDescription"
+           style="display: none; font-size: 12px; color: var(--color-hills); margin: 6px 0 0;">
+          <strong>Audience:</strong> <span data-generic-email-form-target="eventTypedDescriptionText"></span>
+        </p>
+      </div>
+
+      <div style="margin-bottom: 12px;" data-generic-email-form-target="audienceSection">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 6px;">Audience</label>
         <%# Sentence-based chip builder — each chip is a popover that edits one axis.
             Hidden input at the bottom carries the computed audience_choice (one of
@@ -615,6 +545,6 @@
 <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
 
 <%# All modal/form JS is now driven by Stimulus controllers:
-    modal_controller.js, event_email_form_controller.js,
+    modal_controller.js,
     generic_email_form_controller.js, digest_form_controller.js,
     generate_form_controller.js. No inline <script> needed. %>

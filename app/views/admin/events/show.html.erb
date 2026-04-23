@@ -134,8 +134,11 @@
       <% end %>
     </div>
 
-    <%# Emails %>
-    <% ai_runs = @event.event_email_runs.not_deleted.recent.limit(3) %>
+    <%# Emails — all batch event emails now flow through generic_email_runs
+        post-EventEmailRun consolidation. Historical event_email_runs rows
+        were migrated into generic_email_runs (preserving timestamps,
+        counts, status) so this view shows complete history. %>
+    <% ai_runs = @event.generic_email_runs.not_deleted.recent.limit(3) %>
     <div class="card p-4">
       <div class="flex items-center justify-between mb-2">
         <h2 class="text-sm font-semibold" style="color: var(--earth-mid, #4A4840);">Emails</h2>

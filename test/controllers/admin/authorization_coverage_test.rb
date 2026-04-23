@@ -42,8 +42,6 @@ class AdminAuthorizationCoverageTest < ActiveSupport::TestCase
     Admin::EmailBlocksController
     Admin::EmailRunsController
     Admin::EmailStatsController
-    Admin::EventEmailRunEmailsController
-    Admin::EventEmailRunsController
     Admin::GenericEmailRunsController
     Admin::GenericEmailRunUserEmailsController
     Admin::EventsController

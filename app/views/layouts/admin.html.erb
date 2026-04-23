@@ -18,7 +18,6 @@
     <%= javascript_include_tag "AdminBar", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/AdminBar.js")) %>
     <%= javascript_include_tag "VideoThumbnailSelector", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/VideoThumbnailSelector.js")) %>
     <%= javascript_include_tag "DigestReviewer", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/DigestReviewer.js")) %>
-    <%= javascript_include_tag "EventEmailReviewer", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/EventEmailReviewer.js")) %>
     <%= javascript_include_tag "MembershipReviewer", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/MembershipReviewer.js")) %>
     <%= javascript_include_tag "InboxQueue", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/InboxQueue.js")) %>
     <%= javascript_include_tag "Highlighter", "data-turbo-track": "reload", defer: true if File.exist?(Rails.root.join("app/assets/builds/Highlighter.js")) %>
@@ -425,7 +424,7 @@
               <% end %>
             <% end %>
             <% if newsroom_feature?(:digests) %>
-            <%= link_to admin_email_runs_path, class: "nav-item #{controller_name.in?(%w[email_runs digests user_emails event_email_runs]) ? 'active' : ''}" do %>
+            <%= link_to admin_email_runs_path, class: "nav-item #{controller_name.in?(%w[email_runs digests user_emails generic_email_runs]) ? 'active' : ''}" do %>
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z" />
               </svg>

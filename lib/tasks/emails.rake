@@ -62,14 +62,14 @@ namespace :emails do
     abort "No users found in database" unless user
 
     # Create temporary records to feed the real mailer pipeline
-    run = EventEmailRun.create!(
+    run = GenericEmailRun.create!(
       event: event,
       email_type: "initial_invite",
       status: "sending"
     )
 
     user_email = UserEmail.create!(
-      event_email_run: run,
+      generic_email_run: run,
       user: user,
       email_type: "event_initial_invite",
       status: "sending",
@@ -88,7 +88,7 @@ namespace :emails do
     puts "Template user: #{user.name}"
     puts "Sending to: #{email}"
 
-    message = EventMailer.ai_event_email(user_email)
+    message = GenericEmailMailer.ai_generic_email(user_email)
     message.to = [email]
     message.deliver_now
 
@@ -126,14 +126,14 @@ namespace :emails do
     user = User.where.not(name: nil).first
     abort "No users found in database" unless user
 
-    run = EventEmailRun.create!(
+    run = GenericEmailRun.create!(
       event: event,
       email_type: "initial_invite",
       status: "sending"
     )
 
     user_email = UserEmail.create!(
-      event_email_run: run,
+      generic_email_run: run,
       user: user,
       email_type: "event_initial_invite",
       status: "sending",
@@ -150,7 +150,7 @@ namespace :emails do
     puts "Sending to: #{email}"
     puts "Fixes: no click tracking, https links, branded layout"
 
-    message = EventMailer.ai_event_email(user_email)
+    message = GenericEmailMailer.ai_generic_email(user_email)
     message.to = [email]
 
     # FIX 1: Disable Resend click/open tracking (avoids shared tracking domain in URLs)
@@ -239,14 +239,14 @@ namespace :emails do
     user = User.where.not(name: nil).first
     abort "No users found in database" unless user
 
-    run = EventEmailRun.create!(
+    run = GenericEmailRun.create!(
       event: event,
       email_type: "initial_invite",
       status: "sending"
     )
 
     user_email = UserEmail.create!(
-      event_email_run: run,
+      generic_email_run: run,
       user: user,
       email_type: "event_initial_invite",
       status: "sending",
@@ -263,7 +263,7 @@ namespace :emails do
     puts "Sending to: #{email}"
     puts "Fixes: visible unsubscribe link, https List-Unsubscribe"
 
-    message = EventMailer.ai_event_email(user_email)
+    message = GenericEmailMailer.ai_generic_email(user_email)
     message.to = [email]
 
     # Fix List-Unsubscribe header to use https

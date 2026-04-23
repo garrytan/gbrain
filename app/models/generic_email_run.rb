@@ -28,13 +28,32 @@ class GenericEmailRun < ApplicationRecord
   include EmailBlockable
 
   STATUSES = %w[pending generating ready_for_review sending sent failed].freeze
-  EMAIL_TYPES = %w[initial_invite follow_up].freeze
+  EMAIL_TYPES = %w[initial_invite follow_up you_should_meet save_the_date waitlist_invite].freeze
+
+  # Email types whose recipient selection is implicit in the email_type
+  # itself (always against the attached event) rather than driven by
+  # `audience_filter.audience_choice`. EmailRunRecipientResolver dispatches
+  # on email_type for these and applies type-specific already-sent
+  # exclusion. Membership_status in audience_filter still narrows where
+  # it makes sense (save_the_date / waitlist_invite).
+  #
+  # initial_invite + follow_up are NOT in this list — on GenericEmailRun
+  # they're labels only; admins use audience_filter to pick recipients
+  # (typically audience_choice: "event_invite_list"). This keeps the
+  # existing v1.30.x behavior intact.
+  EVENT_TYPED_EMAIL_TYPES = %w[you_should_meet save_the_date waitlist_invite].freeze
 
   belongs_to :event, optional: true
   has_many :user_emails, dependent: :destroy
 
   validates :status, inclusion: { in: STATUSES }
   validates :email_type, inclusion: { in: EMAIL_TYPES }
+  # Server-side enforcement that event-typed runs require an attached event.
+  # Without this, a crafted POST to admin/generic_email_runs#create with
+  # email_type=save_the_date and no event_id falls through to membership-
+  # filter resolution and becomes a system-wide blast labeled as an event
+  # email. Client-side checks in the modal are not security checks.
+  validates :event, presence: true, if: -> { email_type.in?(EVENT_TYPED_EMAIL_TYPES) }
 
   after_initialize :set_default_blocks, if: :new_record?
 

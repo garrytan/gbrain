@@ -31,6 +31,15 @@ class GenericEmailWriterService
       return store_static_result
     end
 
+    # Pre-tagged thin profile — skip LLM. EmailRunGenerationService tags
+    # waitlist_invite recipients and save_the_date thin profiles
+    # (no membership / draft without essays) with use_static so we don't
+    # waste tokens trying to personalize against empty context. Mirrors
+    # the legacy EventEmailWriterService behavior.
+    if @user_email.user_context&.dig("use_static")
+      return store_static_result
+    end
+
     context = build_context
     if context.nil?
       @user_email.update!(status: "skipped")
@@ -89,12 +98,59 @@ class GenericEmailWriterService
   def store_static_result
     @user_email.update!(
       status: "generated",
-      generated_subject: @run.name.presence || "A note from Garry's List",
-      generated_body: "",
+      generated_subject: static_subject,
+      generated_body: static_fallback_body,
       personal_references: {},
       generated_at: Time.current
     )
     @user_email
+  end
+
+  # Subject for use_static recipients. Prefers the run's admin name (when set),
+  # then the event name (event-attached runs), then a generic fallback.
+  def static_subject
+    return @run.name if @run.name.present?
+    return @run.event.name if @run.event
+    "A note from Garry's List"
+  end
+
+  # Body for use_static recipients (waitlist_invite always; save_the_date
+  # thin profiles). Generates plain copy so the renderer has something real
+  # to substitute into the AI block — without this the email body is blank
+  # except for the CTAs (RSVP/Apply/Waitlist) injected by GenericEmailMailer.
+  def static_fallback_body
+    return "" unless @run.event && @user
+
+    first_name = @user.first_name || "there"
+    case @run.email_type
+    when "waitlist_invite"
+      <<~BODY.strip
+        Hi #{first_name},
+
+        I wanted to let you know about #{@run.event.name}. Tap below to add yourself to the waitlist — we'll reach out if a spot opens up.
+      BODY
+    when "save_the_date"
+      <<~BODY.strip
+        Hi #{first_name},
+
+        Saving the date for #{@run.event.name}. More details to come — wanted to make sure you had it on your calendar.
+      BODY
+    else
+      <<~BODY.strip
+        Hi #{first_name},
+
+        Quick note about #{@run.event.name}.
+      BODY
+    end
+  end
+
+  # Finds the recipient's EventMeetingGroup for you_should_meet emails. Same
+  # lookup the legacy EventMailer#load_meeting_group_data used — scans
+  # event.event_meeting_groups for one whose member_profiles contain the
+  # user's id.
+  def lookup_meeting_group
+    @run.event.event_meeting_groups
+      .detect { |g| g.member_profiles&.any? { |p| p["user_id"].to_i == @user.id } }
   end
 
   def build_context
@@ -104,7 +160,10 @@ class GenericEmailWriterService
       # Reuse EventEmailContextBuilder so the prompt input is identical to an
       # event-run initial invite — same name, date, venue, description, rsvp,
       # ticketed flag. Quality parity with the old initial_invite path.
-      ctx = EventEmailContextBuilder.build(@user, @run.event, @run.email_type)
+      # For you_should_meet, also resolve the recipient's meeting group so
+      # the prompt builder can include group members + talking points.
+      meeting_group = (@run.email_type == "you_should_meet") ? lookup_meeting_group : nil
+      ctx = EventEmailContextBuilder.build(@user, @run.event, @run.email_type, meeting_group: meeting_group)
       return nil if ctx.nil?
       # When the audience was NOT the event's invite list, recipients won't
       # have an invitation row and rsvp_status resolves to "not_invited" —

@@ -1,12 +1,10 @@
-# Polymorphic CRUD for blocks on an EmailBlockable run (EventEmailRun or
-# GenericEmailRun). Routed under
-#   /admin/block_runs/:runnable_type/:runnable_id/email_blocks
-# so the same controller serves both run types.
+# CRUD for blocks on a GenericEmailRun. Routed under
+#   /admin/block_runs/GenericEmailRun/:runnable_id/email_blocks
 #
 # All mutations refuse to operate on runs that have already been generated
 # (status outside %w[pending draft]).
 class Admin::EmailBlocksController < Admin::BaseController
-  ALLOWED_RUNNABLE_TYPES = %w[EventEmailRun GenericEmailRun].freeze
+  ALLOWED_RUNNABLE_TYPES = %w[GenericEmailRun].freeze
   EDITABLE_STATUSES = %w[pending].freeze
 
   before_action :set_runnable

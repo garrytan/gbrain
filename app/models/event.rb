@@ -29,7 +29,9 @@ class Event < ApplicationRecord
   has_many :event_waitlist_entries, dependent: :destroy
   has_many :event_meeting_groups, dependent: :destroy
   has_many :event_meeting_emails, dependent: :destroy
-  has_many :event_email_runs, dependent: :destroy
+  # GenericEmailRuns can attach to an event optionally; on destroy the FK
+  # nullifies (the run survives without context — see GenericEmailRun docs).
+  has_many :generic_email_runs, dependent: :nullify
 
   # Events are authored and consumed in Pacific Time. The app's global
   # Time.zone is UTC, so Event explicitly parses and formats wall clocks in

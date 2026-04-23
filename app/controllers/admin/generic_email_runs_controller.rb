@@ -139,6 +139,16 @@ class Admin::GenericEmailRunsController < Admin::BaseController
     audience_choice = params.dig(:generic_email_run, :audience_choice).presence || params[:audience_choice].presence || "members_only"
     event_id = params.dig(:generic_email_run, :event_id).presence
 
+    # Email type — defaults to initial_invite for back-compat. Event-typed
+    # types (save_the_date / you_should_meet / waitlist_invite) require an
+    # event and bypass audience_choice entirely (the resolver dispatches on
+    # type — see GenericEmailRun::EVENT_TYPED_EMAIL_TYPES).
+    email_type = params.dig(:generic_email_run, :email_type).presence || "initial_invite"
+    unless GenericEmailRun::EMAIL_TYPES.include?(email_type)
+      email_type = "initial_invite"
+    end
+    event_typed = GenericEmailRun::EVENT_TYPED_EMAIL_TYPES.include?(email_type)
+
     # Chip UI submits an explicit exclude_press toggle (default: true). The
     # sentence builder's "press is OK" chip flips it to false.
     exclude_press_param = params.dig(:generic_email_run, :exclude_press)
@@ -149,7 +159,19 @@ class Admin::GenericEmailRunsController < Admin::BaseController
     include_param = Array(params.dig(:generic_email_run, :include))
     include_cohort = include_param.map(&:to_s) & %w[member non_member]
 
-    filter = audience_filter_for(audience_choice, exclude_press: exclude_press, include_cohort: include_cohort)
+    # For event-typed runs, audience is type-driven. Membership narrowing
+    # via the cohort chip still applies where the type supports it
+    # (save_the_date, waitlist_invite — see apply_membership_narrowing).
+    filter = if event_typed
+      cohort = include_cohort.presence || %w[member non_member]
+      base = { "exclude_press" => exclude_press, "exclude_unsubscribed" => true }
+      # Only narrow when the admin explicitly selected a single cohort —
+      # both members + non-members is the default and means "no narrowing."
+      cohort.length == 1 ? base.merge("membership_status" => cohort) : base
+    else
+      audience_filter_for(audience_choice, exclude_press: exclude_press, include_cohort: include_cohort)
+    end
+
     if ActiveModel::Type::Boolean.new.cast(params.dig(:generic_email_run, :limit_enabled))
       limit = params.dig(:generic_email_run, :limit).to_i
       filter["limit"] = limit if limit.positive?
@@ -157,7 +179,7 @@ class Admin::GenericEmailRunsController < Admin::BaseController
 
     attrs = {
       name: name,
-      email_type: "initial_invite",
+      email_type: email_type,
       audience_filter: filter,
       status: "pending"
     }

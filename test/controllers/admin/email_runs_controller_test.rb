@@ -5,7 +5,15 @@ class Admin::EmailRunsControllerTest < ActionDispatch::IntegrationTest
     @admin = users(:admin_user)
     sign_in_as(@admin)
     @digest_run = digest_runs(:ready_for_review_run)
-    @event_run = event_email_runs(:ready_event_run)
+    @generic_run = GenericEmailRun.create!(
+      name: "Test Generic",
+      event: events(:launch_party),
+      email_type: "save_the_date",
+      status: "ready_for_review",
+      audience_filter: { "audience_choice" => "event_invite_list" },
+      total_count: 5,
+      generated_count: 5
+    )
   end
 
   # ============================================
@@ -18,33 +26,38 @@ class Admin::EmailRunsControllerTest < ActionDispatch::IntegrationTest
     assert_match "Email Runs", response.body
   end
 
-  test "index shows both digest and event email runs" do
+  test "index shows both digest and generic email runs" do
     get admin_email_runs_path
     assert_response :success
     assert_match "Digest", response.body
-    # Event email run type label
-    assert_match "Initial Invite", response.body
+    assert_match "Generic Email", response.body
   end
 
   test "index shows type filter pills" do
     get admin_email_runs_path
     assert_response :success
     assert_match "Digests", response.body
-    assert_match "Events", response.body
+    assert_match "Generic", response.body
   end
 
-  test "index filters by digest type excludes event emails" do
+  test "index filters by digest type excludes generic emails" do
     get admin_email_runs_path(type: "digest")
     assert_response :success
     assert_match "Digest", response.body
-    # Should not contain event email review links
-    refute_match admin_event_email_run_path(@event_run.event, @event_run), response.body
+    refute_match review_admin_generic_email_run_path(@generic_run), response.body
   end
 
-  test "index filters by event_email type excludes digests" do
+  test "index filters by generic_email type excludes digests" do
+    get admin_email_runs_path(type: "generic_email")
+    assert_response :success
+    refute_match admin_digest_path(@digest_run), response.body
+  end
+
+  test "legacy event_email type filter redirects to generic_email semantics" do
+    # Old bookmarks pointing at type=event_email still work — controller maps
+    # the legacy filter onto generic_email post-EventEmailRun consolidation.
     get admin_email_runs_path(type: "event_email")
     assert_response :success
-    # Should not contain digest review links
     refute_match admin_digest_path(@digest_run), response.body
   end
 
@@ -73,10 +86,10 @@ class Admin::EmailRunsControllerTest < ActionDispatch::IntegrationTest
     assert_match admin_digest_path(@digest_run), response.body
   end
 
-  test "event email runs link to event email run review page" do
+  test "generic email runs link to generic review page" do
     get admin_email_runs_path
     assert_response :success
-    assert_match admin_event_email_run_path(@event_run.event, @event_run), response.body
+    assert_match review_admin_generic_email_run_path(@generic_run), response.body
   end
 
   # ============================================
@@ -105,15 +118,14 @@ class Admin::EmailRunsControllerTest < ActionDispatch::IntegrationTest
     assert_match "Generate New Digest", response.body
     assert_match "Frequency", response.body
     assert_match "subscribers", response.body
-    # Digest modal should not have audience dropdown (event modal still does)
     assert_no_match "Active members only", response.body
     assert_no_match "Sample (random 20", response.body
   end
 
-  test "index renders event email create modal" do
+  test "index renders generic email create modal" do
     get admin_email_runs_path
-    assert_match "Generate Event Emails", response.body
-    assert_match "Email Type", response.body
+    assert_match "New Generic Email Run", response.body
+    assert_match "Email type", response.body
   end
 
   # ============================================

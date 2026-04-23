@@ -37,8 +37,11 @@ class SpamTestEmailRenderer
       case user_email.email_type
       when "digest"
         DigestMailer.digest(user_email)
-      when "event_initial_invite", "event_follow_up", "event_you_should_meet", "event_save_the_date"
-        EventMailer.ai_event_email(user_email)
+      when "generic", "event_initial_invite", "event_follow_up", "event_you_should_meet", "event_save_the_date", "event_waitlist_invite"
+        # Migrated event-typed user_emails carry their legacy email_type
+        # string for audit but their parent run is a GenericEmailRun, so
+        # the mailer path is unified.
+        GenericEmailMailer.ai_generic_email(user_email)
       else
         raise ArgumentError, "No mailer configured for email type: #{user_email.email_type}"
       end

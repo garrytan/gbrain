@@ -17,6 +17,37 @@ class Admin::GenericEmailRunsControllerTest < ActionDispatch::IntegrationTest
     assert_equal ["member"], run.audience_filter["membership_status"]
   end
 
+  test "create accepts event-typed email_type and skips audience_choice resolution" do
+    event = events(:launch_party)
+
+    assert_difference -> { GenericEmailRun.count }, 1 do
+      post admin_generic_email_runs_path, params: {
+        generic_email_run: {
+          name: "Save the Date",
+          event_id: event.id,
+          email_type: "save_the_date",
+          audience_choice: "all"  # ignored for event-typed runs
+        }
+      }
+    end
+
+    run = GenericEmailRun.order(:id).last
+    assert_equal "save_the_date", run.email_type
+    assert_equal event.id, run.event_id
+    # No membership_status narrowing when both cohorts are default — base
+    # type-driven scope handles "all eligible."
+    assert_nil run.audience_filter["membership_status"]
+    assert_redirected_to builder_admin_generic_email_run_path(run)
+  end
+
+  test "create rejects unknown email_type and falls back to initial_invite" do
+    post admin_generic_email_runs_path, params: {
+      generic_email_run: { name: "Bad", email_type: "made_up_type", audience_choice: "members_only" }
+    }
+    run = GenericEmailRun.order(:id).last
+    assert_equal "initial_invite", run.email_type
+  end
+
   test "show redirects to builder when pending" do
     run = GenericEmailRun.create!(
       name: "Pending Run",

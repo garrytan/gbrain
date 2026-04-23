@@ -170,31 +170,31 @@ class Admin::EventShowPresenter
   end
 
   def sent_initial_invite_user_ids
+    # Keys off the run's email_type (unprefixed) — works for both legacy
+    # rows migrated from event_email_runs and net-new event-attached
+    # generic runs created via the modal.
     @sent_initial_invite_user_ids ||= UserEmail
-      .joins(:event_email_run)
-      .where(email_type: "event_initial_invite", status: "sent", event_email_runs: { event_id: event.id })
-      .distinct
-      .pluck(:user_id)
+      .joins(:generic_email_run)
+      .where(status: "sent", generic_email_runs: { event_id: event.id, email_type: "initial_invite" })
+      .distinct.pluck(:user_id)
   end
 
   def initial_invite_subquery
-    ActiveRecord::Base.sanitize_sql_array([
-      "(SELECT COUNT(*) FROM user_emails ue JOIN event_email_runs eer ON eer.id = ue.event_email_run_id WHERE ue.user_id = users.id AND eer.event_id = ? AND ue.email_type = 'event_initial_invite' AND ue.status = 'sent')",
-      event.id
-    ])
+    sent_count_subquery("initial_invite")
   end
 
   def follow_up_subquery
-    ActiveRecord::Base.sanitize_sql_array([
-      "(SELECT COUNT(*) FROM user_emails ue JOIN event_email_runs eer ON eer.id = ue.event_email_run_id WHERE ue.user_id = users.id AND eer.event_id = ? AND ue.email_type = 'event_follow_up' AND ue.status = 'sent')",
-      event.id
-    ])
+    sent_count_subquery("follow_up")
   end
 
   def ysm_subquery
+    sent_count_subquery("you_should_meet")
+  end
+
+  def sent_count_subquery(generic_email_type)
     ActiveRecord::Base.sanitize_sql_array([
-      "(SELECT COUNT(*) FROM user_emails ue JOIN event_email_runs eer ON eer.id = ue.event_email_run_id WHERE ue.user_id = users.id AND eer.event_id = ? AND ue.email_type = 'event_you_should_meet' AND ue.status = 'sent')",
-      event.id
+      "(SELECT COUNT(*) FROM user_emails ue JOIN generic_email_runs ger ON ger.id = ue.generic_email_run_id WHERE ue.user_id = users.id AND ger.event_id = ? AND ger.email_type = ? AND ue.status = 'sent')",
+      event.id, generic_email_type
     ])
   end
 

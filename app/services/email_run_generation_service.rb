@@ -1,15 +1,12 @@
-# Polymorphic generation driver for EmailBlockable runnables.
+# Generation driver for GenericEmailRun. Resolves recipients via
+# EmailRunRecipientResolver, creates one pending UserEmail per recipient
+# with email_type "generic" and generic_email_run_id set, flips the run
+# to `generating`, and fans out per-recipient GenericEmailGenerationJobs.
 #
-# Resolves recipients via EmailRunRecipientResolver, creates one pending
-# UserEmail per recipient with the right FK (event_email_run_id or
-# generic_email_run_id), flips the run to `generating`, and fans out
-# per-recipient generation jobs.
-#
-# - EventEmailRun: creates UserEmails of type "event_<email_type>" and
-#   enqueues EventEmailGenerationJob (same shape as the legacy
-#   EventEmailGenerationService path).
-# - GenericEmailRun: creates UserEmails of type "generic" and enqueues
-#   GenericEmailGenerationJob.
+# For event-typed runs (save_the_date / you_should_meet / waitlist_invite)
+# the resolver dispatches on email_type and applies use_static pre-tagging
+# via static_user_context — same behavior the legacy EventEmailGenerationService
+# had pre-consolidation.
 #
 # Raises EmptyAudienceError when the resolver returns zero recipients, and
 # InvalidStateError when the run is not in a state that can be (re)generated.
@@ -19,12 +16,23 @@ class EmailRunGenerationService
   class Error < StandardError; end
   class EmptyAudienceError < Error; end
   class InvalidStateError < Error; end
+  class EventNotReadyError < Error; end
+
+  # Save-the-date personalization needs essay data — see static_user_context.
+  ESSAY_FIELDS = %i[grew_up civic_anger_story most_broken influential_leader civic_issues].freeze
+
+  # Invite-style emails require the event have a confirmed time + venue
+  # before they can go out. Waitlist + save-the-date are exempt — those
+  # are pre-logistics hype.
+  EVENT_READINESS_REQUIRED_TYPES = %w[initial_invite follow_up you_should_meet].freeze
 
   def initialize(runnable)
     @runnable = runnable
   end
 
   def generate!
+    check_event_readiness!
+
     # Atomic status flip — guarantees only one generate! wins when two
     # requests race. The WHERE clause ensures concurrent callers that saw a
     # generateable status both try to flip, but only one row gets updated.
@@ -53,7 +61,7 @@ class EmailRunGenerationService
     if users.empty?
       # Revert the status flip so the admin can fix the audience and retry.
       @runnable.update_column(:status, "pending")
-      raise EmptyAudienceError, "No eligible recipients."
+      raise EmptyAudienceError, empty_audience_message
     end
 
     ActiveRecord::Base.transaction do
@@ -93,7 +101,7 @@ class EmailRunGenerationService
         email_type: user_email_type,
         status: "pending",
         membership_status: user.membership&.status || "none",
-        user_context: {},
+        user_context: static_user_context(user),
         post_data: {},
         reply_token: reply_tokens[idx],
         created_at: now,
@@ -101,6 +109,64 @@ class EmailRunGenerationService
       }
       base.merge(runnable_fk(user))
     end
+  end
+
+  # Pre-tag user_emails that should skip the LLM. Mirrors the legacy
+  # EventEmailGenerationService logic: waitlist_invite is always static
+  # (no LLM personalization), and save_the_date thin profiles (no
+  # membership row OR draft membership without essays) skip the LLM
+  # because there's nothing to personalize against.
+  def static_user_context(user)
+    return {} unless event_typed_run?
+
+    return { "use_static" => true } if @runnable.email_type == "waitlist_invite"
+    return {} unless @runnable.email_type == "save_the_date"
+
+    membership = user.membership
+    return { "use_static" => true } if membership.nil?
+    return {} if membership.status.in?(%w[active approved applied])
+
+    has_essays = ESSAY_FIELDS.any? { |f| membership.send(f).present? }
+    has_essays ? {} : { "use_static" => true }
+  end
+
+  def event_typed_run?
+    @runnable.is_a?(GenericEmailRun) &&
+      @runnable.event &&
+      @runnable.email_type.in?(GenericEmailRun::EVENT_TYPED_EMAIL_TYPES)
+  end
+
+  def check_event_readiness!
+    # Fires for ANY event-attached generic run whose email_type is in
+    # EVENT_READINESS_REQUIRED_TYPES — including initial_invite + follow_up,
+    # which are NOT in EVENT_TYPED_EMAIL_TYPES. The legacy
+    # EventEmailRunsController#create enforced this same gate; without it,
+    # admins could send invite-style emails for events with no time/venue.
+    return unless @runnable.is_a?(GenericEmailRun) && @runnable.event
+    return unless EVENT_READINESS_REQUIRED_TYPES.include?(@runnable.email_type)
+
+    event = @runnable.event
+    return if event.ready_for_invite_emails?
+
+    missing = []
+    missing << "a confirmed time" unless event.has_confirmed_time?
+    missing << "a confirmed venue address" unless event.has_confirmed_location?
+    raise EventNotReadyError,
+      "Cannot generate #{@runnable.email_type.titleize} emails without #{missing.join(' and ')}. Update the event details first."
+  end
+
+  # Type-specific empty-audience messages so admins know whether the
+  # cohort is genuinely exhausted or the audience filter is wrong.
+  EMPTY_AUDIENCE_MESSAGES = {
+    "save_the_date"   => "No eligible users for Save the Date. All users may have already received this email.",
+    "you_should_meet" => "No eligible users for You Should Meet. All confirmed attendees may have already received this email.",
+    "waitlist_invite" => "No eligible users for Waitlist Invite. All eligible users may have already received this email."
+  }.freeze
+
+  def empty_audience_message
+    return "No eligible recipients." unless event_typed_run?
+    EMPTY_AUDIENCE_MESSAGES[@runnable.email_type] ||
+      "No eligible users for #{@runnable.email_type.titleize}. All invited users have already received this email type."
   end
 
   # Batch-generate N unique reply tokens. Previous implementation did one DB
@@ -121,28 +187,24 @@ class EmailRunGenerationService
     tokens
   end
 
-  def runnable_fk(user)
-    case @runnable
-    when EventEmailRun
-      invitation = @runnable.event.event_invitations.find_by(user_id: user.id)
-      { event_email_run_id: @runnable.id, event_invitation_id: invitation&.id }
-    when GenericEmailRun
-      { generic_email_run_id: @runnable.id }
-    end
+  def runnable_fk(_user)
+    { generic_email_run_id: @runnable.id }
   end
 
+  # Event-typed runs (save_the_date / you_should_meet / waitlist_invite)
+  # tag user_emails with "event_<type>" to match the legacy MAILER_CLASS_MAP
+  # keys, scopes (UserEmail::EVENT_EMAIL_TYPES), and SpamTestEmailRenderer
+  # source lookups. Without this, post-consolidation analytics for event
+  # types diverge from pre-consolidation history.
   def user_email_type
-    case @runnable
-    when EventEmailRun then "event_#{@runnable.email_type}"
-    when GenericEmailRun then "generic"
+    if event_typed_run?
+      "event_#{@runnable.email_type}"
+    else
+      "generic"
     end
   end
 
   def generation_job_class
-    case @runnable
-    when EventEmailRun then EventEmailGenerationJob
-    when GenericEmailRun then GenericEmailGenerationJob
-    else raise ArgumentError, "unknown runnable: #{@runnable.class}"
-    end
+    GenericEmailGenerationJob
   end
 end

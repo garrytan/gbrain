@@ -475,11 +475,14 @@ class AccountMergeService
         UserEmail.where(id: dupe_email_ids).delete_all
       end
     end
-    # 2. [event_email_run_id, user_id] WHERE event_email_run_id IS NOT NULL
-    existing_event_runs = UserEmail.where(user_id: target_user.id)
-      .where.not(event_email_run_id: nil).pluck(:event_email_run_id)
-    if existing_event_runs.any?
-      dupe_email_ids = UserEmail.where(user_id: source_user.id, event_email_run_id: existing_event_runs).pluck(:id)
+    # 2. [generic_email_run_id, user_id] WHERE generic_email_run_id IS NOT NULL
+    # (Replaced the legacy event_email_run_id dedup in the EventEmailRun → Generic
+    # consolidation. user_emails for migrated event runs are now repointed at
+    # generic_email_run_id with the old FK cleared.)
+    existing_generic_runs = UserEmail.where(user_id: target_user.id)
+      .where.not(generic_email_run_id: nil).pluck(:generic_email_run_id)
+    if existing_generic_runs.any?
+      dupe_email_ids = UserEmail.where(user_id: source_user.id, generic_email_run_id: existing_generic_runs).pluck(:id)
       if dupe_email_ids.any?
         UserReply.where(user_email_id: dupe_email_ids).update_all(user_email_id: nil)
         clear_inbound_fk_references("user_emails", dupe_email_ids)

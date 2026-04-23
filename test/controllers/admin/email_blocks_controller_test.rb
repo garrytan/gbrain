@@ -7,10 +7,12 @@ class Admin::EmailBlocksControllerTest < ActionDispatch::IntegrationTest
 
     @event = events(:launch_party)
 
-    @event_run = EventEmailRun.create!(
+    @event_run = GenericEmailRun.create!(
+      name: "Event-attached Run",
       event: @event,
-      email_type: "initial_invite",
+      email_type: "save_the_date",
       status: "pending",
+      audience_filter: { "audience_choice" => "event_invite_list" },
       total_count: 0,
       triggered_by: "manual",
       blocks: default_blocks

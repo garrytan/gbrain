@@ -15,10 +15,10 @@ class Admin::BackgroundRunPresenterTest < ActiveSupport::TestCase
     assert_kind_of Admin::BackgroundRunPresenter::ForDigestRun, presenter
   end
 
-  test "wrap returns correct subclass for EventEmailRun" do
-    run = EventEmailRun.new(status: "pending", email_type: "initial_invite", audience: "all", event: events(:launch_party))
+  test "wrap returns correct subclass for GenericEmailRun" do
+    run = GenericEmailRun.new(status: "pending", email_type: "initial_invite", event: events(:launch_party))
     presenter = Admin::BackgroundRunPresenter.wrap(run)
-    assert_kind_of Admin::BackgroundRunPresenter::ForEventEmailRun, presenter
+    assert_kind_of Admin::BackgroundRunPresenter::ForGenericEmailRun, presenter
   end
 
   test "wrap returns correct subclass for EnrichmentRun" do
@@ -49,7 +49,7 @@ class Admin::BackgroundRunPresenterTest < ActiveSupport::TestCase
   test "each subclass returns correct type_label" do
     assert_equal "Post Gen", build_presenter(ProcessingRun).type_label
     assert_equal "Digest", build_presenter(DigestRun).type_label
-    assert_equal "Event Email", build_presenter(EventEmailRun).type_label
+    assert_equal "Generic Email", build_presenter(GenericEmailRun).type_label
     assert_equal "Enrichment", build_presenter(EnrichmentRun).type_label
     assert_equal "Crawl", build_presenter(CrawlRun).type_label
     assert_equal "Voice Lab", build_presenter(VoiceLabRun).type_label
@@ -121,8 +121,10 @@ class Admin::BackgroundRunPresenterTest < ActiveSupport::TestCase
     presenter = build_presenter(DigestRun, writing_voice: nil)
     assert_equal "-", presenter.context_label
 
-    presenter = build_presenter(EventEmailRun, event: nil)
-    assert_equal "-", presenter.context_label
+    # GenericEmailRun without an event falls back to its admin name (or
+    # email_type titleized) — never "-".
+    presenter = build_presenter(GenericEmailRun, event: nil, name: "Standalone blast")
+    assert_equal "Standalone blast", presenter.context_label
 
     presenter = build_presenter(EnrichmentRun, election: nil)
     assert_equal "-", presenter.context_label
@@ -170,9 +172,10 @@ class Admin::BackgroundRunPresenterTest < ActiveSupport::TestCase
     when "DigestRun"
       { status: "pending", frequency: "daily", audience: "all",
         total_count: 0, generated_count: 0, skipped_count: 0, approved_count: 0, sent_count: 0, created_at: Time.current }
-    when "EventEmailRun"
-      { status: "pending", email_type: "initial_invite", audience: "all",
+    when "GenericEmailRun"
+      { status: "pending", email_type: "initial_invite",
         event: events(:launch_party),
+        audience_filter: { "audience_choice" => "event_invite_list" },
         total_count: 0, generated_count: 0, skipped_count: 0, approved_count: 0, sent_count: 0, created_at: Time.current }
     when "EnrichmentRun"
       { status: "pending", election: elections(:november_2024),

@@ -1,6 +1,6 @@
-# Wraps DigestRun, EventEmailRun, or GenericEmailRun into a uniform interface
-# for the unified Email Runs index view. Normalizes type labels, subtype
-# context, progress text, and path helpers across all three run types.
+# Wraps DigestRun or GenericEmailRun into a uniform interface for the
+# unified Email Runs index view. Normalizes type labels, subtype context,
+# progress text, and path helpers across both run types.
 class Admin::UnifiedRunPresenter
   attr_reader :record
 
@@ -13,18 +13,17 @@ class Admin::UnifiedRunPresenter
   end
 
   def type
-    for_type("digest", "event_email", "generic_email")
+    for_type("digest", "generic_email")
   end
 
   def type_label
-    for_type("Digest", -> { email_type_label }, "Generic Email")
+    for_type("Digest", "Generic Email")
   end
 
   def subtype_label
     for_type(
       -> { record.frequency&.capitalize },
-      -> { record.event&.name || "Deleted Event" },
-      -> { record.event ? "#{record.event.name} · via Generic" : record.name }
+      -> { record.event ? "#{record.event.name} · #{email_type_label}" : record.name }
     )
   end
 
@@ -43,7 +42,6 @@ class Admin::UnifiedRunPresenter
   def review_path(helpers)
     for_type(
       -> { helpers.admin_digest_path(record) },
-      -> { record.event ? helpers.admin_event_email_run_path(record.event, record) : nil },
       -> { helpers.review_admin_generic_email_run_path(record) }
     )
   end
@@ -51,7 +49,6 @@ class Admin::UnifiedRunPresenter
   def archive_path(helpers)
     for_type(
       -> { helpers.archive_admin_digest_path(record) },
-      -> { record.event ? helpers.archive_admin_event_email_run_path(record.event, record) : nil },
       nil
     )
   end
@@ -59,7 +56,6 @@ class Admin::UnifiedRunPresenter
   def restore_path(helpers)
     for_type(
       -> { helpers.restore_admin_digest_path(record) },
-      -> { record.event ? helpers.restore_admin_event_email_run_path(record.event, record) : nil },
       nil
     )
   end
@@ -67,7 +63,6 @@ class Admin::UnifiedRunPresenter
   def regenerate_path(helpers)
     for_type(
       -> { helpers.regenerate_admin_digest_path(record) },
-      -> { record.event ? helpers.regenerate_admin_event_email_run_path(record.event, record) : nil },
       -> { helpers.regenerate_admin_generic_email_run_path(record) }
     )
   end
@@ -79,7 +74,6 @@ class Admin::UnifiedRunPresenter
   def event_admin_path(helpers)
     for_type(
       nil,
-      -> { record.event ? helpers.admin_event_path(record.event) : nil },
       -> { record.event ? helpers.admin_event_path(record.event) : nil }
     )
   end
@@ -88,10 +82,9 @@ class Admin::UnifiedRunPresenter
 
   # Dispatch by record type. Accepts raw values or lambdas (for lazy evaluation
   # when the value would call methods that don't exist on the other type).
-  def for_type(digest_val, event_email_val, generic_email_val = nil)
+  def for_type(digest_val, generic_email_val)
     result = case record
     when DigestRun        then digest_val
-    when EventEmailRun    then event_email_val
     when GenericEmailRun  then generic_email_val
     else raise ArgumentError, "Unknown run type: #{record.class}"
     end
@@ -103,8 +96,9 @@ class Admin::UnifiedRunPresenter
       "initial_invite" => "Initial Invite",
       "follow_up" => "Follow-up",
       "you_should_meet" => "You Should Meet",
-      "save_the_date" => "Save the Date"
+      "save_the_date" => "Save the Date",
+      "waitlist_invite" => "Waitlist Invite"
     }
-    labels[record.email_type] || record.email_type&.titleize || "Event Email"
+    labels[record.email_type] || record.email_type&.titleize || "Email"
   end
 end

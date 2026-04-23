@@ -18,7 +18,11 @@ class UserEmail < ApplicationRecord
   # status: String. See lifecycle above. Values: pending, generating, generated,
   #   approved, sending, sent, skipped, failed, bounced, cancelled.
   # digest_run_id: FK → DigestRun. REQUIRED when email_type == "digest".
-  # event_email_run_id: FK → EventEmailRun. REQUIRED when email_type in EVENT_EMAIL_TYPES.
+  # event_email_run_id: legacy FK → event_email_runs (table soon-to-be dropped).
+  #   Always NULL post-EventEmailRun → GenericEmailRun consolidation.
+  # generic_email_run_id: FK → GenericEmailRun. REQUIRED when email_type == "generic"
+  #   or email_type in EVENT_EMAIL_TYPES (legacy event-typed user_emails are repointed
+  #   to a migrated GenericEmailRun).
   # event_invitation_id: FK → EventInvitation, nullable.
   # conversation_id: FK → ChatConversation, nullable. For outreach/response threading.
   # in_response_to_reply_id: FK → UserReply, nullable. The reply this email responds to.
@@ -95,7 +99,6 @@ class UserEmail < ApplicationRecord
   }.freeze
 
   belongs_to :digest_run, optional: true
-  belongs_to :event_email_run, optional: true
   belongs_to :generic_email_run, optional: true
   belongs_to :user, optional: true
   belongs_to :in_response_to_reply, class_name: "UserReply", optional: true
@@ -109,8 +112,9 @@ class UserEmail < ApplicationRecord
   validates :email_type, inclusion: { in: EMAIL_TYPES }
   validates :failed_stage, inclusion: { in: FAILED_STAGES }, allow_nil: true
   validates :digest_run, presence: true, if: -> { email_type == "digest" }
-  validates :event_email_run, presence: true, if: -> { email_type.in?(EVENT_EMAIL_TYPES) }
-  validates :generic_email_run, presence: true, if: -> { email_type == "generic" }
+  # Event-typed user_emails (legacy "event_<type>" strings) and "generic"
+  # both live under generic_email_run after the EventEmailRun consolidation.
+  validates :generic_email_run, presence: true, if: -> { email_type == "generic" || email_type.in?(EVENT_EMAIL_TYPES) }
 
   scope :by_status, ->(status) { where(status: status) }
   scope :approved, -> { where(status: "approved") }
@@ -252,7 +256,15 @@ class UserEmail < ApplicationRecord
     update!(final_body: resolved) if resolved != final_body
   end
 
+  # Returns the Resend mailer_class tag this UserEmail was actually sent
+  # under. Post-EventEmailRun consolidation, ALL event-typed sends go
+  # through GenericEmailMailer — so user_emails attached to a generic_email_run
+  # use the generic tag regardless of their (preserved-for-audit) email_type
+  # string. Pre-consolidation user_emails (event_email_run_id NOT NULL,
+  # generic_email_run_id NULL) keep the legacy EventMailer_* tag so historical
+  # click attribution still matches the EmailEvent rows created at send time.
   def derived_mailer_class
+    return MAILER_CLASS_MAP["generic"] if generic_email_run_id.present? && email_type.start_with?("event_")
     MAILER_CLASS_MAP[email_type]
   end
 

@@ -1,9 +1,14 @@
 require "test_helper"
 
 class EmailBlockableTest < ActiveSupport::TestCase
-  # Use EventEmailRun as the test subject — it includes EmailBlockable.
+  # Use GenericEmailRun as the test subject — it includes EmailBlockable.
   setup do
-    @run = event_email_runs(:ready_event_run)
+    @run = GenericEmailRun.create!(
+      name: "Block test",
+      email_type: "initial_invite",
+      status: "pending",
+      audience_filter: { "membership_status" => ["member"] }
+    )
   end
 
   def ai_block(extra = {})
@@ -118,30 +123,22 @@ class EmailBlockableTest < ActiveSupport::TestCase
     assert_nil @run.generation_instructions
   end
 
-  test "regenerate! clears content and flips event run to generating" do
-    # Seed an ai block so regenerate!'s special_instructions push has a block
-    # to merge into. The fixture ready_event_run pre-dates the blocks column.
+  test "regenerate! clears content and flips run to generating" do
     @run.update_column(:blocks, [ai_block("instructions" => "original"), text_block])
 
-    email = @run.user_emails.first || UserEmail.create!(
-      event_email_run: @run,
+    email = UserEmail.create!(
+      generic_email_run: @run,
       user: users(:verified_user),
-      email_type: "event_initial_invite",
+      email_type: "generic",
       status: "generated",
       generated_subject: "old subject",
       generated_body: "old",
       final_body: "edited",
       personal_references: { "x" => 1 }
     )
-    email.update!(
-      status: "generated",
-      generated_body: "old",
-      final_body: "edited",
-      personal_references: { "x" => 1 }
-    )
     @run.update!(status: "ready_for_review")
 
-    EventEmailGenerationJob.stubs(:perform_later).returns(true)
+    GenericEmailGenerationJob.stubs(:perform_later).returns(true)
     @run.regenerate!(special_instructions: "Try again.")
 
     assert_equal "generating", @run.reload.status

@@ -1379,6 +1379,7 @@ CREATE TABLE public.generic_email_runs (
     generation_completed_at timestamp(6) without time zone,
     generation_started_at timestamp(6) without time zone,
     id BIGSERIAL PRIMARY KEY,
+    legacy_event_email_run_id bigint,
     name character varying,
     sent_at timestamp(6) without time zone,
     sent_count integer DEFAULT 0 NOT NULL,
@@ -3950,6 +3951,10 @@ CREATE UNIQUE INDEX index_funnel_snapshots_on_date_and_newsroom_id ON public.fun
 -- Name: index_funnel_snapshots_on_newsroom_id; Type: INDEX
 
 CREATE INDEX index_funnel_snapshots_on_newsroom_id ON public.funnel_snapshots USING btree (newsroom_id);
+
+-- Name: idx_generic_email_runs_on_legacy_event_email_run_id; Type: INDEX
+
+CREATE UNIQUE INDEX idx_generic_email_runs_on_legacy_event_email_run_id ON public.generic_email_runs USING btree (legacy_event_email_run_id) WHERE (legacy_event_email_run_id IS NOT NULL);
 
 -- Name: index_generic_email_runs_on_deleted_at; Type: INDEX
 
@@ -7237,6 +7242,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260421172620')
 ,('20260422100000')
 ,('20260422110000')
+,('20260422120000')
 ,('20260422173810')
 ;
 

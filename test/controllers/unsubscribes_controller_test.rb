@@ -34,14 +34,20 @@ class UnsubscribesControllerTest < ActionDispatch::IntegrationTest
   end
 
   def make_user_email(type:, generic_run: nil)
+    # Post-EventEmailRun consolidation: legacy "event_<type>" user_email types
+    # all live under generic_email_run_id (the migration repointed historical
+    # rows; new event-typed sends use the same FK). The validation requires
+    # generic_email_run for both "generic" and EVENT_EMAIL_TYPES.
+    run = generic_run
+    run ||= make_event_attached_generic_run if UserEmail::EVENT_EMAIL_TYPES.include?(type)
+
     UserEmail.create!(
       user: @user,
       email_type: type,
       status: "sent",
       generated_body: "x",
-      generic_email_run: generic_run,
-      digest_run: (type == "digest" ? make_digest_run : nil),
-      event_email_run: (UserEmail::EVENT_EMAIL_TYPES.include?(type) ? make_event_email_run : nil)
+      generic_email_run: run,
+      digest_run: (type == "digest" ? make_digest_run : nil)
     )
   end
 
@@ -49,15 +55,14 @@ class UnsubscribesControllerTest < ActionDispatch::IntegrationTest
     DigestRun.create!(status: "pending", frequency: "weekly", audience: "all")
   end
 
-  def make_event_email_run
-    EventEmailRun.create!(
+  def make_event_attached_generic_run
+    GenericEmailRun.create!(
+      name: "Test event-attached run",
       event: events(:launch_party),
-      email_type: "event_initial_invite",
+      email_type: "save_the_date",
       status: "pending",
-      audience: "all"
+      audience_filter: {}
     )
-  rescue => e
-    raise "EventEmailRun fixture setup failed: #{e.message}"
   end
 
   # ─── one_click: new token shape ───────────────────────

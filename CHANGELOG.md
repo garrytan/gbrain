@@ -4,6 +4,35 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.31.2.0] - 2026-04-23
+
+### Removed
+- **`EventEmailRun` model + parallel admin stack.** All batch event emails now flow through `GenericEmailRun`. The legacy `Admin::EventEmailRunsController`, `Admin::EventEmailRunEmailsController`, `EventEmailGenerationService`, `EventEmailWriterService`, `EventEmailRunSendService`, three event email jobs, the `~1,300-line` `EventEmailReviewer.tsx` React review UI, the `event_email_runs` route block, and the corresponding tests are deleted. The `event_email_runs` table itself stays in the DB for one release cycle of dual-deploy safety; drop is tracked as a P2 TODO under Email System.
+- **`EventMailer.ai_event_email`** + the `ai_event_email`/`ai_ysm_email` view templates. `EventMailer` slimmed to just the RSVP `confirmation` method (kept — confirmation is independent of the batch AI pipeline).
+
+### Added
+- **`GenericEmailRun::EVENT_TYPED_EMAIL_TYPES`** = `[save_the_date, you_should_meet, waitlist_invite]` — recipient selection for these is implicit in the email_type. `EmailRunRecipientResolver#resolve_event_typed` dispatches to per-type scopes mirroring the legacy `EventEmailGenerationService#eligible_users` (already-sent exclusion, member/non-member narrowing, applied-user exclusion for waitlist).
+- **Per-recipient CTA injection in `GenericEmailMailer`** — `blocks_with_dynamic_ctas` appends an RSVP token URL for free events, ActBlue link for ticketed, magic-apply link for save_the_date non-members, waitlist URL for waitlist_invite members, magic-apply for waitlist_invite non-members. Mirrors the deleted EventMailer per-recipient logic so email recipients always have a working button.
+- **`GenericEmailRun.event` presence validation** for event-typed email_types. Closes a server-side gap where a crafted POST without `event_id` would fall through to membership-filter resolution and become a system-wide member blast labeled as an event email.
+- **`Event has_many :generic_email_runs`** (`dependent: :nullify`). Event show page reads merged email runs from this association.
+- **`generic_email_runs.legacy_event_email_run_id`** — temporary breadcrumb column with a partial unique index. Dropped in the table-drop follow-up PR.
+- **Per-type empty-audience messages** on `EmailRunGenerationService`. Admins see "No eligible users for Save the Date. All users may have already received this email." instead of a generic "No eligible recipients."
+
+### Changed
+- **`Admin::EmailRunsController`**: legacy `?type=event_email` URL still works (mapped to `generic_email`). The unified UNION view collapses from three tables to two. `generic_scope` now honors the archived filter (was `.all` unconditionally — migrated archived runs were invisible).
+- **`EmailRunRecipientResolver#already_sent_user_ids`** queries BOTH `event_email_runs` and `generic_email_runs` during the deploy window. Prevents double-sends if an in-flight legacy job inserts a `user_email` after the migration's repoint sweep finishes.
+- **`EmailRunGenerationService#user_email_type`** returns `"event_<type>"` for event-typed generic runs (preserves analytics continuity with `MAILER_CLASS_MAP`, `EVENT_EMAIL_TYPES` scope, and `SpamTestEmailRenderer` source lookups).
+- **`EmailRunGenerationService#check_event_readiness!`** fires for any event-attached run whose `email_type` is in `EVENT_READINESS_REQUIRED_TYPES` — including `initial_invite` and `follow_up`, which are NOT in `EVENT_TYPED_EMAIL_TYPES`. Previously these bypassed the confirmed-time/venue gate.
+- **`UserEmail#derived_mailer_class`** branches on `generic_email_run_id` so post-consolidation event-typed sends tag with `GenericEmailMailer_ai_generic_email` (matches the actual mailer used). Prevents split CTR/deliverability analytics where send-side and click-side `EmailEvent` rows would otherwise land under different `mailer_class` values.
+- **`GenericEmailWriterService#store_static_result`** now writes real fallback copy (per-type, mentions the event) for `use_static` recipients (waitlist_invite always; save_the_date thin profiles). Was writing empty body — recipients saw a subject line and nothing else.
+- **`GenericEmailWriterService#build_context`** for `you_should_meet` resolves the recipient's `event_meeting_group` and passes it to `EventEmailContextBuilder`. Without this the LLM had no idea who to pair recipients with.
+- **`Admin::UnifiedRunPresenter`** + **`Admin::BackgroundRunPresenter`** + **`Admin::EventShowPresenter`**: `EventEmailRun` branches removed; presenters work on `DigestRun` + `GenericEmailRun` only. Event show page subqueries simplified to single-table joins.
+- **`AccountMergeService`** dedupes user_emails by `generic_email_run_id` (was `event_email_run_id`).
+- **Admin email_runs filter pill**: "Events" → "Generic". Stimulus form controller wires the new email-type picker.
+
+### Migration
+- **`MigrateEventEmailRunsToGeneric` (20260422120000)**: copies every `event_email_runs` row into `generic_email_runs` preserving timestamps/status/blocks/counts/special_instructions/event_id/email_type/triggered_by. Translates the `audience` enum into `audience_filter` JSONB. Re-points `user_emails.event_email_run_id` → `generic_email_run_id` and clears the legacy FK. Skips `static_content` rows (zero in prod, verified). Reversible. Uses migration-local stub model classes for stability against future schema drift. **Verified end-to-end on a full prod backup restored locally**: 20 runs migrated, 44,700 user_emails repointed in 4.0 seconds, 0 user_emails left on the legacy FK.
+
 ## [1.31.1.0] - 2026-04-23
 
 ### Added

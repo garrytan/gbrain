@@ -3,7 +3,7 @@
 <head><meta charset="utf-8"></head>
 <body style="font-family: Arial, Helvetica, sans-serif; font-size: 14px; line-height: 1.5; color: #222; padding: 16px;">
 <%= EmailBlockRenderer.new(
-      blocks: @run.blocks,
+      blocks: @blocks || @run.blocks,
       ai_body: @body,
       first_name: @user.first_name
     ).render[:html].html_safe %>
