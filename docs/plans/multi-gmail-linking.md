@@ -1,5 +1,7 @@
 # Plan: One user, many linked Gmails
 
+> **Status: parked** *(2026-04-23)*. This plan assumes the personal-brain use case where a user signs up via Gmail OAuth and connects multiple Gmails as ingestion sources. With the [Group Think pivot](group-think-pivot.md) we're shipping team brains first, and neither initial use case (SF gov meetings, SV real estate) needs Gmail. Keeping this doc as-is — the design still stands for when personal use cases re-activate. Don't implement against it today.
+
 ## Problem
 
 Today each `oauth_identities` row is looked up by email. When a signed-in user comes

@@ -1,12 +1,14 @@
 # Hosted GBrain — MVP Plan
 
-Managed hosting for [gbrain](https://github.com/garrytan/gbrain) targeting non-technical buyers. A working brain with a stable URL, ready for Claude Desktop / Cursor in under 15 minutes, no terminal involved.
+Managed hosting for [gbrain](https://github.com/garrytan/gbrain) targeting workgroups. A shared research brain with a stable URL, crawling and summarizing the sources a team cares about, running under 15 minutes from signup — no terminal involved.
 
 **Pricing is configurable, not hardcoded.** Plans live in config (Stripe Price IDs + display metadata); add/change/remove without code edits. Don't optimize the build around any specific price point.
 
-We collect money, spin up a dedicated Fly Machine per customer, and make connecting services (Gmail, Slack, WhatsApp, Claude Desktop) a button-click. Then we run the fleet (health, backups, upgrades, support).
+We collect money from a team, spin up a dedicated Fly Machine per team, and make onboarding plus ongoing configuration a button-click. Then we run the fleet (health, backups, upgrades, support).
 
-**Core thesis:** gbrain is powerful but requires a terminal. We remove the terminal. If the setup flow is effortless, gbrain is awesome and we're the reason people can use it. If it's not, there's no reason to pay us — they'd just DIY. The channel connection experience is the product; everything else is plumbing.
+**Core thesis:** gbrain is powerful but requires a terminal and deep knowledge. We remove both. A team that wants a shared research agent signs up, invites members, picks what to watch, and the brain runs. If that flow is effortless, gbrain is awesome and we're the reason the team gets to use it together. If it's not, there's no reason to pay us.
+
+**First use cases (see [docs/plans/group-think-pivot.md](docs/plans/group-think-pivot.md)):** editorial research on SF government meetings (Garry's List) and planning/zoning alerts for Silicon Valley real estate developers. Features are designed off these, not the other way around. Personal-brain use cases (Gmail ingestion, people-notes, weekly digests) are parked — same infra will run them later when we reactivate.
 
 ---
 
@@ -29,30 +31,29 @@ Why Phoenix over Rails: Fly-native, OTP fits provisioning supervision, LiveView 
 ## Architecture
 
 ```
-Landing (ability gallery) → Pick an ability (e.g. "Keep notes on everyone you talk to")
+Landing → Sign up (email/password or Google OAuth — just auth, not ingestion)
                                                     ↓
-                                            Connect the channels it needs
-                                            (Gmail OAuth, Slack OAuth, Calendar…)
-                                            ← first OAuth also creates the account;
-                                              email/name come from the provider.
+                                            Create team (name, slug)
                                                     ↓
-                                            "Here's your brain" — pick a tier
-                                            (brain tiers are folders under priv/brains/*;
-                                             price comes from frontmatter)
+                                            Pick a plan
+                                            (plans are folders under priv/brains/*;
+                                             price + machine size come from frontmatter)
                                                     ↓
-                                            Stripe Checkout ($169/mo biz-pro by default)
+                                            Stripe Checkout — team is the customer
                                                     ↓  (webhook: checkout.session.completed)
                                             Provision Fly Machine + Volume from the
-                                            selected brain's Dockerfile; migrate
-                                            setup_session tokens → tenant secrets;
-                                            install the pitched ability.
+                                            selected plan's Dockerfile; write team
+                                            context + secrets into the machine.
                                                     ↓
-                                            "You're live!" — ability already configured
+                                            Invite members + pick abilities to unlock
+                                            (e.g. "Watch SF government meetings")
                                                     ↓
-                                            Dashboard (ongoing use)
+                                            "You're live!" — work log starts
+                                                    ↓
+                                            Dashboard (ongoing use: work log, outputs, triggers)
 ```
 
-**Pre-payment state lives in `setup_sessions`, not `tenants`.** A tenant row only exists after Stripe confirms. The setup session accumulates the user's OAuth identities, the pitched ability, and the channel tokens — all of which are migrated onto the newly-provisioned tenant in one transaction when the webhook fires. If the user abandons before checkout, nothing is spun up; nothing to clean up.
+**A tenant belongs to a team, not a user.** The team row is created at signup; the tenant (brain) is created after Stripe confirms. Billing attaches to the team. Membership changes (invite / remove / role change) don't touch the tenant. If signup stalls pre-checkout, nothing is spun up; nothing to clean up.
 
 Per tenant:
 - Subdomain: `{slug}.brain.<ourdomain>`
@@ -160,100 +161,98 @@ Adapter-agnostic orchestration:
 
 **Kill criteria:** if end-to-end provisioning (click → running tenant with MCP reachable) doesn't work in under ~60 seconds locally, something is wrong with either the image design or the adapter — rethink before layering more on top.
 
-### Phase 2 — Connect Your Channels (this is the product AND the signup)
+### Phase 2 — Teams layer + signup templates
 
-**This is the reason someone pays instead of DIY, and it's also how we create the account.** The first OAuth a visitor completes (Google, Slack) becomes their account — we pull email + name from the provider. No email/password screen, no "create account" step. Every channel connection that's a button-click instead of a terminal command is value delivered. Spend the time here. Polish matters.
+The surface the pivot introduces. Signup is not Gmail-OAuth-as-account-creation anymore; it's plain auth plus a team layer.
 
-At this phase the channels are attached to a `setup_session`, not a `tenant` — no Fly Machine exists yet. The exact same UI / LiveView surface is used again post-provisioning for the brain-owner dashboard, reading from `tenants.connected_channels` instead.
+**Data model additions** (migration + context):
 
-LiveView dashboard with channel connection cards. Each card: icon, description, "Connect" button, status badge.
+- `teams(id, slug, name, stripe_customer_id, stripe_subscription_id, inserted_at)` — the billing + ownership unit.
+- `team_members(id, team_id, user_id, role)` — role is `:owner | :member` to start. Owner can invite, change plan, delete team. Member can use the brain + read the work log.
+- `team_invites(id, team_id, email, token, invited_by_id, accepted_at, expires_at)` — invite-by-email flow.
+- `tenants.team_id` replaces `tenants.user_id` as the ownership FK. Coordinate with [data-model-cleanup.md](docs/plans/data-model-cleanup.md) so this and the Machine split land in one coherent pass.
 
-**Channel cards (MVP set):**
+**Signup LiveView chain:**
 
-| Channel | How it connects | What it does |
-|---------|----------------|-------------|
-| **API keys** | Guided flow: step-by-step instructions to get key from provider ("Go to console.anthropic.com → API Keys → Create"), or agent-assisted (chat agent walks them through it, potentially even opens the page). Paste into form → written as Fly secret | Powers the brain's inference — do this first |
-| **Claude Desktop** | Copy-paste MCP config JSON (we generate it with their token) | Primary AI client — query brain, ingest, etc. |
-| **Cursor / Windsurf** | Same MCP config, different target path | Dev-focused AI client |
-| **Gmail** | Google OAuth → credentials to tenant as Fly secret | Email → brain ingestion via the `email-to-brain` ability |
-| **Google Calendar** | Same OAuth + Calendar readonly scope | Meeting prep via the `calendar-to-brain` ability |
-| **Slack** | Slack OAuth install → webhook URL on tenant | Messages → brain via `webhook-transforms` |
-| **WhatsApp** | Twilio WhatsApp sandbox/Business API → webhook on tenant | Messages → brain via `webhook-transforms` |
+1. Landing → Sign up form (email/password or Google OAuth — plain auth, no channel consents).
+2. First-time users land on "Create your team" — name + slug (auto-suggest from name).
+3. Team created → "Pick a plan" (the `priv/brains/*` catalog, read-only, no provisioning yet).
+4. Plan picked → Stripe Checkout with `client_reference_id = team_id`.
+5. Webhook fires → team gets a tenant row, ProvisionJob runs.
+6. During provisioning → "invite teammates" UI is live so the owner can do that in parallel.
 
-**Implementation:**
-- OAuth flows (Gmail, Calendar, Slack) or simple form (API key paste, WhatsApp config)
-- Credentials encrypted (`cloak_ecto`), written to tenant Machine as Fly secrets, Machine restarted
-- gbrain abilities auto-register crons when env vars are present — we just set the env vars
-- Webhook URL per channel: `{slug}.brain.<domain>/webhooks/{channel}`
-- Checklist state on tenant row (JSONB `connected_channels`)
-- Same page is the ongoing dashboard — come back anytime to manage channels
+**Invite flow:**
 
-### Phase 3 — Value-add features (the moat over DIY)
+- Owner sends invite → email with signed token.
+- Recipient signs up (if new) or logs in (if existing) → lands on team acceptance page.
+- Acceptance creates the `team_members` row.
+- No per-member OAuth dance at invite. Members can optionally connect integrations later if a specific ability needs them.
 
-These are things that are hard/annoying to do yourself but trivial for us since we control the machine. Each one widens the gap between "pay us" and "do it yourself."
+**What this phase isn't:** channel connection cards. Those were Phase 2 in the personal-brain plan and they're not the first thing a team sees anymore. A handful of abilities will still need per-member connections eventually (e.g. notify-me-on-Slack), but those live inside ability config, not a top-level signup gate.
 
-**4a — Usage insights + weekly digest**
-- Oban cron: weekly per tenant, query `gbrain doctor` output + brain stats
-- "Your brain grew by 47 pages this week, enriched 12 people, ingested 83 emails"
-- Email digest (Postmark/SES) + in-dashboard summary
-- Proves the product is working — huge for retention
+### Phase 3 — Team-research features (the moat over DIY)
 
-**4b — Shareable brain pages**
-- gbrain's `publish` skill generates password-protected HTML
-- We host at `{slug}.brain.<domain>/share/{page-slug}`
-- Dashboard button: "Share this page" → generates link + optional password
-- No ngrok, no deploy, just a button
+These are the things that make a team brain actually useful. Each one widens the gap between "pay us" and "build this yourself."
 
-**4c — Automatic updates**
-- Pinned gbrain ref per tenant (`tenants.gbrain_ref`)
-- Admin triggers: build new image → deploy to canary tenant → roll out
-- User sees "Your brain was updated" note in dashboard
-- DIY users have to `git pull` and hope nothing breaks
+**3a — Work log**
+- "What has the agent been doing for us?" — the dashboard centerpiece.
+- Reads openclaw's session state (per-tenant JSONL transcripts); no separate persistence.
+- Shows: cron fires, pages crawled, findings produced, notifications sent.
+- Filterable by member, by ability, by time range.
 
-**4d — One-click import (Notion, Obsidian, etc.)**
-- Upload page: drag-and-drop zip/folder export
-- We run `gbrain migrate --from notion|obsidian|logseq` on their Machine via `fly exec`
-- Turns a 30-min CLI task into a file upload
+**3b — Scheduled research (cron triggers)**
+- Abilities register cron schedules at install time ("every weekday at 6am, crawl the SF meetings portal").
+- Team UI shows what triggers are active, when they last ran, what they produced.
+- Team members can add ad-hoc one-off triggers ("catch up on Planning Commission since last Tuesday").
 
-**4e — Mobile-friendly dashboard**
-- Check brain stats, recent ingestions, triggered crons from your phone
-- DIY gbrain has zero UI
+**3c — Markdown output viewer + git history**
+- gbrain writes findings as markdown pages; the tenant volume holds a git repo.
+- Browser-side renderer: navigate the markdown tree, view file, see git history of that file.
+- Sharing: private by default; per-page share link with optional password.
+- See [docs/tenants/pages.md](docs/tenants/pages.md) for the git-as-substrate model.
 
-**4f — Voice (phone number) — stretch**
-- Provision Twilio number, wire to tenant via an ability
-- "Call your brain" is a killer demo
-- DIY requires Twilio account + ngrok + manual config
+**3d — Outbound notifications (email first, Slack later)**
+- We ship email transport so the team doesn't set up SMTP.
+- Abilities declare "notify this member(s) when a finding matches these filters."
+- MVP is email-only; Slack comes once we've watched a few teams use the product.
 
-### Phase 4 — Setup sessions + OAuth-as-signup (2–3 days)
+**3e — Automatic updates**
+- Pinned gbrain ref per tenant (`tenants.gbrain_ref`).
+- Admin triggers: build new image → deploy to canary tenant → roll out.
+- Team sees "Your brain was updated" note in the dashboard.
 
-The new pre-payment surface. A `setup_session` is the record a visitor builds as they pick an ability and OAuth their accounts; it becomes a `tenant` when Stripe confirms payment.
+**3f — Import sources (CSV, URL lists)**
+- Drag-and-drop: a CSV of town URLs to watch, or a list of PDFs to ingest.
+- We run the appropriate gbrain ingest command inside the tenant machine.
+- Turns "learn gbrain's CLI" into "upload a file."
 
-- Deps: `ueberauth`, `ueberauth_google`, `ueberauth_slack` (provider per channel)
-- `setup_sessions` table: `id`, `pitched_ability_id`, `email`, `name`, `connected_channels` (jsonb, same shape we eventually write to `tenants`), `selected_brain_id`, `last_active_at`, `expires_at`. No password column — identity is established by the first successful OAuth.
-- `user_identities` keyed on setup_session (nullable user_id) — upgraded to a real `user_id` at provisioning.
-- Public pages use the session-id cookie; no "sign up" screen. Landing → ability → OAuth establishes identity implicitly; the user's name/avatar from the first OAuth provider becomes the account.
-- Marketing landing page with copy, FAQ, brain-tier pricing pulled from `priv/brains/*`.
+### Phase 4 — Marketing landing + plan picker (1–2 days)
+
+The public surface.
+
+- Marketing landing with copy, FAQ, and plan pricing pulled from `priv/brains/*` frontmatter.
+- Clear explanation of what a "team brain" does: "Your agent watches the sources your team cares about and tells you what matters." Two flagship use cases on the page (gov meetings, real estate).
+- Sign-up button → team creation flow from Phase 2.
 - Deploy to Fly under `<ourdomain>`.
 
 ### Phase 5 — Brains catalog + Stripe Checkout + billing (2–3 days)
 
 - Dep: `stripity_stripe`
 - `priv/brains/<id>/brain.md` frontmatter carries Stripe Price ID, machine size, volume size, display copy. `GStack.Brains` loads them at compile time the same way `GStack.Abilities` does.
-- "Pick your brain" page renders the catalog with prices; clicking one opens a Stripe Checkout session referencing the setup_session id in `client_reference_id`.
+- "Pick your plan" page renders the catalog with prices; clicking one opens a Stripe Checkout session referencing the `team_id` in `client_reference_id`.
 - `/webhooks/stripe` — verify signature, idempotent. Handle: `checkout.session.completed` (→ provision), `subscription.updated`, `subscription.deleted`, `invoice.payment_failed`.
 - Stripe Billing Portal for self-serve management.
 - Stripe Tax enabled.
 
 ### Phase 6 — Post-payment provisioning + "You're live!" (2–3 days)
 
-Triggered by `checkout.session.completed`, not by the user clicking a button. The user sees "Launching your brain…" immediately after checkout redirects back to us.
+Triggered by `checkout.session.completed`, not by the user clicking a button. The owner sees "Launching your brain…" immediately after checkout redirects back to us.
 
-- Stripe webhook → `ProvisionJob` enqueued with `setup_session_id`.
-- `ProvisionJob` looks up the setup_session, creates the `tenant` + `user` (if not already), calls `Infra.GBrain.provision(tenant, brain)` — where `brain` carries the Dockerfile path from `priv/brains/<id>/`.
-- Channel tokens migrate from `setup_session.connected_channels` onto the tenant's Fly Machine as secrets. The user does not re-connect anything.
-- The pitched ability is installed on first boot (env flags in the image).
+- Stripe webhook → `ProvisionJob` enqueued with `team_id`.
+- `ProvisionJob` creates a `tenant` row owned by the team, calls `Infra.GBrain.provision(tenant, brain)` — where `brain` carries the Dockerfile path from `priv/brains/<id>/`.
+- Team context (name, slug, owner email, member count) is written to the tenant machine as env; abilities that need it can read it.
 - `ProvisionJob` broadcasts progress via PubSub → live updates on the waiting-room page.
-- On success: **"You're live!"** → brain dashboard with the ability already active.
+- On success: **"You're live!"** → team dashboard. Owner is nudged to invite members + pick abilities.
 - Wildcard cert on `*.brain.<ourdomain>` (one-time setup).
 - Failure: "Something went wrong — we've been notified" + support link + automatic Stripe refund if provisioning never succeeds.
 - Machine starts with `min_machines_running = 1` during first-run setup, flips to `0` once idle detection kicks in.
@@ -407,40 +406,42 @@ Revisit if (a) inference costs plateau or rise, or (b) we want to offer a "manag
 ## Schema
 
 ```
--- Users exist only after a real OAuth has landed. No password column —
--- identity is always established by an upstream provider.
-users(id, email, name, inserted_at)
+-- Users: anyone with a login.
+users(id, email, password_hash, name, inserted_at)
 user_identities(id, user_id, provider, uid, token_encrypted_jsonb, inserted_at)
 
--- Pre-payment state. A visitor picks an ability, does OAuth, selects a brain tier.
--- Converted into (user, tenant) rows at checkout.session.completed.
-setup_sessions(
-  id, session_token,                 -- cookie-scoped token
-  pitched_ability_id,
-  selected_brain_id,
-  email, name,                       -- pulled from first successful OAuth
-  connected_channels jsonb,          -- same shape as tenants.connected_channels
-  stripe_checkout_session_id,
-  last_active_at, expires_at, converted_tenant_id, inserted_at
+-- Teams: the billing + ownership unit. Owns one tenant.
+teams(
+  id, slug, name,
+  stripe_customer_id, stripe_subscription_id,
+  inserted_at, updated_at
+)
+
+team_members(
+  id, team_id, user_id,
+  role,                              -- :owner | :member
+  inserted_at
+)
+-- unique(team_id, user_id)
+
+team_invites(
+  id, team_id, email, token,
+  invited_by_user_id,
+  accepted_at, expires_at, inserted_at
 )
 
 -- Brains catalog is filesystem (priv/brains/*) — no table. The brain_id
 -- on tenants is the folder name.
 
 tenants(
-  id, user_id, slug, status, brain_id,
-  stripe_customer_id, stripe_subscription_id,
+  id, team_id, slug, status, brain_id,
   fly_machine_id, fly_volume_id, region,
   gbrain_ref, mcp_token_encrypted,
-  connected_channels jsonb,
-  pitched_ability_id,                -- the ability that sold them on signup
   llm_provider, llm_key_encrypted, llm_monthly_cap_cents,
   always_on, last_active_at,
   last_healthy_at, suspended_at, inserted_at
 )
 -- status: pending | provisioning | running | degraded | suspended | past_due | archived
--- Note: no `ready_for_setup` — channels are already connected by the
--- time this row exists, so there's no setup phase after provisioning.
 
 tenant_health_checks(tenant_id, kind, ok, latency_ms, payload_jsonb, inserted_at)
 -- partition by month

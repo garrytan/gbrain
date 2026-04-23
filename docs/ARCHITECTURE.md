@@ -6,11 +6,13 @@ Everything specific to tenants — data model, state machine, upgrades, scaling 
 
 | Term | Meaning |
 |------|---------|
-| **Tenant** | One customer's gbrain instance — a Fly Machine + Volume + channel connections |
-| **Control plane** | Our Phoenix app at `<ourdomain>` — manages tenants, billing, auth, admin |
-| **Tenant machine** | A Fly Machine running `gbrain serve` for a specific tenant at `{slug}.brain.<ourdomain>` |
-| **Channel** | An integration a tenant can connect (Gmail, Slack, WhatsApp, Claude Desktop, API keys) |
-| **Plan** | A pricing tier (config-driven) with associated machine size, volume size, features |
+| **Team** | The billing + ownership unit. One team → one tenant. Members are users with a role on a team. |
+| **Team member** | A user who belongs to a team. Roles: `:owner` (billing, plan, invites) or `:member` (use the brain, read the work log). |
+| **Tenant** | One team's gbrain instance — a Fly Machine + Volume + config, provisioned after Stripe confirms the team's subscription |
+| **Control plane** | Our Phoenix app at `<ourdomain>` — manages teams, tenants, billing, auth, admin |
+| **Tenant machine** | A Fly Machine running a team's brain at `{slug}.brain.<ourdomain>` |
+| **Channel** | An integration attached to a tenant (outbound email for notifications today; Slack/Gmail when personal use cases re-activate) |
+| **Plan** | A pricing tier (folder under `priv/brains/*`) with associated machine size, volume size, features |
 
 ## Two-plane architecture
 
@@ -54,9 +56,26 @@ lib/
 users(id, email, password_hash, name, inserted_at)
 user_identities(user_id, provider, uid, token_jsonb)
 
-tenants(
-  id, user_id, slug, status, plan_id, region,
+teams(
+  id, slug, name,
   stripe_customer_id, stripe_subscription_id,
+  inserted_at, updated_at
+)
+
+team_members(
+  id, team_id, user_id, role,        -- role: :owner | :member
+  inserted_at
+)
+-- unique(team_id, user_id)
+
+team_invites(
+  id, team_id, email, token,
+  invited_by_user_id,
+  accepted_at, expires_at, inserted_at
+)
+
+tenants(
+  id, team_id, slug, status, plan_id, region,
   fly_machine_id, fly_volume_id,
   gbrain_ref, mcp_token_encrypted,
   credentials_jsonb_encrypted,         -- API keys, OAuth tokens
@@ -168,9 +187,10 @@ Single-region at launch but architected to move:
 | `GStack.Infra.FlyMachines` | Thin wrapper around Fly Machines REST API |
 | `GStack.Infra.GBrain` | provision/teardown/health_check composed ops |
 | `GStack.Accounts` | Users, sessions, OAuth identity linking |
+| `GStack.Teams` *(planned)* | Teams, memberships, invites — owners of tenants |
 | `GStack.Tenants` | Tenant lifecycle, channel connections, credentials |
 | `GStack.Tenants.Tenant` | Ecto schema with state machine |
-| `GStack.Billing` | Plans (config-driven), checkout, portal |
+| `GStack.Billing` | Plans (config-driven), checkout, portal — team is the customer |
 | `GStack.Billing.Webhooks` | Stripe webhook handling (idempotent) |
 | `GStack.Credentials` | Per-env AES-GCM encrypted secrets, loaded in `runtime.exs` |
 | `GStack.Workers.ProvisionJob` | Oban job: create volume+machine, run gbrain init |

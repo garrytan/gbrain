@@ -1,10 +1,12 @@
-# Plan: Data model cleanup — catalog→Plan, Machine split
+# Plan: Data model cleanup — teams layer, catalog→Plan, Machine split
 
-**Status:** scoped, not started. Should land before [git-backed-brain-state.md](git-backed-brain-state.md) so the rest of that work is built on clean modeling.
+**Status:** scoped, not started. Should land before [git-backed-brain-state.md](git-backed-brain-state.md) so the rest of that work is built on clean modeling. The [Group Think pivot](group-think-pivot.md) adds a team ownership layer that should land in the same coordinated pass — doing tenants once is cheaper than doing it three times.
 
 ## Why now
 
-Two cleanup moves while the app is small (<10 tenants in prod), each of which gets proportionally more expensive the longer we wait:
+Three cleanup moves while the app is small (<10 tenants in prod), each of which gets proportionally more expensive the longer we wait:
+
+0. **Team ownership layer.** The Group Think pivot replaces single-user tenant ownership with team ownership: a `teams` table, a `team_members` join table, and `tenants.team_id` instead of `tenants.user_id`. Every migration below touches the tenant row, so this should land in the same pass — not three separate migrations a week apart.
 
 1. **Catalog name is tied to a specific component.** `priv/brains/<id>/` describes a *sellable plan* — price, machine size, Dockerfile, what's included. Calling it a "brain" conflates the product framing with a specific component (gbrain) that may not even be present in every tier (e.g., a future plan built on a different runtime). Renaming to `Plan` matches the existing `tenant.plan_id` field, matches "pick your plan" product copy, and is tool-neutral.
 
@@ -38,7 +40,21 @@ Concretely:
 
 ## Milestones
 
-Two independent PR-sized chunks. Each leaves the system working and tested.
+Three independent PR-sized chunks. Each leaves the system working and tested.
+
+### 0. Teams layer + tenant ownership flip
+
+Lands first — the other two milestones read cleanly once tenants are team-owned.
+
+- New `teams`, `team_members`, `team_invites` tables (see schema in [group-think-pivot.md](group-think-pivot.md)).
+- `GStack.Teams` context: create, invite, accept, list_for_user, membership checks.
+- Migration: create `teams` + `team_members` + `team_invites`; add `tenants.team_id` FK; for existing tenants, create a team per user and backfill `tenants.team_id`; drop `tenants.user_id` in a follow-up migration after a deploy to avoid downtime.
+- Update every `Tenants` call that assumed `user_id` ownership: list-for-user becomes list-for-team-member, authorization flows through team membership.
+- Update Stripe plumbing: `stripe_customer_id` / `stripe_subscription_id` move to `teams`; webhook handler resolves a team from `client_reference_id` (the team id) instead of a user.
+
+**Tests:** creating a user then a team produces the expected `team_members` row with `role: :owner`. A second user invited + accepted becomes `:member`. Only owners can change the plan / delete the team. Tenant reads via team membership; a removed member loses access.
+
+**Acceptance:** every tenant has a team; `tenants.user_id` is gone; billing rows are on `teams`.
 
 ### 1. Rename catalog: `Brains` → `Plans`
 

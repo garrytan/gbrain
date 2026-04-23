@@ -1,33 +1,37 @@
 # GStack — Managed Hosting for GBrain
 
-A Phoenix LiveView app that lets non-technical users run [gbrain](https://github.com/garrytan/gbrain) as a managed service. Pick an ability, connect the services it reads (Gmail, Slack, WhatsApp, Claude Desktop), then pay to spin up a brain — no terminal required.
+A Phoenix LiveView app that lets workgroups run [gbrain](https://github.com/garrytan/gbrain) as a managed service — one shared OpenClaw-powered brain per team for reasoning through shared problems. Sign up, create a team, pick a plan, invite members. No terminal required.
 
-**Core thesis:** gbrain (and tools like it — OpenClaw, etc.) are powerful but require a terminal and deep knowledge of what's even possible. We remove the terminal AND teach the user what they can do. DIY gbrain is free — the business is packaging powerful agent tech for people who don't know they can do any of this yet.
+**Core thesis:** gbrain (and tools like it — OpenClaw, etc.) are powerful but require a terminal and deep knowledge of what's even possible. We remove the terminal AND teach teams what they can do with one of these. DIY gbrain is free — the business is packaging powerful agent tech so an organization can use it together without each member setting it up.
+
+**First use cases we're designing around:** editorial research on SF government meetings (for Garry's List), and planning/zoning alerts for Silicon Valley real estate developers. Both are "agent crawls public sources on a schedule, writes markdown notes, surfaces what matters to the team." See [docs/plans/group-think-pivot.md](docs/plans/group-think-pivot.md) for the pivot notes; personal-brain use cases (Gmail/Calendar ingestion, people-notes) are parked but not removed.
 
 ## The signup flow (read before touching onboarding)
 
 ```
-Landing (ability gallery)
+Landing
   ↓
-Pick an ability — "Keep notes on everyone you talk to"
+Sign up — email/password or Google OAuth (just for auth, not for ingestion)
   ↓
-Connect the channels it reads (Gmail OAuth, Slack OAuth, …)
-  ↓  ← first OAuth also creates the user account (no email/password form, no "sign up" step)
-"Here's the brain we'll build for you" — plan + price
+Create a team — name, slug
   ↓
-Stripe Checkout ($169/mo default for the biz-pro tier; configurable)
+Pick a plan — (plans live in priv/brains/*; frontmatter carries price + machine size)
   ↓
-Provision the Fly Machine + Volume, install the ability, connect the channels
+Stripe Checkout — team is the customer
+  ↓  (webhook: checkout.session.completed)
+Provision the Fly Machine + Volume for the team's brain
   ↓
-"You're live" — brain is running, ability is already pitched/ready
+Invite members + configure what the agent should watch (triggers, sources)
+  ↓
+"You're live" — brain is running, work log starts accumulating
 ```
 
 **Rules that follow from this order:**
 
-- **Connections come before accounts.** OAuth into Google / Slack / etc. is *also* the account-creation step — we pull email + name from the first OAuth provider and move on. Do not gate channel connection behind a signup form. Every form field is a drop-off.
-- **No brain exists before payment.** We do not provision a Fly Machine until the Stripe webhook confirms the subscription. Pre-payment state lives in a `setup_session` (OAuth identities + pitched ability + connected channels). The `tenant` record is born at `checkout.session.completed`.
-- **Investment happens before price.** By the time we show "$169/mo," the user has already picked an ability, clicked through OAuth, and seen which of their real accounts will flow in. That's sunk cost and it's doing work for us — don't throw it away by asking for payment up front.
-- **Channel connections survive provisioning.** The OAuth tokens collected during the setup session are migrated onto the new tenant at provision time and written to the Fly Machine as secrets. The user does not re-connect anything post-payment.
+- **A team owns a brain, not a user.** Every tenant belongs to a `team`; users are members of teams. Billing attaches to the team. Membership changes don't destroy the brain.
+- **No brain exists before payment.** We do not provision a Fly Machine until the Stripe webhook confirms the subscription. Pre-payment state lives on the team row (created, but unprovisioned). The brain (tenant) comes online at `checkout.session.completed`.
+- **Sign up is light.** Email/password or plain Google OAuth for auth. No channel OAuth at signup — that was the personal-brain pattern and we've parked it. Members can connect integrations after provisioning if a specific ability needs them.
+- **Member invites survive provisioning.** Adding/removing a team member updates the team's member list, not the tenant. The brain itself doesn't care how many people are on the team.
 
 ## Product principles (read these before building anything user-facing)
 
@@ -35,15 +39,15 @@ Provision the Fly Machine + Volume, install the ability, connect the channels
 The target user never opens a terminal. Every feature the CLI exposes must have a web equivalent. Tenants run `openclaw gateway run` (warm chat + autopilot loops) as a daemon; the Phoenix UI drives everything else by `exec`ing into the container via `MachineAdapter.exec/2`. `gbrain serve` (stdio MCP) is a power-user feature, not the critical path.
 
 ### 2. Teach what's possible — don't just configure
-Most users have no idea what a "brain" can actually do for them. We tell them. Every connection is paired with **concrete, tangible outcomes** they can try immediately. Example: after connecting Gmail + Calendar, surface "your brain can now keep notes on every person you email — try it" with a one-click setup. The reveal — showing them something they didn't know was possible — is the "wow" moment that makes the product stick.
+Most teams have no idea what a shared brain can actually do for them. We tell them. Every ability is paired with **concrete, tangible outcomes** they can try immediately. Example: after picking "Watch SF government meetings," surface "your brain is now tracking agendas for City Hall, Planning Commission, and Board of Supervisors — here's what it noticed this week." The reveal — showing them something they didn't know was possible — is the "wow" moment that makes the product stick.
 
 ### 3. Abilities, not settings
-The centerpiece of the UI is **abilities** (pre-built, one-click unlocks with clear outcomes), not a channel-connection grid. "Weekly digest of what I learned," "Track conversations with someone," "Summarize long emails" — each is a packaged experience with a clear before/after. Abilities install the required channels and configure the gbrain skills/reflexes automatically.
+The centerpiece of the UI is **abilities** (pre-built, one-click unlocks with clear outcomes), not a channel-connection grid. "Watch a set of government meetings," "Monitor these town planning pages," "Summarize this week's activity for the team" — each is a packaged experience with a clear before/after. Abilities configure the gbrain skills/reflexes and any cron triggers automatically.
 
 Both **abilities** and **brains** (the thing a user pays for) live on disk as folders, not database rows — see [Catalog layout](#catalog-layout) below. A folder is a unit of inventory: structured specs in frontmatter, prose in markdown, and any other artifacts (Dockerfiles, example configs, icons) as siblings. Git-first: one PR adds an ability or a new brain tier, and the product shows it.
 
 ### 4. Agent-driven setup where possible, point-and-click elsewhere
-If an agent can walk the user through getting a Gmail key (or bypass the key entirely via OAuth), it should. The only manual steps should be the ones where an agent literally can't act on the user's behalf (OAuth consent, paste-this-API-key). Minimize clicks — every extra step is a dropoff. OAuth into Google/Slack also creates the account; never ask for email+password at the signup moment if an OAuth flow is about to pull those same fields anyway.
+If an agent can walk a team member through configuring a watched source (pick which town's agendas to track, which keywords matter), it should. The only manual steps should be the ones an agent literally can't do for the user (OAuth consent, paste-this-API-key). Minimize clicks — every extra step is a dropoff.
 
 ### 5. Polish is the product
 Anything that looks like a developer built it is a failure mode. The competition is free DIY gbrain. The gap — and the entire reason to pay — is measured in UX quality. Generic SaaS aesthetics, technical language leaking into the UI (`status: ready_for_onboarding`, `machine_id`, `slug`), or janky flows fail the premise.
@@ -244,15 +248,18 @@ Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background
 | `Infra.FlyMachines` | Thin wrapper around Fly Machines REST API |
 | `Infra.GBrain` | Higher-level gbrain ops (provision, teardown, health check) |
 | `Accounts` | Users, auth, OAuth identities |
+| `Teams` | Teams, memberships, invites *(planned — lands with the Group Think pivot)* |
 | `Tenants` | Tenant lifecycle, channel connections, config |
-| `Billing` | Stripe Checkout sessions, webhooks, plans |
+| `Billing` | Stripe Checkout sessions, webhooks, plans (team is the customer) |
 
 ## Terminology
 
-- **Tenant** = one customer's gbrain instance (Fly Machine + Volume + config). Created *only* after Stripe confirms payment.
-- **Setup session** = pre-tenant state: OAuth identities + pitched ability + connected channel tokens, held server-side before the user pays. Converts into a tenant at checkout.
-- **Channel** = an integration (Gmail, Slack, WhatsApp, Claude Desktop, etc.)
-- **Ability** = a folder under `priv/abilities/<id>/` — an outcome-driven, packaged unlock (frontmatter + markdown body).
-- **Brain** = a folder under `priv/brains/<id>/` — a sellable tier (frontmatter carries price, machine size, image spec; siblings include the Dockerfile and any per-tier artifacts). A tenant always runs one brain.
-- **Control plane** = our Phoenix app (manages tenants, billing, auth)
-- **Tenant machine** = the Fly Machine running `gbrain serve` for a customer
+- **Team** = the billing + membership unit. The entity that owns a brain. One team → one tenant. Billing attaches here.
+- **Team member** = a user who belongs to a team. Roles (owner, member) control who can change plan / invite / configure triggers.
+- **Tenant** = one team's gbrain instance (Fly Machine + Volume + config). Created *only* after Stripe confirms the team's subscription.
+- **Channel** = an integration (email-out for notifications, web sources the agent watches, eventually Slack/Gmail when personal use cases re-activate).
+- **Ability** = a folder under `priv/abilities/<id>/` — an outcome-driven, packaged unlock (frontmatter + markdown body). Team-research abilities are the current hero set; personal ones are parked.
+- **Brain** = a folder under `priv/brains/<id>/` — a sellable plan (frontmatter carries price, machine size, image spec; siblings include the Dockerfile and any per-tier artifacts). A tenant always runs one brain.
+- **Work log** = the UI surface that shows a team what the agent has been doing — cron fires, crawls, findings, notifications. Read off openclaw's session state; no separate persistence.
+- **Control plane** = our Phoenix app (manages teams, tenants, billing, auth).
+- **Tenant machine** = the Fly Machine running the team's brain.

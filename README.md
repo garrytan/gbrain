@@ -1,6 +1,8 @@
 # GStack
 
-Managed hosting for [gbrain](https://github.com/garrytan/gbrain). Pick an ability, connect your accounts, pay, and your brain starts running — no terminal required.
+Managed hosting for [gbrain](https://github.com/garrytan/gbrain) — a shared research brain for workgroups. Sign up, create a team, pick a plan, invite members. The brain crawls the sources your team cares about (government meetings, planning agendas, whatever the ability watches) and surfaces what matters. No terminal required.
+
+First use cases we're shipping: editorial research on SF government meetings, and planning/zoning alerts for Silicon Valley real estate. See [docs/plans/group-think-pivot.md](docs/plans/group-think-pivot.md) for why we pivoted from personal brains to team brains (and what's parked, not gone).
 
 ## macOS setup
 

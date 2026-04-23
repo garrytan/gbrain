@@ -1,6 +1,8 @@
 # Tenants
 
-A **tenant** is one customer's brain. Concretely: a row in the `tenants` table plus a Docker container + named volume (or a Fly Machine + Volume in prod). Everything the control plane knows about that customer's gbrain is either on the row or derivable from it.
+A **tenant** is one team's brain. Concretely: a row in the `tenants` table plus a Docker container + named volume (or a Fly Machine + Volume in prod). Everything the control plane knows about that team's gbrain is either on the row or derivable from it.
+
+Ownership: `tenants.team_id` points at the team that owns the brain. Team members (`team_members` join table) all share access. Billing attaches to the team. The old `tenants.user_id` (single-user ownership) is being replaced — see [../plans/group-think-pivot.md](../plans/group-think-pivot.md) and [../plans/data-model-cleanup.md](../plans/data-model-cleanup.md).
 
 For the high-level two-plane picture see [../ARCHITECTURE.md](../ARCHITECTURE.md). For how tenants pick up new runtime images see [upgrades.md](upgrades.md). For the multi-region target shape see [topology.md](topology.md). For the data model (pages, workflows, tools, git-as-substrate, sharing) see [pages.md](pages.md).
 
@@ -13,8 +15,8 @@ For the high-level two-plane picture see [../ARCHITECTURE.md](../ARCHITECTURE.md
 | Field | Purpose |
 |-------|---------|
 | `slug` | Globally unique, stable. Doubles as the container name (`gbrain-<slug>`) and volume name. Regex-validated: lowercase alphanumeric + dashes, 2–63 chars. |
-| `user_id` | The human who pays — FK to `accounts.users`. |
-| `stripe_subscription_id` / `stripe_customer_id` | Billing linkage. Stamped by `create_from_checkout/1` when the Stripe webhook fires. Unique on subscription id. |
+| `team_id` | The team that owns this brain — FK to `teams`. All members of the team share access. Replaces the legacy `user_id` column. |
+| `stripe_subscription_id` / `stripe_customer_id` | Billing linkage (on `teams`, not on `tenants`). The tenant reads them through the team; shown here for reference. |
 
 ### What it's running
 
