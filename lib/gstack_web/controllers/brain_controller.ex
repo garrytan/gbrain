@@ -39,6 +39,7 @@ defmodule GStackWeb.BrainController do
   def sign_out(conn, _params) do
     conn
     |> CurrentTenant.clear_current_tenant()
+    |> delete_session(:user_id)
     |> redirect(to: ~p"/")
   end
 

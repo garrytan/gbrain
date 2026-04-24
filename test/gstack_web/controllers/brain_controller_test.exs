@@ -22,10 +22,10 @@ defmodule GStackWeb.BrainControllerTest do
   end
 
   test "POST /begin with a known ability stashes the ability id in the session", %{conn: conn} do
-    conn = post(conn, ~p"/begin", %{"ability" => "people_notes"})
+    conn = post(conn, ~p"/begin", %{"ability" => "people-notes"})
 
     assert redirected_to(conn) == "/brain"
-    assert get_session(conn, "pitched_ability_id") == "people_notes"
+    assert get_session(conn, "pitched_ability_id") == "people-notes"
   end
 
   test "POST /begin with an unknown ability ignores it silently", %{conn: conn} do
@@ -39,12 +39,14 @@ defmodule GStackWeb.BrainControllerTest do
     conn =
       conn
       |> Plug.Test.init_test_session(%{
+        "user_id" => "uid-42",
         "current_tenant_slug" => "something",
-        "pitched_ability_id" => "people_notes"
+        "pitched_ability_id" => "people-notes"
       })
       |> delete(~p"/session")
 
     assert redirected_to(conn) == "/"
+    assert get_session(conn, :user_id) == nil
     assert get_session(conn, "current_tenant_slug") == nil
     assert get_session(conn, "pitched_ability_id") == nil
   end
