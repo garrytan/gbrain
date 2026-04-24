@@ -37,27 +37,81 @@
   <section class="max-w-5xl mx-auto w-full px-6 pt-20 pb-24">
     <div class="max-w-3xl rise rise-1">
       <h1 class="display text-5xl md:text-7xl leading-[1.02] tracking-tight">
-        A brain that remembers <span class="display-italic">for you.</span>
+        A shared brain <span class="display-italic">— for your whole team.</span>
       </h1>
       <p class="mt-8 text-lg md:text-xl text-base-content/70 leading-relaxed max-w-2xl">
-        Reads what you read. Remembers who you talked to. Tells you, in your
-        own words, what it's found — without you having to ask the same
-        question twice.
+        Reads the documents you don't have time for. Drafts the briefs
+        you keep putting off. Watches the sources your work depends
+        on. One brain, multiplayer, on call — everything your team
+        wants a smart assistant to do, already set up.
       </p>
     </div>
   </section>
 
   <section class="max-w-5xl mx-auto w-full px-6 pb-24">
-    <div class="rise rise-2 mb-10">
-      <p class="text-xs tracking-[0.2em] uppercase opacity-60">Here's what it can do</p>
+    <div class="rise rise-2 mb-12">
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60">What your brain does for you</p>
       <h2 class="display text-3xl md:text-4xl mt-3 leading-tight">
-        Pick one <span class="display-italic">— your brain will start there.</span>
+        Three things <span class="display-italic">we make one-click easy.</span>
+      </h2>
+    </div>
+
+    <div class="grid md:grid-cols-3 gap-10 md:gap-12 border-t border-base-300/60 pt-10">
+      <div class="rise rise-2">
+        <div class="ornament text-3xl opacity-60 mb-4">◐</div>
+        <h3 class="display text-2xl leading-tight">
+          Reads the documents <span class="display-italic">you don't have time for.</span>
+        </h3>
+        <p class="mt-3 text-base text-base-content/70 leading-relaxed">
+          A 90-page staff report, a stack of contracts, a board packet,
+          a year of meeting minutes. It reads, it extracts, it hands
+          you the paragraph that changes the decision — cited back to
+          the page.
+        </p>
+      </div>
+
+      <div class="rise rise-3">
+        <div class="ornament text-3xl opacity-60 mb-4">✎</div>
+        <h3 class="display text-2xl leading-tight">
+          Drafts the briefs <span class="display-italic">you keep putting off.</span>
+        </h3>
+        <p class="mt-3 text-base text-base-content/70 leading-relaxed">
+          The memo, the first reply, the weekly roundup, the summary
+          of last quarter's numbers. In your team's voice, using your
+          team's knowledge. You edit — you don't start from a blank
+          page.
+        </p>
+      </div>
+
+      <div class="rise rise-4">
+        <div class="ornament text-3xl opacity-60 mb-4">⟡</div>
+        <h3 class="display text-2xl leading-tight">
+          Watches the sources <span class="display-italic">your work depends on.</span>
+        </h3>
+        <p class="mt-3 text-base text-base-content/70 leading-relaxed">
+          City hall, the SEC, court dockets, your competitors — whoever
+          shipped this week, whatever was filed this morning. Runs in
+          the background, reports to your team on your cadence. Pick
+          from the standing jobs below.
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section
+    :for={{category, abilities} <- @ability_groups}
+    class="max-w-5xl mx-auto w-full px-6 pb-24"
+  >
+    <div class="rise rise-2 mb-10">
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60">{category.title}</p>
+      <h2 class="display text-3xl md:text-4xl mt-3 leading-tight">
+        {category.subtitle}
       </h2>
     </div>
 
     <ul class="grid md:grid-cols-2 gap-x-10 border-t border-base-300/60">
       <li
-        :for={{r, i} <- Enum.with_index(@abilities)}
+        :for={{r, i} <- Enum.with_index(abilities)}
         class={"rise rise-#{rem(i, 4) + 2} h-full"}
       >
         <.link
@@ -82,7 +136,7 @@
   </section>
 
   <footer class="max-w-5xl mx-auto w-full px-6 py-8 border-t border-base-300/60 text-sm text-base-content/50 flex items-center justify-between gap-4 flex-wrap">
-    <span>No card, no account to make, no terminal to open.</span>
+    <span>Live the same afternoon. Browser-only — no terminal, no weekend build.</span>
     <.link
       navigate={~p"/privacy"}
       class="opacity-80 hover:opacity-100 hover:text-base-content transition-opacity"

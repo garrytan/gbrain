@@ -13,7 +13,7 @@ Two workgroups we're targeting first. Features should fall out of these, not the
 1. **Editorial research for SF government meetings (Garry's List).** Download a year of SF meeting agendas/minutes on provision, keep current daily via cron, surface anything interesting to the editorial team.
 2. **Alerts for Silicon Valley real estate developers.** Monitor Atherton / Palo Alto / etc. town meeting agendas for planning-related items; notify members when something relevant surfaces.
 
-Both are "agent crawls government websites on a schedule, writes markdown notes, tells the team what matters." Same shape, different filters. Everything else (people_notes, email summaries, Gmail ingestion) is parked — see below.
+Both are "agent crawls government websites on a schedule, writes markdown notes, tells the team what matters." Same shape, different filters. Everything else (people-notes, email summaries, Gmail ingestion) is parked — see below.
 
 ## What's in-scope for this pivot
 
@@ -21,7 +21,7 @@ Narrow. Most of the repo doesn't need to move.
 
 1. **Team layer in the data model.** `teams` + `team_members` tables. `tenants.team_id` replaces `tenants.user_id` as the owner. Member roles TBD but start minimal (owner, member).
 2. **Signup flow templates.** Sign up → create team → invite members → pick a plan → provision. No Gmail-as-signup gate. Email/password or plain Google OAuth for auth (not for channel ingestion).
-3. **Abilities catalog reorients toward research.** Two new ability folders under `priv/abilities/` as concrete anchors: `government_meeting_watch`, `real_estate_alerts`. Existing personal abilities (`people_notes`, `email_summaries`, etc.) stay in-tree but aren't the hero set.
+3. **Abilities catalog reorients toward research.** Two new ability folders under `priv/abilities/` as concrete anchors: `government-meeting-watch`, `real-estate-alerts`. Existing personal abilities (`people-notes`, `email-summaries`, etc.) stay in-tree but aren't the hero set.
 4. **Work log / agent activity view.** New UI surface: "what did the agent do for us, when, why." Reads openclaw's existing session state — no new persistence layer. (Shape of this depends on the openclaw channel-plugin work; design lands in a separate plan.)
 5. **Outbound email notifications.** We ship email transport so teams don't configure SMTP themselves. Minimal MVP: "send this summary to these members."
 
@@ -45,7 +45,7 @@ The team layer is additive. It does not invalidate the tenant model — a team *
 Explicitly on ice, not removed. Bringing back the personal brain is a follow-on, not a rewrite:
 
 - **Gmail / Calendar OAuth as primary signup.** See [multi-gmail-linking.md](multi-gmail-linking.md).
-- **Personal-brain abilities** as the hero set — `people_notes`, `email_summaries`, `conversation_tracker`, `meeting_prep`, `weekly_digest`, `knowledge_from_notes`. Files stay in `priv/abilities/` for when the personal use case re-activates.
+- **Personal-brain abilities** as the hero set — `people-notes`, `email-summaries`, `conversation-tracker`, `meeting-prep`, `weekly-digest`, `knowledge-from-notes`. Files stay in `priv/abilities/` for when the personal use case re-activates.
 - **"Connect Gmail → one-click trigger ability"** onboarding story from the old PLAN.md Phase 2.
 
 These still work conceptually. We're not building them first.

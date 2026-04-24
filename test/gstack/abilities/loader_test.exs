@@ -23,7 +23,7 @@ defmodule GStack.Abilities.LoaderTest do
   describe "parse!/1" do
     test "parses a typical ability.md with frontmatter and body" do
       path =
-        write_ability("people_notes", """
+        write_ability("people-notes", """
         ---
         title: Keep notes on everyone you talk to
         subtitle: Never forget a name.
@@ -42,7 +42,7 @@ defmodule GStack.Abilities.LoaderTest do
 
       ability = Loader.parse!(path)
 
-      assert ability.id == "people_notes"
+      assert ability.id == "people-notes"
       assert ability.title == "Keep notes on everyone you talk to"
       assert ability.subtitle == "Never forget a name."
       assert ability.tagline == "Your inbox, read between the lines."

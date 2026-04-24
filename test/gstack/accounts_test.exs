@@ -171,26 +171,26 @@ defmodule GStack.AccountsTest do
   describe "setup sessions" do
     test "find_or_create_setup_session creates a new session" do
       {:ok, user} = Accounts.sign_in_with_oauth(:google, @profile, @tokens)
-      {:ok, session} = Accounts.find_or_create_setup_session(user.id, "people_notes")
+      {:ok, session} = Accounts.find_or_create_setup_session(user.id, "people-notes")
 
-      assert session.ability_id == "people_notes"
+      assert session.ability_id == "people-notes"
       assert session.status == "in_progress"
       assert session.user_id == user.id
     end
 
     test "find_or_create_setup_session returns existing in-progress session" do
       {:ok, user} = Accounts.sign_in_with_oauth(:google, @profile, @tokens)
-      {:ok, s1} = Accounts.find_or_create_setup_session(user.id, "people_notes")
-      {:ok, s2} = Accounts.find_or_create_setup_session(user.id, "people_notes")
+      {:ok, s1} = Accounts.find_or_create_setup_session(user.id, "people-notes")
+      {:ok, s2} = Accounts.find_or_create_setup_session(user.id, "people-notes")
       assert s1.id == s2.id
     end
 
     test "get_active_setup_session returns the most recent in-progress session" do
       {:ok, user} = Accounts.sign_in_with_oauth(:google, @profile, @tokens)
-      {:ok, _} = Accounts.find_or_create_setup_session(user.id, "people_notes")
+      {:ok, _} = Accounts.find_or_create_setup_session(user.id, "people-notes")
       session = Accounts.get_active_setup_session(user.id)
 
-      assert session.ability_id == "people_notes"
+      assert session.ability_id == "people-notes"
     end
   end
 end

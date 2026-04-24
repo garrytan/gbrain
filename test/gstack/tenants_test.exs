@@ -118,7 +118,7 @@ defmodule GStack.TenantsTest do
       assert {:ok, tenant} =
                Tenants.create_from_checkout(%{
                  user_id: user.id,
-                 ability: "people_notes",
+                 ability: "people-notes",
                  plan_id: "starter",
                  stripe_subscription_id: "sub_123",
                  stripe_customer_id: "cus_456"
@@ -126,7 +126,7 @@ defmodule GStack.TenantsTest do
 
       assert tenant.status == :pending
       assert tenant.user_id == user.id
-      assert tenant.ability == "people_notes"
+      assert tenant.ability == "people-notes"
       assert tenant.plan_id == "starter"
       assert tenant.stripe_subscription_id == "sub_123"
       assert tenant.stripe_customer_id == "cus_456"
@@ -147,7 +147,7 @@ defmodule GStack.TenantsTest do
 
       attrs = %{
         user_id: user.id,
-        ability: "ask_anything",
+        ability: "ask-anything",
         plan_id: "starter",
         stripe_subscription_id: "sub_dup",
         stripe_customer_id: "cus_dup"

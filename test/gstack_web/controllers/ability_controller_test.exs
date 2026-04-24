@@ -14,7 +14,7 @@ defmodule GStackWeb.AbilityControllerTest do
 
   describe "GET /abilities/:id — public" do
     test "renders the ability to anonymous visitors", %{conn: conn} do
-      conn = get(conn, ~p"/abilities/people_notes")
+      conn = get(conn, ~p"/abilities/people-notes")
       html = html_response(conn, 200)
 
       assert html =~ "Keep notes on everyone you talk to"
@@ -24,7 +24,7 @@ defmodule GStackWeb.AbilityControllerTest do
     end
 
     test "renders the markdown body as HTML", %{conn: conn} do
-      conn = get(conn, ~p"/abilities/people_notes")
+      conn = get(conn, ~p"/abilities/people-notes")
       html = html_response(conn, 200)
 
       assert html =~ "<h1>"
@@ -32,15 +32,15 @@ defmodule GStackWeb.AbilityControllerTest do
     end
 
     test "primary CTA links to the setup flow", %{conn: conn} do
-      conn = get(conn, ~p"/abilities/people_notes")
+      conn = get(conn, ~p"/abilities/people-notes")
       html = html_response(conn, 200)
 
-      assert html =~ ~s(href="/abilities/people_notes/setup")
+      assert html =~ ~s(href="/abilities/people-notes/setup")
       assert html =~ "Start setup"
     end
 
     test "shows the setup flow: connect → pick a brain → checkout", %{conn: conn} do
-      conn = get(conn, ~p"/abilities/people_notes")
+      conn = get(conn, ~p"/abilities/people-notes")
       html = html_response(conn, 200)
 
       assert html =~ "Here's how setup works"
@@ -52,22 +52,22 @@ defmodule GStackWeb.AbilityControllerTest do
     end
 
     test "CTA caption tells the user the immediate next step (single OAuth provider)", %{conn: conn} do
-      html = conn |> get(~p"/abilities/people_notes") |> html_response(200)
+      html = conn |> get(~p"/abilities/people-notes") |> html_response(200)
       assert html =~ "Next: sign in to Google."
     end
 
     test "CTA caption names both providers when an ability needs multiple", %{conn: conn} do
-      html = conn |> get(~p"/abilities/signal_detection") |> html_response(200)
+      html = conn |> get(~p"/abilities/signal-detection") |> html_response(200)
       assert html =~ "Next: sign in to Google and Slack."
     end
 
     test "CTA caption for a files-only ability reads as an upload prompt", %{conn: conn} do
-      html = conn |> get(~p"/abilities/knowledge_from_notes") |> html_response(200)
+      html = conn |> get(~p"/abilities/knowledge-from-notes") |> html_response(200)
       assert html =~ "Next: point your brain at some notes and files."
     end
 
     test "zero-channel ability skips the 'connect' step and points at pick-a-brain", %{conn: conn} do
-      conn = get(conn, ~p"/abilities/ask_anything")
+      conn = get(conn, ~p"/abilities/ask-anything")
       html = html_response(conn, 200)
 
       assert html =~ "Here's how setup works"
@@ -86,7 +86,7 @@ defmodule GStackWeb.AbilityControllerTest do
   describe "GET /abilities/:id — with a tenant" do
     test "shows 'Connect X' when a required channel is missing", %{conn: conn} do
       tenant = tenant_fixture(%{slug: "needs-stuff", status: :ready_for_onboarding})
-      conn = session_as(conn, tenant) |> get(~p"/abilities/people_notes")
+      conn = session_as(conn, tenant) |> get(~p"/abilities/people-notes")
       html = html_response(conn, 200)
 
       assert html =~ "Connect Gmail"
@@ -99,7 +99,7 @@ defmodule GStackWeb.AbilityControllerTest do
       {:ok, tenant} = Tenants.set_channel_connected(tenant, :gmail)
       {:ok, tenant} = Tenants.set_channel_connected(tenant, :calendar)
 
-      conn = session_as(conn, tenant) |> get(~p"/abilities/people_notes")
+      conn = session_as(conn, tenant) |> get(~p"/abilities/people-notes")
       html = html_response(conn, 200)
 
       assert html =~ "Turn it on"
@@ -108,7 +108,7 @@ defmodule GStackWeb.AbilityControllerTest do
 
     test "a zero-channel ability is always ready and omits 'What it needs'", %{conn: conn} do
       tenant = tenant_fixture(%{slug: "free-one", status: :ready_for_onboarding})
-      conn = session_as(conn, tenant) |> get(~p"/abilities/ask_anything")
+      conn = session_as(conn, tenant) |> get(~p"/abilities/ask-anything")
       html = html_response(conn, 200)
 
       assert html =~ "Ask your brain anything"
@@ -125,7 +125,7 @@ defmodule GStackWeb.AbilityControllerTest do
 
   describe "POST /abilities/:id/install" do
     test "redirects to /brain with a flash", %{conn: conn} do
-      conn = post(conn, ~p"/abilities/people_notes/install")
+      conn = post(conn, ~p"/abilities/people-notes/install")
 
       assert redirected_to(conn) == "/brain"
       assert Phoenix.Flash.get(conn.assigns.flash, :info) =~ "first thing"

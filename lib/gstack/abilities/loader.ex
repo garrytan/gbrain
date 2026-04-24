@@ -28,24 +28,58 @@ defmodule GStack.Abilities.Loader do
   """
 
   @doc """
-  Parse a ability.md at `path`. Raises with a readable message on any
+  Parse an ability.md at `path`. Raises with a readable message on any
   malformed frontmatter — we want compile-time failures, not silent bugs.
+
+  Expects the two-level layout `priv/abilities/<category>/<ability>/ability.md`.
+  The immediate parent folder is the ability id; the grandparent is the
+  category id.
   """
   @spec parse!(Path.t()) :: map()
   def parse!(path) do
     content = File.read!(path)
     {frontmatter, body_md} = split_frontmatter!(path, content)
     meta = parse_yaml_subset!(path, frontmatter)
-    slug = path |> Path.dirname() |> Path.basename()
+
+    ability_dir = Path.dirname(path)
+    slug = Path.basename(ability_dir)
+    category_id = ability_dir |> Path.dirname() |> Path.basename()
 
     %{
       id: slug,
+      category_id: category_id,
       title: require_string!(path, meta, "title"),
       subtitle: string(meta, "subtitle", ""),
       tagline: string(meta, "tagline", string(meta, "subtitle", "")),
       ornament: string(meta, "ornament", "✦"),
       time_to_first_value: string(meta, "time_to_first_value", ""),
       required_channels: list(meta, "required_channels", []),
+      body_md: body_md,
+      body_html: render_html(body_md),
+      source_path: path
+    }
+  end
+
+  @doc """
+  Parse a category meta file at `priv/abilities/<category>.md`. Returns
+  a struct-compatible map with the same frontmatter conventions as an
+  ability, plus a `position` integer used for ordering on the landing.
+  """
+  @spec parse_category!(Path.t()) :: map()
+  def parse_category!(path) do
+    content = File.read!(path)
+    {frontmatter, body_md} = split_frontmatter!(path, content)
+    meta = parse_yaml_subset!(path, frontmatter)
+
+    id = path |> Path.basename(".md")
+
+    %{
+      id: id,
+      title: require_string!(path, meta, "title"),
+      subtitle: string(meta, "subtitle", ""),
+      tagline: string(meta, "tagline", string(meta, "subtitle", "")),
+      ornament: string(meta, "ornament", "✦"),
+      position: integer(meta, "position", 999),
       body_md: body_md,
       body_html: render_html(body_md),
       source_path: path
@@ -169,6 +203,22 @@ defmodule GStack.Abilities.Loader do
       nil -> default
       v when is_list(v) -> v
       _ -> default
+    end
+  end
+
+  defp integer(meta, key, default) do
+    case Map.get(meta, key) do
+      nil ->
+        default
+
+      v when is_binary(v) ->
+        case Integer.parse(v) do
+          {n, ""} -> n
+          _ -> default
+        end
+
+      _ ->
+        default
     end
   end
 

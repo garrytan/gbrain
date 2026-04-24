@@ -26,7 +26,7 @@ defmodule GStackWeb.HomeController do
 
       [] ->
         render(conn, :index,
-          abilities: Abilities.all(),
+          ability_groups: Abilities.team_by_category(),
           has_brain?: conn.assigns[:current_tenant] != nil,
           current_user: current_user,
           page_title: "gbrain"

@@ -9,25 +9,39 @@ defmodule GStackWeb.HomeControllerTest do
     conn = get(conn, ~p"/")
     html = html_response(conn, 200)
 
-    assert html =~ "A brain that remembers"
-    assert html =~ "Reads what you read"
+    assert html =~ "shared brain"
+    assert html =~ "for your whole team"
+  end
+
+  test "landing page shows three distinct capabilities, not just standing jobs", %{conn: conn} do
+    # Guard against the page regressing to "this is just a scheduled
+    # report tool." The hero should signal that the brain reads
+    # documents, drafts briefs, AND watches sources — three modes of
+    # value, not one.
+    html = conn |> get(~p"/") |> html_response(200)
+
+    assert html =~ "Reads the documents"
+    assert html =~ "Drafts the briefs"
+    assert html =~ "Watches the sources"
   end
 
   test "lists abilities with titles and taglines", %{conn: conn} do
     conn = get(conn, ~p"/")
     html = html_response(conn, 200)
 
-    assert html =~ "Keep notes on everyone you talk to"
-    assert html =~ "Your inbox and calendar, read between the lines"
-    assert html =~ "Ask your brain anything"
-    assert html =~ "A weekly digest of what you learned"
+    # The Rules Committee ability is the hero scenario; government meeting
+    # watch and real estate alerts are the named V1 use cases. If the team
+    # lineup changes, this is the test to update alongside it.
+    assert html =~ "Rules Committee"
+    assert html =~ "parcels you"
+    assert html =~ "committee agenda"
   end
 
   test "each ability links to its own page", %{conn: conn} do
     conn = get(conn, ~p"/")
     html = html_response(conn, 200)
-    assert html =~ ~s(href="/abilities/people_notes")
-    assert html =~ ~s(href="/abilities/ask_anything")
+    assert html =~ ~s(href="/abilities/rules-committee-digest")
+    assert html =~ ~s(href="/abilities/real-estate-alerts")
   end
 
   test "logged-in user sees 'Your brain' link instead of start from scratch", %{conn: conn} do
@@ -97,7 +111,7 @@ defmodule GStackWeb.HomeControllerTest do
       |> get(~p"/")
 
     html = html_response(conn, 200)
-    assert html =~ "A brain that remembers"
+    assert html =~ "shared brain"
   end
 
   describe "signed-in users with tenants" do
@@ -105,7 +119,12 @@ defmodule GStackWeb.HomeControllerTest do
       {:ok, user} =
         GStack.Accounts.sign_in_with_oauth(
           :google,
-          %{sub: "owner-#{System.unique_integer([:positive])}", email: "o@example.com", name: "O", picture: nil},
+          %{
+            sub: "owner-#{System.unique_integer([:positive])}",
+            email: "o@example.com",
+            name: "O",
+            picture: nil
+          },
           %{access_token: "t", refresh_token: "r", expires_in: 60}
         )
 
@@ -135,11 +154,11 @@ defmodule GStackWeb.HomeControllerTest do
 
       assert html =~ ~s(href="/brain/#{a.slug}")
       assert html =~ ~s(href="/brain/#{b.slug}")
-      refute html =~ "A brain that remembers"
+      refute html =~ "Know what city hall decided"
     end
 
     test "picker heading resolves ability id to its human title", %{conn: conn, user: user} do
-      tenant_fixture(%{slug: "has-ability", user_id: user.id, ability: "people_notes"})
+      tenant_fixture(%{slug: "has-ability", user_id: user.id, ability: "people-notes"})
       tenant_fixture(%{slug: "no-ability", user_id: user.id})
 
       html =
@@ -150,7 +169,7 @@ defmodule GStackWeb.HomeControllerTest do
 
       assert html =~ "Keep notes on everyone you talk to"
       assert html =~ "Your brain"
-      refute html =~ ">people_notes<"
+      refute html =~ ">people-notes<"
     end
 
     test "with zero tenants: still sees the marketing page", %{conn: conn, user: user} do
@@ -160,7 +179,7 @@ defmodule GStackWeb.HomeControllerTest do
         |> get(~p"/")
         |> html_response(200)
 
-      assert html =~ "A brain that remembers"
+      assert html =~ "shared brain"
     end
   end
 end

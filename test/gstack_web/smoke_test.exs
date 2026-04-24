@@ -36,7 +36,8 @@ defmodule GStackWeb.SmokeTest do
     test "GET every ability page renders 200", %{conn: conn} do
       for a <- Abilities.all() do
         resp = conn |> get(~p"/abilities/#{a.id}") |> html_response(200)
-        assert resp =~ a.title, "ability page #{a.id} didn't render its title"
+        escaped = Phoenix.HTML.html_escape(a.title) |> Phoenix.HTML.safe_to_string()
+        assert resp =~ escaped, "ability page #{a.id} didn't render its title"
       end
     end
 
@@ -69,7 +70,7 @@ defmodule GStackWeb.SmokeTest do
 
     test "GET / renders the homepage (no redirect)", %{conn: conn, tenant: tenant} do
       resp = conn |> session_as(tenant) |> get(~p"/")
-      assert html_response(resp, 200) =~ "A brain that remembers"
+      assert html_response(resp, 200) =~ "A shared brain"
     end
 
     test "/brain LiveView mounts without crashing", %{conn: conn, tenant: tenant} do
@@ -94,7 +95,8 @@ defmodule GStackWeb.SmokeTest do
 
       for a <- Abilities.all() do
         resp = conn |> get(~p"/abilities/#{a.id}") |> html_response(200)
-        assert resp =~ a.title
+        escaped = Phoenix.HTML.html_escape(a.title) |> Phoenix.HTML.safe_to_string()
+        assert resp =~ escaped, "ability page #{a.id} didn't render its title"
       end
     end
   end
