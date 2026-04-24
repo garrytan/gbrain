@@ -1,0 +1,173 @@
+# Plan: Tenant compute provisioning
+
+**Status:** designed 2026-04-24. Provider: Fly Machines for V1. Architecture: host agent + phone-home WSS.
+
+## Goal
+
+Provision a "brain" for a paying team:
+
+1. Boot an 8GB / 1–2 vCPU VM somewhere.
+2. Install our agent on it as the first thing the host runs.
+3. Agent dials home to the control plane via WSS.
+4. Control plane drives the agent: install Docker (if needed), pull our runtime image, run the container, exec commands, report status.
+
+Target scale: 1k tenants soon, 10k if things go well. Zero manual ops per tenant.
+
+## Trust model: tenants are NOT trusted
+
+The tenant container runs `openclaw agent`, which executes LLM-directed code. Prompt injection from web crawls or uploaded docs can subvert it. Therefore **every tenant runs in a separate VM with hardware-enforced isolation. Not a shared-kernel container on a multi-tenant host.**
+
+Rules in: Fly Machines (Firecracker microVMs), AWS Fargate, raw VMs (one per tenant), bare metal.
+Rules out: shared-kernel container hosts, k8s pods on a shared node, GCP Cloud Run (kernel sandbox, not full microVM).
+
+## Provider: Fly Machines
+
+Fly Machines are Firecracker microVMs — satisfy isolation natively. ~$70/mo for 8GB always-on, ~$10–25/mo with auto-stop. We already deploy on Fly; tenant compute leverages every secret/CLI/billing/ops surface we've built.
+
+If Fly hits a wall (price, capacity, regional limits), the `MachineAdapter` abstraction means we add `Adapters.RawVM` (any AWS/GCP/Hetzner; cloud-init installs Docker + runs container) without touching the rest of the system.
+
+## The agent
+
+A small Go binary called `gbrain-agent`. Runs on every tenant VM. Owns everything between the control plane and the tenant's app.
+
+**Responsibilities:**
+
+1. Phone home via WSS to the control plane (auth: `Phoenix.Token` signed at provision).
+2. Receive RPC commands: install Docker, pull image, run container, exec, upgrade self, report status.
+3. Push presence + health metadata every 15s.
+4. Manage the app container locally (Docker daemon Unix socket).
+5. Spawn PTY sessions on demand for interactive shell access.
+
+**Why Go:** static binary, ~10MB, runs on any Linux without dependencies. Standard for this pattern (Tailscale, Cloudflared, Datadog agent, Nomad client are all Go for the same reasons).
+
+**Same agent on every provider, including Fly.** Fly Microvms are just Linux — the agent runs inside the Microvm and skips the "install Docker" step (no nested Docker on Fly), starting app processes directly via supervisord. We don't have a "Fly is special" exception in the agent's code.
+
+**Won't do:** multiple containers per host (one customer per VPS), bin-packing, scheduling.
+
+## The connection model: phone-home WSS
+
+The agent always dials out. The control plane never dials in. Same pattern as GitHub Actions runners, AWS SSM agent, Cloudflare Tunnel. NAT-friendly, no inbound port on tenants, works regardless of provider.
+
+```
+agent process (Go, on each tenant VM)
+│
+├── Persistent control+health WSS (always open)
+│     wss://gbrain-staging.fly.dev/socket/tenant
+│       topics:
+│         tenant:<slug>:health   — every 15s push, status metadata
+│         tenant:<slug>:control  — RPC: run command, signal "open PTY",
+│                                  upgrade self, install Docker, etc.
+│
+└── Per-session PTY WSS (0..N concurrent, opened on demand)
+      wss://gbrain-staging.fly.dev/socket/pty/<session_id>
+        single duplex byte stream — merged stdout+stderr down, stdin up
+```
+
+**Auth:** purpose-built `socket_token` (Phoenix.Token, signed by control plane's `secret_key_base`, JTI-revocable via `tenants.socket_token_jti` column). Distinct from the existing `mcp_token` (which authorizes Google-token-minting HTTP calls). Different scopes, rotated independently. Baked into agent env at provision time.
+
+**Why one connection for control+health:** identical lifecycle (both open at boot, both die when tenant destroyed), trivial combined volume (~6 bytes/sec health + occasional sub-KB RPC). Phoenix.Channel topics route them to separate per-topic processes — no multiplexing code we write.
+
+**Why a separate WSS per PTY session:** session-scoped lifecycle, can have high burst volume, failure isolation. Operator opens shell → control plane signals on control channel → agent dials a fresh WSS to `/socket/pty/<session_id>` → bytes flow until shell exits or socket drops. Multiple concurrent shells = multiple independent WSS connections, each its own goroutine on the agent.
+
+**Three RPC styles, same execution code on the agent:**
+
+| Style | I/O | When |
+|---|---|---|
+| One-shot RPC | three pipes (stdin/stdout/stderr separated), buffered, single response | every health check, every gbrain command — most traffic |
+| Streaming RPC | three pipes, output chunks streamed | long-running commands with progress |
+| PTY | TTY pair, merged stdout+stderr (TTY semantics), bidirectional bytes | interactive shell, full-TTY tools |
+
+**Why no SSH:** SSH solves auth + encryption + NAT — we already have all three via authenticated WSS over TLS. What's left of SSH after stripping that out is just "PTY over an authenticated stream," which is exactly what the PTY WSS does.
+
+**Why no DOCKER_HOST or remote Docker access:** the agent runs locally on the host and talks to its local Docker daemon (Unix socket). The control plane never reaches a Docker daemon over the network. There's no daemon to expose, no TLS-on-2376 attack surface, no firewall holes.
+
+## Lifecycle
+
+| Phase | Who | What |
+|---|---|---|
+| Boot | MachineAdapter | Provider API: create VM. Cloud-init / image baked-in agent runs at first boot. |
+| Register | Agent | Dial control plane WSS. Control plane stamps `host`, `port`, `gbrain_ref` on tenant row. |
+| Health | Agent | Push heartbeat every 15s with status metadata. Control plane flips `:degraded` if missing >30s. |
+| Exec | Agent | Receive RPC over control channel; run locally; push result back. |
+| Upgrade | MachineAdapter | Snapshot volume → provision new VM with new image/agent/Docker → restore volume → swap traffic → destroy old. (See "Immutable infrastructure" below.) |
+| Teardown | MachineAdapter | Provider API: destroy VM (and volume, after grace window). |
+
+## Immutable infrastructure: destroy-and-recreate is the upgrade mechanism
+
+We don't do in-place upgrades of anything substantive. Need a new agent version? New Docker version? New base OS / kernel? New runtime image? **Same procedure: snapshot the volume, provision a fresh VM with the new everything, restore the volume, swap, destroy old.**
+
+This is the immutable-infrastructure pattern (Heroku, Netflix, every modern PaaS). Hosts are cattle; the volume is what's pet.
+
+**What this lets us avoid building:**
+
+- Agent self-upgrade protocol (atomic binary swap, signal-based restart, version coordination — none of it).
+- In-place Docker daemon upgrades.
+- In-place OS patching / kernel updates.
+- Coordinated rolling-restart logic for in-host processes.
+- A generic "do arbitrary management ops" channel architecture.
+
+**What this requires us to be really good at:**
+
+**Volume backup + restore.** It's the only state that crosses upgrade boundaries. If snapshot/restore is reliable, every upgrade is "destroy and recreate, restore data" — which we have to nail anyway for disaster recovery, so we get upgrades for free.
+
+This bumps backup from "Phase 4 nice-to-have" to **load-bearing for V1's upgrade story.** Reflected in the milestones below.
+
+## Scale: 10k tenants is comfortable for Phoenix
+
+Phoenix routinely handles 100k+ WebSockets per node; we're nowhere near limits. Real constraints at 10k:
+
+- **Provider API rate limits.** Adapter calls throttled and queued via Oban with bounded concurrency.
+- **Provider regional capacity.** Escape valve = `Adapters.RawVM` for a second region or provider.
+
+Architecture rules (already in CLAUDE.md):
+
+- Every adapter call idempotent.
+- Reconciliation sweepers catch drift presence can't see (orphaned volumes, stuck-in-`:provisioning`, version-drift).
+- Adapter retries transient HTTP errors with backoff; circuit breaker on sustained failures.
+- Per-tenant work isolated — one bad tenant's job can't block sweeps for the rest.
+
+## Milestones
+
+### Phase 1: first paying tenant (~6 PRs)
+
+1. **Build + push tenant runtime image** to `registry.fly.io/<tenants-app>:<version>`. One-time bootstrap.
+2. **`Adapters.Fly`** — create_volume, create_machine, get_status, destroy_*, start/stop/restart. `Req`-based, dependency-injected for tests, idempotent.
+3. **Wire config:** `:gstack, :machine_adapter` per env (Docker dev / Stub test / Fly prod).
+4. **`gbrain-agent` Go binary, V1 capabilities:** phone home, one-shot RPC, health push, install Docker (no-op on Fly), pull image, run container.
+5. **Control plane WSS surfaces:** `tenants.socket_token_jti` column, `Tenants.mint_socket_token/1`, `TenantSocket` + `HealthChannel` + `ControlChannel`.
+6. **End-to-end smoke test on staging:** tenant provisions, agent connects, presence shows online, health checks pass.
+
+### Phase 2: first 100 tenants (~3 PRs)
+
+7. **Auto-stop tuning.** Measure cold-start latency for openclaw calls, decide `min_machines_running`.
+8. **Recovery loop:** degraded → restart with backoff. Failed-after-N retries → alert.
+9. **Adapter retry + circuit breaker** for transient Fly API errors. Stub failures in tests.
+
+### Phase 3: first 1k+ tenants (~3 PRs)
+
+10. **PTY support.** `PtySocket` + `PtyChannel` (binary frames). Agent allocates PTY pair, spawns shell, pipes bytes both ways. Admin LiveView terminal (xterm.js).
+11. **Reconciliation sweepers:** orphaned-volume, stuck-in-`:provisioning`, version-drift. Each its own Oban worker, bounded concurrency.
+12. **Audit log:** every adapter call + every PTY session lands in a queryable table.
+
+### Phase 4: as needed
+
+13. **Volume snapshot + restore.** This is the upgrade mechanism (see "Immutable infrastructure"), so it lands as soon as we need to ship an agent or runtime version bump — not when someone asks for backups. Snapshot to S3-compatible storage; restore on new VM.
+14. **Destroy-and-recreate upgrade flow.** Worker that orchestrates: snapshot → provision new VM with new image/agent → restore → swap traffic → destroy old. Used for every kind of upgrade.
+15. **Second-provider adapter.** Only when Fly's capacity, price, or reliability is a real problem.
+16. **Documentation** for the agent + adapter in `docs/tenants/`.
+
+## Open decisions
+
+- [ ] Confirm GCP YC credit amount ($200 vs $200K). If $200K, may shift provider math.
+- [ ] Tenant Fly app naming: `gbrain-tenants-staging`, `gbrain-tenants-production`?
+- [ ] Default tenant volume size: 1GB, or per-tier in `priv/brains/<id>/brain.md`?
+- [ ] Auto-stop policy: `min_machines_running = 0` (cheapest) or one warm (predictable cold-start)?
+- [ ] How does `gbrain-agent` reach a fresh VM? Bake into the runtime image, or have cloud-init download from a Fly-hosted URL?
+
+## Out of scope (other plans cover these)
+
+- Multi-region tenant routing — see `docs/tenants/topology.md`.
+- Tenant quota / abuse prevention — separate plan when we have abuse.
+- Incremental Gmail/Calendar OAuth consent — surfaces at ability setup, not provisioning.
+- Volume backup mechanics — flagged above; own plan when needed.
+- Image build pipeline (CI on `docker/gbrain-runtime/` changes) — own small PR.
