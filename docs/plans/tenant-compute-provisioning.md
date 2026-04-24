@@ -287,11 +287,15 @@ Three things must be in place at all times:
 1. **The list of every tenant VM is recoverable without the mothership.** Two redundant sources, either sufficient:
    - Our `tenants` table (via Postgres backup if mothership is gone).
    - The provider API directly (`flyctl machines list`, `hcloud server list`, `aws ec2 describe-instances`, etc. — every VM we own is queryable from the provider, no mothership involved).
-2. **Break-glass access into each VM exists from day one.** Two layers, used in order:
-   - **Primary: provider rescue mechanisms** (Fly's `ssh console`, AWS SSM Session Manager, Hetzner rescue mode, GCP serial console). No pre-baked credential needed; uses provider auth.
-   - **Backup: a single ops SSH key baked into cloud-init.** Public key added to `/root/.ssh/authorized_keys` at provision time. Private key lives in 1Password, never touches the mothership, never touches the deploy pipeline. **Used only for break-glass — never in normal operation.** This is the floor when provider auth is compromised or unreachable.
+2. **Break-glass access into each VM exists from day one.** Three layers, used in order, each with a different blast-radius profile:
 
-   Cloud-init must therefore include the ops SSH key — this is non-negotiable. Without it, we have no recovery path that doesn't depend on the mothership.
+   - **Primary: provider rescue mechanisms** (Fly's `ssh console`, AWS SSM Session Manager, Hetzner rescue mode, GCP serial console). No pre-baked credential needed; uses provider auth.
+   - **Per-tenant SSH keypair in the DB.** Mothership generates an ed25519 keypair at provision time. Public key goes into the tenant's cloud-init `authorized_keys`. Private key stored Cloak-encrypted in `tenants.ops_privkey_encrypted` (same pattern as `mcp_token_encrypted`). Used by the mothership for routine ops (LiveView terminal, scripted maintenance, audit-logged). **Blast radius if leaked: one tenant.** Requires mothership to be alive to decrypt.
+   - **Fleet break-glass keypair, never touches the mothership.** Single keypair per target (`staging`, `production`). Public key stored in `<target>.yml.enc` and baked into every tenant's cloud-init `authorized_keys` alongside the per-tenant key. Private key lives in 1Password (`gbrain-ops-fleet-break-glass-<target>`), never on a server, never in any deploy pipeline. **Used only when the mothership is gone or the per-tenant path doesn't work.** Blast radius if leaked: whole fleet.
+
+   Cloud-init must bake both pubkeys (per-tenant + fleet break-glass) — this is non-negotiable. Without the fleet key we have no recovery path that survives mothership compromise. Without per-tenant keys we have no audit attribution and a single leak compromises everything.
+
+   **Two independent compromises required to fully own the fleet** (mothership AND 1Password). That's the asymmetry the dual-key model buys.
 3. **A written runbook** at `docs/runbooks/break-glass-lost-fleet.md` (path that doesn't depend on the mothership being up). Captures the standard recovery actions:
    - WSS URL changed → SSH in, edit `/etc/gbrain-agent/config`, restart agent.
    - Agent binary broken → SSH in, redownload from a known-good URL, restart.
