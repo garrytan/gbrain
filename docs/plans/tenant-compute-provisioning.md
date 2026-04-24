@@ -156,6 +156,28 @@ Architecture rules (already in CLAUDE.md):
 15. **Second-provider adapter.** Only when Fly's capacity, price, or reliability is a real problem.
 16. **Documentation** for the agent + adapter in `docs/tenants/`.
 
+## The design is provider-agnostic by construction
+
+A consequence of the choices above (host agent owns Docker, phone-home WSS, destroy-and-recreate upgrades, agent-side volume snapshot): **the only Fly-specific code is `Adapters.Fly`** — one bounded module that knows the Fly Machines API for VM provisioning. Everything above the provisioning layer is provider-neutral.
+
+| Layer | Fly-specific? |
+|---|---|
+| `MachineAdapter` behaviour | no — generic contract |
+| `Adapters.Fly` (HTTP client for Fly Machines API) | yes — bounded, ~300 LOC |
+| `gbrain-agent` (Go binary, runs on host) | no — works on any Linux |
+| Control plane WSS + Phoenix.Channels | no — talks to agents, not Fly |
+| Upgrade mechanism (destroy + recreate + restore) | no — same on any provider with snapshot-able volumes |
+| Operator surface (LiveView, terminal sessions, presence) | no — sees agents, never Fly |
+
+This is intentional, not accidental. We deliberately route work through the agent rather than Fly's APIs (e.g., agent-side `exec` over WSS instead of Fly's `/exec`; agent-side volume snapshots to S3 instead of Fly's snapshot API) so the architecture stays portable. **Future readers: don't shortcut by reaching for Fly's APIs from outside `Adapters.Fly` — it'll lock us in.**
+
+What this unlocks now or later, with no architectural rework:
+
+- **Per-tenant provider choice** (compliance, cost, region, capacity).
+- **Multi-region** by adding regional adapter calls, not re-architecting.
+- **Provider escape valve** — adding `Adapters.Hetzner` or `Adapters.AWS` is bounded work, not a rewrite.
+- **"Bring your own compute" (BYOC)** — a customer runs the agent on their own hardware (`curl https://gbrain.com/install | sudo bash -s -- --token=…`), it dials home, becomes a managed tenant. Same runtime path; only the onboarding flow differs (we mint a `socket_token` *before* a VM exists, customer's install script claims the slot). Real product position for buyers with data-residency requirements (healthcare, finance, gov, big-data-center customers). Not on the roadmap, but the architecture deliberately preserves it — every Fly-specific shortcut taken outside `Adapters.Fly` would close this door.
+
 ## Open decisions
 
 - [ ] Confirm GCP YC credit amount ($200 vs $200K). If $200K, may shift provider math.
