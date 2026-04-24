@@ -5,6 +5,8 @@
 # Encrypted files (*.yml.enc) are committed; keys live locally + in Fly secrets.
 /config/credentials/*.key
 !/config/credentials/test.key
+# Per-env vault dumps — paste-into-1Password copies of Fly secrets.
+/config/credentials/*.vault.txt
 
 # The directory Mix will write compiled artifacts to.
 /_build/

@@ -29,19 +29,33 @@ defmodule GStack.MixProject do
     ]
   end
 
-  # Bundle the current env's encrypted credentials file into the release
-  # tarball. Only the file matching MIX_ENV ships — shipping dev/staging
-  # ciphertext in a prod artifact would widen the blast radius of any dev
-  # key leak.
+  # Bundle the non-dev encrypted credentials files into the release.
+  # Why every non-dev env: a single MIX_ENV=prod build deploys to either
+  # staging or production by setting `APP_ENV` at the target — runtime.exs
+  # picks the matching .yml.enc at boot. Without all candidate files in
+  # the artifact, the deploy target can't unlock its own secrets.
+  #
+  # Why exclude dev: the dev key + ciphertext are committed for
+  # local-machine convenience; they should never reach a production
+  # artifact, and shipping them would widen the blast radius of any dev
+  # key leak. Test creds are excluded for the same reason — they're
+  # fakes, but they're test-only.
   defp copy_credentials(release) do
-    env = to_string(Mix.env())
-    src = Path.join([File.cwd!(), "config/credentials", "#{env}.yml.enc"])
+    src_dir = Path.join(File.cwd!(), "config/credentials")
     dest_dir = Path.join(release.path, "config/credentials")
 
-    if File.exists?(src) do
-      File.mkdir_p!(dest_dir)
-      File.cp!(src, Path.join(dest_dir, "#{env}.yml.enc"))
-    end
+    File.mkdir_p!(dest_dir)
+
+    src_dir
+    |> Path.join("*.yml.enc")
+    |> Path.wildcard()
+    |> Enum.reject(fn path ->
+      basename = Path.basename(path)
+      basename in ~w(dev.yml.enc test.yml.enc)
+    end)
+    |> Enum.each(fn src ->
+      File.cp!(src, Path.join(dest_dir, Path.basename(src)))
+    end)
 
     release
   end
