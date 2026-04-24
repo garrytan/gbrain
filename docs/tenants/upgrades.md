@@ -2,7 +2,7 @@
 
 How tenant containers pick up new runtime image changes — a new `gbrain` binary, a new `openclaw` build, a new supervised process — without touching user data on the volume.
 
-For the tenant data model see [README.md](README.md). For the two-plane split see [../ARCHITECTURE.md](../ARCHITECTURE.md).
+For the tenant data model see [README.md](README.md). For the two-plane split see [../architecture.md](../architecture.md).
 
 ## One source of truth
 

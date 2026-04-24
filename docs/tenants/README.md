@@ -4,7 +4,7 @@ A **tenant** is one team's brain. Concretely: a row in the `tenants` table plus 
 
 Ownership: `tenants.team_id` points at the team that owns the brain. Team members (`team_members` join table) all share access. Billing attaches to the team. The old `tenants.user_id` (single-user ownership) is being replaced — see [../plans/group-think-pivot.md](../plans/group-think-pivot.md) and [../plans/data-model-cleanup.md](../plans/data-model-cleanup.md).
 
-For the high-level two-plane picture see [../ARCHITECTURE.md](../ARCHITECTURE.md). For how tenants pick up new runtime images see [upgrades.md](upgrades.md). For the multi-region target shape see [topology.md](topology.md). For the data model (pages, workflows, tools, git-as-substrate, sharing) see [pages.md](pages.md).
+For the high-level two-plane picture see [../architecture.md](../architecture.md). For how tenants pick up new runtime images see [upgrades.md](upgrades.md). For the multi-region target shape see [topology.md](topology.md). For the data model (pages, workflows, tools, git-as-substrate, sharing) see [pages.md](pages.md).
 
 ## The schema
 
@@ -22,7 +22,7 @@ For the high-level two-plane picture see [../ARCHITECTURE.md](../ARCHITECTURE.md
 
 | Field | Purpose |
 |-------|---------|
-| `ability` | String id of the `priv/abilities/<id>/` folder (e.g. `"people_notes"`). Says *what this brain does*. |
+| `ability` | String id of the `priv/abilities/<id>/` folder (e.g. `"people-notes"`). Says *what this brain does*. |
 | `plan_id` | Pricing tier. Drives machine size + included features. |
 | `region` | Where the tenant runs. Single-region at launch; field exists for portability. |
 | `gbrain_ref` | The `GBrain.current_version/0` string at the time this container was last provisioned or upgraded. Linchpin of the upgrade system — see [upgrades.md](upgrades.md). |

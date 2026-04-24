@@ -2,7 +2,7 @@
 
 **This is a destination, not the current system.** Today we run a single-region Phoenix app and spawn tenants as local Docker containers (dev) or Fly Machines (prod). Everything in this doc is about where we want to end up so we don't accidentally build things now that we'd have to rip out later.
 
-For the current system see [../ARCHITECTURE.md](../ARCHITECTURE.md). For the tenant model see [README.md](README.md).
+For the current system see [../architecture.md](../architecture.md). For the tenant model see [README.md](README.md).
 
 ## The destination
 

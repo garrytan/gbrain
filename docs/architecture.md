@@ -202,20 +202,28 @@ Single-region at launch but architected to move:
 ## Credentials
 
 App secrets (Stripe, Google OAuth, Anthropic, Cloak master key) live in
-`config/credentials/<env>.yml.enc` — a Rails-style encrypted YAML file
-committed to the repo. A 32-byte master key per env unlocks it:
+`config/credentials/<target>.yml.enc` — a Rails-style encrypted YAML file
+committed to the repo, one per credentials target (dev, test, staging,
+production). A 32-byte master key per target unlocks it:
 
-- **dev/test/staging:** key at `config/credentials/<env>.key` (gitignored,
-  shared out-of-band between teammates).
-- **prod:** key in `CREDENTIALS_KEY` env var (Fly secret).
+- **dev/test:** key at `config/credentials/<target>.key` (gitignored;
+  test.key is committed because the test ciphertext is fakes).
+- **staging/production (deployed):** key carried in `CREDENTIALS_KEY` Fly
+  secret as `"<target>:<base64key>"` (e.g. `staging:vw2av/…`). The
+  prefix names the file; the suffix is the master key. One env var
+  carries both pieces — they ship as one string and can't mismatch.
 
-`runtime.exs` decrypts the file at boot via `GStack.Credentials.load/1` and
-wires values into `config :gstack, ...`. `mix release` ships only the current
-`MIX_ENV`'s encrypted file — never dev ciphertext in a prod tarball.
+`runtime.exs` parses `CREDENTIALS_KEY` via `GStack.Credentials.parse_env_key/0`
+to determine which file to load (prefix wins; falls back to `Mix.env()`
+when the prefix is absent or the env var is unset), then decrypts via
+`GStack.Credentials.load/1`. `mix release` ships every non-dev/non-test
+encrypted file inside the image — the same SHA can deploy to either
+staging or production, with the prefix on the key picking which file
+gets unlocked.
 
-Editing: `mix credentials.edit ENV=<env>` decrypts to a tmp file, opens
+Editing: `mix credentials.edit ENV=<target>` decrypts to a tmp file, opens
 `$EDITOR` (nano, vim, code --wait), validates YAML on save, and atomically
-re-encrypts. Bootstrap a new env with `mix credentials.generate ENV=<env>`.
+re-encrypts. Bootstrap a new target with `mix credentials.generate ENV=<target>`.
 
 ## Layer rules
 

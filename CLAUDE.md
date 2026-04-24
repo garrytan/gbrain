@@ -76,9 +76,11 @@ priv/
 ## Docs
 
 - **[PLAN.md](PLAN.md)** — Full build plan, architecture decisions, phase order
-- **[docs/TESTING.md](docs/TESTING.md)** — Test strategy, contracts, when to write tests
-- **[docs/GIT.md](docs/GIT.md)** — Commit hygiene, Conventional Commits format, amend/revert policy
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — System design, modules, data flow
+- **[docs/testing.md](docs/testing.md)** — Test strategy, contracts, when to write tests
+- **[docs/git.md](docs/git.md)** — Commit hygiene, Conventional Commits format, amend/revert policy
+- **[docs/architecture.md](docs/architecture.md)** — System design, modules, data flow
+- **[docs/http.md](docs/http.md)** — URL slugs, resource naming, folder-name = id = slug pattern
+- **[docs/fly.md](docs/fly.md)** — Fly.io deploy flow, regions, secrets, sizing rule
 - **[docs/tenants/](docs/tenants/)** — Everything about tenants: data model + state machine ([README](docs/tenants/README.md)), upgrade machinery + volume safety ([upgrades.md](docs/tenants/upgrades.md)), multi-region target shape ([topology.md](docs/tenants/topology.md)), pages + git substrate + sharing ([pages.md](docs/tenants/pages.md)). Read the one you need for the task at hand.
 - **[docs/plans/](docs/plans/)** — Per-project scoping docs. One file per initiative, each describing what we're building, prerequisites, milestone breakdown with tests, open questions. Start here before building anything non-trivial — add a plan, get alignment, then execute.
 
@@ -95,7 +97,7 @@ These rules exist because they prevent real bugs. Each one is non-negotiable.
 
 ### Every feature needs tests — no exceptions
 
-Write a failing test first, then implement. Not optional. See [docs/TESTING.md](docs/TESTING.md).
+Write a failing test first, then implement. Not optional. See [docs/testing.md](docs/testing.md).
 
 If you're fixing a bug, write a test that reproduces it BEFORE writing the fix. Run the test, watch it fail, then fix the code, then watch it pass.
 
@@ -134,7 +136,11 @@ Don't add toggles for things that should just be on. Don't add config files for 
 
 ### Git hygiene — one commit, one logical change
 
-Every commit must be cleanly revertable: one feature, one fix, one refactor — never a mix. Use [Conventional Commits](https://www.conventionalcommits.org/) format (`type(scope): subject`). See [docs/GIT.md](docs/GIT.md).
+Every commit must be cleanly revertable: one feature, one fix, one refactor — never a mix. Use [Conventional Commits](https://www.conventionalcommits.org/) format (`type(scope): subject`). See [docs/git.md](docs/git.md).
+
+### URL slugs use kebab-case
+
+Everything that lands in a URL — folder names that become slugs, route segments, resource ids — uses `-`, not `_`. Folder name = id = URL slug: one string ties filesystem, primary key, and URL together. Elixir internals stay snake_case as usual. See [docs/http.md](docs/http.md).
 
 ### Migrations must be reversible — or explicitly marked irreversible
 
@@ -227,7 +233,7 @@ This project is set up with a deliberate stack of guardrails — compile-time ch
 - **Tests required** → enforced by the `test` job (all PRs run the full suite)
 - **Architecture boundaries** → enforced by `:boundary` during `mix compile`
 - **Migration reversibility** → enforced by `mix migrations.check`
-- **Git hygiene** → not automated; reviewed at PR time per [docs/GIT.md](docs/GIT.md)
+- **Git hygiene** → not automated; reviewed at PR time per [docs/git.md](docs/git.md)
 - **Code style** → non-blocking (credo + format autofix) so style nits don't stall real work
 
 ### When a guardrail fires

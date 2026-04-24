@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # First-party secret scanner. Runs over the diff (PR) or full tree (push).
 #
-# Hard gate per docs/GIT.md — a hit here fails CI. Designed to only catch
+# Hard gate per docs/git.md — a hit here fails CI. Designed to only catch
 # the obvious: provider-prefixed keys, AWS secrets, private-key headers.
 # False positives are reducible by adding a path or literal to the allowlist.
 #

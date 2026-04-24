@@ -22,7 +22,7 @@ env:
 
 jobs:
   # ────────────────────────────────────────────────────────────
-  # Hard gates — must pass. See docs/GIT.md for the policy:
+  # Hard gates — must pass. See docs/git.md for the policy:
   # only compile errors, failing tests, and leaked secrets block.
   # ────────────────────────────────────────────────────────────
 

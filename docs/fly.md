@@ -1,0 +1,219 @@
+# Fly.io deployment
+
+Where and how we deploy the control plane and tenant machines on Fly.
+This is the operational side — accounts, regions, sizing, secrets, deploy
+flow. The architectural destination (multi-region, read replicas, tenant
+routing) lives in [tenants/topology.md](tenants/topology.md).
+
+## Organization & access
+
+- **Org:** one Fly organization, attached to the Overton billing account.
+- **Members:** added with `@overton.xyz` emails only. One identity domain
+  for the Fly console, the billing email, and any SSO we layer on later.
+  Personal Gmail addresses don't get invited to the org.
+- **CLI:** every engineer runs `flyctl auth login` with their
+  `@overton.xyz` identity. No shared service accounts for day-to-day
+  work. CI gets its own deploy token (see [Secrets](#secrets)).
+
+When someone leaves the team, revoke their Fly org membership at the
+same time their Overton Google account is deactivated. One offboarding
+checklist, not two.
+
+## Apps
+
+Two classes of compute, deployed differently:
+
+| Class | Deploy model | Who owns it |
+|-------|-------------|-------------|
+| **Control plane** (this repo) | One Fly app per env: `gstack-staging`, `gstack-prod`. Deployed via `fly deploy`. | Us. |
+| **Tenant machines** (gbrain + OpenClaw container) | Provisioned on demand by the control plane via the Fly Machines API. One machine + one volume per tenant. Machine name = tenant slug. | The control plane manages them; engineers rarely touch one by hand. |
+
+The control plane's `GStack.Infra.MachineAdapter` is the one entry point
+that talks to the Machines API. Nothing else in the codebase pokes Fly
+directly — see the "Architecture boundaries" section of the root
+[CLAUDE.md](../CLAUDE.md).
+
+## Regions
+
+**Primary tenant region: ORD (Chicago).**
+
+The choice is deliberate:
+
+1. **Managed Postgres is available there.** Fly's new Managed Postgres
+   (the replacement for the deprecated self-hosted `fly pg` clusters)
+   is region-gated at launch. ORD is on the list.
+2. **Largest additional capacity.** Per Fly's infra team, ORD and DFW
+   are the two regions with the most headroom for new machines. Every
+   other region is varying degrees of constrained, which turns into
+   "no capacity, try again" errors at provisioning time.
+3. **DFW is our secondary.** Same capacity story, same Managed
+   Postgres availability. If ORD gets tight we lift tenants into DFW
+   without architecture changes; see [topology.md](tenants/topology.md)
+   for the multi-region destination.
+
+**The control plane also runs in ORD.** Co-locating the Phoenix app
+with Postgres keeps the critical path (web request → DB) on the same
+fabric; a cross-region control-plane deployment would need read
+replicas before it was worth doing, which we don't have yet.
+
+## Managed Postgres
+
+- **Provider:** Fly Managed Postgres (not the legacy self-hosted
+  `fly pg create` clusters, which are on a deprecation path).
+- **One cluster per env:** `gstack-staging-pg`, `gstack-prod-pg`.
+- **Region:** ORD for both.
+- **What it holds:** control-plane data only — users, teams, tenants
+  metadata, subscriptions, Oban jobs. **Not** tenant gbrain content.
+  Each tenant's own data lives on its Fly Volume, attached to its
+  tenant machine.
+
+Backups: Managed Postgres handles snapshots automatically. We still
+keep a plan for logical restores of the control plane; that lives in
+[tenants/README.md](tenants/README.md) alongside the tenant-volume
+restore playbook.
+
+## Instance sizing
+
+**The rule: staging and production use the same machine size. Only the
+instance count differs.**
+
+Why: staging is supposed to catch memory and performance issues before
+they hit prod. When staging is smaller than prod, "works on staging,
+OOMs on prod" becomes a recurring failure mode — you can't rehearse a
+regression you're not set up to see. Keeping CPU/memory identical
+means a staging load test, memory profile, or crash report transfers
+to prod behavior without a mental conversion factor.
+
+Sizes (current plan — revise as we learn):
+
+| App | Machine size | Why |
+|-----|--------------|-----|
+| Control plane (`gstack-*`) | `shared-cpu-2x` / 1GB | Phoenix web + Oban; not CPU-heavy; light memory. |
+| Tenant machine (per-tenant) | `performance-2x` / 8GB | gbrain + OpenClaw + headless browser. 8GB is the MVP working size; browser-heavy agents need the headroom. |
+| Managed Postgres | Smallest supported tier that meets throughput | Same tier across envs; bump both if we bump either. |
+
+Counts:
+
+| App | Staging | Prod |
+|-----|---------|------|
+| Control plane | 1 instance | 2+ instances (HA) |
+| Tenant machines | created ad hoc for test tenants | as provisioned by customers |
+
+**Concrete rule for PRs:** if a PR changes `vm_size` in `fly.toml` for
+one env, it must change it in both — or explain in the PR description
+why the envs are diverging on purpose. Don't scale staging down to save
+money; scale it down by running one instance instead of two.
+
+## Secrets
+
+Two flavors:
+
+1. **Encrypted credentials file** — Cloak key, Stripe, Google OAuth,
+   Anthropic API key. One encrypted file per *target* (staging,
+   production, …) lives at `config/credentials/<target>.yml.enc` in
+   the repo. The release ships every non-dev target file inside the
+   image; one Fly secret tells the running app which one to unlock and
+   how:
+
+   ```bash
+   fly secrets set \
+     CREDENTIALS_KEY="staging:$(cat config/credentials/staging.key)" \
+     --app gbrain-staging
+   ```
+
+   The `name:key` value carries both pieces — the prefix names the
+   file (`staging` → `staging.yml.enc`), the suffix is the master key.
+   They ship as one string so they can't mismatch.
+
+   For production, set `CREDENTIALS_KEY=production:<that-key>` on the
+   prod app. Same image SHA can deploy to either target — the prefix
+   on the key selects which file gets decrypted at boot.
+
+   See the README's [Credentials](../README.md#credentials) section
+   for the rotation playbook.
+
+2. **Runtime-only secrets** — never checked in, set directly via Fly:
+   - `DATABASE_URL` — Managed Postgres connection string
+   - `SECRET_KEY_BASE` — Phoenix session signing
+   - `PHX_HOST` — the canonical public hostname for the env
+   - `FLY_API_TOKEN` — so the control plane's `MachineAdapter` can
+     call the Machines API to provision tenants
+   - `DNS_CLUSTER_QUERY` — libcluster discovery query (when multi-node)
+
+Never put a runtime-only secret into the encrypted credentials file —
+they're meant for things like `FLY_API_TOKEN` that are infrastructure
+identity, not product identity. Keeping the split means a compromised
+CI runner loses CI's deploy scope, not customer-facing Stripe keys.
+
+## Deploy flow
+
+```bash
+# Staging — always first.
+fly deploy --config fly.staging.toml --app gstack-staging
+# Verify. Click around. Check Oban. Smoke the main flows.
+
+# Production.
+fly deploy --config fly.prod.toml --app gstack-prod
+```
+
+Rules:
+
+- **Staging always goes first.** No "quick hotfix straight to prod."
+  The hotfix is also a deploy; staging is where we prove it doesn't
+  make things worse.
+- **Migrations run as a release step.** Not as a manual `fly ssh
+  console` step. Once `fly.*.toml` exists, the `[deploy] release_command`
+  entry runs `Elixir.GStack.Release.migrate` before the new image
+  serves traffic.
+- **No `fly ssh console` for database mutations.** If it needs a
+  migration, it gets a migration. If it needs one-off Ecto code, it
+  gets a scripted mix task. Interactive console edits to prod are
+  how incidents start.
+
+## Scaling
+
+Add control-plane instances (same size, more of them):
+
+```bash
+fly scale count 3 --app gstack-prod
+```
+
+**Don't scale VM size between staging and prod.** `fly scale vm
+<size>` changes the machine type. See the [sizing rule](#instance-sizing).
+
+Tenant machines scale one-per-tenant and are not governed by the
+control plane's `fly scale` command — they're each a single Machine
+provisioned via the API. Capacity planning for tenants is "is ORD
+still taking new machines?" and we watch that proactively with the
+Fly infra team.
+
+## Cost model
+
+Rough monthly drivers:
+
+- **Control plane:** small fixed — a couple of vms + one Managed
+  Postgres cluster per env. Hundreds of dollars range.
+- **Tenant machines:** variable and dominant. Each paying team = one
+  running 8GB machine + one persistent volume. Tenant cost is
+  structurally per-customer and gets priced into the plan.
+- **Managed Postgres:** fixed per env, scales with DB tier.
+
+The business model passes tenant-machine cost through to the team
+that provisioned it (that's the whole point of the team-pays-for-a-
+brain packaging). Control-plane cost is company overhead.
+
+## What's not decided yet
+
+- **Exact Fly org name.** Picked and set before first deploy.
+- **Billing admin.** One named `@overton.xyz` account, not a
+  rotating ownership.
+- **When DFW activates.** Today ORD is where everything runs. DFW
+  comes online when (a) ORD capacity tightens, (b) we want a regional
+  failover test, or (c) we have a customer with a latency reason to
+  live there. Not before.
+- **Deploy-from-CI token scope.** CI will need a Fly deploy token; the
+  scope ("deploy this app, create machines for this other app") is an
+  open question until we wire it up.
+
+Decide each of these in a PR that updates this doc, not in a Slack
+thread that gets lost.

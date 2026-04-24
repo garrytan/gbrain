@@ -9,7 +9,7 @@
 # Principle: only deterministic, always-safe autofixes belong here.
 # Linters and type-checkers report findings elsewhere (CI/PR comments).
 #
-# See docs/GIT.md and CLAUDE.md for the broader guardrail tier model.
+# See docs/git.md and CLAUDE.md for the broader guardrail tier model.
 
 set -uo pipefail
 
