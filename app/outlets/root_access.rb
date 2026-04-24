@@ -3,7 +3,7 @@
 module Outlets::RootAccess
   include Outlets::Hosted
 
-  def host           = "rootaccess.com"
+  def host           = Rails.env.production? ? "root.ycombinator.com" : "root.ycstage.com"
   def site_name      = "Root Access"
   def tagline        = "TBD"
   def twitter_handle = "@rootaccess"
