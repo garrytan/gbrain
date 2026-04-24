@@ -131,7 +131,11 @@ class ResendBatchSender
     bounced = EmailEvent.currently_bounced_emails(addresses)
 
     emails.select do |email|
-      if email.body.blank?
+      # An email is sendable if it has either a frozen blocks snapshot
+      # (post-approval GenericEmailRun path — mailer reads these directly)
+      # OR a per-recipient body (legacy rows / other email types).
+      # Neither = nothing to render = fail fast.
+      if email.blocks.blank? && email.body.blank?
         email.update!(status: "failed", failed_stage: "generation",
                       error_message: "Cannot send: no email body")
         next false

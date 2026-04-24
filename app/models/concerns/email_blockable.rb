@@ -1,32 +1,58 @@
 # Validates and seeds the JSONB `blocks` column shared by EventEmailRun and
 # GenericEmailRun. Each block is a hash with a `type` key and per-type required
-# keys. Exactly one block of type "ai" is required per run.
+# keys. At most one ai block is allowed per run.
 #
 # Block shapes:
-#   ai      => id, type, instructions (string), [target_length]
-#   text    => id, type, content (string), [style: body|disclaimer|caption|signature]
-#   image   => id, type, blob_id OR image_url, [alt, max_width, align]
-#   cta     => id, type, label, url, [style: link|button]
-#   divider => id, type, [weight: thin|thick]
+#   greeting    => id, type, role=system, locked=true  (pinned first, renders "Hi {first_name},")
+#   unsubscribe => id, type, role=system, locked=true  (pinned last, renders unsubscribe footer)
+#   ai          => id, type, instructions (string), [target_length]
+#   text        => id, type, content (string), [style: body|disclaimer|caption|signature]
+#   image       => id, type, blob_id OR image_url, [alt, max_width, align]
+#   cta         => id, type, label, url, [style: link|button]
+#   divider     => id, type, [weight: thin|thick]
+#
+# Text/ai content supports inline markdown: **bold**, *italic*, and
+# [label](https://...) links. Everything else is HTML-escaped.
 module EmailBlockable
   extend ActiveSupport::Concern
 
-  BLOCK_TYPES = %w[ai text image cta divider].freeze
+  BLOCK_TYPES = %w[greeting unsubscribe ai text image cta divider].freeze
+  SYSTEM_BLOCK_TYPES = %w[greeting unsubscribe].freeze
   TEXT_STYLES = %w[body disclaimer caption signature].freeze
   CTA_STYLES = %w[link button].freeze
   ALIGNS = %w[left center right].freeze
   DIVIDER_WEIGHTS = %w[thin thick].freeze
 
+  # Returns a fresh greeting + unsubscribe system-block pair.
+  # The builder UI respects `locked: true` — these can't be dragged, deleted,
+  # or edited. Seeded on new runs and inserted by the approval service when
+  # a user_email is being snapshotted.
+  def self.system_blocks
+    [
+      { "id" => SecureRandom.uuid, "type" => "greeting", "role" => "system", "locked" => true },
+      { "id" => SecureRandom.uuid, "type" => "unsubscribe", "role" => "system", "locked" => true }
+    ]
+  end
+
   included do
     validate :exactly_one_ai_block
+    validate :at_most_one_of_each_system_block
     validate :block_shapes_valid
   end
 
+  # Event email types that are invite-shaped — the ones where seeding an
+  # RSVP CTA is a sensible default. Save-the-date is explicitly NOT here:
+  # EventEmailPromptBuilder tells the LLM "No RSVP button will be added"
+  # for pre-logistics hype. Waitlist has its own separate flow.
+  INVITE_EMAIL_TYPES = %w[initial_invite follow_up].freeze
+
   # Returns a seeded default block list for a parent record.
-  # Always: one ai block + one signature text block.
-  # If parent is an Event with an actblue_form_url, also append a tickets cta.
+  # Shape: greeting (system) + ai + signature text + (optional cta for
+  # invite-style event runs) + unsubscribe (system).
+  # Greeting and unsubscribe are pinned system blocks the builder can't
+  # edit or delete.
   def default_blocks_for(parent)
-    blocks = [
+    body_blocks = [
       {
         "id" => SecureRandom.uuid,
         "type" => "ai",
@@ -41,17 +67,36 @@ module EmailBlockable
       }
     ]
 
-    if parent.is_a?(Event) && parent.respond_to?(:actblue_form_url) && parent.actblue_form_url.present?
-      blocks << {
-        "id" => SecureRandom.uuid,
-        "type" => "cta",
-        "style" => "link",
-        "label" => "Tickets",
-        "url" => parent.actblue_form_url
-      }
+    # Only invite-style event runs get a default CTA seeded. Save-the-date
+    # and waitlist runs start without one — admin adds whatever they want.
+    seed_cta = parent.is_a?(Event) &&
+      respond_to?(:email_type) && INVITE_EMAIL_TYPES.include?(email_type.to_s)
+
+    if seed_cta
+      if parent.respond_to?(:actblue_form_url) && parent.actblue_form_url.present?
+        body_blocks << {
+          "id" => SecureRandom.uuid,
+          "type" => "cta",
+          "style" => "link",
+          "label" => "Tickets",
+          "url" => parent.actblue_form_url
+        }
+      else
+        # Free event invite — seed a per-recipient RSVP CTA. Resolved at
+        # send time by DynamicUrlResolver (not approval) so the signed
+        # token is always fresh.
+        body_blocks << {
+          "id" => SecureRandom.uuid,
+          "type" => "cta",
+          "style" => "button",
+          "label" => "RSVP Now",
+          "dynamic_url" => "rsvp"
+        }
+      end
     end
 
-    blocks
+    system = EmailBlockable.system_blocks
+    [system[0]] + body_blocks + [system[1]]
   end
 
   # Returns the instructions string from the run's single ai block. Falls back
@@ -121,16 +166,29 @@ module EmailBlockable
     email_ids.size
   end
 
-  # Shared approve_all! — flips all generated user_emails to "approved" and
-  # syncs the run's approved_count counter.
+  # Shared approve_all! — flips all generated user_emails to "approved",
+  # snapshots run.blocks → user_email.blocks for each (see
+  # EmailRunApprovalService), and syncs the run's approved_count counter.
   def approve_all!
-    approved = user_emails.where(status: "generated")
-                          .update_all(status: "approved", approved_at: Time.current)
+    approved = 0
+    user_emails.where(status: "generated").find_each do |ue|
+      approved += 1 if EmailRunApprovalService.new(ue).approve!
+    end
     update!(approved_count: user_emails.where(status: "approved").count)
     { approved: approved, total_approved: reload.approved_count }
   end
 
   private
+
+  def at_most_one_of_each_system_block
+    return if blocks.blank?
+    SYSTEM_BLOCK_TYPES.each do |type|
+      count = Array(blocks).count { |b| b.is_a?(Hash) && b["type"] == type }
+      if count > 1
+        errors.add(:blocks, "must contain at most one #{type} block (found #{count})")
+      end
+    end
+  end
 
   def exactly_one_ai_block
     return if blocks.blank?
@@ -190,10 +248,23 @@ module EmailBlockable
     end
   end
 
+  CTA_DYNAMIC_URLS = %w[rsvp].freeze
+
   def validate_cta_block(block, idx)
     errors.add(:blocks, "cta block #{idx} missing id") if block["id"].blank?
     errors.add(:blocks, "cta block #{idx} missing label") if block["label"].blank?
-    errors.add(:blocks, "cta block #{idx} missing url") if block["url"].blank?
+
+    has_url = block["url"].present?
+    has_dynamic = block["dynamic_url"].present?
+    if has_url && has_dynamic
+      errors.add(:blocks, "cta block #{idx} cannot have both url and dynamic_url")
+    elsif !has_url && !has_dynamic
+      errors.add(:blocks, "cta block #{idx} missing url or dynamic_url")
+    end
+    if has_dynamic && !CTA_DYNAMIC_URLS.include?(block["dynamic_url"])
+      errors.add(:blocks, "cta block #{idx} invalid dynamic_url: #{block['dynamic_url']}")
+    end
+
     if block["style"].present? && !CTA_STYLES.include?(block["style"])
       errors.add(:blocks, "cta block #{idx} invalid style: #{block['style']}")
     end
@@ -204,5 +275,13 @@ module EmailBlockable
     if block["weight"].present? && !DIVIDER_WEIGHTS.include?(block["weight"])
       errors.add(:blocks, "divider block #{idx} invalid weight: #{block['weight']}")
     end
+  end
+
+  def validate_greeting_block(block, idx)
+    errors.add(:blocks, "greeting block #{idx} missing id") if block["id"].blank?
+  end
+
+  def validate_unsubscribe_block(block, idx)
+    errors.add(:blocks, "unsubscribe block #{idx} missing id") if block["id"].blank?
   end
 end

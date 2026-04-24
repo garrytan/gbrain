@@ -5,7 +5,8 @@
 <%= EmailBlockRenderer.new(
       blocks: @blocks || @run.blocks,
       ai_body: @body,
-      first_name: @user.first_name
+      first_name: @user.first_name,
+      unsubscribe_url: @unsubscribe_url
     ).render[:html].html_safe %>
 </body>
 </html>

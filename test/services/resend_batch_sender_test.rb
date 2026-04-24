@@ -81,6 +81,62 @@ class ResendBatchSenderTest < ActiveSupport::TestCase
     assert_equal 0, results[:sent]
   end
 
+  # ─── Frozen-blocks sendability (GenericEmailRun post-consolidation) ────
+
+  test "sends GenericEmailRun email with frozen blocks even when body is blank" do
+    # Post-approval snapshot: user_email.blocks is populated, generated_body
+    # is blank (static run). The guard must not treat blank body as failure.
+    run = GenericEmailRun.create!(
+      name: "Static",
+      email_type: "initial_invite",
+      status: "ready_for_review",
+      blocks: [{ "id" => "t", "type" => "text", "style" => "body", "content" => "body" }]
+    )
+    frozen = UserEmail.create!(
+      user: @user,
+      generic_email_run: run,
+      email_type: "generic",
+      status: "approved",
+      approved_at: Time.current,
+      generated_subject: "Static",
+      generated_body: "",
+      blocks: [
+        { "id" => "g", "type" => "greeting", "role" => "system" },
+        { "id" => "t", "type" => "text", "style" => "body", "content" => "body" },
+        { "id" => "u", "type" => "unsubscribe", "role" => "system" }
+      ],
+      user_context: {},
+      post_data: {}
+    )
+
+    stub_mailer_and_batch([frozen], { data: [{ id: "re_ok" }], errors: [] })
+    mailer = ->(e) { Mail::Message.new(to: @user.email_address, subject: e.subject) }
+    results = @sender.send_batch!([frozen], mailer_method: mailer)
+
+    assert_equal 1, results[:sent]
+    frozen.reload
+    assert_equal "sent", frozen.status
+  end
+
+  test "fails send when both frozen blocks and body are absent" do
+    run = GenericEmailRun.create!(
+      name: "Empty", email_type: "initial_invite", status: "ready_for_review", blocks: []
+    )
+    empty = UserEmail.create!(
+      user: @user, generic_email_run: run, email_type: "generic",
+      status: "approved", approved_at: Time.current,
+      generated_subject: "Empty", generated_body: "",
+      blocks: nil, user_context: {}, post_data: {}
+    )
+
+    mailer = ->(e) { Mail::Message.new(to: @user.email_address, subject: e.subject) }
+    results = @sender.send_batch!([empty], mailer_method: mailer)
+
+    empty.reload
+    assert_equal "failed", empty.status
+    assert_equal "Cannot send: no email body", empty.error_message
+  end
+
   # ─── Permissive partial failure ────────────────────────────────
 
   test "handles partial failure in permissive mode" do

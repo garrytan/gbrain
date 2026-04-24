@@ -3,10 +3,12 @@
 # with email_type "generic" and generic_email_run_id set, flips the run
 # to `generating`, and fans out per-recipient GenericEmailGenerationJobs.
 #
-# For event-typed runs (save_the_date / you_should_meet / waitlist_invite)
-# the resolver dispatches on email_type and applies use_static pre-tagging
-# via static_user_context — same behavior the legacy EventEmailGenerationService
-# had pre-consolidation.
+# Every recipient of an AI-block run goes through the LLM — there's no
+# opt-out branch. Thin profiles still get a personalized paragraph; the
+# prompt has enough event context to produce something reasonable even
+# when the user's profile is sparse. (The old use_static opt-out branch
+# was removed in v1.31.5.2 — admins couldn't see or control it, and
+# output was inconsistent across recipients within the same run.)
 #
 # Raises EmptyAudienceError when the resolver returns zero recipients, and
 # InvalidStateError when the run is not in a state that can be (re)generated.
@@ -17,9 +19,6 @@ class EmailRunGenerationService
   class EmptyAudienceError < Error; end
   class InvalidStateError < Error; end
   class EventNotReadyError < Error; end
-
-  # Save-the-date personalization needs essay data — see static_user_context.
-  ESSAY_FIELDS = %i[grew_up civic_anger_story most_broken influential_leader civic_issues].freeze
 
   # Invite-style emails require the event have a confirmed time + venue
   # before they can go out. Waitlist + save-the-date are exempt — those
@@ -101,7 +100,7 @@ class EmailRunGenerationService
         email_type: user_email_type,
         status: "pending",
         membership_status: user.membership&.status || "none",
-        user_context: static_user_context(user),
+        user_context: {},
         post_data: {},
         reply_token: reply_tokens[idx],
         created_at: now,
@@ -109,25 +108,6 @@ class EmailRunGenerationService
       }
       base.merge(runnable_fk(user))
     end
-  end
-
-  # Pre-tag user_emails that should skip the LLM. Mirrors the legacy
-  # EventEmailGenerationService logic: waitlist_invite is always static
-  # (no LLM personalization), and save_the_date thin profiles (no
-  # membership row OR draft membership without essays) skip the LLM
-  # because there's nothing to personalize against.
-  def static_user_context(user)
-    return {} unless event_typed_run?
-
-    return { "use_static" => true } if @runnable.email_type == "waitlist_invite"
-    return {} unless @runnable.email_type == "save_the_date"
-
-    membership = user.membership
-    return { "use_static" => true } if membership.nil?
-    return {} if membership.status.in?(%w[active approved applied])
-
-    has_essays = ESSAY_FIELDS.any? { |f| membership.send(f).present? }
-    has_essays ? {} : { "use_static" => true }
   end
 
   def event_typed_run?

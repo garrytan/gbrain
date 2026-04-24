@@ -31,15 +31,6 @@ class GenericEmailWriterService
       return store_static_result
     end
 
-    # Pre-tagged thin profile — skip LLM. EmailRunGenerationService tags
-    # waitlist_invite recipients and save_the_date thin profiles
-    # (no membership / draft without essays) with use_static so we don't
-    # waste tokens trying to personalize against empty context. Mirrors
-    # the legacy EventEmailWriterService behavior.
-    if @user_email.user_context&.dig("use_static")
-      return store_static_result
-    end
-
     context = build_context
     if context.nil?
       @user_email.update!(status: "skipped")
@@ -96,10 +87,13 @@ class GenericEmailWriterService
   end
 
   def store_static_result
+    # Static runs don't produce a per-recipient body — the email body lives
+    # entirely on run.blocks. The approval service snapshots those blocks
+    # onto user_email.blocks; generated_body stays blank intentionally.
     @user_email.update!(
       status: "generated",
       generated_subject: static_subject,
-      generated_body: static_fallback_body,
+      generated_body: "",
       personal_references: {},
       generated_at: Time.current
     )
@@ -112,36 +106,6 @@ class GenericEmailWriterService
     return @run.name if @run.name.present?
     return @run.event.name if @run.event
     "A note from Garry's List"
-  end
-
-  # Body for use_static recipients (waitlist_invite always; save_the_date
-  # thin profiles). Generates plain copy so the renderer has something real
-  # to substitute into the AI block — without this the email body is blank
-  # except for the CTAs (RSVP/Apply/Waitlist) injected by GenericEmailMailer.
-  def static_fallback_body
-    return "" unless @run.event && @user
-
-    first_name = @user.first_name || "there"
-    case @run.email_type
-    when "waitlist_invite"
-      <<~BODY.strip
-        Hi #{first_name},
-
-        I wanted to let you know about #{@run.event.name}. Tap below to add yourself to the waitlist — we'll reach out if a spot opens up.
-      BODY
-    when "save_the_date"
-      <<~BODY.strip
-        Hi #{first_name},
-
-        Saving the date for #{@run.event.name}. More details to come — wanted to make sure you had it on your calendar.
-      BODY
-    else
-      <<~BODY.strip
-        Hi #{first_name},
-
-        Quick note about #{@run.event.name}.
-      BODY
-    end
   end
 
   # Finds the recipient's EventMeetingGroup for you_should_meet emails. Same

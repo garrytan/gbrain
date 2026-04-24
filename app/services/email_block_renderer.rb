@@ -1,41 +1,58 @@
 # Renders an EmailBlockable run's `blocks` to HTML and plain text.
-# Substitutes the LLM-generated `ai_body` into the (optional) ai block and
-# emits the rest of the blocks in declared order. When no ai block exists
-# the run is a fully static send — we prepend the "Hi {first_name}," greeting
-# as its own opening paragraph so the email still reads personally.
+#
+# Blocks are rendered in declared order. The `greeting` and `unsubscribe`
+# blocks are pinned system blocks seeded at run creation (see
+# EmailBlockable#seed_system_blocks) — they render the personalized "Hi
+# {first_name}," opener and the unsubscribe footer.
+#
+# Text bodies support inline markdown: **bold**, *italic*, and
+# [label](https://...) links. Everything else is HTML-escaped.
 #
 # Returns: { html:, text: }
-#
 # HTML output is fragment-only (no <html>/<body>) — the mailer layout owns those.
 class EmailBlockRenderer
-  def initialize(blocks:, ai_body:, first_name:, parent: nil)
+  ALIGNS = %w[left center right].freeze
+
+  def initialize(blocks:, ai_body: "", first_name: nil, unsubscribe_url: nil, parent: nil)
     @blocks = Array(blocks)
     @ai_body = ai_body.to_s
     @first_name = first_name.to_s.presence || "there"
+    @unsubscribe_url = unsubscribe_url.to_s
     @parent = parent
   end
 
   def render
+    blocks = normalize_system_blocks(@blocks)
+
     html_parts = []
     text_parts = []
 
-    # Static runs (no AI block) still need the personalized greeting so the
-    # email doesn't open abruptly with the first Text/CTA/Image block.
-    unless @blocks.any? { |b| b["type"] == "ai" }
-      html_parts << %(<p style="margin: 0 0 16px;">Hi #{ERB::Util.html_escape(@first_name)},</p>)
-      text_parts << "Hi #{@first_name},\n"
-    end
-
-    @blocks.each do |block|
+    blocks.each do |block|
       rendered = render_block(block)
       html_parts << rendered[:html]
       text_parts << rendered[:text]
     end
 
     {
-      html: html_parts.compact.join("\n"),
-      text: text_parts.compact.join("\n")
+      html: html_parts.compact.reject(&:empty?).join("\n"),
+      text: text_parts.compact.reject(&:empty?).join("\n")
     }
+  end
+
+  # Auto-prepends a greeting block and auto-appends an unsubscribe block
+  # when the caller didn't supply them. This preserves rendering for
+  # pre-existing runs (whose blocks predate the system-block design) while
+  # letting new runs include explicit greeting/unsubscribe blocks wherever
+  # the approval snapshot puts them.
+  def normalize_system_blocks(blocks)
+    result = blocks.dup
+    unless result.any? { |b| b["type"] == "greeting" }
+      result.unshift({ "type" => "greeting", "role" => "system", "locked" => true })
+    end
+    unless result.any? { |b| b["type"] == "unsubscribe" }
+      result.push({ "type" => "unsubscribe", "role" => "system", "locked" => true })
+    end
+    result
   end
 
   # Renders a single block in isolation. Used by the live builder preview so
@@ -51,26 +68,45 @@ class EmailBlockRenderer
 
   private
 
-  # ── ai ───────────────────────────────────────────────────
-  def render_ai_html(_block)
-    greeting = %(<p style="margin: 0 0 16px;">Hi #{ERB::Util.html_escape(@first_name)},</p>)
-    # Skip the body paragraph entirely when ai_body is blank — otherwise we'd
-    # emit <p></p> in the sent email, which looks like a bug to recipients
-    # and hides LLM-failure paths behind a silently half-empty layout.
-    return greeting if @ai_body.blank?
+  # ── greeting (system block) ──────────────────────────────
+  def render_greeting_html(_block)
+    %(<p style="margin: 0 0 16px;">Hi #{ERB::Util.html_escape(@first_name)},</p>)
+  end
 
-    body_html = ERB::Util.html_escape(@ai_body).gsub("\n", "<br>\n")
-    [greeting, %(<p style="margin: 0 0 16px;">#{body_html}</p>)].join("\n")
+  def render_greeting_text(_block)
+    "Hi #{@first_name},\n"
+  end
+
+  # ── unsubscribe (system block) ───────────────────────────
+  def render_unsubscribe_html(_block)
+    return "" if @unsubscribe_url.blank?
+    url = ERB::Util.html_escape(@unsubscribe_url)
+    %(<p style="font-size: 11px; color: #a0a0a0; margin-top: 24px;"><a href="#{url}" style="color: #4A90D9; text-decoration: underline;">Unsubscribe from this email</a></p>)
+  end
+
+  def render_unsubscribe_text(_block)
+    return "" if @unsubscribe_url.blank?
+    "\nTo unsubscribe: #{@unsubscribe_url}\n"
+  end
+
+  # ── ai ───────────────────────────────────────────────────
+  # AI blocks only render when the renderer was given a non-blank ai_body.
+  # Post-approval snapshots never contain AI blocks — the approval service
+  # replaces them with a text block containing the LLM output.
+  def render_ai_html(_block)
+    return "" if @ai_body.blank?
+    body_html = apply_inline_markdown(ERB::Util.html_escape(@ai_body)).gsub("\n", "<br>\n")
+    %(<p style="margin: 0 0 16px;">#{body_html}</p>)
   end
 
   def render_ai_text(_block)
-    return "Hi #{@first_name},\n" if @ai_body.blank?
-    "Hi #{@first_name},\n\n#{@ai_body}\n"
+    return "" if @ai_body.blank?
+    "#{@ai_body}\n"
   end
 
   # ── text ─────────────────────────────────────────────────
   def render_text_html(block)
-    content = ERB::Util.html_escape(block["content"].to_s).gsub("\n", "<br>\n")
+    content = apply_inline_markdown(ERB::Util.html_escape(block["content"].to_s)).gsub("\n", "<br>\n")
     style = block["style"].presence || "body"
     case style
     when "disclaimer"
@@ -85,7 +121,7 @@ class EmailBlockRenderer
   end
 
   def render_text_text(block)
-    "#{block['content']}\n"
+    "#{strip_inline_markdown(block['content'].to_s)}\n"
   end
 
   # ── image ────────────────────────────────────────────────
@@ -104,8 +140,6 @@ class EmailBlockRenderer
     "[#{block['alt']}]\n"
   end
 
-  ALIGNS = %w[left center right].freeze
-
   def resolve_image_src(block)
     return block["image_url"] if block["image_url"].present?
     return nil if block["blob_id"].blank?
@@ -123,8 +157,6 @@ class EmailBlockRenderer
     url_opts[:protocol] = opts[:protocol] if opts[:protocol]
     Rails.application.routes.url_helpers.rails_blob_url(blob, **url_opts)
   rescue StandardError => e
-    # Log before swallowing — a silently broken image in sent email is
-    # otherwise invisible in production.
     Rails.logger.warn("[EmailBlockRenderer] image resolve failed for block #{block['id']}: #{e.class}: #{e.message}")
     nil
   end
@@ -156,5 +188,36 @@ class EmailBlockRenderer
 
   def render_divider_text(_block)
     "\n---\n"
+  end
+
+  # ── inline markdown ──────────────────────────────────────
+  # Input is already HTML-escaped (so no XSS risk from user content).
+  # The escaping turns `<` into `&lt;` which won't match our pattern
+  # characters, so we can safely regex-substitute **bold** / *italic* /
+  # [label](https://…) without re-parsing the escaped HTML.
+  #
+  # Links are restricted to http(s) URIs to prevent `javascript:` smuggling.
+  # Link URL pattern: allows ONE level of balanced parens in the URL so
+  # that wikipedia-style links like https://en.wikipedia.org/wiki/Foo_(bar)
+  # round-trip correctly. Disallows whitespace. http(s) only — `javascript:`
+  # and other schemes are not matched and therefore won't be linkified.
+  LINK_URL_PATTERN = %r{https?://(?:[^\s()]+|\([^\s()]*\))+}.freeze
+  LINK_PATTERN = /\[([^\]]+)\]\((#{LINK_URL_PATTERN.source})\)/.freeze
+
+  def apply_inline_markdown(escaped_text)
+    escaped_text
+      .gsub(/\*\*(.+?)\*\*/m, '<strong>\1</strong>')
+      .gsub(/(?<![\*\w])\*(?!\*)([^\*\n]+?)\*(?!\*)/, '<em>\1</em>')
+      .gsub(LINK_PATTERN,
+            '<a href="\2" style="color: #b45309; text-decoration: underline;">\1</a>')
+  end
+
+  # Strips inline markdown for plain-text output. Bold/italic markers
+  # are dropped; links become "label (url)".
+  def strip_inline_markdown(text)
+    text
+      .gsub(/\*\*(.+?)\*\*/m, '\1')
+      .gsub(/(?<![\*\w])\*(?!\*)([^\*\n]+?)\*(?!\*)/, '\1')
+      .gsub(LINK_PATTERN, '\1 (\2)')
   end
 end

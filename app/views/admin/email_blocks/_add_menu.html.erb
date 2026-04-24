@@ -1,15 +1,46 @@
 <%# Pill row for adding new blocks. AI is pre-seeded; not addable here.
     Image uses a file-picker form so the block is created with a blob already
-    attached (image blocks require blob_id or image_url to save). %>
+    attached (image blocks require blob_id or image_url to save).
+    CTA expands into three shortcuts (RSVP per-recipient, Apply Membership
+    static, Custom with blank label+URL for ActBlue / external / anything). %>
 <div class="email-builder__add-menu">
-  <% [["text", "+ Text"], ["cta", "+ CTA"], ["divider", "+ Divider"]].each do |type, label| %>
-    <%= button_to label,
-          admin_email_blocks_path(runnable_type: runnable.class.name, runnable_id: runnable.id),
-          method: :post,
-          params: { block_type: type },
-          form: { data: { turbo_stream: true } },
-          class: "email-builder__add-pill" %>
-  <% end %>
+  <%= button_to "+ Text",
+        admin_email_blocks_path(runnable_type: runnable.class.name, runnable_id: runnable.id),
+        method: :post,
+        params: { block_type: "text" },
+        form: { data: { turbo_stream: true } },
+        class: "email-builder__add-pill" %>
+
+  <%= button_to "+ Non-ActBlue RSVP CTA",
+        admin_email_blocks_path(runnable_type: runnable.class.name, runnable_id: runnable.id),
+        method: :post,
+        params: { block_type: "cta", cta_kind: "rsvp" },
+        form: { data: { turbo_stream: true } },
+        class: "email-builder__add-pill",
+        title: "Per-recipient RSVP token — recipient lands logged in, ready to RSVP in one click" %>
+
+  <%= button_to "+ Apply Membership CTA",
+        admin_email_blocks_path(runnable_type: runnable.class.name, runnable_id: runnable.id),
+        method: :post,
+        params: { block_type: "cta", cta_kind: "apply" },
+        form: { data: { turbo_stream: true } },
+        class: "email-builder__add-pill",
+        title: "Link to the apply page" %>
+
+  <%= button_to "+ Custom CTA",
+        admin_email_blocks_path(runnable_type: runnable.class.name, runnable_id: runnable.id),
+        method: :post,
+        params: { block_type: "cta", cta_kind: "custom" },
+        form: { data: { turbo_stream: true } },
+        class: "email-builder__add-pill",
+        title: "Any URL — ActBlue, external link, anything" %>
+
+  <%= button_to "+ Divider",
+        admin_email_blocks_path(runnable_type: runnable.class.name, runnable_id: runnable.id),
+        method: :post,
+        params: { block_type: "divider" },
+        form: { data: { turbo_stream: true } },
+        class: "email-builder__add-pill" %>
 
   <%= form_with url: admin_email_blocks_path(runnable_type: runnable.class.name, runnable_id: runnable.id),
                 method: :post,

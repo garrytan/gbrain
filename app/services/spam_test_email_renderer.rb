@@ -27,8 +27,11 @@ class SpamTestEmailRenderer
         raise ArgumentError, "Unknown spam test email type: #{email_type}"
       end
 
+      # Static GenericEmailRun sends have a blank generated_body by design —
+      # their body lives on user_email.blocks (post-approval snapshot).
+      # Filtering on generated_body would exclude those legitimate sends;
+      # status = "sent" is the correctness signal.
       UserEmail.where(email_type: email_type, status: "sent")
-               .where.not(generated_body: [nil, ""])
                .order(created_at: :desc)
                .first! # raises ActiveRecord::RecordNotFound
     end

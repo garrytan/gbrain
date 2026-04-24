@@ -1,41 +1,58 @@
 <%# Single block row. Compact tile with type-specific inline edit fields.
     Locals: runnable, block %>
+<% is_system = EmailBlockable::SYSTEM_BLOCK_TYPES.include?(block["type"]) %>
 <li data-block-id="<%= block["id"] %>"
-    class="email-builder__block email-builder__block--<%= block["type"] %>"
+    class="email-builder__block email-builder__block--<%= block["type"] %><%= ' email-builder__block--system' if is_system %>"
     tabindex="0"
-    aria-label="<%= block['type'].titleize %> block"
-    style="padding: 8px 12px;">
+    aria-label="<%= block['type'].titleize %> block<%= ' (pinned)' if is_system %>"
+    style="padding: 8px 12px;<%= ' opacity: 0.7;' if is_system %>">
   <div class="email-builder__block-actions" style="display: flex; align-items: center; gap: 4px; margin-bottom: 6px;">
-    <button type="button"
-            class="email-builder__icon-btn"
-            aria-label="Reorder block: drag or use arrow keys"
-            title="Drag to reorder"
-            style="font-size: 14px; padding: 2px 4px;">⠿</button>
-    <button type="button"
-            class="email-builder__icon-btn"
-            aria-label="Move block up"
-            data-action="block-reorder#moveUp"
-            style="font-size: 14px; padding: 2px 4px;">↑</button>
-    <button type="button"
-            class="email-builder__icon-btn"
-            aria-label="Move block down"
-            data-action="block-reorder#moveDown"
-            style="font-size: 14px; padding: 2px 4px;">↓</button>
-    <span style="flex: 1; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills); padding-left: 6px;">
-      <%= block["type"] %>
-    </span>
-    <%# All block types (including AI) are deletable — removing the AI block
-        turns the run into a fully static send with no LLM calls. %>
-    <%= button_to "✕",
-          admin_email_block_path(runnable_type: runnable.class.name, runnable_id: runnable.id, id: block["id"]),
-          method: :delete,
-          form: { data: { turbo_stream: true }, style: "margin: 0;" },
-          class: "email-builder__icon-btn",
-          aria: { label: "Delete block" },
-          data: { confirm: "Delete this block?" },
-          style: "font-size: 14px; padding: 2px 6px;" %>
+    <% if is_system %>
+      <span style="flex: 1; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills); padding-left: 6px;">
+        🔒 <%= block["type"] %> (pinned)
+      </span>
+    <% else %>
+      <button type="button"
+              class="email-builder__icon-btn"
+              aria-label="Reorder block: drag or use arrow keys"
+              title="Drag to reorder"
+              style="font-size: 14px; padding: 2px 4px;">⠿</button>
+      <button type="button"
+              class="email-builder__icon-btn"
+              aria-label="Move block up"
+              data-action="block-reorder#moveUp"
+              style="font-size: 14px; padding: 2px 4px;">↑</button>
+      <button type="button"
+              class="email-builder__icon-btn"
+              aria-label="Move block down"
+              data-action="block-reorder#moveDown"
+              style="font-size: 14px; padding: 2px 4px;">↓</button>
+      <span style="flex: 1; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills); padding-left: 6px;">
+        <%= block["type"] %>
+      </span>
+      <%# AI blocks ARE deletable — removing the AI block turns the run into
+          a fully static send with no LLM calls. Greeting / unsubscribe are
+          pinned system blocks and handled in the is_system branch. %>
+      <%= button_to "✕",
+            admin_email_block_path(runnable_type: runnable.class.name, runnable_id: runnable.id, id: block["id"]),
+            method: :delete,
+            form: { data: { turbo_stream: true }, style: "margin: 0;" },
+            class: "email-builder__icon-btn",
+            aria: { label: "Delete block" },
+            data: { confirm: "Delete this block?" },
+            style: "font-size: 14px; padding: 2px 6px;" %>
+    <% end %>
   </div>
 
+  <% if is_system %>
+    <p style="font-size: 12px; color: var(--color-hills); margin: 0; padding-left: 6px;">
+      <% if block["type"] == "greeting" %>
+        Personalized <em>"Hi {first name},"</em> — generated per recipient at send time.
+      <% else %>
+        Unsubscribe footer — link generated per recipient at send time.
+      <% end %>
+    </p>
+  <% else %>
   <%= form_with url: admin_email_block_path(runnable_type: runnable.class.name, runnable_id: runnable.id, id: block["id"]),
                 method: :patch,
                 local: false,
@@ -123,14 +140,27 @@
       </div>
 
     <% when "cta" %>
+      <% is_dynamic = block["dynamic_url"].present? %>
       <div style="display: flex; gap: 6px; margin-bottom: 4px;">
         <input id="block_<%= block['id'] %>_label" type="text" name="label" value="<%= block['label'] %>" placeholder="Button label"
                class="email-builder__field" style="flex: 0 0 120px; font-size: 12px; padding: 2px 4px;"
                data-controller="form-auto-submit" data-action="blur->form-auto-submit#submit">
-        <input id="block_<%= block['id'] %>_url" type="url" name="url" value="<%= block['url'] %>" placeholder="https://..."
-               class="email-builder__field" style="flex: 1; font-size: 12px; padding: 2px 4px;"
-               data-controller="form-auto-submit" data-action="blur->form-auto-submit#submit">
+        <% if is_dynamic %>
+          <input type="text" value="[per-recipient <%= block['dynamic_url'] %> URL]"
+                 class="email-builder__field" style="flex: 1; font-size: 12px; padding: 2px 4px; background: var(--color-fog); color: var(--color-hills);"
+                 disabled readonly
+                 title="Resolved at approval time — one URL per recipient.">
+        <% else %>
+          <input id="block_<%= block['id'] %>_url" type="url" name="url" value="<%= block['url'] %>" placeholder="https://..."
+                 class="email-builder__field" style="flex: 1; font-size: 12px; padding: 2px 4px;"
+                 data-controller="form-auto-submit" data-action="blur->form-auto-submit#submit">
+        <% end %>
       </div>
+      <% if is_dynamic && block["dynamic_url"] == "rsvp" %>
+        <p style="font-size: 11px; color: var(--color-hills); margin: 4px 0 6px; line-height: 1.4; padding: 6px 8px; background: var(--color-fog); border-left: 2px solid var(--color-bridge);">
+          ℹ Each recipient gets their own signed link. Clicking it logs them in and drops them straight on the RSVP page — one click to RSVP.
+        </p>
+      <% end %>
       <div style="display: flex; align-items: center; gap: 8px;">
         <label class="email-builder__label" style="margin: 0; font-size: 10px;" for="block_<%= block['id'] %>_style">Style</label>
         <select id="block_<%= block['id'] %>_style" name="style" class="email-builder__field" style="font-size: 12px; padding: 2px 4px; flex: 1;" data-controller="form-auto-submit" data-action="change->form-auto-submit#submit">
@@ -150,5 +180,6 @@
         </select>
       </div>
     <% end %>
+  <% end %>
   <% end %>
 </li>

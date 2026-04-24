@@ -15,6 +15,12 @@ class Admin::EmailBlocksController < Admin::BaseController
     unless EmailBlockable::BLOCK_TYPES.include?(block_type)
       return render_error("Unknown block type: #{block_type}")
     end
+    if EmailBlockable::SYSTEM_BLOCK_TYPES.include?(block_type)
+      # Greeting and unsubscribe are pinned system blocks — seeded at run
+      # creation, not addable via the builder. Reject so a crafted POST
+      # can't insert duplicates that the renderer would then emit twice.
+      return render_error("Cannot add a #{block_type} block — it's a pinned system block seeded automatically.")
+    end
 
     block = build_block(block_type)
     blocks = Array(@runnable.blocks) + [block]
@@ -42,6 +48,9 @@ class Admin::EmailBlocksController < Admin::BaseController
     blocks = Array(@runnable.blocks).deep_dup
     block = blocks.find { |b| b["id"] == params[:id] }
     return render_error("Block not found") if block.nil?
+    if EmailBlockable::SYSTEM_BLOCK_TYPES.include?(block["type"])
+      return render_error("Cannot delete the #{block['type']} block — it's pinned to every email.")
+    end
 
     # AI blocks are deletable — removing the only AI block turns the run
     # into a fully static send (writer services short-circuit the LLM).
@@ -61,6 +70,11 @@ class Admin::EmailBlocksController < Admin::BaseController
     if reordered.length != blocks.length
       return render_error("Reorder ids do not match current block list")
     end
+
+    # Enforce system-block positions: greeting first, unsubscribe last.
+    # The frontend should prevent this, but belt-and-suspenders so no
+    # drag accident ever ships an email with the unsubscribe at the top.
+    reordered = enforce_system_block_positions(reordered)
 
     if @runnable.update(blocks: reordered)
       render_builder
@@ -100,13 +114,46 @@ class Admin::EmailBlocksController < Admin::BaseController
     when "image"
       handle_image_upload(base)
     when "cta"
+      build_cta_block(base)
+    when "divider"
+      base.merge("weight" => params[:weight].presence || "thin")
+    end
+  end
+
+  # Moves greeting blocks to the front and unsubscribe blocks to the back,
+  # preserving the relative order of everything else. No-op when already
+  # in position.
+  def enforce_system_block_positions(blocks)
+    greetings = blocks.select { |b| b["type"] == "greeting" }
+    unsubs    = blocks.select { |b| b["type"] == "unsubscribe" }
+    middle    = blocks.reject { |b| EmailBlockable::SYSTEM_BLOCK_TYPES.include?(b["type"]) }
+    greetings + middle + unsubs
+  end
+
+  # Seeds a CTA block based on the admin's chosen kind.
+  #   rsvp   → per-recipient RSVP token (dynamic_url resolved at approval)
+  #   apply  → static link to the Apply Membership page
+  #   custom → blank defaults, admin fills everything in
+  def build_cta_block(base)
+    case params[:cta_kind].to_s
+    when "rsvp"
+      base.merge(
+        "label" => "RSVP Now",
+        "style" => "button",
+        "dynamic_url" => "rsvp"
+      )
+    when "apply"
+      base.merge(
+        "label" => "Apply for Membership",
+        "url" => "#{AppConstants.site_base_url}/apply",
+        "style" => "button"
+      )
+    else
       base.merge(
         "label" => params[:label].presence || "Learn more",
         "url" => params[:url].presence || "https://garryslist.org",
         "style" => params[:style].presence || "link"
       )
-    when "divider"
-      base.merge("weight" => params[:weight].presence || "thin")
     end
   end
 
@@ -125,7 +172,11 @@ class Admin::EmailBlocksController < Admin::BaseController
       block["align"] = params[:align] if params[:align].present?
     when "cta"
       block["label"] = params[:label] if params.key?(:label)
-      block["url"] = params[:url] if params.key?(:url)
+      # dynamic_url CTAs (per-recipient) lock the URL field — admin can change
+      # label and style, but not the URL (it's resolved at approval time).
+      if block["dynamic_url"].blank?
+        block["url"] = params[:url] if params.key?(:url)
+      end
       block["style"] = params[:style] if params[:style].present?
     when "divider"
       block["weight"] = params[:weight] if params[:weight].present?

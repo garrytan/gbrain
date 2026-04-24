@@ -108,6 +108,7 @@ Also: skipped (user opted out), cancelled (admin cancelled)
 | metadata | jsonb | JSONB. Additional email metadata {delivery_id, ...}. |
 | reply_token | string | String. Unique token for tracking replies. |
 | reminder_for_email_id | integer | FK → UserEmail (self-ref), nullable. The email this reminds about. |
+| blocks | jsonb | JSONB Array, nullable. Per-recipient frozen block snapshot populated at approval time by EmailRunApprovalService. Mailer reads this (not run.blocks) when present. Contains the resolved AI body (as a text block), static CTAs, greeting/unsubscribe system blocks. dynamic_url CTAs (e.g. RSVP) stay unresolved here — DynamicUrlResolver fills them at send time so tokens are fresh. NULL for non-approved rows and non-GenericEmailRun email types. |
 
 ### Associations
 

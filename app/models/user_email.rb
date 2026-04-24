@@ -38,6 +38,14 @@ class UserEmail < ApplicationRecord
   # post_data: JSONB. Post/article data included in the email.
   # personal_references: JSONB. Personalization data used by LLM.
   # metadata: JSONB. Additional email metadata {delivery_id, ...}.
+  # blocks: JSONB Array, nullable. Per-recipient frozen block snapshot
+  #   populated at approval time by EmailRunApprovalService for
+  #   GenericEmailRun emails. Mailer reads this (not run.blocks) when
+  #   present. Contains the resolved AI body (as a text block), static
+  #   CTAs, and greeting/unsubscribe system blocks. dynamic_url CTAs
+  #   (e.g. RSVP) stay unresolved here — DynamicUrlResolver fills them
+  #   at send time so tokens are fresh. NULL for non-approved rows and
+  #   non-GenericEmailRun email types.
   # final_to: JSONB Array of recipient email addresses.
   # final_cc: JSONB Array of CC addresses.
   # final_bcc: JSONB Array of BCC addresses.

@@ -19,9 +19,6 @@
     </div>
 
     <div style="display: flex; gap: 8px;">
-      <%= link_to "Edit blocks", builder_admin_generic_email_run_path(run),
-            class: "admin-btn", data: { turbo_frame: "_top" } %>
-
       <%= button_to "Approve All", approve_all_admin_generic_email_run_path(run),
             method: :post, class: "admin-btn",
             data: { turbo_confirm: "Approve all generated emails?" } %>

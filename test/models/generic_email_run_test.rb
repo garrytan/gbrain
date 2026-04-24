@@ -1,11 +1,12 @@
 require "test_helper"
 
 class GenericEmailRunTest < ActiveSupport::TestCase
-  test "new record seeds default blocks (ai + signature)" do
+  test "new record seeds default blocks (greeting + ai + signature + unsubscribe)" do
     run = GenericEmailRun.new(name: "Test")
     types = run.blocks.map { |b| b["type"] }
-    assert_equal %w[ai text], types
-    assert_equal "signature", run.blocks.last["style"]
+    assert_equal %w[greeting ai text unsubscribe], types
+    signature = run.blocks.find { |b| b["type"] == "text" }
+    assert_equal "signature", signature["style"]
   end
 
   test "saves with default blocks and audience filter" do

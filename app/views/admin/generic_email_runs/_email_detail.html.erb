@@ -68,6 +68,12 @@
     <% if email.status == "pending" || email.status == "generating" %>
       <p style="color: var(--color-hills); font-style: italic; font-size: 14px;">Generating...</p>
     <% elsif email.body.present? || rendered_preview_html.present? %>
+      <%
+        # Once approved, the blocks snapshot is frozen. Editing final_body
+        # here would diverge preview from what ships. Show the body as
+        # read-only until admin unapproves.
+        edit_locked = !%w[pending generating generated failed].include?(email.status)
+      %>
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
         <%# Editor %>
         <div>
@@ -80,12 +86,19 @@
                   value: email.subject,
                   class: "email-builder__field",
                   style: "width: 100%; margin-bottom: 12px;",
-                  onblur: "this.form.requestSubmit()" %>
+                  disabled: edit_locked,
+                  onblur: edit_locked ? nil : "this.form.requestSubmit()" %>
 
-            <% if email.body.blank? %>
+            <% if edit_locked %>
+              <label style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills);">Body</label>
+              <div style="padding: 12px; background: var(--color-fog); border: 1px dashed var(--color-fog-dark); font-size: 12px; color: var(--color-hills); line-height: 1.5; white-space: pre-wrap;"><%= email.body %></div>
+              <p style="font-size: 11px; color: var(--color-hills); margin: 6px 0 0;">
+                Locked — this email is <%= email.status.humanize.downcase %>. <strong>Unapprove</strong> to edit.
+              </p>
+            <% elsif email.body.blank? %>
               <label style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills);">Body</label>
               <div style="padding: 12px; background: var(--color-fog); border: 1px dashed var(--color-fog-dark); font-size: 12px; color: var(--color-hills); line-height: 1.5;">
-                Static run — no LLM body to edit. The rendered preview on the right is composed from the Text / CTA / Image blocks. To change the body for everyone, use <strong>Edit blocks</strong>.
+                Static run — no LLM body to edit. The rendered preview on the right is composed from the Text / CTA / Image blocks. To change copy for everyone, click <strong>Regenerate All</strong> to return to draft state.
               </div>
             <% else %>
               <label style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--color-hills);">Body (Markdown)</label>

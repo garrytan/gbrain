@@ -22,8 +22,23 @@
 </div>
 
 <div class="email-builder__preview-body">
-  <p style="margin: 0 0 16px;">Hi <%= first_name %>,</p>
-  <% Array(runnable.blocks).each do |block| %>
+  <%
+    # Blocks may or may not include system greeting/unsubscribe blocks (older
+    # runs don't). Normalize so the preview always shows the full email shape,
+    # matching what EmailBlockRenderer#render emits at send time.
+    raw_blocks = Array(runnable.blocks)
+    normalized = raw_blocks.dup
+    normalized.unshift({ "type" => "greeting", "role" => "system", "locked" => true }) unless normalized.any? { |b| b["type"] == "greeting" }
+    normalized.push({ "type" => "unsubscribe", "role" => "system", "locked" => true }) unless normalized.any? { |b| b["type"] == "unsubscribe" }
+    preview_renderer = EmailBlockRenderer.new(
+      blocks: [],
+      ai_body: "",
+      first_name: first_name,
+      unsubscribe_url: "#preview",
+      parent: (runnable.respond_to?(:event) ? runnable.event : nil)
+    )
+  %>
+  <% normalized.each do |block| %>
     <% if block["type"] == "ai" %>
       <div class="email-builder__ai-placeholder">
         <div class="email-builder__ai-placeholder-label">AI personalizes here</div>
@@ -32,14 +47,17 @@
           <%= block["instructions"].presence || "(no instructions yet)" %>
         </div>
       </div>
+    <% elsif block["type"] == "cta" && block["dynamic_url"].present? %>
+      <%# Dynamic CTA — URL is resolved per-recipient at approval time. Show
+          the label + style but substitute the URL with a descriptive placeholder. %>
+      <%
+        display_block = block.merge("url" => "[per-recipient #{block['dynamic_url']} URL]").except("dynamic_url")
+        rendered = preview_renderer.render_block(display_block) rescue { html: "" }
+      %>
+      <%= rendered[:html].to_s.html_safe %>
     <% else %>
       <%
-        rendered = EmailBlockRenderer.new(
-          blocks: [block],
-          ai_body: "",
-          first_name: first_name,
-          parent: (runnable.respond_to?(:event) ? runnable.event : nil)
-        ).render_block(block) rescue { html: "" }
+        rendered = preview_renderer.render_block(block) rescue { html: "" }
       %>
       <%= rendered[:html].to_s.html_safe %>
     <% end %>

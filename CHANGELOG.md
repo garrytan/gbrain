@@ -4,6 +4,52 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.31.5.2] - 2026-04-24
+
+### Changed
+- **Always call the AI for AI runs — no more hidden opt-out.** The generation pipeline used to silently skip the LLM for every waitlist invite and for save-the-date recipients with thin membership profiles, writing canned copy into `generated_body` instead. Admins couldn't see or control this; the same run produced inconsistent output across recipients. Removed. The AI has plenty of context (event info + admin's prompt) even for thin profiles; worst case the output is generic, which is no worse than the canned blurb it replaced.
+- **`default_blocks_for` is email-type aware.** Previously seeded an RSVP CTA for every free event. Now only `initial_invite` and `follow_up` get a default CTA. `save_the_date` and `waitlist_invite` start empty — admin adds a CTA manually if they want one. Matches `EventEmailPromptBuilder` which explicitly tells the model "no RSVP button" for Save-the-Date.
+- **Edit-after-approval is blocked.** Editing `final_body` on an already-approved email silently diverged the admin preview from what actually shipped (preview used `final_body`, send used the frozen `user_email.blocks` snapshot). The review page now renders the body read-only for approved/sending/sent rows with an "Unapprove to edit" hint; the controller also rejects `update` unless status is `pending`, `generating`, `generated`, or `failed`.
+
+### Fixed
+- **RSVP tokens stay fresh per send.** Signed RSVP tokens expire in 30 days. The approval service was resolving `dynamic_url: "rsvp"` to a concrete URL at approval time and freezing it onto `user_email.blocks`, which meant any delayed batch (queue backlog, retries, ready-for-review sitting for weeks) shipped dead links. Split the concerns: `EmailRunApprovalService` now freezes COPY only; a new `DynamicUrlResolver` runs at SEND time in the mailer, walks the frozen blocks, and resolves dynamic URLs to fresh per-recipient tokens. Same one-click RSVP experience, no dead links.
+- **Approval guards against state races.** `approve!` previously used `where.not(status: "approved")` which could silently overwrite skipped/sending/sent states if two admins double-clicked. Now transitions only from `generated`, wrapped in a transaction with a row lock.
+- **Reject duplicate system blocks.** The block controller accepted `greeting` and `unsubscribe` in its `create` action (just the UI didn't expose them), and the model only validated block `id` presence. A crafted POST could insert a second greeting or second unsubscribe, and the renderer would emit both. Controller now rejects system types at `create`; model validates at most one of each.
+- **Markdown link regex handles balanced parens.** `[label](https://en.wikipedia.org/wiki/Thing_(disambiguation))` now round-trips correctly instead of truncating at the first `)`. Still http(s) only — no `javascript:` smuggling.
+
+## [1.31.5.1] - 2026-04-24
+
+### Fixed
+- **Frozen-blocks snapshot persistence.** `EmailRunApprovalService#approve!` was passing the frozen blocks to `update_all` as a JSON string, which PG stored verbatim instead of as a native jsonb array. The mailer then exploded at render time because each "block" was a single-char string. Fixed by emitting an explicit `blocks = $1::jsonb` cast. Verified end-to-end by sending all five QA scenarios through the dev interceptor.
+- **Unsubscribe footer missing from sent emails.** `GenericEmailMailer` set `@unsubscribe_url` but the two mailer ERB templates didn't forward it to `EmailBlockRenderer`, so the unsubscribe system block rendered to an empty string. Forwarded the ivar.
+
+### Changed
+- **Email builder: CTA dropdown.** The single "+ CTA" pill is now three shortcuts:
+  - **+ RSVP CTA** — seeds a button CTA with `dynamic_url: "rsvp"` (URL resolved per recipient at approval time; shown in the builder as a locked `[per-recipient rsvp URL]` placeholder)
+  - **+ Apply Membership CTA** — seeds a button CTA pointing to `/apply`
+  - **+ Custom CTA** — blank defaults, admin fills label + URL (covers ActBlue, external links, anything)
+- **Email builder: pinned system blocks.** Greeting and unsubscribe render in the block list as locked rows (`🔒 GREETING (PINNED)`) with a short description and no edit or delete affordances. Server-side, the controller refuses to delete system blocks and post-processes reorder submissions so greeting always stays first and unsubscribe always stays last.
+
+## [1.31.5.0] - 2026-04-24
+
+### Changed
+- **Email blocks freeze at approval time.** A GenericEmailRun's per-recipient `user_email` now carries its own frozen `blocks` snapshot. At approval, the run's current blocks are copied onto the user_email, the AI block (if any) is replaced with a body-text block containing the LLM output, and any `dynamic_url: "rsvp"` CTA is resolved to that user's signed RSVP token URL. The mailer then reads ONLY from the frozen user_email.blocks at send time. Editing a run after approval no longer changes what gets sent to already-approved recipients — that was a silent foot-gun (approve a batch, edit the body, send sends the new body). An approved email is now truly frozen; to change copy you regenerate, which is the intentional action.
+
+- **Greeting and unsubscribe are now pinned system blocks.** Every run's blocks list includes a `greeting` block at the top (renders "Hi {first_name},") and an `unsubscribe` block at the bottom (renders the unsubscribe footer). Both carry `role: "system"` and `locked: true` so the builder won't let admins edit or delete them. For legacy runs whose blocks predate this, the renderer auto-inserts them at render time so sends still look correct during the transition.
+
+- **Text body supports inline markdown.** `**bold**`, `*italic*`, and `[label](https://url)` render as `<strong>` / `<em>` / `<a>` in HTML emails and are stripped to plaintext in text emails. Everything else is HTML-escaped as before. Works in both static text blocks and AI-generated body. Only `http(s)://` URLs are allowed in links (no `javascript:` smuggling).
+
+- **Dynamic CTA injection removed from the mailer.** The mailer used to append RSVP / Apply / Waitlist / ActBlue CTA blocks per recipient at send time based on `email_type`. Those CTAs are now explicit blocks in the run, visible in the builder. Free-event invites get a per-recipient RSVP CTA via `dynamic_url: "rsvp"`, which the approval service resolves to a real signed token URL when freezing the snapshot — per-recipient RSVP experience is preserved, the plumbing is just visible now.
+
+- **`default_blocks_for` seeds system + appropriate CTA.** New runs get greeting + ai + signature + (RSVP dynamic CTA for free events OR Tickets CTA for ActBlue events) + unsubscribe. Pre-existing Waitlist and Apply auto-injection removed — admins add those manually as needed.
+
+### Fixed
+- **Spam test source lookup works for static runs.** `SpamTestEmailRenderer.find_source_email` no longer filters by `generated_body` presence; pure-static sends with blank `generated_body` are discoverable again.
+
+### Migration notes
+- New column: `user_emails.blocks jsonb`. Post-approval `GenericEmailRun` rows populate it; other email types (digest, welcome, outreach) leave it null and use their existing paths.
+- One-shot backfill added for in-flight `GenericEmailRun` invite/follow_up runs without an RSVP CTA — inserts a `dynamic_url: "rsvp"` CTA so those queued sends still land with a working RSVP button.
+
 ## [1.31.4.1] - 2026-04-24
 
 ### Fixed

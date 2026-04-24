@@ -13,7 +13,17 @@ class Admin::GenericEmailRunUserEmailsController < Admin::BaseController
     render_detail
   end
 
+  EDITABLE_STATUSES = %w[pending generating generated failed].freeze
+
   def update
+    # Once approved, the blocks snapshot is frozen on the user_email —
+    # editing final_body after approval would silently diverge the
+    # preview from what actually sends. Require unapprove first.
+    unless EDITABLE_STATUSES.include?(@email.status)
+      flash.now[:alert] = "This email is #{@email.status.humanize.downcase}. Unapprove first to make edits."
+      return render_detail
+    end
+
     if params[:final_subject].present? || params[:final_body].present?
       @email.update!(
         final_subject: params[:final_subject],
@@ -30,12 +40,14 @@ class Admin::GenericEmailRunUserEmailsController < Admin::BaseController
       @email.update!(final_subject: params[:final_subject], final_body: params[:final_body])
       @email.compute_diff!
     end
-    # Only flip + increment when actually transitioning into approved — prevents
-    # counter drift if the admin double-clicks Approve on an already-approved
-    # email. Uses where(status: ...)update_all for an atomic conditional flip.
-    flipped = UserEmail.where(id: @email.id).where.not(status: "approved")
-      .update_all(status: "approved", approved_at: Time.current)
-    GenericEmailRun.increment_counter(:approved_count, @run.id) if flipped > 0
+
+    # Snapshot run.blocks → user_email.blocks before flipping status.
+    # Approval must freeze what's being sent so later edits to the run
+    # (or dynamic CTA tokens going stale) don't affect this already-
+    # approved row. See EmailRunApprovalService.
+    if EmailRunApprovalService.new(@email.reload).approve!
+      GenericEmailRun.increment_counter(:approved_count, @run.id)
+    end
     render_detail
   end
 

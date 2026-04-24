@@ -124,6 +124,131 @@ class EmailBlockRendererTest < ActiveSupport::TestCase
     assert_equal "hello\n", out[:text]
   end
 
+  # ─── system blocks ─────────────────────────────────────────
+
+  test "greeting system block renders personalized greeting" do
+    out = EmailBlockRenderer.new(
+      blocks: [{ "id" => "g", "type" => "greeting", "role" => "system" }],
+      first_name: "Sam"
+    ).render
+    assert_includes out[:html], "Hi Sam,"
+    assert_includes out[:text], "Hi Sam,"
+  end
+
+  test "unsubscribe system block renders footer with supplied URL" do
+    out = EmailBlockRenderer.new(
+      blocks: [{ "id" => "u", "type" => "unsubscribe", "role" => "system" }],
+      first_name: "Sam",
+      unsubscribe_url: "https://garryslist.org/unsubscribe/abc"
+    ).render
+    assert_includes out[:html], "Unsubscribe from this email"
+    assert_includes out[:html], "https://garryslist.org/unsubscribe/abc"
+    assert_includes out[:text], "https://garryslist.org/unsubscribe/abc"
+  end
+
+  test "unsubscribe block renders empty when no URL supplied (legacy / preview)" do
+    out = EmailBlockRenderer.new(
+      blocks: [{ "id" => "u", "type" => "unsubscribe", "role" => "system" }],
+      first_name: "Sam"
+    ).render
+    refute_includes out[:html], "Unsubscribe from this email"
+  end
+
+  test "auto-inserts greeting and unsubscribe system blocks when missing" do
+    # Simulates a legacy run whose run.blocks predates the system-block design.
+    out = EmailBlockRenderer.new(
+      blocks: [{ "id" => "t", "type" => "text", "content" => "body" }],
+      first_name: "Sam",
+      unsubscribe_url: "https://example.com/u"
+    ).render
+    # Greeting auto-inserted
+    assert_includes out[:html], "Hi Sam,"
+    # Unsubscribe auto-inserted (URL is present, so it renders)
+    assert_includes out[:html], "Unsubscribe from this email"
+    assert_includes out[:html], "body"
+  end
+
+  test "does NOT double-insert when blocks already contain greeting" do
+    out = EmailBlockRenderer.new(
+      blocks: [
+        { "id" => "g", "type" => "greeting", "role" => "system" },
+        { "id" => "t", "type" => "text", "content" => "body" }
+      ],
+      first_name: "Sam"
+    ).render
+    # Only one "Hi Sam,"
+    assert_equal 1, out[:html].scan("Hi Sam,").size
+  end
+
+  # ─── inline markdown ──────────────────────────────────────
+
+  test "renders **bold** as <strong>" do
+    out = EmailBlockRenderer.new(
+      blocks: [{ "id" => "t", "type" => "text", "content" => "this is **important** ok" }]
+    ).render
+    assert_includes out[:html], "<strong>important</strong>"
+  end
+
+  test "renders *italic* as <em>" do
+    out = EmailBlockRenderer.new(
+      blocks: [{ "id" => "t", "type" => "text", "content" => "this is *stressed* ok" }]
+    ).render
+    assert_includes out[:html], "<em>stressed</em>"
+  end
+
+  test "renders [label](https://url) as anchor with link color" do
+    out = EmailBlockRenderer.new(
+      blocks: [{ "id" => "t", "type" => "text", "content" => "see [the site](https://garryslist.org)." }]
+    ).render
+    assert_includes out[:html], %(<a href="https://garryslist.org")
+    assert_includes out[:html], "the site</a>"
+  end
+
+  test "markdown link handles balanced parens in URL (wikipedia-style)" do
+    out = EmailBlockRenderer.new(
+      blocks: [{ "id" => "t", "type" => "text",
+                 "content" => "see [the page](https://en.wikipedia.org/wiki/Thing_(disambiguation))" }]
+    ).render
+    assert_includes out[:html], %(href="https://en.wikipedia.org/wiki/Thing_(disambiguation)")
+    assert_includes out[:text], "the page (https://en.wikipedia.org/wiki/Thing_(disambiguation))"
+  end
+
+  test "markdown link ignores javascript: protocol" do
+    out = EmailBlockRenderer.new(
+      blocks: [{ "id" => "t", "type" => "text", "content" => "[click](javascript:alert(1))" }]
+    ).render
+    # The link regex only matches http(s). The raw text is preserved but
+    # NOT converted to an anchor — so there's no clickable javascript link.
+    refute_includes out[:html], "<a href"
+    refute_includes out[:html], "href=\"javascript:"
+  end
+
+  test "markdown does not break HTML escaping" do
+    out = EmailBlockRenderer.new(
+      blocks: [{ "id" => "t", "type" => "text", "content" => "<script>alert(1)</script> **bold**" }]
+    ).render
+    assert_includes out[:html], "&lt;script&gt;"
+    assert_includes out[:html], "<strong>bold</strong>"
+    refute_includes out[:html], "<script>"
+  end
+
+  test "text-part output strips markdown markers" do
+    out = EmailBlockRenderer.new(
+      blocks: [{ "id" => "t", "type" => "text", "content" => "read **this** [link](https://x.com) now" }]
+    ).render
+    refute_includes out[:text], "**"
+    assert_includes out[:text], "this"
+    assert_includes out[:text], "link (https://x.com)"
+  end
+
+  test "ai body also gets inline markdown" do
+    out = EmailBlockRenderer.new(
+      blocks: [{ "id" => "a", "type" => "ai", "instructions" => "x" }],
+      ai_body: "the event is **free**"
+    ).render
+    assert_includes out[:html], "<strong>free</strong>"
+  end
+
   test "render_block handles signature, cta, and image types" do
     renderer = EmailBlockRenderer.new(blocks: [], ai_body: "", first_name: "Sam")
     sig = renderer.render_block({ "id" => "s", "type" => "text", "style" => "signature", "content" => "-Garry\nFounder" })

@@ -55,10 +55,82 @@ class EmailBlockableTest < ActiveSupport::TestCase
     assert @run.valid?, @run.errors.full_messages.join("; ")
   end
 
-  test "cta block missing url is invalid" do
+  test "cta block missing url and dynamic_url is invalid" do
     @run.blocks = [ai_block, { "id" => SecureRandom.uuid, "type" => "cta", "label" => "Tickets" }]
     assert_not @run.valid?
-    assert_match(/missing url/, @run.errors[:blocks].join)
+    assert_match(/missing url or dynamic_url/, @run.errors[:blocks].join)
+  end
+
+  test "cta with both url and dynamic_url is invalid" do
+    @run.blocks = [ai_block, {
+      "id" => SecureRandom.uuid, "type" => "cta", "label" => "RSVP",
+      "url" => "https://example.com/rsvp", "dynamic_url" => "rsvp"
+    }]
+    assert_not @run.valid?
+    assert_match(/cannot have both/, @run.errors[:blocks].join)
+  end
+
+  test "cta with dynamic_url: rsvp is valid" do
+    @run.blocks = [ai_block, {
+      "id" => SecureRandom.uuid, "type" => "cta", "label" => "RSVP", "dynamic_url" => "rsvp"
+    }]
+    assert @run.valid?, @run.errors.full_messages.join("; ")
+  end
+
+  test "cta with unknown dynamic_url is invalid" do
+    @run.blocks = [ai_block, {
+      "id" => SecureRandom.uuid, "type" => "cta", "label" => "Foo", "dynamic_url" => "bogus"
+    }]
+    assert_not @run.valid?
+    assert_match(/invalid dynamic_url/, @run.errors[:blocks].join)
+  end
+
+  test "two greeting blocks is invalid" do
+    @run.blocks = [
+      { "id" => "g1", "type" => "greeting", "role" => "system", "locked" => true },
+      ai_block,
+      { "id" => "g2", "type" => "greeting", "role" => "system", "locked" => true }
+    ]
+    assert_not @run.valid?
+    assert_match(/at most one greeting block/, @run.errors[:blocks].join)
+  end
+
+  test "two unsubscribe blocks is invalid" do
+    @run.blocks = [
+      { "id" => "u1", "type" => "unsubscribe", "role" => "system", "locked" => true },
+      ai_block,
+      { "id" => "u2", "type" => "unsubscribe", "role" => "system", "locked" => true }
+    ]
+    assert_not @run.valid?
+    assert_match(/at most one unsubscribe block/, @run.errors[:blocks].join)
+  end
+
+  test "default_blocks_for save_the_date does NOT seed an RSVP CTA" do
+    @run.email_type = "save_the_date"
+    real_event = events(:launch_party)
+    real_event.actblue_form_url = nil
+    blocks = @run.default_blocks_for(real_event)
+    types = blocks.map { |b| b["type"] }
+    refute_includes types, "cta",
+      "save_the_date should not auto-seed a CTA (no RSVP yet, pre-logistics)"
+  end
+
+  test "default_blocks_for waitlist_invite does NOT seed a CTA" do
+    @run.email_type = "waitlist_invite"
+    real_event = events(:launch_party)
+    blocks = @run.default_blocks_for(real_event)
+    types = blocks.map { |b| b["type"] }
+    refute_includes types, "cta",
+      "waitlist_invite should not auto-seed a CTA — admin adds if desired"
+  end
+
+  test "greeting and unsubscribe system blocks are valid block types" do
+    @run.blocks = [
+      { "id" => "g", "type" => "greeting", "role" => "system", "locked" => true },
+      text_block,
+      { "id" => "u", "type" => "unsubscribe", "role" => "system", "locked" => true }
+    ]
+    assert @run.valid?, @run.errors.full_messages.join("; ")
   end
 
   test "unknown type is invalid" do
@@ -79,24 +151,47 @@ class EmailBlockableTest < ActiveSupport::TestCase
     assert @run.valid?, @run.errors.full_messages.join("; ")
   end
 
-  test "default_blocks_for event with actblue url includes tickets cta" do
-    event = OpenStruct.new(actblue_form_url: "https://secure.actblue.com/donate/x")
-    # Stub Event class check by passing a real Event-ish object.
-    # default_blocks_for uses `is_a?(Event)`, so use a real event fixture.
+  test "default_blocks_for event with actblue url includes tickets cta, wrapped in system blocks" do
     real_event = events(:launch_party)
     real_event.actblue_form_url = "https://secure.actblue.com/donate/x"
     blocks = @run.default_blocks_for(real_event)
     types = blocks.map { |b| b["type"] }
-    assert_equal "ai", types.first
-    assert_includes types, "text"
+    assert_equal "greeting", types.first
+    assert_equal "unsubscribe", types.last
     assert_includes types, "cta"
+    cta = blocks.find { |b| b["type"] == "cta" }
+    assert_equal "https://secure.actblue.com/donate/x", cta["url"]
   end
 
-  test "default_blocks_for nil parent returns ai + signature only" do
+  test "default_blocks_for free event (initial_invite) includes a dynamic_url: rsvp cta" do
+    @run.email_type = "initial_invite"
+    real_event = events(:launch_party)
+    real_event.actblue_form_url = nil
+    blocks = @run.default_blocks_for(real_event)
+    types = blocks.map { |b| b["type"] }
+    assert_equal "greeting", types.first
+    assert_equal "unsubscribe", types.last
+    cta = blocks.find { |b| b["type"] == "cta" }
+    assert_equal "rsvp", cta["dynamic_url"]
+    assert_nil cta["url"]
+  end
+
+  test "default_blocks_for follow_up also seeds the RSVP CTA" do
+    @run.email_type = "follow_up"
+    real_event = events(:launch_party)
+    real_event.actblue_form_url = nil
+    blocks = @run.default_blocks_for(real_event)
+    cta = blocks.find { |b| b["type"] == "cta" }
+    assert_not_nil cta, "follow_up should seed the RSVP CTA"
+    assert_equal "rsvp", cta["dynamic_url"]
+  end
+
+  test "default_blocks_for nil parent returns greeting + ai + signature + unsubscribe" do
     blocks = @run.default_blocks_for(nil)
     types = blocks.map { |b| b["type"] }
-    assert_equal %w[ai text], types
-    assert_equal "signature", blocks.last["style"]
+    assert_equal %w[greeting ai text unsubscribe], types
+    signature = blocks.find { |b| b["type"] == "text" }
+    assert_equal "signature", signature["style"]
   end
 
   test "generation_instructions prefers the ai block instructions field" do

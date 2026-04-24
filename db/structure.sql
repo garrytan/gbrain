@@ -2443,6 +2443,7 @@ CREATE TABLE public.user_deletions (
 
 CREATE TABLE public.user_emails (
     approved_at timestamp(6) without time zone,
+    blocks jsonb,
     conversation_id bigint,
     created_at timestamp(6) without time zone NOT NULL,
     diff text,
@@ -7255,5 +7256,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260422120000')
 ,('20260422173810')
 ,('20260423103000')
+,('20260424210000')
+,('20260424210001')
 ;
 
