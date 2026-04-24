@@ -45,6 +45,93 @@ This matters because of Fly: Fly Machines are themselves Firecracker microVMs ru
 
 **Won't do:** multiple containers per host (one customer per VPS), bin-packing, scheduling.
 
+## Bootstrap minimalism: connect first, configure second
+
+**Cloud-init does only what's needed to make the agent reachable.** Everything else — Docker install, image pull, container run, health checks — is mothership-driven via RPC after the agent connects.
+
+Why this is the invariant:
+
+- **Debuggability.** Each setup step is an RPC with an ack. We see in real-time which one failed and what the error was. Cloud-init failures require SSH-via-provider-console.
+- **Idempotency.** RPCs are designed safe-to-rerun; cloud-init may or may not re-run depending on the provider, and making complex shell scripts idempotent is its own engineering problem.
+- **Versioning.** Bumping Docker version is an RPC change, not a cloud-init template change rolled across providers.
+- **Cross-provider portability.** Smaller cloud-init = fewer cloud-init dialect quirks across AWS / GCP / Hetzner / etc.
+- **Operator visibility.** The control plane sees and reports each step's progress; UI can show "installing docker... pulling image... starting container..." instead of a black-box wait.
+
+### V1 cloud-init (~25 lines)
+
+```bash
+#!/bin/bash
+set -e
+
+# 1. Install agent binary
+curl -fsSL https://gbrain.com/agent/v1.0.0/linux-amd64 \
+     -o /usr/local/bin/gbrain-agent
+chmod +x /usr/local/bin/gbrain-agent
+
+# 2. Write config (template injects the token + URL)
+mkdir -p /etc/gbrain-agent
+cat > /etc/gbrain-agent/config <<EOF
+WSS_URL=wss://gbrain.com/socket/tenant
+SOCKET_TOKEN=__TOKEN__
+EOF
+chmod 600 /etc/gbrain-agent/config
+
+# 3. systemd unit (always-restart on crash)
+cat > /etc/systemd/system/gbrain-agent.service <<EOF
+[Unit]
+Description=gbrain-agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/gbrain-agent/config
+ExecStart=/usr/local/bin/gbrain-agent
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# 4. Start
+systemctl daemon-reload
+systemctl enable --now gbrain-agent
+```
+
+That's the entire bootstrap. Three things: download a binary, write a config + systemd unit, start it.
+
+### Mothership-driven setup (after connection)
+
+```
+agent connects → mothership runs setup sequence:
+  1. apt update
+  2. apt install -y docker-ce
+  3. systemctl enable --now docker
+  4. docker pull gbrain-runtime:<version>
+  5. docker volume create brain-data
+  6. docker run -d --name brain --restart=unless-stopped \
+       -v brain-data:/data -e SOCKET_TOKEN=... gbrain-runtime:<version>
+  7. wait for `docker exec brain gbrain doctor` to pass
+  → tenant transitions :provisioning → :ready_for_onboarding
+```
+
+Each step is one RPC, idempotent, observed. Crash mid-sequence = next mothership poll picks up where it left off (tenant state machine remembers).
+
+### The "move into cloud-init" optimization path
+
+The principle leaves room for perf optimization later without compromising correctness:
+
+| Stage | What's in cloud-init | When to move here |
+|---|---|---|
+| V1 (now) | Just the agent | Always start here |
+| V2 | Agent + Docker pre-installed | When apt-install-Docker measurably hurts boot-to-ready time |
+| V3 | Agent + Docker + base image pre-pulled | When image-pull time is the bottleneck |
+| V4 | Custom AMI / VM image with everything baked in | When V3 isn't enough and we provision hundreds per day |
+
+Each stage is pure perf optimization. If V4 breaks, roll back to V3 or V2 — system still works, just slower per provision. The mothership's RPC sequence picks up whatever cloud-init didn't.
+
+**Cloud-init runs once per VM, never re-runs.** Anything that needs to be re-runnable for ongoing ops (restarts, recovery, upgrades) belongs in the mothership-RPC path, never in cloud-init.
+
 ## How the container actually gets up
 
 Different per provider; the agent doesn't care which.
