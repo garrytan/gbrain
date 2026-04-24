@@ -1,8 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { TabState } from './OutreachTabBar';
 import type { OutreachThreadMessage, ScoreHistoryEntry, OutreachDraftByStep } from './OutreachTypes';
 import type { MembershipData } from './ReviewerTypes';
-import { ApplicationSnapshot } from './ApplicationSnapshot';
 import { ConversationThread } from './ConversationThread';
 import { ChatDraftBubble } from './ChatDraftBubble';
 import type { ChatDraftState } from './ChatDraftBubble';
@@ -112,9 +111,14 @@ export function ConversationView({
   activeOutreachDraft,
 }: ConversationViewProps) {
   const chatDraftState = TAB_STATE_TO_DRAFT_STATE[activeTabState] || 'no_outreach';
+  const effectiveChatDraftState = (loadingAction === 'generate_outreach' && chatDraftState !== 'generating')
+    ? 'generating' : chatDraftState;
   const stepLabel = stepToLabel(activeOutreachStep);
   const lastSentAt = findLastSentAt(drafts);
-  const btnSize = isMobile ? 'px-2 py-1 text-[11px]' : 'px-3 py-1.5 text-[13px]';
+  const btnText = isMobile ? 'text-[11px]' : 'text-[13px]';
+  const btnPad = isMobile ? 'px-2 py-1' : 'px-3 py-1.5';
+  const btnSize = `${btnPad} ${btnText}`;
+  const [showCorrections, setShowCorrections] = useState(false);
 
   // Detect failed accept/reject email for retry UI
   const failedDecisionEmail = drafts.find(
@@ -123,9 +127,9 @@ export function ConversationView({
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
-      {/* Application snapshot */}
-      <ApplicationSnapshot membership={membership} scoreHistory={scoreHistory} />
-
+      <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500 shrink-0">
+        Further Questioning
+      </div>
       {/* Conversation thread + draft bubble */}
       <div className="flex-1 overflow-y-auto px-3">
         <ConversationThread messages={thread} scoreHistory={scoreHistory} onSimulateReply={onSimulateReply} loadingAction={loadingAction} processing={processing}>
@@ -145,6 +149,8 @@ export function ConversationView({
             emailStatus={activeOutreachDraft?.status}
             loadingAction={loadingAction}
             autosaveStatus={autosaveStatus}
+            showCorrections={showCorrections}
+            onToggleCorrections={setShowCorrections}
           />
         </ConversationThread>
       </div>
@@ -172,6 +178,51 @@ export function ConversationView({
           </button>
         ) : (
           <>
+            {/* Draft-state primary & secondary actions (mirror right-side layout) */}
+            {effectiveChatDraftState === 'draft_ready' && (
+              <>
+                <button
+                  onClick={onSendOutreach}
+                  disabled={!!loadingAction}
+                  className={`${btnSize} rounded border-0 font-medium text-white bg-emerald-600 ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
+                >
+                  {loadingAction === 'send_outreach' ? 'Sending...' : 'Send Now'}
+                </button>
+                <button
+                  onClick={() => onGenerateOutreach()}
+                  disabled={!!loadingAction}
+                  className={`${btnSize} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
+                >
+                  {loadingAction === 'generate_outreach' ? 'Regenerating...' : 'Regenerate'}
+                </button>
+                <button
+                  onClick={() => setShowCorrections(!showCorrections)}
+                  disabled={!!loadingAction}
+                  className={`${btnSize} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
+                >
+                  Corrections
+                </button>
+              </>
+            )}
+            {effectiveChatDraftState === 'awaiting_reply' && (
+              <button
+                onClick={() => onGenerateOutreach()}
+                disabled={!!loadingAction}
+                className={`${btnSize} rounded border-0 font-medium text-white bg-blue-600 ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
+              >
+                {loadingAction === 'generate_outreach' ? 'Generating...' : 'Follow Up'}
+              </button>
+            )}
+            {(effectiveChatDraftState === 'no_outreach' || effectiveChatDraftState === 'reply_received') && (
+              <button
+                onClick={() => onGenerateOutreach()}
+                disabled={!!loadingAction}
+                className={`${btnSize} rounded border-0 font-medium text-white bg-blue-600 ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
+              >
+                {loadingAction === 'generate_outreach' ? 'Generating...' : `Generate ${stepLabel}`}
+              </button>
+            )}
+
             {/* Reject */}
             <button
               onClick={onReject}

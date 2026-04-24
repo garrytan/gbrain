@@ -378,6 +378,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
     return current.outreach.drafts?.find(d => d.step === activeOutreachStep) || null;
   }, [isV2, current?.outreach?.drafts, activeOutreachStep, activeOutreachTab]);
 
+  const [welcomeShowCorrections, setWelcomeShowCorrections] = useState(false);
+
   // Use server-side counts for batch action buttons and display
   const approvedCount = counts.queued || 0;
   const sendingCount = counts.sending || 0;
@@ -1679,6 +1681,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                             onEditBody={setEditBody}
                             onResetEdits={handleResetEdits}
                             autosaveStatus={autosaveStatus}
+                            showCorrections={welcomeShowCorrections}
+                            onCorrectionsToggle={setWelcomeShowCorrections}
                           />
                         </div>
                         <ReviewActionBar
@@ -1706,6 +1710,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                           onArchive={handleArchive}
                           onUnarchive={handleUnarchive}
                           onBlock={handleBlock}
+                          onWelcomeCorrections={() => setWelcomeShowCorrections(v => !v)}
                         />
                       </>
                     ) : (
@@ -1742,8 +1747,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                   <>
                     {/* v2 desktop: side-by-side Conversation + Decision */}
                     <div className="flex-1 flex overflow-hidden">
-                      {/* Left pane: Conversation (~60%) */}
-                      <div className="flex flex-col overflow-hidden" style={{ flex: '3 1 0%' }}>
+                      {/* Left pane: Conversation (~50%) */}
+                      <div className="flex flex-col overflow-hidden" style={{ flex: '1 1 0%' }}>
                         <ConversationView
                           membership={current}
                           thread={current.outreach?.conversation_thread || []}
@@ -1773,9 +1778,11 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                         />
                       </div>
 
-                      {/* Right pane: Decision email (~40%) */}
-                      <div className="flex flex-col overflow-hidden border-l border-gray-300" style={{ flex: '2 1 0%' }}>
-                        <StatusPane welcomeEmail={current.welcome_email} membership={current} />
+                      {/* Right pane: Decision email (~50%) */}
+                      <div className="flex flex-col overflow-hidden border-l border-gray-300" style={{ flex: '1 1 0%' }}>
+                        <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500 shrink-0">
+                          Welcome Email
+                        </div>
                         {emailEditorReady ? (
                           <div className="flex-1 flex flex-col overflow-hidden">
                             <WelcomeEmailEditor
@@ -1788,6 +1795,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                               onEditBody={setWelcomeEditBody}
                               onResetEdits={handleResetEdits}
                               autosaveStatus={autosaveStatus}
+                              showCorrections={welcomeShowCorrections}
+                              onCorrectionsToggle={setWelcomeShowCorrections}
                             />
                           </div>
                         ) : (
@@ -1823,6 +1832,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                           onArchive={handleArchive}
                           onUnarchive={handleUnarchive}
                           onBlock={handleBlock}
+                          onWelcomeCorrections={() => setWelcomeShowCorrections(v => !v)}
+                          hideReject
                         />
                       </div>
                     </div>
@@ -1858,6 +1869,8 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                         onEditBody={setEditBody}
                         onResetEdits={handleResetEdits}
                         autosaveStatus={autosaveStatus}
+                        showCorrections={welcomeShowCorrections}
+                        onCorrectionsToggle={setWelcomeShowCorrections}
                       />
                       {isMobile && (
                         <button
@@ -1905,6 +1918,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
                     onSendQueued={handleSendQueued}
                     onRetryFailed={handleRetryFailed}
                     onUnreject={handleUnreject}
+                    onWelcomeCorrections={() => setWelcomeShowCorrections(v => !v)}
                   />
                 </>
               )}
@@ -1916,7 +1930,7 @@ function MembershipReviewer({ reviewUrl, detailUrl, csrfToken, initialId }: Memb
 
         {/* Right: Applicant context (desktop only) */}
         {!isMobile && (
-          <div data-testid="context-panel" className="w-[280px] border-l border-[var(--fog-dark,#d1d5db)] flex flex-col overflow-auto bg-[var(--fog-light,#f9fafb)] shrink-0">
+          <div data-testid="context-panel" className="w-[380px] border-l border-[var(--fog-dark,#d1d5db)] flex flex-col overflow-auto bg-[var(--fog-light,#f9fafb)] shrink-0">
             <div className="px-3 py-2.5 border-b border-[var(--fog-dark,#d1d5db)] text-[13px] font-semibold text-gray-500">
               Applicant Context
             </div>

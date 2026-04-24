@@ -73,15 +73,6 @@ export function BatchBar({
             {loadingAction === 'retryFailed' ? 'Resending...' : `Resend ${sendFailedCount} Failed`}
           </button>
         )}
-        {onBatchGenerateOutreach && (
-          <button
-            onClick={onBatchGenerateOutreach}
-            disabled={!!loadingAction}
-            className={`${btnPad} ${btnText} border border-blue-300 rounded bg-blue-50 text-blue-700 font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'} ${loadingAction === 'batch_generate_outreach' ? 'opacity-60' : ''}`}
-          >
-            {loadingAction === 'batch_generate_outreach' ? 'Generating...' : 'Generate Step 1'}
-          </button>
-        )}
       </div>
     </div>
   );

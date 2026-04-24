@@ -30,16 +30,14 @@ describe('ChatDraftBubble', () => {
       expect(screen.getByText('Ready to start outreach')).toBeDefined();
     });
 
-    it('shows instructions textarea when "Add instructions" clicked', () => {
-      renderBubble({ state: 'no_outreach' });
-      fireEvent.click(screen.getByText('Add instructions'));
+    it('renders corrections textarea when showCorrections is true', () => {
+      renderBubble({ state: 'no_outreach', showCorrections: true });
       expect(screen.getByPlaceholderText(/Ask about their housing/)).toBeDefined();
     });
 
     it('calls onGenerateWithCorrections on submit', () => {
       const onGenerate = vi.fn();
-      renderBubble({ state: 'no_outreach', onGenerateWithCorrections: onGenerate });
-      fireEvent.click(screen.getByText('Add instructions'));
+      renderBubble({ state: 'no_outreach', showCorrections: true, onGenerateWithCorrections: onGenerate });
       const textarea = screen.getByPlaceholderText(/Ask about their housing/);
       fireEvent.change(textarea, { target: { value: 'mention their startup' } });
       fireEvent.click(screen.getByText('Generate with instructions'));
@@ -90,9 +88,8 @@ describe('ChatDraftBubble', () => {
       expect(screen.getByText('Saved')).toBeDefined();
     });
 
-    it('shows corrections textarea when Corrections clicked', () => {
-      renderBubble({ state: 'draft_ready' });
-      fireEvent.click(screen.getByText('Corrections'));
+    it('shows corrections textarea when showCorrections prop is true', () => {
+      renderBubble({ state: 'draft_ready', showCorrections: true });
       expect(screen.getByPlaceholderText(/Ask about their housing/)).toBeDefined();
     });
   });
@@ -129,48 +126,9 @@ describe('ChatDraftBubble', () => {
       expect(screen.getByText('New reply received')).toBeDefined();
     });
 
-    it('shows instructions textarea when "Add instructions" clicked', () => {
-      renderBubble({ state: 'reply_received' });
-      fireEvent.click(screen.getByText('Add instructions'));
+    it('renders corrections textarea when showCorrections is true', () => {
+      renderBubble({ state: 'reply_received', showCorrections: true });
       expect(screen.getByPlaceholderText(/Ask about their housing/)).toBeDefined();
-    });
-  });
-
-  // ── Inline action buttons ──
-  describe('inline action buttons', () => {
-    it('shows Generate button in no_outreach state', () => {
-      renderBubble({ state: 'no_outreach', stepLabel: 'Email 1' });
-      expect(screen.getByText('Generate Email 1')).toBeDefined();
-    });
-
-    it('calls onGenerate when Generate clicked', () => {
-      const onGenerate = vi.fn();
-      renderBubble({ state: 'no_outreach', onGenerate });
-      fireEvent.click(screen.getByText('Generate Email 1'));
-      expect(onGenerate).toHaveBeenCalled();
-    });
-
-    it('shows Send Now and Regenerate in draft_ready state', () => {
-      renderBubble({ state: 'draft_ready' });
-      expect(screen.getByText('Send Now')).toBeDefined();
-      expect(screen.getByText('Regenerate')).toBeDefined();
-    });
-
-    it('calls onSend when Send Now clicked', () => {
-      const onSend = vi.fn();
-      renderBubble({ state: 'draft_ready', onSend });
-      fireEvent.click(screen.getByText('Send Now'));
-      expect(onSend).toHaveBeenCalled();
-    });
-
-    it('shows Follow Up button in awaiting_reply state', () => {
-      renderBubble({ state: 'awaiting_reply' });
-      expect(screen.getByText('Follow Up')).toBeDefined();
-    });
-
-    it('shows Generate button in reply_received state', () => {
-      renderBubble({ state: 'reply_received', stepLabel: 'Email 3' });
-      expect(screen.getByText('Generate Email 3')).toBeDefined();
     });
   });
 

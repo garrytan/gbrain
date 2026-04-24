@@ -102,88 +102,80 @@ export function WelcomeEmailEditor({
   const isEdited = editSubject !== (welcomeEmail.generated_subject || '') || editBody !== (welcomeEmail.generated_body || '');
 
   return (
-    <div className="p-3 overflow-y-auto flex-1 flex flex-col gap-2">
-      <div className="flex justify-between items-center">
-        <div className="flex items-center gap-1.5">
+    <div className="p-3 overflow-y-auto flex-1 flex flex-col">
+      <div className="rounded-lg px-3 py-3 border-2 border-dashed border-blue-300 bg-blue-50/30 flex-1 flex flex-col">
+        <div className="flex items-center gap-2 mb-2">
+          <span className="bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded text-[10px] font-medium uppercase">
+            Draft: Welcome
+          </span>
           {isEdited && (
             <span className="text-xs bg-blue-100 text-blue-700 px-1.5 py-px rounded font-semibold">Edited</span>
           )}
           {autosaveStatus === 'saving' && <span className="text-[11px] text-gray-400">Saving...</span>}
           {autosaveStatus === 'saved' && <span className="text-[11px] text-emerald-500">Saved</span>}
-        </div>
-        <div className="flex gap-1">
           {isEdited && (
             <button
               onClick={onResetEdits}
-              className="px-2 py-0.5 text-xs border border-gray-300 rounded cursor-pointer bg-white text-gray-500"
+              className="ml-auto px-2 py-0.5 text-xs border border-gray-300 rounded cursor-pointer bg-white text-gray-500"
             >
               Reset
             </button>
           )}
-          {!showCorrectionUI && (
-            <button
-              onClick={() => toggleCorrections(true)}
-              className="px-2 py-0.5 text-xs border border-gray-300 rounded cursor-pointer bg-white text-gray-500"
-              title="Regenerate with corrections (c)"
-            >
-              Corrections
-            </button>
-          )}
         </div>
-      </div>
 
-      {showCorrectionUI && (
-        <div className="p-2 border border-blue-200 rounded bg-blue-50/50">
-          <label className="text-xs text-gray-500 block mb-0.5">How should this be rewritten?</label>
-          <textarea
-            ref={correctionsRef}
-            value={corrections}
-            onChange={e => setCorrections(e.target.value.slice(0, 500))}
-            placeholder="e.g. Make it shorter, reference their work at [company], ask about housing policy..."
-            className="w-full p-2 border border-blue-200 rounded text-sm bg-white resize-none min-h-[60px]"
-            maxLength={500}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleRegenerateWithCorrections(); }
-              if (e.key === 'Escape') { e.preventDefault(); toggleCorrections(false); }
-            }}
+        <div className="mb-2">
+          <label className="text-xs text-gray-500 block mb-0.5">Subject</label>
+          <input
+            type="text"
+            value={editSubject}
+            onChange={e => onEditSubject(e.target.value)}
+            className="w-full px-2 py-1.5 border border-gray-300 rounded text-sm bg-white"
           />
-          <div className="flex gap-1.5 mt-1.5 items-center">
-            <button
-              onClick={handleRegenerateWithCorrections}
-              disabled={!!loadingAction}
-              className="px-2.5 py-1 text-xs rounded border-0 bg-blue-600 text-white font-medium cursor-pointer"
-            >
-              {corrections ? 'Regenerate with corrections' : 'Regenerate'}
-            </button>
-            <button
-              onClick={() => toggleCorrections(false)}
-              className="px-2.5 py-1 text-xs rounded border border-gray-300 bg-white text-gray-500 cursor-pointer"
-            >
-              Cancel
-            </button>
-            <span className="text-[10px] text-gray-400 ml-auto">{corrections.length}/500</span>
-          </div>
         </div>
-      )}
 
-      <div>
-        <label className="text-xs text-gray-500 block mb-0.5">Subject</label>
-        <input
-          type="text"
-          value={editSubject}
-          onChange={e => onEditSubject(e.target.value)}
-          className="w-full px-2 py-1.5 border border-gray-300 rounded text-sm bg-white"
-        />
-      </div>
+        <div className="flex-1 flex flex-col">
+          <label className="text-xs text-gray-500 block mb-0.5">Body</label>
+          <textarea
+            ref={bodyRef}
+            value={editBody}
+            onChange={e => onEditBody(e.target.value)}
+            className="w-full px-2 py-1.5 border border-gray-300 rounded text-sm bg-white resize-none leading-relaxed min-h-[120px] flex-1"
+          />
+        </div>
 
-      <div className="flex-1 flex flex-col">
-        <label className="text-xs text-gray-500 block mb-0.5">Body</label>
-        <textarea
-          ref={bodyRef}
-          value={editBody}
-          onChange={e => onEditBody(e.target.value)}
-          className="w-full p-2 border border-gray-300 rounded text-sm font-sans leading-normal resize-none min-h-[300px] bg-white flex-1"
-        />
+        {showCorrectionUI && (
+          <div className="mt-2 p-2 border border-blue-200 rounded bg-blue-50/50">
+            <label className="text-xs text-gray-500 block mb-0.5">How should this be rewritten?</label>
+            <textarea
+              ref={correctionsRef}
+              value={corrections}
+              onChange={e => setCorrections(e.target.value.slice(0, 500))}
+              placeholder="e.g. Make it shorter, reference their work at [company], ask about housing policy..."
+              className="w-full p-2 border border-blue-200 rounded text-sm bg-white resize-none min-h-[60px]"
+              maxLength={500}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleRegenerateWithCorrections(); }
+                if (e.key === 'Escape') { e.preventDefault(); toggleCorrections(false); }
+              }}
+            />
+            <div className="flex gap-1.5 mt-1.5 items-center">
+              <button
+                onClick={handleRegenerateWithCorrections}
+                disabled={!!loadingAction}
+                className="px-2.5 py-1 text-xs rounded border-0 bg-blue-600 text-white font-medium cursor-pointer"
+              >
+                {corrections ? 'Regenerate with corrections' : 'Regenerate'}
+              </button>
+              <button
+                onClick={() => toggleCorrections(false)}
+                className="px-2.5 py-1 text-xs rounded border border-gray-300 bg-white text-gray-500 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <span className="text-[10px] text-gray-400 ml-auto">{corrections.length}/500</span>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

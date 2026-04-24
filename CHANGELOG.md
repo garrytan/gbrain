@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.31.4.0] - 2026-04-23
+
+### Changed
+- **Membership reviewer layout** — replaced the per-pane `StatusPane` + Location/Civic/Score summary with simple column headers: "Further Questioning" above the outreach conversation, "Welcome Email" above the welcome editor. Widened Applicant Context panel to 380px, balanced the two draft columns 1:1.
+- **Welcome editor styling mirrors outreach drafts** — dashed blue bubble + `DRAFT` pill, matching subject/body layout across both sides.
+- **Outreach draft actions moved to the pinned action bar** — Send Now / Regenerate / Corrections now live in the bottom action bar instead of inline inside the draft bubble.
+
+### Removed
+- **"Generate Step 1" batch button** at top-right (outreach drafts auto-generate).
+- **Welcome-side "Send All Queued" duplicate** — the unified top-right button covers welcomes + outreach.
+- **Archive and Reject buttons from the welcome action bar** — Reject lives on the conversation side; Block remains. V1 legacy and v2 mobile decision tab keep their Reject button.
+- **Duplicated Location / Civic Issues / Score snapshot** from the conversation column (already in Applicant Context sidebar).
+
 ## [1.31.3.0] - 2026-04-23
 
 ### Added

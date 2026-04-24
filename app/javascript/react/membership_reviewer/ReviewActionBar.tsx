@@ -25,6 +25,8 @@ interface ReviewActionBarProps {
   onArchive: () => void;
   onUnarchive: () => void;
   onBlock: () => void;
+  onWelcomeCorrections?: () => void;
+  hideReject?: boolean;
 }
 
 export function ReviewActionBar({
@@ -33,7 +35,7 @@ export function ReviewActionBar({
   approvedCount, failedCount, sendFailedCount,
   onSkipOrUnskip, onApproveAndQueue, onApproveOnly, onReject,
   onRegenerateWelcome, onSendQueued, onRetryFailed, onUnreject,
-  onArchive, onUnarchive, onBlock,
+  onArchive, onUnarchive, onBlock, onWelcomeCorrections, hideReject,
 }: ReviewActionBarProps) {
   const btnText = isMobile ? 'text-[11px]' : 'text-[13px]';
   const btnPad = isMobile ? 'px-2 py-1' : 'px-3 py-1.5';
@@ -72,16 +74,6 @@ export function ReviewActionBar({
             {isSkipped ? `${isMobile ? '' : '[x] '}Unskip` : `${isMobile ? '' : '[x] '}Skip`}
           </button>
 
-          {/* [z] Archive */}
-          <button
-            onClick={onArchive}
-            disabled={!!loadingAction}
-            className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
-            style={{ color: '#6B6355' }}
-          >
-            {isMobile ? 'Archive' : '[z] Archive'}
-          </button>
-
           {/* [a] Approve & Queue (blue) */}
           <button
             onClick={onApproveAndQueue}
@@ -103,14 +95,16 @@ export function ReviewActionBar({
             {isMobile ? 'Approve' : '[S] Approve'}
           </button>
 
-          {/* Reject (red) */}
-          <button
-            onClick={onReject}
-            disabled={!!loadingAction}
-            className={`${btnPad} ${btnText} border-0 rounded bg-red-600 text-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
-          >
-            Reject
-          </button>
+          {/* Reject (red) — hidden in v2 where ConversationView already shows it */}
+          {!hideReject && (
+            <button
+              onClick={onReject}
+              disabled={!!loadingAction}
+              className={`${btnPad} ${btnText} border-0 rounded bg-red-600 text-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
+            >
+              Reject
+            </button>
+          )}
 
           {/* [B] Block (most severe) */}
           <button
@@ -133,36 +127,20 @@ export function ReviewActionBar({
               {loadingAction === 'regenerate' ? 'Regenerating...' : isMobile ? 'Regen' : '[r] Regenerate'}
             </button>
           )}
-        </>
-      )}
 
-      {!isMobile && (
-        <>
-          <div className="flex-1" />
-
-          {/* Send All Queued (green) */}
-          <button
-            onClick={onSendQueued}
-            disabled={approvedCount === 0 || loadingAction === 'sendQueued'}
-            className={`${btnPad} ${btnText} rounded border-0 font-medium text-white ${
-              approvedCount > 0 ? 'bg-emerald-600 cursor-pointer' : 'bg-gray-300 cursor-default'
-            }`}
-            style={{ opacity: loadingAction === 'sendQueued' ? 0.6 : 1 }}
-          >
-            {loadingAction === 'sendQueued' ? 'Sending...' : `Send All Queued (${approvedCount})`}
-          </button>
-          {sendFailedCount > 0 && (
+          {/* Corrections (welcome email) */}
+          {onWelcomeCorrections && (
             <button
-              onClick={onRetryFailed}
-              disabled={loadingAction === 'retryFailed'}
-              className={`${btnPad} ${btnText} rounded border-0 text-white font-medium bg-amber-600 cursor-pointer`}
-              style={{ opacity: loadingAction === 'retryFailed' ? 0.6 : 1 }}
+              onClick={onWelcomeCorrections}
+              disabled={!!loadingAction}
+              className={`${btnPad} ${btnText} border border-gray-300 rounded bg-white font-medium ${loadingAction ? 'cursor-default' : 'cursor-pointer'}`}
             >
-              {loadingAction === 'retryFailed' ? 'Resending...' : `Resend ${sendFailedCount} Failed`}
+              Corrections
             </button>
           )}
         </>
       )}
+
     </div>
   );
 }

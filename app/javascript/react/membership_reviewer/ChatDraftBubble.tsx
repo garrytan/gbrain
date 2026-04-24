@@ -34,6 +34,8 @@ interface ChatDraftBubbleProps {
   emailStatus?: string | null;
   loadingAction: string | null;
   autosaveStatus: 'idle' | 'saving' | 'saved';
+  showCorrections?: boolean;
+  onToggleCorrections?: (open: boolean) => void;
 }
 
 function timeAgo(iso: string): string {
@@ -144,8 +146,14 @@ export function ChatDraftBubble({
   editSubject, editBody, onEditSubject, onEditBody,
   onGenerateWithCorrections, onGenerate, onSend, onDelete, onSimulateReply,
   emailStatus, loadingAction, autosaveStatus,
+  showCorrections, onToggleCorrections,
 }: ChatDraftBubbleProps) {
-  const [showInstructions, setShowInstructions] = useState(false);
+  const [internalShowInstructions, setInternalShowInstructions] = useState(false);
+  const showInstructions = showCorrections ?? internalShowInstructions;
+  const setShowInstructions = (v: boolean) => {
+    setInternalShowInstructions(v);
+    onToggleCorrections?.(v);
+  };
   const [generatingElapsed, setGeneratingElapsed] = useState(0);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
 
@@ -179,25 +187,8 @@ export function ChatDraftBubble({
       <div data-testid="chat-draft-bubble">
         <div className="rounded-lg px-3 py-3 border-2 border-dashed border-gray-300 bg-gray-50/30">
           <div className="text-sm text-gray-500">Ready to start outreach</div>
-          <div className="flex items-center gap-2 mt-2">
-            <button
-              onClick={onGenerate}
-              disabled={!!loadingAction}
-              className="px-3 py-1.5 text-xs rounded border-0 font-medium text-white bg-blue-600 cursor-pointer"
-            >
-              {loadingAction === 'generate_outreach' ? 'Generating...' : `Generate ${label}`}
-            </button>
-            {!showInstructions && (
-              <button
-                onClick={() => setShowInstructions(true)}
-                className="text-xs text-blue-600 bg-transparent border-0 cursor-pointer p-0"
-              >
-                Add instructions
-              </button>
-            )}
-          </div>
           {showInstructions && (
-            <CorrectionsArea onSubmit={onGenerateWithCorrections} loadingAction={loadingAction} />
+            <CorrectionsArea onSubmit={(c) => { onGenerateWithCorrections(c); setShowInstructions(false); }} loadingAction={loadingAction} />
           )}
         </div>
       </div>
@@ -259,33 +250,8 @@ export function ChatDraftBubble({
               className="w-full px-2 py-1.5 border border-gray-300 rounded text-sm bg-white resize-none leading-relaxed min-h-[120px]"
             />
           </div>
-          <div className="flex items-center gap-2 mt-2">
-            <button
-              onClick={onSend}
-              disabled={!!loadingAction}
-              className="px-3 py-1.5 text-xs rounded border-0 font-medium text-white bg-emerald-600 cursor-pointer"
-            >
-              {loadingAction === 'send_outreach' ? 'Sending...' : 'Send Now'}
-            </button>
-            <button
-              onClick={onGenerate}
-              disabled={!!loadingAction}
-              className="px-3 py-1.5 text-xs rounded border border-gray-300 bg-white font-medium cursor-pointer"
-            >
-              {loadingAction === 'generate_outreach' ? 'Regenerating...' : 'Regenerate'}
-            </button>
-            {!showInstructions && (
-              <button
-                onClick={() => setShowInstructions(true)}
-                className="text-xs text-blue-600 bg-transparent border-0 cursor-pointer p-0"
-                title="Regenerate with corrections (c)"
-              >
-                Corrections
-              </button>
-            )}
-          </div>
           {showInstructions && (
-            <CorrectionsArea onSubmit={onGenerateWithCorrections} loadingAction={loadingAction} />
+            <CorrectionsArea onSubmit={(c) => { onGenerateWithCorrections(c); setShowInstructions(false); }} loadingAction={loadingAction} />
           )}
         </div>
       </div>
@@ -308,15 +274,6 @@ export function ChatDraftBubble({
               <button onClick={onDelete} className="ml-auto text-gray-400 hover:text-red-500 bg-transparent border-0 cursor-pointer p-0 text-base leading-none" title="Delete queued email" data-testid="delete-draft-btn">&times;</button>
             )}
           </div>
-          <div className="flex items-center gap-2 mt-2">
-            <button
-              onClick={onGenerate}
-              disabled={!!loadingAction}
-              className="px-3 py-1.5 text-xs rounded border-0 font-medium text-white bg-blue-600 cursor-pointer"
-            >
-              {loadingAction === 'generate_outreach' ? 'Generating...' : 'Follow Up'}
-            </button>
-          </div>
           {isDev && onSimulateReply && (
             <SimulateReplyInline onSimulateReply={onSimulateReply} loadingAction={loadingAction} />
           )}
@@ -330,25 +287,8 @@ export function ChatDraftBubble({
     <div data-testid="chat-draft-bubble">
       <div className="rounded-lg px-3 py-3 border-2 border-dashed border-gray-300 bg-gray-50/30">
         <div className="text-sm text-gray-500">New reply received</div>
-        <div className="flex items-center gap-2 mt-2">
-          <button
-            onClick={onGenerate}
-            disabled={!!loadingAction}
-            className="px-3 py-1.5 text-xs rounded border-0 font-medium text-white bg-blue-600 cursor-pointer"
-          >
-            {loadingAction === 'generate_outreach' ? 'Generating...' : `Generate ${label}`}
-          </button>
-          {!showInstructions && (
-            <button
-              onClick={() => setShowInstructions(true)}
-              className="text-xs text-blue-600 bg-transparent border-0 cursor-pointer p-0"
-            >
-              Add instructions
-            </button>
-          )}
-        </div>
         {showInstructions && (
-          <CorrectionsArea onSubmit={onGenerateWithCorrections} loadingAction={loadingAction} />
+          <CorrectionsArea onSubmit={(c) => { onGenerateWithCorrections(c); setShowInstructions(false); }} loadingAction={loadingAction} />
         )}
       </div>
     </div>
