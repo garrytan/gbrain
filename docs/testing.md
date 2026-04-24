@@ -81,30 +81,9 @@ test "api key is encrypted at rest" do
 end
 ```
 
-## When to write tests
+## Test file paths mirror source paths
 
-- **New feature**: Write tests BEFORE implementation. Red/green cycle.
-- **Bug fix**: Write a failing test that reproduces the bug, then fix it. Non-negotiable.
-- **Refactor**: Existing tests must still pass. Add tests if coverage is weak.
-- **New Infra function**: Test with a stub HTTP client. Separately, write an `@tag :external` test that hits the real API (runs in CI).
-- **New LiveView route**: Test that it renders, handles events, and updates on PubSub broadcasts.
-- **New Oban job**: Test with `Oban.Testing` helpers. Verify idempotency and retry safety.
-
-## Test file mapping
-
-| Source file | Test file |
-|-------------|-----------|
-| `lib/gstack/infra/fly_machines.ex` | `test/gstack/infra/fly_machines_test.exs` |
-| `lib/gstack/infra/gbrain.ex` | `test/gstack/infra/gbrain_test.exs` |
-| `lib/gstack/accounts.ex` | `test/gstack/accounts_test.exs` |
-| `lib/gstack/tenants.ex` | `test/gstack/tenants_test.exs` |
-| `lib/gstack/billing.ex` | `test/gstack/billing_test.exs` |
-| `lib/gstack/billing/webhooks.ex` | `test/gstack/billing/webhooks_test.exs` |
-| `lib/gstack/workers/provision_job.ex` | `test/gstack/workers/provision_job_test.exs` |
-| `lib/gstack/workers/teardown_job.ex` | `test/gstack/workers/teardown_job_test.exs` |
-| `lib/gstack/workers/health_check_job.ex` | `test/gstack/workers/health_check_job_test.exs` |
-| `lib/gstack_web/live/dashboard_live.ex` | `test/gstack_web/live/dashboard_live_test.exs` |
-| `lib/gstack_web/controllers/stripe_webhook_controller.ex` | `test/gstack_web/controllers/stripe_webhook_controller_test.exs` |
+`lib/foo/bar.ex` → `test/foo/bar_test.exs`. No table; the mapping is mechanical.
 
 ## Helpers
 
@@ -121,7 +100,7 @@ GStack.TestHelpers.stripe_event_fixture(type: "checkout.session.completed")
 
 ## Rules
 
-- **Test the real path, not a mock of it.** If the production path goes through Oban → Fly API, the test should too (with a stub at the HTTP boundary).
+- **Failing test first.** New feature: red before green. Bug fix: write a test that reproduces the bug, watch it fail, then fix.
+- **Test the real path, not a mock of it.** If production goes through Oban → Fly API, the test does too (stub at the HTTP boundary).
 - **Inject dependencies at the boundary**, not in the middle. `Infra.FlyMachines` takes an HTTP client option; `Tenants.provision_tenant/2` doesn't.
 - **No mocks of our own code.** If you're tempted to mock a context module, refactor to pass data instead.
-- **Prove the bug exists before fixing it.** Failing test first. Always.

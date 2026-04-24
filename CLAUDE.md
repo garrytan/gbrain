@@ -97,28 +97,15 @@ These rules exist because they prevent real bugs. Each one is non-negotiable.
 
 ### Every feature needs tests — no exceptions
 
-Write a failing test first, then implement. Not optional. See [docs/testing.md](docs/testing.md).
-
-If you're fixing a bug, write a test that reproduces it BEFORE writing the fix. Run the test, watch it fail, then fix the code, then watch it pass.
-
-### Isolate logic into testable modules
-
-Don't bury behavior in LiveView private functions. If it has logic worth getting right, it belongs in its own module with its own tests. LiveViews should be thin — they handle events, delegate to modules, and render.
-
-**The pattern:** if you find yourself writing complex logic inside `defp` in a LiveView, stop. Extract it. Test it. Wire the LiveView to call it.
-
-### Keep tests fast
-
-Unit tests should run in under 2 seconds total. If a test needs external services or takes >1 second, tag it with `@tag :external` or `@tag :slow` and exclude from default runs. Run full suite in CI.
+Write a failing test first, then implement. For bug fixes, write a test that reproduces the bug, watch it fail, then fix the code, then watch it pass. See [docs/testing.md](docs/testing.md).
 
 ### Test the real path, not a mock of it
 
-If the production path goes through a GenServer, the test should too. A unit test that passes on an isolated layer while the integration is broken is worse than no test.
+If the production path goes through a GenServer or Oban, the test should too. A unit test that passes on an isolated layer while the integration is broken is worse than no test.
 
-Concretely:
-- **Inject dependencies** so tests can substitute local processes for external services
-- **Prove the bug exists before fixing it.** Write a failing test, THEN fix, THEN confirm pass
-- **Don't test rendering alone** — render tests prove HTML structure but not behavior
+- **Inject dependencies at the boundary** (HTTP client, system clock) so tests can substitute fakes for external services. Don't mock our own context modules.
+- **Don't bury behavior in LiveView `defp`s.** If it's worth getting right, extract it to a module with its own tests; LiveView handles events and renders.
+- **Don't test rendering alone** — render tests prove HTML structure but not behavior.
 
 ### All state mutations go through GenServers
 
@@ -128,15 +115,9 @@ Never write directly to ETS or shared state from outside the owning GenServer. R
 
 Check if running before starting. Never destroy-then-create unconditionally.
 
-### Keep it simple
+### Git hygiene — atomic commits, sane messages
 
-Don't add infrastructure users have to install, configure, or manage. If a feature requires `sudo`, system packages, or manual setup steps, it's too complex. The app should work with `mix phx.server` and standard Fly deployment.
-
-Don't add toggles for things that should just be on. Don't add config files for things that have sensible defaults.
-
-### Git hygiene — one commit, one logical change
-
-Every commit must be cleanly revertable: one feature, one fix, one refactor — never a mix. Use [Conventional Commits](https://www.conventionalcommits.org/) format (`type(scope): subject`). See [docs/git.md](docs/git.md).
+Every commit is one logical change, cleanly revertable. Subject line a human can understand on its own; body when the *why* isn't obvious from the diff. Conventional Commits prefixes are optional. See [docs/git.md](docs/git.md).
 
 ### URL slugs use kebab-case
 
