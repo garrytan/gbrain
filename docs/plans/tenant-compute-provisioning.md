@@ -278,6 +278,36 @@ What this unlocks now or later, with no architectural rework:
 - **Provider escape valve** — adding `Adapters.Hetzner` or `Adapters.AWS` is bounded work, not a rewrite.
 - **"Bring your own compute" (BYOC)** — a customer runs the agent on their own hardware (`curl https://gbrain.com/install | sudo bash -s -- --token=…`), it dials home, becomes a managed tenant. Same runtime path; only the onboarding flow differs (we mint a `socket_token` *before* a VM exists, customer's install script claims the slot). Real product position for buyers with data-residency requirements (healthcare, finance, gov, big-data-center customers). Not on the roadmap, but the architecture deliberately preserves it — every Fly-specific shortcut taken outside `Adapters.Fly` would close this door.
 
+## Break-glass: losing the fleet
+
+The catastrophic case: every tenant agent stops phoning home (broken mothership URL, expired cert, bad agent binary, network misconfiguration we caused). Mothership has no way to reach the running VMs through normal channels. The runbook needs to exist BEFORE we need it.
+
+Three things must be in place at all times:
+
+1. **The list of every tenant VM is recoverable without the mothership.** Two redundant sources, either sufficient:
+   - Our `tenants` table (via Postgres backup if mothership is gone).
+   - The provider API directly (`flyctl machines list`, `hcloud server list`, `aws ec2 describe-instances`, etc. — every VM we own is queryable from the provider, no mothership involved).
+2. **Break-glass access into each VM exists from day one.** Two layers, used in order:
+   - **Primary: provider rescue mechanisms** (Fly's `ssh console`, AWS SSM Session Manager, Hetzner rescue mode, GCP serial console). No pre-baked credential needed; uses provider auth.
+   - **Backup: a single ops SSH key baked into cloud-init.** Public key added to `/root/.ssh/authorized_keys` at provision time. Private key lives in 1Password, never touches the mothership, never touches the deploy pipeline. **Used only for break-glass — never in normal operation.** This is the floor when provider auth is compromised or unreachable.
+
+   Cloud-init must therefore include the ops SSH key — this is non-negotiable. Without it, we have no recovery path that doesn't depend on the mothership.
+3. **A written runbook** at `docs/runbooks/break-glass-lost-fleet.md` (path that doesn't depend on the mothership being up). Captures the standard recovery actions:
+   - WSS URL changed → SSH in, edit `/etc/gbrain-agent/config`, restart agent.
+   - Agent binary broken → SSH in, redownload from a known-good URL, restart.
+   - mTLS cert expired → renew, push to mothership, agents reconnect on next backoff cycle.
+   - Provider auth tokens (separate from mothership-managed secrets) stored in 1Password vault entry "gbrain-ops".
+
+### Defending against "we shipped a bad agent everywhere"
+
+The fleet-fix-via-SSH path doesn't scale to thousands of agents. So we also defend at the provisioning side:
+
+- **Agent versions are pinned** in the cloud-init template; never `:latest`. Bumping is a code change, gated by canary rollout (provision 5 new tenants on new version, watch for 30 min, only then proceed).
+- **Existing tenants don't auto-upgrade their agent** — per immutable-infra, destroy + recreate is the only upgrade path. So a bad new agent affects only NEW provisions, not the running fleet.
+- **Stop-the-bleeding lever:** revert the cloud-init template change, halt new provisions, only the small set of newly-provisioned-on-bad-version tenants need manual fix.
+
+The combined effect: even a "we broke the agent" incident hits at most a small number of tenants (those provisioned in the window before detection), not the whole fleet.
+
 ## Open decisions
 
 - [ ] Confirm GCP YC credit amount ($200 vs $200K). If $200K, may shift provider math.
