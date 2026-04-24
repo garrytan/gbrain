@@ -241,21 +241,21 @@ class AdminNewsroomSecurityTest < ActionDispatch::IntegrationTest
 
   # ── Symmetric isolation: Current.newsroom resolves from hostname ──
   #
-  # The reverse direction of Bug 1: with the request host set to
-  # rootaccess.com, ApplicationController#set_current_outlet sets
+  # The reverse direction of Bug 1: with the request host set to the
+  # RA hostname, ApplicationController#set_current_outlet sets
   # Current.newsroom = RA, so /admin/posts/<gl_post_id> must 404.
   # Without this test, we only prove GL → RA denial; the inverse path
   # is uncovered.
 
   test "from RA hostname, cannot view a GL post via /admin" do
-    host! "rootaccess.com"
+    host! Outlets::RootAccess.host
     sign_in_as @admin
     get edit_admin_post_path(@gl_post)
     assert_response :not_found
   end
 
   test "from RA hostname, cannot update a GL post via /admin" do
-    host! "rootaccess.com"
+    host! Outlets::RootAccess.host
     sign_in_as @admin
     patch admin_post_path(@gl_post), params: { post: { title: "Hacked" } }
     assert_response :not_found
