@@ -31,7 +31,9 @@ A small Go binary that lives on every tenant VM. It's the only piece of software
   - `exec_command` (one-shot, three-pipe stdin/stdout/stderr separated)
   - `snapshot` / `restore` (via restic)
   - `terminal_session` (PTY over a separate WSS, see [Connection model](#the-connection-model))
-- Pushes presence + status metadata every 15s.
+- Pushes presence + status metadata every 15s. Status payload includes:
+  - **Application:** `gbrain_version`, `openclaw_version`, last `gbrain doctor` status + timestamp, container restart count.
+  - **Node-level:** disk used %, memory used %, 1-min load average, network interface error count. ~20 lines of Go via `gopsutil`. Without these, "tenant is slow" reports are undebuggable until we SSH in.
 - Manages exactly one app container (one customer per VPS, no bin-packing, no scheduling).
 
 ### Implementation: small custom Go + battle-tested libraries
@@ -45,6 +47,7 @@ A small Go binary that lives on every tenant VM. It's the only piece of software
 | `creack/pty` | PTY allocation for interactive shell sessions |
 | `coreos/go-systemd` | Journal logging + service detection |
 | `aws-sdk-go-v2/feature/s3/manager` | S3-compatible client (used for restic env, not direct uploads) |
+| `shirou/gopsutil/v3` | Disk / memory / load / network-interface stats for heartbeat metadata |
 | `log/slog`, `os/exec`, `os/signal` (stdlib) | Boring, well-tested fundamentals |
 
 Plus a thin (~200 lines) layer that speaks the Phoenix.Channel wire protocol on top of the WebSocket library. Phoenix's protocol is small enough that owning it is cheaper than depending on a low-activity third-party Go client.
@@ -98,28 +101,56 @@ The exception: things that are stable infra and rarely change (Docker daemon ins
 
 ### V1 cloud-init
 
+Every external operation (apt, curl) wraps in a retry helper — Debian's mirrors aren't 100% and curl against any URL can fail transiently. A 503 during cloud-init shouldn't kill a provision attempt; it should retry and probably succeed.
+
+Docker version is **explicitly pinned**, not "whatever apt gives us." Bumping is a code change to this template, not a passive drift. Same goes for restic and the agent binary URL — every version on the host is intentional.
+
+The agent binary is **served from our Phoenix app's `priv/static/agent/<version>/`**, not GitHub Releases. Removes a critical-path external dependency from every provision. CDN it later when traffic justifies; for V1 the Phoenix app's static-asset serving is fine.
+
 ```bash
 #!/bin/bash
 set -e
 
-# 1. Install Docker (stable infra, rarely changes)
-apt-get update
-apt-get install -y docker.io restic curl ca-certificates
+# Versions — bumping these is a code change to this template.
+DOCKER_VERSION="24.0.7-0ubuntu2~22.04.1"   # pin; Debian/Ubuntu package format
+RESTIC_VERSION="0.18.0"                     # download directly to skip distro lag
+AGENT_VERSION="v1.0.0"
+
+retry() {
+  local n=0 max=5 delay=10
+  until "$@"; do
+    n=$((n+1))
+    [ $n -ge $max ] && { echo "Failed after $max attempts: $*" >&2; exit 1; }
+    sleep $((delay * n))   # 10s, 20s, 30s, 40s — linear backoff is plenty
+  done
+}
+
+# 1. Install Docker — pinned version
+retry apt-get update
+retry apt-get install -y \
+  docker.io=${DOCKER_VERSION} \
+  curl ca-certificates bzip2
 systemctl enable --now docker
 
-# 2. Install gbrain-agent
-curl -fsSL https://gbrain.com/agent/v1.0.0/linux-amd64 \
+# 2. Install restic — direct download to control the version
+retry curl -fsSL "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_amd64.bz2" \
+     -o /tmp/restic.bz2
+bzcat /tmp/restic.bz2 > /usr/local/bin/restic
+chmod +x /usr/local/bin/restic
+
+# 3. Install gbrain-agent (served from our Phoenix app's priv/static/)
+retry curl -fsSL "https://gbrain.com/agent/${AGENT_VERSION}/linux-amd64" \
      -o /usr/local/bin/gbrain-agent
 chmod +x /usr/local/bin/gbrain-agent
 
-# 3. Per-tenant ops SSH key for routine debug access via mothership
+# 4. Per-tenant ops SSH key for routine debug access via mothership
 mkdir -p /root/.ssh && chmod 700 /root/.ssh
 cat >> /root/.ssh/authorized_keys <<EOF
 __OPS_PUBKEY__
 EOF
 chmod 600 /root/.ssh/authorized_keys
 
-# 4. Agent config (template injects the token + URL)
+# 5. Agent config (template injects the token + URL)
 mkdir -p /etc/gbrain-agent
 cat > /etc/gbrain-agent/config <<EOF
 WSS_URL=wss://gbrain.com/socket/tenant
@@ -131,7 +162,7 @@ AWS_SECRET_ACCESS_KEY=__S3_SECRET__
 EOF
 chmod 600 /etc/gbrain-agent/config
 
-# 5. systemd unit
+# 6. systemd unit
 cat > /etc/systemd/system/gbrain-agent.service <<EOF
 [Unit]
 Description=gbrain-agent
@@ -146,7 +177,7 @@ RestartSec=5s
 WantedBy=multi-user.target
 EOF
 
-# 6. Start
+# 7. Start
 systemctl daemon-reload
 systemctl enable --now gbrain-agent
 ```
@@ -258,6 +289,18 @@ Tenant downtime: 5-30 min for the restore window. Data loss: at most one snapsho
 
 If that test ever fails twice in a row, page someone. If it stops running, alert.
 
+### The Cloak-key-as-backup-decryption-key failure mode
+
+Per-tenant restic passwords are stored Cloak-encrypted in the DB. Cloak's master key lives in the `CREDENTIALS_KEY` Fly secret. **If we lose the Cloak key (or it gets compromised), every tenant's backup is undecryptable (or decryptable by an attacker).** The mothership and the backup store share a single point of failure.
+
+Mitigations to put in place from V1:
+
+- **The Cloak master key has its own backup**, stored in 1Password under a separate vault (`gbrain-secrets-recovery`), distinct from anything else. Two operators have access. Restoration procedure is documented.
+- **The recovery vault is exercised quarterly** — pick a random staging environment, simulate "we lost the Cloak key," recover it from 1Password, verify backups still decrypt. Same logic as the restore drill: untested recovery is imaginary recovery.
+- **Document the failure mode prominently** — in `docs/runbooks/credentials-recovery.md` — so the recovery procedure exists when it's needed.
+
+A real defense-in-depth would be **encrypting backup passwords with a different key than app data** (separate Fly secret, separate rotation cadence), so a leak of one doesn't compromise the other. Worth doing eventually; not blocking V1.
+
 ## Observability (V1, not deferred)
 
 Without this you'll be blind at 50 tenants and dead at 500.
@@ -341,11 +384,12 @@ This is intentional. Don't reach for provider-specific APIs from outside the ada
 1. **Build + push tenant runtime image** to a registry. One-time bootstrap; document the rebuild flow.
 2. **First `MachineAdapter` implementation** for the chosen V1 provider — create_volume, create_machine, get_status, destroy_*, start/stop/restart. `Req`-based, dependency-injected for tests, idempotent.
 3. **`gbrain-agent` Go binary** with V1 capabilities: phone home, RPC routing, presence, install Docker (idempotent), pull image, run container, exec via local pipes, restic snapshot/restore.
-4. **Control plane WSS surfaces:** `tenants.socket_token_jti` + `socket_token_jti` column, `Tenants.mint_socket_token/1`, `TenantSocket` + `HealthChannel` + `ControlChannel`. Phoenix.Token verification on connect.
-5. **Backup + restore pipeline**, both ends. Daily snapshot via Oban, weekly prune, weekly automated restore drill in staging that actually rebuilds a tenant from snapshot.
-6. **Observability baseline**: prom_ex + Loki + Grafana Cloud free tier. Per-tenant dashboards. The minimum alerts listed above.
-7. **Phoenix cluster.** 2 control-plane nodes, libcluster discovery via DNSCluster.
-8. **End-to-end smoke test on staging**: tenant provisions, agent connects, control plane sees presence, health passes, backup snapshot succeeds, restore drill succeeds.
+4. **Control plane WSS surfaces:** `tenants.socket_token_jti` column, `Tenants.mint_socket_token/1`, `TenantSocket` + `HealthChannel` + `ControlChannel`. Phoenix.Token verification on connect, with the JTI-lookup query indexed on `socket_token_jti`. **Mothership-side connect rate limit** (e.g., 100 connects/sec accepted, rest queued) so a reconnect storm after restart doesn't exhaust the DB connection pool.
+5. **Self-host the agent binary** at `/agent/<version>/linux-amd64` from `priv/static/`. Phoenix's static-asset serving handles it; no external dependency on GitHub Releases at provision time.
+6. **Backup + restore pipeline**, both ends. Daily snapshot via Oban, weekly prune, weekly automated restore drill in staging that actually rebuilds a tenant from snapshot. Drill failure pages someone, every time, no exceptions — untested backups are imaginary backups.
+7. **Observability baseline**: prom_ex + Loki + Grafana Cloud free tier. Per-tenant dashboards including node-level metrics from heartbeat (disk %, memory %, load, network errors). The minimum alerts listed above.
+8. **Phoenix cluster.** 2 control-plane nodes, libcluster discovery via DNSCluster.
+9. **End-to-end smoke test on staging**: tenant provisions, agent connects, control plane sees presence, health passes, backup snapshot succeeds, restore drill succeeds.
 
 After Phase 1: paying customers can sign up and get a working brain that won't lose their data.
 
@@ -374,7 +418,9 @@ After Phase 1: paying customers can sign up and get a working brain that won't l
 - [ ] S3-compatible backup target (R2 leading because of zero egress; Backblaze B2 and Tigris are also reasonable).
 - [ ] Default tenant volume size (1GB starting point; carry it on the `Brain` plan tier).
 - [ ] Auto-stop policy: cheapest (`min_machines_running = 0`, ~1-2s cold start) or one warm (predictable latency, fixed cost).
-- [ ] Agent binary distribution: hosted on the Phoenix app's `priv/static/`, GitHub Releases, or an S3 bucket.
+- [ ] Agent binary distribution: settled — Phoenix app's `priv/static/agent/<version>/`. CDN front when traffic justifies.
+- [ ] When does backup-password encryption split from app-data Cloak key (defense in depth)? Currently shares; flagged as known risk.
+- [ ] Cloak master key recovery vault — confirm 1Password vault setup (`gbrain-secrets-recovery`) and quarterly drill cadence.
 
 ## Out of scope (other plans cover these)
 
