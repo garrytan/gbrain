@@ -64,15 +64,19 @@ config :logger, :default_formatter,
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
 
-# OAuth scopes (compile-time constant — credentials come from runtime.exs)
+# OAuth scopes (compile-time constant — credentials come from runtime.exs).
+#
+# Sign-in only requests identity scopes (openid/email/profile). Anything
+# more — Gmail, Calendar, Drive — is requested *incrementally* via a
+# separate consent screen when a user picks an ability that needs it.
+# Asking for read-my-inbox at sign-up was a Personal-Brain-era pattern
+# that scared off team prospects who don't need it.
 config :gstack, :oauth,
   google: [
     scopes: [
       "openid",
       "email",
-      "profile",
-      "https://www.googleapis.com/auth/gmail.readonly",
-      "https://www.googleapis.com/auth/calendar.readonly"
+      "profile"
     ]
   ]
 

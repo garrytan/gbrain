@@ -3,13 +3,15 @@ defmodule GStack.OAuth.Google do
   Google OAuth 2.0 flow: authorization URL, code-for-token exchange,
   and profile fetch. Uses `Req` for HTTP — no OAuth library needed.
 
-  Scopes requested in one consent screen:
-    - openid, email, profile (identity)
-    - gmail.readonly (Gmail channel)
-    - calendar.readonly (Calendar channel)
+  Sign-in only requests identity scopes (openid, email, profile). Any
+  channel-specific scopes — `gmail.readonly`, `calendar.readonly`,
+  Drive, etc. — get requested *incrementally* via a separate consent
+  screen when a user picks an ability that requires them. Sign-in
+  shouldn't ask for permission to read someone's inbox if 90% of the
+  product never touches it.
 
-  All functions are pure (config in, result out) so they're easy to test
-  and to swap for a mock in controller tests.
+  All functions are pure (config in, result out) so they're easy to
+  test and to swap for a mock in controller tests.
   """
 
   @authorize_url "https://accounts.google.com/o/oauth2/v2/auth"

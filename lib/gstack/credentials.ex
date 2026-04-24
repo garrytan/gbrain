@@ -1,11 +1,20 @@
 defmodule GStack.Credentials do
   @moduledoc """
-  Encrypted config loader. One master key per environment unlocks
-  `config/credentials/<env>.yml.enc`. Uses Cloak's AES-GCM cipher.
+  Encrypted config loader. One master key per credentials file unlocks
+  `config/credentials/<name>.yml.enc`. Uses Cloak's AES-GCM cipher.
 
-  Key lookup order:
-    1. `CREDENTIALS_KEY` env var (base64-encoded 32 bytes) — prod
-    2. `config/credentials/<env>.key` file — dev/test/staging
+  Two ways to identify *which* credentials to load + how to decrypt them:
+
+  1. **`CREDENTIALS_KEY` env var, prefixed**: `"staging:<base64key>"` — the
+     prefix names the file (`staging.yml.enc`), the suffix is the master
+     key. One env var carries both pieces; they ship as a unit, can't
+     mismatch.
+
+  2. **`CREDENTIALS_KEY` env var, bare**: `"<base64key>"` — no name
+     prefix. Caller picks the file (typically from `Mix.env()`).
+
+  3. **No env var, disk fallback**: read `<name>.key` from disk. Used in
+     local dev where setting an env var per `mix` invocation is annoying.
 
   Returns a map with string keys.
   """
@@ -91,15 +100,43 @@ defmodule GStack.Credentials do
 
   def fetch_key!(env) do
     b64 =
-      System.get_env("CREDENTIALS_KEY") ||
-        read_key_file(env) ||
-        raise """
-        No credentials key found for env=#{env}.
-        Set CREDENTIALS_KEY env var, or place key at #{key_path(env)}.
-        Generate one with: mix credentials.generate ENV=#{env}
-        """
+      case parse_env_key() do
+        {_name, b64} -> b64
+        nil -> read_key_file(env)
+      end
+
+    b64 ||
+      raise """
+      No credentials key found for env=#{env}.
+      Set CREDENTIALS_KEY env var (optionally prefixed: "#{env}:<base64key>"),
+      or place key at #{key_path(env)}.
+      Generate one with: mix credentials.generate ENV=#{env}
+      """
 
     decode_key!(b64)
+  end
+
+  @doc """
+  Parse `CREDENTIALS_KEY` env var. Two value formats supported:
+
+    * `"<name>:<base64key>"` — explicit. Returns `{name, b64key}`.
+    * `"<base64key>"` — bare. Returns `{nil, b64key}`. Caller picks
+      which file to load.
+
+  Returns `nil` if the env var is unset.
+  """
+  @spec parse_env_key() :: {String.t() | nil, String.t()} | nil
+  def parse_env_key do
+    case System.get_env("CREDENTIALS_KEY") do
+      nil ->
+        nil
+
+      str ->
+        case String.split(str, ":", parts: 2) do
+          [name, b64] when name != "" -> {name, b64}
+          [bare] -> {nil, bare}
+        end
+    end
   end
 
   def enc_path(env), do: Path.join(dir(), "#{env}.yml.enc")

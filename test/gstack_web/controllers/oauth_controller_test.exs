@@ -70,29 +70,36 @@ defmodule GStackWeb.OAuthControllerTest do
 
   describe "GET /auth/google" do
     test "redirects to Google's authorization endpoint", %{conn: conn} do
-      conn = get(conn, ~p"/auth/google?ability=people_notes")
+      conn = get(conn, ~p"/auth/google?ability=people-notes")
 
       location = redirected_to(conn, 302)
       assert location =~ "accounts.google.com"
       assert location =~ "response_type=code"
-      assert location =~ "gmail.readonly"
-      assert location =~ "calendar.readonly"
+
+      # Sign-in is identity-only. Gmail/Calendar/etc. scopes are requested
+      # incrementally via a separate consent screen when an ability needs
+      # them — not blanket-asked at sign-up.
+      assert location =~ "openid"
+      assert location =~ "email"
+      assert location =~ "profile"
+      refute location =~ "gmail.readonly"
+      refute location =~ "calendar.readonly"
     end
 
     test "stores the ability slug in session for the callback", %{conn: conn} do
       conn =
         conn
         |> Plug.Test.init_test_session(%{})
-        |> get(~p"/auth/google?ability=people_notes")
+        |> get(~p"/auth/google?ability=people-notes")
 
-      assert get_session(conn, :oauth_ability) == "people_notes"
+      assert get_session(conn, :oauth_ability) == "people-notes"
     end
 
     test "stores a random state for CSRF protection", %{conn: conn} do
       conn =
         conn
         |> Plug.Test.init_test_session(%{})
-        |> get(~p"/auth/google?ability=people_notes")
+        |> get(~p"/auth/google?ability=people-notes")
 
       state = get_session(conn, :oauth_state)
       assert is_binary(state)
@@ -205,20 +212,20 @@ defmodule GStackWeb.OAuthControllerTest do
     test "rejects a callback with mismatched state", %{conn: conn} do
       conn =
         conn
-        |> Plug.Test.init_test_session(%{oauth_state: "expected", oauth_ability: "people_notes"})
+        |> Plug.Test.init_test_session(%{oauth_state: "expected", oauth_ability: "people-notes"})
         |> get(~p"/auth/google/callback?code=fake&state=wrong")
 
-      assert redirected_to(conn) == "/abilities/people_notes/setup"
+      assert redirected_to(conn) == "/abilities/people-notes/setup"
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "state mismatch"
     end
 
     test "handles user-cancelled OAuth", %{conn: conn} do
       conn =
         conn
-        |> Plug.Test.init_test_session(%{oauth_state: "s", oauth_ability: "people_notes"})
+        |> Plug.Test.init_test_session(%{oauth_state: "s", oauth_ability: "people-notes"})
         |> get(~p"/auth/google/callback?error=access_denied")
 
-      assert redirected_to(conn) == "/abilities/people_notes/setup"
+      assert redirected_to(conn) == "/abilities/people-notes/setup"
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "cancelled"
     end
 

@@ -23,15 +23,34 @@ end
 config :gstack, GStackWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
+# Which credentials file to load. The CREDENTIALS_KEY env var carries
+# both pieces in one string: `"<name>:<base64key>"` (e.g.
+# `"staging:vw2av/..."`). The prefix names the file, the suffix is the
+# master key. One env var, no mismatch possible.
+#
+# When CREDENTIALS_KEY is unset (local dev) or bare (no prefix), fall
+# back to the build-time env (Mix.env() → dev/test/prod) to pick the
+# file. Local dev reads `<env>.key` from disk, no env var needed.
+credentials_file =
+  case GStack.Credentials.parse_env_key() do
+    {name, _b64} when is_binary(name) -> name
+    _ -> to_string(config_env())
+  end
+
 # Load encrypted credentials (test.exs configures its own secrets). We skip
 # loading when the enc file is missing so that bootstrap tasks like
 # `mix credentials.generate` can run on a fresh checkout without chicken-
 # and-egg'ing against themselves.
 creds =
   cond do
-    config_env() == :test -> %{}
-    File.exists?(GStack.Credentials.enc_path(config_env())) -> GStack.Credentials.load(config_env())
-    true -> %{}
+    config_env() == :test ->
+      %{}
+
+    File.exists?(GStack.Credentials.enc_path(credentials_file)) ->
+      GStack.Credentials.load(credentials_file)
+
+    true ->
+      %{}
   end
 
 # Cloak vault (DB field encryption). Skipped when credentials haven't been
@@ -68,7 +87,7 @@ config :gstack, :oauth,
     client_secret: google["client_secret"] || "",
     scopes:
       Application.get_env(:gstack, :oauth)[:google][:scopes] ||
-        ~w(openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/calendar.readonly)
+        ~w(openid email profile)
   ]
 
 if config_env() == :prod do
