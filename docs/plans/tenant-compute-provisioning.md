@@ -287,15 +287,16 @@ Three things must be in place at all times:
 1. **The list of every tenant VM is recoverable without the mothership.** Two redundant sources, either sufficient:
    - Our `tenants` table (via Postgres backup if mothership is gone).
    - The provider API directly (`flyctl machines list`, `hcloud server list`, `aws ec2 describe-instances`, etc. — every VM we own is queryable from the provider, no mothership involved).
-2. **Break-glass access into each VM exists from day one.** Three layers, used in order, each with a different blast-radius profile:
+2. **Break-glass access into each VM exists from day one.** Two layers; we deliberately do NOT mint a fleet-wide break-glass key.
 
-   - **Primary: provider rescue mechanisms** (Fly's `ssh console`, AWS SSM Session Manager, Hetzner rescue mode, GCP serial console). No pre-baked credential needed; uses provider auth.
-   - **Per-tenant SSH keypair in the DB.** Mothership generates an ed25519 keypair at provision time. Public key goes into the tenant's cloud-init `authorized_keys`. Private key stored Cloak-encrypted in `tenants.ops_privkey_encrypted` (same pattern as `mcp_token_encrypted`). Used by the mothership for routine ops (LiveView terminal, scripted maintenance, audit-logged). **Blast radius if leaked: one tenant.** Requires mothership to be alive to decrypt.
-   - **Fleet break-glass keypair, never touches the mothership.** Single keypair per target (`staging`, `production`). Public key stored in `<target>.yml.enc` and baked into every tenant's cloud-init `authorized_keys` alongside the per-tenant key. Private key lives in 1Password (`gbrain-ops-fleet-break-glass-<target>`), never on a server, never in any deploy pipeline. **Used only when the mothership is gone or the per-tenant path doesn't work.** Blast radius if leaked: whole fleet.
+   - **Primary: provider rescue mechanisms.** Every cloud provider gives a recovery path into VMs you own that doesn't depend on us pre-baking anything. Fly: `flyctl ssh console`. AWS: SSM Session Manager (IAM-authed, no SSH keys needed). GCP: SSH-via-IAP, serial console. Hetzner: rescue mode + web console. DigitalOcean: recovery console. Linode: Lish. All use **provider auth** (same auth as the provider CLI) and work regardless of whether the VM's network is healthy or our agent is running. **This is the recovery path we'll actually use 95%+ of the time.**
+   - **Per-tenant SSH keypair in the DB.** Mothership generates an ed25519 keypair at provision time. Public key goes into the tenant's cloud-init `authorized_keys`. Private key stored Cloak-encrypted in `tenants.ops_privkey_encrypted` (same pattern as `mcp_token_encrypted`). Used by the mothership for routine ops (LiveView terminal, scripted maintenance, audit-logged) when the mothership is healthy. **Blast radius if leaked: one tenant.** Requires mothership to be alive to decrypt.
 
-   Cloud-init must bake both pubkeys (per-tenant + fleet break-glass) — this is non-negotiable. Without the fleet key we have no recovery path that survives mothership compromise. Without per-tenant keys we have no audit attribution and a single leak compromises everything.
+   Cloud-init must bake the per-tenant pubkey — this is non-negotiable for routine ops. The provider rescue path needs no pre-baking.
 
-   **Two independent compromises required to fully own the fleet** (mothership AND 1Password). That's the asymmetry the dual-key model buys.
+   **Why no fleet break-glass key:** a single private key authorizing root SSH on every tenant VM is a leak we'd never recover from. Provider rescue mechanisms make it unnecessary — they cover the "mothership is gone, I need to fix a VM" case using auth the mothership doesn't manage. Removing the fleet key removes a meaningful risk surface in exchange for slightly slower per-VM recovery via the provider's tools, which is fine because "mothership down" is already an all-hands incident where minutes-per-VM is acceptable.
+
+   **The one caveat:** BYOC tenants (future capability) don't have either layer cleanly — the customer is the operator on their own hardware. We give them runbook instructions; they SSH in. Appropriate for BYOC; their hardware, their access.
 3. **A written runbook** at `docs/runbooks/break-glass-lost-fleet.md` (path that doesn't depend on the mothership being up). Captures the standard recovery actions:
    - WSS URL changed → SSH in, edit `/etc/gbrain-agent/config`, restart agent.
    - Agent binary broken → SSH in, redownload from a known-good URL, restart.
