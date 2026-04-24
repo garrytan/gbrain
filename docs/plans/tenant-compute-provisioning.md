@@ -28,21 +28,34 @@ If Fly hits a wall (price, capacity, regional limits), the `MachineAdapter` abst
 
 ## The agent
 
-A small Go binary called `gbrain-agent`. Runs on every tenant VM. Owns everything between the control plane and the tenant's app.
+A small Go binary called `gbrain-agent`. Lives **inside** the gbrain-runtime image, started by supervisord alongside gbrain and openclaw.
 
 **Responsibilities:**
 
 1. Phone home via WSS to the control plane (auth: `Phoenix.Token` signed at provision).
-2. Receive RPC commands: install Docker, pull image, run container, exec, upgrade self, report status.
+2. Receive RPC commands and run them locally inside the container.
 3. Push presence + health metadata every 15s.
-4. Manage the app container locally (Docker daemon Unix socket).
-5. Spawn PTY sessions on demand for interactive shell access.
+4. Spawn PTY sessions on demand for interactive shell access.
 
-**Why Go:** static binary, ~10MB, runs on any Linux without dependencies. Standard for this pattern (Tailscale, Cloudflared, Datadog agent, Nomad client are all Go for the same reasons).
+**Why Go:** static binary, ~10MB, runs in any Linux container without dependencies. Standard for this pattern (Tailscale, Cloudflared, Datadog agent, Nomad client are all Go for the same reasons).
 
-**Same agent on every provider, including Fly.** Fly Microvms are just Linux — the agent runs inside the Microvm and skips the "install Docker" step (no nested Docker on Fly), starting app processes directly via supervisord. We don't have a "Fly is special" exception in the agent's code.
+**The agent does NOT manage Docker.** Getting the container running is the host's job (Fly's API, or cloud-init on raw VMs). The agent just lives inside whatever container the host produces and runs the local execution side of the WSS protocol.
+
+This matters because of Fly: Fly Machines are themselves Firecracker microVMs running our image directly. There's no "host with Docker" for the agent to manage — the Fly Machine IS the container. Putting Docker management in the agent would mean Docker-in-Docker on Fly (privileged, unsupported, cursed). The cleaner split is "host gets the container running; agent runs inside the container."
 
 **Won't do:** multiple containers per host (one customer per VPS), bin-packing, scheduling.
+
+## How the container actually gets up
+
+Different per provider; the agent doesn't care which.
+
+| Provider | Who creates the container | Docker on the host? |
+|---|---|---|
+| **Fly** | Fly Machines API. Fly runs our image as a microVM directly. | None. The Microvm IS the container. |
+| **Raw VM** (future: AWS/GCP/Hetzner) | cloud-init script in user-data: `apt install docker.io && docker run gbrain-runtime`. One-time at first boot. | Yes, runs exactly one container forever. systemd keeps Docker up; `--restart=unless-stopped` keeps the container up. |
+| **BYOC** (future) | Customer runs `curl https://gbrain.com/install \| bash` which does the same docker pull + run. | Yes, on customer's hardware. Same one-container-forever model. |
+
+In every case, once the container is up, the agent inside it dials home — and from the control plane's perspective, every tenant looks the same regardless of how it got there.
 
 ## The connection model: phone-home WSS
 
