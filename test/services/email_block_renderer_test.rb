@@ -114,4 +114,25 @@ class EmailBlockRendererTest < ActiveSupport::TestCase
     out = render([ai_block], first_name: "")
     assert_includes out[:html], "Hi there,"
   end
+
+  test "render_block returns just the block's HTML with no greeting or AI prelude" do
+    renderer = EmailBlockRenderer.new(blocks: [], ai_body: "", first_name: "Sam")
+    out = renderer.render_block({ "id" => "t", "type" => "text", "content" => "hello" })
+    assert_includes out[:html], "hello"
+    assert_not_includes out[:html], "Hi Sam,"
+    assert_not_includes out[:html], "Hi there,"
+    assert_equal "hello\n", out[:text]
+  end
+
+  test "render_block handles signature, cta, and image types" do
+    renderer = EmailBlockRenderer.new(blocks: [], ai_body: "", first_name: "Sam")
+    sig = renderer.render_block({ "id" => "s", "type" => "text", "style" => "signature", "content" => "-Garry\nFounder" })
+    assert_includes sig[:html], "-Garry"
+    assert_includes sig[:html], "Founder"
+    assert_not_includes sig[:html], "Hi Sam,"
+
+    cta = renderer.render_block({ "id" => "c", "type" => "cta", "label" => "Tickets", "url" => "https://example.com/t" })
+    assert_includes cta[:html], "Tickets:"
+    assert_includes cta[:html], "https://example.com/t"
+  end
 end

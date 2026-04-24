@@ -27,14 +27,25 @@ class EmailBlockRenderer
     end
 
     @blocks.each do |block|
-      type = block["type"]
-      html_parts << send("render_#{type}_html", block)
-      text_parts << send("render_#{type}_text", block)
+      rendered = render_block(block)
+      html_parts << rendered[:html]
+      text_parts << rendered[:text]
     end
 
     {
       html: html_parts.compact.join("\n"),
       text: text_parts.compact.join("\n")
+    }
+  end
+
+  # Renders a single block in isolation. Used by the live builder preview so
+  # it can interleave blocks with the "AI personalizes here" placeholder
+  # without having to post-process the combined output of `render`.
+  def render_block(block)
+    type = block["type"]
+    {
+      html: send("render_#{type}_html", block),
+      text: send("render_#{type}_text", block)
     }
   end
 

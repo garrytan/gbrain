@@ -35,16 +35,13 @@
     <% else %>
       <%
         rendered = EmailBlockRenderer.new(
-          blocks: [{ "id" => "preview-ai", "type" => "ai", "instructions" => "x" }, block],
+          blocks: [block],
           ai_body: "",
           first_name: first_name,
           parent: (runnable.respond_to?(:event) ? runnable.event : nil)
-        ).render rescue { html: "" }
+        ).render_block(block) rescue { html: "" }
       %>
-      <%# Strip the ai-block prelude that the renderer injects and keep only
-          the second block's HTML. %>
-      <% html = rendered[:html].to_s.split("\n").drop(2).join("\n") %>
-      <%= html.html_safe %>
+      <%= rendered[:html].to_s.html_safe %>
     <% end %>
   <% end %>
 </div>

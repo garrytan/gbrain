@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.31.4.1] - 2026-04-24
+
+### Fixed
+- **Email builder preview** — deleting the AI block from a GenericEmailRun no longer blanks out the Preview pane. The preview's per-block rendering now calls a dedicated `EmailBlockRenderer#render_block` method instead of reusing the whole-email helper and stripping a fixed number of header lines. Body text and CTA blocks render fully; multi-line signatures no longer lose their first line. Only the preview was affected — sent emails already rendered correctly.
+
 ## [1.31.4.0] - 2026-04-23
 
 ### Changed
