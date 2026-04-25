@@ -55,4 +55,46 @@ defmodule GStack.BrainsTest do
       assert ["Alpha", "Beta"] == Brains.list_for_org(org) |> Enum.map(& &1.name)
     end
   end
+
+  describe "with_runtime/1" do
+    test "preloads entitlement and machine + fly_detail" do
+      brain = brain_fixture(org_fixture())
+      {:ok, _ent} = Brains.record_entitlement(brain, "sub_1")
+
+      preloaded = Brains.with_runtime(brain)
+      refute match?(%Ecto.Association.NotLoaded{}, preloaded.entitlement)
+      refute match?(%Ecto.Association.NotLoaded{}, preloaded.machine)
+    end
+  end
+
+  describe "destroy_machine/1" do
+    setup do
+      {:ok, agent} = GStack.Infra.Adapters.Stub.start_link()
+      {:ok, agent: agent}
+    end
+
+    test "is a no-op when the brain has no machine", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GStack.Infra.Adapters.Stub.with_agent(agent, fn ->
+        assert :ok = Brains.destroy_machine(brain)
+      end)
+    end
+
+    test "tears down the machine + volume and removes the row", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GStack.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _machine} = Brains.provision(brain)
+        assert Brains.current_machine(brain) != nil
+
+        assert :ok = Brains.destroy_machine(brain)
+        assert Brains.current_machine(brain) == nil
+
+        calls = GStack.Infra.Adapters.Stub.calls(agent)
+        assert Enum.any?(calls, &match?({:destroy_machine, _}, &1))
+        assert Enum.any?(calls, &match?({:destroy_volume, _}, &1))
+      end)
+    end
+  end
 end
