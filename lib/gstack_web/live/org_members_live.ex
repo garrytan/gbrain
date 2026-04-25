@@ -49,7 +49,7 @@ defmodule GStackWeb.OrgMembersLive do
     org = socket.assigns.org
 
     cond do
-      not admin?(socket) ->
+      not admin?(socket.assigns) ->
         {:noreply, assign(socket, :invite_error, "Only admins can add members.")}
 
       String.trim(email) == "" ->
@@ -86,7 +86,7 @@ defmodule GStackWeb.OrgMembersLive do
     org = socket.assigns.org
     user_id = String.to_integer(user_id_str)
 
-    if not admin?(socket) do
+    if not admin?(socket.assigns) do
       {:noreply, put_flash(socket, :error, "Only admins can remove members.")}
     else
       case Accounts.get_user(user_id) do
@@ -113,7 +113,7 @@ defmodule GStackWeb.OrgMembersLive do
     org = socket.assigns.org
     user_id = String.to_integer(user_id_str)
 
-    if not admin?(socket) do
+    if not admin?(socket.assigns) do
       {:noreply, put_flash(socket, :error, "Only admins can change roles.")}
     else
       role_atom = String.to_existing_atom(role)
@@ -134,7 +134,7 @@ defmodule GStackWeb.OrgMembersLive do
     end
   end
 
-  defp admin?(%{assigns: %{current_membership: %{role: :admin}}}), do: true
+  defp admin?(%{current_membership: %{role: :admin}}), do: true
   defp admin?(_), do: false
 
   defp humanize_error(:cannot_remove_payor),
