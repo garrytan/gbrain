@@ -8,7 +8,6 @@ defmodule GStackWeb.Router do
     plug :put_root_layout, html: {GStackWeb.Layouts, :root}
     plug :protect_from_forgery
     plug :put_secure_browser_headers
-    plug GStackWeb.Plugs.CurrentTenant
   end
 
   pipeline :api do
@@ -28,38 +27,24 @@ defmodule GStackWeb.Router do
     get "/auth/google", OAuthController, :google
     get "/auth/google/callback", OAuthController, :google_callback
 
+    # Sign out (sign-in is via OAuth).
+    delete "/session", SessionController, :sign_out
+
     # Stripe Checkout — create session + success page.
     post "/checkout", CheckoutController, :create
     get "/checkout/success", CheckoutController, :success
 
-    # Session-mutating actions.
-    post "/begin", BrainController, :begin
-    delete "/session", BrainController, :sign_out
-
     # Stateful pages — LiveView for anything with interactive state.
     live_session :app,
-      on_mount: [{GStackWeb.LiveHelpers, :assign_current_tenant}] do
+      on_mount: [{GStackWeb.LiveHelpers, :assign_current_user}] do
       live "/abilities/:slug/setup", SetupLive, :show
       live "/account", AccountLive, :show
-      live "/brain", BrainLive, :show
-      live "/brain/:slug", BrainLive, :show
-      live "/channels/:id", ChannelLive, :show
+
+      # Org-scoped flows.
+      live "/orgs/new", OrgNewLive, :new
+      live "/orgs/:org_slug", OrgDashboardLive, :show
+      live "/orgs/:org_slug/members", OrgMembersLive, :index
     end
-  end
-
-  scope "/admin", GStackWeb do
-    pipe_through :browser
-
-    live "/fleet", AdminTenantsLive, :index
-  end
-
-  # Tenant-facing API — called from inside tenant containers.
-  # Bearer auth against tenants.mcp_token_encrypted.
-  scope "/api/tenants/:slug", GStackWeb.API do
-    pipe_through [:api, GStackWeb.Plugs.TenantBearerAuth]
-
-    get "/google/access-token", TenantTokenController, :show
-    get "/google/accounts", TenantTokenController, :accounts
   end
 
   # Enable LiveDashboard in development

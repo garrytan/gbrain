@@ -15,18 +15,20 @@ defmodule GStack do
     exports: [
       Abilities,
       Accounts,
-      Audit,
+      Brains,
+      Brains.Brain,
       Channels,
       Content,
       Credentials,
+      Customers,
+      Orgs,
+      Orgs.Org,
+      Orgs.Membership,
       Plans,
       RateLimit,
       Repo,
-      Tenants,
-      Tenants.Tenant,
       Vault,
       Billing.Stripe,
-      OAuth.Google,
-      OAuth.Google.Tokens
+      OAuth.Google
     ]
 end

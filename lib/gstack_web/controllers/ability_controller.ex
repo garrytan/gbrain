@@ -1,9 +1,10 @@
 defmodule GStackWeb.AbilityController do
   @moduledoc """
   The public ability page — an SEO surface and a "try this" landing.
-  A plain controller since the page is 99% read-only content. Installing
-  an ability (only available when a user has a brain with the right
-  channels) is a separate POST action.
+  A plain controller since the page is 99% read-only content.
+
+  V1 scope: page rendering only. The "install ability" interaction is
+  Phase 2+ when we have brain creation wired up.
   """
 
   use GStackWeb, :controller
@@ -13,23 +14,15 @@ defmodule GStackWeb.AbilityController do
   def show(conn, %{"id" => id}) do
     case Abilities.get(id) do
       nil ->
-        to = if conn.assigns[:current_tenant], do: ~p"/brain", else: ~p"/"
-
         conn
         |> put_flash(:error, "Not found.")
-        |> redirect(to: to)
+        |> redirect(to: ~p"/")
 
       ability ->
-        tenant = conn.assigns[:current_tenant]
-        connected = (tenant && tenant.connected_channels) || %{}
-        missing_ids = Abilities.missing_channels(ability, connected)
-
         render(conn, :show,
           ability: ability,
-          has_brain?: tenant != nil,
-          ready?: missing_ids == [],
-          required: Enum.map(ability.required_channels, &Channels.get/1) |> Enum.reject(&is_nil/1),
-          missing_channels: Enum.map(missing_ids, &Channels.get/1) |> Enum.reject(&is_nil/1),
+          required:
+            Enum.map(ability.required_channels, &Channels.get/1) |> Enum.reject(&is_nil/1),
           page_title: ability.title
         )
     end
@@ -44,8 +37,8 @@ defmodule GStackWeb.AbilityController do
 
       _ability ->
         conn
-        |> put_flash(:info, "We'll let you know the moment your brain learns its first thing.")
-        |> redirect(to: ~p"/brain")
+        |> put_flash(:info, "Brain creation is not yet wired up — coming next.")
+        |> redirect(to: ~p"/")
     end
   end
 end

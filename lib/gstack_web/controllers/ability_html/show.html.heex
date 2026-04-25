@@ -1,10 +1,10 @@
 <div class="min-h-dvh flex flex-col">
   <header class="max-w-3xl mx-auto w-full px-6 pt-8">
     <.link
-      navigate={if @has_brain?, do: ~p"/brain", else: ~p"/"}
+      navigate={~p"/"}
       class="text-sm opacity-60 hover:opacity-100 transition-opacity"
     >
-      ← {if @has_brain?, do: "Back to your brain", else: "Back"}
+      ← Back
     </.link>
   </header>
 
@@ -21,23 +21,15 @@
       </hgroup>
     </div>
 
-    <.launch_flow :if={not @has_brain?} required={@required} />
+    <.launch_flow required={@required} />
 
-    <.required_panel
-      :if={@has_brain? and @required != []}
-      required={@required}
-      missing={@missing_channels}
-      has_brain?={@has_brain?}
-    />
-
-    <div class={"rise rise-3 #{if @has_brain?, do: "mt-10", else: "mt-8"}"}>
-      <.primary_cta
-        ability={@ability}
-        has_brain?={@has_brain?}
-        ready?={@ready?}
-        missing={@missing_channels}
-        required={@required}
-      />
+    <div class="rise rise-3 mt-8">
+      <.link
+        navigate={~p"/abilities/#{@ability.id}/setup"}
+        class="btn btn-primary rounded-full h-12 px-7"
+      >
+        Start setup <span class="display-italic ml-1">→</span>
+      </.link>
     </div>
 
     <article class="prose mt-16 rise rise-4">

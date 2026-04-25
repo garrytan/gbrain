@@ -54,7 +54,7 @@ defmodule GStackWeb.AccountLive do
     ~H"""
     <div class="min-h-dvh flex flex-col">
       <header class="max-w-3xl mx-auto w-full px-6 pt-8">
-        <.link navigate={~p"/brain"} class="text-sm opacity-60 hover:opacity-100">
+        <.link navigate={~p"/"} class="text-sm opacity-60 hover:opacity-100">
           ← Back
         </.link>
       </header>

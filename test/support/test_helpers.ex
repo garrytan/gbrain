@@ -1,62 +1,69 @@
 defmodule GStack.TestHelpers do
   @moduledoc "Fixtures and helpers for tests."
 
-  alias GStack.Tenants
+  alias GStack.Repo
+  alias GStack.Accounts.User
+  alias GStack.Orgs.{Org, Membership}
+  alias GStack.Brains.Brain
 
-  @doc "Create a tenant at a given status. Walks the state machine forward."
-  def tenant_fixture(attrs \\ %{}) do
-    {status, attrs} = Map.pop(attrs, :status, :pending)
+  @doc "Create a User with a unique email."
+  def user_fixture(attrs \\ %{}) do
+    attrs = Map.new(attrs)
 
-    slug =
-      Map.get(attrs, :slug, "t-" <> Integer.to_string(System.unique_integer([:positive])))
+    email =
+      Map.get(attrs, :email, "user-#{System.unique_integer([:positive])}@example.com")
 
-    base =
-      %{slug: slug, plan_id: "test", region: "local"}
-      |> Map.merge(Map.take(attrs, [:user_id, :ability]))
+    {:ok, user} =
+      %User{}
+      |> Ecto.Changeset.cast(Map.merge(%{email: email}, attrs), [:email, :name, :picture])
+      |> Ecto.Changeset.validate_required([:email])
+      |> Repo.insert()
 
-    {:ok, tenant} = Tenants.create(base)
-    advance_to(tenant, status)
+    user
   end
 
-  defp advance_to(tenant, :pending), do: tenant
+  @doc """
+  Create an Org owned by `creator` (defaults to a fresh user). Inserts
+  the creator as the first admin and as payor.
+  """
+  def org_fixture(attrs \\ %{}) do
+    attrs = Map.new(attrs)
+    creator = Map.get_lazy(attrs, :creator, &user_fixture/0)
 
-  defp advance_to(tenant, :provisioning) do
-    {:ok, t} = Tenants.start_provisioning(tenant)
-    t
+    base = %{
+      "name" => Map.get(attrs, :name, "Test Org"),
+      "slug" => Map.get(attrs, :slug, "org-#{System.unique_integer([:positive])}"),
+      "payor_user_id" => creator.id
+    }
+
+    {:ok, org} =
+      base
+      |> Org.create_changeset()
+      |> Repo.insert()
+
+    {:ok, _membership} =
+      %{org_id: org.id, user_id: creator.id, role: :admin}
+      |> Membership.changeset()
+      |> Repo.insert()
+
+    org
   end
 
-  defp advance_to(tenant, :ready_for_onboarding) do
-    tenant
-    |> advance_to(:provisioning)
-    |> then(fn t ->
-      {:ok, t} =
-        GStack.Tenants.complete_provisioning(t, %{
-          machine_id: "m-" <> t.slug,
-          volume_id: "v-" <> t.slug,
-          host: "localhost",
-          port: 18_000,
-          gbrain_ref: "test"
-        })
+  @doc "Create a Brain in the given org."
+  def brain_fixture(org, attrs \\ %{}) do
+    attrs = Map.new(attrs)
 
-      t
-    end)
-  end
+    base = %{
+      "org_id" => org.id,
+      "name" => Map.get(attrs, :name, "Test Brain"),
+      "slug" => Map.get(attrs, :slug, "brain-#{System.unique_integer([:positive])}")
+    }
 
-  defp advance_to(tenant, :running) do
-    tenant
-    |> advance_to(:ready_for_onboarding)
-    |> then(fn t ->
-      {:ok, t} = Tenants.mark_running(t)
-      t
-    end)
-  end
+    {:ok, brain} =
+      base
+      |> Brain.create_changeset()
+      |> Repo.insert()
 
-  defp advance_to(tenant, :suspended) do
-    tenant
-    |> advance_to(:ready_for_onboarding)
-    |> then(fn t ->
-      {:ok, t} = Tenants.suspend(t)
-      t
-    end)
+    brain
   end
 end

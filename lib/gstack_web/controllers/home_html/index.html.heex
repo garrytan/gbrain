@@ -3,13 +3,6 @@
     <span class="display text-2xl tracking-tight">gbrain</span>
     <div class="flex items-center gap-5 text-sm">
       <.link
-        :if={@has_brain?}
-        navigate={~p"/brain"}
-        class="opacity-60 hover:opacity-100 transition-opacity"
-      >
-        Your brain →
-      </.link>
-      <.link
         :if={@current_user}
         navigate={~p"/account"}
         class="opacity-60 hover:opacity-100 transition-opacity"
