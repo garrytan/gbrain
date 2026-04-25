@@ -14,6 +14,7 @@ require "ostruct"
 require_relative "test_helpers/session_test_helper"
 require_relative "test_helpers/outlet_test_helper"
 require_relative "test_helpers/authorization_test_helper"
+require_relative "test_helpers/gate_test_helper"
 require_relative "support/failure_scenario_helper"
 require_relative "support/api_fixture_helpers"
 require_relative "support/test_run_reporter"
@@ -94,6 +95,7 @@ module ActiveSupport
 
     include OutletTestHelper
     include AuthorizationTestHelper
+    include GateTestHelper
 
     # Add more helper methods to be used by all tests here...
 

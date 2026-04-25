@@ -3,13 +3,9 @@
 require "test_helper"
 
 class OgTagsTest < ActionDispatch::IntegrationTest
-  setup do
-    Rails.application.config.prelaunch_mode = false
-  end
-
-  teardown do
-    Rails.application.config.prelaunch_mode = false
-  end
+  # No setup needed: Outlets::Hosted#gate is nil in test env by default,
+  # so anonymous requests aren't gated. If the test-env default ever
+  # changes, wrap individual tests with `without_gate { ... }`.
 
   # ============================================
   # Post show page OG tags
