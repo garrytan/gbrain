@@ -75,12 +75,19 @@ defmodule GStackWeb.Workspace.HomeLive do
           </div>
 
           <ul :if={brains != []} class="space-y-2">
-            <li
-              :for={b <- brains}
-              class="border border-base-content/10 rounded-lg px-4 py-3"
-            >
-              <p class="display">{b.name}</p>
-              <p :if={@multi_org?} class="text-xs text-base-content/50 mt-1">{org.name}</p>
+            <li :for={b <- brains}>
+              <.link
+                navigate={~p"/workspace/brains/#{b.id}"}
+                class="block border border-base-content/10 rounded-lg px-4 py-3 hover:border-base-content/40 transition-colors group"
+              >
+                <p class="display group-hover:text-primary transition-colors">
+                  {b.name}
+                  <span class="display-italic opacity-0 group-hover:opacity-100 transition-opacity">
+                    →
+                  </span>
+                </p>
+                <p :if={@multi_org?} class="text-xs text-base-content/50 mt-1">{org.name}</p>
+              </.link>
             </li>
           </ul>
         </div>

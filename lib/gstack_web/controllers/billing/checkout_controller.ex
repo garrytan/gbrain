@@ -54,7 +54,7 @@ defmodule GStackWeb.Billing.CheckoutController do
 
     pending = %{
       "org_id" => org.id,
-      "name" => ability.title,
+      "name" => derive_brain_name(user),
       "plan_id" => plan.id,
       "ability_id" => ability.id
     }
@@ -62,6 +62,37 @@ defmodule GStackWeb.Billing.CheckoutController do
     conn = put_session(conn, :pending_brain, pending)
     begin_checkout(conn, plan, user, org)
   end
+
+  # The brain is the agent itself — long-lived, can take on multiple
+  # abilities. Don't name it after the ability that triggered creation
+  # (that's a *thing the brain does*, not what it *is*). Default to a
+  # neutral, owner-flavored name; user can rename.
+  defp derive_brain_name(user) do
+    first = first_name(user) || "My"
+    "#{first}'s brain"
+  end
+
+  defp first_name(%{name: name}) when is_binary(name) do
+    case String.trim(name) do
+      "" -> nil
+      good -> good |> String.split() |> hd()
+    end
+  end
+
+  defp first_name(%{email: email}) when is_binary(email) do
+    case String.split(email, "@", parts: 2) do
+      [local | _] ->
+        case String.split(local, ~r/[._\-+]/, trim: true) do
+          [] -> nil
+          [first | _] -> String.capitalize(first)
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp first_name(_), do: nil
 
   defp begin_checkout(conn, plan, user, org) do
     with {:ok, price_id} <- Stripe.ensure_price(plan),
