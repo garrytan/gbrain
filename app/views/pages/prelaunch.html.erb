@@ -1,19 +1,25 @@
 <% gate = Current.outlet&.gate or return %>
-<div class="max-w-md mx-auto px-4 text-center">
+<%# CSS variables sourced from the outlet's palette so the gate matches outlet branding. %>
+<%# Body bg comes from the minimal layout (uses outlet.sidebar_bg). %>
+<div class="max-w-md mx-auto px-4 text-center"
+     style="--gate-accent: <%= Current.outlet.accent_color %>;
+            --gate-card-bg: <%= Current.outlet.card_bg %>;
+            --gate-border: <%= Current.outlet.border_color %>;">
   <div class="mb-8">
-    <%= image_tag Current.outlet.logo, alt: Current.outlet.site_name, style: "height: 120px; width: auto;", class: "mx-auto" %>
+    <%= image_tag Current.outlet.logo_dark, alt: Current.outlet.site_name, style: "height: 120px; width: auto;", class: "mx-auto" %>
   </div>
 
   <% if gate.headline.present? %>
-    <h1 class="font-display text-3xl text-earth-dark mb-2"><%= gate.headline %></h1>
+    <h1 class="font-display text-3xl mb-2 text-white"><%= gate.headline %></h1>
   <% end %>
 
   <% if gate.subhead.present? %>
-    <p class="text-earth leading-relaxed mb-8"><%= gate.subhead %></p>
+    <p class="leading-relaxed mb-8 text-white/70"><%= gate.subhead %></p>
   <% end %>
 
   <% if flash[:alert].present? %>
-    <div class="bg-earth-dark text-white rounded-xl px-5 py-3 shadow-lg mb-6 text-left flex items-center gap-3" data-controller="dismissable">
+    <div class="bg-white/10 text-white rounded-xl px-5 py-3 shadow-lg mb-6 text-left flex items-center gap-3"
+         data-controller="dismissable">
       <p class="text-base font-semibold flex-1"><%= flash[:alert] %></p>
       <button type="button" data-action="click->dismissable#dismiss" class="hover:bg-white/20 rounded-full p-1 transition-colors flex-shrink-0">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -25,8 +31,13 @@
 
   <% if gate.code.present? %>
     <%= form_with url: invite_path, method: :post, class: "space-y-4" do |form| %>
-      <input type="text" name="code" id="code" class="text-base w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-center" placeholder="Code" autofocus>
-      <button type="submit" class="w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors">
+      <input type="text" name="code" id="code"
+             class="text-base w-full px-3 py-2 rounded-md focus:outline-none focus:ring-2 text-center transition-colors"
+             style="background-color: var(--gate-card-bg); border: 1px solid var(--gate-border); --tw-ring-color: color-mix(in srgb, var(--gate-accent) 50%, transparent);"
+             placeholder="Code" autofocus>
+      <button type="submit"
+              class="w-full text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-opacity hover:opacity-90"
+              style="background-color: var(--gate-accent);">
         <%= gate.cta_label %>
       </button>
     <% end %>
