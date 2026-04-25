@@ -79,9 +79,52 @@ defmodule GStack.Brains do
   def current_machine(%Brain{id: brain_id}), do: Repo.get_by(Machine, brain_id: brain_id)
 
   @doc """
+  Update mutable fields on a brain (currently just `name`).
+  """
+  @spec update(Brain.t(), map()) :: {:ok, Brain.t()} | {:error, Ecto.Changeset.t()}
+  def update(%Brain{} = brain, attrs) do
+    brain
+    |> Brain.update_changeset(attrs)
+    |> Repo.update()
+  end
+
+  @doc """
+  Exec a command against the brain's running machine via the adapter.
+  Returns the combined stdout/stderr output, or an error if the brain
+  has no machine yet.
+  """
+  @spec exec(Brain.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
+  def exec(%Brain{} = brain, cmd) when is_list(cmd) do
+    case external_machine_id(brain) do
+      nil ->
+        {:error, :no_machine}
+
+      external_id ->
+        MachineAdapter.adapter().exec(external_id, cmd)
+    end
+  end
+
+  defp external_machine_id(%Brain{} = brain) do
+    case current_machine(brain) do
+      nil ->
+        nil
+
+      %Machine{adapter: :docker} ->
+        adapter_name(brain)
+
+      %Machine{adapter: :fly} = machine ->
+        machine = Repo.preload(machine, :fly_detail)
+        machine.fly_detail && machine.fly_detail.fly_machine_id
+    end
+  end
+
+  @doc """
   Provision a brain by creating a Machine via the configured adapter,
   creating a volume, then a machine, persisting adapter-specific
   details (Fly only at present).
+
+  Broadcasts step events to the brain's PubSub topic as it runs so
+  LiveViews can show progress in real time. See `subscribe/1`.
 
   Returns {:ok, machine} or {:error, reason}.
   """
@@ -91,20 +134,74 @@ defmodule GStack.Brains do
     adapter_kind = adapter_kind(adapter)
     name = adapter_name(brain)
 
+    log(brain, "Resolving adapter: #{adapter_kind}")
+
     with {:ok, machine} <- ensure_machine_record(brain, adapter_kind),
          {:ok, machine} <- mark_status(machine, :provisioning),
+         _ <- broadcast_status(brain, :provisioning),
+         _ <- log(brain, "Creating volume…"),
          {:ok, %{id: volume_id}} <- adapter.create_volume(name),
+         _ <- log(brain, "Volume ready (#{volume_id})"),
+         _ <- log(brain, "Starting machine…"),
          {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
            adapter.create_machine(name, env: build_env(brain)),
+         _ <- log(brain, "Machine started (#{machine_external_id})"),
          {:ok, machine} <- mark_status(machine, :running, %{last_healthy_at: now()}),
+         _ <- broadcast_status(brain, :running),
          :ok <-
            upsert_adapter_details(machine, adapter_kind, %{
              machine_external_id: machine_external_id,
              volume_id: volume_id,
              endpoint: endpoint
            }) do
+      log(brain, "Brain is running")
       {:ok, machine}
+    else
+      {:error, reason} = err ->
+        log(brain, "Provisioning failed: #{format_reason(reason)}")
+        broadcast_status(brain, :degraded)
+        err
+
+      other ->
+        other
     end
+  end
+
+  defp format_reason(reason) when is_binary(reason), do: reason
+  defp format_reason(reason), do: inspect(reason)
+
+  # ── PubSub: per-brain event stream ──────────────────────────────
+
+  @pubsub GStack.PubSub
+
+  @doc "Topic string for a brain's event stream."
+  @spec topic(Brain.t() | integer()) :: String.t()
+  def topic(%Brain{id: id}), do: topic(id)
+  def topic(id) when is_integer(id), do: "brain:#{id}"
+
+  @doc """
+  Subscribe the calling process to a brain's event stream. Receives
+  messages of shape `{:brain_event, type, payload}` where:
+
+    * `{:brain_event, :log, message :: String.t()}` — orchestration
+      step output
+    * `{:brain_event, :status, status :: atom()}` — status transition
+  """
+  @spec subscribe(Brain.t() | integer()) :: :ok | {:error, term()}
+  def subscribe(brain_or_id) do
+    Phoenix.PubSub.subscribe(@pubsub, topic(brain_or_id))
+  end
+
+  @doc "Broadcast a step-log message to the brain's topic."
+  def log(%Brain{} = brain, message) when is_binary(message) do
+    Phoenix.PubSub.broadcast(@pubsub, topic(brain), {:brain_event, :log, message})
+    :ok
+  end
+
+  @doc "Broadcast a status transition to the brain's topic."
+  def broadcast_status(%Brain{} = brain, status) when is_atom(status) do
+    Phoenix.PubSub.broadcast(@pubsub, topic(brain), {:brain_event, :status, status})
+    :ok
   end
 
   @doc """

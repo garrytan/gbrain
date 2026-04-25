@@ -67,6 +67,42 @@ defmodule GStack.BrainsTest do
     end
   end
 
+  describe "PubSub events" do
+    test "subscribe + log delivers a :brain_event message to the subscriber" do
+      brain = brain_fixture(org_fixture())
+      :ok = Brains.subscribe(brain)
+
+      :ok = Brains.log(brain, "hello")
+
+      assert_receive {:brain_event, :log, "hello"}, 500
+    end
+
+    test "broadcast_status delivers a :status event" do
+      brain = brain_fixture(org_fixture())
+      :ok = Brains.subscribe(brain)
+
+      :ok = Brains.broadcast_status(brain, :running)
+
+      assert_receive {:brain_event, :status, :running}, 500
+    end
+
+    test "events are scoped to the brain — other brains' events don't leak" do
+      brain1 = brain_fixture(org_fixture())
+      brain2 = brain_fixture(org_fixture())
+
+      :ok = Brains.subscribe(brain1)
+      :ok = Brains.log(brain2, "for the other brain")
+
+      refute_receive {:brain_event, :log, _}, 100
+    end
+
+    test "topic/1 accepts both a brain struct and an integer id" do
+      brain = brain_fixture(org_fixture())
+      assert Brains.topic(brain) == Brains.topic(brain.id)
+      assert Brains.topic(brain) =~ ~r/^brain:\d+$/
+    end
+  end
+
   describe "destroy_machine/1" do
     setup do
       {:ok, agent} = GStack.Infra.Adapters.Stub.start_link()
