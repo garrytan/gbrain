@@ -103,6 +103,60 @@ defmodule GStack.BrainsTest do
     end
   end
 
+  describe "reset/1" do
+    setup do
+      {:ok, agent} = GStack.Infra.Adapters.Stub.start_link()
+      {:ok, agent: agent}
+    end
+
+    test "destroys the machine and re-enqueues provisioning", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GStack.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _machine} = Brains.provision(brain)
+        assert Brains.current_machine(brain) != nil
+
+        assert {:ok, %Oban.Job{}} = Brains.reset(brain)
+        assert Brains.current_machine(brain) == nil
+      end)
+    end
+
+    test "succeeds even when there's no current machine to destroy", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GStack.Infra.Adapters.Stub.with_agent(agent, fn ->
+        assert {:ok, %Oban.Job{}} = Brains.reset(brain)
+      end)
+    end
+  end
+
+  describe "delete/1" do
+    setup do
+      {:ok, agent} = GStack.Infra.Adapters.Stub.start_link()
+      {:ok, agent: agent}
+    end
+
+    test "deletes the brain row and tears down the machine", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GStack.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _machine} = Brains.provision(brain)
+
+        assert :ok = Brains.delete(brain)
+        assert Brains.get(brain.id) == nil
+      end)
+    end
+
+    test "deletes a brain that never had a machine", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GStack.Infra.Adapters.Stub.with_agent(agent, fn ->
+        assert :ok = Brains.delete(brain)
+        assert Brains.get(brain.id) == nil
+      end)
+    end
+  end
+
   describe "destroy_machine/1" do
     setup do
       {:ok, agent} = GStack.Infra.Adapters.Stub.start_link()

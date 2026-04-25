@@ -122,6 +122,37 @@ defmodule GStackWeb.Workspace.BrainShowLive do
   end
 
   @impl true
+  def handle_event("reprovision", _params, socket) do
+    case Brains.reset(socket.assigns.brain) do
+      {:ok, _job} ->
+        brain = Brains.with_runtime(socket.assigns.brain)
+
+        {:noreply,
+         socket
+         |> assign(:brain, brain)
+         |> assign(:status, machine_status(brain))
+         |> put_flash(:info, "Reprovisioning. Watch the details panel.")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Couldn't reprovision: #{inspect(reason)}")}
+    end
+  end
+
+  @impl true
+  def handle_event("delete", _params, socket) do
+    case Brains.delete(socket.assigns.brain) do
+      :ok ->
+        {:noreply,
+         socket
+         |> put_flash(:info, "Brain deleted.")
+         |> redirect(to: ~p"/workspace")}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, "Couldn't delete: #{inspect(reason)}")}
+    end
+  end
+
+  @impl true
   def handle_event("rename", %{"brain" => %{"name" => name}}, socket) do
     case Brains.update(socket.assigns.brain, %{"name" => name}) do
       {:ok, brain} ->
@@ -311,12 +342,31 @@ defmodule GStackWeb.Workspace.BrainShowLive do
           <% end %>
         </section>
 
-        <.link
-          navigate={~p"/workspace"}
-          class="mt-10 inline-block text-sm opacity-60 hover:opacity-100"
-        >
-          ← Your brains
-        </.link>
+        <section class="mt-10 flex items-center gap-4 text-sm">
+          <.link
+            navigate={~p"/workspace"}
+            class="opacity-60 hover:opacity-100"
+          >
+            ← Your brains
+          </.link>
+
+          <button
+            :if={@status not in [:running, :provisioning]}
+            phx-click="reprovision"
+            data-confirm="Wipe the current machine and try provisioning again?"
+            class="opacity-60 hover:opacity-100"
+          >
+            Reprovision
+          </button>
+
+          <button
+            phx-click="delete"
+            data-confirm="Delete this brain permanently?"
+            class="ml-auto opacity-40 hover:text-error hover:opacity-100"
+          >
+            Delete brain
+          </button>
+        </section>
       </main>
     </div>
     """

@@ -218,6 +218,36 @@ defmodule GStack.Brains do
   end
 
   @doc """
+  Wipe the machine row + adapter resources and re-enqueue provisioning.
+  Used for "this brain is stuck, try again from scratch." Always
+  returns `:ok` on the destroy step (errors are logged, not raised) so
+  a missing-container in dev doesn't block the retry.
+  """
+  @spec reset(Brain.t()) :: {:ok, Oban.Job.t()} | {:error, term()}
+  def reset(%Brain{} = brain) do
+    log(brain, "[reset] destroying current machine…")
+    _ = destroy_machine(brain)
+    log(brain, "[reset] re-enqueuing provisioning")
+    enqueue_provision(brain)
+  end
+
+  @doc """
+  Permanently delete a brain — destroys its machine + volume, then
+  deletes the brain row (cascades to entitlement and machine_fly_details
+  via FK on_delete: :delete_all).
+  """
+  @spec delete(Brain.t()) :: :ok | {:error, term()}
+  def delete(%Brain{} = brain) do
+    log(brain, "[delete] destroying machine…")
+    _ = destroy_machine(brain)
+
+    case Repo.delete(brain) do
+      {:ok, _} -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc """
   Tear down a brain's machine + volume via the adapter and delete the
   machine row. Brain row stays — destruction at that level is a
   separate org-side decision.

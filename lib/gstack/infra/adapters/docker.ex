@@ -34,7 +34,7 @@ defmodule GStack.Infra.Adapters.Docker do
   def destroy_volume(volume_id) do
     case cmd(["volume", "rm", "-f", volume_id]) do
       {:ok, _} -> :ok
-      err -> err
+      {:error, output} -> if missing?(output), do: :ok, else: {:error, output}
     end
   end
 
@@ -93,7 +93,7 @@ defmodule GStack.Infra.Adapters.Docker do
   def destroy_machine(machine_id) do
     case cmd(["rm", "-f", machine_id]) do
       {:ok, _} -> :ok
-      err -> err
+      {:error, output} -> if missing?(output), do: :ok, else: {:error, output}
     end
   end
 
@@ -151,6 +151,14 @@ defmodule GStack.Infra.Adapters.Docker do
     do:
       String.contains?(msg, "already in use") or
         String.contains?(msg, "is already in use by container")
+
+  defp missing?(msg),
+    do:
+      String.contains?(msg, "No such container") or
+        String.contains?(msg, "No such volume") or
+        String.contains?(msg, "no such object") or
+        (String.contains?(msg, "is in use") == false and
+           (String.contains?(msg, "not found") or String.contains?(msg, "does not exist")))
 
   defp cmd(args) do
     runner = Application.get_env(:gstack, :docker_runner, &default_runner/1)
