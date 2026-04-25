@@ -362,9 +362,13 @@ Three layers of recovery, used in order:
 | Token compromise | low | audit log | rotate JTI on tenants row; agent reconnect fails until re-provisioned |
 | Operator error | constant | manual / audit | confirmation prompts, soft-delete with 24h grace |
 
-## The design is provider-agnostic by construction
+## Multi-cloud for tenants is a cost strategy, not a resilience strategy
 
-The only provider-specific code is `MachineAdapter.<Provider>` — one bounded module that knows the provider's "create VM" API. Everything else (agent, control plane, WSS protocol, upgrade flow, backup) is provider-neutral.
+The architecture deliberately treats compute providers as commodity. The reason is **cost**: cheap VMs vary widely across providers (Hetzner $11/mo for 8GB, AWS Lightsail $40/mo, Fly $73/mo always-on), and we have YC credits across multiple clouds we'd like to spread provisioning across. Multi-cloud lets us shop for cheapest available compute per tenant and migrate as cost dynamics change.
+
+**Mothership stays single-region on Fly.** Multi-region mothership is a Year-2 project, not V1. Single-mothership-on-Fly is an explicit, documented trade-off (see [Mothership SPOF](#mothership-spof-accepted) below).
+
+The only provider-specific code is `MachineAdapter.<Provider>` — one bounded module per provider that knows its "create VM" API. Everything else is provider-neutral:
 
 | Layer | Provider-specific? |
 |---|---|
@@ -372,10 +376,54 @@ The only provider-specific code is `MachineAdapter.<Provider>` — one bounded m
 | `Adapters.<Provider>` (HTTP client for "create VM" API) | yes — bounded, ~300 LOC each |
 | `gbrain-agent` (Go binary, runs on the host) | no — works on any Linux |
 | Control plane WSS + Phoenix.Channels | no — talks to agents, not provider APIs |
-| Upgrade mechanism (destroy + recreate + restic restore) | no — same on any provider |
+| Upgrade / DR mechanism (destroy + recreate + restic restore) | no — same on any provider |
 | Operator surface (LiveView, terminal sessions, presence) | no — sees agents |
 
 This is intentional. Don't reach for provider-specific APIs from outside the adapter — it'll close this door. **"Bring your own compute" (BYOC)** falls out of this for free at the runtime layer; only an onboarding flow needs to be added to productize it.
+
+### Tenant migration uses the DR pipeline
+
+A side benefit: because we have to nail destroy-and-recreate-with-restored-volume for DR, we can use the same flow to **migrate tenants between providers** (snapshot on provider A, provision on provider B, restore, swap, destroy old). Tenant migration isn't a separate feature; it's "DR done on purpose."
+
+### Egress is not material at our scale
+
+Bandwidth costs were a worry on first analysis. At ~1GB/mo per tenant of mothership-side traffic (emails, file proxy, channel pushes), the math comes out trivial:
+
+| Tenants | Mothership egress | Cost (Fly, $0.02/GB after 100GB free) |
+|---|---|---|
+| 100 | 100GB | $0 |
+| 1,000 | 1TB | $18/mo |
+| 10,000 | 10TB | $198/mo |
+
+Tenant-side egress (web crawls, Anthropic API requests) is ALSO small at this profile because cloud bandwidth is direction-asymmetric — most tenant traffic is *inbound* (download responses), which is free. Tenant outbound is dominated by content pushes to mothership (~1-2GB/mo), so per-provider egress is ~$0-0.18/mo per tenant on AWS, $0 on Hetzner.
+
+**Compute cost dominates egress cost by ~100×.** The multi-provider strategy pays off via VM cost differentials, not bandwidth.
+
+What to monitor anyway:
+- Mothership outbound bytes/sec (Phoenix telemetry already exposes this); alert if approaching free tier.
+- Per-tenant `bytes_in_24h` / `bytes_out_24h` in heartbeat metadata — catches the pathological-tenant case (runaway crawl, malicious egress loop) before the bill arrives.
+
+### Latency: the one thing multi-cloud bumps into
+
+For LLM-heavy chat workloads, **tenant placement matters** because Anthropic's API is in AWS us-east-1. Tenant in Virginia (any provider): ~30-50ms to Anthropic. Tenant in Germany: ~110ms. Multiply by N API calls per chat session.
+
+For automated work (cron crawls, async ops), latency is invisible — 100ms doesn't matter when you're running a 30-second `apt install`.
+
+**Default V1 placement: US East/Central**, near both mothership (Fly ORD) and Anthropic (AWS us-east-1). For US-based use cases, **Hetzner Virginia at $11/mo is the cost leader** (cheap compute, ~25ms to mothership, ~30-40ms to Anthropic).
+
+## Mothership SPOF: accepted
+
+The mothership lives on Fly, single-region, single-cloud. **When Fly has a regional outage, the entire customer-facing system is down** — paying customers see "your brain is unreachable" for the duration. Tenant containers keep running and writing to their volumes; the management plane is what's gone.
+
+This is a deliberate cost trade. Multi-region mothership is real engineering (multi-region BEAM clustering, PG read replicas with promotion logic, DNS failover) and we've decided the V1-through-Year-1 cost outweighs the outage exposure.
+
+### What we mitigate within single-mothership
+
+- **Off-Fly Postgres backup** (separate from Fly Managed PG snapshots) so we can rebuild mothership in a different region/cloud if Fly is unrecoverable.
+- **Disaster runbook** at `docs/runbooks/mothership-restore.md`: exact steps to bring mothership up in a fresh Fly region (or fresh cloud) from backups. Targets <60-min recovery.
+- **Quarterly disaster drill**: a real exercise of the runbook in staging. Same logic as the restore drill — a runbook nobody's exercised is fiction.
+- **External status page** (statuspage.io or similar, hosted off Fly) so customer communication isn't dependent on the down mothership.
+- **Async job tolerance**: Oban jobs retry, missed snapshots catch up, missed health checks resume. The system tolerates outages without permanent damage as long as we recover.
 
 ## Milestones
 
@@ -393,34 +441,39 @@ This is intentional. Don't reach for provider-specific APIs from outside the ada
 
 After Phase 1: paying customers can sign up and get a working brain that won't lose their data.
 
-### Phase 2: ready for first 100 tenants
+### Phase 2: ready for first 100 tenants + cost optimization
 
 9. **Auto-stop tuning**: measure cold-start latency, decide policy.
 10. **Recovery loop polish**: degraded → restart with backoff. Crash-loop detection. Failed-after-N → alert.
 11. **Adapter retry + circuit breaker** for transient provider API errors.
+12. **Second-provider adapter** — pulled forward from Phase 4 because it's a cost-optimization driver, not a failure-mode driver. Once we have the V1 provider working, adding the cheapest alternative (likely Hetzner) lets us start spreading provisions for cost.
+13. **Tenant-routing policy** — when a new tenant comes in, the control plane picks a provider. V1: hardcoded. V2: simple cost-aware (cheapest provider with capacity). Future: factor in tenant region, expected egress, etc.
+14. **Disaster runbook** at `docs/runbooks/mothership-restore.md`. Off-Fly Postgres backup. Quarterly drill.
 
 ### Phase 3: ready for 1k+ tenants
 
-12. **PTY support.** `PtySocket` + binary frames. Agent allocates PTY pair, spawns shell, pipes bytes. Admin LiveView terminal (xterm.js).
-13. **Reconciliation sweepers**: orphaned-volume sweep, stuck-in-`:provisioning` sweep, version-drift sweep.
-14. **Audit log table** for every adapter call + every PTY session.
+15. **PTY support.** `PtySocket` + binary frames. Agent allocates PTY pair, spawns shell, pipes bytes. Admin LiveView terminal (xterm.js).
+16. **Reconciliation sweepers**: orphaned-volume sweep, stuck-in-`:provisioning` sweep, version-drift sweep.
+17. **Audit log table** for every adapter call + every PTY session.
 
 ### Phase 4: as needed
 
-15. **Second-provider adapter** when needed for capacity, price, or compliance.
-16. **BYOC onboarding flow** when there's a customer who needs it.
-17. **Cross-region failover orchestration** when single-region capacity becomes unreliable.
-18. **Documentation** of agent + adapter in `docs/tenants/`.
+18. **Additional provider adapters** as cost or capacity needs evolve.
+19. **BYOC onboarding flow** when there's a customer who needs it.
+20. **Multi-region mothership** when uptime SLA becomes a customer requirement.
+21. **Cross-region tenant failover orchestration**.
+22. **Documentation** of agent + adapter in `docs/tenants/`.
 
 ## Open decisions
 
-- [ ] V1 provider choice (any cloud that gives Linux VMs works architecturally — pick whichever has lowest friction for the prototype).
+- [ ] V1 provider choice (likely Hetzner Virginia at $11/mo for 8GB — cheapest US compute with low mothership + Anthropic latency).
 - [ ] S3-compatible backup target (R2 leading because of zero egress; Backblaze B2 and Tigris are also reasonable).
 - [ ] Default tenant volume size (1GB starting point; carry it on the `Brain` plan tier).
-- [ ] Auto-stop policy: cheapest (`min_machines_running = 0`, ~1-2s cold start) or one warm (predictable latency, fixed cost).
-- [ ] Agent binary distribution: settled — Phoenix app's `priv/static/agent/<version>/`. CDN front when traffic justifies.
+- [ ] Auto-stop policy: only relevant if V1 provider is Fly. For Hetzner-style hourly-billing providers, always-on is fine.
+- [ ] Tenant-routing policy when multiple adapters exist (Phase 2): cheapest first? round-robin within budget? Hardcoded for V1.
 - [ ] When does backup-password encryption split from app-data Cloak key (defense in depth)? Currently shares; flagged as known risk.
 - [ ] Cloak master key recovery vault — confirm 1Password vault setup (`gbrain-secrets-recovery`) and quarterly drill cadence.
+- [ ] Mothership disaster recovery target time — runbook should aim for <60-min restore in a different region/cloud. Confirmed in quarterly drill.
 
 ## Out of scope (other plans cover these)
 
