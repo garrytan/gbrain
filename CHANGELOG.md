@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.32.1.1] - 2026-04-25
+
+### Fixed
+- **Deploy smoke test was checking the wrong URL for RSS.** It hit `/feed.rss`, which routes to the member feed (HTML, requires auth → 302 for anonymous). The actual RSS endpoint is `/posts/feed.rss`. The bug was hidden in staging because the gate page returns 200 HTML for unauthenticated visitors, which the smoke test treated as a pass; only the v1.32.1.0 prod deploy (no gate on garryslist.org) surfaced it.
+
 ## [1.32.1.0] - 2026-04-25
 
 ### Fixed

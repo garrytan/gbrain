@@ -47,8 +47,8 @@ namespace :deploy do
     # 1. Homepage — also warms the page cache (doubles as cache warmer)
     check.call("Homepage", "/", max_seconds: 3)
 
-    # 2. RSS feed
-    check.call("RSS feed", "/feed.rss")
+    # 2. RSS feed (lives under posts, not the member feed at /feed)
+    check.call("RSS feed", "/posts/feed.rss")
 
     # 3. Posts index
     check.call("Posts index", "/posts")
