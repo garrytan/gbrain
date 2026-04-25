@@ -3,6 +3,12 @@ require "test_helper"
 class AccountsControllerTest < ActionDispatch::IntegrationTest
   setup do
     @user = users(:verified_user)
+    # Disable prelaunch mode for these tests
+    Rails.application.config.prelaunch_mode = false
+  end
+
+  teardown do
+    Rails.application.config.prelaunch_mode = false
   end
 
   # Authentication

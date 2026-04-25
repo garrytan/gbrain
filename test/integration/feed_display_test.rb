@@ -3,9 +3,14 @@ require "test_helper"
 class FeedDisplayTest < ActionDispatch::IntegrationTest
   include SessionTestHelper
 
-  # No setup needed: Outlets::Hosted#gate is nil in test env by default,
-  # so anonymous tests aren't gated. The "Issues hidden" test below opts
-  # in to a gate via `with_gate`.
+  setup do
+    # Disable prelaunch mode for these tests since they test anonymous access
+    Rails.application.config.prelaunch_mode = false
+  end
+
+  teardown do
+    Rails.application.config.prelaunch_mode = false
+  end
 
   test "anonymous user sees homepage with posts" do
     get root_path
@@ -71,11 +76,12 @@ class FeedDisplayTest < ActionDispatch::IntegrationTest
   end
 
   test "navigation does not show Issues without invite" do
-    with_gate(code: "test") do
-      get root_path
-      assert_response :success
-      assert_select "nav a", text: "Issues", count: 0
-    end
+    Rails.application.config.prelaunch_mode = true
+    get root_path
+    assert_response :success
+    assert_select "nav a", text: "Issues", count: 0
+  ensure
+    Rails.application.config.prelaunch_mode = false
   end
 
   test "blog post cards display correctly on homepage" do
