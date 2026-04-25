@@ -2,7 +2,7 @@ class CommentsController < ApplicationController
   before_action :set_post, except: [:unsubscribe_page, :unsubscribe]
   before_action :require_member, only: [:create]
   allow_unauthenticated_access only: [:unsubscribe_page, :unsubscribe]
-  skip_before_action :require_invite_or_login, only: [:unsubscribe_page, :unsubscribe]
+  skip_before_action :enforce_gate, only: [:unsubscribe_page, :unsubscribe]
   skip_before_action :verify_authenticity_token, only: [:unsubscribe]
 
   def create

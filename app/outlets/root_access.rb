@@ -22,4 +22,12 @@ module Outlets::RootAccess
   def text_secondary = "#333333"
   def text_muted     = "#888888"
   def view_path      = Rails.root.join("app/outlets/root_access/views")
+
+  def gate
+    if Rails.env.production?
+      Outlets::Gate.new(code: "ycombo", headline: "Root Access", subhead: "Enter the code to continue.")
+    else
+      super
+    end
+  end
 end

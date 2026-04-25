@@ -146,7 +146,7 @@
 
     <footer class="bg-earth-dark" role="contentinfo">
       <div class="<%= @wide_layout ? 'max-w-7xl' : 'max-w-6xl' %> mx-auto px-4 sm:px-6 py-12">
-        <% if has_invite? %>
+        <% if gate_open? %>
           <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
             <div>
               <%= image_tag site.logo_dark, alt: site.site_name, class: "h-12 w-auto mb-3", width: 1110, height: 487 %>
@@ -163,8 +163,8 @@
           <div class="mt-8 text-sm text-water">
             <p class="mb-2">Paid for by <%= site.site_name %>.</p>
             <p>&copy; <%= Time.current.year %> <%= site.site_name %>. All rights reserved.</p>
-            <% if Rails.env.development? && cookies[:invited] == "true" %>
-              <p class="mt-4"><%= button_to "Forget Invite Code", forget_invite_path, method: :delete, class: "text-water/50 hover:text-water text-xs underline", data: { turbo_confirm: "Clear invite code cookie?" } %></p>
+            <% if Rails.env.development? && cookies[Gated::COOKIE] == "true" %>
+              <p class="mt-4"><%= button_to "Forget Gate Code", forget_invite_path, method: :delete, class: "text-water/50 hover:text-water text-xs underline", data: { turbo_confirm: "Clear gate code cookie?" } %></p>
             <% end %>
           </div>
         <% end %>

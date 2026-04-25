@@ -40,7 +40,7 @@
             <% end %>
           <% end %>
         </div>
-        <% if has_invite? %>
+        <% if gate_open? %>
           <div class="hidden sm:flex items-center <%= compact ? 'gap-4 text-sm' : 'gap-6' %>">
             <%= link_to "Top Stories", stories_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
             <%= link_to "Issues", channels_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
@@ -61,7 +61,7 @@
       </div>
 
       <div class="flex items-center <%= compact ? 'gap-3 text-sm' : 'gap-4' %>">
-          <% if has_invite? %>
+          <% if gate_open? %>
             <div class="hidden sm:flex items-center <%= compact ? 'gap-3' : 'gap-4' %>">
               <%= render "shared/search_bar" %>
               <%= link_to "About Us", about_us_path, class: "text-earth hover:text-earth text-sm" %>
@@ -117,7 +117,7 @@
         </button>
       </div>
       <div class="px-5 py-3">
-        <% if has_invite? %>
+        <% if gate_open? %>
           <%= link_to "Top Stories", stories_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
           <%= link_to "Issues", channels_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
           <% if FeatureFlag.enabled?(:show_action_groups) && (current_user&.member? || current_user&.admin?) %>
@@ -135,7 +135,7 @@
             <%= link_to "Submit Idea", new_article_idea_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
           <% end %>
         <% end %>
-        <% if has_invite? %><div class="border-t border-fog my-2"></div><% end %>
+        <% if gate_open? %><div class="border-t border-fog my-2"></div><% end %>
         <% if authenticated? %>
           <% if current_user&.admin? %>
             <%= link_to "Admin", admin_root_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
