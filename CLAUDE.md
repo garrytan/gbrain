@@ -1,8 +1,8 @@
 # GStack — Managed Hosting for GBrain
 
-A Phoenix LiveView app that lets workgroups run [gbrain](https://github.com/garrytan/gbrain) as a managed service — one shared OpenClaw-powered brain per team for reasoning through shared problems. Sign up, create a team, pick a plan, invite members. No terminal required.
+A Phoenix LiveView app that lets workgroups run [gbrain](https://github.com/garrytan/gbrain) as a managed service — OpenClaw-powered brains an org can spin up to reason through shared problems. Sign in, create an org, invite teammates, spin up brains. No terminal required.
 
-**Core thesis:** gbrain (and tools like it — OpenClaw, etc.) are powerful but require a terminal and deep knowledge of what's even possible. We remove the terminal AND teach teams what they can do with one of these. DIY gbrain is free — the business is packaging powerful agent tech so an organization can use it together without each member setting it up.
+**Core thesis:** gbrain (and tools like it — OpenClaw, etc.) are powerful but require a terminal and deep knowledge of what's even possible. We remove the terminal AND teach orgs what they can do with one of these. DIY gbrain is free — the business is packaging powerful agent tech so an organization can use it together without each member setting it up.
 
 **First use cases we're designing around:** editorial research on SF government meetings (for Garry's List), and planning/zoning alerts for Silicon Valley real estate developers. Both are "agent crawls public sources on a schedule, writes markdown notes, surfaces what matters to the team." See [docs/plans/group-think-pivot.md](docs/plans/group-think-pivot.md) for the pivot notes; personal-brain use cases (Gmail/Calendar ingestion, people-notes) are parked but not removed.
 
@@ -11,27 +11,30 @@ A Phoenix LiveView app that lets workgroups run [gbrain](https://github.com/garr
 ```
 Landing
   ↓
-Sign up — email/password or Google OAuth (just for auth, not for ingestion)
+Sign in — Google OAuth (just for auth, not for ingestion)
   ↓
-Create a team — name, slug
+Create an org — name, slug. The signing-in user becomes admin + payor.
   ↓
-Pick a plan — (plans live in priv/brains/*; frontmatter carries price + machine size)
+Org dashboard — list of brains (empty at first), members link, "+ New brain" button.
   ↓
-Stripe Checkout — team is the customer
-  ↓  (webhook: checkout.session.completed)
-Provision the Fly Machine + Volume for the team's brain
+(Admin) Pick a plan — plans live in priv/plans/*; frontmatter carries price + machine size
   ↓
-Invite members + configure what the agent should watch (triggers, sources)
+Stripe Checkout — the payor user (org.payor_user_id) is billed
+  ↓  (success page; webhook in Phase 2 polish)
+Create the Brain row + BrainEntitlement, enqueue ProvisionBrain Oban job
   ↓
-"You're live" — brain is running, work log starts accumulating
+Provision the machine + volume via MachineAdapter (Docker in dev, Fly in staging/prod)
+  ↓
+"Your brain is provisioning" — refresh shows it running
 ```
 
 **Rules that follow from this order:**
 
-- **A team owns a brain, not a user.** Every tenant belongs to a `team`; users are members of teams. Billing attaches to the team. Membership changes don't destroy the brain.
-- **No brain exists before payment.** We do not provision a Fly Machine until the Stripe webhook confirms the subscription. Pre-payment state lives on the team row (created, but unprovisioned). The brain (tenant) comes online at `checkout.session.completed`.
-- **Sign up is light.** Email/password or plain Google OAuth for auth. No channel OAuth at signup — that was the personal-brain pattern and we've parked it. Members can connect integrations after provisioning if a specific ability needs them.
-- **Member invites survive provisioning.** Adding/removing a team member updates the team's member list, not the tenant. The brain itself doesn't care how many people are on the team.
+- **An org owns brains, not users.** Brains belong to an `org`; users are members of orgs via `org_memberships` (role: `:admin` or `:member`). Billing attaches to the org's payor (`orgs.payor_user_id` → `users.id`). Membership changes don't destroy brains.
+- **No brain exists before payment.** Pre-payment brain attrs (name, slug, plan_id) live in the user's session as `pending_brain`. The `brains` row is only inserted on Stripe success.
+- **Sign-in is OAuth-only.** Google OAuth handles both sign-in and account creation. No password forms.
+- **Free-for-all brain access in V1.** Any org member (admin or member) can use any brain in the org. Per-brain ACLs are out of scope until a customer asks for them.
+- **The Stripe customer is the user, not the org.** Each user gets at most one `customers` row (created on first payment) holding their `stripe_customer_id`. An org's `payor_user_id` points at the user whose customer is billed for its subscriptions.
 
 ## Product principles (read these before building anything user-facing)
 
@@ -44,34 +47,33 @@ Most teams have no idea what a shared brain can actually do for them. We tell th
 ### 3. Abilities, not settings
 The centerpiece of the UI is **abilities** (pre-built, one-click unlocks with clear outcomes), not a channel-connection grid. "Watch a set of government meetings," "Monitor these town planning pages," "Summarize this week's activity for the team" — each is a packaged experience with a clear before/after. Abilities configure the gbrain skills/reflexes and any cron triggers automatically.
 
-Both **abilities** and **brains** (the thing a user pays for) live on disk as folders, not database rows — see [Catalog layout](#catalog-layout) below. A folder is a unit of inventory: structured specs in frontmatter, prose in markdown, and any other artifacts (Dockerfiles, example configs, icons) as siblings. Git-first: one PR adds an ability or a new brain tier, and the product shows it.
+Both **abilities** and **plans** (the tier a brain runs on) live on disk as folders, not database rows — see [Catalog layout](#catalog-layout) below. A folder is a unit of inventory: structured specs in frontmatter, prose in markdown, and any other artifacts (Dockerfiles, example configs, icons) as siblings. Git-first: one PR adds an ability or a new plan tier, and the product shows it.
 
 ### 4. Agent-driven setup where possible, point-and-click elsewhere
 If an agent can walk a team member through configuring a watched source (pick which town's agendas to track, which keywords matter), it should. The only manual steps should be the ones an agent literally can't do for the user (OAuth consent, paste-this-API-key). Minimize clicks — every extra step is a dropoff.
 
 ### 5. Polish is the product
-Anything that looks like a developer built it is a failure mode. The competition is free DIY gbrain. The gap — and the entire reason to pay — is measured in UX quality. Generic SaaS aesthetics, technical language leaking into the UI (`status: ready_for_onboarding`, `machine_id`, `slug`), or janky flows fail the premise.
+Anything that looks like a developer built it is a failure mode. The competition is free DIY gbrain. The gap — and the entire reason to pay — is measured in UX quality. Generic SaaS aesthetics, technical language leaking into the UI (`status: provisioning`, `machine_id`, `slug`), or janky flows fail the premise.
 
 ## Catalog layout
 
-Abilities and brains are folder-based content, loaded at compile time. Same pattern for both: a single `.md` with YAML frontmatter for structured fields plus markdown prose, and sibling files for anything that isn't data.
+Abilities and plans are folder-based content, loaded at compile time. Same pattern for both: a single `.md` with YAML frontmatter for structured fields plus markdown prose, and sibling files for anything that isn't data.
 
 ```
 priv/
 ├── abilities/
 │   └── <ability-id>/
 │       └── ability.md         # frontmatter (title, channels, ornament) + SEO body
-└── brains/
-    └── <brain-id>/
-        ├── brain.md           # frontmatter (price, machine size, description) + marketing body
-        ├── Dockerfile         # the gbrain+openclaw+supervisord image for this tier
-        └── supervisord.conf   # other per-tier artifacts as needed
+└── plans/
+    └── <plan-id>/
+        └── plan.md            # frontmatter (price, machine size, description) + marketing body
+                                # siblings (Dockerfile, supervisord.conf, etc.) added when needed
 ```
 
 - The folder name is the id is the URL slug. One string ties filesystem, URL, and data together.
 - Structured data always goes in frontmatter. Prose, explanations, and anything a human writes for humans goes in the markdown body.
-- Adding an ability or a new brain tier is a PR that drops a folder in. No migrations, no admin UI, no database writes.
-- `GStack.Abilities` (and the upcoming `GStack.Brains`) compile the catalog into the binary via `@external_resource` — edits recompile the module automatically.
+- Adding an ability or a new plan tier is a PR that drops a folder in. No migrations, no admin UI, no database writes.
+- `GStack.Abilities` and `GStack.Plans` compile the catalog into the binary via `@external_resource` — edits recompile the module automatically.
 
 ## Docs
 
@@ -232,21 +234,28 @@ Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background
 
 | Module | Purpose |
 |--------|---------|
-| `Infra.FlyMachines` | Thin wrapper around Fly Machines REST API |
-| `Infra.GBrain` | Higher-level gbrain ops (provision, teardown, health check) |
-| `Accounts` | Users, auth, OAuth identities |
-| `Teams` | Teams, memberships, invites *(planned — lands with the Group Think pivot)* |
-| `Tenants` | Tenant lifecycle, channel connections, config |
-| `Billing` | Stripe Checkout sessions, webhooks, plans (team is the customer) |
+| `Accounts` | Users, OAuth identities, sessions |
+| `Customers` | User → Stripe Customer link (created on first payment) |
+| `Orgs` | Orgs, memberships (admin/member), payor pointer |
+| `Plans` | Plan-tier catalog loaded from `priv/plans/<id>/plan.md` |
+| `Brains` | Runtime instances — create, list, provision, destroy, entitlement linkage |
+| `Brains.Brain` / `.Entitlement` / `.Machine` / `.MachineFlyDetail` | Schemas |
+| `Workers.ProvisionBrain` | Oban job that calls `Brains.provision/1` post-checkout |
+| `Infra.MachineAdapter` | Behaviour: create_volume / create_machine / start / stop / destroy / exec |
+| `Infra.Adapters.Docker` | Dev adapter — shells out to `docker` |
+| `Infra.Adapters.Fly` | Staging/prod adapter — Fly Machines API over Req |
+| `Billing.Stripe` | Checkout session creation, Price find-or-create from plan catalog |
 
 ## Terminology
 
-- **Team** = the billing + membership unit. The entity that owns a brain. One team → one tenant. Billing attaches here.
-- **Team member** = a user who belongs to a team. Roles (owner, member) control who can change plan / invite / configure triggers.
-- **Tenant** = one team's gbrain instance (Fly Machine + Volume + config). Created *only* after Stripe confirms the team's subscription.
-- **Channel** = an integration (email-out for notifications, web sources the agent watches, eventually Slack/Gmail when personal use cases re-activate).
+- **Org** = the billing + membership unit. Owns brains. Has a `name` and `slug`. One human is the `payor` (the user whose Stripe customer is billed for the org's brain subscriptions).
+- **Org member** = a user who belongs to an org via `org_memberships`. Two roles: `:admin` (CRUD brains, manage members) or `:member` (use any brain — V1 is free-for-all).
+- **Customer** = a row linking a user to their `stripe_customer_id`. Created the first time the user pays. One customer per user; many subscriptions per customer.
+- **Brain** = the runtime instance — what the org creates, names, and uses. Owned by an org. Has at most one `BrainEntitlement` (Stripe subscription pointer) and at most one `Machine` (compute) at any time. Provisioning happens after Stripe confirms payment.
+- **Plan** = a folder under `priv/plans/<id>/plan.md` — the sellable tier (price, machine size, claude tokens budget). The frontmatter's `stripe_lookup_key` (e.g. `plan_starter_16900`) is what `Billing.Stripe` find-or-creates against. Adding a tier is a PR.
 - **Ability** = a folder under `priv/abilities/<id>/` — an outcome-driven, packaged unlock (frontmatter + markdown body). Team-research abilities are the current hero set; personal ones are parked.
-- **Brain** = a folder under `priv/brains/<id>/` — a sellable plan (frontmatter carries price, machine size, image spec; siblings include the Dockerfile and any per-tier artifacts). A tenant always runs one brain.
-- **Work log** = the UI surface that shows a team what the agent has been doing — cron fires, crawls, findings, notifications. Read off openclaw's session state; no separate persistence.
-- **Control plane** = our Phoenix app (manages teams, tenants, billing, auth).
-- **Tenant machine** = the Fly Machine running the team's brain.
+- **Machine** = the actual compute (Docker container in dev, Fly Machine in staging/prod). 1:1 with a brain at any moment. Status: `pending → provisioning → running → degraded → stopped → destroyed`.
+- **Adapter** = an `Infra.MachineAdapter` implementation. The brain's `machine.adapter` field records which one was used. Per-adapter detail tables (`machine_fly_details`) hold provider-specific metadata; Docker computes everything from `brain.slug`.
+- **Work log** = the UI surface that shows the org what its brains have been doing — cron fires, crawls, findings, notifications. Read off openclaw's session state; no separate persistence.
+- **Control plane** = our Phoenix app (manages users, orgs, brains, billing, auth). Sometimes called the *mothership* in the planning docs.
+- **Mothership** = synonym for control plane in `docs/plans/`.

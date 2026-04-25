@@ -90,6 +90,26 @@ config :gstack, :oauth,
         ~w(openid email profile)
   ]
 
+# Fly Machines adapter — used in staging/prod when a Fly app + token are
+# available. Falls through to the compile-time default (Docker in dev,
+# Stub in test) when these envs aren't set.
+fly_token = System.get_env("FLY_API_TOKEN")
+fly_app = System.get_env("FLY_TENANTS_APP")
+
+if fly_token && fly_app do
+  config :gstack, :machine_adapter, GStack.Infra.Adapters.Fly
+
+  config :gstack, :fly,
+    api_token: fly_token,
+    app_name: fly_app,
+    region: System.get_env("FLY_TENANTS_REGION", "iad"),
+    image: System.get_env("FLY_TENANTS_IMAGE"),
+    volume_size_gb: String.to_integer(System.get_env("FLY_TENANTS_VOLUME_GB", "1")),
+    cpu_kind: System.get_env("FLY_TENANTS_CPU_KIND", "shared"),
+    cpus: String.to_integer(System.get_env("FLY_TENANTS_CPUS", "1")),
+    memory_mb: String.to_integer(System.get_env("FLY_TENANTS_MEMORY_MB", "1024"))
+end
+
 if config_env() == :prod do
   database_url =
     System.get_env("DATABASE_URL") ||

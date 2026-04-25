@@ -61,16 +61,27 @@ defmodule GStackWeb.OrgDashboardLive do
         <section>
           <div class="flex items-baseline justify-between mb-4">
             <h2 class="display text-xl">Brains</h2>
-            <span :if={@role == :admin} class="text-sm text-base-content/50">
-              Brain creation arrives in Phase 2.
-            </span>
+            <.link
+              :if={@role == :admin}
+              navigate={~p"/orgs/#{@org.slug}/brains/new"}
+              class="btn btn-primary btn-sm rounded-full px-4"
+            >
+              + New brain
+            </.link>
           </div>
 
-          <div :if={@brains == []} class="rounded-lg border border-base-content/10 p-8 text-center">
+          <div
+            :if={@brains == []}
+            class="rounded-lg border border-base-content/10 p-8 text-center"
+          >
             <p class="text-base-content/70">No brains yet.</p>
-            <p :if={@role == :admin} class="mt-2 text-sm text-base-content/50">
-              You'll be able to create one as soon as Phase 2 ships.
-            </p>
+            <.link
+              :if={@role == :admin}
+              navigate={~p"/orgs/#{@org.slug}/brains/new"}
+              class="mt-3 inline-block text-sm text-primary hover:underline"
+            >
+              Create your first brain →
+            </.link>
           </div>
 
           <ul :if={@brains != []} class="space-y-2">

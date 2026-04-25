@@ -44,6 +44,7 @@ defmodule GStackWeb.Router do
       live "/orgs/new", OrgNewLive, :new
       live "/orgs/:org_slug", OrgDashboardLive, :show
       live "/orgs/:org_slug/members", OrgMembersLive, :index
+      live "/orgs/:org_slug/brains/new", BrainNewLive, :new
     end
   end
 

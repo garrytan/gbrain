@@ -93,7 +93,7 @@ defmodule GStack.Brains do
     adapter_kind = adapter_kind(adapter)
 
     with {:ok, machine} <- ensure_machine_record(brain, adapter_kind),
-         {:ok, _} <- mark_status(machine, :provisioning),
+         {:ok, machine} <- mark_status(machine, :provisioning),
          {:ok, %{id: volume_id}} <- adapter.create_volume(brain.slug),
          {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
            adapter.create_machine(brain.slug, env: build_env(brain)),
@@ -106,6 +106,18 @@ defmodule GStack.Brains do
            }) do
       {:ok, machine}
     end
+  end
+
+  @doc """
+  Enqueue an Oban job to provision this brain. Used by the checkout
+  success handler — keeps web layers from importing the worker module
+  directly (boundary constraint).
+  """
+  @spec enqueue_provision(Brain.t()) :: {:ok, Oban.Job.t()} | {:error, term()}
+  def enqueue_provision(%Brain{id: brain_id}) do
+    %{"brain_id" => brain_id}
+    |> GStack.Workers.ProvisionBrain.new()
+    |> Oban.insert()
   end
 
   @doc """
