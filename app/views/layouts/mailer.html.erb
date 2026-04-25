@@ -51,7 +51,9 @@
   <body>
     <div class="email-wrapper">
       <div class="email-header">
-        <img src="<%= image_url('logo.png') %>" alt="Garry's List" height="40">
+        <%# Mailers always use GarrysList branding — RA doesn't ship email features. %>
+        <%# When email becomes outlet-aware (via a future Theme module), swap this. %>
+        <img src="<%= image_url(Outlets::GarrysList.logo) %>" alt="Garry's List" height="40">
       </div>
       <div class="email-body">
         <%= yield %>

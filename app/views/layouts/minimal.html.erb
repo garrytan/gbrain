@@ -9,20 +9,24 @@
     <%= csrf_meta_tags %>
     <%= csp_meta_tag %>
 
-    <link rel="icon" href="/icon.png" type="image/png">
-    <link rel="icon" href="/icon.svg" type="image/svg+xml">
-    <link rel="apple-touch-icon" href="/icon.png">
+    <% favicon_url = Current.outlet&.favicon ? image_url(Current.outlet.favicon) : "/icon.png" %>
+    <link rel="icon" href="<%= favicon_url %>" type="image/png">
+    <link rel="apple-touch-icon" href="<%= favicon_url %>">
+    <% if Current.outlet&.theme_color %>
+      <meta name="theme-color" content="<%= Current.outlet.theme_color %>">
+    <% end %>
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400;9..144,500&family=Source+Sans+3:wght@400;500;600;700&display=swap" rel="stylesheet">
 
     <%= stylesheet_link_tag "tailwind", "application", "data-turbo-track": "reload" %>
+    <%= stylesheet_link_tag Current.outlet.stylesheet, "data-turbo-track": "reload" if Current.outlet&.stylesheet %>
     <%= javascript_importmap_tags %>
   </head>
 
   <body class="min-h-screen flex flex-col"
-        style="background-color: <%= Current.outlet&.sidebar_bg || "#ffffff" %>;"
+        style="background-color: var(--gate-bg, #2F2C27);"
         data-controller="device-fingerprint" data-device-id="<%= cookies.signed[CookieNames.device_id] %>">
     <%= render "shared/dev_toolbar" if dev_toolbar? %>
     <main class="flex-grow flex items-center justify-center">

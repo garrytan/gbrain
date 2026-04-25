@@ -66,14 +66,14 @@ end
 class NewsroomThemeTest < ActiveSupport::TestCase
   test "GL theme has correct values" do
     theme = Newsroom::Theme.new(Outlets::GarrysList)
-    assert_equal "logo-dark.png", theme.logo_dark
+    assert_equal "garrys_list/images/logo-dark.png", theme.logo_dark
     assert_equal "Garry's List", theme.site_name
     assert_equal "#A5432E", theme.accent_color
   end
 
   test "RA theme has correct values" do
     theme = Newsroom::Theme.new(Outlets::RootAccess)
-    assert_equal "logo-root-access-dark.png", theme.logo_dark
+    assert_equal "root_access/images/logo-dark.png", theme.logo_dark
     assert_equal "Root Access", theme.site_name
     assert_equal "#fb651e", theme.accent_color
   end

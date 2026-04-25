@@ -8,9 +8,9 @@ module Outlets::GarrysList
   def site_name      = "Garry's List"
   def tagline        = "A 501(c)(4) civic engagement organization for the Bay Area and California."
   def twitter_handle = "@garryslist"
-  def og_image       = "og-default.png"
-  def logo           = "logo.png"
-  def logo_dark      = "logo-dark.png"
+  def og_image       = "garrys_list/images/og.png"
+  def logo           = "garrys_list/images/logo.png"
+  def logo_dark      = "garrys_list/images/logo-dark.png"
   def features       = %w[posts x_threads voice chat memberships elections digests comments stripe applications affinity_scoring email_outreach voter_guide article_ideas video_gen]
   def accent_color   = "#A5432E"
   def sidebar_bg     = "#2F2C27"

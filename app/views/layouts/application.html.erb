@@ -34,8 +34,12 @@
     <%= yield :head %>
 
     <%= auto_discovery_link_tag(:rss, feed_posts_url(format: :rss), title: site.site_name) %>
-    <link rel="icon" href="/icon.png" type="image/png">
-    <link rel="apple-touch-icon" href="/icon.png">
+    <% favicon_url = site.favicon ? image_url(site.favicon) : "/icon.png" %>
+    <link rel="icon" href="<%= favicon_url %>" type="image/png">
+    <link rel="apple-touch-icon" href="<%= favicon_url %>">
+    <% if site.theme_color %>
+      <meta name="theme-color" content="<%= site.theme_color %>">
+    <% end %>
 
     <% if CdnUrlService.enabled? %>
       <link rel="preconnect" href="https://<%= CdnUrlService.host %>">
@@ -46,6 +50,7 @@
     <link rel="preload" href="/fonts/source-sans-3-normal-400.woff2" as="font" type="font/woff2" crossorigin>
 
     <%= stylesheet_link_tag "tailwind", "application", "data-turbo-track": "reload" %>
+    <%= stylesheet_link_tag Current.outlet.stylesheet, "data-turbo-track": "reload" if Current.outlet&.stylesheet %>
     <%= javascript_importmap_tags %>
     <%= javascript_include_tag "AdminBar", "data-turbo-track": "reload", defer: true if current_user&.admin? && File.exist?(Rails.root.join("app/assets/builds/AdminBar.js")) %>
 

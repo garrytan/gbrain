@@ -18,12 +18,12 @@ module Outlets::Hosted
     mod.extend(mod)
   end
 
-  # All registered outlets. Dir.glob scans app/outlets/ for .rb files,
-  # constantizes each, returns the list. Two files, nanoseconds.
+  # All registered outlets. Memoized — outlet modules are fixed at boot
+  # (eager-loaded in production, autoloaded once in dev).
   NON_OUTLET_FILES = %w[hosted gate].freeze
 
   def self.all
-    Dir[File.expand_path("*.rb", __dir__)].filter_map do |file|
+    @all ||= Dir[File.expand_path("*.rb", __dir__)].filter_map do |file|
       basename = File.basename(file, ".rb")
       next if NON_OUTLET_FILES.include?(basename)
       "Outlets::#{basename.camelize}".constantize
@@ -44,6 +44,25 @@ module Outlets::Hosted
   def base_url    = "https://#{host}"
   def feature?(f) = features.include?(f.to_s)
   def view_path   = nil
+
+  # Per-outlet stylesheet at app/outlets/<outlet>/assets/<outlet>/style.css.
+  # Returns the asset name for `stylesheet_link_tag`, or nil if the outlet
+  # doesn't ship one. Memoized at the module level — file existence is fixed
+  # at boot.
+  def stylesheet
+    return @stylesheet if defined?(@stylesheet)
+    name = outlet_key.underscore
+    rel = "#{name}/style"
+    @stylesheet = File.exist?(Rails.root.join("app/outlets/#{name}/assets/#{rel}.css")) ? rel : nil
+  end
+
+  # Asset name (or nil) for the outlet's favicon. Layouts fall back to the
+  # global /icon.png when nil. Outlets override to ship their own.
+  def favicon = nil
+
+  # Mobile browser chrome / Android home-screen color. Defaults to the
+  # outlet's accent color so the chrome matches the brand.
+  def theme_color = accent_color
 
   # Gate in front of this outlet, or nil for "open." Default: every
   # outlet is walled in staging with the shared "staging" code.

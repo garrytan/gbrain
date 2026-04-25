@@ -7,9 +7,10 @@ module Outlets::RootAccess
   def site_name      = "Root Access"
   def tagline        = "TBD"
   def twitter_handle = "@rootaccess"
-  def og_image       = "og-root-access.png"
-  def logo           = "logo-root-access.png"
-  def logo_dark      = "logo-root-access-dark.png"
+  def og_image       = "root_access/images/og.png"
+  def logo           = "root_access/images/logo.png"
+  def logo_dark      = "root_access/images/logo-dark.png"
+  def favicon        = "root_access/images/logo.png"
   def features       = %w[posts x_threads voice]
   def accent_color   = "#fb651e"
   def sidebar_bg     = "#0a0a0a"

@@ -70,6 +70,17 @@
   --font-display: "Fraunces", ui-serif, Georgia, serif;
 }
 
+/* Brand-neutral semantic variables for the gate (and any future outlet-themed
+ * surface). Defaults are GarrysList colors; outlets ship a per-outlet
+ * stylesheet at app/outlets/<outlet>/assets/style.css that overrides these. */
+:root {
+  --gate-bg: var(--color-earth-dark);
+  --gate-accent: var(--color-bridge);
+  --gate-text: #ffffff;
+  --gate-card-bg: #ffffff;
+  --gate-border: var(--color-fog-dark);
+}
+
 @layer base {
   body {
     font-feature-settings: "ss01", "ss02", "cv01", "cv02";

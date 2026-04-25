@@ -1,0 +1,10 @@
+/* Root Access outlet theme overrides. Loaded by app/views/layouts/minimal.html.erb
+ * (and application.html.erb) via stylesheet_link_tag(Current.outlet.stylesheet)
+ * when Current.outlet == Outlets::RootAccess. Sets :root vars that the gate
+ * (and any other outlet-themed surface) consumes. */
+:root {
+  --gate-bg: #0a0a0a;
+  --gate-accent: #fb651e;
+  /* --gate-text, --gate-card-bg, --gate-border inherit from the defaults
+   * in app/assets/tailwind/application.css. */
+}

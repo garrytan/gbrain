@@ -9,10 +9,13 @@ class OgImagesController < ActionController::Base
     if cdn_url.present?
       redirect_to cdn_url, allow_other_host: true, status: :moved_permanently
     else
-      # Fallback to default OG image
-      redirect_to ActionController::Base.helpers.asset_url("og-default.png"), status: :moved_permanently
+      # Fallback to the post's outlet OG image. Newsroom#outlet falls back to
+      # GarrysList for nil/unknown outlet keys, so this is safe even with
+      # orphaned newsrooms (replication lag, soft deletes).
+      outlet = post.newsroom&.outlet || Outlets::GarrysList
+      redirect_to ActionController::Base.helpers.asset_url(outlet.og_image), status: :moved_permanently
     end
   rescue ActiveRecord::RecordNotFound
-    redirect_to ActionController::Base.helpers.asset_url("og-default.png"), status: :moved_permanently
+    redirect_to ActionController::Base.helpers.asset_url(Outlets::GarrysList.og_image), status: :moved_permanently
   end
 end

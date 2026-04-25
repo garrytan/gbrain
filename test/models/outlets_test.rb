@@ -6,7 +6,7 @@ require "test_helper"
 # Subclass with `self.outlet = Outlets::Whatever` to run against a specific outlet.
 class Outlets::InterfaceTest < Outlets::TestCase
   test "responds to all required methods" do
-    %i[host site_name tagline twitter_handle og_image logo logo_dark features base_url view_path accent_color sidebar_bg content_bg card_bg border_color text_primary].each do |method|
+    %i[host site_name tagline twitter_handle og_image logo logo_dark favicon stylesheet theme_color features base_url view_path accent_color sidebar_bg content_bg card_bg border_color text_primary].each do |method|
       assert_respond_to outlet, method
     end
   end
