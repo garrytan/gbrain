@@ -113,10 +113,21 @@ The brain detail page (`/workspace/brains/:id`) streams the container's
 `docker logs -f` output into the Details expander so you don't need a
 separate terminal to watch it boot.
 
-Stripe **test keys must be set in `config/credentials/dev.yml.enc`** —
-edit with `mix credentials.edit ENV=dev`. We deliberately don't
-short-circuit Stripe in dev: keeping the payment UX in our face every
-time we provision a brain forces us to keep iterating on it.
+Credentials in dev come from one of two sources, in priority order:
+
+1. **`.env` at the repo root** — loaded automatically by
+   `config/runtime.exs`. Convenient for local iteration and
+   onboarding (no encrypted-file generation needed first). Keys we
+   read: `CLOAK_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`,
+   `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ANTHROPIC_API_KEY`.
+   `.env` is gitignored.
+2. **`config/credentials/dev.yml.enc`** — used when present, edited
+   via `mix credentials.edit ENV=dev`. The same encrypted-credentials
+   pattern that staging/prod use.
+
+We deliberately don't short-circuit Stripe in dev: keeping the
+payment UX in our face every time we provision a brain forces us to
+keep iterating on it.
 
 ## Code rules
 

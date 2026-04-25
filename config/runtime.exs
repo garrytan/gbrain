@@ -7,6 +7,41 @@ import Config
 # any compile-time configuration in here, as it won't be applied.
 # The block below contains prod specific runtime configuration.
 
+# Load .env in dev so credentials in `.env` (Stripe test keys, Google
+# OAuth, Cloak key, etc.) are available without sourcing the file
+# manually. Each line is `KEY=value`; lines starting with `#` and
+# blank lines are ignored. We never overwrite an existing env var so
+# `STRIPE_SECRET_KEY=… mix phx.server` still wins.
+if config_env() == :dev and File.exists?(".env") do
+  ".env"
+  |> File.stream!()
+  |> Enum.each(fn line ->
+    line = String.trim(line)
+
+    case line do
+      "" ->
+        :ok
+
+      "#" <> _ ->
+        :ok
+
+      _ ->
+        case String.split(line, "=", parts: 2) do
+          [key, value] ->
+            key = String.trim(key)
+            value = value |> String.trim() |> String.trim("\"") |> String.trim("'")
+
+            if System.get_env(key) == nil do
+              System.put_env(key, value)
+            end
+
+          _ ->
+            :ok
+        end
+    end
+  end)
+end
+
 # ## Using releases
 #
 # If you use `mix release`, you need to explicitly enable the server
@@ -49,6 +84,23 @@ creds =
     File.exists?(GStack.Credentials.enc_path(credentials_file)) ->
       GStack.Credentials.load(credentials_file)
 
+    config_env() == :dev ->
+      # Dev fallback: synthesize the creds map from env vars (loaded
+      # from .env above). Lets new contributors run the app without
+      # generating an encrypted file first.
+      %{
+        "cloak_key" => System.get_env("CLOAK_KEY", ""),
+        "anthropic_api_key" => System.get_env("ANTHROPIC_API_KEY", ""),
+        "stripe" => %{
+          "secret_key" => System.get_env("STRIPE_SECRET_KEY", ""),
+          "publishable_key" => System.get_env("STRIPE_PUBLISHABLE_KEY", "")
+        },
+        "google_oauth" => %{
+          "client_id" => System.get_env("GOOGLE_CLIENT_ID", ""),
+          "client_secret" => System.get_env("GOOGLE_CLIENT_SECRET", "")
+        }
+      }
+
     true ->
       %{}
   end
@@ -56,7 +108,7 @@ creds =
 # Cloak vault (DB field encryption). Skipped when credentials haven't been
 # generated yet; the app won't be able to read encrypted DB fields until
 # they exist, which matches the intended bootstrap flow.
-if config_env() != :test and creds != %{} do
+if config_env() != :test and creds["cloak_key"] not in [nil, ""] do
   config :gstack, GStack.Vault,
     ciphers: [
       default: {
