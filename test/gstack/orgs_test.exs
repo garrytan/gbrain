@@ -37,6 +37,56 @@ defmodule GStack.OrgsTest do
     end
   end
 
+  describe "ensure_default_for/1" do
+    test "auto-creates an org named after user.name when present" do
+      user = user_fixture(name: "Brad Gessler", email: "brad@example.com")
+
+      assert {:ok, org} = Orgs.ensure_default_for(user)
+      assert org.name == "Brad Gessler"
+      assert org.slug == "brad-gessler"
+      assert Orgs.admin?(org, user)
+    end
+
+    test "falls back to the email local part when user.name is blank" do
+      user = user_fixture(email: "Jane.Doe@example.com")
+
+      assert {:ok, org} = Orgs.ensure_default_for(user)
+      assert org.name == "Jane Doe"
+      assert org.slug == "jane-doe"
+    end
+
+    test "handles dotted local parts and underscores" do
+      user = user_fixture(email: "alex_smith@example.com")
+      assert {:ok, org} = Orgs.ensure_default_for(user)
+      assert org.name == "Alex Smith"
+    end
+
+    test "falls back to 'Workspace' when no clues" do
+      # An exotic email with nothing slug-able
+      user = user_fixture(email: "+@example.com")
+      assert {:ok, org} = Orgs.ensure_default_for(user)
+      assert org.name in ["Workspace"]
+      assert is_binary(org.slug)
+    end
+
+    test "is idempotent — second call returns the same org" do
+      user = user_fixture(email: "test@example.com")
+      assert {:ok, first} = Orgs.ensure_default_for(user)
+      assert {:ok, second} = Orgs.ensure_default_for(user)
+      assert first.id == second.id
+    end
+
+    test "appends a numeric suffix when the slug collides" do
+      _existing = org_fixture(slug: "taken")
+
+      user =
+        user_fixture(name: "Taken", email: "taken@example.com")
+
+      assert {:ok, org} = Orgs.ensure_default_for(user)
+      assert org.slug =~ ~r/^taken-\d+$/
+    end
+  end
+
   describe "memberships" do
     test "add_member is idempotent" do
       org = org_fixture()

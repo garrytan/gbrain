@@ -46,6 +46,81 @@ defmodule GStack.Orgs do
   @spec get_by_slug(String.t()) :: Org.t() | nil
   def get_by_slug(slug), do: Repo.get_by(Org, slug: slug)
 
+  @doc """
+  Returns the user's first org, auto-creating a default one if they
+  have none. Idempotent — safe to call on every page load.
+
+  Name derivation, in order of preference:
+    1. `user.name` (whatever the auth provider gave us)
+    2. The local part of `user.email`, capitalized
+    3. Generic fallback ("Workspace")
+
+  Slug is derived from the name, with `-2`, `-3`, … suffixes appended
+  on collision so it always succeeds.
+  """
+  @spec ensure_default_for(User.t()) :: {:ok, Org.t()} | {:error, Ecto.Changeset.t()}
+  def ensure_default_for(%User{} = user) do
+    case list_for_user(user) do
+      [%{org: org} | _] -> {:ok, org}
+      [] -> auto_create_for(user)
+    end
+  end
+
+  defp auto_create_for(%User{} = user) do
+    name = derive_org_name(user)
+    slug = unique_slug(name)
+    create_with_owner(user, %{"name" => name, "slug" => slug})
+  end
+
+  defp derive_org_name(%User{name: name}) when is_binary(name) do
+    case String.trim(name) do
+      "" -> derive_from_email(name) || "Workspace"
+      good -> good
+    end
+  end
+
+  defp derive_org_name(%User{email: email}) when is_binary(email) do
+    derive_from_email(email) || "Workspace"
+  end
+
+  defp derive_org_name(_), do: "Workspace"
+
+  defp derive_from_email(email) when is_binary(email) do
+    case String.split(email, "@", parts: 2) do
+      [local, _] -> capitalize_local(local)
+      _ -> nil
+    end
+  end
+
+  defp derive_from_email(_), do: nil
+
+  defp capitalize_local(local) do
+    case String.split(local, ~r/[._\-+]/, trim: true) do
+      [] -> nil
+      parts -> parts |> Enum.map(&String.capitalize/1) |> Enum.join(" ")
+    end
+  end
+
+  defp unique_slug(name) do
+    base =
+      name
+      |> String.downcase()
+      |> String.replace(~r/[^a-z0-9]+/, "-")
+      |> String.trim("-")
+
+    base = if base == "", do: "workspace", else: base
+    next_available_slug(base, 0)
+  end
+
+  defp next_available_slug(base, attempt) do
+    candidate = if attempt == 0, do: base, else: "#{base}-#{attempt + 1}"
+
+    case get_by_slug(candidate) do
+      nil -> candidate
+      _ -> next_available_slug(base, attempt + 1)
+    end
+  end
+
   @doc "List all orgs a user is a member of, with their role."
   @spec list_for_user(User.t()) :: [%{org: Org.t(), role: atom()}]
   def list_for_user(%User{id: user_id}) do

@@ -40,8 +40,9 @@ defmodule GStackWeb.Router do
       live "/abilities/:slug/setup", SetupLive, :show
       live "/account", AccountLive, :show
 
-      # Org-scoped flows.
-      live "/orgs/new", OrgNewLive, :new
+      # Org-scoped flows. (No /orgs/new — orgs are auto-created on first
+      # sign-in. If a user ends up org-less they hit / and one is created
+      # for them on the spot.)
       live "/orgs/:org_slug", OrgDashboardLive, :show
       live "/orgs/:org_slug/members", OrgMembersLive, :index
       live "/orgs/:org_slug/brains/new", BrainNewLive, :new

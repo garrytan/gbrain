@@ -3,10 +3,10 @@ defmodule GStackWeb.HomeController do
   The public landing page. A plain controller — no LiveView, no websocket,
   no realtime state. This is a content page: hero + ability gallery.
 
-  Signed-in users with at least one org are redirected to their org
-  dashboard (the first one alphabetically for now). Signed-in users
-  with no org are redirected to /orgs/new. Anonymous visitors see the
-  marketing landing.
+  Signed-in users land here briefly and get redirected to their org
+  dashboard. If they don't have an org yet (first sign-in, or removed
+  from their last one), one is auto-created from whatever profile info
+  we have. Anonymous visitors see the marketing landing.
   """
 
   use GStackWeb, :controller
@@ -17,15 +17,15 @@ defmodule GStackWeb.HomeController do
     user_id = get_session(conn, :user_id)
     current_user = user_id && Accounts.get_user(user_id)
 
-    case current_user && Orgs.list_for_user(current_user) do
-      [%{org: org} | _] ->
-        redirect(conn, to: ~p"/orgs/#{org.slug}")
+    case current_user do
+      nil ->
+        landing(conn, nil)
 
-      [] ->
-        redirect(conn, to: ~p"/orgs/new")
-
-      _ ->
-        landing(conn, current_user)
+      user ->
+        case Orgs.ensure_default_for(user) do
+          {:ok, org} -> redirect(conn, to: ~p"/orgs/#{org.slug}")
+          {:error, _} -> landing(conn, user)
+        end
     end
   end
 
