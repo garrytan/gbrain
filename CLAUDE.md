@@ -83,7 +83,7 @@ priv/
 - **[docs/architecture.md](docs/architecture.md)** — System design, modules, data flow
 - **[docs/http.md](docs/http.md)** — URL slugs, resource naming, folder-name = id = slug pattern
 - **[docs/fly.md](docs/fly.md)** — Fly.io deploy flow, regions, secrets, sizing rule
-- **[docs/tenants/](docs/tenants/)** — Everything about tenants: data model + state machine ([README](docs/tenants/README.md)), upgrade machinery + volume safety ([upgrades.md](docs/tenants/upgrades.md)), multi-region target shape ([topology.md](docs/tenants/topology.md)), pages + git substrate + sharing ([pages.md](docs/tenants/pages.md)). Read the one you need for the task at hand.
+- **[docs/architecture.md](docs/architecture.md)** — System design, data model, brain lifecycle, adapter pattern, layer rules. Read this before non-trivial changes to the data plane or web sections.
 - **[docs/plans/](docs/plans/)** — Per-project scoping docs. One file per initiative, each describing what we're building, prerequisites, milestone breakdown with tests, open questions. Start here before building anything non-trivial — add a plan, get alignment, then execute.
 
 ## Quick start
@@ -180,17 +180,17 @@ Rules:
 `forbidden reference to GStack.Infra.Foo` from a web module means: **don't widen the boundary — add a passthrough**. The pattern:
 
 1. The web layer needed to do something (start a machine, ask the brain, …).
-2. That operation belongs in a context — usually `Tenants`, because it acts on a tenant.
-3. Add a thin function on `Tenants` that takes a `%Tenant{}` and calls the Infra adapter.
-4. Update the caller to use `Tenants.the_new_function(tenant)`.
+2. That operation belongs in a context — usually `Brains`, because it acts on a brain (or `Orgs`, `Customers`, etc. for their respective concerns).
+3. Add a thin function on the context that takes the schema struct and calls the Infra adapter.
+4. Update the caller to use `Brains.the_new_function(brain)`.
 
-Example — `Tenants.start_machine/1`, `Tenants.stop_machine/1`, `Tenants.ask_brain/2` all exist for this reason: they wrap `MachineAdapter` / `GBrain` calls so LiveViews don't have to know those modules exist.
+Example — `Brains.provision/1`, `Brains.destroy_machine/1`, `Brains.enqueue_provision/1` all exist for this reason: they wrap `MachineAdapter` / Oban calls so LiveViews don't have to know those modules exist.
 
 **Don't** "fix" a boundary warning by adding the Infra module to `exports:`. The warning is the rule working. Write the passthrough.
 
 ### The point
 
-Agents (and humans) editing the web layer can't accidentally bypass tenant lifecycle invariants, audit logging, or rate limiting by calling an adapter directly. Every operation on tenant-owned infrastructure routes through a context function that can enforce those invariants in one place.
+Agents (and humans) editing the web layer can't accidentally bypass brain lifecycle invariants, audit logging, or rate limiting by calling an adapter directly. Every operation on brain-owned infrastructure routes through a context function that can enforce those invariants in one place.
 
 ## Guardrails
 
@@ -246,7 +246,7 @@ This project is set up with a deliberate stack of guardrails — compile-time ch
 
 ## Stack
 
-Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background jobs), Fly Machines API (tenant compute), Stripe Checkout (billing), Tailwind CSS.
+Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background jobs), Fly Machines API (brain runtime in staging/prod) + Docker (dev), Stripe Checkout (billing), Tailwind CSS.
 
 ## Key modules
 

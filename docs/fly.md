@@ -1,9 +1,11 @@
 # Fly.io deployment
 
-Where and how we deploy the control plane and tenant machines on Fly.
-This is the operational side — accounts, regions, sizing, secrets, deploy
-flow. The architectural destination (multi-region, read replicas, tenant
-routing) lives in [tenants/topology.md](tenants/topology.md).
+Where and how we deploy the control plane (mothership) and brain
+runtime machines on Fly. This is the operational side — accounts,
+regions, sizing, secrets, deploy flow. The architectural overview
+(adapters, lifecycle, two-plane model) lives in
+[architecture.md](architecture.md). The setup runbook for the brain
+runtime app lives in [runbooks/fly-tenants-app-setup.md](runbooks/fly-tenants-app-setup.md).
 
 ## Organization & access
 
@@ -25,8 +27,8 @@ Two classes of compute, deployed differently:
 
 | Class | Deploy model | Who owns it |
 |-------|-------------|-------------|
-| **Control plane** (this repo) | One Fly app per env: `gstack-staging`, `gstack-prod`. Deployed via `fly deploy`. | Us. |
-| **Tenant machines** (gbrain + OpenClaw container) | Provisioned on demand by the control plane via the Fly Machines API. One machine + one volume per tenant. Machine name = tenant slug. | The control plane manages them; engineers rarely touch one by hand. |
+| **Mothership** (this repo) | One Fly app per env: `gstack-staging`, `gstack-prod`. Deployed via `fly deploy`. | Us. |
+| **Brain runtime machines** (gbrain + OpenClaw container) | Provisioned on demand by the mothership via the Fly Machines API. One machine + one volume per brain. Machine name derived from `brain.id` (e.g. `gbrain-b42`). | The mothership manages them; engineers rarely touch one by hand. |
 
 The control plane's `GStack.Infra.MachineAdapter` is the one entry point
 that talks to the Machines API. Nothing else in the codebase pokes Fly
@@ -35,7 +37,7 @@ directly — see the "Architecture boundaries" section of the root
 
 ## Regions
 
-**Primary tenant region: ORD (Chicago).**
+**Primary brain runtime region: ORD (Chicago).**
 
 The choice is deliberate:
 
@@ -47,8 +49,8 @@ The choice is deliberate:
    other region is varying degrees of constrained, which turns into
    "no capacity, try again" errors at provisioning time.
 3. **DFW is our secondary.** Same capacity story, same Managed
-   Postgres availability. If ORD gets tight we lift tenants into DFW
-   without architecture changes; see [topology.md](tenants/topology.md)
+   Postgres availability. If ORD gets tight we lift brains into DFW
+   without architecture changes; see [architecture.md](architecture.md)
    for the multi-region destination.
 
 **The control plane also runs in ORD.** Co-locating the Phoenix app
@@ -62,15 +64,14 @@ replicas before it was worth doing, which we don't have yet.
   `fly pg create` clusters, which are on a deprecation path).
 - **One cluster per env:** `gstack-staging-pg`, `gstack-prod-pg`.
 - **Region:** ORD for both.
-- **What it holds:** control-plane data only — users, teams, tenants
-  metadata, subscriptions, Oban jobs. **Not** tenant gbrain content.
-  Each tenant's own data lives on its Fly Volume, attached to its
-  tenant machine.
+- **What it holds:** control-plane data only — users, orgs, brains
+  metadata, subscriptions, Oban jobs. **Not** the brain runtime
+  content. Each brain's runtime data lives on its Fly Volume,
+  attached to its brain runtime machine.
 
 Backups: Managed Postgres handles snapshots automatically. We still
-keep a plan for logical restores of the control plane; that lives in
-[tenants/README.md](tenants/README.md) alongside the tenant-volume
-restore playbook.
+keep a plan for logical restores of the control plane; that lives
+alongside the brain-runtime-volume restore playbook (TBD).
 
 ## Instance sizing
 
@@ -89,7 +90,7 @@ Sizes (current plan — revise as we learn):
 | App | Machine size | Why |
 |-----|--------------|-----|
 | Control plane (`gstack-*`) | `shared-cpu-2x` / 1GB | Phoenix web + Oban; not CPU-heavy; light memory. |
-| Tenant machine (per-tenant) | `performance-2x` / 8GB | gbrain + OpenClaw + headless browser. 8GB is the MVP working size; browser-heavy agents need the headroom. |
+| Brain runtime (per-brain) | `performance-2x` / 8GB | gbrain + OpenClaw + headless browser. 8GB is the MVP working size; browser-heavy agents need the headroom. |
 | Managed Postgres | Smallest supported tier that meets throughput | Same tier across envs; bump both if we bump either. |
 
 Counts:
@@ -97,7 +98,7 @@ Counts:
 | App | Staging | Prod |
 |-----|---------|------|
 | Control plane | 1 instance | 2+ instances (HA) |
-| Tenant machines | created ad hoc for test tenants | as provisioned by customers |
+| Brain runtime machines | created ad hoc for test brains | as provisioned for paying brains |
 
 **Concrete rule for PRs:** if a PR changes `vm_size` in `fly.toml` for
 one env, it must change it in both — or explain in the PR description
@@ -137,7 +138,7 @@ Two flavors:
    - `SECRET_KEY_BASE` — Phoenix session signing
    - `PHX_HOST` — the canonical public hostname for the env
    - `FLY_API_TOKEN` — so the control plane's `MachineAdapter` can
-     call the Machines API to provision tenants
+     call the Machines API to provision brains
    - `DNS_CLUSTER_QUERY` — libcluster discovery query (when multi-node)
 
 Never put a runtime-only secret into the encrypted credentials file —
@@ -181,9 +182,9 @@ fly scale count 3 --app gstack-prod
 **Don't scale VM size between staging and prod.** `fly scale vm
 <size>` changes the machine type. See the [sizing rule](#instance-sizing).
 
-Tenant machines scale one-per-tenant and are not governed by the
+Brain runtime machines scale one-per-brain and are not governed by the
 control plane's `fly scale` command — they're each a single Machine
-provisioned via the API. Capacity planning for tenants is "is ORD
+provisioned via the API. Capacity planning for brains is "is ORD
 still taking new machines?" and we watch that proactively with the
 Fly infra team.
 
@@ -193,13 +194,13 @@ Rough monthly drivers:
 
 - **Control plane:** small fixed — a couple of vms + one Managed
   Postgres cluster per env. Hundreds of dollars range.
-- **Tenant machines:** variable and dominant. Each paying team = one
-  running 8GB machine + one persistent volume. Tenant cost is
+- **Brain runtime machines:** variable and dominant. Each paid brain = one
+  running 8GB machine + one persistent volume. Brain runtime cost is
   structurally per-customer and gets priced into the plan.
 - **Managed Postgres:** fixed per env, scales with DB tier.
 
-The business model passes tenant-machine cost through to the team
-that provisioned it (that's the whole point of the team-pays-for-a-
+The business model passes brain runtime cost through to the team
+that provisioned it (that's the whole point of the org-pays-for-a-
 brain packaging). Control-plane cost is company overhead.
 
 ## What's not decided yet

@@ -15,6 +15,7 @@ mix test --include external     # Include tests that hit Fly/Stripe APIs
 mix test --include slow         # Include tests >1s
 mix test path/to/test.exs       # Run specific file
 mix test path/to/test.exs:42    # Run specific test at line 42
+mix coveralls                   # Coverage report
 ```
 
 ## Test tags
@@ -30,77 +31,91 @@ Excluded by default in `test_helper.exs`. Include with `--include external` or `
 
 These are the invariants that tests must verify. If you break one of these, things cascade.
 
-### Fly Machines API client
+### Smoke test the rendering of every public page
 
-The `Infra.FlyMachines` module must:
-- Accept an injected HTTP client for testing (no real API calls in unit tests)
+`test/gstack_web/smoke_test.exs` renders every public route in both anonymous and signed-in states. This catches template-level regressions (bad assigns, missing imports, broken route refs) that more specific tests miss.
+
+When you add a new route or template, add it to the smoke test.
+
+### MachineAdapter implementations are idempotent
+
+Every adapter — Docker, Fly, future — must:
+- Accept the same call twice without erroring (`create_volume` for an existing slug, `start_machine` for an already-started machine)
 - Return tagged tuples (`{:ok, _}` or `{:error, _}`) — never raise for expected failures
-- Be idempotent — calling `start_machine` on an already-started machine should succeed
+
+The `GStack.Infra.Adapters.Stub` adapter (test support) makes this testable without real Docker/Fly.
 
 ```elixir
-test "start_machine is idempotent" do
-  assert {:ok, _} = FlyMachines.start_machine(machine_id, client: stub_started())
-  assert {:ok, _} = FlyMachines.start_machine(machine_id, client: stub_started())
+test "ProvisionBrain is idempotent" do
+  brain = brain_fixture(org_fixture())
+  Stub.with_agent(agent, fn ->
+    :ok = perform_job(ProvisionBrain, %{"brain_id" => brain.id})
+    first_calls = length(Stub.calls(agent))
+    :ok = perform_job(ProvisionBrain, %{"brain_id" => brain.id})
+    assert length(Stub.calls(agent)) == first_calls
+  end)
 end
 ```
 
-### Tenant state transitions
+### Brain machine state transitions
 
-Tenants transition through states: `:pending` → `:provisioning` → `:ready_for_onboarding` → `:running` → `:degraded` | `:suspended` | `:archived`.
+Machines transition through `:pending → :provisioning → :running → :degraded → :stopped → :destroyed`. The state-machine validator on `GStack.Brains.Machine.transition_changeset/3` rejects skipping states (you can't go pending → running).
 
-Invalid transitions must raise or return an error. State transitions go through `Tenants` context, not directly on the schema.
+State transitions go through `Brains` context functions, never directly on the schema.
+
+`test/gstack/brains/machine_test.exs` tests the transition table exhaustively.
 
 ### Stripe webhook idempotency
 
-Every webhook event is idempotent on `event.id`. Replaying the same event must not create duplicate tenants, duplicate provisioning jobs, or duplicate charges.
+Every webhook event is idempotent on `event.id`. Replaying the same event must not create duplicate brains, duplicate provisioning jobs, or duplicate charges.
 
-```elixir
-test "webhook is idempotent" do
-  event = stripe_event_fixture()
-  assert {:ok, _} = Billing.Webhooks.handle(event)
-  assert {:ok, :already_processed} = Billing.Webhooks.handle(event)
-  assert Tenants.count() == 1
-end
-```
+The current `CheckoutController.success/2` uses `Brains.get_brain_by_subscription/1` to short-circuit when the brain already exists — that's the idempotency hook.
 
 ### Oban job retries don't duplicate side effects
 
-Provisioning jobs may retry on transient failures. Each run must be safe to re-execute — check-before-create on Fly resources (volume, machine), check-before-enqueue on downstream jobs.
-
-### Channel connection credentials are encrypted
-
-All credentials (API keys, OAuth tokens) stored in our DB must use `Cloak.Ecto.Binary` or equivalent. Never store plaintext secrets.
-
-```elixir
-test "api key is encrypted at rest" do
-  tenant = tenant_fixture()
-  Tenants.set_credential(tenant, :anthropic_key, "sk-ant-...")
-
-  raw = GStack.Repo.query!("SELECT credentials FROM tenants WHERE id = $1", [tenant.id])
-  refute raw.rows |> hd |> hd |> to_string() =~ "sk-ant-"
-end
-```
+Provisioning jobs may retry on transient failures. `Brains.provision/1` checks-before-creates: `ensure_machine_record` returns existing rows, the state transition is `pending → provisioning`, etc. Each retry is safe.
 
 ## Test file paths mirror source paths
 
-`lib/foo/bar.ex` → `test/foo/bar_test.exs`. No table; the mapping is mechanical.
+`lib/foo/bar.ex` → `test/foo/bar_test.exs`. The web sections (marketing, auth, billing, workspace) are mirrored under `test/gstack_web/controllers/<section>/` and `test/gstack_web/live/<section>/`.
 
-## Helpers
+## Helpers (`test/support/test_helpers.ex`)
 
 ```elixir
-# Tenant fixture
-GStack.TestHelpers.tenant_fixture(%{status: :running})
+import GStack.TestHelpers
 
-# Stub Fly Machines client
-GStack.TestHelpers.stub_fly_machines(responses: [...])
+user = user_fixture(name: "Brad", email: "brad@example.com")
+org  = org_fixture(creator: user, name: "Acme")
+brain = brain_fixture(org, name: "Watch SF")
+```
 
-# Mock Stripe event
-GStack.TestHelpers.stripe_event_fixture(type: "checkout.session.completed")
+For LiveView tests:
+
+```elixir
+defp session_as(conn, user) do
+  Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
+end
+
+{:ok, _view, html} = live(session_as(conn, user), ~p"/workspace")
+```
+
+For tests that need the MachineAdapter behaviour without hitting Docker/Fly:
+
+```elixir
+{:ok, agent} = GStack.Infra.Adapters.Stub.start_link()
+
+GStack.Infra.Adapters.Stub.with_agent(agent, fn ->
+  # code here uses the Stub adapter for any MachineAdapter call
+  Brains.provision(brain)
+end)
+
+calls = GStack.Infra.Adapters.Stub.calls(agent)
 ```
 
 ## Rules
 
 - **Failing test first.** New feature: red before green. Bug fix: write a test that reproduces the bug, watch it fail, then fix.
-- **Test the real path, not a mock of it.** If production goes through Oban → Fly API, the test does too (stub at the HTTP boundary).
-- **Inject dependencies at the boundary**, not in the middle. `Infra.FlyMachines` takes an HTTP client option; `Tenants.provision_tenant/2` doesn't.
+- **Test the real path, not a mock of it.** If production goes through Oban → adapter, the test does too (stub at the boundary, not in the middle).
+- **Inject dependencies at the boundary**, not in the middle. `Infra.Adapters.*` are the boundary; tests configure `:gstack, :machine_adapter` to swap them.
 - **No mocks of our own code.** If you're tempted to mock a context module, refactor to pass data instead.
+- **Smoke test broad, unit test deep.** The smoke test makes sure every page renders; specific tests verify behavior.

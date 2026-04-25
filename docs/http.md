@@ -8,16 +8,26 @@ follow pure REST (the WS upgrade is out of band), but their initial
 HTTP response is still correct and they fall back gracefully when JS
 isn't available.
 
-URL-facing identifiers — slugs, route segments, folder names that end
-up in public URLs — use **kebab-case** (`rules-committee-digest`).
-Internal Elixir code (variable names, atoms, module names) stays
-snake_case as the language dictates. The boundary is explicit: folder
-names on disk match URL slugs; Elixir code references those slugs as
-strings.
+## Two kinds of identifiers in URLs
 
-## The rule
+GStack uses two different URL-identifier conventions, deliberately:
 
-Everything between `/` in a URL uses `-`, not `_`:
+- **Catalog content** — abilities and plans live in folders under
+  `priv/`. The folder name **is** the id and **is** the URL slug.
+  Slugs are kebab-case strings authored by humans
+  (`rules-committee-digest`, `starter`).
+- **User-created entities** — orgs and brains are addressed by their
+  integer primary key. No slugs. `/workspace/orgs/42`, not
+  `/workspace/orgs/brad-gessler`. The friction of slug derivation,
+  validation, and collision-handling wasn't worth the prettier URL on
+  a logged-in app.
+
+The kebab-case rule below applies wherever slugs *are* used (catalog,
+route segments). Integer-keyed paths are unaffected.
+
+## The slug rule (catalog content + route segments)
+
+Anything that lands in a slug position uses `-`, not `_`:
 
 ```
 /abilities/rules-committee-digest       ✓
@@ -29,18 +39,21 @@ anyone who looks at the URL bar — a small tell of technical seepage,
 the same way `?action=edit&id=42` used to be. Kebab-case is what
 search engines, Slack unfurls, OG scrapers, and most humans expect.
 
-## Folder name = id = URL slug
+## Folder name = id = URL slug (catalog only)
 
-The ability catalog follows this, and it's the convention for every
-future on-disk catalog (plans, channels, brains — whichever):
+The ability and plan catalogs both follow this:
 
 ```
 priv/abilities/<category>/<ability-id>/ability.md
+priv/plans/<plan-id>/plan.md
 ```
 
 The folder name is the id is the URL slug. One string, three roles:
 filesystem path, primary key, URL. `Abilities.get("rules-committee-digest")`
 and `GET /abilities/rules-committee-digest` resolve to the same item.
+
+This pattern only applies to catalog content authored as on-disk
+folders. Database-backed entities (orgs, brains, users) do not.
 
 ## Elixir code: snake_case as usual
 
@@ -64,26 +77,29 @@ that happen to hold an atom; new code passes strings.
 
 Follow Phoenix's own conventions:
 
-- Plural for collections: `/abilities`, `/teams`, `/brains`.
-- Singular with id for members: `/abilities/rules-committee-digest`.
-- Nouns where REST applies: `/brains/:slug`, not `/get-brain/:slug`.
-- Verb-named segments only when the action doesn't fit REST: e.g.
-  `POST /abilities/:id/install` — the `install` suffix is fine
-  because it's a domain verb, not a CRUD verb.
+- Plural for collections: `/abilities`.
+- Catalog members keyed by slug: `/abilities/rules-committee-digest`.
+- Database-backed members keyed by integer id: `/workspace/orgs/42`.
+- Nouns where REST applies, not verbs: `/workspace/orgs/:org_id`, not
+  `/workspace/get-org/:org_id`.
+- Verb-named segments only when the action doesn't fit REST. None
+  in V1 — `POST /abilities/:id/install` was an example we used to
+  have; it's gone now because the ability click triggers the checkout
+  flow directly.
 
 ## Multi-word resource names
 
 If a resource's name is more than one word, use kebab-case at the
-route level too:
+route level:
 
 ```
-/tenant-upgrades                          ✓  (plural collection)
-/tenant-upgrades/:id                      ✓  (member)
-/tenant_upgrades                          ✗
+/marketing-pages                          ✓  (plural collection)
+/marketing-pages/:id                      ✓  (member)
+/marketing_pages                          ✗
 ```
 
-The module/controller stays snake_case in code (`GStackWeb.TenantUpgradesController`);
-only the URL segment uses `-`.
+The module/controller stays snake_case in code; only the URL segment
+uses `-`.
 
 ## When to break the rule
 
@@ -95,10 +111,12 @@ an identifier we didn't choose, not a slug we defined.
 ## What's already kebab-case in this repo
 
 - Every ability folder under `priv/abilities/<category>/<ability>/`.
-- Every URL segment for ability pages (`/abilities/:id`,
-  `/abilities/:id/setup`, `/abilities/:id/install`).
+- Every plan folder under `priv/plans/<plan>/`.
+- Ability page URL segments: `/abilities/:id`.
 
-When you add a new resource with URLs, match this pattern.
+When you add a new catalog with on-disk folders + URL slugs, match
+this pattern. Database-backed entities (anything in the `/workspace`
+section) use integer ids — see "Two kinds of identifiers" above.
 
 ## HTTP hygiene for content pages
 
@@ -163,7 +181,7 @@ We accept that the WS frames themselves diverge from REST — that's the nature 
 URLs are UX. A few rules:
 
 - **No query strings as navigation.** `?page=foo&tab=bar` for primary navigation is a smell; use path segments. Query strings are for filters and pagination on the resource the path already identifies.
-- **Consistency across the site.** If members of a collection live at `/abilities/:id`, don't introduce `/brain-details/:slug` for an adjacent concept — pick one shape (`/brains/:slug`) and keep it.
+- **Consistency across the site.** Pick one URL shape per concept and keep it. Catalog members at `/abilities/:id`; database-backed members at `/workspace/orgs/:org_id`. Don't drift between the two.
 - **Readable slugs.** Kebab-case, lowercase, no trailing slashes, no file extensions in content-page URLs (`/about`, not `/about.html`).
 - **Stable slugs.** Once a resource has a URL, it keeps it. Renames ship with a 301 from the old path.
 
