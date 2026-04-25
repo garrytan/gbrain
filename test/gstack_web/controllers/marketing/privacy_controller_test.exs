@@ -1,4 +1,4 @@
-defmodule GStackWeb.PrivacyControllerTest do
+defmodule GStackWeb.Marketing.PrivacyControllerTest do
   use GStackWeb.ConnCase, async: true
 
   test "renders the privacy page with title and body", %{conn: conn} do

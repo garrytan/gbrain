@@ -15,34 +15,61 @@ defmodule GStackWeb.Router do
     plug :accepts, ["json"]
   end
 
-  scope "/", GStackWeb do
+  # ── Marketing site ─────────────────────────────────────────────
+  # Public, anonymous-friendly. Lives at the root.
+
+  scope "/", GStackWeb.Marketing do
     pipe_through :browser
 
-    # Content / SEO pages — plain controllers, no LiveView.
     get "/", HomeController, :index
     get "/abilities/:id", AbilityController, :show
     get "/privacy", PrivacyController, :show
+  end
 
-    # OAuth flows — initiate + callback for each provider.
+  # ── Auth + billing flows ───────────────────────────────────────
+  # Cross-cutting flows (not really "marketing" or "app" — they
+  # transition between them). Stay at the root path so URLs are stable
+  # for OAuth callbacks and Stripe webhooks.
+
+  scope "/", GStackWeb.Auth do
+    pipe_through :browser
+
     get "/auth/google", OAuthController, :google
     get "/auth/google/callback", OAuthController, :google_callback
-
-    # Sign out (sign-in is via OAuth).
     delete "/session", SessionController, :sign_out
+  end
 
-    # Stripe Checkout — auto-creates everything from an ability click.
+  scope "/", GStackWeb.Billing do
+    pipe_through :browser
+
     get "/checkout/start", CheckoutController, :start
     get "/checkout/success", CheckoutController, :success
+  end
 
-    # Stateful pages — LiveView for anything with interactive state.
+  # ── User app ───────────────────────────────────────────────────
+  # Everything a signed-in user sees. Namespaced under /app so the
+  # URL bar makes the section obvious.
+
+  scope "/app", GStackWeb.App do
+    pipe_through :browser
+
     live_session :app,
       on_mount: [{GStackWeb.LiveHelpers, :assign_current_user}] do
+      live "/", AppLive, :index
       live "/account", AccountLive, :show
-
-      # Org-scoped flows — addressed by integer id, not slug.
       live "/orgs/:org_id", OrgDashboardLive, :show
     end
   end
+
+  # ── Admin (operator tools) ─────────────────────────────────────
+  # Reserved namespace for the gbrain operator view. Not implemented
+  # in V1; the scope sits empty so the section's place in the routing
+  # is obvious.
+  #
+  # scope "/admin", GStackWeb.Admin do
+  #   pipe_through [:browser, :require_admin]
+  #   ...
+  # end
 
   # Enable LiveDashboard in development
   if Application.compile_env(:gstack, :dev_routes) do

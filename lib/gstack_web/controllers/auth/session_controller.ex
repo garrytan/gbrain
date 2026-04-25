@@ -1,4 +1,4 @@
-defmodule GStackWeb.SessionController do
+defmodule GStackWeb.Auth.SessionController do
   @moduledoc """
   Session lifecycle for the public scope. Sign-in goes through OAuth
   (`OAuthController`); this controller only handles sign-out.

@@ -3,18 +3,11 @@
     <span class="display text-2xl tracking-tight">gbrain</span>
     <div class="flex items-center gap-5 text-sm">
       <.link
-        :for={%{org: org} <- @orgs}
-        navigate={~p"/orgs/#{org.id}"}
+        :if={@current_user}
+        navigate={~p"/app"}
         class="opacity-70 hover:opacity-100 transition-opacity"
       >
-        {org.name}
-      </.link>
-      <.link
-        :if={@current_user}
-        navigate={~p"/account"}
-        class="opacity-60 hover:opacity-100 transition-opacity"
-      >
-        Account
+        {@current_user.name || @current_user.email}
       </.link>
       <.link
         :if={@current_user}

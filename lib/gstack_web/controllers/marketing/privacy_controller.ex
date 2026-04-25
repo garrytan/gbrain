@@ -1,4 +1,4 @@
-defmodule GStackWeb.PrivacyController do
+defmodule GStackWeb.Marketing.PrivacyController do
   @moduledoc """
   Renders the `/privacy` page from `priv/content/privacy.md`. Plain
   controller — no LiveView, no realtime state. Content comes straight

@@ -140,6 +140,24 @@ end
 
 This matters because rollback is the escape hatch when a deploy goes wrong. A migration that *silently* can't be reversed (broken `down/0`, forgotten `down/0`) hides that failure mode until you're at 3am trying to undo a bad deploy. Better to fail the build and surface it before merge.
 
+## Web layer: three sections
+
+The web side of the app is split into three named sections, reflected in routes, file paths, and module names. Adding a new feature? Decide which section it belongs in first.
+
+| Section | URLs | Files | Modules | Audience |
+|---|---|---|---|---|
+| **Marketing** | `/`, `/abilities/:id`, `/privacy` | `lib/gstack_web/controllers/marketing/` | `GStackWeb.Marketing.*` | Public, anonymous-friendly |
+| **Auth + billing** | `/auth/google/*`, `/session`, `/checkout/*` | `lib/gstack_web/controllers/{auth,billing}/` | `GStackWeb.Auth.*`, `GStackWeb.Billing.*` | Cross-cutting flows that move users between sections |
+| **App** | `/app`, `/app/account`, `/app/orgs/:id` | `lib/gstack_web/live/app/` | `GStackWeb.App.*` | Signed-in users — what you actually pay for |
+| **Admin** *(reserved)* | `/admin/*` | `lib/gstack_web/live/admin/` | `GStackWeb.Admin.*` | gbrain operators (not built yet) |
+
+**Shared UI** lives in `lib/gstack_web/components/`:
+- `core_components.ex` — Phoenix-generated primitives (buttons, inputs, modals)
+- `app_layout.ex` (`GStackWeb.App.Layout`) — the `/app` header used by every App.* LiveView
+- (Add a `marketing_layout.ex` when marketing has shared chrome to factor out — currently each marketing template has its own minimal header.)
+
+**Routing pattern** in `lib/gstack_web/router.ex`: each section gets its own `scope` block with the section module as the second argument so all controllers/LiveViews resolve relative to the namespace. The `live_session :app` block sits inside the `/app` scope so all app-side LiveViews share auth setup.
+
 ## Architecture boundaries
 
 Module dependencies are enforced at compile time by the [`:boundary`](https://hex.pm/packages/boundary) library. `mix compile --warnings-as-errors` (a CI hard gate) fails the build if any module reaches across a boundary it isn't allowed to cross.

@@ -1,4 +1,4 @@
-defmodule GStackWeb.CheckoutController do
+defmodule GStackWeb.Billing.CheckoutController do
   @moduledoc """
   One-shot path from clicking an ability to a provisioning brain. The
   user makes no decisions about org name, brain name, or plan tier —
@@ -70,7 +70,7 @@ defmodule GStackWeb.CheckoutController do
              success_url:
                GStackWeb.Endpoint.url() <>
                  ~p"/checkout/success?session_id={CHECKOUT_SESSION_ID}",
-             cancel_url: GStackWeb.Endpoint.url() <> ~p"/orgs/#{org.id}",
+             cancel_url: GStackWeb.Endpoint.url() <> ~p"/app",
              client_reference_id: "#{user.id}:#{org.id}:#{plan.id}",
              customer_email: user.email
            ) do
@@ -79,7 +79,7 @@ defmodule GStackWeb.CheckoutController do
       {:error, reason} ->
         conn
         |> put_flash(:error, "Couldn't start checkout: #{inspect(reason)}")
-        |> redirect(to: ~p"/orgs/#{org.id}")
+        |> redirect(to: ~p"/app")
     end
   end
 
@@ -88,18 +88,18 @@ defmodule GStackWeb.CheckoutController do
 
     with {:ok, session} <- Stripe.retrieve_checkout_session(session_id),
          "paid" <- session["payment_status"],
-         {:ok, brain, _entitlement, org} <- finalize(session, pending) do
+         {:ok, brain, _entitlement, _org} <- finalize(session, pending) do
       {:ok, _job} = Brains.enqueue_provision(brain)
 
       conn
       |> delete_session(:pending_brain)
       |> put_flash(:info, "Your brain is provisioning. Refresh in a minute.")
-      |> redirect(to: ~p"/orgs/#{org.id}")
+      |> redirect(to: ~p"/app")
     else
-      {:already_provisioned, _brain, org} ->
+      {:already_provisioned, _brain, _org} ->
         conn
         |> delete_session(:pending_brain)
-        |> redirect(to: ~p"/orgs/#{org.id}")
+        |> redirect(to: ~p"/app")
 
       _ ->
         conn

@@ -1,4 +1,4 @@
-defmodule GStackWeb.AbilityController do
+defmodule GStackWeb.Marketing.AbilityController do
   @moduledoc """
   The public ability page — an SEO surface and the entry point to
   spinning up a brain. Clicking the CTA on this page kicks off the

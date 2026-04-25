@@ -1,4 +1,4 @@
-defmodule GStackWeb.OAuthControllerTest do
+defmodule GStackWeb.Auth.OAuthControllerTest do
   use GStackWeb.ConnCase, async: true
 
   alias GStack.Accounts
@@ -144,7 +144,7 @@ defmodule GStackWeb.OAuthControllerTest do
         |> Plug.Conn.put_session(:oauth_intent, "link")
         |> get(~p"/auth/google/callback?code=ok&state=s1")
 
-      assert redirected_to(conn) == "/account"
+      assert redirected_to(conn) == "/app/account"
       assert Phoenix.Flash.get(conn.assigns.flash, :info) =~ "two@example.com"
 
       emails = user.id |> Accounts.list_oauth_identities(:google) |> Enum.map(& &1.email)
@@ -166,7 +166,7 @@ defmodule GStackWeb.OAuthControllerTest do
         |> Plug.Conn.put_session(:oauth_intent, "link")
         |> get(~p"/auth/google/callback?code=ok&state=s1")
 
-      assert redirected_to(conn) == "/account"
+      assert redirected_to(conn) == "/app/account"
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "already connected to another"
     end
 

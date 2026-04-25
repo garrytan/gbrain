@@ -1,14 +1,15 @@
-defmodule GStackWeb.OrgDashboardLive do
+defmodule GStackWeb.App.OrgDashboardLive do
   @moduledoc """
-  The org's home: list of brains, click to open one. V1 is read-only —
-  no member management, no settings. Brains are added by clicking
-  abilities on the homepage; the only thing that happens here is
-  "see what brains you have, click to open one."
+  Org-specific page: list of brains in this org. V1 is read-only — no
+  member management, no settings. Brains are added by clicking
+  abilities on the marketing site; this page just shows what's in this
+  org.
   """
 
   use GStackWeb, :live_view
 
   alias GStack.{Brains, Orgs}
+  alias GStackWeb.App.Layout
 
   @impl true
   def mount(%{"org_id" => org_id}, _session, socket) do
@@ -43,6 +44,7 @@ defmodule GStackWeb.OrgDashboardLive do
         {:ok,
          socket
          |> assign(:page_title, org.name)
+         |> assign(:user, user)
          |> assign(:org, org)
          |> assign(:brains, Brains.list_for_org(org))}
     end
@@ -52,17 +54,13 @@ defmodule GStackWeb.OrgDashboardLive do
   def render(assigns) do
     ~H"""
     <div class="min-h-dvh flex flex-col">
-      <header class="max-w-3xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
-        <hgroup>
-          <h1 class="display text-3xl tracking-tight">{@org.name}</h1>
-        </hgroup>
-        <.link navigate={~p"/"} class="text-sm opacity-60 hover:opacity-100">
-          ← Home
-        </.link>
-      </header>
+      <Layout.header current_user={@user} />
 
       <main class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-16">
-        <h2 class="display text-xl mb-4">Brains</h2>
+        <p class="text-xs tracking-[0.2em] uppercase opacity-60">Org</p>
+        <h1 class="display text-3xl tracking-tight">{@org.name}</h1>
+
+        <h2 class="display text-xl mt-10 mb-4">Brains</h2>
 
         <div
           :if={@brains == []}

@@ -1,4 +1,4 @@
-defmodule GStackWeb.AccountLive do
+defmodule GStackWeb.App.AccountLive do
   @moduledoc """
   Account page. Lists the Google accounts the user has linked to their
   GStack account, with an "Add another" button and per-row "Disconnect."
@@ -11,6 +11,7 @@ defmodule GStackWeb.AccountLive do
   use GStackWeb, :live_view
 
   alias GStack.Accounts
+  alias GStackWeb.App.Layout
 
   @impl true
   def mount(_params, _session, socket) do
@@ -53,20 +54,16 @@ defmodule GStackWeb.AccountLive do
   def render(assigns) do
     ~H"""
     <div class="min-h-dvh flex flex-col">
-      <header class="max-w-3xl mx-auto w-full px-6 pt-8">
-        <.link navigate={~p"/"} class="text-sm opacity-60 hover:opacity-100">
-          ← Back
-        </.link>
-      </header>
+      <Layout.header current_user={@current_user} />
 
-      <main class="flex-1 px-6 py-12">
+      <main class="flex-1 px-6 pt-12 pb-16">
         <div class="max-w-3xl mx-auto">
-          <h1 class="display text-4xl md:text-5xl leading-tight">
-            Your <span class="display-italic">accounts.</span>
+          <h1 class="display text-3xl md:text-4xl tracking-tight">
+            Account
           </h1>
-          <p class="mt-4 text-base-content/70">
-            Every Google account you link flows into your brain. Add as many as you want
-            — personal, work, side project. It's all one brain.
+          <p class="mt-3 text-base-content/70">
+            Your connected sign-in identities. Add more so any of your
+            Google accounts can sign you in.
           </p>
 
           <section class="mt-12">

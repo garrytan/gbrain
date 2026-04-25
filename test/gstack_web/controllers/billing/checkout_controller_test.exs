@@ -1,4 +1,4 @@
-defmodule GStackWeb.CheckoutControllerTest do
+defmodule GStackWeb.Billing.CheckoutControllerTest do
   use GStackWeb.ConnCase, async: true
 
   import GStack.TestHelpers

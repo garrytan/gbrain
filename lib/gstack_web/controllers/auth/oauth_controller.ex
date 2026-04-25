@@ -1,4 +1,4 @@
-defmodule GStackWeb.OAuthController do
+defmodule GStackWeb.Auth.OAuthController do
   @moduledoc """
   Handles OAuth initiation and callbacks. Two modes, chosen at initiate time
   and stashed in the session:
@@ -162,7 +162,7 @@ defmodule GStackWeb.OAuthController do
   # After a link, bring the user to /account so they can see the new Gmail
   # land in the list (unless they came from an ability flow, in which case
   # continue straight to checkout).
-  defp redirect_back_linked(""), do: ~p"/account"
+  defp redirect_back_linked(""), do: ~p"/app/account"
   defp redirect_back_linked(ability), do: ~p"/checkout/start?ability=#{ability}"
 
   defp random_state do
