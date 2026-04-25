@@ -191,7 +191,15 @@ The three plans are illustrative of their patterns rather than exhaustive. Patte
 
 See each plan's "What this gives us / What we give up" sections for the explicit trade.
 
-## Decision: not yet made
+## Decision: locked in 2026-04-25 — fly-native for V1
+
+**See [tenant-runtime/decision.md](tenant-runtime/decision.md) for the full plan of record, what ships by 2026-05-16, and the migration triggers we'll act on.**
+
+Short version: ship fly-native for V1 because it's the only one we can deliver with confidence in 21 days. Bring off-platform backup export forward into V1 (not Phase 2) so leaving Fly later is bounded engineering. Instrument per-tenant active-CPU-hours/day from day 1 so the "mostly idle" assumption can be validated or invalidated against real data. Skip features unique to fly-native (PTY in admin, auto-stop tuning) so we don't build code we'd have to throw away.
+
+The rationale below is preserved for context.
+
+### Rationale (preserved)
 
 The implementations cluster into three patterns:
 

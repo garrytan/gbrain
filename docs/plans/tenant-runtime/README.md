@@ -2,6 +2,8 @@
 
 This folder is the **implementations layer** of [../tenant-runtime.md](../tenant-runtime.md). The parent plan defines the problem (per-tenant agent runtime, VM-isolated, mothership-orchestrated, scale 1k–10k, mostly-idle workloads). This folder picks the *how*.
 
+> **Decision locked in 2026-04-25:** ship **fly-native** for V1. See [decision.md](decision.md) for the plan of record, what ships by 2026-05-16, and the migration triggers. The rest of this README is the comparison that produced that decision and the framework for revisiting it.
+
 Each plan satisfies the parent's settled constraints (VM isolation, persistent volume, mothership-driven lifecycle, backup/restore as DR). They differ on engineering cost, vendor coupling, idle-cost shape, and operational surface.
 
 ## The three implementations
