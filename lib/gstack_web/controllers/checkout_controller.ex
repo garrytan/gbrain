@@ -1,54 +1,69 @@
 defmodule GStackWeb.CheckoutController do
   @moduledoc """
-  Stripe Checkout: take the brain-creation form, redirect to Stripe,
-  and on success create the Brain + BrainEntitlement and enqueue
-  provisioning.
+  One-shot path from clicking an ability to a provisioning brain. The
+  user makes no decisions about org name, brain name, slug, or plan
+  tier — we auto-derive everything and let them rename later.
 
-  Pre-payment state lives in the session (`pending_brain`) — keeping
-  the brain row out of the DB until we know it's paid for. The
-  `client_reference_id` carries enough to recover state if the session
-  gets dropped.
+  `/checkout/start?ability=<id>` (GET):
+    1. Require sign-in (otherwise bounce to OAuth, which will return
+       here after sign-in via the `ability` session hop)
+    2. Auto-resolve the user's org via `Orgs.ensure_default_for/1`
+    3. Auto-name the brain after the ability title; auto-pick the
+       default plan tier (cheapest)
+    4. Stash pending attrs in session
+    5. Hand off to Stripe Checkout
+
+  `/checkout/success` (GET, called by Stripe):
+    Verify payment, create the Brain + BrainEntitlement, enqueue
+    provisioning, redirect to org dashboard.
   """
 
   use GStackWeb, :controller
 
-  alias GStack.{Accounts, Brains, Customers, Orgs, Plans, Billing.Stripe}
+  alias GStack.{Abilities, Accounts, Brains, Customers, Orgs, Plans, Billing.Stripe}
 
-  def create(conn, %{"org_slug" => org_slug, "brain" => brain_attrs}) do
-    user = get_session(conn, :user_id) |> load_user()
-    name = String.trim(Map.get(brain_attrs, "name", ""))
-    slug = String.trim(Map.get(brain_attrs, "slug", ""))
-    plan_id = String.trim(Map.get(brain_attrs, "plan_id", ""))
+  def start(conn, params) do
+    ability_id = params["ability"] || ""
+    user = conn.assigns[:current_user]
 
-    with org when not is_nil(org) <- user && Orgs.get_by_slug(org_slug),
-         true <- Orgs.admin?(org, user) || :not_admin,
-         %{} = plan <- Plans.get(plan_id) || :unknown_plan,
-         true <- name != "" || :missing_name,
-         true <- slug != "" || :missing_slug do
-      conn
-      |> put_session(:pending_brain, %{
-        "org_id" => org.id,
-        "name" => name,
-        "slug" => slug,
-        "plan_id" => plan.id
-      })
-      |> begin_checkout(plan, user, org)
-    else
-      :not_admin ->
-        conn |> put_flash(:error, "Only admins can create brains.") |> redirect(to: ~p"/")
+    cond do
+      is_nil(user) ->
+        conn |> redirect(to: ~p"/auth/google?ability=#{ability_id}")
 
-      :unknown_plan ->
-        conn |> put_flash(:error, "Unknown plan tier.") |> redirect(to: ~p"/")
+      ability_id == "" ->
+        conn
+        |> put_flash(:error, "Pick an ability first.")
+        |> redirect(to: ~p"/")
 
-      :missing_name ->
-        conn |> put_flash(:error, "Brain name is required.") |> redirect(to: ~p"/")
+      true ->
+        case Abilities.get(ability_id) do
+          nil ->
+            conn
+            |> put_flash(:error, "That ability doesn't exist.")
+            |> redirect(to: ~p"/")
 
-      :missing_slug ->
-        conn |> put_flash(:error, "Brain slug is required.") |> redirect(to: ~p"/")
-
-      _ ->
-        conn |> put_flash(:error, "Could not start checkout.") |> redirect(to: ~p"/")
+          ability ->
+            begin_for_ability(conn, user, ability)
+        end
     end
+  end
+
+  defp begin_for_ability(conn, user, ability) do
+    {:ok, org} = Orgs.ensure_default_for(user)
+
+    plan = Plans.default()
+    {brain_name, brain_slug} = derive_brain_attrs(ability, org)
+
+    pending = %{
+      "org_id" => org.id,
+      "name" => brain_name,
+      "slug" => brain_slug,
+      "plan_id" => plan.id,
+      "ability_id" => ability.id
+    }
+
+    conn = put_session(conn, :pending_brain, pending)
+    begin_checkout(conn, plan, user, org)
   end
 
   defp begin_checkout(conn, plan, user, org) do
@@ -81,7 +96,7 @@ defmodule GStackWeb.CheckoutController do
 
       conn
       |> delete_session(:pending_brain)
-      |> put_flash(:info, "Brain '#{brain.name}' is provisioning. Refresh in a minute.")
+      |> put_flash(:info, "Your brain is provisioning. Refresh in a minute.")
       |> redirect(to: ~p"/orgs/#{org.slug}")
     else
       {:already_provisioned, _brain, org} ->
@@ -98,6 +113,31 @@ defmodule GStackWeb.CheckoutController do
 
   def success(conn, _params) do
     conn |> put_flash(:error, "Missing checkout session.") |> redirect(to: ~p"/")
+  end
+
+  # ── Internals ─────────────────────────────────────────────────────
+
+  defp derive_brain_attrs(ability, org) do
+    name = ability.title
+    base_slug = slugify(ability.id)
+    slug = unique_brain_slug_in_org(org, base_slug)
+    {name, slug}
+  end
+
+  defp slugify(s) when is_binary(s) do
+    s
+    |> String.downcase()
+    |> String.replace(~r/[^a-z0-9]+/, "-")
+    |> String.trim("-")
+  end
+
+  defp unique_brain_slug_in_org(org, base, attempt \\ 0) do
+    candidate = if attempt == 0, do: base, else: "#{base}-#{attempt + 1}"
+
+    case Brains.get_by_slug(org, candidate) do
+      nil -> candidate
+      _ -> unique_brain_slug_in_org(org, base, attempt + 1)
+    end
   end
 
   defp finalize(session, pending) do
@@ -151,7 +191,4 @@ defmodule GStackWeb.CheckoutController do
   defp extract_subscription_id(%{"subscription" => sub}) when is_binary(sub), do: sub
   defp extract_subscription_id(%{"subscription" => %{"id" => id}}), do: id
   defp extract_subscription_id(_), do: nil
-
-  defp load_user(nil), do: nil
-  defp load_user(id), do: Accounts.get_user(id)
 end

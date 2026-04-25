@@ -34,7 +34,9 @@ defmodule GStackWeb.OAuthController do
     |> put_session(:oauth_state, state)
     |> put_session(:oauth_ability, ability)
     |> put_session(:oauth_intent, intent)
-    |> redirect(external: google().authorize_url(state: state, redirect_uri: google_redirect_uri()))
+    |> redirect(
+      external: google().authorize_url(state: state, redirect_uri: google_redirect_uri())
+    )
   end
 
   @doc "Google redirects back here with `?code=...&state=...`."
@@ -84,7 +86,10 @@ defmodule GStackWeb.OAuthController do
         conn
         |> clear_oauth_session()
         |> delete_session(:user_id)
-        |> put_flash(:error, "Your session expired. Please sign in again, then add another account.")
+        |> put_flash(
+          :error,
+          "Your session expired. Please sign in again, then add another account."
+        )
         |> redirect(to: redirect_back(ability))
 
       user ->
@@ -152,12 +157,13 @@ defmodule GStackWeb.OAuthController do
   end
 
   defp redirect_back(""), do: ~p"/"
-  defp redirect_back(ability), do: ~p"/abilities/#{ability}/setup"
+  defp redirect_back(ability), do: ~p"/checkout/start?ability=#{ability}"
 
   # After a link, bring the user to /account so they can see the new Gmail
-  # land in the list (unless they came from an ability setup flow).
+  # land in the list (unless they came from an ability flow, in which case
+  # continue straight to checkout).
   defp redirect_back_linked(""), do: ~p"/account"
-  defp redirect_back_linked(ability), do: ~p"/abilities/#{ability}/setup"
+  defp redirect_back_linked(ability), do: ~p"/checkout/start?ability=#{ability}"
 
   defp random_state do
     :crypto.strong_rand_bytes(16) |> Base.url_encode64(padding: false)

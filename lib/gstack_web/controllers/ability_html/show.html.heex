@@ -21,15 +21,24 @@
       </hgroup>
     </div>
 
-    <.launch_flow required={@required} />
-
-    <div class="rise rise-3 mt-8">
+    <div class="rise rise-3 mt-10">
       <.link
-        navigate={~p"/abilities/#{@ability.id}/setup"}
+        :if={@current_user}
+        navigate={~p"/checkout/start?ability=#{@ability.id}"}
         class="btn btn-primary rounded-full h-12 px-7"
       >
-        Start setup <span class="display-italic ml-1">→</span>
+        Start <span class="display-italic ml-1">→</span>
       </.link>
+      <.link
+        :if={not @current_user}
+        navigate={~p"/auth/google?ability=#{@ability.id}"}
+        class="btn btn-primary rounded-full h-12 px-7"
+      >
+        Sign in to start <span class="display-italic ml-1">→</span>
+      </.link>
+      <p class="mt-3 text-sm text-base-content/50">
+        Starts at $169/mo. Cancel any time.
+      </p>
     </div>
 
     <article class="prose mt-16 rise rise-4">

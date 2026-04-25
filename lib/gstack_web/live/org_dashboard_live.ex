@@ -63,10 +63,10 @@ defmodule GStackWeb.OrgDashboardLive do
             <h2 class="display text-xl">Brains</h2>
             <.link
               :if={@role == :admin}
-              navigate={~p"/orgs/#{@org.slug}/brains/new"}
+              navigate={~p"/"}
               class="btn btn-primary btn-sm rounded-full px-4"
             >
-              + New brain
+              + Add ability
             </.link>
           </div>
 
@@ -77,10 +77,10 @@ defmodule GStackWeb.OrgDashboardLive do
             <p class="text-base-content/70">No brains yet.</p>
             <.link
               :if={@role == :admin}
-              navigate={~p"/orgs/#{@org.slug}/brains/new"}
+              navigate={~p"/"}
               class="mt-3 inline-block text-sm text-primary hover:underline"
             >
-              Create your first brain →
+              Browse abilities to spin up your first brain →
             </.link>
           </div>
 
