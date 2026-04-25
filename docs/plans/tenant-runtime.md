@@ -57,25 +57,35 @@ These are implementation-level choices, deferred to the alternatives:
 
 ## Implementations
 
-We've worked out three. Each satisfies the constraints above with very different trade-offs.
+We've worked out three, one per architectural pattern. Each satisfies the constraints above with very different trade-offs.
 
-| Implementation | Best for | Worst for |
-|---|---|---|
-| **[custom-agent.md](tenant-runtime/custom-agent.md)** | Multi-cloud cost optimization, provider portability, BYOC future | Time to first paying tenant (~8-10 weeks of engineering) |
-| **[fly-native.md](tenant-runtime/fly-native.md)** | Time to first paying tenant (~2-3 weeks), zero custom agent code | Locked to Fly forever; per-tenant cost ceiling at scale |
-| **[sprites.md](tenant-runtime/sprites.md)** | Genuinely-idle workloads — wake-on-event, sleep-when-done. Lowest steady-state cost. | Vendor risk (sprites.dev is small/young), wake-up latency on cold sprites, all triggers must come through mothership |
+| Implementation | Pattern | Best for | Worst for |
+|---|---|---|---|
+| **[custom-agent.md](tenant-runtime/custom-agent.md)** | Own the runtime, rent the VM | Multi-cloud cost optimization, provider portability, BYOC future | Time to first paying tenant (~8-10 weeks of engineering) |
+| **[fly-native.md](tenant-runtime/fly-native.md)** | Provider runs it, mothership polls | Time to first paying tenant (~2-3 weeks), zero custom agent code | Locked to chosen provider; per-tenant cost ceiling at scale |
+| **[sprites.md](tenant-runtime/sprites.md)** | Wake-on-event, scale to zero | Genuinely-idle workloads — wake-on-event, sleep-when-done. Lowest steady-state cost. | Vendor risk (current pattern-C providers are small/young), wake-up latency on cold tenants, all triggers must come through mothership |
+
+The three plans are illustrative of their patterns rather than exhaustive. Pattern B has multiple credible provider choices (Fly Machines is the one designed against; AWS/GCP/equivalents fit the same architecture). Pattern C has multiple credible vendors (sprites.dev is the one designed against; E2B, Modal, Cloud Run, Cloudflare Containers fit the same architecture). See [tenant-runtime/README.md](tenant-runtime/README.md#considered-alternatives-and-why-theyre-not-their-own-plans) for which provider variations sit inside which plan.
 
 See each plan's "What this gives us / What we give up" sections for the explicit trade.
 
 ## Decision: not yet made
 
-Both fly-native and sprites are dramatically less work than custom-agent. The choice between them depends on:
+The implementations cluster into three patterns:
 
-- **Workload idle ratio.** If tenants are awake >50% of the time, Fly is competitive. If <10%, sprites is meaningfully cheaper.
-- **Tolerance for vendor risk.** Fly is older and more proven; sprites.dev is newer.
-- **Wake-up latency tolerance.** Fly auto-stop wakes in 1–2s; sprites wake in 100ms-2s; custom-agent never sleeps so no wake-up at all.
+- **Pattern A — own the runtime, rent the VM** (custom-agent). Maximum portability; maximum engineering.
+- **Pattern B — provider runs it, mothership polls** (fly-native, or any equivalent provider with a Machines-style HTTP API). Always-on by default.
+- **Pattern C — wake-on-event, scale to zero** (sprites, or any equivalent: E2B, Modal, Cloud Run, Cloudflare Containers, Fargate-with-EventBridge). Idle compute pays nothing.
 
-custom-agent's case is harder to make. It earns its keep when (a) we have specific reason to leave Fly/sprites — capacity, price, compliance, customer mandate — or (b) we've reached scale where the multi-cloud cost differential pays for the engineering effort (probably 1k+ tenants always-on).
+Both pattern B and pattern C are dramatically less work than pattern A. The choice between them depends on:
+
+- **Workload idle ratio.** Above ~50% awake, pattern B is competitive on cost. Below ~10% awake, pattern C is meaningfully cheaper. The middle (~10–50%) goes to whichever pattern's vendor risk and wake-up latency are easier to swallow.
+- **Wake-up latency tolerance.** Pattern B auto-stop wakes in 1–2s; pattern C wakes in 100ms–2s; pattern A never sleeps.
+- **Vendor risk tolerance.** Pattern A bottoms out at "any commodity Linux provider"; pattern B picks one mature provider; pattern C currently means a young vendor.
+
+Pattern A's case is harder to make. It earns its keep when (a) a specific signal forces a move off the chosen pattern-B/C provider — capacity, price, compliance, customer mandate — or (b) scale is reached where the multi-cloud cost differential pays for the engineering effort (roughly 1k+ tenants always-on with a >$30/tenant/mo cost gap).
+
+See [tenant-runtime/README.md](tenant-runtime/README.md#decision-triggers--forcing-functions) for the observable thresholds and forcing functions that should drive this decision when it's finally made.
 
 ## Out of scope (separate plans)
 

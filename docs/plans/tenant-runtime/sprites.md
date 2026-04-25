@@ -272,6 +272,17 @@ Same gate as the other implementations: weekly automated test in staging picks a
 - Restore drill failed
 - Phoenix node 5xx rate > 1% for 5 min
 
+## Operator access / break-glass
+
+Two layers of operator access into a sprite, parallel to the other implementations:
+
+1. **Provider console / exec (primary).** sprites.dev offers `sprite console` (interactive shell) and `sprite exec` (one-shot) authed by their API token. Independent of mothership — usable when mothership is down, as long as sprites.dev is up.
+2. **Mothership-driven exec (routine ops).** Phoenix calls `Sprites.exec(sprite_id, ...)` for operator actions in the admin UI. Audit-logged. The sprite wakes for the call and goes back to sleep when done.
+
+**No fleet-wide SSH key.** Sprite access goes through sprites.dev's API auth; no per-sprite private keys distributed.
+
+Important caveat: if sprites.dev's API is down, both routes are down — same single-provider concentration risk as fly-native. The off-platform checkpoint export (monthly to S3) is the deeper-layer break-glass: even with sprites.dev fully unreachable, we can stand up replacement compute from the exported checkpoints.
+
 ## Mothership SPOF
 
 Same as the other implementations: mothership lives on Fly, single-region, accepted trade. Differs only in that this implementation makes mothership MORE central — every event flows through Phoenix. If mothership is down, sprites can't be woken. Tenants are essentially mute during the outage.

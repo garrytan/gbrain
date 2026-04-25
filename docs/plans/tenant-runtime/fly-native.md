@@ -139,6 +139,17 @@ We still want our own dashboards for tenant business state (last_chat, last_craw
 
 Net: ~60% of the observability story comes from Fly for free.
 
+## Operator access / break-glass
+
+Two layers of operator access into a tenant machine, parallel to custom-agent's:
+
+1. **Provider rescue (primary, used 95%+ of the time).** `flyctl ssh console -a gbrain-tenants --machine <id>` — uses Fly auth (independent of mothership). When mothership is down, this still works as long as Fly's control plane is up. Fly's `/exec` API is the programmatic equivalent.
+2. **Mothership-driven exec (routine ops).** Phoenix calls `Fly.Machines.exec(machine_id, [...])` on behalf of an operator action. Audit-logged per call. Bounded blast radius — a leaked Fly token, scoped to deploy-only, can't directly touch tenant data outside the API surface.
+
+**No fleet-wide SSH key.** Tenant access goes through Fly auth or the API; we never distribute a private key that would authorize root SSH on every machine.
+
+The downside vs. custom-agent: if the Fly API or Fly's SSH proxy is down, both routes are down. With pattern A, provider rescue is one of N alternatives across providers. Single-provider concentrates the operator-access dependency too.
+
 ## Mothership SPOF
 
 Same as custom-agent: mothership lives on Fly, single-region, accepted trade. Differs only in that this implementation is structurally locked to Fly (vs. custom-agent which is portable in principle).
