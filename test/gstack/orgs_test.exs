@@ -8,32 +8,19 @@ defmodule GStack.OrgsTest do
     test "creates the org and inserts the creator as admin + payor" do
       user = user_fixture()
 
-      assert {:ok, org} =
-               Orgs.create_with_owner(user, %{"name" => "Acme", "slug" => "acme"})
+      assert {:ok, org} = Orgs.create_with_owner(user, %{"name" => "Acme"})
 
       assert org.name == "Acme"
-      assert org.slug == "acme"
       assert org.payor_user_id == user.id
       assert Orgs.admin?(org, user)
       assert Orgs.member?(org, user)
     end
 
-    test "rejects invalid slug" do
+    test "rejects missing name" do
       user = user_fixture()
 
       assert {:error, %Ecto.Changeset{}} =
-               Orgs.create_with_owner(user, %{"name" => "Acme", "slug" => "INVALID"})
-    end
-
-    test "is atomic — slug collision rolls back the membership too" do
-      user1 = user_fixture()
-      user2 = user_fixture()
-      assert {:ok, _} = Orgs.create_with_owner(user1, %{"name" => "Acme", "slug" => "acme"})
-
-      assert {:error, %Ecto.Changeset{}} =
-               Orgs.create_with_owner(user2, %{"name" => "Acme 2", "slug" => "acme"})
-
-      assert Orgs.list_for_user(user2) == []
+               Orgs.create_with_owner(user, %{"name" => ""})
     end
   end
 
@@ -43,7 +30,6 @@ defmodule GStack.OrgsTest do
 
       assert {:ok, org} = Orgs.ensure_default_for(user)
       assert org.name == "Brad Gessler"
-      assert org.slug == "brad-gessler"
       assert Orgs.admin?(org, user)
     end
 
@@ -52,7 +38,6 @@ defmodule GStack.OrgsTest do
 
       assert {:ok, org} = Orgs.ensure_default_for(user)
       assert org.name == "Jane Doe"
-      assert org.slug == "jane-doe"
     end
 
     test "handles dotted local parts and underscores" do
@@ -61,12 +46,10 @@ defmodule GStack.OrgsTest do
       assert org.name == "Alex Smith"
     end
 
-    test "falls back to 'Workspace' when no clues" do
-      # An exotic email with nothing slug-able
+    test "falls back to 'Workspace' when no name-able clues" do
       user = user_fixture(email: "+@example.com")
       assert {:ok, org} = Orgs.ensure_default_for(user)
-      assert org.name in ["Workspace"]
-      assert is_binary(org.slug)
+      assert org.name == "Workspace"
     end
 
     test "is idempotent — second call returns the same org" do
@@ -74,16 +57,6 @@ defmodule GStack.OrgsTest do
       assert {:ok, first} = Orgs.ensure_default_for(user)
       assert {:ok, second} = Orgs.ensure_default_for(user)
       assert first.id == second.id
-    end
-
-    test "appends a numeric suffix when the slug collides" do
-      _existing = org_fixture(slug: "taken")
-
-      user =
-        user_fixture(name: "Taken", email: "taken@example.com")
-
-      assert {:ok, org} = Orgs.ensure_default_for(user)
-      assert org.slug =~ ~r/^taken-\d+$/
     end
   end
 
@@ -121,11 +94,8 @@ defmodule GStack.OrgsTest do
 
     test "list_for_user lists orgs the user is in" do
       user = user_fixture()
-
-      org_a =
-        org_fixture(creator: user, name: "A", slug: "a-#{System.unique_integer([:positive])}")
-
-      _org_b = org_fixture(name: "B", slug: "b-#{System.unique_integer([:positive])}")
+      org_a = org_fixture(creator: user, name: "A")
+      _org_b = org_fixture(name: "B")
 
       orgs = Orgs.list_for_user(user) |> Enum.map(& &1.org.id)
       assert org_a.id in orgs

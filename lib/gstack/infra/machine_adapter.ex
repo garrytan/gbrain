@@ -3,20 +3,22 @@ defmodule GStack.Infra.MachineAdapter do
   Behaviour every backend (Docker for dev, Fly for prod) implements.
 
   Thin wrapper over the underlying platform. No business logic here —
-  orchestration lives in `GStack.Infra.GBrain`.
+  orchestration lives in `GStack.Brains`. Adapters take a string `name`
+  for naming containers, machines, and volumes — derived by the caller
+  from `brain.id` (currently `b<id>`).
   """
 
-  @type slug :: String.t()
+  @type name :: String.t()
   @type machine_id :: String.t()
   @type volume_id :: String.t()
   @type endpoint :: %{host: String.t(), port: non_neg_integer()}
 
-  @callback create_volume(slug :: slug(), opts :: keyword()) ::
+  @callback create_volume(name :: name(), opts :: keyword()) ::
               {:ok, %{id: volume_id()}} | {:error, term()}
 
   @callback destroy_volume(volume_id()) :: :ok | {:error, term()}
 
-  @callback create_machine(slug :: slug(), opts :: keyword()) ::
+  @callback create_machine(name :: name(), opts :: keyword()) ::
               {:ok, %{id: machine_id(), endpoint: endpoint()}} | {:error, term()}
 
   @callback start_machine(machine_id()) :: :ok | {:error, term()}

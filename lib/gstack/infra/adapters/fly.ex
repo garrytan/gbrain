@@ -29,9 +29,9 @@ defmodule GStack.Infra.Adapters.Fly do
   # ── MachineAdapter callbacks ────────────────────────────────────
 
   @impl true
-  def create_volume(slug, opts \\ []) do
+  def create_volume(name, opts \\ []) do
     body = %{
-      "name" => volume_name(slug),
+      "name" => volume_name(name),
       "region" => opts[:region] || config(:region, "iad"),
       "size_gb" => opts[:size_gb] || config(:volume_size_gb, 1)
     }
@@ -52,7 +52,7 @@ defmodule GStack.Infra.Adapters.Fly do
   end
 
   @impl true
-  def create_machine(slug, opts \\ []) do
+  def create_machine(name, opts \\ []) do
     image = opts[:image] || config(:image) || raise "Fly adapter: :image config required"
     env = opts[:env] || []
     volume_id = opts[:volume_id]
@@ -83,7 +83,7 @@ defmodule GStack.Infra.Adapters.Fly do
       end
 
     body = %{
-      "name" => machine_name(slug),
+      "name" => machine_name(name),
       "region" => region,
       "config" => config_block
     }
@@ -158,10 +158,10 @@ defmodule GStack.Infra.Adapters.Fly do
   # ── Naming helpers ──────────────────────────────────────────────
 
   @spec machine_name(String.t()) :: String.t()
-  def machine_name(slug), do: "gbrain-" <> slug
+  def machine_name(name), do: "gbrain-" <> name
 
   @spec volume_name(String.t()) :: String.t()
-  def volume_name(slug), do: "gbrain_" <> String.replace(slug, "-", "_")
+  def volume_name(name), do: "gbrain_" <> String.replace(name, "-", "_")
 
   # ── Internals ───────────────────────────────────────────────────
 

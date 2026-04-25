@@ -4,9 +4,12 @@ defmodule GStack.Brains do
   Stripe subscription (via `Brains.Entitlement`) and at most one
   compute machine (via `Brains.Machine`).
 
+  Brains are addressed by integer primary key (no slugs). Adapters
+  receive a string `name` derived from `brain.id` for naming containers,
+  machines, and volumes (`gbrain-42`).
+
   This context is the only place that talks to `MachineAdapter` from
-  outside the Infra namespace. Web layers go through here so tenant
-  lifecycle invariants stay in one spot.
+  outside the Infra namespace.
   """
 
   import Ecto.Query
@@ -28,11 +31,6 @@ defmodule GStack.Brains do
 
   @spec get(integer()) :: Brain.t() | nil
   def get(id), do: Repo.get(Brain, id)
-
-  @spec get_by_slug(Org.t(), String.t()) :: Brain.t() | nil
-  def get_by_slug(%Org{id: org_id}, slug) when is_binary(slug) do
-    Repo.get_by(Brain, org_id: org_id, slug: slug)
-  end
 
   @spec list_for_org(Org.t()) :: [Brain.t()]
   def list_for_org(%Org{id: org_id}) do
@@ -91,12 +89,13 @@ defmodule GStack.Brains do
   def provision(%Brain{} = brain) do
     adapter = MachineAdapter.adapter()
     adapter_kind = adapter_kind(adapter)
+    name = adapter_name(brain)
 
     with {:ok, machine} <- ensure_machine_record(brain, adapter_kind),
          {:ok, machine} <- mark_status(machine, :provisioning),
-         {:ok, %{id: volume_id}} <- adapter.create_volume(brain.slug),
+         {:ok, %{id: volume_id}} <- adapter.create_volume(name),
          {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
-           adapter.create_machine(brain.slug, env: build_env(brain)),
+           adapter.create_machine(name, env: build_env(brain)),
          {:ok, machine} <- mark_status(machine, :running, %{last_healthy_at: now()}),
          :ok <-
            upsert_adapter_details(machine, adapter_kind, %{
@@ -128,6 +127,7 @@ defmodule GStack.Brains do
   @spec destroy_machine(Brain.t()) :: :ok | {:error, term()}
   def destroy_machine(%Brain{} = brain) do
     adapter = MachineAdapter.adapter()
+    name = adapter_name(brain)
 
     case current_machine(brain) do
       nil ->
@@ -136,7 +136,7 @@ defmodule GStack.Brains do
       %Machine{} = machine ->
         machine = Repo.preload(machine, :fly_detail)
 
-        with {external_id, volume_id} <- machine_external_ids(machine),
+        with {external_id, volume_id} <- machine_external_ids(machine, name),
              :ok <- maybe_destroy_machine(adapter, external_id),
              :ok <- maybe_destroy_volume(adapter, volume_id),
              {:ok, _} <- Repo.delete(machine) do
@@ -146,6 +146,11 @@ defmodule GStack.Brains do
   end
 
   # ── Internals ───────────────────────────────────────────────────
+
+  # Adapters receive a string identifier for naming (containers,
+  # volumes, machines). We use `b<id>` — short, integer-derived,
+  # stable across renames of `brain.name`.
+  defp adapter_name(%Brain{id: id}), do: "b#{id}"
 
   defp ensure_machine_record(%Brain{id: brain_id}, adapter_kind) do
     case Repo.get_by(Machine, brain_id: brain_id) do
@@ -198,19 +203,16 @@ defmodule GStack.Brains do
 
   defp upsert_adapter_details(%Machine{}, :docker, _), do: :ok
 
-  defp build_env(%Brain{slug: slug}) do
-    [{"BRAIN_SLUG", slug}]
+  defp build_env(%Brain{} = brain) do
+    [{"BRAIN_ID", Integer.to_string(brain.id)}]
   end
 
-  defp machine_external_ids(%Machine{adapter: :fly, fly_detail: %MachineFlyDetail{} = detail}),
+  defp machine_external_ids(%Machine{adapter: :fly, fly_detail: %MachineFlyDetail{} = detail}, _),
     do: {detail.fly_machine_id, detail.volume_id}
 
-  defp machine_external_ids(%Machine{adapter: :docker, brain_id: _brain_id} = machine) do
-    %Machine{} = machine = Repo.preload(machine, :brain)
-    {machine.brain.slug, machine.brain.slug}
-  end
+  defp machine_external_ids(%Machine{adapter: :docker}, name), do: {name, name}
 
-  defp machine_external_ids(_), do: {nil, nil}
+  defp machine_external_ids(_, _), do: {nil, nil}
 
   defp maybe_destroy_machine(_adapter, nil), do: :ok
 

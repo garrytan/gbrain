@@ -1,8 +1,8 @@
 defmodule GStackWeb.CheckoutController do
   @moduledoc """
   One-shot path from clicking an ability to a provisioning brain. The
-  user makes no decisions about org name, brain name, slug, or plan
-  tier — we auto-derive everything and let them rename later.
+  user makes no decisions about org name, brain name, or plan tier —
+  we auto-derive everything and let them rename later.
 
   `/checkout/start?ability=<id>` (GET):
     1. Require sign-in (otherwise bounce to OAuth, which will return
@@ -15,7 +15,7 @@ defmodule GStackWeb.CheckoutController do
 
   `/checkout/success` (GET, called by Stripe):
     Verify payment, create the Brain + BrainEntitlement, enqueue
-    provisioning, redirect to org dashboard.
+    provisioning, redirect to the org dashboard.
   """
 
   use GStackWeb, :controller
@@ -50,14 +50,11 @@ defmodule GStackWeb.CheckoutController do
 
   defp begin_for_ability(conn, user, ability) do
     {:ok, org} = Orgs.ensure_default_for(user)
-
     plan = Plans.default()
-    {brain_name, brain_slug} = derive_brain_attrs(ability, org)
 
     pending = %{
       "org_id" => org.id,
-      "name" => brain_name,
-      "slug" => brain_slug,
+      "name" => ability.title,
       "plan_id" => plan.id,
       "ability_id" => ability.id
     }
@@ -73,7 +70,7 @@ defmodule GStackWeb.CheckoutController do
              success_url:
                GStackWeb.Endpoint.url() <>
                  ~p"/checkout/success?session_id={CHECKOUT_SESSION_ID}",
-             cancel_url: GStackWeb.Endpoint.url() <> ~p"/orgs/#{org.slug}",
+             cancel_url: GStackWeb.Endpoint.url() <> ~p"/orgs/#{org.id}",
              client_reference_id: "#{user.id}:#{org.id}:#{plan.id}",
              customer_email: user.email
            ) do
@@ -82,7 +79,7 @@ defmodule GStackWeb.CheckoutController do
       {:error, reason} ->
         conn
         |> put_flash(:error, "Couldn't start checkout: #{inspect(reason)}")
-        |> redirect(to: ~p"/orgs/#{org.slug}")
+        |> redirect(to: ~p"/orgs/#{org.id}")
     end
   end
 
@@ -97,12 +94,12 @@ defmodule GStackWeb.CheckoutController do
       conn
       |> delete_session(:pending_brain)
       |> put_flash(:info, "Your brain is provisioning. Refresh in a minute.")
-      |> redirect(to: ~p"/orgs/#{org.slug}")
+      |> redirect(to: ~p"/orgs/#{org.id}")
     else
       {:already_provisioned, _brain, org} ->
         conn
         |> delete_session(:pending_brain)
-        |> redirect(to: ~p"/orgs/#{org.slug}")
+        |> redirect(to: ~p"/orgs/#{org.id}")
 
       _ ->
         conn
@@ -116,29 +113,6 @@ defmodule GStackWeb.CheckoutController do
   end
 
   # ── Internals ─────────────────────────────────────────────────────
-
-  defp derive_brain_attrs(ability, org) do
-    name = ability.title
-    base_slug = slugify(ability.id)
-    slug = unique_brain_slug_in_org(org, base_slug)
-    {name, slug}
-  end
-
-  defp slugify(s) when is_binary(s) do
-    s
-    |> String.downcase()
-    |> String.replace(~r/[^a-z0-9]+/, "-")
-    |> String.trim("-")
-  end
-
-  defp unique_brain_slug_in_org(org, base, attempt \\ 0) do
-    candidate = if attempt == 0, do: base, else: "#{base}-#{attempt + 1}"
-
-    case Brains.get_by_slug(org, candidate) do
-      nil -> candidate
-      _ -> unique_brain_slug_in_org(org, base, attempt + 1)
-    end
-  end
 
   defp finalize(session, pending) do
     subscription_id = extract_subscription_id(session)
@@ -165,8 +139,8 @@ defmodule GStackWeb.CheckoutController do
     end
   end
 
-  defp create_brain(org, %{"name" => name, "slug" => slug}) do
-    Brains.create(org, %{"name" => name, "slug" => slug})
+  defp create_brain(org, %{"name" => name}) do
+    Brains.create(org, %{"name" => name})
   end
 
   defp create_brain(_, _), do: {:error, :missing_brain_attrs}

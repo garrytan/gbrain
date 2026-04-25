@@ -32,10 +32,10 @@ defmodule GStack.Infra.Adapters.Stub do
   end
 
   @impl true
-  def create_volume(slug, _opts \\ []) do
-    id = "vol-" <> slug
-    record({:create_volume, slug})
-    Agent.update(agent(), fn s -> put_in(s, [:volumes, id], %{slug: slug}) end)
+  def create_volume(name, _opts \\ []) do
+    id = "vol-" <> name
+    record({:create_volume, name})
+    Agent.update(agent(), fn s -> put_in(s, [:volumes, id], %{name: name}) end)
     {:ok, %{id: id}}
   end
 
@@ -47,12 +47,12 @@ defmodule GStack.Infra.Adapters.Stub do
   end
 
   @impl true
-  def create_machine(slug, opts \\ []) do
-    id = "mach-" <> slug
-    record({:create_machine, slug, opts})
+  def create_machine(name, opts \\ []) do
+    id = "mach-" <> name
+    record({:create_machine, name, opts})
 
     Agent.update(agent(), fn s ->
-      put_in(s, [:machines, id], %{slug: slug, status: :started})
+      put_in(s, [:machines, id], %{name: name, status: :started})
     end)
 
     {:ok, %{id: id, endpoint: %{host: "localhost", port: 18_042}}}

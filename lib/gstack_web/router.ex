@@ -39,10 +39,8 @@ defmodule GStackWeb.Router do
       on_mount: [{GStackWeb.LiveHelpers, :assign_current_user}] do
       live "/account", AccountLive, :show
 
-      # Org-scoped flows. Brain creation is auto-driven by ability clicks
-      # (see /checkout/start) — no manual "create brain" form.
-      live "/orgs/:org_slug", OrgDashboardLive, :show
-      live "/orgs/:org_slug/members", OrgMembersLive, :index
+      # Org-scoped flows — addressed by integer id, not slug.
+      live "/orgs/:org_id", OrgDashboardLive, :show
     end
   end
 

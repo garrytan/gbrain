@@ -4,12 +4,15 @@ defmodule GStack.Orgs do
   one org. Every user belongs to zero or more orgs via memberships.
 
   An org has:
-    * a name (display) and slug (URL)
-    * a payor_user_id — the user whose Stripe customer is billed for
+    * a `name` (display, can be edited)
+    * a `payor_user_id` — the user whose Stripe customer is billed for
       this org's brain subscriptions; must reference a user who is also
       an admin in this org
-    * memberships with role :admin (CRUD brains, manage members) or
-      :member (use any brain — free-for-all V1)
+    * memberships with role `:admin` (CRUD brains, manage members) or
+      `:member` (use any brain — free-for-all V1)
+
+  Orgs are addressed by integer primary key in URLs (`/orgs/42`). No
+  slugs; the auto-create flow doesn't need to derive one.
   """
 
   import Ecto.Query
@@ -43,33 +46,22 @@ defmodule GStack.Orgs do
   @spec get(integer()) :: Org.t() | nil
   def get(id), do: Repo.get(Org, id)
 
-  @spec get_by_slug(String.t()) :: Org.t() | nil
-  def get_by_slug(slug), do: Repo.get_by(Org, slug: slug)
-
   @doc """
   Returns the user's first org, auto-creating a default one if they
-  have none. Idempotent — safe to call on every page load.
+  have none. Idempotent — safe to call lazily wherever an org is
+  needed.
 
   Name derivation, in order of preference:
     1. `user.name` (whatever the auth provider gave us)
     2. The local part of `user.email`, capitalized
     3. Generic fallback ("Workspace")
-
-  Slug is derived from the name, with `-2`, `-3`, … suffixes appended
-  on collision so it always succeeds.
   """
   @spec ensure_default_for(User.t()) :: {:ok, Org.t()} | {:error, Ecto.Changeset.t()}
   def ensure_default_for(%User{} = user) do
     case list_for_user(user) do
       [%{org: org} | _] -> {:ok, org}
-      [] -> auto_create_for(user)
+      [] -> create_with_owner(user, %{"name" => derive_org_name(user)})
     end
-  end
-
-  defp auto_create_for(%User{} = user) do
-    name = derive_org_name(user)
-    slug = unique_slug(name)
-    create_with_owner(user, %{"name" => name, "slug" => slug})
   end
 
   defp derive_org_name(%User{name: name}) when is_binary(name) do
@@ -98,26 +90,6 @@ defmodule GStack.Orgs do
     case String.split(local, ~r/[._\-+]/, trim: true) do
       [] -> nil
       parts -> parts |> Enum.map(&String.capitalize/1) |> Enum.join(" ")
-    end
-  end
-
-  defp unique_slug(name) do
-    base =
-      name
-      |> String.downcase()
-      |> String.replace(~r/[^a-z0-9]+/, "-")
-      |> String.trim("-")
-
-    base = if base == "", do: "workspace", else: base
-    next_available_slug(base, 0)
-  end
-
-  defp next_available_slug(base, attempt) do
-    candidate = if attempt == 0, do: base, else: "#{base}-#{attempt + 1}"
-
-    case get_by_slug(candidate) do
-      nil -> candidate
-      _ -> next_available_slug(base, attempt + 1)
     end
   end
 

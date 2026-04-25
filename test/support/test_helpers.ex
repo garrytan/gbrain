@@ -32,7 +32,6 @@ defmodule GStack.TestHelpers do
 
     base = %{
       "name" => Map.get(attrs, :name, "Test Org"),
-      "slug" => Map.get(attrs, :slug, "org-#{System.unique_integer([:positive])}"),
       "payor_user_id" => creator.id
     }
 
@@ -55,8 +54,7 @@ defmodule GStack.TestHelpers do
 
     base = %{
       "org_id" => org.id,
-      "name" => Map.get(attrs, :name, "Test Brain"),
-      "slug" => Map.get(attrs, :slug, "brain-#{System.unique_integer([:positive])}")
+      "name" => Map.get(attrs, :name, "Test Brain")
     }
 
     {:ok, brain} =

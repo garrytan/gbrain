@@ -3,10 +3,10 @@ defmodule GStack.Infra.Adapters.Docker do
   Docker implementation of `GStack.Infra.MachineAdapter`. Used for local
   development. Shells out to the `docker` CLI.
 
-  * "Machine" = a container named `gbrain-<slug>`
-  * "Volume" = a docker named volume `gbrain-<slug>`
-  * Each tenant gets a host port from a small range (18000-18999) derived
-    from the slug so restarts are stable.
+  * "Machine" = a container named `gbrain-<name>`
+  * "Volume" = a docker named volume `gbrain-<name>`
+  * Each brain gets a host port from a small range (18000-18999)
+    derived from the name so restarts are stable.
   """
 
   @behaviour GStack.Infra.MachineAdapter
@@ -15,18 +15,18 @@ defmodule GStack.Infra.Adapters.Docker do
   @port_base 18_000
   @port_span 1_000
 
-  @type slug :: String.t()
+  @type name :: String.t()
 
   # ---------------------------------------------------------------------
   # Public API
   # ---------------------------------------------------------------------
 
   @impl true
-  def create_volume(slug, _opts \\ []) do
-    name = volume_name(slug)
+  def create_volume(name, _opts \\ []) do
+    volume = volume_name(name)
 
-    with {:ok, _} <- cmd(["volume", "create", name]) do
-      {:ok, %{id: name}}
+    with {:ok, _} <- cmd(["volume", "create", volume]) do
+      {:ok, %{id: volume}}
     end
   end
 
@@ -39,26 +39,26 @@ defmodule GStack.Infra.Adapters.Docker do
   end
 
   @impl true
-  def create_machine(slug, opts \\ []) do
-    name = machine_name(slug)
+  def create_machine(name, opts \\ []) do
+    container = machine_name(name)
     image = Keyword.get(opts, :image, @image)
-    host_port = host_port_for(slug)
-    volume = volume_name(slug)
+    host_port = host_port_for(name)
+    volume = volume_name(name)
     env = Keyword.get(opts, :env, [])
 
     args =
-      ["run", "-d", "--name", name, "--restart", "unless-stopped"] ++
+      ["run", "-d", "--name", container, "--restart", "unless-stopped"] ++
         Enum.flat_map(env, fn {k, v} -> ["-e", "#{k}=#{v}"] end) ++
         ["-v", "#{volume}:/data", "-p", "#{host_port}:8787", image]
 
     case cmd(args) do
       {:ok, _container_id} ->
-        {:ok, %{id: name, endpoint: %{host: "localhost", port: host_port}}}
+        {:ok, %{id: container, endpoint: %{host: "localhost", port: host_port}}}
 
       {:error, msg} = err ->
         if already_exists?(msg) do
-          _ = start_machine(name)
-          {:ok, %{id: name, endpoint: %{host: "localhost", port: host_port}}}
+          _ = start_machine(container)
+          {:ok, %{id: container, endpoint: %{host: "localhost", port: host_port}}}
         else
           err
         end
@@ -124,15 +124,15 @@ defmodule GStack.Infra.Adapters.Docker do
   # Name helpers (public for tests & introspection)
   # ---------------------------------------------------------------------
 
-  @spec machine_name(slug()) :: String.t()
-  def machine_name(slug), do: "gbrain-" <> slug
+  @spec machine_name(name()) :: String.t()
+  def machine_name(name), do: "gbrain-" <> name
 
-  @spec volume_name(slug()) :: String.t()
-  def volume_name(slug), do: "gbrain-" <> slug
+  @spec volume_name(name()) :: String.t()
+  def volume_name(name), do: "gbrain-" <> name
 
-  @spec host_port_for(slug()) :: pos_integer()
-  def host_port_for(slug) do
-    <<hash::32, _::binary>> = :crypto.hash(:sha256, slug)
+  @spec host_port_for(name()) :: pos_integer()
+  def host_port_for(name) do
+    <<hash::32, _::binary>> = :crypto.hash(:sha256, name)
     @port_base + rem(hash, @port_span)
   end
 

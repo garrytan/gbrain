@@ -7,22 +7,20 @@ defmodule GStack.BrainsTest do
   describe "create/2" do
     test "creates a brain in an org" do
       org = org_fixture()
-      assert {:ok, brain} = Brains.create(org, %{"name" => "Watch SF", "slug" => "watch-sf"})
+      assert {:ok, brain} = Brains.create(org, %{"name" => "Watch SF"})
       assert brain.org_id == org.id
-      assert brain.slug == "watch-sf"
+      assert brain.name == "Watch SF"
     end
 
-    test "rejects duplicate slug within the same org" do
+    test "rejects missing name" do
       org = org_fixture()
-      assert {:ok, _} = Brains.create(org, %{"name" => "A", "slug" => "dup"})
-      assert {:error, %Ecto.Changeset{}} = Brains.create(org, %{"name" => "B", "slug" => "dup"})
+      assert {:error, %Ecto.Changeset{}} = Brains.create(org, %{"name" => ""})
     end
 
-    test "allows the same slug across different orgs" do
-      org1 = org_fixture()
-      org2 = org_fixture()
-      assert {:ok, _} = Brains.create(org1, %{"name" => "A", "slug" => "watch"})
-      assert {:ok, _} = Brains.create(org2, %{"name" => "A", "slug" => "watch"})
+    test "allows duplicate names within the same org (no slug means no uniqueness)" do
+      org = org_fixture()
+      assert {:ok, _} = Brains.create(org, %{"name" => "Same"})
+      assert {:ok, _} = Brains.create(org, %{"name" => "Same"})
     end
   end
 
@@ -51,8 +49,8 @@ defmodule GStack.BrainsTest do
   describe "list_for_org/1" do
     test "returns brains alphabetical by name" do
       org = org_fixture()
-      _b = brain_fixture(org, name: "Beta", slug: "beta")
-      _a = brain_fixture(org, name: "Alpha", slug: "alpha")
+      _b = brain_fixture(org, name: "Beta")
+      _a = brain_fixture(org, name: "Alpha")
 
       assert ["Alpha", "Beta"] == Brains.list_for_org(org) |> Enum.map(& &1.name)
     end

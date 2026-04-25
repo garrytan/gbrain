@@ -12,7 +12,7 @@ defmodule GStackWeb.OrgDashboardLiveTest do
     user = user_fixture()
     org = org_fixture(creator: user, name: "Acme Inc")
 
-    {:ok, _view, html} = live(session_as(conn, user), ~p"/orgs/#{org.slug}")
+    {:ok, _view, html} = live(session_as(conn, user), ~p"/orgs/#{org.id}")
     assert html =~ "Acme Inc"
     assert html =~ "No brains yet"
   end
@@ -22,7 +22,7 @@ defmodule GStackWeb.OrgDashboardLiveTest do
     org = org_fixture(creator: user)
     _brain = brain_fixture(org, name: "Watch SF")
 
-    {:ok, _view, html} = live(session_as(conn, user), ~p"/orgs/#{org.slug}")
+    {:ok, _view, html} = live(session_as(conn, user), ~p"/orgs/#{org.id}")
     assert html =~ "Watch SF"
   end
 
@@ -31,11 +31,20 @@ defmodule GStackWeb.OrgDashboardLiveTest do
     org = org_fixture(name: "Acme")
 
     assert {:error, {:redirect, %{to: "/"}}} =
-             live(session_as(conn, other_user), ~p"/orgs/#{org.slug}")
+             live(session_as(conn, other_user), ~p"/orgs/#{org.id}")
   end
 
   test "missing org redirects with a flash", %{conn: conn} do
     user = user_fixture()
-    assert {:error, {:redirect, %{to: "/"}}} = live(session_as(conn, user), ~p"/orgs/no-such-org")
+
+    assert {:error, {:redirect, %{to: "/"}}} =
+             live(session_as(conn, user), ~p"/orgs/999999")
+  end
+
+  test "invalid org id redirects with a flash", %{conn: conn} do
+    user = user_fixture()
+
+    assert {:error, {:redirect, %{to: "/"}}} =
+             live(session_as(conn, user), ~p"/orgs/not-an-id")
   end
 end
