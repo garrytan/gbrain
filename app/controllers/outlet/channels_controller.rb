@@ -1,27 +1,26 @@
-class ChannelsController < ApplicationController
+class Outlet::ChannelsController < Outlet::BaseController
   allow_unauthenticated_access
-
-  CHANNELS_INDEX_CACHE_KEY = "channels_index_body".freeze
 
   def index
     if current_user&.admin?
       load_channels_content
     else
       cache_hit = true
-      @channels_cached = Rails.cache.fetch(CHANNELS_INDEX_CACHE_KEY) do
+      @channels_cached = Rails.cache.fetch(Outlets::PageCache.read_key(:channels_index)) do
         cache_hit = false
         load_channels_content
         render_to_string(partial: "channels/index_body")
       end
-      Rails.logger.info "[CACHE] Channels index #{cache_hit ? 'HIT' : 'MISS'}"
+      Rails.logger.info "[CACHE] Channels index #{cache_hit ? 'HIT' : 'MISS'} (#{Current.outlet.outlet_key})"
     end
   end
 
   private
 
   def load_channels_content
-    # Get channels with published post counts in a single query (no N+1)
-    @channels = Channel.real.active
+    # Channels in the current outlet's newsroom, with published-post counts
+    # (single query, no N+1).
+    @channels = Channel.for_outlet.real.active
       .left_joins(:posts)
       .select("channels.*, COUNT(CASE WHEN posts.status = 'published' THEN 1 END) AS published_posts_count")
       .group("channels.id")

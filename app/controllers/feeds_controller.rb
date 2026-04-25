@@ -6,7 +6,7 @@ class FeedsController < ApplicationController
     offset = params[:offset].to_i
     limit = 10
 
-    posts = Post.published.newest_first.offset(offset).limit(limit + 1)
+    posts = Post.for_outlet.published.newest_first.offset(offset).limit(limit + 1)
     has_more = posts.length > limit
     posts = posts.first(limit)
 

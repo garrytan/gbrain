@@ -1,4 +1,4 @@
-class PagesController < ApplicationController
+class Outlet::PagesController < Outlet::BaseController
   allow_unauthenticated_access
   rate_limit to: 10, within: 3.minutes, only: :capture_email, with: -> { redirect_to root_path, alert: "Try again later." }
 
@@ -10,22 +10,22 @@ class PagesController < ApplicationController
     else
       cache_hit = true
       self_healed = false
-      @homepage_cached = Rails.cache.fetch(Post::HOMEPAGE_CACHE_KEY) do
+      @homepage_cached = Rails.cache.fetch(homepage_cache_key) do
         cache_hit = false
         load_homepage_content
         render_to_string(partial: "pages/homepage_body")
       end
       # Self-heal: if cache has stale empty content but posts exist, bust and rebuild
-      if cache_hit && @homepage_cached.include?("No stories yet") && Post.for_homepage.exists?
-        Rails.cache.delete(Post::HOMEPAGE_CACHE_KEY)
+      if cache_hit && @homepage_cached.include?("No stories yet") && Post.for_outlet.published.exists?
+        Rails.cache.delete(homepage_cache_key)
         self_healed = true
-        @homepage_cached = Rails.cache.fetch(Post::HOMEPAGE_CACHE_KEY) do
+        @homepage_cached = Rails.cache.fetch(homepage_cache_key) do
           load_homepage_content
           render_to_string(partial: "pages/homepage_body")
         end
       end
       cache_status = self_healed ? "SELF-HEALED (stale empty)" : (cache_hit ? "HIT" : "MISS")
-      Rails.logger.info "[CACHE] Homepage #{cache_status}"
+      Rails.logger.info "[CACHE] Homepage #{cache_status} (#{Current.outlet.outlet_key})"
     end
   end
 
@@ -35,10 +35,10 @@ class PagesController < ApplicationController
       return
     end
 
-    @posts = Post.published.newest_first.includes(:featured_content_media, :channels).limit(20)
+    @posts = Post.for_outlet.published.newest_first.includes(:featured_content_media, :channels).limit(20)
     if current_user&.admin?
-      @pending_posts = Post.pending_review.newest_first.limit(5)
-      @total_pending_count = Post.pending_review.count
+      @pending_posts = Post.for_outlet.pending_review.newest_first.limit(5)
+      @total_pending_count = Post.for_outlet.pending_review.count
     else
       @pending_posts = []
       @total_pending_count = 0
@@ -92,16 +92,22 @@ class PagesController < ApplicationController
 
   private
 
+  def homepage_cache_key
+    Outlets::PageCache.read_key(:homepage)
+  end
+
   def load_homepage_content
-    base = Post.for_homepage.with_homepage_preloads
+    base = Post.for_outlet.published.with_homepage_preloads
 
     # ── Step 1: FEATURED (pinned items from PagePosition) ────
+    # PagePositions are global; we filter the underlying Post/Story queries
+    # by outlet so a pin to a GL post doesn't show on RA's homepage.
     pinned_page_positions = PagePosition.where(page: "homepage").to_a
     pinned_post_ids = pinned_page_positions.select { |pp| pp.positionable_type == "Post" }.map(&:positionable_id)
     pinned_story_ids = pinned_page_positions.select { |pp| pp.positionable_type == "Story" }.map(&:positionable_id)
 
-    pinned_posts_by_id = pinned_post_ids.any? ? Post.where(id: pinned_post_ids).with_homepage_preloads.index_by(&:id) : {}
-    pinned_stories_by_id = pinned_story_ids.any? ? Story.where(id: pinned_story_ids).with_homepage_preloads.index_by(&:id) : {}
+    pinned_posts_by_id = pinned_post_ids.any? ? Post.for_outlet.published.where(id: pinned_post_ids).with_homepage_preloads.index_by(&:id) : {}
+    pinned_stories_by_id = pinned_story_ids.any? ? Story.for_outlet.published.where(id: pinned_story_ids).with_homepage_preloads.index_by(&:id) : {}
 
     pinned = {}
     pinned_page_positions.each do |pp|
@@ -110,7 +116,7 @@ class PagesController < ApplicationController
     end
     pinned_ids = pinned_posts_by_id.keys
 
-    has_view_data = Post.where("view_count_7d > 0").exists?
+    has_view_data = Post.for_outlet.where("view_count_7d > 0").exists?
 
     # Hero: pinned position 1, or top most-read
     @hero_post = pinned[1]
@@ -162,7 +168,7 @@ class PagesController < ApplicationController
     # ── Step 4: TOP STORIES (published Story objects) ───────────
     # Exclude pinned stories (already shown in featured section) and
     # deduplicate by representative_post_id to avoid showing same image twice.
-    top_story_candidates = Story.published.by_latest
+    top_story_candidates = Story.for_outlet.published.by_latest
       .where.not(id: pinned_story_ids)
       .with_homepage_preloads
       .limit(10).to_a
@@ -197,8 +203,8 @@ class PagesController < ApplicationController
     # Balance columns: trim right column to match left/center height
     @latest_posts = balance_latest_column
 
-    # Channel sub-nav: sorted by number of published posts
-    @nav_channels = Channel.issues.active
+    # Channel sub-nav: sorted by number of published posts in this outlet
+    @nav_channels = Channel.for_outlet.issues.active
       .joins(:posts).where(posts: { status: :published })
       .group(:id)
       .order("COUNT(posts.id) DESC")

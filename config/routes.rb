@@ -82,26 +82,26 @@ Rails.application.routes.draw do
   # Event waitlist (token-based, no login required)
   get "waitlist/:token", to: "event_waitlist#show", as: :event_waitlist
 
-  # Public pages
-  root "pages#home"
-  post "join", to: "pages#capture_email", as: :capture_email
-  get "join", to: "pages#join"
-  get "about-us", to: "pages#about_us", as: :about_us
+  # Public pages — Outlet:: namespace, scoped to Current.outlet's newsroom
+  root "outlet/pages#home"
+  post "join", to: "outlet/pages#capture_email", as: :capture_email
+  get "join", to: "outlet/pages#join"
+  get "about-us", to: "outlet/pages#about_us", as: :about_us
   get "manifesto", to: redirect("/about-us", status: 301) # legacy URL
   get "team", to: redirect("/about-us", status: 301) # legacy URL
   post "invite", to: "invite_codes#create", as: :invite
   delete "invite", to: "invite_codes#destroy", as: :forget_invite
   post "article-join", to: "applications#quick_start", as: :article_join
-  get "blocked", to: "pages#blocked"
-  get "terms", to: "pages#terms"
-  get "privacy", to: "pages#privacy"
-  get "accessibility", to: "pages#accessibility"
-  get "privacy/state", to: "pages#state_privacy", as: :state_privacy
+  get "blocked", to: "outlet/pages#blocked"
+  get "terms", to: "outlet/pages#terms"
+  get "privacy", to: "outlet/pages#privacy"
+  get "accessibility", to: "outlet/pages#accessibility"
+  get "privacy/state", to: "outlet/pages#state_privacy", as: :state_privacy
   # Search
-  get "search", to: "search#index", as: :search
+  get "search", to: "outlet/search#index", as: :search
 
   # Feed
-  get "feed", to: "pages#feed", as: :feed
+  get "feed", to: "outlet/pages#feed", as: :feed
   post "feed/load_more", to: "feeds#load_more", as: :load_more_feed
 
   # Article ideas (member submission)
@@ -152,7 +152,7 @@ Rails.application.routes.draw do
   delete "review/:token/comments/:id", to: "draft_reviews#destroy_comment", as: :review_comment_destroy
 
   # Blog
-  resources :posts, only: %i[index show] do
+  resources :posts, only: %i[index show], controller: "outlet/posts" do
     collection do
       get :drafts
       get :feed, defaults: { format: :rss }
@@ -172,9 +172,9 @@ Rails.application.routes.draw do
   end
 
   # Channels (Browse by Topic)
-  resources :channels, only: [:index]
+  resources :channels, only: [:index], controller: "outlet/channels"
   # Stories (Top Stories index + detail)
-  resources :stories, only: [:index, :show]
+  resources :stories, only: [:index, :show], controller: "outlet/stories"
 
   # Meetings
   resources :meetings, only: [:index, :show] do

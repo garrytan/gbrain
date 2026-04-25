@@ -1326,10 +1326,10 @@ class PostTest < ActiveSupport::TestCase
     post = Post.create!(title: "Test", author: @author, status: "published", visibility: "public")
 
     # Pin change invalidation is now on PagePosition, not Post
-    Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached")
+    Rails.cache.write(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList), "cached")
     post.pin_to_position!(1)
 
-    assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+    assert_nil Rails.cache.read(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList))
   ensure
     Rails.cache = original_cache
   end
@@ -1466,13 +1466,13 @@ class PostTest < ActiveSupport::TestCase
 
   test "invalidate_homepage_cache deletes the cache key" do
     with_caching do
-      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
-      assert_equal "cached homepage", Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+      Rails.cache.write(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList), "cached homepage")
+      assert_equal "cached homepage", Rails.cache.read(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList))
 
       post = Post.create!(title: "Test", author: @author, status: "draft", visibility: "public")
       post.update!(status: "published")
 
-      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+      assert_nil Rails.cache.read(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList))
     end
   end
 
@@ -1531,12 +1531,12 @@ class PostTest < ActiveSupport::TestCase
     with_caching do
       post = Post.create!(title: "To Destroy", author: @author, status: "published", visibility: "public")
       slug = post.slug
-      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
+      Rails.cache.write(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList), "cached homepage")
       Rails.cache.write(Post.show_cache_key(slug), "cached show")
 
       post.destroy
 
-      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should be invalidated on destroy"
+      assert_nil Rails.cache.read(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList)), "Homepage cache should be invalidated on destroy"
       assert_nil Rails.cache.read(Post.show_cache_key(slug)), "Show cache should be invalidated on destroy"
     end
   end
@@ -1544,12 +1544,12 @@ class PostTest < ActiveSupport::TestCase
   test "view_count_7d change invalidates homepage but not show cache" do
     with_caching do
       post = Post.create!(title: "View Count Test", author: @author, status: "published", visibility: "public")
-      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
+      Rails.cache.write(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList), "cached homepage")
       Rails.cache.write(Post.show_cache_key(post.slug), "cached show")
 
       post.update!(view_count_7d: 100)
 
-      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should be invalidated for view_count_7d"
+      assert_nil Rails.cache.read(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList)), "Homepage cache should be invalidated for view_count_7d"
       assert_equal "cached show", Rails.cache.read(Post.show_cache_key(post.slug)), "Show cache should NOT be invalidated for view_count_7d"
     end
   end
@@ -1557,35 +1557,35 @@ class PostTest < ActiveSupport::TestCase
   test "analytics-only update invalidates neither homepage nor show cache" do
     with_caching do
       post = Post.create!(title: "Analytics Test", author: @author, status: "published", visibility: "public")
-      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
+      Rails.cache.write(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList), "cached homepage")
       Rails.cache.write(Post.show_cache_key(post.slug), "cached show")
 
       post.update!(view_count: 500, median_time_on_page: 120.5, view_count_synced_at: Time.current)
 
-      assert_equal "cached homepage", Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should NOT be invalidated for analytics-only"
+      assert_equal "cached homepage", Rails.cache.read(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList)), "Homepage cache should NOT be invalidated for analytics-only"
       assert_equal "cached show", Rails.cache.read(Post.show_cache_key(post.slug)), "Show cache should NOT be invalidated for analytics-only"
     end
   end
 
   test "publishing a post invalidates homepage cache" do
     with_caching do
-      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
+      Rails.cache.write(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList), "cached homepage")
 
       post = Post.create!(title: "New Post", author: @author, status: "draft", visibility: "public")
       post.update!(status: "published")
 
-      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should be invalidated when post is published"
+      assert_nil Rails.cache.read(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList)), "Homepage cache should be invalidated when post is published"
     end
   end
 
   test "pinned position change invalidates homepage cache" do
     with_caching do
       post = Post.create!(title: "Pin Test", author: @author, status: "published", visibility: "public")
-      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
+      Rails.cache.write(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList), "cached homepage")
 
       post.pin_to_position!(1)
 
-      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should be invalidated on pin change"
+      assert_nil Rails.cache.read(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList)), "Homepage cache should be invalidated on pin change"
     end
   end
 
@@ -1595,14 +1595,14 @@ class PostTest < ActiveSupport::TestCase
       published = posts(:published_post)
       slug = published.slug
 
-      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
-      Rails.cache.write(Post::FEED_CACHE_KEY, "cached feed")
+      Rails.cache.write(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList), "cached homepage")
+      Rails.cache.write(Post.outlet_cache_key(Post::FEED_CACHE_KEY, Outlets::GarrysList), "cached feed")
       Rails.cache.write(Post.show_cache_key(slug), "cached show")
 
       Post.clear_all_page_caches
 
-      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should be cleared"
-      assert_nil Rails.cache.read(Post::FEED_CACHE_KEY), "Feed cache should be cleared"
+      assert_nil Rails.cache.read(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList)), "Homepage cache should be cleared"
+      assert_nil Rails.cache.read(Post.outlet_cache_key(Post::FEED_CACHE_KEY, Outlets::GarrysList)), "Feed cache should be cleared"
       assert_nil Rails.cache.read(Post.show_cache_key(slug)), "Post show cache should be cleared"
     end
   end

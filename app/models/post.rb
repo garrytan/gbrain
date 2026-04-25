@@ -159,17 +159,33 @@ class Post < ApplicationRecord
     median_time_on_page median_time_on_page_7d view_count_synced_at
   ].freeze
 
-  def self.show_cache_key(slug)
-    "#{SHOW_CACHE_KEY_PREFIX}/#{slug}"
+  # Per-outlet show-page cache key. The cached HTML embeds outlet-specific
+  # layout (logo, OG image, gate state, theme), so the key MUST include
+  # the outlet — otherwise a future change that allows duplicate slugs
+  # across newsrooms (or any cache-poisoning vector) would serve the wrong
+  # outlet's chrome on a hit. Defaults to Current.outlet for the hot path;
+  # raises if no outlet is in scope (jobs, rake tasks must pass outlet_key
+  # explicitly so we don't silently produce "post_show:/<slug>" garbage keys).
+  def self.show_cache_key(slug, outlet_key = Current.outlet&.outlet_key)
+    raise ArgumentError, "show_cache_key requires an outlet_key (Current.outlet is nil — pass one explicitly)" if outlet_key.blank?
+    "#{SHOW_CACHE_KEY_PREFIX}:#{outlet_key}/#{slug}"
+  end
+
+  # Per-outlet cache-key formatters. App code should normally go through
+  # Outlets::PageCache (.read_key for fetching, .invalidate_listings for
+  # busting). These low-level helpers stay because tests poke individual
+  # cache keys directly to assert invalidation behavior.
+  def self.outlet_cache_key(base_key, outlet)
+    "#{base_key}:#{outlet.outlet_key}"
+  end
+
+  def self.outlet_cache_keys(base_key)
+    Outlets::Hosted.all.map { |outlet| outlet_cache_key(base_key, outlet) }
   end
 
   # Clear all page caches (homepage + all published post show pages).
   def self.clear_all_page_caches
-    keys = [HOMEPAGE_CACHE_KEY, FEED_CACHE_KEY, ChannelsController::CHANNELS_INDEX_CACHE_KEY, StoriesController::STORIES_INDEX_CACHE_KEY]
-    Permaslug.where(primary: true).joins(:post).where(posts: { status: "published" })
-             .pluck(:slug).each { |slug| keys << show_cache_key(slug) }
-    Story.published.pluck(:id).each { |id| keys << StoriesController.show_cache_key(id) }
-    Rails.cache.delete_multi(keys)
+    Outlets::PageCache.invalidate_all
   end
 
   VISIBILITIES = %w[public].freeze
@@ -229,6 +245,24 @@ class Post < ApplicationRecord
   scope :for_homepage, ->(newsroom = Current.newsroom) {
     published.where(newsroom: newsroom)
   }
+
+  # Public-facing query scope. Filters to posts in the given outlet's
+  # newsroom; defaults to Current.outlet (set per-request by
+  # ApplicationController#set_current_outlet). Pass an outlet explicitly
+  # in jobs / admin tools / cross-outlet contexts.
+  #
+  #   Post.for_outlet                          # current request's outlet
+  #   Post.for_outlet(Outlets::RootAccess)     # specific outlet
+  #   Post.for_outlet.published.newest_first   # composes with other scopes
+  #
+  # Hot-path optimization: when scoping to the current request's outlet
+  # (the common case), use Current.newsroom directly so we don't hit the
+  # DB once per scope invocation.
+  scope :for_outlet, ->(outlet = Current.outlet) {
+    raise ArgumentError, "for_outlet requires an outlet (Current.outlet is nil)" unless outlet
+    where(newsroom: (outlet == Current.outlet && Current.newsroom) || outlet.newsroom)
+  }
+
   scope :pinned, -> {
     where(id: PagePosition.where(page: "homepage", positionable_type: "Post").select(:positionable_id))
   }
@@ -787,6 +821,11 @@ class Post < ApplicationRecord
 
   def cache_slug_for_rag_removal
     @cached_slug_for_rag = slug
+    # Capture outlet_key too so invalidate_post_show_cache (after_commit on
+    # destroy) can clear THIS post's cache key even though the newsroom
+    # association may have detached by then. Without this, destroying a
+    # post leaves an orphan cache entry to live until TTL.
+    @cached_outlet_key_for_destroy = newsroom&.outlet_module
   end
 
   def remove_from_rag
@@ -850,23 +889,26 @@ class Post < ApplicationRecord
   end
 
   def invalidate_homepage_cache
-    Rails.cache.delete(HOMEPAGE_CACHE_KEY)
-    Rails.cache.delete(FEED_CACHE_KEY)
-    Rails.cache.delete(ChannelsController::CHANNELS_INDEX_CACHE_KEY)
-    Rails.cache.delete(StoriesController::STORIES_INDEX_CACHE_KEY)
-    # Invalidate story show caches for stories this post belongs to
-    story_ids = StoryPost.where(post_id: id).pluck(:story_id)
-    story_ids.each { |sid| Rails.cache.delete(StoriesController.show_cache_key(sid)) }
+    Outlets::PageCache.invalidate_listings
+    # Each story belongs to ONE newsroom (its own, not necessarily the
+    # post's). Eager-load story.newsroom to invalidate exactly one cache
+    # key per story instead of one per (story × outlet).
+    StoryPost.where(post_id: id).includes(story: :newsroom).each do |sp|
+      next unless sp.story&.newsroom
+      Outlets::PageCache.invalidate_story_show(sp.story_id, sp.story.newsroom.outlet_module)
+    end
   rescue => e
     Rails.logger.error("Post#invalidate_homepage_cache failed: #{e.message}")
   end
 
   def invalidate_post_show_cache
     slug_val = destroyed? ? @cached_slug_for_rag : slug
-    Rails.cache.delete(self.class.show_cache_key(slug_val)) if slug_val.present?
-    # Also delete old slug cache if slug changed
+    # On destroy the newsroom association may have rolled off, so we use
+    # the outlet_key captured in cache_slug_for_rag_removal (before_destroy).
+    outlet_key = destroyed? ? @cached_outlet_key_for_destroy : newsroom&.outlet_module
+    Outlets::PageCache.invalidate_post_show(slug_val, outlet_key)
     if @old_slug_for_cache.present? && @old_slug_for_cache != slug_val
-      Rails.cache.delete(self.class.show_cache_key(@old_slug_for_cache))
+      Outlets::PageCache.invalidate_post_show(@old_slug_for_cache, outlet_key)
     end
   rescue => e
     Rails.logger.error("Post#invalidate_post_show_cache failed: #{e.message}")

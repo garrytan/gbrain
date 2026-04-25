@@ -1,12 +1,5 @@
-class StoriesController < ApplicationController
+class Outlet::StoriesController < Outlet::BaseController
   allow_unauthenticated_access
-
-  STORIES_INDEX_CACHE_KEY = "stories_index_body".freeze
-  STORY_SHOW_CACHE_KEY_PREFIX = "story_show".freeze
-
-  def self.show_cache_key(story_id)
-    "#{STORY_SHOW_CACHE_KEY_PREFIX}/#{story_id}"
-  end
 
   def index
     @wide_layout = true
@@ -14,46 +7,43 @@ class StoriesController < ApplicationController
       load_index_content
     else
       cache_hit = true
-      @index_cached = Rails.cache.fetch(STORIES_INDEX_CACHE_KEY) do
+      @index_cached = Rails.cache.fetch(Outlets::PageCache.read_key(:stories_index)) do
         cache_hit = false
         load_index_content
         render_to_string(partial: "stories/index_body")
       end
-      Rails.logger.info "[CACHE] Stories index #{cache_hit ? 'HIT' : 'MISS'}"
+      Rails.logger.info "[CACHE] Stories index #{cache_hit ? 'HIT' : 'MISS'} (#{Current.outlet.outlet_key})"
     end
   end
 
   def show
     @wide_layout = true
-    @story = if current_user&.admin?
-      Story.find(params[:id])
-    else
-      Story.published.find(params[:id])
-    end
+    base = current_user&.admin? ? Story : Story.for_outlet.published
+    @story = base.find(params[:id])
 
     if current_user&.admin?
       load_show_content
     else
       cache_hit = true
-      @show_cached = Rails.cache.fetch(self.class.show_cache_key(@story.id)) do
+      @show_cached = Rails.cache.fetch(Story.show_cache_key(@story.id, Current.outlet.outlet_key)) do
         cache_hit = false
         load_show_content
         render_to_string(partial: "stories/show_body")
       end
-      Rails.logger.info "[CACHE] Story show '#{@story.id}' #{cache_hit ? 'HIT' : 'MISS'}"
+      Rails.logger.info "[CACHE] Story show '#{@story.id}' #{cache_hit ? 'HIT' : 'MISS'} (#{Current.outlet.outlet_key})"
     end
   end
 
   private
 
   def load_index_content
-    @stories = Story.published
+    @stories = Story.for_outlet.published
       .includes(:channels, representative_post: :featured_content_media)
       .by_latest
 
     # Orphan posts: published posts not in any story
     story_post_ids = StoryPost.joins(:story).where(stories: { status: "published" }).pluck(:post_id)
-    @orphan_posts = Post.published
+    @orphan_posts = Post.for_outlet.published
       .where.not(id: story_post_ids)
       .includes(:featured_content_media)
       .newest_first

@@ -51,7 +51,8 @@ class ApplicationController < ActionController::Base
       Current.outlet = Outlets::Hosted.for_host(request.host)
     end
     prepend_view_path(Current.outlet.view_path) if Current.outlet.view_path
-    Current.newsroom = Newsroom.find_by!(outlet_module: Current.outlet.outlet_key)
+    # Single source of truth for outlet→newsroom — see Outlets::Hosted#newsroom.
+    Current.newsroom = Current.outlet.newsroom
   end
 
   def capture_external_referrer

@@ -4,6 +4,24 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.32.1.0] - 2026-04-25
+
+### Fixed
+- **Cross-outlet content leakage.** Public pages on `root.ycombinator.com` were loading Garry's List articles, stories, channels, and search results because most public-read controllers weren't scoped to an outlet's newsroom. Now every public read path (homepage, posts index, post show, RSS feed, stories, channels, search, member feed, infinite-scroll pagination) returns only the current outlet's content. A GL post URL on root.ycombinator.com 404s; an RA-authed user scrolling RA's feed gets only RA posts.
+- **Cross-outlet article view writes.** The `/api/article_views` beacon accepted `post_id` from any newsroom, so an RA-authed user could log views against GL posts and warp GL's "Most Read" homepage ordering. Now scoped to the current outlet.
+- **Per-outlet page caches.** Every cached page (homepage, RSS, channels index, stories index, post show, story show) now keys on the outlet, so a cache populated for one outlet can never be served to another.
+
+### Changed
+- **`Outlet::` controller namespace.** Pages, Posts, Stories, Channels, and Search controllers move under `app/controllers/outlet/`. Existing routes and view paths are preserved by a `local_prefixes` view-path bridge in `Outlet::BaseController`. No action needed for callers; URL helpers (`posts_path`, `root_path`, etc.) are unchanged.
+- **`for_outlet` scope on Post / Story / Channel.** Defaults to `Current.outlet` (set per-request from the host) and raises `ArgumentError` if no outlet is in scope. Explicit form: `Post.for_outlet(Outlets::RootAccess)` for jobs and admin tools that need to cross outlets.
+- **`SearchService.new(query, outlet:)`.** Search results now scope to the given outlet's newsroom (defaults to `Current.outlet`). The semantic-fallback path is scoped too.
+
+### Added
+- **`Outlets::PageCache` module.** Single source of truth for per-outlet page-cache invalidation. Replaces the 4-key incantation that lived inline in 6 sites (with silent drift in `PostMetricsSync` and `PagePosition`). API: `invalidate_listings(*pages)`, `invalidate_post_show(slug, outlet_key)`, `invalidate_story_show(story_id, outlet_key)`, `invalidate_all`, `read_key(page)`.
+- **`Outlets::Hosted#newsroom`.** Bridge from outlet module to its `Newsroom` AR row via the `outlet_module` column. `ApplicationController` sets `Current.newsroom = Current.outlet.newsroom` once per request; `for_outlet` scopes prefer `Current.newsroom` so the hot path stays at one DB query.
+- **Integration test `outlet_newsroom_scoping_test.rb`.** Walks every public read route on each outlet's host and asserts no cross-outlet leakage. 12 cases covering posts, stories, channels, search, RSS, member feed, Turbo Stream pagination, article view beacon, and homepage pinned content.
+- **Unit test `page_cache_test.rb`.** Pins `Outlets::PageCache`'s API contract: which keys get cleared by which method, single-outlet vs all-outlets semantics, raise-on-blank-outlet for `Post.show_cache_key`.
+
 ## [1.32.0.0] - 2026-04-25
 
 ### Added

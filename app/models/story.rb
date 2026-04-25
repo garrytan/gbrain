@@ -51,6 +51,15 @@ class Story < ApplicationRecord
 
   STATUSES = %w[draft published archived on_deck].freeze
 
+  # Cache keys. Both are PREFIXES — actual keys in use are outlet-scoped:
+  # "#{INDEX_CACHE_KEY}:#{outlet_key}" and the show variant below.
+  INDEX_CACHE_KEY = "stories_index_body".freeze
+  SHOW_CACHE_KEY_PREFIX = "story_show".freeze
+
+  def self.show_cache_key(story_id, outlet_key)
+    "#{SHOW_CACHE_KEY_PREFIX}:#{outlet_key}/#{story_id}"
+  end
+
   belongs_to :newsroom
   belongs_to :representative_post, class_name: "Post", optional: true
 
@@ -77,6 +86,12 @@ class Story < ApplicationRecord
   scope :active, -> { where(status: %w[draft published on_deck]) }
   scope :by_latest, -> { order(latest_post_at: :desc) }
   scope :by_position, -> { order(position: :asc) }
+
+  # Public-facing query scope. See Post#for_outlet for the full pattern.
+  scope :for_outlet, ->(outlet = Current.outlet) {
+    raise ArgumentError, "for_outlet requires an outlet (Current.outlet is nil)" unless outlet
+    where(newsroom: (outlet == Current.outlet && Current.newsroom) || outlet.newsroom)
+  }
 
   # Canonical preload tree for stories rendered on public listing pages.
   # Mirrors Post.with_homepage_preloads — the representative_post needs the
@@ -225,10 +240,8 @@ class Story < ApplicationRecord
   end
 
   def invalidate_homepage_cache
-    Rails.cache.delete(Post::HOMEPAGE_CACHE_KEY)
-    Rails.cache.delete(Post::FEED_CACHE_KEY)
-    Rails.cache.delete(StoriesController::STORIES_INDEX_CACHE_KEY)
-    Rails.cache.delete(StoriesController.show_cache_key(id))
+    Outlets::PageCache.invalidate_listings(:homepage, :feed, :stories_index)
+    Outlets::PageCache.invalidate_story_show(id, newsroom&.outlet_module)
   rescue => e
     Rails.logger.error("Story#invalidate_homepage_cache failed: #{e.message}")
   end

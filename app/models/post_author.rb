@@ -20,10 +20,8 @@ class PostAuthor < ApplicationRecord
   private
 
   def invalidate_post_caches
-    slug = post.slug
-    Rails.cache.delete(Post.show_cache_key(slug)) if slug.present?
-    Rails.cache.delete(Post::HOMEPAGE_CACHE_KEY)
-    Rails.cache.delete(Post::FEED_CACHE_KEY)
+    Outlets::PageCache.invalidate_listings(:homepage, :feed)
+    Outlets::PageCache.invalidate_post_show(post&.slug, post&.newsroom&.outlet_module)
   rescue => e
     Rails.logger.error("PostAuthor#invalidate_post_caches failed: #{e.message}")
   end

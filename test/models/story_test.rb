@@ -265,11 +265,12 @@ class StoryTest < ActiveSupport::TestCase
     Rails.cache = ActiveSupport::Cache::MemoryStore.new
 
     story = Story.create!(title: "T", status: "draft")
-    Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached")
+    homepage_keys = Post.outlet_cache_keys(Post::HOMEPAGE_CACHE_KEY)
+    homepage_keys.each { |k| Rails.cache.write(k, "cached") }
 
     story.publish!
 
-    assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+    homepage_keys.each { |k| assert_nil Rails.cache.read(k) }
   ensure
     Rails.cache = original_cache
   end
@@ -279,11 +280,12 @@ class StoryTest < ActiveSupport::TestCase
     Rails.cache = ActiveSupport::Cache::MemoryStore.new
 
     story = Story.create!(title: "T", status: "published")
-    Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached")
+    homepage_keys = Post.outlet_cache_keys(Post::HOMEPAGE_CACHE_KEY)
+    homepage_keys.each { |k| Rails.cache.write(k, "cached") }
 
     story.archive!
 
-    assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+    homepage_keys.each { |k| assert_nil Rails.cache.read(k) }
   ensure
     Rails.cache = original_cache
   end

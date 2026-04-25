@@ -29,8 +29,6 @@ class PagePosition < ApplicationRecord
   validates :position, presence: true, numericality: { only_integer: true, greater_than: 0 }
   validates :position, uniqueness: { scope: :page }
 
-  HOMEPAGE_CACHE_KEY = "homepage_body"
-
   POSITION_NAMES = {
     "homepage" => {
       1 => "Hero",
@@ -65,7 +63,6 @@ class PagePosition < ApplicationRecord
   private
 
   def invalidate_homepage_cache
-    Rails.cache.delete(HOMEPAGE_CACHE_KEY)
-    Rails.cache.delete(Post::FEED_CACHE_KEY) if defined?(Post::FEED_CACHE_KEY)
+    Outlets::PageCache.invalidate_listings(:homepage, :feed)
   end
 end

@@ -53,8 +53,8 @@ class PostMetricsSync
       end
     end
 
-    Rails.cache.delete(Post::HOMEPAGE_CACHE_KEY)
-    log "[PostMetricsSync].sync_all - homepage cache invalidated"
+    Outlets::PageCache.invalidate_listings(:homepage)
+    log "[PostMetricsSync].sync_all - homepage cache invalidated (all outlets)"
 
     log_summary(results)
     results

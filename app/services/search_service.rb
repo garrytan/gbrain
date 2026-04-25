@@ -31,11 +31,16 @@ class SearchService
   TYPEAHEAD_LIMIT = 6
   SEMANTIC_THRESHOLD = 3
 
-  def initialize(query, limit: MAX_RESULTS, typeahead: false, semantic: false)
+  # outlet: filters results to that outlet's newsroom. Defaults to
+  # Current.outlet (set per-request by ApplicationController). Pass an
+  # outlet explicitly in jobs / admin tools / cross-outlet contexts.
+  def initialize(query, limit: MAX_RESULTS, typeahead: false, semantic: false, outlet: Current.outlet)
     @raw_query = query.to_s.strip
     @limit = typeahead ? TYPEAHEAD_LIMIT : limit
     @typeahead = typeahead
     @semantic = semantic && !typeahead
+    raise ArgumentError, "SearchService requires an outlet (Current.outlet is nil)" unless outlet
+    @newsroom_id = outlet.newsroom.id
   end
 
   def call
@@ -75,6 +80,7 @@ class SearchService
       LEFT JOIN permaslugs ps ON ps.post_id = p.id AND ps.\"primary\" = true
       WHERE p.search_vector @@ #{tsquery_sql}
         AND p.status = 'published'
+        AND p.newsroom_id = #{@newsroom_id.to_i}
       ORDER BY relevance DESC
       LIMIT #{@limit.to_i}
     SQL
@@ -111,6 +117,7 @@ class SearchService
       FROM posts p
       LEFT JOIN permaslugs ps ON ps.post_id = p.id AND ps."primary" = true
       WHERE p.status = 'published'
+        AND p.newsroom_id = #{@newsroom_id.to_i}
         AND #{quoted} <% p.title
       ORDER BY relevance DESC
       LIMIT #{@limit.to_i}
@@ -140,7 +147,7 @@ class SearchService
       next unless post_id
       next if existing_post_ids.include?(post_id)
 
-      post = Post.published.find_by(id: post_id)
+      post = Post.published.where(newsroom_id: @newsroom_id).find_by(id: post_id)
       next unless post
 
       existing_post_ids << post.id

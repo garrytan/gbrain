@@ -524,12 +524,13 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
 
   test "anonymous homepage populates cache" do
     with_caching do
-      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+      gl_key = "#{Post::HOMEPAGE_CACHE_KEY}:#{Outlets::GarrysList.outlet_key}"
+      assert_nil Rails.cache.read(gl_key)
 
       get root_path
       assert_response :success
 
-      cached = Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+      cached = Rails.cache.read(gl_key)
       assert_not_nil cached, "Homepage cache should be populated after anonymous visit"
       assert_includes cached, @new_published.title
     end
@@ -552,10 +553,11 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
 
   test "authenticated non-admin homepage uses cache" do
     with_caching do
+      gl_key = "#{Post::HOMEPAGE_CACHE_KEY}:#{Outlets::GarrysList.outlet_key}"
       # Populate cache
       get root_path
       assert_response :success
-      assert_not_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+      assert_not_nil Rails.cache.read(gl_key)
 
       # Non-admin authenticated request should use cache
       sign_in_as(@regular)
@@ -571,10 +573,11 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
 
   test "admin homepage bypasses cache" do
     with_caching do
+      gl_key = "#{Post::HOMEPAGE_CACHE_KEY}:#{Outlets::GarrysList.outlet_key}"
       # Populate cache
       get root_path
       assert_response :success
-      assert_not_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+      assert_not_nil Rails.cache.read(gl_key)
 
       # Admin request should bypass cache (needs pin buttons)
       sign_in_as(@admin)
@@ -588,7 +591,7 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     with_caching do
       # Simulate stale cache from before a DB restore: cached "No stories yet" page
       stale_html = '<h2 class="font-display text-2xl text-earth-dark mb-4">No stories yet</h2>'
-      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, stale_html)
+      Rails.cache.write(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList), stale_html)
 
       # Verify posts exist
       assert Post.for_homepage.exists?, "Test requires published posts"

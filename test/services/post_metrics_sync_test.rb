@@ -121,12 +121,12 @@ class PostMetricsSyncTest < ActiveSupport::TestCase
       visit = create_visit
       create_pageview(visit: visit, slug: @post1.slug, at: 1.hour.ago)
 
-      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached")
-      assert_equal "cached", Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+      Rails.cache.write(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList), "cached")
+      assert_equal "cached", Rails.cache.read(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList))
 
       PostMetricsSync.new.sync_all
 
-      assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+      assert_nil Rails.cache.read(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList))
     end
   end
 

@@ -1,17 +1,17 @@
-class PostsController < ApplicationController
+class Outlet::PostsController < Outlet::BaseController
   allow_unauthenticated_access only: [:index, :show, :feed]
   skip_before_action :enforce_gate, only: [:show, :feed]
   before_action :require_admin, only: [:drafts]
   after_action :track_pageview, only: :show
 
   def index
-    posts = Post.published.newest_first
+    posts = Post.for_outlet.published.newest_first
 
     # Filter by channel if specified
     if params[:channel].present?
-      @channel = Channel.find_by(name: params[:channel])
+      @channel = Channel.for_outlet.find_by(name: params[:channel])
       if @channel
-        channel_post_ids = Post.joins(:channels).where(channels: { name: params[:channel] }).select(:id)
+        channel_post_ids = Post.for_outlet.joins(:channels).where(channels: { name: params[:channel] }).select(:id)
         posts = posts.where(id: channel_post_ids)
       end
     end
@@ -22,7 +22,7 @@ class PostsController < ApplicationController
   end
 
   def drafts
-    posts = Post.pending_review.newest_first.includes(:author, :channels, :featured_content_media, post_authors: :user)
+    posts = Post.for_outlet.pending_review.newest_first.includes(:author, :channels, :featured_content_media, post_authors: :user)
 
     @pagy, @posts = pagy(posts, limit: 20)
   end
@@ -30,8 +30,8 @@ class PostsController < ApplicationController
   def feed
     respond_to do |format|
       format.rss do
-        cached = Rails.cache.fetch(Post::FEED_CACHE_KEY) do
-          @posts = Post.feed_eligible.newest_first.includes(:author, :primary_permaslug, :featured_content_media, post_authors: :user).limit(25)
+        cached = Rails.cache.fetch(feed_cache_key) do
+          @posts = Post.for_outlet.feed_eligible.newest_first.includes(:author, :primary_permaslug, :featured_content_media, post_authors: :user).limit(25)
           render_to_string(layout: false)
         end
         render plain: cached, content_type: "application/rss+xml"
@@ -40,10 +40,14 @@ class PostsController < ApplicationController
   end
 
   def show
-    # Find by slug or permaslug (supports old URLs after regeneration)
-    # Preload associations used by OG meta tags (rendered outside the cache
-    # block on every request, even cache hits).
+    # Find by slug or permaslug, then scope to this outlet's newsroom so a
+    # GL-newsroom post is 404 on root.ycombinator.com even if the slug
+    # exists in GL. (find_by_slug_or_permaslug is a class method that
+    # bypasses ActiveRecord scopes — so we apply the newsroom check after.)
     @post = Post.find_by_slug_or_permaslug(params[:id])
+    if @post && @post.newsroom_id != Current.outlet.newsroom.id && !current_user&.admin?
+      @post = nil
+    end
     ActiveRecord::Associations::Preloader.new(
       records: [@post].compact,
       associations: [:featured_content_media, :channels, { post_authors: :user }]
@@ -105,6 +109,10 @@ class PostsController < ApplicationController
   end
 
   private
+
+  def feed_cache_key
+    Outlets::PageCache.read_key(:feed)
+  end
 
   # Record a pageview after a successful public post render. Excludes 301
   # redirects, 404s, and admin-only drafts/archived/rejected views so the

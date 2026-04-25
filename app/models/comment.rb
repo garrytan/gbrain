@@ -133,7 +133,7 @@ class Comment < ApplicationRecord
   end
 
   def invalidate_post_show_cache
-    Rails.cache.delete(Post.show_cache_key(post.slug)) if post&.slug
+    Outlets::PageCache.invalidate_post_show(post&.slug, post&.newsroom&.outlet_module)
   rescue => e
     Rails.logger.error("Comment#invalidate_post_show_cache failed: #{e.message}")
   end

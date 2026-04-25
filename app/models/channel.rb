@@ -16,6 +16,11 @@ class Channel < ApplicationRecord
   # summary_generation_status: string (nullable).
   # summary_generation_started_at: datetime (nullable).
 
+  # Base key for the channels-index page cache. The actual key is
+  # outlet-scoped via Outlets::PageCache (read: `read_key(:channels_index)`,
+  # invalidate: `invalidate_listings(:channels_index)`).
+  INDEX_CACHE_KEY = "channels_index_body".freeze
+
   belongs_to :newsroom, optional: true
 
   has_many :post_classifications, dependent: :destroy
@@ -39,6 +44,14 @@ class Channel < ApplicationRecord
   scope :politicians, -> { where(channel_type: "politician") }
   scope :regions, -> { where(channel_type: "region") }
   scope :real, -> { where.not(channel_type: "system") }
+
+  # Public-facing query scope. See Post#for_outlet for the full pattern.
+  # Channel.belongs_to :newsroom is optional, so this hides global/system
+  # channels — public channel taxonomy is owned by a specific newsroom.
+  scope :for_outlet, ->(outlet = Current.outlet) {
+    raise ArgumentError, "for_outlet requires an outlet (Current.outlet is nil)" unless outlet
+    where(newsroom: (outlet == Current.outlet && Current.newsroom) || outlet.newsroom)
+  }
 
   # Top N published posts per channel, newest first.
   # Uses a SQL window function to avoid loading all posts into Ruby.

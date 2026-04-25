@@ -85,13 +85,15 @@ class PagePositionTest < ActiveSupport::TestCase
     Rails.cache = ActiveSupport::Cache::MemoryStore.new
 
     story = Story.create!(title: "S", status: "draft")
-    Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached")
-    Rails.cache.write(Post::FEED_CACHE_KEY, "cached_feed")
+    homepage_keys = Post.outlet_cache_keys(Post::HOMEPAGE_CACHE_KEY)
+    feed_keys = Post.outlet_cache_keys(Post::FEED_CACHE_KEY)
+    homepage_keys.each { |k| Rails.cache.write(k, "cached") }
+    feed_keys.each { |k| Rails.cache.write(k, "cached_feed") }
 
     PagePosition.create!(page: "homepage", position: 1, positionable: story)
 
-    assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
-    assert_nil Rails.cache.read(Post::FEED_CACHE_KEY)
+    homepage_keys.each { |k| assert_nil Rails.cache.read(k) }
+    feed_keys.each { |k| assert_nil Rails.cache.read(k) }
   ensure
     Rails.cache = original_cache
   end
@@ -103,10 +105,11 @@ class PagePositionTest < ActiveSupport::TestCase
     story = Story.create!(title: "S", status: "draft")
     pp = PagePosition.create!(page: "homepage", position: 1, positionable: story)
 
-    Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached")
+    homepage_keys = Post.outlet_cache_keys(Post::HOMEPAGE_CACHE_KEY)
+    homepage_keys.each { |k| Rails.cache.write(k, "cached") }
     pp.destroy!
 
-    assert_nil Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+    homepage_keys.each { |k| assert_nil Rails.cache.read(k) }
   ensure
     Rails.cache = original_cache
   end
@@ -116,11 +119,12 @@ class PagePositionTest < ActiveSupport::TestCase
     Rails.cache = ActiveSupport::Cache::MemoryStore.new
 
     story = Story.create!(title: "S", status: "draft")
-    Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached")
+    homepage_keys = Post.outlet_cache_keys(Post::HOMEPAGE_CACHE_KEY)
+    homepage_keys.each { |k| Rails.cache.write(k, "cached") }
 
     PagePosition.create!(page: "other_page", position: 1, positionable: story)
 
-    assert_equal "cached", Rails.cache.read(Post::HOMEPAGE_CACHE_KEY)
+    homepage_keys.each { |k| assert_equal "cached", Rails.cache.read(k) }
   ensure
     Rails.cache = original_cache
   end

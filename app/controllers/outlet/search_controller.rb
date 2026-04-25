@@ -1,4 +1,4 @@
-class SearchController < ApplicationController
+class Outlet::SearchController < Outlet::BaseController
   allow_unauthenticated_access
   skip_before_action :enforce_gate
 
@@ -7,7 +7,7 @@ class SearchController < ApplicationController
     typeahead = params[:typeahead] == "true"
 
     @results = if @query.present?
-      SearchService.new(@query, typeahead: typeahead, semantic: !typeahead).call
+      SearchService.new(@query, outlet: Current.outlet, typeahead: typeahead, semantic: !typeahead).call
     else
       []
     end

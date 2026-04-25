@@ -19,8 +19,12 @@ module Outlets::Hosted
   end
 
   # All registered outlets. Memoized — outlet modules are fixed at boot
-  # (eager-loaded in production, autoloaded once in dev).
-  NON_OUTLET_FILES = %w[hosted gate].freeze
+  # (eager-loaded in production, autoloaded once in dev). Files in
+  # app/outlets/ that aren't an outlet (shared concerns, services) MUST
+  # be listed here, otherwise Outlets::Hosted.for_host will try to call
+  # `.host` on them and crash. (Long-term: replace this directory scan
+  # with an explicit registry.)
+  NON_OUTLET_FILES = %w[hosted gate page_cache].freeze
 
   def self.all
     @all ||= Dir[File.expand_path("*.rb", __dir__)].filter_map do |file|
@@ -44,6 +48,19 @@ module Outlets::Hosted
   def base_url    = "https://#{host}"
   def feature?(f) = features.include?(f.to_s)
   def view_path   = nil
+
+  # Bridge from Outlet (config module) to its Newsroom (AR row). The
+  # Newsroom row carries the FK that every Post/Story/Channel filters by.
+  #
+  # NOT memoized at the module level. A module ivar would survive across
+  # requests, test transactions, and dev reloads — masking stale data and
+  # producing tests that pass only because fixtures happen to be stable.
+  # ApplicationController#set_current_outlet calls this once per request
+  # and stashes the result in Current.newsroom; for_outlet scopes prefer
+  # Current.newsroom, so the per-request hot path stays at one DB query.
+  def newsroom
+    Newsroom.find_by!(outlet_module: outlet_key)
+  end
 
   # Per-outlet stylesheet at app/outlets/<outlet>/assets/<outlet>/style.css.
   # Returns the asset name for `stylesheet_link_tag`, or nil if the outlet

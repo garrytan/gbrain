@@ -193,11 +193,30 @@ class CommentTest < ActiveSupport::TestCase
 
   test "comment does not invalidate homepage cache" do
     with_caching do
-      Rails.cache.write(Post::HOMEPAGE_CACHE_KEY, "cached homepage")
+      Rails.cache.write(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList), "cached homepage")
 
       Comment.create!(body: "Test comment", user: @verified_user, post: @post)
 
-      assert_equal "cached homepage", Rails.cache.read(Post::HOMEPAGE_CACHE_KEY), "Homepage cache should NOT be invalidated by comments"
+      assert_equal "cached homepage", Rails.cache.read(Post.outlet_cache_key(Post::HOMEPAGE_CACHE_KEY, Outlets::GarrysList)), "Homepage cache should NOT be invalidated by comments"
+    end
+  end
+
+  test "comment on GL post does NOT touch RA's cache for same slug" do
+    # Regression guard: invalidate_post_show used to clear all outlets'
+    # variants per slug. Now it targets only the post's owning outlet. A
+    # comment on a GL post must leave RA's hypothetical cache for the same
+    # slug alone (slug uniqueness means RA would never write that key in
+    # practice, but the invariant matters defensively).
+    with_caching do
+      gl_key = Post.show_cache_key(@post.slug, Outlets::GarrysList.outlet_key)
+      ra_key = Post.show_cache_key(@post.slug, Outlets::RootAccess.outlet_key)
+      Rails.cache.write(gl_key, "gl-html")
+      Rails.cache.write(ra_key, "ra-html")
+
+      Comment.create!(body: "ping", user: @verified_user, post: @post)
+
+      assert_nil Rails.cache.read(gl_key), "GL cache should be cleared (post is in GL newsroom)"
+      assert_equal "ra-html", Rails.cache.read(ra_key), "RA cache must NOT be touched"
     end
   end
 
