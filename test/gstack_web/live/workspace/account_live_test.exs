@@ -1,4 +1,4 @@
-defmodule GStackWeb.App.AccountLiveTest do
+defmodule GStackWeb.Workspace.AccountLiveTest do
   use GStackWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
@@ -15,7 +15,7 @@ defmodule GStackWeb.App.AccountLiveTest do
       conn =
         conn
         |> Plug.Test.init_test_session(%{})
-        |> get(~p"/app/account")
+        |> get(~p"/workspace/account")
 
       assert redirected_to(conn) == "/"
     end
@@ -25,7 +25,7 @@ defmodule GStackWeb.App.AccountLiveTest do
       {:ok, _} = Accounts.link_oauth_identity(user, :google, profile("s2", "two@example.com"), @tokens)
 
       conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
-      {:ok, _view, html} = live(conn, ~p"/app/account")
+      {:ok, _view, html} = live(conn, ~p"/workspace/account")
 
       assert html =~ "one@example.com"
       assert html =~ "two@example.com"
@@ -38,7 +38,7 @@ defmodule GStackWeb.App.AccountLiveTest do
       {:ok, second} = Accounts.link_oauth_identity(user, :google, profile("s2", "two@example.com"), @tokens)
 
       conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
-      {:ok, view, _html} = live(conn, ~p"/app/account")
+      {:ok, view, _html} = live(conn, ~p"/workspace/account")
 
       html = view |> element("button[phx-value-id='#{second.id}']") |> render_click()
       refute html =~ "two@example.com"
@@ -50,7 +50,7 @@ defmodule GStackWeb.App.AccountLiveTest do
       [identity] = Accounts.list_oauth_identities(user.id, :google)
 
       conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
-      {:ok, view, html} = live(conn, ~p"/app/account")
+      {:ok, view, html} = live(conn, ~p"/workspace/account")
 
       # Button is disabled when only one identity exists, but test the server
       # side anyway — UI state alone isn't a security boundary.

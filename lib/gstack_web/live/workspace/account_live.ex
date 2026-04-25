@@ -1,4 +1,4 @@
-defmodule GStackWeb.App.AccountLive do
+defmodule GStackWeb.Workspace.AccountLive do
   @moduledoc """
   Account page. Lists the Google accounts the user has linked to their
   GStack account, with an "Add another" button and per-row "Disconnect."
@@ -11,7 +11,7 @@ defmodule GStackWeb.App.AccountLive do
   use GStackWeb, :live_view
 
   alias GStack.Accounts
-  alias GStackWeb.App.Layout
+  alias GStackWeb.Workspace.Layout
 
   @impl true
   def mount(_params, _session, socket) do

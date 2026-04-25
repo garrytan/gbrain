@@ -148,15 +148,15 @@ The web side of the app is split into three named sections, reflected in routes,
 |---|---|---|---|---|
 | **Marketing** | `/`, `/abilities/:id`, `/privacy` | `lib/gstack_web/controllers/marketing/` | `GStackWeb.Marketing.*` | Public, anonymous-friendly |
 | **Auth + billing** | `/auth/google/*`, `/session`, `/checkout/*` | `lib/gstack_web/controllers/{auth,billing}/` | `GStackWeb.Auth.*`, `GStackWeb.Billing.*` | Cross-cutting flows that move users between sections |
-| **App** | `/app`, `/app/account`, `/app/orgs/:id` | `lib/gstack_web/live/app/` | `GStackWeb.App.*` | Signed-in users — what you actually pay for |
+| **Workspace** | `/workspace`, `/workspace/account`, `/workspace/orgs/:id` | `lib/gstack_web/live/workspace/` | `GStackWeb.Workspace.*` | Signed-in users — what you actually pay for |
 | **Admin** *(reserved)* | `/admin/*` | `lib/gstack_web/live/admin/` | `GStackWeb.Admin.*` | gbrain operators (not built yet) |
 
 **Shared UI** lives in `lib/gstack_web/components/`:
 - `core_components.ex` — Phoenix-generated primitives (buttons, inputs, modals)
-- `app_layout.ex` (`GStackWeb.App.Layout`) — the `/app` header used by every App.* LiveView
+- `workspace_layout.ex` (`GStackWeb.Workspace.Layout`) — the `/workspace` header used by every Workspace.* LiveView
 - (Add a `marketing_layout.ex` when marketing has shared chrome to factor out — currently each marketing template has its own minimal header.)
 
-**Routing pattern** in `lib/gstack_web/router.ex`: each section gets its own `scope` block with the section module as the second argument so all controllers/LiveViews resolve relative to the namespace. The `live_session :app` block sits inside the `/app` scope so all app-side LiveViews share auth setup.
+**Routing pattern** in `lib/gstack_web/router.ex`: each section gets its own `scope` block with the section module as the second argument so all controllers/LiveViews resolve relative to the namespace. The `live_session :workspace` block sits inside the `/workspace` scope so all workspace LiveViews share auth setup.
 
 ## Architecture boundaries
 

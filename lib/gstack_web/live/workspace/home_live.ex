@@ -1,4 +1,4 @@
-defmodule GStackWeb.App.AppLive do
+defmodule GStackWeb.Workspace.HomeLive do
   @moduledoc """
   The user's home in the app — shows their brains across every org
   they're a member of. The single landing place after sign-in or after
@@ -13,7 +13,7 @@ defmodule GStackWeb.App.AppLive do
   use GStackWeb, :live_view
 
   alias GStack.{Brains, Orgs}
-  alias GStackWeb.App.Layout
+  alias GStackWeb.Workspace.Layout
 
   @impl true
   def mount(_params, _session, socket) do
@@ -67,7 +67,7 @@ defmodule GStackWeb.App.AppLive do
           <div :if={@multi_org?} class="flex items-baseline gap-3 mb-3">
             <h2 class="display text-lg">{org.name}</h2>
             <.link
-              navigate={~p"/app/orgs/#{org.id}"}
+              navigate={~p"/workspace/orgs/#{org.id}"}
               class="text-xs opacity-50 hover:opacity-100"
             >
               org →

@@ -162,7 +162,7 @@ defmodule GStackWeb.Auth.OAuthController do
   # After a link, bring the user to /account so they can see the new Gmail
   # land in the list (unless they came from an ability flow, in which case
   # continue straight to checkout).
-  defp redirect_back_linked(""), do: ~p"/app/account"
+  defp redirect_back_linked(""), do: ~p"/workspace/account"
   defp redirect_back_linked(ability), do: ~p"/checkout/start?ability=#{ability}"
 
   defp random_state do

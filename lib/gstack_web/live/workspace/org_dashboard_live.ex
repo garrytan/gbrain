@@ -1,4 +1,4 @@
-defmodule GStackWeb.App.OrgDashboardLive do
+defmodule GStackWeb.Workspace.OrgDashboardLive do
   @moduledoc """
   Org-specific page: list of brains in this org. V1 is read-only — no
   member management, no settings. Brains are added by clicking
@@ -9,7 +9,7 @@ defmodule GStackWeb.App.OrgDashboardLive do
   use GStackWeb, :live_view
 
   alias GStack.{Brains, Orgs}
-  alias GStackWeb.App.Layout
+  alias GStackWeb.Workspace.Layout
 
   @impl true
   def mount(%{"org_id" => org_id}, _session, socket) do

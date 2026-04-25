@@ -70,7 +70,7 @@ defmodule GStackWeb.Billing.CheckoutController do
              success_url:
                GStackWeb.Endpoint.url() <>
                  ~p"/checkout/success?session_id={CHECKOUT_SESSION_ID}",
-             cancel_url: GStackWeb.Endpoint.url() <> ~p"/app",
+             cancel_url: GStackWeb.Endpoint.url() <> ~p"/workspace",
              client_reference_id: "#{user.id}:#{org.id}:#{plan.id}",
              customer_email: user.email
            ) do
@@ -79,7 +79,7 @@ defmodule GStackWeb.Billing.CheckoutController do
       {:error, reason} ->
         conn
         |> put_flash(:error, "Couldn't start checkout: #{inspect(reason)}")
-        |> redirect(to: ~p"/app")
+        |> redirect(to: ~p"/workspace")
     end
   end
 
@@ -94,12 +94,12 @@ defmodule GStackWeb.Billing.CheckoutController do
       conn
       |> delete_session(:pending_brain)
       |> put_flash(:info, "Your brain is provisioning. Refresh in a minute.")
-      |> redirect(to: ~p"/app")
+      |> redirect(to: ~p"/workspace")
     else
       {:already_provisioned, _brain, _org} ->
         conn
         |> delete_session(:pending_brain)
-        |> redirect(to: ~p"/app")
+        |> redirect(to: ~p"/workspace")
 
       _ ->
         conn

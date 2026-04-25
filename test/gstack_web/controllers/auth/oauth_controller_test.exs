@@ -144,7 +144,7 @@ defmodule GStackWeb.Auth.OAuthControllerTest do
         |> Plug.Conn.put_session(:oauth_intent, "link")
         |> get(~p"/auth/google/callback?code=ok&state=s1")
 
-      assert redirected_to(conn) == "/app/account"
+      assert redirected_to(conn) == "/workspace/account"
       assert Phoenix.Flash.get(conn.assigns.flash, :info) =~ "two@example.com"
 
       emails = user.id |> Accounts.list_oauth_identities(:google) |> Enum.map(& &1.email)
@@ -166,7 +166,7 @@ defmodule GStackWeb.Auth.OAuthControllerTest do
         |> Plug.Conn.put_session(:oauth_intent, "link")
         |> get(~p"/auth/google/callback?code=ok&state=s1")
 
-      assert redirected_to(conn) == "/app/account"
+      assert redirected_to(conn) == "/workspace/account"
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "already connected to another"
     end
 

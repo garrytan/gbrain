@@ -27,9 +27,9 @@ defmodule GStackWeb.Router do
   end
 
   # ── Auth + billing flows ───────────────────────────────────────
-  # Cross-cutting flows (not really "marketing" or "app" — they
-  # transition between them). Stay at the root path so URLs are stable
-  # for OAuth callbacks and Stripe webhooks.
+  # Cross-cutting flows that move users between marketing and
+  # workspace. Stay at the root so URLs are stable for OAuth callbacks
+  # and Stripe webhooks.
 
   scope "/", GStackWeb.Auth do
     pipe_through :browser
@@ -46,16 +46,16 @@ defmodule GStackWeb.Router do
     get "/checkout/success", CheckoutController, :success
   end
 
-  # ── User app ───────────────────────────────────────────────────
-  # Everything a signed-in user sees. Namespaced under /app so the
-  # URL bar makes the section obvious.
+  # ── Workspace (user's signed-in space) ────────────────────────
+  # Everything a signed-in user sees. Namespaced under /workspace so
+  # the URL bar makes the section obvious.
 
-  scope "/app", GStackWeb.App do
+  scope "/workspace", GStackWeb.Workspace do
     pipe_through :browser
 
-    live_session :app,
+    live_session :workspace,
       on_mount: [{GStackWeb.LiveHelpers, :assign_current_user}] do
-      live "/", AppLive, :index
+      live "/", HomeLive, :index
       live "/account", AccountLive, :show
       live "/orgs/:org_id", OrgDashboardLive, :show
     end

@@ -1,7 +1,7 @@
-defmodule GStackWeb.App.Layout do
+defmodule GStackWeb.Workspace.Layout do
   @moduledoc """
   Shared layout components for pages under the `/app` namespace
-  (`GStackWeb.App.*` LiveViews). Keeps the user-facing app header
+  (`GStackWeb.Workspace.*` LiveViews). Keeps the user-facing app header
   consistent across AppLive, AccountLive, OrgDashboardLive — and
   whatever else lands on this side of the wall.
   """
@@ -27,7 +27,7 @@ defmodule GStackWeb.App.Layout do
       </.link>
       <div class="flex items-center gap-5 text-sm">
         <.link
-          navigate={~p"/app/account"}
+          navigate={~p"/workspace/account"}
           class="opacity-70 hover:opacity-100"
         >
           {@current_user.name || @current_user.email}

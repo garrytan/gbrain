@@ -4,7 +4,7 @@
     <div class="flex items-center gap-5 text-sm">
       <.link
         :if={@current_user}
-        navigate={~p"/app"}
+        navigate={~p"/workspace"}
         class="opacity-70 hover:opacity-100 transition-opacity"
       >
         {@current_user.name || @current_user.email}
