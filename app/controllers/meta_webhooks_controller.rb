@@ -1,6 +1,6 @@
 class MetaWebhooksController < ApplicationController
   allow_unauthenticated_access
-  skip_before_action :enforce_gate
+  skip_before_action :require_invite_or_login
   skip_forgery_protection
 
   def create

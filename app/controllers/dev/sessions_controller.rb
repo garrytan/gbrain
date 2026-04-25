@@ -1,7 +1,7 @@
 class Dev::SessionsController < ApplicationController
   before_action { raise "Dev only" unless DevToolbarHelper.enabled? }
   allow_unauthenticated_access
-  skip_before_action :enforce_gate
+  skip_before_action :require_invite_or_login
   skip_before_action :set_current_outlet, only: :api_key
 
   def create

@@ -1,6 +1,6 @@
 class CspViolationsController < ApplicationController
   skip_before_action :verify_authenticity_token
-  skip_before_action :enforce_gate
+  skip_before_action :require_invite_or_login
   allow_unauthenticated_access
 
   # POST /csp-violations

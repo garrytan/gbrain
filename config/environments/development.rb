@@ -11,6 +11,10 @@ Rails.application.configure do
 
   config.eager_load = false
 
+  # Pre-launch mode: require invite code for anonymous visitors
+  # Run with: INVITE_CODE=commonsense bin/dev
+  config.prelaunch_mode = ENV["INVITE_CODE"].present?
+
   # Show full error reports (set ERROR_PAGES=1 to preview production error pages)
   config.consider_all_requests_local = ENV["ERROR_PAGES"] != "1"
 

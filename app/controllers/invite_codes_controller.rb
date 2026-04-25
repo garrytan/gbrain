@@ -1,27 +1,17 @@
 class InviteCodesController < ApplicationController
   allow_unauthenticated_access
-  skip_before_action :enforce_gate
+  skip_before_action :require_invite_or_login
 
   def create
-    gate = Current.outlet.gate
-    if gate&.code.present? && ActiveSupport::SecurityUtils.secure_compare(
-      params[:code].to_s.downcase.strip, gate.code.downcase.strip
-    )
-      cookies[Gated::COOKIE] = {
-        value: "true",
-        expires: 1.year.from_now,
-        httponly: true,
-        secure: !Rails.env.local?,
-        same_site: :lax
-      }
-      redirect_to root_path
+    if grant_invite_access(params[:code])
+      redirect_to root_path, notice: "Welcome to Garry's List!"
     else
-      redirect_to root_path, alert: "Invalid code."
+      redirect_to root_path, alert: "Invalid invite code."
     end
   end
 
   def destroy
-    cookies.delete(Gated::COOKIE)
-    redirect_to root_path, notice: "Code forgotten."
+    cookies.delete(:invited)
+    redirect_to root_path, notice: "Invite code forgotten."
   end
 end

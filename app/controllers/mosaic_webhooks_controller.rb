@@ -4,7 +4,7 @@
 # Follows StripeWebhooksController pattern.
 class MosaicWebhooksController < ApplicationController
   skip_before_action :require_authentication
-  skip_before_action :enforce_gate
+  skip_before_action :require_invite_or_login
   skip_forgery_protection
 
   def create

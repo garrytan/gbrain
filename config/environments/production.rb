@@ -9,6 +9,10 @@ Rails.application.configure do
   # Eager load code on boot for better performance and memory savings (ignored by Rake tasks).
   config.eager_load = true
 
+  # Pre-launch mode: require invite code for anonymous visitors
+  # Set INVITE_CODE env var to enable, or set to false to disable
+  config.prelaunch_mode = ENV["INVITE_CODE"].present?
+
   # Full error reports are disabled.
   config.consider_all_requests_local = false
 

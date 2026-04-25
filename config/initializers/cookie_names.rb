@@ -4,12 +4,16 @@
 # on localhost share cookies and cause session conflicts. This module
 # appends the port number to cookie names in non-production environments.
 #
-#   production/staging → :session_id
-#   development/test   → :session_id_55060
+#   production/staging → :session_id, :invited
+#   development/test   → :session_id_55060, :invited_55060
 #
 module CookieNames
   def self.session
     @session ||= scoped(:session_id)
+  end
+
+  def self.invited
+    @invited ||= scoped(:invited)
   end
 
   def self.device_id

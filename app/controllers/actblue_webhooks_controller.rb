@@ -5,7 +5,7 @@ class ActblueWebhooksController < ApplicationController
   # written, so skip every before_action that could blow up. The only ones
   # kept are ensure_device_id (safe, cookie write only).
   skip_before_action :require_authentication
-  skip_before_action :enforce_gate
+  skip_before_action :require_invite_or_login
   skip_before_action :set_current_outlet, raise: false
   skip_before_action :set_mailer_host, raise: false
   skip_before_action :capture_external_referrer, raise: false
