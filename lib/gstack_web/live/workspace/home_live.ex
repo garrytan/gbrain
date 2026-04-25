@@ -51,16 +51,38 @@ defmodule GStackWeb.Workspace.HomeLive do
       <Layout.header current_user={@user} />
 
       <main class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-16">
-        <h1 class="display text-3xl md:text-4xl tracking-tight">Your brains</h1>
+        <div class="flex items-baseline justify-between">
+          <h1 class="display text-3xl md:text-4xl tracking-tight">Your brains</h1>
+          <.link
+            :if={@all_brains != []}
+            href={~p"/checkout/brain"}
+            class="btn btn-primary btn-sm rounded-full px-4"
+          >
+            + New brain
+          </.link>
+        </div>
 
         <div
           :if={@all_brains == []}
-          class="mt-10 rounded-lg border border-base-content/10 p-8 text-center"
+          class="mt-10 rounded-lg border border-base-content/10 p-10 text-center"
         >
-          <p class="text-base-content/70">No brains yet.</p>
-          <.link navigate={~p"/"} class="mt-3 inline-block text-sm text-primary hover:underline">
-            Browse abilities to set one up →
+          <p class="display text-xl">Spin up your first brain.</p>
+          <p class="mt-2 text-base-content/60">
+            A blank one to start; add abilities to it whenever.
+          </p>
+          <.link
+            href={~p"/checkout/brain"}
+            class="mt-6 btn btn-primary rounded-full h-12 px-7 inline-flex items-center"
+          >
+            + New brain
           </.link>
+          <p class="mt-4 text-xs text-base-content/40">
+            or
+            <.link navigate={~p"/"} class="underline hover:text-base-content/70">
+              browse abilities
+            </.link>
+            to start a brain pre-loaded with one
+          </p>
         </div>
 
         <div :for={{org, brains} <- @brains_by_org} class="mt-10">

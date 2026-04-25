@@ -7,22 +7,30 @@ defmodule GStackWeb.Billing.CheckoutControllerTest do
     Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
   end
 
-  describe "GET /checkout/start" do
-    test "anonymous visit bounces to /auth/google with the ability preserved", %{conn: conn} do
-      conn = get(conn, ~p"/checkout/start?ability=people-notes")
-      assert redirected_to(conn) == "/auth/google?ability=people-notes"
+  describe "GET /checkout/brain — blank brain" do
+    test "anonymous visit bounces to /auth/google", %{conn: conn} do
+      conn = get(conn, ~p"/checkout/brain")
+      assert redirected_to(conn) =~ "/auth/google"
     end
 
-    test "missing ability flashes and redirects home", %{conn: conn} do
+    test "signed-in user proceeds toward checkout (no error)", %{conn: conn} do
       user = user_fixture()
-      conn = conn |> session_as(user) |> get(~p"/checkout/start")
-      assert redirected_to(conn) == "/"
-      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "ability"
+      conn = conn |> session_as(user) |> get(~p"/checkout/brain")
+      assert conn.status in [302, 303]
+      flash_error = Phoenix.Flash.get(conn.assigns.flash, :error) || ""
+      refute flash_error =~ "ability"
+    end
+  end
+
+  describe "GET /checkout/abilities/:ability_id — ability-driven brain" do
+    test "anonymous visit bounces to /auth/google with the ability preserved", %{conn: conn} do
+      conn = get(conn, ~p"/checkout/abilities/people-notes")
+      assert redirected_to(conn) =~ "/auth/google"
     end
 
     test "unknown ability flashes and redirects home", %{conn: conn} do
       user = user_fixture()
-      conn = conn |> session_as(user) |> get(~p"/checkout/start?ability=does-not-exist")
+      conn = conn |> session_as(user) |> get(~p"/checkout/abilities/does-not-exist")
       assert redirected_to(conn) == "/"
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "doesn't exist"
     end

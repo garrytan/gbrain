@@ -8,14 +8,16 @@ defmodule GStackWeb.Workspace.HomeLiveTest do
     Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
   end
 
-  test "shows the empty state when the user has no brains", %{conn: conn} do
+  test "shows the empty state with + New brain CTA when user has no brains", %{conn: conn} do
     user = user_fixture()
     {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace")
     assert html =~ "Your brains"
-    assert html =~ "No brains yet"
+    assert html =~ "Spin up your first brain"
+    assert html =~ "+ New brain"
+    assert html =~ ~s|href="/checkout/brain"|
   end
 
-  test "lists brains and links each to its detail page", %{conn: conn} do
+  test "lists brains and links each to its detail page; header has + New brain", %{conn: conn} do
     user = user_fixture()
     org = org_fixture(creator: user)
     brain = brain_fixture(org, name: "Brad's brain")
@@ -23,6 +25,8 @@ defmodule GStackWeb.Workspace.HomeLiveTest do
     {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace")
     assert html =~ "Brad&#39;s brain"
     assert html =~ ~s|href="/workspace/brains/#{brain.id}"|
+    assert html =~ "+ New brain"
+    assert html =~ ~s|href="/checkout/brain"|
   end
 
   test "anonymous visit redirects to /", %{conn: conn} do

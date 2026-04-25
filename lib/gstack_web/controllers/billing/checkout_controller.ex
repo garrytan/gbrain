@@ -1,39 +1,47 @@
 defmodule GStackWeb.Billing.CheckoutController do
   @moduledoc """
-  One-shot path from clicking an ability to a provisioning brain. The
-  user makes no decisions about org name, brain name, or plan tier —
-  we auto-derive everything and let them rename later.
+  Stripe Checkout entry points. The flow you're starting picks the
+  URL; the URL picks the action. Shared logic (org resolution, brain
+  attrs, Stripe handoff, success handling) lives in private helpers.
 
-  `/checkout/start?ability=<id>` (GET):
-    1. Require sign-in (otherwise bounce to OAuth, which will return
-       here after sign-in via the `ability` session hop)
-    2. Auto-resolve the user's org via `Orgs.ensure_default_for/1`
-    3. Auto-name the brain after the ability title; auto-pick the
-       default plan tier (cheapest)
-    4. Stash pending attrs in session
-    5. Hand off to Stripe Checkout
+      GET /checkout/brain                   → brain/2
+        Provision a blank brain. Linked from /workspace's "+ New brain".
 
-  `/checkout/success` (GET, called by Stripe):
-    Verify payment, create the Brain + BrainEntitlement, enqueue
-    provisioning, redirect to the org dashboard.
+      GET /checkout/abilities/:ability_id   → ability/2
+        Provision a brain pre-loaded with the named ability. Linked
+        from /abilities/:id "Start" button.
+
+      GET /checkout/success                 → success/2
+        Stripe redirects here on payment success. Both flows use the
+        same success URL — the in-session `pending_brain` carries
+        whatever the start action stashed.
+
+  Anonymous visits to either start action bounce through OAuth, which
+  redirects back to the same URL after sign-in.
   """
 
   use GStackWeb, :controller
 
   alias GStack.{Abilities, Accounts, Brains, Customers, Orgs, Plans, Billing.Stripe}
 
-  def start(conn, params) do
-    ability_id = params["ability"] || ""
+  # ── Entry points ─────────────────────────────────────────────────
+
+  def brain(conn, _params) do
+    case conn.assigns[:current_user] do
+      nil ->
+        conn |> redirect(to: ~p"/auth/google?return_to=#{~p"/checkout/brain"}")
+
+      user ->
+        begin(conn, user, _ability = nil)
+    end
+  end
+
+  def ability(conn, %{"ability_id" => ability_id}) do
     user = conn.assigns[:current_user]
 
     cond do
       is_nil(user) ->
-        conn |> redirect(to: ~p"/auth/google?ability=#{ability_id}")
-
-      ability_id == "" ->
-        conn
-        |> put_flash(:error, "Pick an ability first.")
-        |> redirect(to: ~p"/")
+        conn |> redirect(to: ~p"/auth/google?return_to=#{~p"/checkout/abilities/#{ability_id}"}")
 
       true ->
         case Abilities.get(ability_id) do
@@ -43,25 +51,80 @@ defmodule GStackWeb.Billing.CheckoutController do
             |> redirect(to: ~p"/")
 
           ability ->
-            begin_for_ability(conn, user, ability)
+            begin(conn, user, ability)
         end
     end
   end
 
-  defp begin_for_ability(conn, user, ability) do
+  def success(conn, %{"session_id" => session_id}) do
+    pending = get_session(conn, :pending_brain) || %{}
+
+    with {:ok, session} <- Stripe.retrieve_checkout_session(session_id),
+         "paid" <- session["payment_status"],
+         {:ok, brain, _entitlement, _org} <- finalize(session, pending) do
+      {:ok, _job} = Brains.enqueue_provision(brain)
+
+      conn
+      |> delete_session(:pending_brain)
+      |> put_flash(:info, "Your brain is provisioning. Refresh in a minute.")
+      |> redirect(to: ~p"/workspace/brains/#{brain.id}")
+    else
+      {:already_provisioned, brain, _org} ->
+        conn
+        |> delete_session(:pending_brain)
+        |> redirect(to: ~p"/workspace/brains/#{brain.id}")
+
+      _ ->
+        conn
+        |> put_flash(:error, "Something went wrong verifying your payment.")
+        |> redirect(to: ~p"/")
+    end
+  end
+
+  def success(conn, _params) do
+    conn |> put_flash(:error, "Missing checkout session.") |> redirect(to: ~p"/")
+  end
+
+  # ── Shared start logic ───────────────────────────────────────────
+
+  defp begin(conn, user, ability) do
     {:ok, org} = Orgs.ensure_default_for(user)
     plan = Plans.default()
 
-    pending = %{
-      "org_id" => org.id,
-      "name" => derive_brain_name(user),
-      "plan_id" => plan.id,
-      "ability_id" => ability.id
-    }
+    pending =
+      %{
+        "org_id" => org.id,
+        "name" => derive_brain_name(user),
+        "plan_id" => plan.id
+      }
+      |> maybe_put_ability(ability)
 
     conn
     |> put_session(:pending_brain, pending)
     |> begin_checkout(plan, user, org)
+  end
+
+  defp maybe_put_ability(pending, nil), do: pending
+  defp maybe_put_ability(pending, %{id: id}), do: Map.put(pending, "ability_id", id)
+
+  defp begin_checkout(conn, plan, user, org) do
+    with {:ok, price_id} <- Stripe.ensure_price(plan),
+         {:ok, %{url: url}} <-
+           Stripe.create_checkout_session(price_id,
+             success_url:
+               GStackWeb.Endpoint.url() <>
+                 ~p"/checkout/success?session_id={CHECKOUT_SESSION_ID}",
+             cancel_url: GStackWeb.Endpoint.url() <> ~p"/workspace",
+             client_reference_id: "#{user.id}:#{org.id}:#{plan.id}",
+             customer_email: user.email
+           ) do
+      redirect(conn, external: url)
+    else
+      {:error, reason} ->
+        conn
+        |> put_flash(:error, "Couldn't start checkout: #{inspect(reason)}")
+        |> redirect(to: ~p"/workspace")
+    end
   end
 
   # The brain is the agent itself — long-lived, can take on multiple
@@ -95,56 +158,7 @@ defmodule GStackWeb.Billing.CheckoutController do
 
   defp first_name(_), do: nil
 
-  defp begin_checkout(conn, plan, user, org) do
-    with {:ok, price_id} <- Stripe.ensure_price(plan),
-         {:ok, %{url: url}} <-
-           Stripe.create_checkout_session(price_id,
-             success_url:
-               GStackWeb.Endpoint.url() <>
-                 ~p"/checkout/success?session_id={CHECKOUT_SESSION_ID}",
-             cancel_url: GStackWeb.Endpoint.url() <> ~p"/workspace",
-             client_reference_id: "#{user.id}:#{org.id}:#{plan.id}",
-             customer_email: user.email
-           ) do
-      redirect(conn, external: url)
-    else
-      {:error, reason} ->
-        conn
-        |> put_flash(:error, "Couldn't start checkout: #{inspect(reason)}")
-        |> redirect(to: ~p"/workspace")
-    end
-  end
-
-  def success(conn, %{"session_id" => session_id}) do
-    pending = get_session(conn, :pending_brain) || %{}
-
-    with {:ok, session} <- Stripe.retrieve_checkout_session(session_id),
-         "paid" <- session["payment_status"],
-         {:ok, brain, _entitlement, _org} <- finalize(session, pending) do
-      {:ok, _job} = Brains.enqueue_provision(brain)
-
-      conn
-      |> delete_session(:pending_brain)
-      |> put_flash(:info, "Your brain is provisioning. Refresh in a minute.")
-      |> redirect(to: ~p"/workspace")
-    else
-      {:already_provisioned, _brain, _org} ->
-        conn
-        |> delete_session(:pending_brain)
-        |> redirect(to: ~p"/workspace")
-
-      _ ->
-        conn
-        |> put_flash(:error, "Something went wrong verifying your payment.")
-        |> redirect(to: ~p"/")
-    end
-  end
-
-  def success(conn, _params) do
-    conn |> put_flash(:error, "Missing checkout session.") |> redirect(to: ~p"/")
-  end
-
-  # ── Internals ─────────────────────────────────────────────────────
+  # ── Success-side helpers ─────────────────────────────────────────
 
   defp finalize(session, pending) do
     subscription_id = extract_subscription_id(session)

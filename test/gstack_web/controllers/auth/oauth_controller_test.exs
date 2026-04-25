@@ -215,7 +215,7 @@ defmodule GStackWeb.Auth.OAuthControllerTest do
         |> Plug.Test.init_test_session(%{oauth_state: "expected", oauth_ability: "people-notes"})
         |> get(~p"/auth/google/callback?code=fake&state=wrong")
 
-      assert redirected_to(conn) == "/checkout/start?ability=people-notes"
+      assert redirected_to(conn) == "/checkout/abilities/people-notes"
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "state mismatch"
     end
 
@@ -225,7 +225,7 @@ defmodule GStackWeb.Auth.OAuthControllerTest do
         |> Plug.Test.init_test_session(%{oauth_state: "s", oauth_ability: "people-notes"})
         |> get(~p"/auth/google/callback?error=access_denied")
 
-      assert redirected_to(conn) == "/checkout/start?ability=people-notes"
+      assert redirected_to(conn) == "/checkout/abilities/people-notes"
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "cancelled"
     end
 

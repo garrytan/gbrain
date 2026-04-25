@@ -59,7 +59,7 @@ defmodule GStackWeb.SmokeTest do
         body = html_response(conn, 200)
         assert body =~ ability.ornament, "Expected ornament on #{ability.id}"
         # Signed-in users should see the direct "Start" CTA, not the OAuth one.
-        assert body =~ "/checkout/start?ability=#{ability.id}",
+        assert body =~ "/checkout/abilities/#{ability.id}",
                "Expected signed-in CTA on #{ability.id}"
       end
     end

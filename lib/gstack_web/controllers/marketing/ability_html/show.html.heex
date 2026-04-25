@@ -24,7 +24,7 @@
     <div class="rise rise-3 mt-10">
       <.link
         :if={@current_user}
-        navigate={~p"/checkout/start?ability=#{@ability.id}"}
+        navigate={~p"/checkout/abilities/#{@ability.id}"}
         class="btn btn-primary rounded-full h-12 px-7"
       >
         Start <span class="display-italic ml-1">→</span>

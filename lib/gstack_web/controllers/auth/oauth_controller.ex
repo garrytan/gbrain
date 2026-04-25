@@ -157,13 +157,13 @@ defmodule GStackWeb.Auth.OAuthController do
   end
 
   defp redirect_back(""), do: ~p"/"
-  defp redirect_back(ability), do: ~p"/checkout/start?ability=#{ability}"
+  defp redirect_back(ability), do: ~p"/checkout/abilities/#{ability}"
 
   # After a link, bring the user to /account so they can see the new Gmail
   # land in the list (unless they came from an ability flow, in which case
   # continue straight to checkout).
   defp redirect_back_linked(""), do: ~p"/workspace/account"
-  defp redirect_back_linked(ability), do: ~p"/checkout/start?ability=#{ability}"
+  defp redirect_back_linked(ability), do: ~p"/checkout/abilities/#{ability}"
 
   defp random_state do
     :crypto.strong_rand_bytes(16) |> Base.url_encode64(padding: false)

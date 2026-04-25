@@ -42,7 +42,8 @@ defmodule GStackWeb.Router do
   scope "/", GStackWeb.Billing do
     pipe_through :browser
 
-    get "/checkout/start", CheckoutController, :start
+    get "/checkout/brain", CheckoutController, :brain
+    get "/checkout/abilities/:ability_id", CheckoutController, :ability
     get "/checkout/success", CheckoutController, :success
   end
 
