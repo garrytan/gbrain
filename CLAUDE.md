@@ -89,9 +89,34 @@ priv/
 ## Quick start
 
 ```bash
-mix setup
-mix phx.server
+mix setup        # deps + DB + assets + builds gbrain-runtime:dev image
+mix phx.server   # http://localhost:4300
 ```
+
+`mix setup` includes `mix gstack.runtime.build`, which Docker-builds
+the brain runtime image as `gbrain-runtime:dev` — that's the tag the
+Docker adapter looks for when provisioning. Re-run `mix gstack.runtime.build`
+after editing anything under `docker/gbrain-runtime/`.
+
+### End-to-end local provisioning
+
+Click an ability → Stripe Checkout (use a [test card](https://docs.stripe.com/testing#cards)
+like `4242 4242 4242 4242`) → on success the worker provisions a real
+Docker container locally. To verify:
+
+```bash
+docker ps                                # see gbrain-b<N> running
+docker exec -it gbrain-b<N> /bin/bash    # tap into it
+```
+
+The brain detail page (`/workspace/brains/:id`) streams the container's
+`docker logs -f` output into the Details expander so you don't need a
+separate terminal to watch it boot.
+
+Stripe **test keys must be set in `config/credentials/dev.yml.enc`** —
+edit with `mix credentials.edit ENV=dev`. We deliberately don't
+short-circuit Stripe in dev: keeping the payment UX in our face every
+time we provision a brain forces us to keep iterating on it.
 
 ## Code rules
 

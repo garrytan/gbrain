@@ -59,8 +59,9 @@ defmodule GStackWeb.Billing.CheckoutController do
       "ability_id" => ability.id
     }
 
-    conn = put_session(conn, :pending_brain, pending)
-    begin_checkout(conn, plan, user, org)
+    conn
+    |> put_session(:pending_brain, pending)
+    |> begin_checkout(plan, user, org)
   end
 
   # The brain is the agent itself — long-lived, can take on multiple
