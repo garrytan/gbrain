@@ -13,7 +13,7 @@ defmodule GStackWeb.SetupLive do
 
   use GStackWeb, :live_view
 
-  alias GStack.{Abilities, Accounts, Brains, Channels}
+  alias GStack.{Abilities, Accounts, Plans, Channels}
 
   @impl true
   def mount(%{"slug" => slug}, session, socket) do
@@ -41,7 +41,7 @@ defmodule GStackWeb.SetupLive do
         all_connected? = all_providers_connected?(provider_groups, connected)
 
         steps = build_steps(ability, provider_groups, connected)
-        brains = Brains.all()
+        brains = Plans.all()
 
         {:ok,
          socket
@@ -58,7 +58,7 @@ defmodule GStackWeb.SetupLive do
 
   @impl true
   def handle_event("select_brain", %{"brain" => brain_id}, socket) do
-    brain = Brains.get(brain_id)
+    brain = Plans.get(brain_id)
     {:noreply, assign(socket, :selected_brain, brain)}
   end
 

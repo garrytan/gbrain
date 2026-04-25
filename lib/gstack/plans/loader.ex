@@ -1,7 +1,7 @@
-defmodule GStack.Brains.Loader do
+defmodule GStack.Plans.Loader do
   @moduledoc """
-  Parses a `priv/brains/<slug>/brain.md` file into the brain map used by
-  `GStack.Brains`. Same frontmatter pattern as abilities.
+  Parses a `priv/plans/<slug>/plan.md` file into the plan map used by
+  `GStack.Plans`. Same frontmatter pattern as abilities.
 
   Required frontmatter fields:
     - title
@@ -29,7 +29,7 @@ defmodule GStack.Brains.Loader do
       price_dollars: price_cents |> div(100) |> Integer.to_string(),
       machine_ram_gb: require_integer!(path, meta, "machine_ram_gb"),
       claude_tokens_monthly: require_integer!(path, meta, "claude_tokens_monthly"),
-      stripe_lookup_key: "brain_#{slug}_#{price_cents}",
+      stripe_lookup_key: "plan_#{slug}_#{price_cents}",
       body_md: body_md,
       body_html: render_html(body_md),
       source_path: path
@@ -39,7 +39,7 @@ defmodule GStack.Brains.Loader do
   defp split_frontmatter!(path, content) do
     case Regex.split(~r/^---\s*$\n/m, content, parts: 3) do
       ["", frontmatter, body] -> {String.trim(frontmatter), String.trim(body)}
-      _ -> raise "brain at #{path} is missing YAML frontmatter delimited by ---"
+      _ -> raise "plan at #{path} is missing YAML frontmatter delimited by ---"
     end
   end
 
@@ -48,8 +48,11 @@ defmodule GStack.Brains.Loader do
     |> String.split("\n")
     |> Enum.reduce({%{}, nil}, fn line, {acc, current_key} ->
       cond do
-        String.trim(line) == "" -> {acc, current_key}
-        String.starts_with?(line, "#") -> {acc, current_key}
+        String.trim(line) == "" ->
+          {acc, current_key}
+
+        String.starts_with?(line, "#") ->
+          {acc, current_key}
 
         current_key != nil and String.match?(line, ~r/^\s+-\s+/) ->
           item = line |> String.replace(~r/^\s+-\s+/, "") |> unquote_string()
@@ -67,7 +70,7 @@ defmodule GStack.Brains.Loader do
           {Map.put(acc, key, value), nil}
 
         true ->
-          raise "brain at #{path}: couldn't parse frontmatter line: #{inspect(line)}"
+          raise "plan at #{path}: couldn't parse frontmatter line: #{inspect(line)}"
       end
     end)
     |> elem(0)
@@ -83,22 +86,26 @@ defmodule GStack.Brains.Loader do
 
   defp require_string!(path, meta, key) do
     case Map.get(meta, key) do
-      nil -> raise "brain at #{path} is missing required field: #{key}"
-      "" -> raise "brain at #{path} has empty required field: #{key}"
+      nil -> raise "plan at #{path} is missing required field: #{key}"
+      "" -> raise "plan at #{path} has empty required field: #{key}"
       v when is_binary(v) -> v
-      other -> raise "brain at #{path}: field #{key} expected string, got #{inspect(other)}"
+      other -> raise "plan at #{path}: field #{key} expected string, got #{inspect(other)}"
     end
   end
 
   defp require_integer!(path, meta, key) do
     case Map.get(meta, key) do
-      nil -> raise "brain at #{path} is missing required field: #{key}"
+      nil ->
+        raise "plan at #{path} is missing required field: #{key}"
+
       v when is_binary(v) ->
         case Integer.parse(v) do
           {int, ""} -> int
-          _ -> raise "brain at #{path}: field #{key} expected integer, got #{inspect(v)}"
+          _ -> raise "plan at #{path}: field #{key} expected integer, got #{inspect(v)}"
         end
-      other -> raise "brain at #{path}: field #{key} expected integer, got #{inspect(other)}"
+
+      other ->
+        raise "plan at #{path}: field #{key} expected integer, got #{inspect(other)}"
     end
   end
 

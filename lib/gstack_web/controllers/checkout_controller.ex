@@ -7,24 +7,26 @@ defmodule GStackWeb.CheckoutController do
 
   use GStackWeb, :controller
 
-  alias GStack.{Accounts, Brains, Tenants, Billing.Stripe}
+  alias GStack.{Accounts, Plans, Tenants, Billing.Stripe}
   alias GStackWeb.Plugs.CurrentTenant
 
   def create(conn, %{"brain" => brain_id} = params) do
     ability = params["ability"] || ""
     user = get_session(conn, :user_id) |> load_user()
 
-    case Brains.get(brain_id) do
+    case Plans.get(brain_id) do
       nil ->
         conn
-        |> put_flash(:error, "Unknown brain tier.")
+        |> put_flash(:error, "Unknown plan tier.")
         |> redirect(to: ~p"/")
 
       brain ->
         with {:ok, price_id} <- Stripe.ensure_price(brain),
              {:ok, %{url: url}} <-
                Stripe.create_checkout_session(price_id,
-                 success_url: GStackWeb.Endpoint.url() <> ~p"/checkout/success?session_id={CHECKOUT_SESSION_ID}",
+                 success_url:
+                   GStackWeb.Endpoint.url() <>
+                     ~p"/checkout/success?session_id={CHECKOUT_SESSION_ID}",
                  cancel_url: GStackWeb.Endpoint.url() <> cancel_url(ability),
                  client_reference_id: client_ref(conn, ability, brain_id),
                  customer_email: user && user.email

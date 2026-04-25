@@ -2,14 +2,14 @@ defmodule GStack.Billing.Stripe do
   @moduledoc """
   Thin Stripe API wrapper using Req. No SDK dependency.
 
-  Prices are derived from the brain catalog, not created manually in
-  the Stripe dashboard. Each brain tier has a `stripe_lookup_key`
-  (e.g. `brain_starter_16900`) that maps to a Stripe Price. On first
+  Prices are derived from the plan catalog, not created manually in
+  the Stripe dashboard. Each plan tier has a `stripe_lookup_key`
+  (e.g. `plan_starter_16900`) that maps to a Stripe Price. On first
   checkout, `ensure_price/1` finds or creates the Price (and its
   parent Product) automatically.
 
-  This means adding a brain tier is just dropping a folder in
-  `priv/brains/` — Stripe catches up on the first purchase.
+  This means adding a plan tier is just dropping a folder in
+  `priv/plans/` — Stripe catches up on the first purchase.
   """
 
   @base_url "https://api.stripe.com/v1"
@@ -17,20 +17,20 @@ defmodule GStack.Billing.Stripe do
   # ── Public API ────────────────────────────────────────────────────
 
   @doc """
-  Ensure a Stripe Price exists for the given brain tier.
+  Ensure a Stripe Price exists for the given plan tier.
   Returns `{:ok, price_id}` or `{:error, reason}`.
 
   Uses `lookup_key` to find existing prices. If none exists, creates
   a Product and a recurring Price in one shot.
   """
   @spec ensure_price(map()) :: {:ok, String.t()} | {:error, term()}
-  def ensure_price(%{stripe_lookup_key: lookup_key} = brain) do
+  def ensure_price(%{stripe_lookup_key: lookup_key} = plan) do
     case find_price_by_lookup_key(lookup_key) do
       {:ok, price_id} ->
         {:ok, price_id}
 
       {:error, :not_found} ->
-        create_product_and_price(brain)
+        create_product_and_price(plan)
 
       {:error, _} = err ->
         err
@@ -38,7 +38,7 @@ defmodule GStack.Billing.Stripe do
   end
 
   @doc """
-  Create a Stripe Checkout Session for a brain tier.
+  Create a Stripe Checkout Session for a plan tier.
 
   Returns `{:ok, %{session_id, url}}` — redirect the user to `url`.
   """
@@ -104,30 +104,30 @@ defmodule GStack.Billing.Stripe do
     end
   end
 
-  defp create_product_and_price(brain) do
-    with {:ok, product} <- create_product(brain),
-         {:ok, price_id} <- create_price(product["id"], brain) do
+  defp create_product_and_price(plan) do
+    with {:ok, product} <- create_product(plan),
+         {:ok, price_id} <- create_price(product["id"], plan) do
       {:ok, price_id}
     end
   end
 
-  defp create_product(brain) do
+  defp create_product(plan) do
     body = %{
-      "name" => "gbrain #{brain.title}",
-      "description" => brain.tagline,
-      "metadata[brain_id]" => brain.id
+      "name" => "gbrain #{plan.title}",
+      "description" => plan.tagline,
+      "metadata[plan_id]" => plan.id
     }
 
     post("/products", body)
   end
 
-  defp create_price(product_id, brain) do
+  defp create_price(product_id, plan) do
     body = %{
       "product" => product_id,
-      "unit_amount" => Integer.to_string(brain.price_cents),
+      "unit_amount" => Integer.to_string(plan.price_cents),
       "currency" => "usd",
       "recurring[interval]" => "month",
-      "lookup_key" => brain.stripe_lookup_key,
+      "lookup_key" => plan.stripe_lookup_key,
       "transfer_lookup_key" => "true"
     }
 
