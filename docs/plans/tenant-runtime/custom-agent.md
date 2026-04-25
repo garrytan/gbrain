@@ -1,6 +1,11 @@
-# Plan: Tenant compute provisioning
+# Implementation: custom Go agent + multi-cloud VMs
 
-**Status:** designed 2026-04-24. Architecture settled. Ready for V1 implementation against any cloud that gives us a Linux VM.
+**One of three implementations of [../tenant-runtime.md](../tenant-runtime.md).** See [README.md](README.md) for the side-by-side comparison.
+
+**Status:** designed 2026-04-24.
+
+**Optimizes for:** cost flexibility (multi-provider compute) + provider portability + BYOC capability.
+**Costs:** ~1000 lines of new agent code + custom WSS protocol + restic orchestration. Real engineering investment before first paying tenant.
 
 ## Goal
 
