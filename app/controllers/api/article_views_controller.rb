@@ -1,6 +1,6 @@
 class Api::ArticleViewsController < ApplicationController
   allow_unauthenticated_access
-  skip_before_action :require_invite_or_login
+  skip_before_action :enforce_gate
   skip_before_action :verify_authenticity_token, only: :create
 
   def create

@@ -1,6 +1,6 @@
 class PostsController < ApplicationController
   allow_unauthenticated_access only: [:index, :show, :feed]
-  skip_before_action :require_invite_or_login, only: [:show, :feed]
+  skip_before_action :enforce_gate, only: [:show, :feed]
   before_action :require_admin, only: [:drafts]
   after_action :track_pageview, only: :show
 

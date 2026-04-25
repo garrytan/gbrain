@@ -1,10 +1,10 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
-    <title><%= content_for(:title) || "Garry's List" %></title>
+    <title><%= content_for(:title) || Current.outlet&.site_name || "Garry's List" %></title>
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="application-name" content="Garry's List">
+    <meta name="application-name" content="<%= Current.outlet&.site_name || "Garry's List" %>">
     <meta name="mobile-web-app-capable" content="yes">
     <%= csrf_meta_tags %>
     <%= csp_meta_tag %>

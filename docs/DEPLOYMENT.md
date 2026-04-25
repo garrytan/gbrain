@@ -227,17 +227,19 @@ Webhook at `/webhooks/resend` receives email events. See [Email](#email) section
 
 **Admin UI:** User index shows "Bounced" badge. User detail has "Email Activity" card with per-email timeline (sent->delivered->opened->clicked) and clear bounce button. Email engagement data feeds into AI summary.
 
-## Prelaunch Mode (v0.12)
+## Outlet Gates
 
-Invite-code gated access for pre-launch. Configured via `INVITE_CODE` env var.
+Per-outlet wall in front of an outlet (e.g. pre-launch, members-only). Configured by defining a `gate` method on the outlet module that returns an `Outlets::Gate` (or `nil` for "open").
 
-- `prelaunch_mode?` - true when `INVITE_CODE` is set
-- `has_invite?` - true if not prelaunch OR authenticated OR has invite cookie
-- `require_invite_or_login` - before_action in ApplicationController
+- `Outlets::Gate.new(code:, headline:, subhead:, cta_label:)` — config object held on the outlet. `code: nil` is a hard wall (no way past); a code shows a textbox and unlocks via `cookies[Gated::COOKIE]`.
+- `Gated` controller concern (`app/controllers/concerns/gated.rb`) — provides `enforce_gate` (renders `pages/prelaunch`) and `gate_open?` view helper.
+- Outlet defaults: `Outlets::Hosted#gate` returns a `staging` Gate in `Rails.env.staging?`. `Outlets::RootAccess` overrides for production with code `ycombo`.
 
-**Without invite:** Only post show pages accessible. Everything else shows "under construction" page.
+**Skipping the gate per controller:** `skip_before_action :enforce_gate` (see `posts_controller.rb`, webhook controllers, etc).
 
-**To test locally:** `INVITE_CODE=commonsense bin/dev`
+**Cookie scope:** `:gated` is host-scoped via the browser. Outlets ↔ hosts are 1:1 — don't share hosts between outlets or the cookie leaks across them.
+
+**To rotate a code:** edit the outlet's `gate` method and redeploy. Existing cookies from previous codes remain valid until they expire.
 
 ## OG Tags (v0.12)
 

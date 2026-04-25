@@ -1,16 +1,20 @@
+<% gate = Current.outlet&.gate or return %>
 <div class="max-w-md mx-auto px-4 text-center">
   <div class="mb-8">
-    <%= image_tag "logo.png", alt: "Garry's List", style: "height: 120px; width: auto;", class: "mx-auto" %>
+    <%= image_tag Current.outlet.logo, alt: Current.outlet.site_name, style: "height: 120px; width: auto;", class: "mx-auto" %>
   </div>
 
-  <p class="text-earth leading-relaxed mb-8">
-    We're under construction, but will be with you soon.
-  </p>
+  <% if gate.headline.present? %>
+    <h1 class="font-display text-3xl text-earth-dark mb-2"><%= gate.headline %></h1>
+  <% end %>
 
-  <% flash_message = flash[:alert] || flash[:notice] %>
-  <% if flash_message %>
-    <div class="<%= flash[:alert] ? 'bg-earth-dark' : 'bg-bridge' %> text-white rounded-xl px-5 py-3 shadow-lg mb-6 text-left flex items-center gap-3" data-controller="dismissable">
-      <p class="text-base font-semibold flex-1"><%= flash_message %></p>
+  <% if gate.subhead.present? %>
+    <p class="text-earth leading-relaxed mb-8"><%= gate.subhead %></p>
+  <% end %>
+
+  <% if flash[:alert].present? %>
+    <div class="bg-earth-dark text-white rounded-xl px-5 py-3 shadow-lg mb-6 text-left flex items-center gap-3" data-controller="dismissable">
+      <p class="text-base font-semibold flex-1"><%= flash[:alert] %></p>
       <button type="button" data-action="click->dismissable#dismiss" class="hover:bg-white/20 rounded-full p-1 transition-colors flex-shrink-0">
         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
@@ -19,14 +23,12 @@
     </div>
   <% end %>
 
-  <%= form_with url: invite_path, method: :post, class: "space-y-4" do |form| %>
-    <div>
-      <label for="code" class="block text-sm font-medium text-earth mb-1 text-left">Invite Code</label>
-      <input type="text" name="code" id="code" class="text-base w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge" placeholder="Enter your invite code" autofocus>
-    </div>
-
-    <button type="submit" class="w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors">
-      Enter
-    </button>
+  <% if gate.code.present? %>
+    <%= form_with url: invite_path, method: :post, class: "space-y-4" do |form| %>
+      <input type="text" name="code" id="code" class="text-base w-full px-3 py-2 border border-fog-dark rounded-md focus:outline-none focus:ring-2 focus:ring-bridge/50 focus:border-bridge text-center" placeholder="Code" autofocus>
+      <button type="submit" class="w-full bg-bridge hover:bg-bridge-dark text-white px-4 py-2.5 rounded-md font-medium cursor-pointer transition-colors">
+        <%= gate.cta_label %>
+      </button>
+    <% end %>
   <% end %>
 </div>

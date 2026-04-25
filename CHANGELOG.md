@@ -4,6 +4,26 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.32.0.0] - 2026-04-25
+
+### Added
+- **Per-outlet gates.** Each outlet can declare its own wall via a `gate` method that returns an `Outlets::Gate` config (code, headline, subhead, CTA label) — or nil for "open." A code-bearing gate shows the outlet's logo, a headline, and a textbox; submitting the matching code sets a host-scoped cookie and unlocks the outlet for that browser. A codeless gate is a hard wall with no way past. Cookie scope follows the host (outlets ↔ hosts are 1:1), so unlocking one outlet doesn't unlock another.
+- **Production gate for Root Access.** `root.ycombinator.com` now requires the code `ycombo` for anonymous visitors. Authenticated users bypass.
+- **Staging gate everywhere by default.** `Outlets::Hosted` defaults every outlet to a `staging` gate in `Rails.env.staging?`, so both `garryslist.dev` and `root.ycstage.com` show a wall with code `staging`. No env var or fly secret needed.
+- **`Gated` controller concern** with `enforce_gate` before-action and `gate_open?` view helper.
+- **`GateTestHelper`** with `with_gate` / `without_gate` block helpers (Mocha-backed) so tests can stub outlet gates without touching global config.
+
+### Changed
+- The prelaunch view is now logo + headline + subhead + textbox, with everything driven by the outlet's gate config. The outlet's logo and site name flow through the minimal layout (titles too), so Root Access's gate page identifies as Root Access, not Garry's List.
+
+### Removed
+- **Global `Rails.application.config.prelaunch_mode` flag** (and the per-environment toggles in `config/environments/*.rb`). Replaced by `Outlets::Hosted#gate`.
+- **`ENV["INVITE_CODE"]`** as the source of truth for the prelaunch code. Codes now live on the outlet.
+- **`InviteGate` controller concern.** Replaced by `Gated`. The `:require_invite_or_login` before-action is renamed `:enforce_gate` across all 18 controllers that opted out.
+- **`has_invite?` view helper.** Replaced by `gate_open?` (same semantics: "is the user past the wall").
+- **`CookieNames.invited`.** Gate cookie is now `Gated::COOKIE` (`:gated`).
+- Stale prelaunch documentation in `docs/DEPLOYMENT.md` and `docs/ENVIRONMENT_SETUP.md`.
+
 ## [1.31.5.2] - 2026-04-24
 
 ### Changed

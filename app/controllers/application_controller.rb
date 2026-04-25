@@ -1,12 +1,12 @@
 class ApplicationController < ActionController::Base
   include Pagy::Method
   include Authentication
-  include InviteGate
+  include Gated
 
-  before_action :ensure_device_id  # MUST BE FIRST — before invite gate halts chain
+  before_action :ensure_device_id  # MUST BE FIRST — before gate halts chain
   before_action :set_current_outlet
   before_action :set_mailer_host
-  before_action :require_invite_or_login
+  before_action :enforce_gate
   before_action :capture_external_referrer
 
   # Changes to the importmap will invalidate the etag for HTML responses

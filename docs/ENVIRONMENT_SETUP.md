@@ -35,12 +35,11 @@ bin/deploy-prod                 # Deploy to production (with confirmation)
 
 ### Staging Access Control
 
-Staging is gated by an invite code to prevent public access:
-```bash
-fly secrets set INVITE_CODE=staging --app garryslist-staging
-```
+Staging gates every outlet via `Outlets::Hosted#gate` with the shared code `staging`. No env var or fly secret needed — the gate is configured in code.
 
-With `INVITE_CODE` set, unauthenticated visitors see an "under construction" page. Access the site by visiting `https://garryslist.dev?invite=staging` (sets a cookie), or by logging in.
+Unauthenticated visitors see the prelaunch page (logo + textbox). Submit `staging` at `https://garryslist.dev` (or whichever staging hostname) to set the `:gated` cookie and unlock the outlet for that browser. Authenticated users bypass the gate.
+
+To change the staging code, edit `app/outlets/hosted.rb`. To change a per-outlet production gate (e.g. RootAccess's `ycombo`), edit that outlet's `gate` method.
 
 ### Staging Email Redirect
 

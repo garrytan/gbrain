@@ -6,9 +6,6 @@
 Rails.application.configure do
   # Settings specified here will take precedence over those in config/application.rb.
 
-  # Explicitly disable prelaunch mode for tests (prevents parallel test pollution)
-  config.prelaunch_mode = false
-
   # While tests run files are not watched, reloading is not necessary.
   config.enable_reloading = false
 

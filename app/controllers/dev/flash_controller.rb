@@ -1,5 +1,5 @@
 class Dev::FlashController < ApplicationController
-  skip_before_action :require_invite_or_login
+  skip_before_action :enforce_gate
 
   def index
   end

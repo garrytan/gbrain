@@ -1,6 +1,6 @@
 class StripeWebhooksController < ApplicationController
   skip_before_action :require_authentication
-  skip_before_action :require_invite_or_login
+  skip_before_action :enforce_gate
   skip_forgery_protection
 
   def create

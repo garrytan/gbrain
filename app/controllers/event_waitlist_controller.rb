@@ -1,6 +1,6 @@
 class EventWaitlistController < ApplicationController
   allow_unauthenticated_access
-  skip_before_action :require_invite_or_login
+  skip_before_action :enforce_gate
 
   # GET /waitlist/:token — add user to event waitlist, redirect to homepage with modal
   def show

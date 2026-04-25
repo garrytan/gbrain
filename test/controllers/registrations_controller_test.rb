@@ -1,13 +1,7 @@
 require "test_helper"
 
 class DiscoveredUserSignupTest < ActionDispatch::IntegrationTest
-  setup do
-    Rails.application.config.prelaunch_mode = false
-  end
-
-  teardown do
-    Rails.application.config.prelaunch_mode = false
-  end
+  # No setup needed: Outlets::Hosted#gate is nil in test env by default.
 
   # ─── Discovered user upgrade via password set ─────────────
 
