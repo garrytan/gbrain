@@ -113,17 +113,22 @@ The brain detail page (`/workspace/brains/:id`) streams the container's
 `docker logs -f` output into the Details expander so you don't need a
 separate terminal to watch it boot.
 
-Credentials in dev come from one of two sources, in priority order:
+Credentials live in **`config/credentials/dev.yml.enc`** — same
+encrypted-YAML pattern as staging/prod. Edit with
+`mix credentials.edit ENV=dev`. The decryption key lives at
+`config/credentials/dev.key` (gitignored).
 
-1. **`.env` at the repo root** — loaded automatically by
-   `config/runtime.exs`. Convenient for local iteration and
-   onboarding (no encrypted-file generation needed first). Keys we
-   read: `CLOAK_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`,
-   `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `ANTHROPIC_API_KEY`.
-   `.env` is gitignored.
-2. **`config/credentials/dev.yml.enc`** — used when present, edited
-   via `mix credentials.edit ENV=dev`. The same encrypted-credentials
-   pattern that staging/prod use.
+`.env` at the repo root is loaded by `config/runtime.exs` for
+non-secret runtime overrides only. Typical contents:
+
+```
+PORT=4300                                 # local dev port
+# CREDENTIALS_KEY=dev:<base64key>         # only if you don't have dev.key on disk
+```
+
+Don't put product secrets (Stripe keys, OAuth client secrets,
+Anthropic key, etc.) in `.env` — those go in the encrypted file.
+Putting them in both places is the bug, not the feature.
 
 We deliberately don't short-circuit Stripe in dev: keeping the
 payment UX in our face every time we provision a brain forces us to

@@ -7,12 +7,12 @@ import Config
 # any compile-time configuration in here, as it won't be applied.
 # The block below contains prod specific runtime configuration.
 
-# Load .env in dev so credentials in `.env` (Stripe test keys, Google
-# OAuth, Cloak key, etc.) are available without sourcing the file
-# manually. Each line is `KEY=value`; lines starting with `#` and
-# blank lines are ignored. We never overwrite an existing env var so
-# `STRIPE_SECRET_KEY=… mix phx.server` still wins.
-if config_env() == :dev and File.exists?(".env") do
+# Load `.env` so it can supply env-var-shaped overrides like PORT
+# and (in deployed environments) `CREDENTIALS_KEY`. We don't put
+# product secrets in `.env` — those live in the encrypted credentials
+# file, decrypted by the master key that `.env` (or `dev.key` on disk)
+# carries. Existing env vars always win.
+if File.exists?(".env") do
   ".env"
   |> File.stream!()
   |> Enum.each(fn line ->
@@ -83,23 +83,6 @@ creds =
 
     File.exists?(GStack.Credentials.enc_path(credentials_file)) ->
       GStack.Credentials.load(credentials_file)
-
-    config_env() == :dev ->
-      # Dev fallback: synthesize the creds map from env vars (loaded
-      # from .env above). Lets new contributors run the app without
-      # generating an encrypted file first.
-      %{
-        "cloak_key" => System.get_env("CLOAK_KEY", ""),
-        "anthropic_api_key" => System.get_env("ANTHROPIC_API_KEY", ""),
-        "stripe" => %{
-          "secret_key" => System.get_env("STRIPE_SECRET_KEY", ""),
-          "publishable_key" => System.get_env("STRIPE_PUBLISHABLE_KEY", "")
-        },
-        "google_oauth" => %{
-          "client_id" => System.get_env("GOOGLE_CLIENT_ID", ""),
-          "client_secret" => System.get_env("GOOGLE_CLIENT_SECRET", "")
-        }
-      }
 
     true ->
       %{}
