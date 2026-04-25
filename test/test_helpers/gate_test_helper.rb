@@ -11,10 +11,16 @@
 #   without_gate { ... }                                        # explicit "no gate"
 module GateTestHelper
   def with_gate(outlet = Outlets::GarrysList, code: "test", **opts)
-    outlet.stub(:gate, Outlets::Gate.new(code: code, **opts)) { yield }
+    outlet.stubs(:gate).returns(Outlets::Gate.new(code: code, **opts))
+    yield
+  ensure
+    outlet.unstub(:gate)
   end
 
   def without_gate(outlet = Outlets::GarrysList)
-    outlet.stub(:gate, nil) { yield }
+    outlet.stubs(:gate).returns(nil)
+    yield
+  ensure
+    outlet.unstub(:gate)
   end
 end
