@@ -155,6 +155,7 @@ defmodule GStack.Brains do
              endpoint: endpoint
            }) do
       log(brain, "Brain is running")
+      _ = GStack.Brains.LogStreamer.start(brain)
       {:ok, machine}
     else
       {:error, reason} = err ->
