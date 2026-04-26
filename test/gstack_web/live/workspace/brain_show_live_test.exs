@@ -16,7 +16,6 @@ defmodule GStackWeb.Workspace.BrainShowLiveTest do
     {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}")
     assert html =~ "Brad&#39;s brain"
     assert html =~ "Acme Inc"
-    assert html =~ "Talk to your brain"
   end
 
   test "shows 'Not yet provisioned' when no machine exists", %{conn: conn} do

@@ -1,30 +1,25 @@
 defmodule GStackWeb.Workspace.BrainShowLive do
   @moduledoc """
-  Brain detail — see your brain, watch it provision, talk to it.
+  Brain detail — see your brain, watch it provision, chat with it.
 
   Live signal sources, in order of preference:
 
-    1. **PubSub events** broadcast by `Brains.provision/1` — step logs
-       and status transitions arrive in near-real-time.
+    1. **PubSub events** broadcast on the brain's topic — step logs,
+       status transitions, and chat messages arrive in near-real-time.
     2. **2-second poll fallback** — re-reads the brain row so the page
-       converges even when broadcasts are missed (cluster boundaries,
-       process crashes, etc.).
+       converges even when broadcasts miss (cluster boundaries, process
+       crashes, etc.).
 
-  Three interactive surfaces:
-
-    * **Inline rename** — fix the brain's name without leaving the page.
-    * **Exec form** — when the brain is `:running`, type a command and
-      `Brains.exec/2` runs it inside the runtime container. The V1
-      "talk to your brain" surface; chat builds on this primitive.
-    * **Setup details expander** — `<details>` element shows the
-      streaming step log. Useful while we build; useful for users who
-      want to see what's happening under the hood.
+  Chat is **multi-player**: any org member viewing this brain sees
+  every message in the same thread. User messages carry the sender's
+  name; brain replies are attributed to the brain itself.
   """
 
   use GStackWeb, :live_view
 
   alias GStack.{Brains, Orgs}
   alias GStack.Brains.Brain
+  alias GStack.OpenClaw.Message, as: OpenClawMessage
   alias GStackWeb.Workspace.Layout
 
   @poll_ms 2_000
@@ -70,6 +65,7 @@ defmodule GStackWeb.Workspace.BrainShowLive do
             end
 
             brain = Brains.with_runtime(brain)
+            messages = Brains.list_messages(brain)
 
             {:ok,
              socket
@@ -80,9 +76,9 @@ defmodule GStackWeb.Workspace.BrainShowLive do
              |> assign(:status, machine_status(brain))
              |> assign(:provision_job, Brains.last_provision_job(brain))
              |> assign(:rename_form, to_form(%{"name" => brain.name}, as: :brain))
-             |> assign(:exec_form, to_form(%{"command" => ""}, as: :exec))
-             |> assign(:exec_output, nil)
-             |> assign(:exec_error, nil)
+             |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
+             |> assign(:messages, messages)
+             |> assign(:awaiting_reply?, false)
              |> assign(:log, [])}
         end
     end
@@ -121,6 +117,21 @@ defmodule GStackWeb.Workspace.BrainShowLive do
   @impl true
   def handle_info({:brain_event, :status, status}, socket) do
     {:noreply, assign(socket, :status, status)}
+  end
+
+  @impl true
+  def handle_info({:brain_event, :message, msg}, socket) do
+    msg = ensure_user_loaded(msg)
+
+    socket =
+      socket
+      |> update(:messages, fn msgs -> msgs ++ [msg] end)
+      |> assign(:awaiting_reply?, msg.role != :assistant and socket.assigns.awaiting_reply?)
+      |> then(fn s ->
+        if msg.role == :assistant, do: assign(s, :awaiting_reply?, false), else: s
+      end)
+
+    {:noreply, socket}
   end
 
   @impl true
@@ -174,31 +185,22 @@ defmodule GStackWeb.Workspace.BrainShowLive do
   end
 
   @impl true
-  def handle_event("exec", %{"exec" => %{"command" => raw}}, socket) do
-    cmd = raw |> String.trim() |> String.split(~r/\s+/, trim: true)
+  def handle_event("send", %{"chat" => %{"content" => content}}, socket) do
+    case Brains.send_message(socket.assigns.brain, socket.assigns.user, content) do
+      {:ok, _msg} ->
+        {:noreply,
+         socket
+         |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
+         |> assign(:awaiting_reply?, true)}
 
-    case cmd do
-      [] ->
-        {:noreply, assign(socket, :exec_error, "Type a command first.")}
+      {:error, :empty} ->
+        {:noreply, socket}
 
-      tokens ->
-        case Brains.exec(socket.assigns.brain, tokens) do
-          {:ok, output} ->
-            {:noreply,
-             socket
-             |> assign(:exec_output, output)
-             |> assign(:exec_error, nil)
-             |> assign(:exec_form, to_form(%{"command" => ""}, as: :exec))}
+      {:error, :no_machine} ->
+        {:noreply, put_flash(socket, :error, "Brain isn't running yet.")}
 
-          {:error, :no_machine} ->
-            {:noreply, assign(socket, :exec_error, "Brain isn't running yet.")}
-
-          {:error, reason} ->
-            {:noreply,
-             socket
-             |> assign(:exec_output, nil)
-             |> assign(:exec_error, format_error(reason))}
-        end
+      {:error, _changeset} ->
+        {:noreply, put_flash(socket, :error, "Couldn't send.")}
     end
   end
 
@@ -215,6 +217,13 @@ defmodule GStackWeb.Workspace.BrainShowLive do
 
     assign(socket, :log, log)
   end
+
+  defp ensure_user_loaded(
+         %OpenClawMessage{role: :user, user: %Ecto.Association.NotLoaded{}} = msg
+       ),
+       do: GStack.Repo.preload(msg, :user)
+
+  defp ensure_user_loaded(msg), do: msg
 
   defp machine_status(%Brain{machine: nil}), do: :no_machine
   defp machine_status(%Brain{machine: m}), do: m.status
@@ -235,18 +244,13 @@ defmodule GStackWeb.Workspace.BrainShowLive do
   defp status_dot_class(:destroyed), do: "bg-error"
   defp status_dot_class(:no_machine), do: "bg-base-content/30"
 
-  defp status_helper(:no_machine),
-    do: "Machine record hasn't been created yet."
+  defp message_author(%OpenClawMessage{role: :assistant}, brain), do: brain.name
 
-  defp status_helper(:pending), do: "Queued for provisioning. Watch the details below."
-  defp status_helper(:provisioning), do: "Spinning up. Watch the details below."
-  defp status_helper(:running), do: "Healthy. Send it a command."
-  defp status_helper(:degraded), do: "Runtime isn't healthy."
-  defp status_helper(:stopped), do: "Runtime is stopped."
-  defp status_helper(:destroyed), do: "Runtime was destroyed."
+  defp message_author(%OpenClawMessage{user: %{name: name}}, _brain) when is_binary(name),
+    do: name
 
-  defp format_error(reason) when is_binary(reason), do: reason
-  defp format_error(reason), do: inspect(reason)
+  defp message_author(%OpenClawMessage{user: %{email: email}}, _brain), do: email
+  defp message_author(_, _brain), do: "Someone"
 
   defp format_time(%DateTime{} = dt),
     do: dt |> DateTime.to_time() |> Time.truncate(:second) |> Time.to_iso8601()
@@ -323,21 +327,19 @@ defmodule GStackWeb.Workspace.BrainShowLive do
         <div class="mt-4 flex items-center gap-3">
           <span class={"inline-block w-2.5 h-2.5 rounded-full " <> status_dot_class(@status)}></span>
           <span class="display text-sm">{status_label(@status)}</span>
-          <span class="text-xs text-base-content/50">— {status_helper(@status)}</span>
         </div>
 
-        <details class="mt-4 group">
+        <details
+          :if={@status != :running or @log != []}
+          class="mt-4 group"
+        >
           <summary class="cursor-pointer text-xs text-base-content/50 hover:text-base-content/80 select-none">
-            <span class="group-open:hidden">▸ Details</span>
-            <span class="hidden group-open:inline">▾ Details</span>
+            <span class="group-open:hidden">▸ Setup details</span>
+            <span class="hidden group-open:inline">▾ Setup details</span>
             <span class="ml-2 opacity-50">{length(@log)} events</span>
           </summary>
-          <div
-            :if={@log == []}
-            class="mt-2 px-3 py-2 text-xs text-base-content/50 italic"
-          >
-            No events yet. Provisioning steps and status transitions will
-            stream here.
+          <div :if={@log == []} class="mt-2 px-3 py-2 text-xs text-base-content/50 italic">
+            Provisioning steps and status transitions stream here.
           </div>
           <ol
             :if={@log != []}
@@ -375,47 +377,66 @@ defmodule GStackWeb.Workspace.BrainShowLive do
           </p>
         </section>
 
-        <section class="mt-10 rounded-lg border border-base-content/10 p-6">
-          <h2 class="display text-xl">Talk to your brain</h2>
-
+        <section class="mt-10">
           <%= if @status == :running do %>
-            <.form for={@exec_form} phx-submit="exec" class="mt-4">
-              <label class="block">
-                <span class="text-xs opacity-60">Command</span>
-                <input
-                  type="text"
-                  name="exec[command]"
-                  value={Phoenix.HTML.Form.input_value(@exec_form, :command)}
-                  placeholder="e.g. gbrain doctor"
-                  autocomplete="off"
-                  class="mt-1 w-full px-3 py-2 bg-base-200/50 rounded font-mono text-sm border border-base-content/10 focus:border-base-content/40 focus:outline-none"
-                />
-              </label>
-              <button type="submit" class="mt-3 btn btn-primary btn-sm rounded-full px-4">
-                Run
+            <ul
+              :if={@messages != []}
+              id="chat-thread"
+              class="space-y-5 mb-6"
+              phx-update="replace"
+            >
+              <li :for={msg <- @messages} class="flex gap-3">
+                <div class={
+                  "shrink-0 w-8 h-8 rounded-full flex items-center justify-center text-xs " <>
+                    if msg.role == :assistant, do: "bg-primary/15 text-primary",
+                    else: "bg-base-200 text-base-content/70"
+                }>
+                  {String.first(message_author(msg, @brain))}
+                </div>
+                <div class="flex-1 min-w-0">
+                  <p class="text-xs text-base-content/60">
+                    <span class="display">{message_author(msg, @brain)}</span>
+                    <span class="ml-2 opacity-50">{format_time(msg.inserted_at)}</span>
+                  </p>
+                  <p class="mt-1 whitespace-pre-wrap break-words">{msg.content}</p>
+                </div>
+              </li>
+            </ul>
+
+            <div :if={@messages == []} class="mb-6 text-center text-base-content/50 py-10">
+              No messages yet. Say something to your brain.
+            </div>
+
+            <div :if={@awaiting_reply?} class="text-xs text-base-content/50 italic mb-3">
+              {@brain.name} is thinking…
+            </div>
+
+            <.form for={@chat_form} phx-submit="send" class="flex gap-2">
+              <input
+                type="text"
+                name="chat[content]"
+                value={Phoenix.HTML.Form.input_value(@chat_form, :content)}
+                placeholder="Send a message…"
+                autocomplete="off"
+                autofocus
+                class="flex-1 px-4 py-3 rounded-full border border-base-content/15 focus:border-base-content/50 focus:outline-none"
+              />
+              <button type="submit" class="btn btn-primary rounded-full px-5">
+                Send
               </button>
             </.form>
-
-            <pre
-              :if={@exec_output}
-              class="mt-4 p-4 bg-base-200/50 rounded text-xs font-mono overflow-x-auto whitespace-pre-wrap"
-            >{@exec_output}</pre>
-            <p :if={@exec_error} class="mt-3 text-sm text-error">{@exec_error}</p>
-            <p :if={!@exec_output and !@exec_error} class="mt-4 text-xs opacity-50">
-              Output appears here. Real chat builds on this exec primitive.
-            </p>
           <% else %>
-            <p class="mt-2 text-sm text-base-content/60">
-              {status_helper(@status)} The exec form unlocks once the brain is running.
-            </p>
+            <div class="rounded-lg border border-base-content/10 p-8 text-center">
+              <p class="text-base-content/70">Your brain isn't ready yet.</p>
+              <p class="mt-1 text-sm text-base-content/50">
+                Chat opens up as soon as the brain is running.
+              </p>
+            </div>
           <% end %>
         </section>
 
         <section class="mt-10 flex items-center gap-4 text-sm">
-          <.link
-            navigate={~p"/workspace"}
-            class="opacity-60 hover:opacity-100"
-          >
+          <.link navigate={~p"/workspace"} class="opacity-60 hover:opacity-100">
             ← Your brains
           </.link>
 

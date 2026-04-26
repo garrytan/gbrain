@@ -18,6 +18,8 @@ defmodule GStack.Brains do
   alias GStack.Orgs.Org
   alias GStack.Infra.MachineAdapter
 
+  @pubsub GStack.PubSub
+
   # ── Brains ──────────────────────────────────────────────────────
 
   @spec create(Org.t(), map()) :: {:ok, Brain.t()} | {:error, Ecto.Changeset.t()}
@@ -116,35 +118,13 @@ defmodule GStack.Brains do
     |> Repo.update()
   end
 
-  @doc """
-  Exec a command against the brain's running machine via the adapter.
-  Returns the combined stdout/stderr output, or an error if the brain
-  has no machine yet.
-  """
-  @spec exec(Brain.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
-  def exec(%Brain{} = brain, cmd) when is_list(cmd) do
-    case external_machine_id(brain) do
-      nil ->
-        {:error, :no_machine}
+  # ── Chat ────────────────────────────────────────────────────────
+  # Persistence + agent transport live in `GStack.OpenClaw` so the
+  # per-agent rule holds. Brains exposes thin delegates so the LiveView
+  # has one context to import.
 
-      external_id ->
-        MachineAdapter.adapter().exec(external_id, cmd)
-    end
-  end
-
-  defp external_machine_id(%Brain{} = brain) do
-    case current_machine(brain) do
-      nil ->
-        nil
-
-      %Machine{adapter: :docker} ->
-        adapter_name(brain)
-
-      %Machine{adapter: :fly} = machine ->
-        machine = Repo.preload(machine, :fly_detail)
-        machine.fly_detail && machine.fly_detail.fly_machine_id
-    end
-  end
+  defdelegate send_message(brain, user, content), to: GStack.OpenClaw
+  def list_messages(brain, opts \\ []), do: GStack.OpenClaw.list_messages(brain, opts)
 
   @doc """
   Provision a brain by creating a Machine via the configured adapter,
@@ -174,6 +154,7 @@ defmodule GStack.Brains do
          {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
            adapter.create_machine(name, env: build_env(brain)),
          _ <- log(brain, "Machine started (#{machine_external_id})"),
+         {:ok, machine} <- store_external_id(machine, machine_external_id),
          {:ok, machine} <- mark_status(machine, :running, %{last_healthy_at: now()}),
          _ <- broadcast_status(brain, :running),
          :ok <-
@@ -200,8 +181,6 @@ defmodule GStack.Brains do
   defp format_reason(reason), do: inspect(reason)
 
   # ── PubSub: per-brain event stream ──────────────────────────────
-
-  @pubsub GStack.PubSub
 
   @doc "Topic string for a brain's event stream."
   @spec topic(Brain.t() | integer()) :: String.t()
@@ -325,6 +304,14 @@ defmodule GStack.Brains do
     |> Machine.transition_changeset(status, attrs)
     |> Repo.update()
   end
+
+  defp store_external_id(%Machine{} = machine, external_id) when is_binary(external_id) do
+    machine
+    |> Machine.external_id_changeset(external_id)
+    |> Repo.update()
+  end
+
+  defp store_external_id(machine, _), do: {:ok, machine}
 
   defp upsert_adapter_details(%Machine{id: machine_id}, :fly, %{
          machine_external_id: external_id,

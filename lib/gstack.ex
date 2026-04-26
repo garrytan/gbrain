@@ -21,6 +21,8 @@ defmodule GStack do
       Content,
       Credentials,
       Customers,
+      OpenClaw,
+      OpenClaw.Message,
       Orgs,
       Orgs.Org,
       Orgs.Membership,

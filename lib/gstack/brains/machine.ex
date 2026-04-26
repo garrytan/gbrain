@@ -10,6 +10,7 @@ defmodule GStack.Brains.Machine do
   schema "machines" do
     field :adapter, Ecto.Enum, values: @adapters
     field :status, Ecto.Enum, values: @statuses, default: :pending
+    field :external_id, :string
     field :last_healthy_at, :utc_datetime_usec
 
     belongs_to :brain, GStack.Brains.Brain
@@ -23,12 +24,17 @@ defmodule GStack.Brains.Machine do
 
   def create_changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:brain_id, :adapter, :status])
+    |> cast(attrs, [:brain_id, :adapter, :status, :external_id])
     |> validate_required([:brain_id, :adapter])
     |> validate_inclusion(:adapter, @adapters)
     |> validate_inclusion(:status, @statuses)
     |> unique_constraint(:brain_id)
     |> foreign_key_constraint(:brain_id)
+  end
+
+  def external_id_changeset(%__MODULE__{} = machine, external_id) do
+    machine
+    |> cast(%{external_id: external_id}, [:external_id])
   end
 
   @allowed_transitions %{
