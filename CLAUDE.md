@@ -89,18 +89,28 @@ priv/
 ## Quick start
 
 ```bash
-mix setup                   # deps + DB + assets + builds gbrain-runtime:dev image
-iex -S mix phx.server       # http://localhost:4300 + an IEx console attached
+mix setup            # deps + DB + assets + builds gbrain-runtime:dev image
+mix gbrain.server    # http://localhost:4300, IEx attached, sname: gstack-dev
 ```
 
-Run the dev server with `iex -S mix phx.server` (not bare `mix phx.server`)
-so you have a live console for inspecting state when things go sideways.
-`Procfile.dev` is wired the same way for `foreman`/`overmind`. From IEx:
+`mix gbrain.server` runs `iex -S mix phx.server` under the hood with a
+named node (`gstack-dev`) so a second terminal can attach without
+re-launching anything.
+
+To debug the running server from another terminal:
+
+```bash
+mix gbrain.console   # remsh into gstack-dev — same BEAM as the web app
+```
+
+From the console:
 
 ```elixir
-GStack.Brains.get(2) |> GStack.Brains.with_runtime()
+brain = GStack.Brains.get(2) |> GStack.Brains.with_runtime()
 GStack.Brains.last_provision_job(brain)   # last Oban worker run + errors
 ```
+
+`Procfile.dev` runs `mix gbrain.server` for `foreman` / `overmind`.
 
 `mix setup` includes `mix gstack.runtime.build`, which Docker-builds
 the brain runtime image as `gbrain-runtime:dev` — that's the tag the

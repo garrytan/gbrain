@@ -1,1 +1,1 @@
-web: iex --sname gstack-dev --cookie gstack-dev -S mix phx.server
+web: mix gbrain.server
