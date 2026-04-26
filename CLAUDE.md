@@ -89,8 +89,17 @@ priv/
 ## Quick start
 
 ```bash
-mix setup        # deps + DB + assets + builds gbrain-runtime:dev image
-mix phx.server   # http://localhost:4300
+mix setup                   # deps + DB + assets + builds gbrain-runtime:dev image
+iex -S mix phx.server       # http://localhost:4300 + an IEx console attached
+```
+
+Run the dev server with `iex -S mix phx.server` (not bare `mix phx.server`)
+so you have a live console for inspecting state when things go sideways.
+`Procfile.dev` is wired the same way for `foreman`/`overmind`. From IEx:
+
+```elixir
+GStack.Brains.get(2) |> GStack.Brains.with_runtime()
+GStack.Brains.last_provision_job(brain)   # last Oban worker run + errors
 ```
 
 `mix setup` includes `mix gstack.runtime.build`, which Docker-builds

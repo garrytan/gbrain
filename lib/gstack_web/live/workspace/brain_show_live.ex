@@ -78,6 +78,7 @@ defmodule GStackWeb.Workspace.BrainShowLive do
              |> assign(:org, org)
              |> assign(:brain, brain)
              |> assign(:status, machine_status(brain))
+             |> assign(:provision_job, Brains.last_provision_job(brain))
              |> assign(:rename_form, to_form(%{"name" => brain.name}, as: :brain))
              |> assign(:exec_form, to_form(%{"command" => ""}, as: :exec))
              |> assign(:exec_output, nil)
@@ -107,7 +108,8 @@ defmodule GStackWeb.Workspace.BrainShowLive do
         {:noreply,
          socket
          |> assign(:brain, brain)
-         |> assign(:status, status)}
+         |> assign(:status, status)
+         |> assign(:provision_job, Brains.last_provision_job(brain))}
     end
   end
 
@@ -131,6 +133,7 @@ defmodule GStackWeb.Workspace.BrainShowLive do
          socket
          |> assign(:brain, brain)
          |> assign(:status, machine_status(brain))
+         |> assign(:provision_job, Brains.last_provision_job(brain))
          |> put_flash(:info, "Reprovisioning. Watch the details panel.")}
 
       {:error, reason} ->
@@ -248,6 +251,47 @@ defmodule GStackWeb.Workspace.BrainShowLive do
   defp format_time(%DateTime{} = dt),
     do: dt |> DateTime.to_time() |> Time.truncate(:second) |> Time.to_iso8601()
 
+  # ── Worker-error display helpers ────────────────────────────────
+
+  defp last_worker_error(nil), do: nil
+  defp last_worker_error(%{errors: []}), do: nil
+  defp last_worker_error(%{errors: nil}), do: nil
+
+  defp last_worker_error(%{errors: errors}) when is_list(errors) do
+    errors
+    |> List.last()
+    |> case do
+      %{"error" => err} -> err
+      _ -> nil
+    end
+  end
+
+  defp worker_failed?(nil), do: false
+  defp worker_failed?(%{state: state}) when state in ["discarded", "retryable"], do: true
+  defp worker_failed?(_), do: false
+
+  defp diagnose(error_string) when is_binary(error_string) do
+    cond do
+      String.contains?(error_string, "docker.sock") and
+          String.contains?(error_string, "no such file") ->
+        "Docker daemon isn't reachable. If you use Colima, run `colima start`. " <>
+          "If you use Docker Desktop, start it. Then click Reprovision."
+
+      String.contains?(error_string, "Cannot connect to the Docker daemon") ->
+        "Docker daemon isn't running. Start it and click Reprovision."
+
+      String.contains?(error_string, "Unable to find image") or
+          String.contains?(error_string, "manifest unknown") ->
+        "Runtime image gbrain-runtime:dev isn't built. Run `mix gstack.runtime.build` " <>
+          "and click Reprovision."
+
+      true ->
+        nil
+    end
+  end
+
+  defp diagnose(_), do: nil
+
   # ── Render ──────────────────────────────────────────────────────
 
   @impl true
@@ -305,6 +349,31 @@ defmodule GStackWeb.Workspace.BrainShowLive do
             </li>
           </ol>
         </details>
+
+        <section
+          :if={worker_failed?(@provision_job)}
+          class="mt-6 rounded-lg border border-error/40 bg-error/5 p-5"
+        >
+          <p class="text-sm font-semibold text-error">Provisioning failed</p>
+
+          <p
+            :if={diagnose(last_worker_error(@provision_job))}
+            class="mt-2 text-sm text-base-content/80"
+          >
+            {diagnose(last_worker_error(@provision_job))}
+          </p>
+
+          <details class="mt-3">
+            <summary class="cursor-pointer text-xs text-base-content/50 hover:text-base-content/80">
+              Full worker error (attempt {@provision_job.attempt} / {@provision_job.max_attempts})
+            </summary>
+            <pre class="mt-2 p-3 bg-base-200/50 rounded text-xs font-mono overflow-x-auto whitespace-pre-wrap">{last_worker_error(@provision_job)}</pre>
+          </details>
+
+          <p class="mt-3 text-xs text-base-content/60">
+            Use the Reprovision button below after fixing the underlying issue.
+          </p>
+        </section>
 
         <section class="mt-10 rounded-lg border border-base-content/10 p-6">
           <h2 class="display text-xl">Talk to your brain</h2>

@@ -79,6 +79,34 @@ defmodule GStack.Brains do
   def current_machine(%Brain{id: brain_id}), do: Repo.get_by(Machine, brain_id: brain_id)
 
   @doc """
+  Most recent ProvisionBrain Oban job for a brain, with its state +
+  errors. Used by the brain detail page to surface why provisioning
+  failed without the user having to dig into the database.
+
+  Returns nil if no jobs exist.
+  """
+  @spec last_provision_job(Brain.t()) :: map() | nil
+  def last_provision_job(%Brain{id: brain_id}) do
+    from(j in Oban.Job,
+      where: j.worker == "GStack.Workers.ProvisionBrain",
+      where: fragment("(?->>'brain_id')::int = ?", j.args, ^brain_id),
+      order_by: [desc: j.id],
+      limit: 1,
+      select: %{
+        id: j.id,
+        state: j.state,
+        attempt: j.attempt,
+        max_attempts: j.max_attempts,
+        errors: j.errors,
+        scheduled_at: j.scheduled_at,
+        completed_at: j.completed_at,
+        discarded_at: j.discarded_at
+      }
+    )
+    |> Repo.one()
+  end
+
+  @doc """
   Update mutable fields on a brain (currently just `name`).
   """
   @spec update(Brain.t(), map()) :: {:ok, Brain.t()} | {:error, Ecto.Changeset.t()}
