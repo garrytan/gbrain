@@ -103,6 +103,10 @@ defmodule GStackWeb.Workspace.BrainShowLiveTest do
       assert html =~ "Hello brain"
       assert html =~ "Brad"
 
+      # Animated thinking bubble appears while we wait for the reply.
+      assert html =~ "thinking…"
+      assert html =~ "animate-bounce"
+
       assert %Message{user_id: uid} =
                Repo.get_by(Message, brain_id: brain.id, role: :user, content: "Hello brain")
 

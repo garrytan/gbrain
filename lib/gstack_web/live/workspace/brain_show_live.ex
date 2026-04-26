@@ -411,8 +411,33 @@ defmodule GStackWeb.Workspace.BrainShowLive do
               No messages yet. Say something to your brain.
             </div>
 
-            <div :if={@awaiting_reply?} class="text-xs text-base-content/50 italic mb-3">
-              {@brain.name} is thinking…
+            <div :if={@awaiting_reply?} class="flex gap-3 mb-6" aria-live="polite">
+              <div class="shrink-0 w-8 h-8 rounded-full bg-primary/15 text-primary flex items-center justify-center text-xs">
+                {String.first(@brain.name)}
+              </div>
+              <div class="flex-1 min-w-0">
+                <p class="text-xs text-base-content/60">
+                  <span class="display">{@brain.name}</span>
+                  <span class="ml-2 opacity-50">thinking…</span>
+                </p>
+                <div class="mt-1 inline-flex items-center gap-1.5 px-4 py-3 rounded-2xl bg-primary/10">
+                  <span
+                    class="w-1.5 h-1.5 rounded-full bg-primary/70 animate-bounce"
+                    style="animation-delay: 0ms"
+                  >
+                  </span>
+                  <span
+                    class="w-1.5 h-1.5 rounded-full bg-primary/70 animate-bounce"
+                    style="animation-delay: 150ms"
+                  >
+                  </span>
+                  <span
+                    class="w-1.5 h-1.5 rounded-full bg-primary/70 animate-bounce"
+                    style="animation-delay: 300ms"
+                  >
+                  </span>
+                </div>
+              </div>
             </div>
 
             <.form for={@chat_form} phx-submit="send" class="flex gap-2">
