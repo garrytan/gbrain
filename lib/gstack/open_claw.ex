@@ -152,9 +152,13 @@ defmodule GStack.OpenClaw do
   defp ask_assistant_async(%Brain{} = brain, prompt) do
     Task.Supervisor.start_child(GStack.ChatTaskSupervisor, fn ->
       reply =
-        case chat(brain, prompt) do
-          {:ok, output} -> output
-          {:error, reason} -> "(brain didn't reply: #{inspect(reason)})"
+        try do
+          case chat(brain, prompt) do
+            {:ok, output} -> output
+            {:error, reason} -> "(brain didn't reply: #{inspect(reason)})"
+          end
+        rescue
+          e -> "(brain crashed: #{Exception.message(e)})"
         end
 
       case create_assistant_message(brain, reply) do

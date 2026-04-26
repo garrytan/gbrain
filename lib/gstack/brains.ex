@@ -347,7 +347,15 @@ defmodule GStack.Brains do
   defp upsert_adapter_details(%Machine{}, :docker, _), do: :ok
 
   defp build_env(%Brain{} = brain) do
-    [{"BRAIN_ID", Integer.to_string(brain.id)}]
+    base = [{"BRAIN_ID", Integer.to_string(brain.id)}]
+
+    # Forward the mothership's Anthropic key so the in-container entrypoint
+    # can write openclaw's auth-profiles.json. Without this every chat fails
+    # with "No API key found for provider anthropic".
+    case System.get_env("ANTHROPIC_API_KEY") do
+      key when is_binary(key) and key != "" -> base ++ [{"ANTHROPIC_API_KEY", key}]
+      _ -> base
+    end
   end
 
   defp machine_external_ids(%Machine{adapter: :fly, fly_detail: %MachineFlyDetail{} = detail}, _),

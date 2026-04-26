@@ -125,8 +125,7 @@ defmodule GStackWeb.Workspace.BrainShowLive do
 
     socket =
       socket
-      |> update(:messages, fn msgs -> msgs ++ [msg] end)
-      |> assign(:awaiting_reply?, msg.role != :assistant and socket.assigns.awaiting_reply?)
+      |> update(:messages, fn msgs -> append_unique(msgs, msg) end)
       |> then(fn s ->
         if msg.role == :assistant, do: assign(s, :awaiting_reply?, false), else: s
       end)
@@ -187,9 +186,10 @@ defmodule GStackWeb.Workspace.BrainShowLive do
   @impl true
   def handle_event("send", %{"chat" => %{"content" => content}}, socket) do
     case Brains.send_message(socket.assigns.brain, socket.assigns.user, content) do
-      {:ok, _msg} ->
+      {:ok, msg} ->
         {:noreply,
          socket
+         |> update(:messages, fn msgs -> append_unique(msgs, msg) end)
          |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
          |> assign(:awaiting_reply?, true)}
 
@@ -224,6 +224,10 @@ defmodule GStackWeb.Workspace.BrainShowLive do
        do: GStack.Repo.preload(msg, :user)
 
   defp ensure_user_loaded(msg), do: msg
+
+  defp append_unique(msgs, %OpenClawMessage{id: id} = msg) do
+    if Enum.any?(msgs, &(&1.id == id)), do: msgs, else: msgs ++ [msg]
+  end
 
   defp machine_status(%Brain{machine: nil}), do: :no_machine
   defp machine_status(%Brain{machine: m}), do: m.status
