@@ -132,6 +132,15 @@ class StaleRunCleanupService
       xpost_attrs[:post_id] = post.id if post && xpost.post_id != post.id
       xpost.update!(xpost_attrs)
 
+      # Mirror the recovery onto every XPostIngestion row that owns this
+      # XPost, so per-newsroom pipeline state stays aligned with the legacy
+      # XPost columns. Missing rows are tolerated (older XPosts pre-Schema D).
+      xpost.ingestions.where(processing_step: XPost::STUCK_PROCESSING_STEPS).find_each do |ingestion|
+        ingestion_attrs = xpost_attrs.dup
+        ingestion_attrs[:post_id] = post.id if post && ingestion.post_id != post.id
+        ingestion.update!(ingestion_attrs)
+      end
+
       # Handle the linked post's state
       if post
         if Post::STUCK_GENERATION_STATUSES.include?(post.generation_status) && post.async_job_started_at.nil?

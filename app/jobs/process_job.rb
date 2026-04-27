@@ -72,6 +72,14 @@ class ProcessJob < ApplicationJob
     @current_pass = 0
     @current_batch = 0
 
+    # Per-newsroom pipeline state lives on XPostIngestion. The newsroom is
+    # passed by the caller (X ingestion fan-out from Commit 9 lands the
+    # explicit kwarg); for now derive from the x_account's first newsroom
+    # and fall back to GL. Legacy XPost columns are kept dual-written for
+    # admin-view back-compat until a follow-up cleanup commit drops them.
+    @newsroom = resolve_newsroom_for_processing(options)
+    @ingestion = XPostIngestion.find_or_create_by!(x_post: @xpost, newsroom: @newsroom)
+
     # Start tracking this job run
     start_processing_run!(target: @xpost)
 
@@ -135,7 +143,7 @@ class ProcessJob < ApplicationJob
     # (the same failure that may have caused the original error), fall back to
     # update_columns (skips validations) or swallow the error entirely.
     begin
-      @xpost&.update!(
+      update_pipeline_state!(
         processing_step: :failed,
         processing_error: "#{e.class}: #{e.message}".truncate(1000),
         processing_attempted_at: Time.current
@@ -145,6 +153,10 @@ class ProcessJob < ApplicationJob
         @xpost&.update_columns(
           processing_step: "failed",
           processing_error: "#{e.class}: #{e.message} (DB error during cleanup: #{update_error.class})".truncate(1000)
+        )
+        @ingestion&.update_columns(
+          processing_step: "failed",
+          processing_error: "#{e.class}: #{e.message}".truncate(1000)
         )
       rescue => columns_error
         Rails.logger.error "[ProcessJob] All cleanup paths failed for XPost##{@xpost&.id}: " \
@@ -207,19 +219,25 @@ class ProcessJob < ApplicationJob
     return if @xpost.content_source_id.present?  # Already ingested
     return if should_stop?  # GracefulShutdown
 
-    @xpost.update!(processing_step: :ingesting, processing_attempted_at: Time.current)
+    update_pipeline_state!(processing_step: :ingesting, processing_attempted_at: Time.current)
 
     x_account = @xpost.x_account || XAccount.find_by(username: "garrytan")
-    service = ThreadIngestionService.new(x_account, verbose: @verbose, processing_run: @processing_run)
+    service = ThreadIngestionService.new(
+      x_account,
+      verbose: @verbose,
+      processing_run: @processing_run,
+      newsroom: @newsroom
+    )
     service.ingest_tweet_with_context(@xpost.raw_api_response)
 
     # Link XPost to created records
     source = service.processed_tweets[@xpost.tweet_id]
-    @xpost.update!(
+    update_pipeline_state!(
       content_source: source,
       content_bundle: service.created_bundle,
       processing_step: :ingested
     )
+    @ingestion.update!(bundle_created_at: Time.current) if service.created_bundle
 
     ilog "Ingested: ContentSource##{source&.id}, ContentBundle##{service.created_bundle&.id}"
   end
@@ -231,7 +249,7 @@ class ProcessJob < ApplicationJob
     bundle = @xpost.content_bundle
     return unless bundle
 
-    @xpost.update!(processing_step: :parallel_io)
+    update_pipeline_state!(processing_step: :parallel_io)
 
     # Use shared parallel processing from ParallelContentProcessor module
     run_parallel_io(bundle: bundle, overall_timeout: OVERALL_TIMEOUT)
@@ -245,18 +263,18 @@ class ProcessJob < ApplicationJob
     return unless bundle
     return if should_stop?  # GracefulShutdown
 
-    @xpost.update!(processing_step: :checking_completeness)
+    update_pipeline_state!(processing_step: :checking_completeness)
 
     result = bundle.check_completeness!
 
     if result[:complete]
-      @xpost.update!(processing_step: :bundle_ready)
+      update_pipeline_state!(processing_step: :bundle_ready)
       ilog "Bundle complete"
     else
       all_permanent = result[:issues].all? { |i| i.include?("permanently failed") }
       if all_permanent
         # All failures permanent - proceed anyway (best effort)
-        @xpost.update!(processing_step: :bundle_ready)
+        update_pipeline_state!(processing_step: :bundle_ready)
         ilog "Bundle has permanent failures, proceeding anyway", level: :warn,
              metadata: { issues: result[:issues] }
       else
@@ -300,7 +318,7 @@ class ProcessJob < ApplicationJob
 
     case result.action
     when :merged
-      @xpost.update!(processing_step: :merged)
+      update_pipeline_state!(processing_step: :merged)
       ilog "Dedup: merged into ContentBundle##{result.target_bundle.id}. Skipping remaining steps."
     when :flagged
       ilog "Dedup: flagged as merge candidate for ContentBundle##{result.target_bundle.id}"
@@ -320,7 +338,7 @@ class ProcessJob < ApplicationJob
 
     # CORPUS MODE: Skip evaluation for pre-2026 tweets
     if @xpost.tweeted_at.to_date < POST_GENERATION_CUTOFF
-      @xpost.update!(processing_step: :corpus_only)
+      update_pipeline_state!(processing_step: :corpus_only)
       ilog "Pre-#{POST_GENERATION_CUTOFF.year} tweet - corpus mode (skipping post generation)"
       return
     end
@@ -328,7 +346,7 @@ class ProcessJob < ApplicationJob
     # Skip if not from a root-eligible account (only their tweets become posts automatically)
     # BUT allow if force=true (admin override via "Process" button)
     unless can_generate_post?
-      @xpost.update!(processing_step: :skipped)
+      update_pipeline_state!(processing_step: :skipped)
       ilog "Non-root-eligible tweet - skipping (use force=true to override)"
       return
     end
@@ -336,9 +354,9 @@ class ProcessJob < ApplicationJob
     # Skip if already evaluated
     return if bundle.worthiness_evaluated_at.present?
 
-    @xpost.update!(processing_step: :evaluating)
+    update_pipeline_state!(processing_step: :evaluating)
     is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
-    @xpost.update!(processing_step: is_worthy ? :worthy : :not_worthy)
+    update_pipeline_state!(processing_step: is_worthy ? :worthy : :not_worthy)
     ilog "Worthiness: #{is_worthy ? 'worthy' : 'not worthy'}"
   end
 
@@ -443,7 +461,7 @@ class ProcessJob < ApplicationJob
 
     # Handle not-worthy bundles - don't leave in limbo
     unless bundle.post_worthy?
-      @xpost.update!(processing_step: :not_worthy) unless @xpost.step_not_worthy?
+      update_pipeline_state!(processing_step: :not_worthy) unless @xpost.step_not_worthy?
       return
     end
 
@@ -452,7 +470,7 @@ class ProcessJob < ApplicationJob
       post = bundle.post
       if post.generation_status_generated? || post.generation_status_edited?
         # Success states - mark complete and ensure featured image generation ran
-        @xpost.update!(processing_step: :complete, post_id: post.id, post_generated_at: Time.current)
+        update_pipeline_state!(processing_step: :complete, post_id: post.id, post_generated_at: Time.current)
         ilog "Post already exists: Post##{post.id}"
         post.enqueue_featured_image_generation
         return
@@ -462,7 +480,7 @@ class ProcessJob < ApplicationJob
         # the rescue block to overwrite with cascading "ProcessJob failed: ProcessJob failed: ..."
         # wrapping. Auto-retry of failed posts is handled by StaleRunCleanupService.
         actual_error = find_previous_error_for_post(post) || "Post generation previously failed (no details available)"
-        @xpost.update!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
+        update_pipeline_state!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
         ilog "Post exists but generation failed: Post##{post.id} - #{actual_error}", level: :warn
         return
       elsif post.generation_status_manual?
@@ -475,11 +493,11 @@ class ProcessJob < ApplicationJob
       end
     end
 
-    @xpost.update!(processing_step: :generating)
+    update_pipeline_state!(processing_step: :generating)
     post = PostGenerationService.new(bundle, processing_run: @processing_run).generate!
 
     if post&.generation_status_generated? || post&.generation_status_edited?
-      @xpost.update!(
+      update_pipeline_state!(
         processing_step: :complete,
         post_id: post.id,
         post_generated_at: Time.current
@@ -500,11 +518,11 @@ class ProcessJob < ApplicationJob
       # re-raising causes cascading "ProcessJob failed: ..." wrapping in the rescue block.
       # Auto-retry of failed posts is handled by StaleRunCleanupService.
       actual_error = find_previous_error_for_post(post) || "Post generation failed (no details available)"
-      @xpost.update!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
+      update_pipeline_state!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
       ilog "Post generation failed: Post##{post.id} - #{actual_error}", level: :error
       nil
     else
-      @xpost.update!(processing_step: :not_worthy)
+      update_pipeline_state!(processing_step: :not_worthy)
       ilog "Post generation returned nil (likely pre-cutoff date)"
     end
   end
@@ -536,7 +554,7 @@ class ProcessJob < ApplicationJob
     collect_degradation_details
 
     # Mark XPost as degraded but not failed
-    @xpost.update!(
+    update_pipeline_state!(
       degraded_reason: "timeout",
       degraded_details: @degraded_items,
       can_retry: true,
@@ -553,14 +571,14 @@ class ProcessJob < ApplicationJob
         attempt_degraded_generation
       rescue => gen_error
         ilog "Degraded generation failed: #{gen_error.message}", level: :warn
-        @xpost.update!(
+        update_pipeline_state!(
           processing_step: :failed,
           processing_error: "Timeout + generation failed: #{gen_error.message}"
         )
       end
     else
       # No bundle at all - timeout happened during ingestion
-      @xpost.update!(
+      update_pipeline_state!(
         processing_step: :failed,
         processing_error: "Timeout during ingestion - no content available"
       )
@@ -605,14 +623,14 @@ class ProcessJob < ApplicationJob
 
     # Skip corpus mode
     if @xpost.tweeted_at.to_date < POST_GENERATION_CUTOFF
-      @xpost.update!(processing_step: :corpus_only)
+      update_pipeline_state!(processing_step: :corpus_only)
       ilog "Pre-#{POST_GENERATION_CUTOFF.year} tweet - corpus mode (degraded)"
       return
     end
 
     # Skip non-root-eligible accounts (unless force=true)
     unless can_generate_post?
-      @xpost.update!(processing_step: :skipped)
+      update_pipeline_state!(processing_step: :skipped)
       ilog "Non-root-eligible tweet - skipping (degraded)"
       return
     end
@@ -621,7 +639,7 @@ class ProcessJob < ApplicationJob
     unless bundle.worthiness_evaluated_at.present?
       is_worthy = PostWorthinessEvaluator.new(bundle).evaluate!
       unless is_worthy
-        @xpost.update!(processing_step: :not_worthy)
+        update_pipeline_state!(processing_step: :not_worthy)
         ilog "Not worthy (degraded evaluation)"
         return
       end
@@ -633,12 +651,12 @@ class ProcessJob < ApplicationJob
     if bundle.post.present?
       post = bundle.post
       if post.generation_status_generated? || post.generation_status_edited?
-        @xpost.update!(processing_step: :complete, post_id: post.id, post_generated_at: Time.current)
+        update_pipeline_state!(processing_step: :complete, post_id: post.id, post_generated_at: Time.current)
         ilog "Post already exists (degraded): Post##{post.id}"
         return
       elsif post.generation_status_failed?
         actual_error = find_previous_error_for_post(post) || "Post generation previously failed (no details available)"
-        @xpost.update!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
+        update_pipeline_state!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
         ilog "Post exists but generation failed (degraded): Post##{post.id} - #{actual_error}", level: :warn
         return
       end
@@ -646,11 +664,11 @@ class ProcessJob < ApplicationJob
     end
 
     # Generate with partial content
-    @xpost.update!(processing_step: :generating)
+    update_pipeline_state!(processing_step: :generating)
     post = PostGenerationService.new(bundle, processing_run: @processing_run).generate!
 
     if post&.generation_status_generated? || post&.generation_status_edited?
-      @xpost.update!(
+      update_pipeline_state!(
         processing_step: :complete,
         post_id: post.id,
         post_generated_at: Time.current
@@ -661,10 +679,10 @@ class ProcessJob < ApplicationJob
       post.enqueue_featured_image_generation
     elsif post&.generation_status_failed?
       actual_error = find_previous_error_for_post(post) || "Post generation failed (no details available)"
-      @xpost.update!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
+      update_pipeline_state!(processing_step: :failed, processing_error: actual_error, post_id: post.id)
       ilog "Degraded generation failed: Post##{post.id} - #{actual_error}", level: :error
     else
-      @xpost.update!(processing_step: :not_worthy)
+      update_pipeline_state!(processing_step: :not_worthy)
       ilog "Degraded generation returned nil"
     end
   end
@@ -693,4 +711,59 @@ class ProcessJob < ApplicationJob
 
     prev_run&.error_message
   end
+
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Per-newsroom pipeline state (Commit 8 / Code C)
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  # Resolve the newsroom this run targets. Per-newsroom independent pipelines
+  # mean the same XPost can be processed once per subscribed newsroom, each
+  # writing into its own XPostIngestion row.
+  #
+  # Resolution order:
+  #   1. options[:newsroom_id] (explicit caller — XIngestionJob fan-out, Commit 9)
+  #   2. options[:newsroom] (object form, mostly for tests)
+  #   3. The first newsroom subscribed to @xpost.x_account (fallback during
+  #      transition; will become required-explicit after Commit 9)
+  #   4. Newsroom.default (GL) — legacy single-newsroom path
+  def resolve_newsroom_for_processing(options)
+    return Newsroom.find(options[:newsroom_id]) if options[:newsroom_id]
+    return options[:newsroom] if options[:newsroom].is_a?(Newsroom)
+
+    if @xpost.x_account_id.present?
+      subscribed = @xpost.x_account.newsrooms.first
+      return subscribed if subscribed
+    end
+
+    Newsroom.default
+  end
+
+  # Dual-write pipeline state: writes to XPost (legacy single-newsroom
+  # columns kept populated for admin-view back-compat) AND XPostIngestion
+  # (the new per-newsroom canonical row). Once admin views read from
+  # XPostIngestion exclusively (follow-up commit), the legacy XPost write
+  # goes away and this becomes a single update.
+  def update_pipeline_state!(attrs)
+    @xpost.update!(attrs)
+
+    ingestion_attrs = attrs.each_with_object({}) do |(key, value), out|
+      case key
+      when :content_bundle
+        out[:content_bundle_id] = value&.id
+      when :content_source
+        out[:content_source_id] = value&.id
+      else
+        out[key] = value if XPOST_INGESTION_COLUMNS.include?(key)
+      end
+    end
+    @ingestion.update!(ingestion_attrs) if ingestion_attrs.any?
+  end
+
+  # Columns mirrored on XPostIngestion (the per-newsroom pipeline row).
+  XPOST_INGESTION_COLUMNS = %i[
+    processing_step processing_error processing_attempted_at
+    bundle_created_at post_generated_at
+    can_retry degraded_reason degraded_details
+    content_source_id content_bundle_id post_id
+  ].freeze
 end
