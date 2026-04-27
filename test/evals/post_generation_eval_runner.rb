@@ -356,15 +356,22 @@ class PostGenerationEvalRunner
     content_config = @test_case["content"] || {}
     tweets_config = content_config["tweets"] || []
 
+    # Per-newsroom evals: cases may opt into a specific newsroom by setting
+    # `newsroom: <slug>` at the top of the YAML. Defaults to GL so existing
+    # cases remain on the GL baseline.
+    newsroom_slug = @test_case["newsroom"] || "garrys-list"
+    newsroom = Newsroom.find_by!(slug: newsroom_slug)
+
     # Create a temporary bundle with ephemeral content sources
     conversation_id = SecureRandom.hex(10)
     root_source = nil
 
-    bundle = ContentBundle.new(bundle_type: :single)
+    bundle = ContentBundle.new(bundle_type: :single, newsroom: newsroom)
 
     tweets_config.each_with_index do |tweet_config, idx|
       tweet_id = SecureRandom.hex(10)
       source = ContentSource.new(
+        newsroom: newsroom,
         source_url: "https://x.com/#{tweet_config['author_username'] || 'test'}/status/#{tweet_id}",
         source_type: "tweet",
         raw_content: tweet_config["raw_content"],
