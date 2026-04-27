@@ -27,6 +27,12 @@ class Newsroom < ApplicationRecord
   has_many :newsroom_x_accounts, dependent: :destroy
   has_many :x_accounts, through: :newsroom_x_accounts
 
+  # The default author for posts generated in this newsroom. Voice resolution
+  # in PostPromptBuilder falls back to this user's primary WritingVoice when
+  # no per-post author override is set. Optional — when null, the existing
+  # User::GARRY_TAN_EMAIL fallback in VoicePromptConcern fires.
+  belongs_to :default_author, class_name: "User", optional: true
+
   validates :name, presence: true
   validates :slug, presence: true, uniqueness: true
   validates :outlet_module, presence: true, uniqueness: true

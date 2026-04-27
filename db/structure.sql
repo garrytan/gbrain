@@ -1817,6 +1817,8 @@ CREATE TABLE public.newsroom_x_accounts (
 
 CREATE TABLE public.newsrooms (
     created_at timestamp(6) without time zone NOT NULL,
+    default_author_id bigint,
+    editorial_focus jsonb DEFAULT '{}'::jsonb NOT NULL,
     id BIGSERIAL PRIMARY KEY,
     name character varying NOT NULL,
     outlet_module character varying NOT NULL,
@@ -4409,6 +4411,10 @@ CREATE UNIQUE INDEX index_newsroom_x_accounts_on_newsroom_id_and_x_account_id ON
 
 CREATE INDEX index_newsroom_x_accounts_on_x_account_id ON public.newsroom_x_accounts USING btree (x_account_id);
 
+-- Name: index_newsrooms_on_default_author_id; Type: INDEX
+
+CREATE INDEX index_newsrooms_on_default_author_id ON public.newsrooms USING btree (default_author_id);
+
 -- Name: index_newsrooms_on_outlet_module; Type: INDEX
 
 CREATE UNIQUE INDEX index_newsrooms_on_outlet_module ON public.newsrooms USING btree (outlet_module);
@@ -5852,6 +5858,11 @@ ALTER TABLE ONLY public.block_list_matches
 
 ALTER TABLE ONLY public.article_views
     ADD CONSTRAINT fk_rails_40ea717882 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+-- Name: newsrooms fk_rails_4283888e03; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.newsrooms
+    ADD CONSTRAINT fk_rails_4283888e03 FOREIGN KEY (default_author_id) REFERENCES public.users(id);
 
 -- Name: pending_tool_actions fk_rails_42c4f1d7eb; Type: FK CONSTRAINT
 
@@ -7358,5 +7369,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260427140803')
 ,('20260427140900')
 ,('20260427140901')
+,('20260427141000')
+,('20260427141001')
 ;
 
