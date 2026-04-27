@@ -21,8 +21,11 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
     end
 
     test "lists linked Gmails and shows add-another link", %{conn: conn} do
-      {:ok, user} = Accounts.sign_in_with_oauth(:google, profile("s1", "one@example.com"), @tokens)
-      {:ok, _} = Accounts.link_oauth_identity(user, :google, profile("s2", "two@example.com"), @tokens)
+      {:ok, user} =
+        Accounts.sign_in_with_oauth(:google, profile("s1", "one@example.com"), @tokens)
+
+      {:ok, _} =
+        Accounts.link_oauth_identity(user, :google, profile("s2", "two@example.com"), @tokens)
 
       conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
@@ -34,8 +37,11 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
     end
 
     test "disconnect removes a non-last identity", %{conn: conn} do
-      {:ok, user} = Accounts.sign_in_with_oauth(:google, profile("s1", "one@example.com"), @tokens)
-      {:ok, second} = Accounts.link_oauth_identity(user, :google, profile("s2", "two@example.com"), @tokens)
+      {:ok, user} =
+        Accounts.sign_in_with_oauth(:google, profile("s1", "one@example.com"), @tokens)
+
+      {:ok, second} =
+        Accounts.link_oauth_identity(user, :google, profile("s2", "two@example.com"), @tokens)
 
       conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
       {:ok, view, _html} = live(conn, ~p"/workspace/account")
@@ -46,7 +52,9 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
     end
 
     test "refuses to disconnect the last identity", %{conn: conn} do
-      {:ok, user} = Accounts.sign_in_with_oauth(:google, profile("s1", "only@example.com"), @tokens)
+      {:ok, user} =
+        Accounts.sign_in_with_oauth(:google, profile("s1", "only@example.com"), @tokens)
+
       [identity] = Accounts.list_oauth_identities(user.id, :google)
 
       conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})

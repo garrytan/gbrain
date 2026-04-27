@@ -47,22 +47,99 @@ defmodule GBrain.Orgs do
   def get(id), do: Repo.get(Org, id)
 
   @doc """
-  Returns the user's first org, auto-creating a default one if they
-  have none. Idempotent — safe to call lazily wherever an org is
-  needed.
+  Returns the user's first org, auto-creating one if they have none.
+  Idempotent — safe to call lazily wherever an org is needed.
 
-  Name derivation, in order of preference:
-    1. `user.name` (whatever the auth provider gave us)
-    2. The local part of `user.email`, capitalized
+  Order of operations on an unmemberd user:
+    1. **Domain auto-join.** If the user's email domain (e.g. `garryslist.org`)
+       matches an existing org's `auto_join_domain`, add the user to that
+       org as a member and return it. This is what makes "everyone at the
+       company shares one workspace" work — the second person from a domain
+       lands on the same workspace as the first.
+    2. **Org creation.** Otherwise create a new org owned by this user.
+       For non-public-domain emails, set `auto_join_domain` to the domain
+       so the *next* person from that domain auto-joins. For public-email
+       providers (gmail, outlook, etc.), leave `auto_join_domain` NULL so
+       no one else accidentally joins.
+
+  Name derivation:
+    1. `user.name` from the auth provider
+    2. Local part of `user.email`, capitalized
     3. Generic fallback ("Workspace")
   """
   @spec ensure_default_for(User.t()) :: {:ok, Org.t()} | {:error, Ecto.Changeset.t()}
   def ensure_default_for(%User{} = user) do
     case list_for_user(user) do
-      [%{org: org} | _] -> {:ok, org}
-      [] -> create_with_owner(user, %{"name" => derive_org_name(user)})
+      [%{org: org} | _] ->
+        {:ok, org}
+
+      [] ->
+        case auto_join_target(user.email) do
+          {:join, %Org{} = existing} ->
+            with {:ok, _membership} <- add_member(existing, user, :member) do
+              {:ok, existing}
+            end
+
+          {:create, domain} ->
+            attrs = %{"name" => derive_org_name(user)}
+            attrs = if domain, do: Map.put(attrs, "auto_join_domain", domain), else: attrs
+            create_with_owner(user, attrs)
+        end
     end
   end
+
+  # Decide what to do with a brand-new sign-in. Returns:
+  #   {:join, existing_org} — work email matches an org's auto_join_domain
+  #   {:create, "domain"}   — work email but no existing org for that domain
+  #   {:create, nil}        — public-email provider, give them a personal org
+  defp auto_join_target(email) do
+    case email_domain(email) do
+      nil ->
+        {:create, nil}
+
+      domain ->
+        case find_by_auto_join_domain(domain) do
+          %Org{} = org -> {:join, org}
+          nil -> {:create, domain}
+        end
+    end
+  end
+
+  @doc "Find the org (if any) configured to auto-join this email domain."
+  @spec find_by_auto_join_domain(String.t()) :: Org.t() | nil
+  def find_by_auto_join_domain(domain) when is_binary(domain) do
+    Repo.get_by(Org, auto_join_domain: domain)
+  end
+
+  # Common free-email providers — sign-ins from these get a personal org
+  # (no auto_join_domain), so two random gmail users don't share a workspace.
+  # If a provider isn't on this list, we treat the domain as company-owned.
+  # False negatives (an obscure free provider not listed) only mean that
+  # provider's users get accidentally grouped — fixable by clearing the
+  # org's auto_join_domain in IEx.
+  @public_email_domains MapSet.new(~w(
+    gmail.com googlemail.com
+    outlook.com hotmail.com live.com msn.com
+    yahoo.com ymail.com
+    icloud.com me.com mac.com
+    proton.me protonmail.com pm.me
+    aol.com fastmail.com hey.com
+    tutanota.com tuta.io
+    duck.com qq.com 163.com
+  ))
+
+  defp email_domain(email) when is_binary(email) do
+    case String.split(email, "@", parts: 2) do
+      [_, dom] ->
+        dom = String.downcase(dom)
+        if MapSet.member?(@public_email_domains, dom), do: nil, else: dom
+
+      _ ->
+        nil
+    end
+  end
+
+  defp email_domain(_), do: nil
 
   defp derive_org_name(%User{name: name}) when is_binary(name) do
     case String.trim(name) do

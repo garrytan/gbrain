@@ -58,6 +58,53 @@ defmodule GBrain.OrgsTest do
       assert {:ok, second} = Orgs.ensure_default_for(user)
       assert first.id == second.id
     end
+
+    test "tags new org with auto_join_domain for work emails" do
+      user = user_fixture(email: "first@garryslist.org")
+      assert {:ok, org} = Orgs.ensure_default_for(user)
+      assert org.auto_join_domain == "garryslist.org"
+    end
+
+    test "leaves auto_join_domain blank for public-email providers" do
+      user = user_fixture(email: "someone@gmail.com")
+      assert {:ok, org} = Orgs.ensure_default_for(user)
+      assert org.auto_join_domain == nil
+    end
+
+    test "second user from the same work domain auto-joins as member" do
+      first = user_fixture(email: "first@garryslist.org")
+      second = user_fixture(email: "second@garryslist.org")
+
+      {:ok, first_org} = Orgs.ensure_default_for(first)
+      {:ok, second_org} = Orgs.ensure_default_for(second)
+
+      assert first_org.id == second_org.id
+      assert Orgs.admin?(first_org, first)
+      assert Orgs.member?(second_org, second)
+      refute Orgs.admin?(second_org, second)
+    end
+
+    test "two users with different gmail addresses do NOT share an org" do
+      a = user_fixture(email: "a@gmail.com")
+      b = user_fixture(email: "b@gmail.com")
+      {:ok, a_org} = Orgs.ensure_default_for(a)
+      {:ok, b_org} = Orgs.ensure_default_for(b)
+      refute a_org.id == b_org.id
+    end
+  end
+
+  describe "find_by_auto_join_domain/1" do
+    test "returns the org tagged with the domain" do
+      user = user_fixture(email: "first@garryslist.org")
+      {:ok, org} = Orgs.ensure_default_for(user)
+
+      assert %{id: id} = Orgs.find_by_auto_join_domain("garryslist.org")
+      assert id == org.id
+    end
+
+    test "returns nil when no org claims the domain" do
+      assert Orgs.find_by_auto_join_domain("nobody.example") == nil
+    end
   end
 
   describe "memberships" do

@@ -94,7 +94,8 @@ defmodule GBrain.CredentialsTest do
       System.delete_env("ANTHROPIC_API_KEY")
 
       on_exit(fn ->
-        if previous, do: System.put_env("ANTHROPIC_API_KEY", previous),
+        if previous,
+          do: System.put_env("ANTHROPIC_API_KEY", previous),
           else: System.delete_env("ANTHROPIC_API_KEY")
       end)
 

@@ -9,6 +9,7 @@ defmodule GBrainWeb.Router do
     plug :protect_from_forgery
     plug :put_secure_browser_headers
     plug GBrainWeb.Plugs.FetchCurrentUser
+    plug GBrainWeb.Plugs.CurrentOrg
   end
 
   pipeline :api do
@@ -74,9 +75,16 @@ defmodule GBrainWeb.Router do
   #   ...
   # end
 
-  # Enable LiveDashboard in development
+  # Enable LiveDashboard + dev-login bypass in development
   if Application.compile_env(:gbrain, :dev_routes) do
     import Phoenix.LiveDashboard.Router
+
+    scope "/dev", GBrainWeb do
+      pipe_through :browser
+
+      post "/login", DevController, :login
+      post "/logout", DevController, :logout
+    end
 
     scope "/dev" do
       pipe_through :browser

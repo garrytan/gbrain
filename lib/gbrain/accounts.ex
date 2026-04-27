@@ -38,6 +38,19 @@ defmodule GBrain.Accounts do
   @doc "Find a user by email."
   def get_user_by_email(email), do: Repo.get_by(User, email: email)
 
+  @doc "All users, oldest first. Used by the dev toolbar."
+  def list_users, do: Repo.all(from u in User, order_by: [asc: u.id])
+
+  @doc """
+  Dev-only: find a user by email or create one with that email + a name derived
+  from the local-part. Never called in prod — the dev controller gates on
+  `DevToolbar.enabled?`.
+  """
+  def find_or_create_user_by_email!(email) when is_binary(email) and email != "" do
+    get_user_by_email(email) ||
+      insert_user!(email, email |> String.split("@") |> List.first() |> String.capitalize(), nil)
+  end
+
   # ── Sign-in / Link ──────────────────────────────────────────────
 
   @doc """
@@ -229,7 +242,8 @@ defmodule GBrain.Accounts do
     %OAuthIdentity{}
     |> OAuthIdentity.changeset(attrs)
     |> Repo.insert!(
-      on_conflict: {:replace, [:email, :access_token, :refresh_token, :token_expires_at, :updated_at]},
+      on_conflict:
+        {:replace, [:email, :access_token, :refresh_token, :token_expires_at, :updated_at]},
       conflict_target: [:provider, :sub]
     )
   end
@@ -255,7 +269,11 @@ defmodule GBrain.Accounts do
 
   @doc "Find or create a setup session for a user + ability."
   def find_or_create_setup_session(user_id, ability_id) do
-    case Repo.get_by(SetupSession, user_id: user_id, ability_id: ability_id, status: "in_progress") do
+    case Repo.get_by(SetupSession,
+           user_id: user_id,
+           ability_id: ability_id,
+           status: "in_progress"
+         ) do
       nil ->
         %SetupSession{}
         |> SetupSession.changeset(%{user_id: user_id, ability_id: ability_id})

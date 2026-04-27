@@ -70,10 +70,17 @@ defmodule GBrain.Content.Loader do
 
   defp require_string!(path, meta, key) do
     case Map.get(meta, key) do
-      nil -> raise "content page at #{path} is missing required field: #{key}"
-      "" -> raise "content page at #{path} has empty required field: #{key}"
-      value when is_binary(value) -> value
-      other -> raise "content page at #{path}: field #{key} expected string, got #{inspect(other)}"
+      nil ->
+        raise "content page at #{path} is missing required field: #{key}"
+
+      "" ->
+        raise "content page at #{path} has empty required field: #{key}"
+
+      value when is_binary(value) ->
+        value
+
+      other ->
+        raise "content page at #{path}: field #{key} expected string, got #{inspect(other)}"
     end
   end
 

@@ -39,6 +39,7 @@ defmodule Mix.Tasks.Credentials.Edit do
     plaintext = Credentials.decrypt!(File.read!(enc_path), key)
 
     File.mkdir_p!("tmp")
+
     tmp_path =
       Path.join("tmp", "credentials-#{env}-#{System.unique_integer([:positive])}.yml")
 
@@ -76,7 +77,9 @@ defmodule Mix.Tasks.Credentials.Edit do
             ciphertext = Credentials.encrypt(new_plaintext, key)
             # Unique staging suffix so two concurrent edits can't clobber each
             # other's .new file mid-rename.
-            new_path = enc_path <> ".new." <> Integer.to_string(System.unique_integer([:positive]))
+            new_path =
+              enc_path <> ".new." <> Integer.to_string(System.unique_integer([:positive]))
+
             write_and_sync!(new_path, ciphertext)
             File.rename!(new_path, enc_path)
             Mix.shell().info("Updated #{enc_path}")
