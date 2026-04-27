@@ -3,10 +3,12 @@
 # Sets a default outlet for all tests (GL) and provides
 # a block helper to swap outlets for RA-specific assertions.
 module OutletTestHelper
-  def setup
-    # Set Current BEFORE super so any `setup do ... end` callbacks the test
-    # class registers can rely on Current.newsroom (e.g. ContentSource.create!
-    # auto-defaulting to GL via before_validation :default_newsroom_from_current).
+  # Use before_setup, not setup. In Rails 8, `setup do ... end` blocks register
+  # :before callbacks on the :setup chain, and ActiveSupport fires that chain
+  # from `before_setup` (BEFORE `def setup` runs). So if we set Current.newsroom
+  # in `def setup`, the `setup do` blocks already ran with Current = nil.
+  # Setting it in before_setup before super means it's live for every callback.
+  def before_setup
     Current.outlet = Outlets::GarrysList
     Current.newsroom = Newsroom.find_by(slug: "garrys-list")
     super
