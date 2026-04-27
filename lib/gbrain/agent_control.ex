@@ -30,7 +30,9 @@ defmodule GBrain.AgentControl do
   """
   @spec client_for(Brain.t() | atom()) :: module()
   def client_for(%Brain{agent: agent}), do: client_for(agent)
-  def client_for(:openclaw), do: GBrain.OpenClaw.WSClient
+
+  def client_for(:openclaw),
+    do: Application.get_env(:gbrain, :openclaw_ws_client_module, GBrain.OpenClaw.WSClient)
 
   @doc """
   Returns the agent-specific credentials row for a brain (or nil if

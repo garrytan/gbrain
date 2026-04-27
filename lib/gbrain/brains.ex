@@ -375,6 +375,43 @@ defmodule GBrain.Brains do
     end
   end
 
+  # ── Agent calls ─────────────────────────────────────────────────
+
+  @doc """
+  Ask a brain's agent for its skill inventory. Routes through
+  `AgentControl` so the brain's `agent` enum picks the right protocol
+  client and credential lookup.
+
+  Requires a current machine with a stored `endpoint_url` and an
+  agent-credential row. Returns the raw payload from the agent (for
+  openclaw, an openclaw `SkillStatusReport`); the LiveView shapes it
+  for display.
+  """
+  @spec list_skills(Brain.t()) :: {:ok, map()} | {:error, term()}
+  def list_skills(%Brain{} = brain) do
+    with {:ok, %Machine{endpoint_url: url}} when is_binary(url) <- fetch_endpoint(brain),
+         {:ok, token} <- fetch_auth_token(brain),
+         client = GBrain.AgentControl.client_for(brain),
+         {:ok, payload} <- client.call(url, token, "skills.status", %{}) do
+      {:ok, payload}
+    end
+  end
+
+  defp fetch_endpoint(%Brain{} = brain) do
+    case current_machine(brain) do
+      nil -> {:error, :no_machine}
+      %Machine{endpoint_url: nil} -> {:error, :no_endpoint_url}
+      %Machine{} = machine -> {:ok, machine}
+    end
+  end
+
+  defp fetch_auth_token(%Brain{} = brain) do
+    case GBrain.AgentControl.credentials_for(brain) do
+      nil -> {:error, :no_credentials}
+      %{auth_token: token} -> {:ok, token}
+    end
+  end
+
   # ── Internals ───────────────────────────────────────────────────
 
   # Adapters receive a string identifier for naming (containers,

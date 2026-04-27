@@ -23,6 +23,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   alias GBrain.{Brains, Orgs}
   alias GBrain.Brains.Brain
   alias GBrain.OpenClaw.Message, as: OpenClawMessage
+  import GBrainWeb.Workspace.BrainSidebar.Components
 
   @poll_ms 2_000
   @max_log_lines 500
@@ -251,22 +252,6 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   defp display_status(:running, true), do: :degraded
   defp display_status(machine_status, _flapping?), do: machine_status
 
-  defp status_label(:no_machine), do: "Not yet provisioned"
-  defp status_label(:pending), do: "Queued"
-  defp status_label(:provisioning), do: "Provisioning"
-  defp status_label(:running), do: "Running"
-  defp status_label(:degraded), do: "Degraded"
-  defp status_label(:stopped), do: "Stopped"
-  defp status_label(:destroyed), do: "Destroyed"
-
-  defp status_dot_class(:running), do: "bg-success animate-none"
-  defp status_dot_class(:provisioning), do: "bg-warning animate-pulse"
-  defp status_dot_class(:pending), do: "bg-base-content/40 animate-pulse"
-  defp status_dot_class(:degraded), do: "bg-warning animate-none"
-  defp status_dot_class(:stopped), do: "bg-base-content/40"
-  defp status_dot_class(:destroyed), do: "bg-error"
-  defp status_dot_class(:no_machine), do: "bg-base-content/30"
-
   defp message_author(%OpenClawMessage{role: :assistant}, brain), do: brain.name
 
   defp message_author(%OpenClawMessage{user: %{name: name}}, _brain) when is_binary(name),
@@ -339,6 +324,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
         user={@user}
         brain={@brain}
         status={display_status(@status, @gateway_flapping?)}
+        section={:chat}
       />
 
       <main class="flex-1 min-w-0 relative">
@@ -358,44 +344,9 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   end
 
   # ── Function components ─────────────────────────────────────────
-  # Page-private. If any of these grow beyond this LiveView's needs
-  # (e.g. a global chat sidebar), promote to lib/gbrain_web/components/.
-
-  attr :user, :map, required: true
-  attr :brain, :map, required: true
-  attr :status, :atom, required: true
-
-  defp sidebar(assigns) do
-    ~H"""
-    <aside class="w-60 shrink-0 border-r border-base-content/10 flex flex-col">
-      <div class="px-6 py-6">
-        <.link
-          navigate={~p"/workspace"}
-          class="display text-2xl tracking-tight opacity-80 hover:opacity-100 transition-opacity"
-        >
-          gbrain
-        </.link>
-      </div>
-
-      <div class="px-6 flex-1 min-h-0">
-        <p class="display text-lg leading-tight break-words">{@brain.name}</p>
-        <div class="mt-2 flex items-center gap-2">
-          <span class={"inline-block w-1.5 h-1.5 rounded-full " <> status_dot_class(@status)}></span>
-          <span class="text-[11px] opacity-60">{status_label(@status)}</span>
-        </div>
-      </div>
-
-      <div class="px-6 py-5">
-        <.link
-          navigate={~p"/workspace/account"}
-          class="block text-sm opacity-70 hover:opacity-100 transition-opacity"
-        >
-          {@user.name || @user.email}
-        </.link>
-      </div>
-    </aside>
-    """
-  end
+  # Page-private. The sidebar lives in
+  # `GBrainWeb.Workspace.BrainSidebar.Components` because it's shared
+  # with the skills page.
 
   attr :brain, :map, required: true
   attr :messages, :list, required: true
