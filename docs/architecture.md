@@ -99,6 +99,21 @@ Catalog content (`priv/abilities/<id>/`, `priv/plans/<id>/`) keeps folder-name-a
 
 State transitions go through changeset functions on `Brains.Machine` (state-machine validator). Never flip status directly.
 
+## Two axes: adapter (compute) vs agent (software)
+
+Every brain at any moment is one `(adapter, agent)` combo. These two axes are **orthogonal** and stay decoupled in code, schema, and naming.
+
+| Axis | What it is | Today's values | Determines |
+|---|---|---|---|
+| **Adapter** | Compute substrate — where the workload runs | `:docker` (dev), `:fly` (prod) | How the mothership *addresses* the runtime. Lifecycle primitives: `create_machine`, `destroy_machine`, `exec`. Adapter-specific extras live in `machine_<adapter>_details` tables (only `machine_fly_details` today). |
+| **Agent** | Software running inside that runtime | `:openclaw` (today; future: `:hermes`, …) | What protocol the mothership *speaks* once connected. What auth shape the agent expects. What state lives in the brain's volume. Agent-specific tables on the mothership side (e.g. `openclaw_messages`, `openclaw_credentials`). |
+
+The adapter axis lives on `machines`; the agent axis lives on `brains.agent`. The agent is on the brain (not the machine) because it's persistent across machine recreates: same volume + new container = same agent. Per-agent state never goes into a polymorphic `agent_*` table with a `:type` column — separate tables per agent, per the rule in CLAUDE.md.
+
+**Connecting** = use the adapter to get a URL (`machines.endpoint_url`). **Operating** = use the agent's protocol client over that URL. Mothership combines them at the call site through a thin `AgentControl.client_for/1` dispatch — one clause today (`:openclaw → OpenClaw.WSClient`); adding hermes later is a new clause, new tables, new modules — purely additive, no refactor.
+
+See [docs/plans/brain-control-channel.md](plans/brain-control-channel.md) for the full Phase 2 protocol/transport/auth design that lives on top of this split.
+
 ## Adapter pattern
 
 `GBrain.Infra.MachineAdapter` is a behaviour. Implementations:
