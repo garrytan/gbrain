@@ -319,7 +319,12 @@ class EmbedRegistry
           urls = entries.filter_map { |e| detector_class.normalize_url(e[:entry][:url]) }
           return if urls.empty?
 
-          preloaded = ContentSource.public_send(scope_name).where(source_url: urls).index_by(&:source_url)
+          # Scope by the bundle's newsroom: each newsroom has its own copy of
+          # any embedded source (per-newsroom independent ingestion).
+          preloaded = ContentSource
+            .public_send(scope_name)
+            .where(source_url: urls, newsroom_id: bundle.newsroom_id)
+            .index_by(&:source_url)
           entries.each do |ext|
             canonical = detector_class.normalize_url(ext[:entry][:url])
             ext[:entry][:preloaded_source] = preloaded[canonical]

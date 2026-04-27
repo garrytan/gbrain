@@ -28,8 +28,11 @@ class MediaIngestService
     # Canonicalize URL to match ContentSource's before_validation
     canonical_url = ContentSource.canonicalize_url(@url)
 
-    # Dedup: check if already ingested
-    existing_source = ContentSource.find_by(source_url: canonical_url)
+    # Resolve newsroom (admin-triggered ingestion runs in HTTP context).
+    newsroom = Current.newsroom || Newsroom.default
+
+    # Dedup: check if already ingested in this newsroom
+    existing_source = ContentSource.find_by(source_url: canonical_url, newsroom_id: newsroom.id)
     if existing_source
       existing_media = existing_source.content_media.first
       if existing_media
@@ -42,6 +45,7 @@ class MediaIngestService
 
     # Create content source
     source = existing_source || ContentSource.create!(
+      newsroom: newsroom,
       source_type: detect_source_type(@url),
       source_url: @url,
       title: "Processing...",
@@ -64,7 +68,11 @@ class MediaIngestService
     { success: false, error: "Invalid URL format" }
   rescue ActiveRecord::RecordNotUnique
     # Race condition: another request created the same source
-    source = ContentSource.find_by!(source_url: ContentSource.canonicalize_url(@url))
+    newsroom = Current.newsroom || Newsroom.default
+    source = ContentSource.find_by!(
+      source_url: ContentSource.canonicalize_url(@url),
+      newsroom_id: newsroom.id
+    )
     media = source.content_media.first
     { success: true, content_media: media, content_source: source }
   rescue => e

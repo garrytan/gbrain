@@ -41,19 +41,24 @@ class ThreadIngestionService
     AppConstants.thread_ingestion[:api_delay]
   end
 
-  attr_reader :x_api_service, :verbose, :created_bundle, :processed_tweets, :processing_run
+  attr_reader :x_api_service, :verbose, :created_bundle, :processed_tweets, :processing_run, :newsroom
 
   # Use ID to avoid class reloading issues in long-running processes
   def x_account
     @x_account_id ? XAccount.find(@x_account_id) : nil
   end
 
-  def initialize(x_account, verbose: false, logger: nil, processing_run: nil)
+  # newsroom: every ContentSource and ContentBundle this run creates is
+  # scoped to this newsroom. Defaults to GL during the lookup-audit
+  # transition; for_each_subscriber (Commit 9) iterates per subscribed
+  # newsroom and threads it through here.
+  def initialize(x_account, verbose: false, logger: nil, processing_run: nil, newsroom: nil)
     @x_account_id = x_account.is_a?(XAccount) ? x_account.id : x_account
     @logger = logger
     @x_api_service = XApiService.new(logger: logger)
     @verbose = verbose
     @processing_run = processing_run
+    @newsroom = newsroom || Newsroom.default
 
     # State tracking (reset per ingestion)
     reset_state!
@@ -629,10 +634,12 @@ class ThreadIngestionService
       # Detect type via string matching (no HTTP calls)
       source_type, extra_metadata = detect_url_type(url)
 
-      # YouTube dedup by video_id (different URL forms for same video)
+      # YouTube dedup by video_id (different URL forms for same video) — newsroom-scoped.
       if source_type == :youtube_video && extra_metadata["video_id"]
-        existing = ContentSource.where(source_type: :youtube_video)
-          .where("metadata->>'video_id' = ?", extra_metadata["video_id"]).first
+        existing = ContentSource
+          .where(source_type: :youtube_video, newsroom_id: @newsroom.id)
+          .where("metadata->>'video_id' = ?", extra_metadata["video_id"])
+          .first
         if existing
           log "      [URL] YOUTUBE DEDUP: #{url.truncate(60)} -> CS##{existing.id}"
           @processed_urls[url] = existing
@@ -669,6 +676,7 @@ class ThreadIngestionService
   def create_url_placeholder(url, source_type, extra_metadata, tweet_source)
     org = OrganizationMatcher.find_for_url(url)
     ContentSource.create!(
+      newsroom: @newsroom,
       source_url: url,
       source_type: source_type,
       organization: org,
@@ -679,7 +687,7 @@ class ThreadIngestionService
       }.merge(extra_metadata)
     )
   rescue ActiveRecord::RecordNotUnique
-    ContentSource.find_by_url(url)
+    ContentSource.find_by_url(url, newsroom: @newsroom)
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
@@ -710,7 +718,7 @@ class ThreadIngestionService
     tweet_url = "https://x.com/#{author_username}/status/#{tweet_id}"
 
     # Check if already exists
-    existing = ContentSource.find_by_url(tweet_url)
+    existing = ContentSource.find_by_url(tweet_url, newsroom: @newsroom)
     if existing
       update_thread_info(existing, tweet_data, role, parent)
       return existing
@@ -731,6 +739,7 @@ class ThreadIngestionService
 
     # Create ContentSource
     tweet_source = ContentSource.create!(
+      newsroom: @newsroom,
       source_url: tweet_url,
       source_type: :tweet,
       title: tweet_data.dig("article", "title").presence || "Tweet by @#{author_username}",
@@ -787,7 +796,7 @@ class ThreadIngestionService
   rescue ActiveRecord::RecordNotUnique => e
     # Expected race condition: another job created the same ContentSource.
     # Find and return the existing record.
-    existing = ContentSource.find_by_url(tweet_url)
+    existing = ContentSource.find_by_url(tweet_url, newsroom: @newsroom)
     if existing
       log "    [ContentSource] Race: found existing #{existing.id} for tweet #{tweet_id}"
       @processed_tweets[tweet_id] = existing

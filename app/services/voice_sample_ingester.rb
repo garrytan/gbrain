@@ -44,16 +44,24 @@ class VoiceSampleIngester
     end
 
     # Create URL sources
+    # writing_sample is the per-user voice-content exception to per-newsroom
+    # scoping. The composite (source_url, newsroom_id) unique index excludes
+    # writing_samples; uniqueness is enforced by the writing_sample-only
+    # partial unique on source_url alone. We set newsroom: Newsroom.default
+    # by convention so the NOT NULL column constraint is satisfied — the
+    # value is meaningless for writing_samples.
+    default_newsroom = Newsroom.default
     urls.each do |url|
       canonical = ContentSource.canonicalize_url(url)
-      source = ContentSource.find_or_create_by!(source_url: canonical) do |s|
-        s.source_type = :writing_sample
-        uri = URI.parse(canonical) rescue nil
-        slug = uri ? "#{uri.host}#{uri.path}".truncate(80) : canonical.truncate(80)
-        s.title = slug
-        s.crawl_status = :crawl_pending
-        s.garrylist_worthy = true # Admin-curated content — always worthy for RAG
-      end
+      existing = ContentSource.find_writing_sample_by_url(canonical)
+      source = existing || ContentSource.create!(
+        source_url: canonical,
+        source_type: :writing_sample,
+        newsroom: default_newsroom,
+        title: (URI.parse(canonical) rescue nil)&.then { |u| "#{u.host}#{u.path}".truncate(80) } || canonical.truncate(80),
+        crawl_status: :crawl_pending,
+        garrylist_worthy: true # Admin-curated content — always worthy for RAG
+      )
       add_to_bundle!(source)
       sources << source
     end

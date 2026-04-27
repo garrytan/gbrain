@@ -94,7 +94,8 @@ class ClipDownloadService
   def download_and_store(url, index)
     # Stable synthetic key — signed URLs change on every Mosaic run
     stable_url = "mosaic://video_gen/#{@video_gen.id}/clip/#{index + 1}"
-    source = ContentSource.find_or_create_by!(source_url: stable_url) do |s|
+    newsroom = @video_gen.post&.newsroom || Newsroom.default
+    source = ContentSource.find_or_create_by!(source_url: stable_url, newsroom_id: newsroom.id) do |s|
       s.source_type = :article
       s.title = "#{@video_gen.topic} - Clip #{index + 1}"
       s.crawl_status = :crawl_complete

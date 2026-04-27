@@ -49,7 +49,7 @@ module ChatTools
       source = if cs_id > 0
         ContentSource.find_by(id: cs_id)
       else
-        ContentSource.find_by(source_url: ContentSource.canonicalize_url(url))
+        ContentSource.find_by_url(url)
       end
 
       return "Article not found. Use `ingest_url` to fetch it first." unless source

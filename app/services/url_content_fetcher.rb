@@ -26,18 +26,22 @@ class UrlContentFetcher
     "url_fetcher"
   end
 
-  attr_reader :url, :source, :verbose
+  attr_reader :url, :source, :verbose, :newsroom
 
-  def initialize(url, source: nil, verbose: false)
+  # newsroom: required for new-source paths. When passed an existing :source,
+  # we inherit its newsroom. Defaults to Current.newsroom -> Newsroom.default
+  # during the lookup-audit transition (matches ContentSource.find_by_url).
+  def initialize(url, source: nil, verbose: false, newsroom: nil)
     @url = url
     @source = source
     @verbose = verbose
+    @newsroom = newsroom || source&.newsroom || Current.newsroom || Newsroom.default
     self.verbose_logging = verbose
   end
 
   # Class method for convenience
-  def self.fetch(url, source: nil, verbose: false)
-    new(url, source: source, verbose: verbose).fetch
+  def self.fetch(url, source: nil, verbose: false, newsroom: nil)
+    new(url, source: source, verbose: verbose, newsroom: newsroom).fetch
   end
 
   # Main entry point - detects URL type and routes to appropriate fetcher
@@ -297,9 +301,12 @@ class UrlContentFetcher
       youtube_source = @source
     else
       # Check for existing ContentSource by video_id in metadata (primary dedup)
-      # or by canonical URL (fallback dedup)
-      existing = ContentSource.youtube_videos.find_by("metadata->>'video_id' = ?", video_id)
-      existing ||= ContentSource.find_by(source_url: canonical_url)
+      # or by canonical URL (fallback dedup) — both scoped per newsroom.
+      existing = ContentSource
+        .youtube_videos
+        .where(newsroom_id: @newsroom.id)
+        .find_by("metadata->>'video_id' = ?", video_id)
+      existing ||= ContentSource.find_by(source_url: canonical_url, newsroom_id: @newsroom.id)
 
       if existing
         indent do
@@ -310,6 +317,7 @@ class UrlContentFetcher
 
       # Create ContentSource for YouTube video
       youtube_source = ContentSource.create!(
+        newsroom: @newsroom,
         source_url: canonical_url,
         source_type: :youtube_video,
         crawl_status: :crawling,
@@ -563,10 +571,11 @@ class UrlContentFetcher
   def ensure_source!(source_type:)
     return if @source
 
-    @source = ContentSource.find_by_url(@url)
+    @source = ContentSource.find_by_url(@url, newsroom: @newsroom)
     return if @source
 
     @source = ContentSource.create!(
+      newsroom: @newsroom,
       source_url: @url,
       source_type: source_type,
       crawl_status: :crawl_pending

@@ -41,16 +41,15 @@ module ChatTools
 
       trigger_analysis = input.key?("trigger_analysis") ? input["trigger_analysis"] : (input.key?(:trigger_analysis) ? input[:trigger_analysis] : true)
 
-      canonical = ContentSource.canonicalize_url(url)
-
-      # Check for existing record (idempotent)
-      existing = ContentSource.find_by(source_url: canonical)
+      # Check for existing record (idempotent) — scoped to active newsroom.
+      newsroom = Current.newsroom || Newsroom.default
+      existing = ContentSource.find_by_url(url, newsroom: newsroom)
       if existing
         return format_existing(existing)
       end
 
       # Fetch content
-      source = UrlContentFetcher.fetch(url)
+      source = UrlContentFetcher.fetch(url, newsroom: newsroom)
       unless source
         return "Error: Could not fetch content from #{url}. The URL may be invalid or behind a paywall."
       end

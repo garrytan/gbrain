@@ -454,15 +454,65 @@ class ContentSource < ApplicationRecord
     end
   end
 
-  # Find by URL, canonicalizing first
-  def self.find_by_url(url)
-    find_by(source_url: canonicalize_url(url))
+  # Find a ContentSource by URL within the given newsroom (canonicalizes first).
+  # Per-newsroom independent pipelines: same URL ingested by GL and RA gives
+  # two different rows, so every lookup must be newsroom-scoped.
+  #
+  # newsroom: defaults to Current.newsroom (set in HTTP requests). For
+  # background jobs and rake tasks, pass newsroom: explicitly.
+  #
+  # Transitional fallback: when no newsroom is resolvable, falls back to
+  # Newsroom.default (GL) and emits a Sentry breadcrumb so we can track
+  # un-audited callers. The hard raise (ArgumentError) lands in a follow-up
+  # commit after every caller threads newsroom through.
+  #
+  # For writing_sample lookups (per-user voice content, newsroom-agnostic),
+  # use find_writing_sample_by_url instead.
+  def self.find_by_url(url, newsroom: nil)
+    effective_newsroom = resolve_newsroom_for_lookup(newsroom, called_from: "find_by_url")
+    find_by(source_url: canonicalize_url(url), newsroom_id: effective_newsroom.id)
   end
 
-  # Check if URL exists, canonicalizing first
-  def self.url_exists?(url)
-    exists?(source_url: canonicalize_url(url))
+  # Check if URL exists in the given newsroom (canonicalizes first).
+  # Same contract as find_by_url.
+  def self.url_exists?(url, newsroom: nil)
+    effective_newsroom = resolve_newsroom_for_lookup(newsroom, called_from: "url_exists?")
+    exists?(source_url: canonicalize_url(url), newsroom_id: effective_newsroom.id)
   end
+
+  # Writing samples are per-user voice training content, not per-newsroom.
+  # The composite unique index excludes them; uniqueness is enforced
+  # globally by idx_content_sources_writing_sample_url.
+  def self.find_writing_sample_by_url(url)
+    find_by(source_url: canonicalize_url(url), source_type: "writing_sample")
+  end
+
+  # Resolve newsroom for a per-newsroom lookup. Order: explicit kwarg →
+  # Current.newsroom → Newsroom.default (GL) with a Sentry breadcrumb for
+  # the un-audited caller. The default fallback exists during the lookup-
+  # audit transition; a follow-up commit replaces it with a hard raise
+  # once every job/rake-context caller threads newsroom explicitly.
+  def self.resolve_newsroom_for_lookup(newsroom, called_from:)
+    return newsroom if newsroom
+    return Current.newsroom if Current.newsroom
+
+    Rails.logger.warn(
+      "[ContentSource.#{called_from}] called without newsroom (Current.newsroom is nil); falling back to GL. " \
+      "Caller: #{caller_locations(2, 1)&.first}"
+    )
+    if defined?(Sentry)
+      Sentry.add_breadcrumb(
+        Sentry::Breadcrumb.new(
+          category: "content_source.lookup",
+          message: "find_by_url without newsroom",
+          level: "warning",
+          data: { caller: caller_locations(2, 1)&.first.to_s }
+        )
+      )
+    end
+    Newsroom.default
+  end
+  private_class_method :resolve_newsroom_for_lookup
 
   # Sanitize metadata from external API input.
   # Allows only flat key-value pairs (no nested objects/arrays), caps at 50 keys.

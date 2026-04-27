@@ -124,11 +124,18 @@ module ChatTools
         results[:captain_rejected] = 0
       end
 
-      # Check which URLs already exist in our DB
+      # Check which URLs already exist in our DB (scoped to this newsroom).
       all_urls = (results[:captain_verified].map { |r| r[:url] } +
                   results[:captain_unverified].map { |r| r[:url] } +
                   results[:exa].map { |r| r[:url] }).compact.uniq
-      existing_urls = ContentSource.where(source_url: all_urls.map { |u| ContentSource.canonicalize_url(u) }).pluck(:source_url).to_set
+      newsroom = Current.newsroom || Newsroom.default
+      existing_urls = ContentSource
+        .where(
+          source_url: all_urls.map { |u| ContentSource.canonicalize_url(u) },
+          newsroom_id: newsroom.id
+        )
+        .pluck(:source_url)
+        .to_set
 
       format_results(writer_name, results, existing_urls)
     rescue => e

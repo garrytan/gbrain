@@ -117,9 +117,15 @@ class ContentIngestionService
     results
   end
 
-  # Create source from URL and ingest
-  def self.ingest_url(url, source_type:, title: nil, author: nil)
-    source = ContentSource.find_or_initialize_by(source_url: url)
+  # Create source from URL and ingest. newsroom: required for the (source_url, newsroom_id)
+  # composite key; defaults to Current.newsroom -> Newsroom.default during the lookup-audit
+  # transition.
+  def self.ingest_url(url, source_type:, title: nil, author: nil, newsroom: nil)
+    effective_newsroom = newsroom || Current.newsroom || Newsroom.default
+    source = ContentSource.find_or_initialize_by(
+      source_url: ContentSource.canonicalize_url(url),
+      newsroom_id: effective_newsroom.id
+    )
     source.source_type = source_type
     source.title = title if title
     source.author = author if author

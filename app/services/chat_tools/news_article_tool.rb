@@ -84,10 +84,15 @@ module ChatTools
 
       result = CaptainService.fetch_article(url, caller_name: "chat", caller_context: "user_#{@user.id}")
 
-      # Background persist to RAG — chat discoveries grow the knowledge base
+      # Background persist to RAG — chat discoveries grow the knowledge base.
+      # Pass newsroom_id explicitly: chat runs in HTTP context with Current.newsroom
+      # set, but ActiveJob serialization drops Current. Without this, the job would
+      # fall back to Newsroom.default and silently re-route a Root Access user's
+      # discovery into GL.
       if result[:content].present?
         CaptainArticleIngestionJob.perform_later(
           url: url,
+          newsroom_id: Current.newsroom&.id,
           title: result[:title],
           author: result[:author],
           content: result[:content],

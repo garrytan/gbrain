@@ -31,9 +31,9 @@ class PdfCardRenderer
       )
     end
 
-    # Render a PDF card from URL (looks up ContentSource)
+    # Render a PDF card from URL (looks up ContentSource for Current.newsroom).
     def render_from_url(url)
-      source = ContentSource.find_by(source_url: url)
+      source = ContentSource.find_by_url(url)
       return render_fallback_card(url) unless source
 
       render(source)

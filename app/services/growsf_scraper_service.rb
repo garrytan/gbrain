@@ -72,8 +72,11 @@ class GrowsfScraperService
       }
     end
 
-    # Ingest all GrowSF articles into the RAG system
+    # Ingest all GrowSF articles into the RAG system. GrowSF is Bay Area
+    # civic content — GL territory. Pinned to the GL newsroom because this
+    # runs from a rake context with no Current.newsroom.
     def ingest_to_rag
+      newsroom = Newsroom.default
       article_urls = scrape_all_article_urls
 
       puts "Found #{article_urls.length} articles to ingest"
@@ -84,7 +87,7 @@ class GrowsfScraperService
         full_url = article_url.start_with?("http") ? article_url : "#{BASE_URL}#{article_url}"
 
         # Check if already exists (using canonicalized URL)
-        if ContentSource.url_exists?(full_url)
+        if ContentSource.url_exists?(full_url, newsroom: newsroom)
           results[:skipped] += 1
           next
         end
@@ -95,7 +98,10 @@ class GrowsfScraperService
           article = scrape_article(article_url)
           next unless article && article[:content].present?
 
-          source = ContentSource.find_or_initialize_by(source_url: full_url)
+          source = ContentSource.find_or_initialize_by(
+            source_url: ContentSource.canonicalize_url(full_url),
+            newsroom_id: newsroom.id
+          )
           source.assign_attributes(
             source_type: :article,
             title: article[:title],
@@ -122,12 +128,16 @@ class GrowsfScraperService
       results
     end
 
-    # Ingest a single article by URL
+    # Ingest a single article by URL. Pinned to GL newsroom (see ingest_to_rag).
     def ingest_article(url)
+      newsroom = Newsroom.default
       article = scrape_article(url)
       return nil unless article && article[:content].present?
 
-      source = ContentSource.find_or_initialize_by(source_url: article[:url])
+      source = ContentSource.find_or_initialize_by(
+        source_url: ContentSource.canonicalize_url(article[:url]),
+        newsroom_id: newsroom.id
+      )
       source.assign_attributes(
         source_type: :article,
         title: article[:title],

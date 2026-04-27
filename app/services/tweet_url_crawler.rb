@@ -1,7 +1,10 @@
 class TweetUrlCrawler
-  def initialize(x_account:, verbose: false)
+  def initialize(x_account:, verbose: false, newsroom: nil)
     @x_account = x_account
     @verbose = verbose
+    # Inherit the calling pipeline's newsroom; ThreadIngestionService passes
+    # this through so per-newsroom independent ingestion stays consistent.
+    @newsroom = newsroom || Newsroom.default
   end
 
   # Crawl all accumulated URLs and create TweetLinks
@@ -13,8 +16,8 @@ class TweetUrlCrawler
 
   # Crawl a single URL and create ContentSource + TweetLink
   def crawl_linked_url(url, tweet_source)
-    # Check if we already have this URL
-    existing_source = ContentSource.find_by_url(url)
+    # Check if we already have this URL in this newsroom
+    existing_source = ContentSource.find_by_url(url, newsroom: @newsroom)
 
     if existing_source
       log "      [URL] CACHED: #{url.truncate(60)}"
@@ -36,6 +39,7 @@ class TweetUrlCrawler
 
     # Create placeholder source to track status (use enum key, not DB value)
     linked_source = ContentSource.create!(
+      newsroom: @newsroom,
       source_url: url,
       source_type: source_type,
       crawl_status: "crawling",
@@ -49,7 +53,7 @@ class TweetUrlCrawler
     begin
       # Route to appropriate fetcher based on source type
       # UrlContentFetcher handles PDFs, YouTube, and articles with proper routing
-      fetched_source = UrlContentFetcher.fetch(url, source: linked_source, verbose: @verbose)
+      fetched_source = UrlContentFetcher.fetch(url, source: linked_source, verbose: @verbose, newsroom: @newsroom)
 
       unless fetched_source&.raw_content.present? ||
              fetched_source&.source_type == "pdf_document" ||
@@ -88,8 +92,8 @@ class TweetUrlCrawler
       # Short URL resolved to a canonical URL that already exists (e.g. vm.tiktok.com → tiktok.com)
       # find_by_url won't match short URLs, so try resolving to canonical first
       canonical = resolve_to_canonical(url)
-      existing = canonical ? ContentSource.find_by_url(canonical) : nil
-      existing ||= ContentSource.find_by_url(url)
+      existing = canonical ? ContentSource.find_by_url(canonical, newsroom: @newsroom) : nil
+      existing ||= ContentSource.find_by_url(url, newsroom: @newsroom)
       if existing && existing.id != linked_source.id
         log "      [URL] DEDUP: resolved to existing source ##{existing.id}"
         TweetLinkCreator.new(x_account: @x_account).create(tweet_source, existing)

@@ -230,6 +230,91 @@ class ContentSourceTest < ActiveSupport::TestCase
   end
 
   # ─────────────────────────────────────────────────────────
+  # Per-newsroom lookup contract (Schema A/C + Code A)
+  # ─────────────────────────────────────────────────────────
+  test "find_by_url scopes by newsroom" do
+    gl = Newsroom.find_by!(slug: "garrys-list")
+    ra = Newsroom.find_by!(slug: "root-access")
+
+    gl_source = ContentSource.create!(
+      newsroom: gl,
+      source_url: "https://example.com/per-newsroom-find",
+      source_type: :article,
+      raw_content: "GL copy"
+    )
+    ra_source = ContentSource.create!(
+      newsroom: ra,
+      source_url: "https://example.com/per-newsroom-find",
+      source_type: :article,
+      raw_content: "RA copy"
+    )
+    refute_equal gl_source, ra_source
+
+    assert_equal gl_source, ContentSource.find_by_url("https://example.com/per-newsroom-find", newsroom: gl)
+    assert_equal ra_source, ContentSource.find_by_url("https://example.com/per-newsroom-find", newsroom: ra)
+  end
+
+  test "find_by_url falls back to GL when no newsroom is resolvable" do
+    gl = Newsroom.find_by!(slug: "garrys-list")
+    ra = Newsroom.find_by!(slug: "root-access")
+
+    gl_source = ContentSource.create!(
+      newsroom: gl,
+      source_url: "https://example.com/fallback-find",
+      source_type: :article,
+      raw_content: "GL copy"
+    )
+    ContentSource.create!(
+      newsroom: ra,
+      source_url: "https://example.com/fallback-find",
+      source_type: :article,
+      raw_content: "RA copy"
+    )
+
+    Current.newsroom = nil
+    assert_equal gl_source, ContentSource.find_by_url("https://example.com/fallback-find")
+  end
+
+  test "find_writing_sample_by_url ignores newsroom" do
+    gl = Newsroom.find_by!(slug: "garrys-list")
+    sample = ContentSource.create!(
+      newsroom: gl,
+      source_url: "garrylist://writing-sample/test-sample-1",
+      source_type: :writing_sample,
+      raw_content: "voice training content",
+      crawl_status: :crawl_complete
+    )
+
+    assert_equal sample, ContentSource.find_writing_sample_by_url(sample.source_url)
+
+    # Even with a different Current.newsroom, the lookup still finds it.
+    Current.newsroom = Newsroom.find_by(slug: "root-access")
+    assert_equal sample, ContentSource.find_writing_sample_by_url(sample.source_url)
+  end
+
+  test "writing_sample uniqueness is enforced globally, not per-newsroom" do
+    gl = Newsroom.find_by!(slug: "garrys-list")
+    ra = Newsroom.find_by!(slug: "root-access")
+
+    ContentSource.create!(
+      newsroom: gl,
+      source_url: "garrylist://writing-sample/dup-uniqueness-test",
+      source_type: :writing_sample,
+      raw_content: "first",
+      crawl_status: :crawl_complete
+    )
+
+    dup = ContentSource.new(
+      newsroom: ra,
+      source_url: "garrylist://writing-sample/dup-uniqueness-test",
+      source_type: :writing_sample,
+      raw_content: "second",
+      crawl_status: :crawl_complete
+    )
+    assert_not dup.valid?, "writing_sample uniqueness should be global, not scoped to newsroom"
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Crawl Error Metadata
   # ─────────────────────────────────────────────────────────
 

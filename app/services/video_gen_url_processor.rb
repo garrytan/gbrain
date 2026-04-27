@@ -23,6 +23,9 @@ class VideoGenUrlProcessor
   def initialize(video_gen, verbose: false)
     @video_gen = video_gen
     @verbose = verbose
+    # VideoGen sometimes runs detached from a post; fall back to GL for the
+    # newsroom-scoped ContentSource lookups/creates below.
+    @newsroom = video_gen.post&.newsroom || Newsroom.default
     self.verbose_logging = verbose
   end
 
@@ -67,7 +70,7 @@ class VideoGenUrlProcessor
     indent { log "[VideoGenUrlProcessor].process_youtube - #{url.truncate(60)}" }
 
     video_id = extract_youtube_video_id(url)
-    source = UrlContentFetcher.fetch(url, verbose: @verbose)
+    source = UrlContentFetcher.fetch(url, verbose: @verbose, newsroom: @newsroom)
 
     # Prefer existing youtube-typed ContentMedia on the source
     if source
@@ -81,7 +84,10 @@ class VideoGenUrlProcessor
     # Fallback: create a lightweight YouTube ContentMedia (no file download needed —
     # Mosaic handles YouTube natively via its own yt-dlp)
     if video_id
-      source ||= ContentSource.find_or_create_by!(source_url: "https://www.youtube.com/watch?v=#{video_id}") do |s|
+      source ||= ContentSource.find_or_create_by!(
+        source_url: ContentSource.canonicalize_url("https://www.youtube.com/watch?v=#{video_id}"),
+        newsroom_id: @newsroom.id
+      ) do |s|
         s.source_type = :youtube
         s.title = "YouTube video #{video_id}"
       end
@@ -134,7 +140,7 @@ class VideoGenUrlProcessor
   def process_social_media(url)
     indent { log "[VideoGenUrlProcessor].process_social_media - #{url.truncate(60)}" }
 
-    source = UrlContentFetcher.fetch(url, verbose: @verbose)
+    source = UrlContentFetcher.fetch(url, verbose: @verbose, newsroom: @newsroom)
     return unless source
 
     # Find video media (UrlContentFetcher + SocialMediaVideoDownloader creates these)
@@ -149,7 +155,10 @@ class VideoGenUrlProcessor
     indent { log "[VideoGenUrlProcessor].process_direct_media - #{url.truncate(60)}" }
 
     # Create a temporary source to hold the media
-    source = ContentSource.find_or_create_by!(source_url: url) do |s|
+    source = ContentSource.find_or_create_by!(
+      source_url: ContentSource.canonicalize_url(url),
+      newsroom_id: @newsroom.id
+    ) do |s|
       s.source_type = :article
       s.title = "Direct video: #{File.basename(URI.parse(url).path).truncate(50)}"
     end

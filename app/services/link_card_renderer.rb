@@ -12,9 +12,13 @@ class LinkCardRenderer
     end
 
     def render(url, title: nil)
-      # Try to find the ContentSource for this URL (preload content_media to avoid N+1 in find_og_image)
+      # Try to find the ContentSource for this URL (preload content_media to avoid N+1 in find_og_image).
+      # Scoped to Current.newsroom — link cards reflect the active newsroom's view.
       canonical = ContentSource.canonicalize_url(url)
-      source = ContentSource.includes(:content_media).find_by(source_url: canonical)
+      newsroom = Current.newsroom || Newsroom.default
+      source = ContentSource
+        .includes(:content_media)
+        .find_by(source_url: canonical, newsroom_id: newsroom.id)
 
       # Get og:image from ContentMedia or metadata
       og_image_url = find_og_image(source)
