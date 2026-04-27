@@ -216,6 +216,13 @@ The web side of the app is split into three named sections, reflected in routes,
 - `workspace_layout.ex` (`GStackWeb.Workspace.Layout`) — the `/workspace` header used by every Workspace.* LiveView
 - (Add a `marketing_layout.ex` when marketing has shared chrome to factor out — currently each marketing template has its own minimal header.)
 
+### Style with Tailwind, structure with Phoenix function components
+
+- **Default to Tailwind utility classes.** Add CSS in `assets/css/app.css` only for things utilities can't do well (rendered-markdown scopes like `.prose` / `.chat-prose`, custom theme tokens, complex pseudo-element work). Don't reinvent button/input styling — use the existing tokens from the `paper` theme + DaisyUI primitives.
+- **Lift repeated or structurally-meaningful markup into a `Phoenix.Component`** with `attr` / `slot` declarations. Anything iterated by `:for`, anything that's a self-contained visual unit (a message, a composer, a sidebar), or anything reused across two LiveViews should be a component — not raw HEEx duplicated inline.
+- **Where they live**: page-private components stay inside the LiveView module (a `def message(assigns)` next to `def render`). When a component graduates to use across multiple pages, move it to `lib/gstack_web/components/<name>.ex`.
+- **What they buy you**: render functions stay short and scannable; props are explicit (no implicit reliance on `@assigns`); slots make composition obvious; you can preview and test them in isolation.
+
 **Routing pattern** in `lib/gstack_web/router.ex`: each section gets its own `scope` block with the section module as the second argument so all controllers/LiveViews resolve relative to the namespace. The `live_session :workspace` block sits inside the `/workspace` scope so all workspace LiveViews share auth setup.
 
 ## Architecture boundaries
