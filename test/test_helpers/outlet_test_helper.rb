@@ -4,9 +4,12 @@
 # a block helper to swap outlets for RA-specific assertions.
 module OutletTestHelper
   def setup
-    super
+    # Set Current BEFORE super so any `setup do ... end` callbacks the test
+    # class registers can rely on Current.newsroom (e.g. ContentSource.create!
+    # auto-defaulting to GL via before_validation :default_newsroom_from_current).
     Current.outlet = Outlets::GarrysList
     Current.newsroom = Newsroom.find_by(slug: "garrys-list")
+    super
   end
 
   def with_outlet(outlet)
