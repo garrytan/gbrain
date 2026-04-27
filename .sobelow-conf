@@ -2,7 +2,7 @@
   verbose: false,
   private: false,
   skip: false,
-  router: "lib/gstack_web/router.ex",
+  router: "lib/gbrain_web/router.ex",
   exit: "Low",
   format: "txt",
   out: "",

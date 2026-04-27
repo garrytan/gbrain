@@ -42,7 +42,7 @@ defmodule Mix.Tasks.Migrations.Check do
   restoring empty columns.
   """
   use Mix.Task
-  use Boundary, top_level?: true, deps: [GStack]
+  use Boundary, top_level?: true, deps: [GBrain]
 
   @shortdoc "Check that migrations are reversible (or deliberately marked irreversible)"
 
@@ -54,7 +54,7 @@ defmodule Mix.Tasks.Migrations.Check do
     refuse_in_dev_unless_forced!(opts)
 
     Mix.Task.run("app.start")
-    repo = GStack.Repo
+    repo = GBrain.Repo
 
     Mix.shell().info("migrations.check: applying all migrations")
     {:ok, _, _} = Ecto.Migrator.with_repo(repo, &Ecto.Migrator.run(&1, :up, all: true))

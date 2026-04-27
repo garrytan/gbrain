@@ -1,7 +1,7 @@
-defmodule GStack.Repo.Migrations.NullExistingMcpTokens do
+defmodule GBrain.Repo.Migrations.NullExistingMcpTokens do
   @moduledoc """
   The `tenants.mcp_token_encrypted` column stored plaintext tokens before
-  the field type was switched to `GStack.Encrypted.Binary`. Old plaintext
+  the field type was switched to `GBrain.Encrypted.Binary`. Old plaintext
   values won't decrypt under Cloak and would crash on read.
 
   Null them out so `ProvisionJob.ensure_mcp_token!/1` regenerates an

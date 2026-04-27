@@ -28,7 +28,7 @@ Narrow. Most of the repo doesn't need to move.
 ## What stays exactly the same
 
 - `MachineAdapter` behaviour + Docker adapter (+ eventual Fly adapter)
-- `GStack.Infra.GBrain` orchestration
+- `GBrain.Infra.GBrain` orchestration
 - Provisioning flow + Oban job shape
 - Credentials system
 - Boundaries / guardrails / testing rules

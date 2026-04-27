@@ -3,7 +3,7 @@ defmodule Mix.Tasks.Gbrain.Console do
   Open an IEx console attached to the running dev server (the one
   started by `mix gbrain.server`). Equivalent to:
 
-      iex --sname inspect-<pid> --cookie gstack-dev --remsh gstack-dev@<short-hostname>
+      iex --sname inspect-<pid> --cookie gbrain-dev --remsh gbrain-dev@<short-hostname>
 
   Once attached, you're inside the same BEAM as Phoenix — query the
   Repo, inspect Oban jobs, send messages to LiveView processes,
@@ -11,11 +11,11 @@ defmodule Mix.Tasks.Gbrain.Console do
 
   Examples:
 
-      iex(gstack-dev@host)1> brain = GStack.Brains.get(2) |> GStack.Brains.with_runtime()
-      iex(gstack-dev@host)2> GStack.Brains.last_provision_job(brain)
+      iex(gbrain-dev@host)1> brain = GBrain.Brains.get(2) |> GBrain.Brains.with_runtime()
+      iex(gbrain-dev@host)2> GBrain.Brains.last_provision_job(brain)
 
   Requires that `mix gbrain.server` is already running in another
-  terminal (so the gstack-dev node exists for us to attach to). If
+  terminal (so the gbrain-dev node exists for us to attach to). If
   it's not, you'll get a connection error from IEx.
   """
 
@@ -24,8 +24,8 @@ defmodule Mix.Tasks.Gbrain.Console do
 
   @shortdoc "Attach an IEx console to the running mix gbrain.server node"
 
-  @target "gstack-dev"
-  @cookie "gstack-dev"
+  @target "gbrain-dev"
+  @cookie "gbrain-dev"
 
   @impl Mix.Task
   def run(_args) do

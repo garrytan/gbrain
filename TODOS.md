@@ -13,7 +13,7 @@
 
   Fix: either `docker cp` the recipes at provision boot, or bake them into
   the runtime image via `COPY priv/recipes/*-hosted.md` in the Dockerfile.
-  Files: `lib/gstack/workers/provision_job.ex`, `docker/gbrain-runtime/Dockerfile`.
+  Files: `lib/gbrain/workers/provision_job.ex`, `docker/gbrain-runtime/Dockerfile`.
 
 - **Per-tenant envelope encryption of collector digest files.**
   **Priority:** P3
@@ -54,7 +54,7 @@
 - **Fail loud when ANTHROPIC_API_KEY is missing at provision time.**
   **Priority:** P1
 
-  Today `GStack.Workers.ProvisionJob.anthropic_env/0` silently returns `[]` when
+  Today `GBrain.Workers.ProvisionJob.anthropic_env/0` silently returns `[]` when
   `System.get_env("ANTHROPIC_API_KEY")` is missing. The resulting tenant container
   boots, passes health checks, and looks fine in the DB — but every chat call
   fails with a generic "I couldn't process that right now" because the entrypoint
@@ -63,7 +63,7 @@
   host, or refuse to mark the tenant `ready_for_onboarding` until the container
   reports `openclaw gateway health == OK` AND the auth profile is present.
 
-  Files: `lib/gstack/workers/provision_job.ex`, `lib/gstack/tenants.ex`,
+  Files: `lib/gbrain/workers/provision_job.ex`, `lib/gbrain/tenants.ex`,
   `docker/gbrain-runtime/entrypoint.sh`.
 
 - **Gateway auth via per-container token instead of `--auth none`.**

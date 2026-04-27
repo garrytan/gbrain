@@ -22,43 +22,43 @@ If the server is running via `iex -S mix phx.server`, you're already in IEx.
 
 If running as a release on Fly:
 ```bash
-fly ssh console -C "/app/bin/gstack remote"
+fly ssh console -C "/app/bin/gbrain remote"
 ```
 
 Locally, connect to a running node:
 ```bash
-iex --sname debug --cookie $(cat .cookie) --remsh gstack@$(hostname -s)
+iex --sname debug --cookie $(cat .cookie) --remsh gbrain@$(hostname -s)
 ```
 
 ## Useful expressions
 
 ```elixir
 # Check tenant state
-GStack.Tenants.get_tenant!("slug")
+GBrain.Tenants.get_tenant!("slug")
 
 # List all tenants
-GStack.Tenants.list_tenants()
+GBrain.Tenants.list_tenants()
 
 # Check Fly Machine status
-GStack.Infra.FlyMachines.get_status("machine_id")
+GBrain.Infra.FlyMachines.get_status("machine_id")
 
 # Inspect Oban queues
-Oban.Job |> Ecto.Query.where(state: "executing") |> GStack.Repo.all()
+Oban.Job |> Ecto.Query.where(state: "executing") |> GBrain.Repo.all()
 
 # Check a specific Oban job
-Oban.Job |> Ecto.Query.where(id: ^job_id) |> GStack.Repo.one()
+Oban.Job |> Ecto.Query.where(id: ^job_id) |> GBrain.Repo.one()
 
 # Run a health check manually
-GStack.Infra.GBrain.health_check("machine_id")
+GBrain.Infra.GBrain.health_check("machine_id")
 
 # Provision a test tenant
-GStack.Infra.GBrain.provision("test-slug", "iad")
+GBrain.Infra.GBrain.provision("test-slug", "iad")
 
 # Teardown a tenant
-GStack.Infra.GBrain.teardown("machine_id", "volume_id")
+GBrain.Infra.GBrain.teardown("machine_id", "volume_id")
 
 # Inspect Ecto schemas
-GStack.Repo.all(GStack.Tenants.Tenant)
+GBrain.Repo.all(GBrain.Tenants.Tenant)
 
 # Reload a module after hot code change
 IEx.Helpers.recompile()

@@ -25,7 +25,7 @@ The fly-native plan is the spec. These are the deltas that turn "Fly V1" into "F
 
 ### 1. Fly-specific code lives only in `Infra.Adapters.Fly`
 
-The existing `MachineAdapter` behaviour at `lib/gstack/infra/machine_adapter.ex` is the seam. The Fly adapter goes at `lib/gstack/infra/adapters/fly.ex`. **No `Fly.*` namespace references outside that one module.** `:boundary` already enforces architecture; this rule is the reason the boundary system exists. Don't widen exports to "make it easier" — widening is exactly the door we're keeping shut.
+The existing `MachineAdapter` behaviour at `lib/gbrain/infra/machine_adapter.ex` is the seam. The Fly adapter goes at `lib/gbrain/infra/adapters/fly.ex`. **No `Fly.*` namespace references outside that one module.** `:boundary` already enforces architecture; this rule is the reason the boundary system exists. Don't widen exports to "make it easier" — widening is exactly the door we're keeping shut.
 
 ### 2. Off-platform backup export ships in V1, not Phase 2
 

@@ -1,0 +1,213 @@
+defmodule GBrain.Brains.LogStreamer do
+  @moduledoc """
+  Per-brain log streamer. After a brain's machine is provisioned,
+  `Brains.provision/1` starts one of these under
+  `GBrain.Brains.LogStreamerSupervisor`. The streamer broadcasts log
+  lines and status transitions to the brain's PubSub topic so
+  LiveViews see real-time output.
+
+  Behavior depends on the machine adapter:
+
+    * **Docker** (`adapter: :docker`) — spawns `docker logs -f` via a
+      `Port` and forwards each line. Exits when the Port closes
+      (container removed).
+
+    * **Fly** (`adapter: :fly`) — polls `Fly.Machines.get_status/1`
+      every 2s, broadcasts state transitions. Real container log
+      streaming via Fly's logs API is a Phase 3 follow-up; for now we
+      give a clear narrative of state changes.
+
+    * **Anything else** (test stub, future adapters without a stream
+      hook) — exits immediately.
+
+  The streamer is `:transient` — supervisor won't restart it on a
+  clean exit. If the underlying source dies, the streamer dies, and
+  callers can re-start it explicitly.
+  """
+
+  use Task, restart: :transient
+
+  alias GBrain.Brains
+  alias GBrain.Brains.{Brain, Machine}
+
+  @poll_ms 2_000
+  @max_idle_polls 1_800
+
+  @registry GBrain.Brains.LogStreamerRegistry
+
+  @doc """
+  Start streaming for a brain under the LogStreamerSupervisor.
+
+  Idempotent: if a streamer is already running for this brain id (looked
+  up via the unique Registry), returns `{:ok, existing_pid}` instead of
+  spawning a duplicate. This matters because `Brains.provision/1` calls
+  `start/1` on success, and a flapping container plus a manual
+  Reprovision could otherwise stack streamers up.
+  """
+  @spec start(Brain.t() | integer()) :: DynamicSupervisor.on_start_child()
+  def start(%Brain{id: id}), do: start(id)
+
+  def start(brain_id) when is_integer(brain_id) do
+    # `Registry.lookup` raises ArgumentError if the named registry isn't
+    # running (e.g. a stale dev server booted before this child was
+    # added to the supervision tree). The streamer is best-effort live
+    # logs — never block provisioning on its absence.
+    existing =
+      try do
+        Registry.lookup(@registry, brain_id)
+      rescue
+        ArgumentError -> []
+      end
+
+    case existing do
+      [{pid, _}] when is_pid(pid) ->
+        {:ok, pid}
+
+      [] ->
+        Task.Supervisor.start_child(
+          GBrain.Brains.LogStreamerSupervisor,
+          __MODULE__,
+          :run,
+          [brain_id],
+          restart: :transient
+        )
+    end
+  end
+
+  @doc false
+  def run(brain_id) do
+    # Always exit cleanly. Whatever the underlying source does — Docker
+    # daemon dies mid-stream, Fly API 502s in a loop, schema drift —
+    # this Task should never raise back to its supervisor, because
+    # abnormal exits count against the supervisor's restart budget and
+    # a flapping streamer mustn't take down siblings.
+    try do
+      case Registry.register(@registry, brain_id, nil) do
+        {:ok, _} -> :ok
+        # Another streamer slipped in between our caller's lookup and
+        # this register — yield to it.
+        {:error, {:already_registered, _pid}} -> throw(:already_running)
+      end
+
+      case Brains.get(brain_id) do
+        nil ->
+          :ok
+
+        %Brain{} = brain ->
+          case Brains.current_machine(brain) do
+            nil -> :ok
+            %Machine{adapter: :docker} -> stream_docker(brain)
+            %Machine{adapter: :fly} = machine -> poll_fly(brain, machine, nil, 0)
+            _ -> :ok
+          end
+      end
+    catch
+      :throw, :already_running ->
+        :ok
+
+      kind, reason ->
+        # Defensive: we'd rather log + exit clean than have the supervisor
+        # tally an abnormal exit. The brain's chat is unaffected — only
+        # the live log stream stops.
+        require Logger
+        Logger.warning("[log_streamer] #{inspect(kind)} #{inspect(reason)} for brain=#{brain_id}")
+        :ok
+    end
+  end
+
+  # ── Docker: docker logs -f via Port ─────────────────────────────
+
+  defp stream_docker(%Brain{id: brain_id} = brain) do
+    container = "gbrain-b#{brain_id}"
+
+    case System.find_executable("docker") do
+      nil ->
+        Brains.log(brain, "[streamer] docker binary not on PATH; no log stream available")
+        :ok
+
+      docker ->
+        port =
+          Port.open({:spawn_executable, docker}, [
+            :binary,
+            :exit_status,
+            :stderr_to_stdout,
+            {:line, 4096},
+            args: ["logs", "-f", "--tail", "200", container]
+          ])
+
+        Brains.log(brain, "[streamer] following docker logs for #{container}")
+        docker_loop(brain, port)
+    end
+  end
+
+  defp docker_loop(brain, port) do
+    receive do
+      {^port, {:data, {_kind, line}}} ->
+        Brains.log(brain, sanitize(line))
+        docker_loop(brain, port)
+
+      {^port, {:exit_status, status}} ->
+        Brains.log(brain, "[streamer] docker logs exited (status #{status})")
+        :ok
+    end
+  end
+
+  # ── Fly: poll machine state, broadcast transitions ──────────────
+
+  defp poll_fly(_brain, _machine, _last_state, idle_polls) when idle_polls >= @max_idle_polls do
+    :ok
+  end
+
+  defp poll_fly(%Brain{} = brain, %Machine{} = machine, last_state, idle_polls) do
+    fly_machine_id = fly_machine_id(machine)
+
+    case fly_machine_id && fetch_fly_status(fly_machine_id) do
+      nil ->
+        :ok
+
+      {:ok, :missing} ->
+        Brains.log(brain, "[streamer] machine no longer exists on Fly")
+        :ok
+
+      {:ok, state} when state == last_state ->
+        Process.sleep(@poll_ms)
+        poll_fly(brain, machine, state, idle_polls + 1)
+
+      {:ok, state} ->
+        Brains.log(brain, "[streamer] fly state: #{state}")
+        Brains.broadcast_status(brain, map_fly_state(state))
+        Process.sleep(@poll_ms)
+        poll_fly(brain, machine, state, 0)
+
+      {:error, reason} ->
+        Brains.log(brain, "[streamer] fly poll error: #{inspect(reason)}")
+        Process.sleep(@poll_ms)
+        poll_fly(brain, machine, last_state, idle_polls + 1)
+    end
+  end
+
+  defp fly_machine_id(%Machine{} = machine) do
+    case GBrain.Repo.preload(machine, :fly_detail).fly_detail do
+      nil -> nil
+      detail -> detail.fly_machine_id
+    end
+  end
+
+  defp fetch_fly_status(fly_machine_id) do
+    GBrain.Infra.MachineAdapter.adapter().get_status(fly_machine_id)
+  end
+
+  defp map_fly_state(:started), do: :running
+  defp map_fly_state(:stopped), do: :stopped
+  defp map_fly_state(:failed), do: :degraded
+  defp map_fly_state(:missing), do: :destroyed
+  defp map_fly_state(_), do: :provisioning
+
+  # ── Helpers ─────────────────────────────────────────────────────
+
+  defp sanitize(line) when is_binary(line) do
+    line
+    |> String.replace(~r/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/, "")
+    |> String.trim_trailing()
+  end
+end

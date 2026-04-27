@@ -36,7 +36,7 @@ erl_crash.dump
 /tmp/
 
 # Ignore package tarball (built via "mix hex.build").
-gstack-*.tar
+gbrain-*.tar
 
 # Ignore assets that are produced by build tools.
 /priv/static/assets/
@@ -48,4 +48,4 @@ gstack-*.tar
 npm-debug.log
 /assets/node_modules/
 
-.gstack/
+.gbrain/

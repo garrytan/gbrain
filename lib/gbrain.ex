@@ -1,0 +1,36 @@
+defmodule GBrain do
+  @moduledoc """
+  GBrain keeps the contexts that define your domain
+  and business logic.
+
+  Contexts are also responsible for managing your data, regardless
+  if it comes from the database, an external API or others.
+  """
+
+  # Boundary: the contexts. GBrainWeb gets access to these; anything not
+  # in `exports` can't be used from outside. GBrain.Infra is a nested
+  # child boundary so web cannot reach into it directly.
+  use Boundary,
+    deps: [],
+    exports: [
+      Abilities,
+      Accounts,
+      Brains,
+      Brains.Brain,
+      Channels,
+      Content,
+      Credentials,
+      Customers,
+      OpenClaw,
+      OpenClaw.Message,
+      Orgs,
+      Orgs.Org,
+      Orgs.Membership,
+      Plans,
+      RateLimit,
+      Repo,
+      Vault,
+      Billing.Stripe,
+      OAuth.Google
+    ]
+end

@@ -38,7 +38,7 @@ Any of these coming back wrong reshapes the plan.
 
 Standalone OTP app. Receives HTTPS requests (CONNECT tunneling), enforces a hardcoded per-tenant allowlist from test config, forwards or denies.
 
-- New app: `gstack_egress` (separate mix project or separate OTP app in umbrella, TBD).
+- New app: `gbrain_egress` (separate mix project or separate OTP app in umbrella, TBD).
 - Listens on a port accessible only to tenant containers.
 - For each incoming CONNECT, identifies tenant (via mTLS client cert or header + shared secret — decide in prereqs), looks up allowlist, tunnels or 403s.
 - Every allow and deny logged: tenant_id, destination host, timestamp, outcome.
@@ -55,7 +55,7 @@ Standalone OTP app. Receives HTTPS requests (CONNECT tunneling), enforces a hard
 Replace the hardcoded allowlist with one computed from the tenant's current `connected_channels` + ability egress declarations.
 
 - Extend ability frontmatter with an optional `egress:` field — list of domain patterns an ability needs (e.g., `["api.openai.com"]`). Abilities without egress need only what their channels provide.
-- `GStack.Tenants.Egress.allowlist_for/1` computes the effective set: union of channel-domain maps + ability egress declarations.
+- `GBrain.Tenants.Egress.allowlist_for/1` computes the effective set: union of channel-domain maps + ability egress declarations.
 - Proxy reads the allowlist via PubSub-published updates; Phoenix publishes on channel connect/disconnect and on tenant provisioning.
 - Proxy keeps the allowlist in ETS keyed by tenant id for sub-ms lookup on every request.
 

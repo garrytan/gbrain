@@ -1,1 +1,1 @@
-call "%~dp0\gstack" eval GStack.Release.migrate
+call "%~dp0\gbrain" eval GBrain.Release.migrate

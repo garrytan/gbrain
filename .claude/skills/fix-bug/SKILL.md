@@ -18,9 +18,9 @@ If you can't reproduce it in a test, you don't understand the bug yet. Keep inve
 
 **Debug tip:** Use the `/iex` skill to inspect live state on the running node:
 ```elixir
-GStack.Tenants.get_tenant!("slug")
-GStack.Infra.FlyMachines.get_status("machine_id")
-Oban.Job |> Ecto.Query.where(state: "executing") |> GStack.Repo.all()
+GBrain.Tenants.get_tenant!("slug")
+GBrain.Infra.FlyMachines.get_status("machine_id")
+Oban.Job |> Ecto.Query.where(state: "executing") |> GBrain.Repo.all()
 ```
 
 ## Step 2: Run the test, watch it fail

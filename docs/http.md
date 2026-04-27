@@ -10,7 +10,7 @@ isn't available.
 
 ## Two kinds of identifiers in URLs
 
-GStack uses two different URL-identifier conventions, deliberately:
+GBrain uses two different URL-identifier conventions, deliberately:
 
 - **Catalog content** — abilities and plans live in folders under
   `priv/`. The folder name **is** the id and **is** the URL slug.

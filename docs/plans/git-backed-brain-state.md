@@ -31,7 +31,7 @@ Make the tenant container a git working tree.
 - Entrypoint initializes a bare repo in the source-of-truth paths on first boot (idempotent — skip if `.git/` exists).
 - `.gitignore` excludes the derived-cache box (pglite, embeddings) and the secret files.
 - Supervised process watches the source-of-truth paths for changes; debounces and commits with a placeholder message.
-- Commits are attributed to a per-tenant identity (`brain-<slug>@gstack.local`) — human and tenant distinguishable in `git log`.
+- Commits are attributed to a per-tenant identity (`brain-<slug>@gbrain.local`) — human and tenant distinguishable in `git log`.
 
 **Tests:**
 - Starting a fresh tenant creates a repo with the right `.gitignore`.
@@ -106,7 +106,7 @@ Per-page sharing through the control plane.
 - Cross-references to unshared pages render as `(private — not shared)`, never as live links.
 
 **Tests:**
-- `GStack.Tenants.Sharing.share/2` creates a record with a unique 128-bit token.
+- `GBrain.Tenants.Sharing.share/2` creates a record with a unique 128-bit token.
 - `/p/<token>` returns rendered HTML; `/p/<revoked-token>` returns 404.
 - Raw HTML in a shared page's markdown is escaped.
 - Links to unshared pages in a shared page render as placeholders.

@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.CreateTenants do
+defmodule GBrain.Repo.Migrations.CreateTenants do
   use Ecto.Migration
 
   def change do

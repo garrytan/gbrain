@@ -1,10 +1,10 @@
-defmodule GStack.TestHelpers do
+defmodule GBrain.TestHelpers do
   @moduledoc "Fixtures and helpers for tests."
 
-  alias GStack.Repo
-  alias GStack.Accounts.User
-  alias GStack.Orgs.{Org, Membership}
-  alias GStack.Brains.Brain
+  alias GBrain.Repo
+  alias GBrain.Accounts.User
+  alias GBrain.Orgs.{Org, Membership}
+  alias GBrain.Brains.Brain
 
   @doc "Create a User with a unique email."
   def user_fixture(attrs \\ %{}) do

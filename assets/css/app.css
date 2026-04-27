@@ -1,10 +1,10 @@
-/* GStack — warm editorial design system.
+/* GBrain — warm editorial design system.
    Inspired by thoughtful book design rather than generic SaaS. */
 
 @import "tailwindcss" source(none);
 @source "../css";
 @source "../js";
-@source "../../lib/gstack_web";
+@source "../../lib/gbrain_web";
 
 @plugin "../vendor/heroicons";
 

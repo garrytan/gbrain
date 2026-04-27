@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.CreateOauthIdentities do
+defmodule GBrain.Repo.Migrations.CreateOauthIdentities do
   use Ecto.Migration
 
   def change do

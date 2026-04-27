@@ -1,12 +1,12 @@
 ---
 name: setup
-description: Set up the GStack development environment on macOS from scratch
+description: Set up the GBrain development environment on macOS from scratch
 user_invocable: true
 ---
 
 # Setup
 
-Get the GStack dev environment running on macOS. Run each step in order, skip what's already installed.
+Get the GBrain dev environment running on macOS. Run each step in order, skip what's already installed.
 
 ## Step 1: Install system dependencies
 

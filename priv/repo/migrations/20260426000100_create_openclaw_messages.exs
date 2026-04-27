@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.CreateOpenclawMessages do
+defmodule GBrain.Repo.Migrations.CreateOpenclawMessages do
   use Ecto.Migration
 
   @moduledoc """

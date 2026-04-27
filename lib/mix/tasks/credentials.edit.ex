@@ -17,9 +17,9 @@ defmodule Mix.Tasks.Credentials.Edit do
       collisions on the staging path.
   """
   use Mix.Task
-  use Boundary, top_level?: true, deps: [GStack]
+  use Boundary, top_level?: true, deps: [GBrain]
 
-  alias GStack.Credentials
+  alias GBrain.Credentials
 
   @shortdoc "Edit encrypted credentials for an env"
 

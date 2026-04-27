@@ -1,11 +1,11 @@
-defmodule GStack.Infra.Adapters.Stub do
+defmodule GBrain.Infra.Adapters.Stub do
   @moduledoc """
-  In-memory adapter used by tests that need `GStack.Infra.GBrain`
+  In-memory adapter used by tests that need `GBrain.Infra.GBrain`
   orchestration without actually calling docker/fly. Records every call
   in an Agent so tests can assert on them.
   """
 
-  @behaviour GStack.Infra.MachineAdapter
+  @behaviour GBrain.Infra.MachineAdapter
 
   def start_link, do: Agent.start_link(fn -> %{calls: [], machines: %{}, volumes: %{}} end)
 

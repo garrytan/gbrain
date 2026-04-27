@@ -27,10 +27,10 @@ Two classes of compute, deployed differently:
 
 | Class | Deploy model | Who owns it |
 |-------|-------------|-------------|
-| **Mothership** (this repo) | One Fly app per env: `gstack-staging`, `gstack-prod`. Deployed via `fly deploy`. | Us. |
+| **Mothership** (this repo) | One Fly app per env: `gbrain-staging`, `gbrain-prod`. Deployed via `fly deploy`. | Us. |
 | **Brain runtime machines** (gbrain + OpenClaw container) | Provisioned on demand by the mothership via the Fly Machines API. One machine + one volume per brain. Machine name derived from `brain.id` (e.g. `gbrain-b42`). | The mothership manages them; engineers rarely touch one by hand. |
 
-The control plane's `GStack.Infra.MachineAdapter` is the one entry point
+The control plane's `GBrain.Infra.MachineAdapter` is the one entry point
 that talks to the Machines API. Nothing else in the codebase pokes Fly
 directly — see the "Architecture boundaries" section of the root
 [CLAUDE.md](../CLAUDE.md).
@@ -62,7 +62,7 @@ replicas before it was worth doing, which we don't have yet.
 
 - **Provider:** Fly Managed Postgres (not the legacy self-hosted
   `fly pg create` clusters, which are on a deprecation path).
-- **One cluster per env:** `gstack-staging-pg`, `gstack-prod-pg`.
+- **One cluster per env:** `gbrain-staging-pg`, `gbrain-prod-pg`.
 - **Region:** ORD for both.
 - **What it holds:** control-plane data only — users, orgs, brains
   metadata, subscriptions, Oban jobs. **Not** the brain runtime
@@ -89,7 +89,7 @@ Sizes (current plan — revise as we learn):
 
 | App | Machine size | Why |
 |-----|--------------|-----|
-| Control plane (`gstack-*`) | `shared-cpu-2x` / 1GB | Phoenix web + Oban; not CPU-heavy; light memory. |
+| Control plane (`gbrain-*`) | `shared-cpu-2x` / 1GB | Phoenix web + Oban; not CPU-heavy; light memory. |
 | Brain runtime (per-brain) | `performance-2x` / 8GB | gbrain + OpenClaw + headless browser. 8GB is the MVP working size; browser-heavy agents need the headroom. |
 | Managed Postgres | Smallest supported tier that meets throughput | Same tier across envs; bump both if we bump either. |
 
@@ -150,11 +150,11 @@ CI runner loses CI's deploy scope, not customer-facing Stripe keys.
 
 ```bash
 # Staging — always first.
-fly deploy --config fly.staging.toml --app gstack-staging
+fly deploy --config fly.staging.toml --app gbrain-staging
 # Verify. Click around. Check Oban. Smoke the main flows.
 
 # Production.
-fly deploy --config fly.prod.toml --app gstack-prod
+fly deploy --config fly.prod.toml --app gbrain-prod
 ```
 
 Rules:
@@ -164,7 +164,7 @@ Rules:
   make things worse.
 - **Migrations run as a release step.** Not as a manual `fly ssh
   console` step. Once `fly.*.toml` exists, the `[deploy] release_command`
-  entry runs `Elixir.GStack.Release.migrate` before the new image
+  entry runs `Elixir.GBrain.Release.migrate` before the new image
   serves traffic.
 - **No `fly ssh console` for database mutations.** If it needs a
   migration, it gets a migration. If it needs one-off Ecto code, it
@@ -176,7 +176,7 @@ Rules:
 Add control-plane instances (same size, more of them):
 
 ```bash
-fly scale count 3 --app gstack-prod
+fly scale count 3 --app gbrain-prod
 ```
 
 **Don't scale VM size between staging and prod.** `fly scale vm

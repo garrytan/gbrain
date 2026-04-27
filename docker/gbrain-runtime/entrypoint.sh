@@ -9,7 +9,7 @@ command -v gbrain >/dev/null || { echo "[entrypoint] FATAL: gbrain missing from 
 mkdir -p "$HOME/.gbrain"
 
 # Tenant-owned supervisord config directory. Hosted-mode recipes (at
-# /opt/gstack-recipes/*.md) instruct the in-container agent to write
+# /opt/gbrain-recipes/*.md) instruct the in-container agent to write
 # .conf files here for things like scheduled email ingestion. Base
 # supervisord.conf has an [include] directive pointing at this dir.
 mkdir -p "$HOME/supervisord.d"
@@ -80,7 +80,7 @@ if [ ! -f "$HOME/AGENTS.md" ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then
       sleep 2
     done
 
-    prompt="Bootstrap this workspace. The brain is already initialized (pglite at \$HOME/.gbrain/brain.pglite). Run the gbrain setup skill's AGENTS.md injection step ONLY — skip install, skip brain init, skip first import. The AGENTS.md you write MUST include: (1) a pointer to /opt/gbrain/skills/RESOLVER.md with instructions to consult it on every inbound, (2) the brain-first lookup protocol from skills/brain-ops, (3) the always-on signal-detector + brain-ops skills, (4) an additional section listing hosted-mode recipes from /opt/gstack-recipes/ (read each file's YAML frontmatter for id and description), with instructions to read and follow any recipe whose triggers match the user's message. Write the file to \$HOME/AGENTS.md. Confirm with a one-line summary."
+    prompt="Bootstrap this workspace. The brain is already initialized (pglite at \$HOME/.gbrain/brain.pglite). Run the gbrain setup skill's AGENTS.md injection step ONLY — skip install, skip brain init, skip first import. The AGENTS.md you write MUST include: (1) a pointer to /opt/gbrain/skills/RESOLVER.md with instructions to consult it on every inbound, (2) the brain-first lookup protocol from skills/brain-ops, (3) the always-on signal-detector + brain-ops skills, (4) an additional section listing hosted-mode recipes from /opt/gbrain-recipes/ (read each file's YAML frontmatter for id and description), with instructions to read and follow any recipe whose triggers match the user's message. Write the file to \$HOME/AGENTS.md. Confirm with a one-line summary."
 
     openclaw agent --agent main --thinking minimal --timeout 300 -m "$prompt" \
       > /data/bootstrap-agents-md.log 2>&1

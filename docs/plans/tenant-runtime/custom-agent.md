@@ -292,7 +292,7 @@ Without this we'll be blind at 50 tenants and dead at 500.
 
 ## Phoenix cluster from V1
 
-We already have `DNSCluster` wired in `lib/gstack/application.ex`. Activate it:
+We already have `DNSCluster` wired in `lib/gbrain/application.ex`. Activate it:
 
 - Run multiple Fly machines for the control plane (`fly scale count 2`).
 - Set `DNS_CLUSTER_QUERY` env var to Fly's internal DNS (e.g., `gbrain-staging.internal`).
@@ -404,7 +404,7 @@ Two layers of operator access into tenant VMs:
 
 1. **Tenant runtime image** built and pushed to a registry. Document the rebuild flow.
 2. **First `MachineAdapter` implementation** — create_volume, create_machine, get_status, destroy_*, start/stop/restart. Idempotent.
-3. **Wire config:** `:gstack, :machine_adapter` per env (Docker dev / Stub test / chosen-provider prod).
+3. **Wire config:** `:gbrain, :machine_adapter` per env (Docker dev / Stub test / chosen-provider prod).
 4. **`gbrain-agent` Go binary** with V1 capabilities: phone home, RPC, presence, install Docker, pull image, run container, exec, restic snapshot/restore.
 5. **Control plane WSS surfaces** — `tenants.socket_token_jti` column, `Tenants.mint_socket_token/1`, `TenantSocket` + `HealthChannel` + `ControlChannel`. Phoenix.Token verification on connect, indexed JTI lookup, **mothership-side connect rate limit** so a reconnect storm doesn't exhaust the DB pool.
 6. **Self-host the agent binary** at `/agent/<version>/linux-amd64` from `priv/static/`.

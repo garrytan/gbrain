@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.CreateEnrichmentAudit do
+defmodule GBrain.Repo.Migrations.CreateEnrichmentAudit do
   @moduledoc """
   Audit trail for email-enrich-loop runs per tenant. Each row records one
   attempted enrichment of a single day's digests, including how long it

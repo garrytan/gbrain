@@ -1,7 +1,7 @@
 import Config
 
 # Deterministic encryption key for test — no secrets here.
-config :gstack, GStack.Vault,
+config :gbrain, GBrain.Vault,
   ciphers: [
     default: {
       Cloak.Ciphers.AES.GCM,
@@ -10,29 +10,29 @@ config :gstack, GStack.Vault,
     }
   ]
 
-config :gstack, Oban, testing: :manual
-config :gstack, :machine_adapter, GStack.Infra.Adapters.Stub
-config :gstack, :google_module, GStackTest.OAuth.GoogleStub
-config :gstack, :gbrain_health_check, fn _ -> true end
-config :gstack, :gbrain_sleep, fn _ -> :ok end
-config :gstack, :provision_sleep, fn _ -> :ok end
+config :gbrain, Oban, testing: :manual
+config :gbrain, :machine_adapter, GBrain.Infra.Adapters.Stub
+config :gbrain, :google_module, GBrainTest.OAuth.GoogleStub
+config :gbrain, :gbrain_health_check, fn _ -> true end
+config :gbrain, :gbrain_sleep, fn _ -> :ok end
+config :gbrain, :provision_sleep, fn _ -> :ok end
 
 # Configure your database
 #
 # The MIX_TEST_PARTITION environment variable can be used
 # to provide built-in test partitioning in CI environment.
 # Run `mix help test` for more information.
-config :gstack, GStack.Repo,
+config :gbrain, GBrain.Repo,
   username: System.get_env("PGUSER") || System.get_env("USER"),
   password: System.get_env("PGPASSWORD", ""),
   hostname: System.get_env("PGHOST", "localhost"),
-  database: "gstack_test#{System.get_env("MIX_TEST_PARTITION")}",
+  database: "gbrain_test#{System.get_env("MIX_TEST_PARTITION")}",
   pool: Ecto.Adapters.SQL.Sandbox,
   pool_size: System.schedulers_online() * 2
 
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
-config :gstack, GStackWeb.Endpoint,
+config :gbrain, GBrainWeb.Endpoint,
   http: [ip: {127, 0, 0, 1}, port: 4002],
   secret_key_base: "s9g6RmkcmS6viYe1uiFx6BJYtJ+BdKlK/kPK1rEENkxjcB7JkG9GBchYZYEbegB9",
   server: false

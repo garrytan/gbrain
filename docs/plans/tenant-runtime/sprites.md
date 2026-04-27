@@ -44,7 +44,7 @@ The sprite handles the event, does its work (might take 30 seconds or 30 minutes
                   │     ├── Operator UI actions                │
                   │     └── Public-URL request proxy           │
                   │                                            │
-                  │   GStack.Sprites client (HTTP over Req)    │
+                  │   GBrain.Sprites client (HTTP over Req)    │
                   │     ↓ POST https://<sprite>.sprites.app/event
                   └──────────────┬─────────────────────────────┘
                                  │
@@ -82,8 +82,8 @@ Each sprite has:
 
 Smaller than custom-agent, slightly bigger than fly-native (because the event router has to be smarter):
 
-1. **`GStack.Sprites`** — thin Elixir client around `Req` for sprites.dev's REST API (~300 LOC + tests). Operations: create_sprite, delete_sprite, exec, checkpoint, restore.
-2. **`GStack.Sprites.Wake`** — `wake_sprite(tenant, event_payload)` posts to `https://<sprite>.sprites.app/event` with the payload. Returns the sprite's response or `:timeout` on cold-start failure.
+1. **`GBrain.Sprites`** — thin Elixir client around `Req` for sprites.dev's REST API (~300 LOC + tests). Operations: create_sprite, delete_sprite, exec, checkpoint, restore.
+2. **`GBrain.Sprites.Wake`** — `wake_sprite(tenant, event_payload)` posts to `https://<sprite>.sprites.app/event` with the payload. Returns the sprite's response or `:timeout` on cold-start failure.
 3. **Event router** — central place where external event sources dispatch to wake-and-deliver. Each event source (Oban cron, email webhook, Twilio webhook, chat) has a small handler that:
    - Identifies the tenant from the event
    - Constructs the event payload
@@ -357,8 +357,8 @@ Same general migration logic as moving between any tenant-runtime implementation
 ### Phase 1: first paying tenant (~3-4 PRs, 3-4 weeks)
 
 1. **Tenant runtime image** — same as the other implementations; just a Docker container we install on each sprite.
-2. **`GStack.Sprites`** Elixir client around sprites.dev's REST API. ~300 LOC + tests.
-3. **`GStack.Sprites.Wake`** — central wake-up function with timeouts + retries + audit logging.
+2. **`GBrain.Sprites`** Elixir client around sprites.dev's REST API. ~300 LOC + tests.
+3. **`GBrain.Sprites.Wake`** — central wake-up function with timeouts + retries + audit logging.
 4. **In-sprite HTTP shim** — small server (~50 lines Go or Python) on port 8080 that dispatches event payloads to gbrain.
 5. **Event router** — Phoenix code that dispatches each external event source (cron, email, voice, chat, web, operator) into `Sprites.Wake`. Each source is its own small handler.
 6. **Backup orchestration** via sprite checkpoints. Daily Oban job; weekly automated restore drill. Monthly off-platform export to R2.

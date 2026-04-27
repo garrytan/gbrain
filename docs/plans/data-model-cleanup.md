@@ -47,7 +47,7 @@ Three independent PR-sized chunks. Each leaves the system working and tested.
 Lands first — the other two milestones read cleanly once tenants are team-owned.
 
 - New `teams`, `team_members`, `team_invites` tables (see schema in [group-think-pivot.md](group-think-pivot.md)).
-- `GStack.Teams` context: create, invite, accept, list_for_user, membership checks.
+- `GBrain.Teams` context: create, invite, accept, list_for_user, membership checks.
 - Migration: create `teams` + `team_members` + `team_invites`; add `tenants.team_id` FK; for existing tenants, create a team per user and backfill `tenants.team_id`; drop `tenants.user_id` in a follow-up migration after a deploy to avoid downtime.
 - Update every `Tenants` call that assumed `user_id` ownership: list-for-user becomes list-for-team-member, authorization flows through team membership.
 - Update Stripe plumbing: `stripe_customer_id` / `stripe_subscription_id` move to `teams`; webhook handler resolves a team from `client_reference_id` (the team id) instead of a user.
@@ -60,18 +60,18 @@ Lands first — the other two milestones read cleanly once tenants are team-owne
 
 Smaller change, does it first.
 
-- `lib/gstack/brains.ex` → `lib/gstack/plans.ex` (module `GStack.Plans`).
+- `lib/gbrain/brains.ex` → `lib/gbrain/plans.ex` (module `GBrain.Plans`).
 - `priv/brains/` → `priv/plans/`.
 - `priv/brains/<id>/brain.md` → `priv/plans/<id>/plan.md`. Look at the current frontmatter keys before committing to a schema — some may read naturally under the new name, some may need renaming (e.g., `brain_image` → `image` if it exists).
 - Any test fixtures referencing the catalog.
-- Any `alias GStack.Brains` → `alias GStack.Plans`.
+- Any `alias GBrain.Brains` → `alias GBrain.Plans`.
 - `tenant.plan_id` already matches — no schema change needed.
 - Update `CLAUDE.md` catalog layout section.
 - Update architecture docs that mention "brain = catalog folder."
 
 **Tests:** existing catalog tests pass after rename. Grep for stray references.
 
-**Acceptance:** `priv/brains/` no longer exists; `GStack.Plans.list/0` returns the catalog; no code references the old module name.
+**Acceptance:** `priv/brains/` no longer exists; `GBrain.Plans.list/0` returns the catalog; no code references the old module name.
 
 ### 2. Split `Machine` out of `Tenant`
 
@@ -101,11 +101,11 @@ machines                                (NEW)
   retired_at          nil while active
 ```
 
-- New `GStack.Tenants.Machine` schema + context functions.
+- New `GBrain.Tenants.Machine` schema + context functions.
 - Ecto migration: create `machines`, copy data from inline columns, add `tenants.current_machine_id`, drop inline columns (probably in a second migration after deploy to minimize any downtime).
-- `GStack.Tenants.complete_provisioning/2` creates a machine row with `role: :primary` and sets `tenants.current_machine_id`.
-- `GStack.Tenants.upgrade_container/1` will eventually be able to create a new machine without destroying the old first — but not in this milestone. This milestone just makes the split; the blue/green upgrade flow is a later plan.
-- `GStack.Tenants.Volume` path policies still apply at the machine level.
+- `GBrain.Tenants.complete_provisioning/2` creates a machine row with `role: :primary` and sets `tenants.current_machine_id`.
+- `GBrain.Tenants.upgrade_container/1` will eventually be able to create a new machine without destroying the old first — but not in this milestone. This milestone just makes the split; the blue/green upgrade flow is a later plan.
+- `GBrain.Tenants.Volume` path policies still apply at the machine level.
 - Update `ProvisionJob`, `UpgradeJob`, `TeardownJob` to operate on machines.
 
 **Tests:**
@@ -130,7 +130,7 @@ The test for this plan: *a machine dies — can we recreate the same brain on an
 ## Open questions
 
 - **`gbrain_ref` naming on the machine row.** Today it's on the tenant row under that name. On the machine row, should it become `image_version` (cleaner, and maps to a future images table) or keep `gbrain_ref` for continuity? Leaning toward `image_version` — the whole point of this cleanup is to avoid names tied to a specific component.
-- **UI translation layer.** Where does the "tenant → brain / workspace / whatever the product calls it" mapping live? Probably a single helper in `GStackWeb` (e.g., `GStackWeb.Naming.tenant_noun/0` returning "brain") that every template calls. Not building it yet — flag when UI copy starts to reference this in earnest.
+- **UI translation layer.** Where does the "tenant → brain / workspace / whatever the product calls it" mapping live? Probably a single helper in `GBrainWeb` (e.g., `GBrainWeb.Naming.tenant_noun/0` returning "brain") that every template calls. Not building it yet — flag when UI copy starts to reference this in earnest.
 
 ## Sequencing note
 

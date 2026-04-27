@@ -33,7 +33,7 @@ These are the invariants that tests must verify. If you break one of these, thin
 
 ### Smoke test the rendering of every public page
 
-`test/gstack_web/smoke_test.exs` renders every public route in both anonymous and signed-in states. This catches template-level regressions (bad assigns, missing imports, broken route refs) that more specific tests miss.
+`test/gbrain_web/smoke_test.exs` renders every public route in both anonymous and signed-in states. This catches template-level regressions (bad assigns, missing imports, broken route refs) that more specific tests miss.
 
 When you add a new route or template, add it to the smoke test.
 
@@ -43,7 +43,7 @@ Every adapter — Docker, Fly, future — must:
 - Accept the same call twice without erroring (`create_volume` for an existing slug, `start_machine` for an already-started machine)
 - Return tagged tuples (`{:ok, _}` or `{:error, _}`) — never raise for expected failures
 
-The `GStack.Infra.Adapters.Stub` adapter (test support) makes this testable without real Docker/Fly.
+The `GBrain.Infra.Adapters.Stub` adapter (test support) makes this testable without real Docker/Fly.
 
 ```elixir
 test "ProvisionBrain is idempotent" do
@@ -59,11 +59,11 @@ end
 
 ### Brain machine state transitions
 
-Machines transition through `:pending → :provisioning → :running → :degraded → :stopped → :destroyed`. The state-machine validator on `GStack.Brains.Machine.transition_changeset/3` rejects skipping states (you can't go pending → running).
+Machines transition through `:pending → :provisioning → :running → :degraded → :stopped → :destroyed`. The state-machine validator on `GBrain.Brains.Machine.transition_changeset/3` rejects skipping states (you can't go pending → running).
 
 State transitions go through `Brains` context functions, never directly on the schema.
 
-`test/gstack/brains/machine_test.exs` tests the transition table exhaustively.
+`test/gbrain/brains/machine_test.exs` tests the transition table exhaustively.
 
 ### Stripe webhook idempotency
 
@@ -77,12 +77,12 @@ Provisioning jobs may retry on transient failures. `Brains.provision/1` checks-b
 
 ## Test file paths mirror source paths
 
-`lib/foo/bar.ex` → `test/foo/bar_test.exs`. The web sections (marketing, auth, billing, workspace) are mirrored under `test/gstack_web/controllers/<section>/` and `test/gstack_web/live/<section>/`.
+`lib/foo/bar.ex` → `test/foo/bar_test.exs`. The web sections (marketing, auth, billing, workspace) are mirrored under `test/gbrain_web/controllers/<section>/` and `test/gbrain_web/live/<section>/`.
 
 ## Helpers (`test/support/test_helpers.ex`)
 
 ```elixir
-import GStack.TestHelpers
+import GBrain.TestHelpers
 
 user = user_fixture(name: "Brad", email: "brad@example.com")
 org  = org_fixture(creator: user, name: "Acme")
@@ -102,20 +102,20 @@ end
 For tests that need the MachineAdapter behaviour without hitting Docker/Fly:
 
 ```elixir
-{:ok, agent} = GStack.Infra.Adapters.Stub.start_link()
+{:ok, agent} = GBrain.Infra.Adapters.Stub.start_link()
 
-GStack.Infra.Adapters.Stub.with_agent(agent, fn ->
+GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
   # code here uses the Stub adapter for any MachineAdapter call
   Brains.provision(brain)
 end)
 
-calls = GStack.Infra.Adapters.Stub.calls(agent)
+calls = GBrain.Infra.Adapters.Stub.calls(agent)
 ```
 
 ## Rules
 
 - **Failing test first.** New feature: red before green. Bug fix: write a test that reproduces the bug, watch it fail, then fix.
 - **Test the real path, not a mock of it.** If production goes through Oban → adapter, the test does too (stub at the boundary, not in the middle).
-- **Inject dependencies at the boundary**, not in the middle. `Infra.Adapters.*` are the boundary; tests configure `:gstack, :machine_adapter` to swap them.
+- **Inject dependencies at the boundary**, not in the middle. `Infra.Adapters.*` are the boundary; tests configure `:gbrain, :machine_adapter` to swap them.
 - **No mocks of our own code.** If you're tempted to mock a context module, refactor to pass data instead.
 - **Smoke test broad, unit test deep.** The smoke test makes sure every page renders; specific tests verify behavior.

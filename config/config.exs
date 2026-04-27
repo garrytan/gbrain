@@ -7,38 +7,38 @@
 # General application configuration
 import Config
 
-config :gstack,
-  namespace: GStack,
-  ecto_repos: [GStack.Repo],
+config :gbrain,
+  namespace: GBrain,
+  ecto_repos: [GBrain.Repo],
   generators: [timestamp_type: :utc_datetime]
 
-config :gstack, Oban,
+config :gbrain, Oban,
   engine: Oban.Engines.Basic,
   queues: [default: 10, provisioning: 2, health: 5],
-  repo: GStack.Repo
+  repo: GBrain.Repo
 
-config :gstack, :machine_adapter, GStack.Infra.Adapters.Docker
+config :gbrain, :machine_adapter, GBrain.Infra.Adapters.Docker
 
-config :gstack, :openclaw,
+config :gbrain, :openclaw,
   timeout_seconds: 120,
   slow_hint_ms: 5_000,
   retry_backoff_ms: 1_000
 
 # Configure the endpoint
-config :gstack, GStackWeb.Endpoint,
+config :gbrain, GBrainWeb.Endpoint,
   url: [host: "localhost"],
   adapter: Bandit.PhoenixAdapter,
   render_errors: [
-    formats: [html: GStackWeb.ErrorHTML, json: GStackWeb.ErrorJSON],
+    formats: [html: GBrainWeb.ErrorHTML, json: GBrainWeb.ErrorJSON],
     layout: false
   ],
-  pubsub_server: GStack.PubSub,
+  pubsub_server: GBrain.PubSub,
   live_view: [signing_salt: "qM3h+Rta"]
 
 # Configure esbuild (the version is required)
 config :esbuild,
   version: "0.25.4",
-  gstack: [
+  gbrain: [
     args:
       ~w(js/app.js --bundle --target=es2022 --outdir=../priv/static/assets/js --external:/fonts/* --external:/images/* --alias:@=.),
     cd: Path.expand("../assets", __DIR__),
@@ -48,7 +48,7 @@ config :esbuild,
 # Configure tailwind (the version is required)
 config :tailwind,
   version: "4.1.12",
-  gstack: [
+  gbrain: [
     args: ~w(
       --input=assets/css/app.css
       --output=priv/static/assets/css/app.css
@@ -71,7 +71,7 @@ config :phoenix, :json_library, Jason
 # separate consent screen when a user picks an ability that needs it.
 # Asking for read-my-inbox at sign-up was a Personal-Brain-era pattern
 # that scared off team prospects who don't need it.
-config :gstack, :oauth,
+config :gbrain, :oauth,
   google: [
     scopes: [
       "openid",

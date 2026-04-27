@@ -1,2 +1,2 @@
 ExUnit.start()
-Ecto.Adapters.SQL.Sandbox.mode(GStack.Repo, :manual)
+Ecto.Adapters.SQL.Sandbox.mode(GBrain.Repo, :manual)

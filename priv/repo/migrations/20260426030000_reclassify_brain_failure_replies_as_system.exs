@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.ReclassifyBrainFailureRepliesAsSystem do
+defmodule GBrain.Repo.Migrations.ReclassifyBrainFailureRepliesAsSystem do
   use Ecto.Migration
 
   @moduledoc """

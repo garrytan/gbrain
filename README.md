@@ -1,4 +1,4 @@
-# GStack
+# GBrain
 
 Managed hosting for [gbrain](https://github.com/garrytan/gbrain) — a shared research brain for workgroups. Sign up, create a team, pick a plan, invite members. The brain crawls the sources your team cares about (government meetings, planning agendas, whatever the ability watches) and surfaces what matters. No terminal required.
 

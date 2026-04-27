@@ -2,4 +2,4 @@
 set -eu
 
 cd -P -- "$(dirname -- "$0")"
-exec ./gstack eval GStack.Release.migrate
+exec ./gbrain eval GBrain.Release.migrate

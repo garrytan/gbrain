@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.BackfillMachineExternalIds do
+defmodule GBrain.Repo.Migrations.BackfillMachineExternalIds do
   use Ecto.Migration
 
   @moduledoc """
@@ -9,7 +9,7 @@ defmodule GStack.Repo.Migrations.BackfillMachineExternalIds do
 
   Backfill per adapter:
     * docker — name is `gbrain-b<brain_id>` (see
-      `GStack.Infra.Adapters.Docker.machine_name/1`).
+      `GBrain.Infra.Adapters.Docker.machine_name/1`).
     * fly    — id was already stored in `machine_fly_details.fly_machine_id`;
       copy it across.
   """

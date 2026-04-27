@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.CredentialsTasksTest do
   use ExUnit.Case, async: false
 
-  alias GStack.Credentials
+  alias GBrain.Credentials
 
   setup do
     dir = Path.join(System.tmp_dir!(), "creds-tasks-#{System.unique_integer([:positive])}")

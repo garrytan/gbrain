@@ -114,7 +114,7 @@ Quick hand-validation: `docker run` the image with a named volume, confirm gbrai
 
 **1b — Phoenix scaffold (half day)**
 
-- `mix phx.new gstack --live`
+- `mix phx.new gbrain --live`
 - Deps: `req`, `oban`, `cloak_ecto`
 - Fly Postgres locally via Docker Compose (or just local Postgres)
 - `tenants` table with infra columns only
@@ -238,7 +238,7 @@ The public surface.
 ### Phase 5 — Brains catalog + Stripe Checkout + billing (2–3 days)
 
 - Dep: `stripity_stripe`
-- `priv/brains/<id>/brain.md` frontmatter carries Stripe Price ID, machine size, volume size, display copy. `GStack.Brains` loads them at compile time the same way `GStack.Abilities` does.
+- `priv/brains/<id>/brain.md` frontmatter carries Stripe Price ID, machine size, volume size, display copy. `GBrain.Brains` loads them at compile time the same way `GBrain.Abilities` does.
 - "Pick your plan" page renders the catalog with prices; clicking one opens a Stripe Checkout session referencing the `team_id` in `client_reference_id`.
 - `/webhooks/stripe` — verify signature, idempotent. Handle: `checkout.session.completed` (→ provision), `subscription.updated`, `subscription.deleted`, `invoice.payment_failed`.
 - Stripe Billing Portal for self-serve management.
@@ -462,7 +462,7 @@ Encrypted columns (`mcp_token_encrypted`, `llm_key_encrypted`, OAuth tokens on b
 ## Environment / secrets
 
 Application secrets live in **encrypted per-env credentials files** rather than
-the process environment. See `lib/gstack/credentials.ex` and the README
+the process environment. See `lib/gbrain/credentials.ex` and the README
 "Credentials" section for the full model.
 
 - `config/credentials/<env>.yml.enc` — committed, AES-GCM encrypted YAML.

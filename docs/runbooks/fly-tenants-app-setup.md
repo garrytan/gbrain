@@ -62,7 +62,7 @@ fly secrets set \
 ```
 
 When all four `FLY_*` envs are present, `config/runtime.exs` flips
-`:gstack, :machine_adapter` to `GStack.Infra.Adapters.Fly`. Without
+`:gbrain, :machine_adapter` to `GBrain.Infra.Adapters.Fly`. Without
 them, the build-time default (Docker in dev, Stub in test) is used.
 
 ## 5. Smoke test
@@ -70,16 +70,16 @@ them, the build-time default (Docker in dev, Stub in test) is used.
 After deploy, in the mothership console:
 
 ```elixir
-{:ok, brain} = GStack.Brains.create(some_org, %{"name" => "Smoke Test", "slug" => "smoke"})
-{:ok, machine} = GStack.Brains.provision(brain)
+{:ok, brain} = GBrain.Brains.create(some_org, %{"name" => "Smoke Test", "slug" => "smoke"})
+{:ok, machine} = GBrain.Brains.provision(brain)
 ```
 
 Verify in the Fly dashboard that a new Machine + Volume appeared in
 `gbrain-tenants-staging`. Then tear down:
 
 ```elixir
-:ok = GStack.Brains.destroy_machine(brain)
-GStack.Repo.delete(brain)
+:ok = GBrain.Brains.destroy_machine(brain)
+GBrain.Repo.delete(brain)
 ```
 
 ## 6. Off-platform backup export — Phase 2 follow-up

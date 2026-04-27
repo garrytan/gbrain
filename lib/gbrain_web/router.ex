@@ -1,0 +1,86 @@
+defmodule GBrainWeb.Router do
+  use GBrainWeb, :router
+
+  pipeline :browser do
+    plug :accepts, ["html"]
+    plug :fetch_session
+    plug :fetch_live_flash
+    plug :put_root_layout, html: {GBrainWeb.Layouts, :root}
+    plug :protect_from_forgery
+    plug :put_secure_browser_headers
+    plug GBrainWeb.Plugs.FetchCurrentUser
+  end
+
+  pipeline :api do
+    plug :accepts, ["json"]
+  end
+
+  # ── Marketing site ─────────────────────────────────────────────
+  # Public, anonymous-friendly. Lives at the root.
+
+  scope "/", GBrainWeb.Marketing do
+    pipe_through :browser
+
+    get "/", HomeController, :index
+    get "/abilities/:id", AbilityController, :show
+    get "/privacy", PrivacyController, :show
+  end
+
+  # ── Auth + billing flows ───────────────────────────────────────
+  # Cross-cutting flows that move users between marketing and
+  # workspace. Stay at the root so URLs are stable for OAuth callbacks
+  # and Stripe webhooks.
+
+  scope "/", GBrainWeb.Auth do
+    pipe_through :browser
+
+    get "/auth/google", OAuthController, :google
+    get "/auth/google/callback", OAuthController, :google_callback
+    delete "/session", SessionController, :sign_out
+  end
+
+  scope "/", GBrainWeb.Billing do
+    pipe_through :browser
+
+    get "/checkout/brain", CheckoutController, :brain
+    get "/checkout/abilities/:ability_id", CheckoutController, :ability
+    get "/checkout/success", CheckoutController, :success
+  end
+
+  # ── Workspace (user's signed-in space) ────────────────────────
+  # Everything a signed-in user sees. Namespaced under /workspace so
+  # the URL bar makes the section obvious.
+
+  scope "/workspace", GBrainWeb.Workspace do
+    pipe_through :browser
+
+    live_session :workspace,
+      on_mount: [{GBrainWeb.LiveHelpers, :assign_current_user}] do
+      live "/", HomeLive, :index
+      live "/account", AccountLive, :show
+      live "/brains/:brain_id/chat", BrainChatLive, :show
+      live "/orgs/:org_id", OrgDashboardLive, :show
+    end
+  end
+
+  # ── Admin (operator tools) ─────────────────────────────────────
+  # Reserved namespace for the gbrain operator view. Not implemented
+  # in V1; the scope sits empty so the section's place in the routing
+  # is obvious.
+  #
+  # scope "/admin", GBrainWeb.Admin do
+  #   pipe_through [:browser, :require_admin]
+  #   ...
+  # end
+
+  # Enable LiveDashboard in development
+  if Application.compile_env(:gbrain, :dev_routes) do
+    import Phoenix.LiveDashboard.Router
+
+    scope "/dev" do
+      pipe_through :browser
+
+      live_dashboard "/dashboard", metrics: GBrainWeb.Telemetry
+    end
+  end
+end

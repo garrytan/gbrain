@@ -1,6 +1,6 @@
 # Architecture
 
-GStack is a Phoenix LiveView app that lets users provision and run gbrain instances ("brains") without touching a terminal. Sign in, create a brain by clicking an ability, talk to it.
+GBrain is a Phoenix LiveView app that lets users provision and run gbrain instances ("brains") without touching a terminal. Sign in, create a brain by clicking an ability, talk to it.
 
 ## Terminology
 
@@ -9,10 +9,10 @@ GStack is a Phoenix LiveView app that lets users provision and run gbrain instan
 | **User** | A person who signed in. Lives in `users`. Has zero or more `customers` rows (Stripe Customer link, lazy-created on first payment). |
 | **Org** | The billing + membership unit. Owns brains. Has a name, a `payor_user_id` (the human responsible for billing), and a set of `org_memberships` (`:admin` or `:member`). |
 | **Brain** | A user-paid runtime instance. Owned by an org. At most one Stripe subscription via `brain_entitlements`; at most one compute machine via `machines`. |
-| **Plan** | A pricing tier — a folder under `priv/plans/<id>/plan.md` with frontmatter (price, machine size, claude tokens) loaded at compile time by `GStack.Plans`. |
+| **Plan** | A pricing tier — a folder under `priv/plans/<id>/plan.md` with frontmatter (price, machine size, claude tokens) loaded at compile time by `GBrain.Plans`. |
 | **Ability** | An outcome-shaped feature unlock — a folder under `priv/abilities/<id>/ability.md`. Clicking one is the entry point to creating a brain configured to do that thing. |
 | **Machine** | The compute layer. 1:1 with a brain at any moment. Status: `pending → provisioning → running → degraded → stopped → destroyed`. |
-| **Adapter** | A `GStack.Infra.MachineAdapter` implementation. Docker in dev, Fly in staging/prod. Per-adapter detail tables (`machine_fly_details`) hold provider-specific metadata. |
+| **Adapter** | A `GBrain.Infra.MachineAdapter` implementation. Docker in dev, Fly in staging/prod. Per-adapter detail tables (`machine_fly_details`) hold provider-specific metadata. |
 | **Mothership / control plane** | This Phoenix app. Manages users, orgs, brains, billing, auth. Single-region (Fly), Postgres-backed. |
 
 ## The three web sections
@@ -21,11 +21,11 @@ The web layer is split into three named sections, reflected in routes, file path
 
 | Section | URLs | Modules |
 |---|---|---|
-| Marketing | `/`, `/abilities/:id`, `/privacy` | `GStackWeb.Marketing.*` |
-| Auth | `/auth/google/*`, `/session` | `GStackWeb.Auth.*` |
-| Billing | `/checkout/*` | `GStackWeb.Billing.*` |
-| Workspace | `/workspace`, `/workspace/account`, `/workspace/orgs/:id` | `GStackWeb.Workspace.*` |
-| Admin (reserved) | `/admin/*` | `GStackWeb.Admin.*` |
+| Marketing | `/`, `/abilities/:id`, `/privacy` | `GBrainWeb.Marketing.*` |
+| Auth | `/auth/google/*`, `/session` | `GBrainWeb.Auth.*` |
+| Billing | `/checkout/*` | `GBrainWeb.Billing.*` |
+| Workspace | `/workspace`, `/workspace/account`, `/workspace/orgs/:id` | `GBrainWeb.Workspace.*` |
+| Admin (reserved) | `/admin/*` | `GBrainWeb.Admin.*` |
 
 Marketing is anonymous-friendly. Workspace requires sign-in. Auth and billing are cross-cutting flows that move users between marketing and workspace.
 
@@ -101,13 +101,13 @@ State transitions go through changeset functions on `Brains.Machine` (state-mach
 
 ## Adapter pattern
 
-`GStack.Infra.MachineAdapter` is a behaviour. Implementations:
+`GBrain.Infra.MachineAdapter` is a behaviour. Implementations:
 
-- `GStack.Infra.Adapters.Docker` — local dev. Shells out to `docker`.
-- `GStack.Infra.Adapters.Fly` — staging/prod. HTTP against Fly Machines API via Req.
-- `GStack.Infra.Adapters.Stub` — test support. Records calls in an Agent.
+- `GBrain.Infra.Adapters.Docker` — local dev. Shells out to `docker`.
+- `GBrain.Infra.Adapters.Fly` — staging/prod. HTTP against Fly Machines API via Req.
+- `GBrain.Infra.Adapters.Stub` — test support. Records calls in an Agent.
 
-Brains.provision/1 derives a string `name` from `brain.id` (`b<id>`) and hands it to whichever adapter is configured (`config :gstack, :machine_adapter`). Adapters never know about Brain schemas; they get a string.
+Brains.provision/1 derives a string `name` from `brain.id` (`b<id>`) and hands it to whichever adapter is configured (`config :gbrain, :machine_adapter`). Adapters never know about Brain schemas; they get a string.
 
 Per-adapter detail rows hold provider-specific metadata. Today only `machine_fly_details` exists. Adding a new adapter (say Hetzner) means a new behaviour implementation plus optionally a new `machine_<x>_details` table.
 
@@ -117,7 +117,7 @@ Per-adapter detail rows hold provider-specific metadata. Today only `machine_fly
 - Each **brain** has its own subscription via `brain_entitlements.stripe_subscription_id`.
 - The **org's payor** (`orgs.payor_user_id` → user) is who's billed for the org's brains.
 
-Catalog → Stripe Price sync is automatic: `GStack.Plans` loads `priv/plans/*/plan.md`, derives a `stripe_lookup_key` like `plan_starter_16900`, and `Billing.Stripe.ensure_price/1` finds-or-creates the Price + Product on first checkout. Adding a tier is a PR that drops a folder.
+Catalog → Stripe Price sync is automatic: `GBrain.Plans` loads `priv/plans/*/plan.md`, derives a `stripe_lookup_key` like `plan_starter_16900`, and `Billing.Stripe.ensure_price/1` finds-or-creates the Price + Product on first checkout. Adding a tier is a PR that drops a folder.
 
 We treat anything that lives on Stripe as Stripe's source of truth. Local rows hold the link (subscription id, customer id) and any cache fields explicitly needed for hot paths — period_end, trial_end, etc. are queried on demand.
 
@@ -126,7 +126,7 @@ We treat anything that lives on Stripe as Stripe's source of truth. Local rows h
 `:boundary` (Hex package) checks at compile time that:
 
 ```
-GStackWeb  ──→  GStack  ──→  GStack.Infra
+GBrainWeb  ──→  GBrain  ──→  GBrain.Infra
  (web)         (contexts)    (adapters)
 ```
 
@@ -136,18 +136,18 @@ Web never reaches into Infra directly. If a controller wants to provision a mach
 
 | Module | Purpose |
 |--------|---------|
-| `GStack.Accounts` | Users, OAuth identities, sessions |
-| `GStack.Customers` | User → Stripe Customer link, lazy-created |
-| `GStack.Orgs` | Orgs, memberships, payor pointer, `ensure_default_for/1` |
-| `GStack.Plans` | Plan-tier catalog loaded from `priv/plans/*` |
-| `GStack.Abilities` | Ability catalog loaded from `priv/abilities/*` |
-| `GStack.Brains` | Brain CRUD + entitlement + provision/destroy |
-| `GStack.Brains.{Brain, Entitlement, Machine, MachineFlyDetail}` | Schemas |
-| `GStack.Workers.ProvisionBrain` | Oban job calling `Brains.provision/1` post-checkout |
-| `GStack.Infra.MachineAdapter` | Behaviour: create_volume, create_machine, start/stop/destroy, exec |
-| `GStack.Infra.Adapters.{Docker, Fly, Stub}` | Adapter implementations |
-| `GStack.Billing.Stripe` | Checkout session creation, Price find-or-create, session retrieval |
-| `GStack.Credentials` | Encrypted credentials per env (see below) |
+| `GBrain.Accounts` | Users, OAuth identities, sessions |
+| `GBrain.Customers` | User → Stripe Customer link, lazy-created |
+| `GBrain.Orgs` | Orgs, memberships, payor pointer, `ensure_default_for/1` |
+| `GBrain.Plans` | Plan-tier catalog loaded from `priv/plans/*` |
+| `GBrain.Abilities` | Ability catalog loaded from `priv/abilities/*` |
+| `GBrain.Brains` | Brain CRUD + entitlement + provision/destroy |
+| `GBrain.Brains.{Brain, Entitlement, Machine, MachineFlyDetail}` | Schemas |
+| `GBrain.Workers.ProvisionBrain` | Oban job calling `Brains.provision/1` post-checkout |
+| `GBrain.Infra.MachineAdapter` | Behaviour: create_volume, create_machine, start/stop/destroy, exec |
+| `GBrain.Infra.Adapters.{Docker, Fly, Stub}` | Adapter implementations |
+| `GBrain.Billing.Stripe` | Checkout session creation, Price find-or-create, session retrieval |
+| `GBrain.Credentials` | Encrypted credentials per env (see below) |
 
 ## Credentials
 
@@ -156,7 +156,7 @@ App secrets (Stripe, Google OAuth, Anthropic, Cloak master key) live in `config/
 - **dev/test:** key at `config/credentials/<target>.key` (gitignored; `test.key` is committed because the test ciphertext is fakes).
 - **staging/production:** key carried in the `CREDENTIALS_KEY` env var as `"<target>:<base64key>"` (e.g. `staging:vw2av/…`). One env var, no mismatch possible — the prefix names the file, the suffix is the master key.
 
-`runtime.exs` parses `CREDENTIALS_KEY` via `GStack.Credentials.parse_env_key/0` to pick the file (prefix wins; falls back to `Mix.env()` when absent), then decrypts via `GStack.Credentials.load/1`. `mix release` ships every non-dev/non-test encrypted file in the image — the same SHA deploys to either staging or production with `CREDENTIALS_KEY` selecting which file unlocks.
+`runtime.exs` parses `CREDENTIALS_KEY` via `GBrain.Credentials.parse_env_key/0` to pick the file (prefix wins; falls back to `Mix.env()` when absent), then decrypts via `GBrain.Credentials.load/1`. `mix release` ships every non-dev/non-test encrypted file in the image — the same SHA deploys to either staging or production with `CREDENTIALS_KEY` selecting which file unlocks.
 
 Editing: `mix credentials.edit ENV=<target>` decrypts to tmp, opens `$EDITOR`, validates YAML on save, atomically re-encrypts. Bootstrap a new target with `mix credentials.generate ENV=<target>`.
 

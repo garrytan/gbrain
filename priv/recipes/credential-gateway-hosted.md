@@ -7,13 +7,13 @@ category: infra
 secrets:
   - name: GBRAIN_HOSTED_URL
     description: Phoenix control-plane URL (injected by provisioner)
-    where: set by GStack.Workers.ProvisionJob at container boot
+    where: set by GBrain.Workers.ProvisionJob at container boot
   - name: GBRAIN_TENANT_TOKEN
     description: Per-tenant bearer token (injected by provisioner)
-    where: set by GStack.Workers.ProvisionJob from tenants.mcp_token_encrypted
+    where: set by GBrain.Workers.ProvisionJob from tenants.mcp_token_encrypted
   - name: GBRAIN_TENANT_SLUG
     description: Tenant slug (injected by provisioner)
-    where: set by GStack.Workers.ProvisionJob from the tenant row
+    where: set by GBrain.Workers.ProvisionJob from the tenant row
 health_checks:
   - type: env_exists
     name: GBRAIN_HOSTED_URL

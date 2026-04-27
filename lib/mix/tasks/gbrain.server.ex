@@ -2,7 +2,7 @@ defmodule Mix.Tasks.Gbrain.Server do
   @moduledoc """
   Start the dev server with an IEx console attached. Equivalent to:
 
-      iex --sname gstack-dev --cookie gstack-dev -S mix phx.server
+      iex --sname gbrain-dev --cookie gbrain-dev -S mix phx.server
 
   Once running, you can attach a second console from another terminal
   with `mix gbrain.console`.
@@ -17,10 +17,10 @@ defmodule Mix.Tasks.Gbrain.Server do
   use Mix.Task
   use Boundary, top_level?: true, deps: []
 
-  @shortdoc "Start the dev server with IEx attached (sname: gstack-dev)"
+  @shortdoc "Start the dev server with IEx attached (sname: gbrain-dev)"
 
-  @sname "gstack-dev"
-  @cookie "gstack-dev"
+  @sname "gbrain-dev"
+  @cookie "gbrain-dev"
 
   @impl Mix.Task
   def run(_args) do

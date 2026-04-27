@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.AddOban do
+defmodule GBrain.Repo.Migrations.AddOban do
   use Ecto.Migration
 
   def up, do: Oban.Migration.up(version: 12)

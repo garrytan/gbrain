@@ -1,13 +1,13 @@
-defmodule GStackTest.OAuth.GoogleStub do
+defmodule GBrainTest.OAuth.GoogleStub do
   @moduledoc """
-  Test stub for `GStack.OAuth.Google`. Canned responses configured per-test
+  Test stub for `GBrain.OAuth.Google`. Canned responses configured per-test
   via the process dictionary, so each async test has its own responses and
   nothing leaks between tests.
 
   Usage in a test:
 
-      GStackTest.OAuth.GoogleStub.stub_exchange_code({:ok, %{access_token: "t", refresh_token: "r", expires_in: 3600}})
-      GStackTest.OAuth.GoogleStub.stub_fetch_profile({:ok, %{sub: "s1", email: "a@example.com", name: "A", picture: nil}})
+      GBrainTest.OAuth.GoogleStub.stub_exchange_code({:ok, %{access_token: "t", refresh_token: "r", expires_in: 3600}})
+      GBrainTest.OAuth.GoogleStub.stub_fetch_profile({:ok, %{sub: "s1", email: "a@example.com", name: "A", picture: nil}})
   """
 
   use Boundary, check: [in: false, out: false]
@@ -26,6 +26,6 @@ defmodule GStackTest.OAuth.GoogleStub do
   end
 
   def authorize_url(opts) do
-    GStack.OAuth.Google.authorize_url(opts)
+    GBrain.OAuth.Google.authorize_url(opts)
   end
 end

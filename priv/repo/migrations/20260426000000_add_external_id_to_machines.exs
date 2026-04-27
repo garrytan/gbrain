@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.AddExternalIdToMachines do
+defmodule GBrain.Repo.Migrations.AddExternalIdToMachines do
   use Ecto.Migration
 
   @moduledoc """

@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.ReplaceTenantsWithOrgsBrains do
+defmodule GBrain.Repo.Migrations.ReplaceTenantsWithOrgsBrains do
   use Ecto.Migration
 
   @moduledoc """

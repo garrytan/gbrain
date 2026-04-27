@@ -20,7 +20,7 @@ Each tenant is a Fly Machine in a shared Fly app (`gbrain-tenants-<env>`). Phoen
                   │                             │
                   │   Tenants context           │
                   │     ↓ uses                  │
-                  │   GStack.Fly.Machines       │
+                  │   GBrain.Fly.Machines       │
                   │   (HTTP client over Req)    │
                   └──────────────┬──────────────┘
                                  │ Fly Machines API
@@ -61,7 +61,7 @@ Net: roughly 70% of the engineering work in the custom-agent plan, deleted.
 
 Small. The Phoenix app gets:
 
-1. **`GStack.Fly.Machines`** — a thin Elixir client around `Req` for Fly's Machines API. ~400 lines.
+1. **`GBrain.Fly.Machines`** — a thin Elixir client around `Req` for Fly's Machines API. ~400 lines.
 2. **Tenants context updates** — `Tenants.provision/1`, `Tenants.exec/2`, `Tenants.snapshot/1`, `Tenants.destroy/1` all delegate to `Fly.Machines`.
 3. **Stripe → provision wiring** — already mostly there; just connect the webhook to `Tenants.provision/1`.
 4. **Backup Oban worker** — daily job per tenant calling `Fly.Machines.snapshot_volume/1`. Weekly automated restore drill.
@@ -195,7 +195,7 @@ Migration is bounded work. The current Phoenix-side code structure (Tenants cont
 ### Phase 1: first paying tenant (~3 PRs, 2-3 weeks)
 
 1. **Tenant runtime image** built and pushed to `registry.fly.io/gbrain-tenants:<version>`.
-2. **`GStack.Fly.Machines`** Elixir client around Fly's Machines API. ~400 LOC + tests.
+2. **`GBrain.Fly.Machines`** Elixir client around Fly's Machines API. ~400 LOC + tests.
 3. **Tenants context updates.** `Tenants.provision/1` calls `Fly.Machines.create_machine/2`. Same for exec, snapshot, destroy.
 4. **Backup/restore wiring.** Daily Oban job; weekly automated restore drill.
 5. **Observability.** prom_ex + Loki + Grafana. Plus Fly's built-in surfaces integrated.

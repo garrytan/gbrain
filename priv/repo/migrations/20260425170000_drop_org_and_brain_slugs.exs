@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.DropOrgAndBrainSlugs do
+defmodule GBrain.Repo.Migrations.DropOrgAndBrainSlugs do
   use Ecto.Migration
 
   @moduledoc """

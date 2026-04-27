@@ -47,15 +47,15 @@ end
 # If you use `mix release`, you need to explicitly enable the server
 # by passing the PHX_SERVER=true when you start it:
 #
-#     PHX_SERVER=true bin/gstack start
+#     PHX_SERVER=true bin/gbrain start
 #
 # Alternatively, you can use `mix phx.gen.release` to generate a `bin/server`
 # script that automatically sets the env var above.
 if System.get_env("PHX_SERVER") do
-  config :gstack, GStackWeb.Endpoint, server: true
+  config :gbrain, GBrainWeb.Endpoint, server: true
 end
 
-config :gstack, GStackWeb.Endpoint,
+config :gbrain, GBrainWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
 # Which credentials file to load. The CREDENTIALS_KEY env var carries
@@ -67,7 +67,7 @@ config :gstack, GStackWeb.Endpoint,
 # back to the build-time env (Mix.env() → dev/test/prod) to pick the
 # file. Local dev reads `<env>.key` from disk, no env var needed.
 credentials_file =
-  case GStack.Credentials.parse_env_key() do
+  case GBrain.Credentials.parse_env_key() do
     {name, _b64} when is_binary(name) -> name
     _ -> to_string(config_env())
   end
@@ -81,8 +81,8 @@ creds =
     config_env() == :test ->
       %{}
 
-    File.exists?(GStack.Credentials.enc_path(credentials_file)) ->
-      GStack.Credentials.load(credentials_file)
+    File.exists?(GBrain.Credentials.enc_path(credentials_file)) ->
+      GBrain.Credentials.load(credentials_file)
 
     true ->
       %{}
@@ -92,36 +92,36 @@ creds =
 # generated yet; the app won't be able to read encrypted DB fields until
 # they exist, which matches the intended bootstrap flow.
 if config_env() != :test and creds["cloak_key"] not in [nil, ""] do
-  config :gstack, GStack.Vault,
+  config :gbrain, GBrain.Vault,
     ciphers: [
       default: {
         Cloak.Ciphers.AES.GCM,
         tag: "AES.GCM.V1",
-        key: GStack.Credentials.decode_key!(GStack.Credentials.fetch!(creds, ["cloak_key"]))
+        key: GBrain.Credentials.decode_key!(GBrain.Credentials.fetch!(creds, ["cloak_key"]))
       }
     ]
 end
 
 # Export credential values that are consumed via System.get_env (e.g. ANTHROPIC_API_KEY,
 # which provision_job.ex forwards to tenant containers).
-GStack.Credentials.export_env(creds)
+GBrain.Credentials.export_env(creds)
 
 # Stripe
 stripe = creds["stripe"] || %{}
 
-config :gstack, :stripe,
+config :gbrain, :stripe,
   secret_key: stripe["secret_key"] || "",
   publishable_key: stripe["publishable_key"] || ""
 
 # OAuth
 google = creds["google_oauth"] || %{}
 
-config :gstack, :oauth,
+config :gbrain, :oauth,
   google: [
     client_id: google["client_id"] || "",
     client_secret: google["client_secret"] || "",
     scopes:
-      Application.get_env(:gstack, :oauth)[:google][:scopes] ||
+      Application.get_env(:gbrain, :oauth)[:google][:scopes] ||
         ~w(openid email profile)
   ]
 
@@ -132,9 +132,9 @@ fly_token = System.get_env("FLY_API_TOKEN")
 fly_app = System.get_env("FLY_TENANTS_APP")
 
 if fly_token && fly_app do
-  config :gstack, :machine_adapter, GStack.Infra.Adapters.Fly
+  config :gbrain, :machine_adapter, GBrain.Infra.Adapters.Fly
 
-  config :gstack, :fly,
+  config :gbrain, :fly,
     api_token: fly_token,
     app_name: fly_app,
     region: System.get_env("FLY_TENANTS_REGION", "iad"),
@@ -155,7 +155,7 @@ if config_env() == :prod do
 
   maybe_ipv6 = if System.get_env("ECTO_IPV6") in ~w(true 1), do: [:inet6], else: []
 
-  config :gstack, GStack.Repo,
+  config :gbrain, GBrain.Repo,
     # ssl: true,
     url: database_url,
     pool_size: String.to_integer(System.get_env("POOL_SIZE") || "10"),
@@ -177,9 +177,9 @@ if config_env() == :prod do
 
   host = System.get_env("PHX_HOST") || "example.com"
 
-  config :gstack, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
+  config :gbrain, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
-  config :gstack, GStackWeb.Endpoint,
+  config :gbrain, GBrainWeb.Endpoint,
     url: [host: host, port: 443, scheme: "https"],
     http: [
       # Enable IPv6 and bind on all interfaces.
@@ -195,7 +195,7 @@ if config_env() == :prod do
   # To get SSL working, you will need to add the `https` key
   # to your endpoint configuration:
   #
-  #     config :gstack, GStackWeb.Endpoint,
+  #     config :gbrain, GBrainWeb.Endpoint,
   #       https: [
   #         ...,
   #         port: 443,
@@ -217,7 +217,7 @@ if config_env() == :prod do
   # We also recommend setting `force_ssl` in your config/prod.exs,
   # ensuring no data is ever sent via http, always redirecting to https:
   #
-  #     config :gstack, GStackWeb.Endpoint,
+  #     config :gbrain, GBrainWeb.Endpoint,
   #       force_ssl: [hsts: true]
   #
   # Check `Plug.SSL` for all available options in `force_ssl`.

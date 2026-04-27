@@ -11,9 +11,9 @@ defmodule Mix.Tasks.Credentials.Generate do
   existing credentials or `credentials.rotate` (TODO) to change the key.
   """
   use Mix.Task
-  use Boundary, top_level?: true, deps: [GStack]
+  use Boundary, top_level?: true, deps: [GBrain]
 
-  alias GStack.Credentials
+  alias GBrain.Credentials
 
   @shortdoc "Generate credentials key + empty encrypted file"
 

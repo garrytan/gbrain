@@ -64,7 +64,7 @@ The three plans fall into three patterns:
 - **Pattern B — provider runs it, mothership polls.** fly-native. Always-on machines, provider's API + management plane is the agent.
 - **Pattern C — wake-on-event, scale to zero.** sprites. Tenant compute idles for free; mothership pokes it when something happens.
 
-Most other "obvious" options are variations within one of these three patterns. Adding a new provider in pattern A is a new `MachineAdapter` (~300 LOC). Adding a new pattern-C provider is a new `GStack.Sprites`-style HTTP client (~300 LOC). They don't earn separate plans; they earn an item in `Open decisions` of the relevant plan.
+Most other "obvious" options are variations within one of these three patterns. Adding a new provider in pattern A is a new `MachineAdapter` (~300 LOC). Adding a new pattern-C provider is a new `GBrain.Sprites`-style HTTP client (~300 LOC). They don't earn separate plans; they earn an item in `Open decisions` of the relevant plan.
 
 Things actively considered, where they map, and why each isn't a stand-alone implementation:
 
@@ -72,7 +72,7 @@ Things actively considered, where they map, and why each isn't a stand-alone imp
 |---|---|---|
 | AWS Fargate (Firecracker isolation, EventBridge wake) | C-ish | Fargate's stateful storage story is awkward (EFS, no per-task volumes), scale-to-zero requires EventBridge gymnastics, and the resulting design is sprites-shaped with worse ergonomics. If we like pattern C and don't trust sprites.dev as a vendor, this is the next thing to study — but the architecture doc is largely the sprites plan with the wake mechanism rewritten. |
 | Cloudflare Containers | C | Beta as of 2026; small instance ceilings; not credibly evaluable yet. Worth re-checking in 6 months as a pattern-C alternative. |
-| E2B (purpose-built AI agent sandboxes) | C | Closest competitor to sprites.dev; built specifically for LLM-driven sandboxes. Real candidate. Architecturally identical to the sprites plan — would swap `GStack.Sprites` for `GStack.E2B`. Treated as a substitution within pattern C, not a new pattern. |
+| E2B (purpose-built AI agent sandboxes) | C | Closest competitor to sprites.dev; built specifically for LLM-driven sandboxes. Real candidate. Architecturally identical to the sprites plan — would swap `GBrain.Sprites` for `GBrain.E2B`. Treated as a substitution within pattern C, not a new pattern. |
 | GCP Cloud Run + persistent disk | C | Cloud Run jobs scale to zero; persistent disk attaches; functionally a Google version of pattern C. Same swap-the-client comment as E2B. |
 | HashiCorp Nomad + Firecracker (self-hosted) | A++ | Self-hosted orchestrator. Would let us run pattern A without a per-VM agent — Nomad fills that role. Real engineering investment to operate the orchestrator at 1k–10k tenants. Filed as "if custom-agent's per-VM agent becomes the bottleneck." |
 | Kubernetes + Kata Containers / gVisor | A++ | Same shape as Nomad — orchestrator on top of provider VMs, with per-pod hypervisor isolation. Operational burden is the killer. Ruled out for the size of team running this. |

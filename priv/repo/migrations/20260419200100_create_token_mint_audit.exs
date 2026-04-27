@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.CreateTokenMintAudit do
+defmodule GBrain.Repo.Migrations.CreateTokenMintAudit do
   use Ecto.Migration
 
   def change do

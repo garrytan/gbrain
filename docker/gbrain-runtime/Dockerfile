@@ -39,7 +39,7 @@ RUN chmod +x /opt/email-collector/collector.mjs \
 # message matches a recipe's `triggers:`. Discovery path is the `AGENTS.md`
 # file the entrypoint writes at the workspace root, which openclaw reads as
 # session context.
-COPY priv/recipes /opt/gstack-recipes
+COPY priv/recipes /opt/gbrain-recipes
 
 COPY docker/gbrain-runtime/supervisord.conf /etc/supervisor/conf.d/services.conf
 # Default supervisorctl config lookup points at /etc/supervisord.conf.

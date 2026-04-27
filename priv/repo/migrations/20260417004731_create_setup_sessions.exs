@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.CreateSetupSessions do
+defmodule GBrain.Repo.Migrations.CreateSetupSessions do
   use Ecto.Migration
 
   def change do

@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.AddSubToOauthIdentities do
+defmodule GBrain.Repo.Migrations.AddSubToOauthIdentities do
   use Ecto.Migration
 
   # Switches the identity primary key from email (`uid`) to Google's stable

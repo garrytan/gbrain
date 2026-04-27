@@ -66,14 +66,14 @@ Physical separation of encrypted-secret columns from everything else. Blast-radi
 - Move encrypted columns (`mcp_token_encrypted` on tenants, OAuth refresh tokens, any other survivors from milestone 1) into tables in the `secrets` schema. FK back to the owning record in `public`.
 - New Ecto repo (or dynamic repo config) with its own connection pool and Postgres role. Role has SELECT/INSERT/UPDATE on `secrets.*` only.
 - The main `Repo` keeps its existing role, which has *no grants* on `secrets.*`. An injection bug in `/abilities` LiveView cannot reach the secrets schema — wrong connection pool, wrong role, wrong grants.
-- Access to secrets goes through a single module (`GStack.Secrets`) that owns the secrets pool. Every secret read flows through one function, which is the natural audit hook for milestone 4.
+- Access to secrets goes through a single module (`GBrain.Secrets`) that owns the secrets pool. Every secret read flows through one function, which is the natural audit hook for milestone 4.
 
 **Tests:**
 - `Repo.query("select * from secrets.tenant_keys")` as the main pool returns a permission error.
-- `GStack.Secrets.get_refresh_token(tenant)` works.
+- `GBrain.Secrets.get_refresh_token(tenant)` works.
 - A contrived raw SQL injection attempt through the main pool cannot reach secrets.
 
-**Acceptance:** two pools exist, two roles, one side cannot reach the other. A full audit of all code that touches secrets flows through `GStack.Secrets`.
+**Acceptance:** two pools exist, two roles, one side cannot reach the other. A full audit of all code that touches secrets flows through `GBrain.Secrets`.
 
 ### 3. Envelope encryption with master in Fly Secrets
 
@@ -81,7 +81,7 @@ Replace the "one Cloak key encrypts everything" model with per-tenant data keys 
 
 - New table `secrets.tenant_keys`: `tenant_id`, `wrapped_dek` (data key encrypted by master), `key_version`, `created_at`, `revoked_at`.
 - Master key sourced from Fly Secrets at boot, held in an OTP-supervised key cache (never written to disk, never logged).
-- Encryption: `GStack.Secrets.encrypt/2` looks up the tenant's data key (decrypting with the master), encrypts the value with the data key.
+- Encryption: `GBrain.Secrets.encrypt/2` looks up the tenant's data key (decrypting with the master), encrypts the value with the data key.
 - Decryption: symmetric, with a short in-memory cache of decrypted DEKs per tenant (bounded LRU — if the process is dumped by an attacker, cached DEKs are exposed, but that's already true for the master).
 - **Backup concern addressed head-on:** the master key in Fly Secrets must also be archived somewhere offline and independently encrypted. Without this, a Fly Secrets loss + DB restore = cryptographic data loss across every tenant. Document and script this.
 
@@ -97,7 +97,7 @@ Replace the "one Cloak key encrypts everything" model with per-tenant data keys 
 
 Every read of an encrypted column leaves a trail.
 
-- `GStack.Secrets` emits a telemetry event on every decrypt: `tenant_id`, `column` (or purpose), `caller` (stacktrace frame or explicit label), `timestamp`.
+- `GBrain.Secrets` emits a telemetry event on every decrypt: `tenant_id`, `column` (or purpose), `caller` (stacktrace frame or explicit label), `timestamp`.
 - Events write to a dedicated append-only log (separate table or separate log pipeline — *not* mixed into the same pool that holds the encrypted values).
 - Admin view: "every secret read for tenant X in the last 7 days." Foundation for anomaly detection later.
 - Rate limiting: a sudden burst of secret reads from a single caller is a signal — log it loudly, consider a circuit breaker.

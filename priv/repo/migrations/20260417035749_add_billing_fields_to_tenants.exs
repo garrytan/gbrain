@@ -1,4 +1,4 @@
-defmodule GStack.Repo.Migrations.AddBillingFieldsToTenants do
+defmodule GBrain.Repo.Migrations.AddBillingFieldsToTenants do
   use Ecto.Migration
 
   def change do

@@ -1,4 +1,4 @@
-# GStack — Managed Hosting for GBrain
+# GBrain — Managed Hosting for GBrain
 
 A Phoenix LiveView app that lets workgroups run [gbrain](https://github.com/garrytan/gbrain) as a managed service — OpenClaw-powered brains an org can spin up to reason through shared problems. Sign in, create an org, invite teammates, spin up brains. No terminal required.
 
@@ -73,7 +73,7 @@ priv/
 - The folder name is the id is the URL slug. One string ties filesystem, URL, and data together.
 - Structured data always goes in frontmatter. Prose, explanations, and anything a human writes for humans goes in the markdown body.
 - Adding an ability or a new plan tier is a PR that drops a folder in. No migrations, no admin UI, no database writes.
-- `GStack.Abilities` and `GStack.Plans` compile the catalog into the binary via `@external_resource` — edits recompile the module automatically.
+- `GBrain.Abilities` and `GBrain.Plans` compile the catalog into the binary via `@external_resource` — edits recompile the module automatically.
 
 ## Docs
 
@@ -90,31 +90,31 @@ priv/
 
 ```bash
 mix setup            # deps + DB + assets + builds gbrain-runtime:dev image
-mix gbrain.server    # http://localhost:4300, IEx attached, sname: gstack-dev
+mix gbrain.server    # http://localhost:4300, IEx attached, sname: gbrain-dev
 ```
 
 `mix gbrain.server` runs `iex -S mix phx.server` under the hood with a
-named node (`gstack-dev`) so a second terminal can attach without
+named node (`gbrain-dev`) so a second terminal can attach without
 re-launching anything.
 
 To debug the running server from another terminal:
 
 ```bash
-mix gbrain.console   # remsh into gstack-dev — same BEAM as the web app
+mix gbrain.console   # remsh into gbrain-dev — same BEAM as the web app
 ```
 
 From the console:
 
 ```elixir
-brain = GStack.Brains.get(2) |> GStack.Brains.with_runtime()
-GStack.Brains.last_provision_job(brain)   # last Oban worker run + errors
+brain = GBrain.Brains.get(2) |> GBrain.Brains.with_runtime()
+GBrain.Brains.last_provision_job(brain)   # last Oban worker run + errors
 ```
 
 `Procfile.dev` runs `mix gbrain.server` for `foreman` / `overmind`.
 
-`mix setup` includes `mix gstack.runtime.build`, which Docker-builds
+`mix setup` includes `mix gbrain.runtime.build`, which Docker-builds
 the brain runtime image as `gbrain-runtime:dev` — that's the tag the
-Docker adapter looks for when provisioning. Re-run `mix gstack.runtime.build`
+Docker adapter looks for when provisioning. Re-run `mix gbrain.runtime.build`
 after editing anything under `docker/gbrain-runtime/`.
 
 ### End-to-end local provisioning
@@ -206,24 +206,24 @@ The web side of the app is split into three named sections, reflected in routes,
 
 | Section | URLs | Files | Modules | Audience |
 |---|---|---|---|---|
-| **Marketing** | `/`, `/abilities/:id`, `/privacy` | `lib/gstack_web/controllers/marketing/` | `GStackWeb.Marketing.*` | Public, anonymous-friendly |
-| **Auth + billing** | `/auth/google/*`, `/session`, `/checkout/*` | `lib/gstack_web/controllers/{auth,billing}/` | `GStackWeb.Auth.*`, `GStackWeb.Billing.*` | Cross-cutting flows that move users between sections |
-| **Workspace** | `/workspace`, `/workspace/account`, `/workspace/orgs/:id` | `lib/gstack_web/live/workspace/` | `GStackWeb.Workspace.*` | Signed-in users — what you actually pay for |
-| **Admin** *(reserved)* | `/admin/*` | `lib/gstack_web/live/admin/` | `GStackWeb.Admin.*` | gbrain operators (not built yet) |
+| **Marketing** | `/`, `/abilities/:id`, `/privacy` | `lib/gbrain_web/controllers/marketing/` | `GBrainWeb.Marketing.*` | Public, anonymous-friendly |
+| **Auth + billing** | `/auth/google/*`, `/session`, `/checkout/*` | `lib/gbrain_web/controllers/{auth,billing}/` | `GBrainWeb.Auth.*`, `GBrainWeb.Billing.*` | Cross-cutting flows that move users between sections |
+| **Workspace** | `/workspace`, `/workspace/account`, `/workspace/orgs/:id` | `lib/gbrain_web/live/workspace/` | `GBrainWeb.Workspace.*` | Signed-in users — what you actually pay for |
+| **Admin** *(reserved)* | `/admin/*` | `lib/gbrain_web/live/admin/` | `GBrainWeb.Admin.*` | gbrain operators (not built yet) |
 
-**Shared UI** lives in `lib/gstack_web/components/`:
+**Shared UI** lives in `lib/gbrain_web/components/`:
 - `core_components.ex` — Phoenix-generated primitives (buttons, inputs, modals)
-- `workspace_layout.ex` (`GStackWeb.Workspace.Layout`) — the `/workspace` header used by every Workspace.* LiveView
+- `workspace_layout.ex` (`GBrainWeb.Workspace.Layout`) — the `/workspace` header used by every Workspace.* LiveView
 - (Add a `marketing_layout.ex` when marketing has shared chrome to factor out — currently each marketing template has its own minimal header.)
 
 ### Style with Tailwind, structure with Phoenix function components
 
 - **Default to Tailwind utility classes.** Add CSS in `assets/css/app.css` only for things utilities can't do well (rendered-markdown scopes like `.prose` / `.chat-prose`, custom theme tokens, complex pseudo-element work). Don't reinvent button/input styling — use the existing tokens from the `paper` theme + DaisyUI primitives.
 - **Lift repeated or structurally-meaningful markup into a `Phoenix.Component`** with `attr` / `slot` declarations. Anything iterated by `:for`, anything that's a self-contained visual unit (a message, a composer, a sidebar), or anything reused across two LiveViews should be a component — not raw HEEx duplicated inline.
-- **Where they live**: page-private components stay inside the LiveView module (a `def message(assigns)` next to `def render`). When a component graduates to use across multiple pages, move it to `lib/gstack_web/components/<name>.ex`.
+- **Where they live**: page-private components stay inside the LiveView module (a `def message(assigns)` next to `def render`). When a component graduates to use across multiple pages, move it to `lib/gbrain_web/components/<name>.ex`.
 - **What they buy you**: render functions stay short and scannable; props are explicit (no implicit reliance on `@assigns`); slots make composition obvious; you can preview and test them in isolation.
 
-**Routing pattern** in `lib/gstack_web/router.ex`: each section gets its own `scope` block with the section module as the second argument so all controllers/LiveViews resolve relative to the namespace. The `live_session :workspace` block sits inside the `/workspace` scope so all workspace LiveViews share auth setup.
+**Routing pattern** in `lib/gbrain_web/router.ex`: each section gets its own `scope` block with the section module as the second argument so all controllers/LiveViews resolve relative to the namespace. The `live_session :workspace` block sits inside the `/workspace` scope so all workspace LiveViews share auth setup.
 
 ## Architecture boundaries
 
@@ -232,19 +232,19 @@ Module dependencies are enforced at compile time by the [`:boundary`](https://he
 The layering:
 
 ```
-GStackWeb  ──→  GStack  ──→  GStack.Infra
+GBrainWeb  ──→  GBrain  ──→  GBrain.Infra
  (web)         (contexts)    (external systems)
 ```
 
 Rules:
 
-- **Web never touches Infra.** Controllers and LiveViews import from `GStack.*` contexts (`Tenants`, `Accounts`, `Billing`, …). They never call `GStack.Infra.MachineAdapter`, `GStack.Infra.GBrain`, etc. directly.
+- **Web never touches Infra.** Controllers and LiveViews import from `GBrain.*` contexts (`Tenants`, `Accounts`, `Billing`, …). They never call `GBrain.Infra.MachineAdapter`, `GBrain.Infra.GBrain`, etc. directly.
 - **Infra never calls back into contexts.** `Infra.*` is leaf-level — it talks to Fly, Docker, Google, and returns plain data. If `Infra` code needs something from a context, it's a smell: the call probably belongs in the context, wrapping an Infra primitive.
-- **Only `exports:` in a boundary declaration are reachable from outside.** Internal helper modules under `GStack.*` or `GStack.Infra.*` stay private by default. Adding a new public context module = add it to the `exports:` list in `lib/gstack.ex`.
+- **Only `exports:` in a boundary declaration are reachable from outside.** Internal helper modules under `GBrain.*` or `GBrain.Infra.*` stay private by default. Adding a new public context module = add it to the `exports:` list in `lib/gbrain.ex`.
 
 ### When you see a boundary warning
 
-`forbidden reference to GStack.Infra.Foo` from a web module means: **don't widen the boundary — add a passthrough**. The pattern:
+`forbidden reference to GBrain.Infra.Foo` from a web module means: **don't widen the boundary — add a passthrough**. The pattern:
 
 1. The web layer needed to do something (start a machine, ask the brain, …).
 2. That operation belongs in a context — usually `Brains`, because it acts on a brain (or `Orgs`, `Customers`, etc. for their respective concerns).

@@ -32,7 +32,7 @@ mix test path/to/test.exs
 ## Step 3: Build the isolated module
 
 Write the module. It should:
-- Live in `lib/gstack/` (business logic) or `lib/gstack_web/components/` (UI)
+- Live in `lib/gbrain/` (business logic) or `lib/gbrain_web/components/` (UI)
 - Have a clear public API with `@doc` strings
 - Accept injected dependencies for testing (e.g. `Infra.FlyMachines` accepts a `http_client` option so tests use a stub)
 - Have zero coupling to LiveView assigns or socket
@@ -54,10 +54,10 @@ Before declaring done, jack into IEx (see `/iex` skill) and verify the code actu
 
 ```elixir
 # Exercise the new public API
-GStack.Tenants.connect_channel(tenant, :gmail, oauth_token)
+GBrain.Tenants.connect_channel(tenant, :gmail, oauth_token)
 
 # Verify state changed as expected
-GStack.Tenants.get_tenant!(tenant.id).connected_channels
+GBrain.Tenants.get_tenant!(tenant.id).connected_channels
 ```
 
 Don't just trust that tests passing means it works end-to-end.
