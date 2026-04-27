@@ -11,7 +11,7 @@ class PostPromptBuilder
 
   attr_reader :source_index
 
-  def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil, fact_check_corrections: nil, research_briefing: nil, revise_context: nil)
+  def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil, fact_check_corrections: nil, research_briefing: nil, revise_context: nil, newsroom: nil)
     @bundle = bundle
     @research = research || {}
     @outline = outline
@@ -21,11 +21,23 @@ class PostPromptBuilder
     @fact_check_corrections = fact_check_corrections
     @research_briefing = research_briefing
     @revise_context = revise_context  # Prior draft context for revise tier
+    @newsroom = newsroom || bundle.newsroom || Newsroom.default
     @source_stats = nil
     @excluded_raw_content_ids = Set.new  # Sources whose raw_content was removed for budget
     @source_index = []  # Populated by format_linked_articles_json as side effect
     @source_index_urls = Set.new  # Dedup by normalized URL across all source types
     @normalized_url_to_id = {}  # Built by format_linked_articles_json for O(1) source_id_for_url lookups
+  end
+
+  # Editorial guidance, parameterized by newsroom. Pulled from
+  # newsrooms.editorial_focus JSONB (Schema E) so the prompt reflects each
+  # newsroom's audience + tone instead of GL-hardcoded copy.
+  def editorial_focus
+    @editorial_focus ||= (@newsroom.editorial_focus || {})
+  end
+
+  def outlet
+    @outlet ||= @newsroom.outlet
   end
 
   # Get all bundles (primary + associated)
@@ -110,7 +122,9 @@ class PostPromptBuilder
   #
   def build_full_prompt
     <<~PROMPT
-      Generate a blog post from this political content for Garry's List, a civic engagement platform for the Bay Area.
+      Generate a blog post from this content for #{outlet.site_name}#{outlet_tagline_clause}.
+
+      #{newsroom_audience_clause}
 
       ## Source Content
 
@@ -158,7 +172,7 @@ class PostPromptBuilder
 
       1. **Title**: Provocative, attention-grabbing. 5-10 words ideal, 12 words HARD MAX. Think tabloid energy but smart.
          Headlines should contain a specific number or proper noun. Create conflict. Be clickable
-         outside your audience (someone who doesn't follow Bay Area politics should still want to read it).
+         outside your audience (someone who doesn't follow #{audience_short_name} should still want to read it).
          - BAD: "SF Supervisors Consider New Tax Policy" (boring, no conflict)
          - GOOD: "Backstabbing Supes Break Promise to SF Businesses" (names the betrayal)
          - BAD: "Why Housing Matters" (generic, no specifics)
@@ -499,7 +513,7 @@ class PostPromptBuilder
       **For article-based posts: USE 2-3 HEADERS (## Header) to organize by theme**
       Add context and depth FROM THE ARTICLES (with citations).
       Name names — but in Act 2-3, after evidence establishes the problem.
-      Explain why this matters to regular Bay Area residents.
+      Explain why this matters to #{audience_long_name}.
 
       ### Featured Image (REQUIRED)
 
@@ -1897,10 +1911,51 @@ class PostPromptBuilder
   end
 
   def resolve_author
-    @bundle.post&.author
+    @bundle.post&.author || @newsroom.default_author
   end
 
   def resolve_post
     @bundle.post
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Newsroom-aware prompt fragments (Code F).
+  # ─────────────────────────────────────────────────────────────────────────
+
+  def outlet_tagline_clause
+    tagline = outlet.respond_to?(:tagline) ? outlet.tagline : nil
+    tagline.present? ? ", #{tagline}" : ""
+  end
+
+  # Audience description sentence pulled from editorial_focus. Falls back to
+  # a generic line so prompts stay coherent for newsrooms without a focus
+  # configured yet.
+  def newsroom_audience_clause
+    audience = editorial_focus["audience_description"]
+    return "" if audience.blank?
+
+    parts = ["Audience: #{audience}."]
+    if (include_topics = editorial_focus["include_topics"]).is_a?(Array) && include_topics.any?
+      parts << "In-scope topics: #{include_topics.join('; ')}."
+    end
+    if (exclude_topics = editorial_focus["exclude_topics"]).is_a?(Array) && exclude_topics.any?
+      parts << "Out-of-scope: #{exclude_topics.join('; ')}."
+    end
+    if (tone = editorial_focus["tone_notes"]).present?
+      parts << "Tone: #{tone}."
+    end
+    parts.join(" ")
+  end
+
+  # Short label used in the title-clickability instruction.
+  def audience_short_name
+    editorial_focus["audience_short_name"].presence ||
+      editorial_focus["audience_description"].to_s.split(/[;,]/).first.presence ||
+      "this beat"
+  end
+
+  # Long-form audience label used in the body-instruction "why this matters" line.
+  def audience_long_name
+    editorial_focus["audience_description"].presence || "your readers"
   end
 end

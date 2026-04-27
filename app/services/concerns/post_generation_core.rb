@@ -94,7 +94,8 @@ module PostGenerationCore
       prior_insights: prior_insights,
       synthesis_context: synth_ctx,
       skip_discovery: @skip_discovery || false,
-      deadline: @deadline
+      deadline: @deadline,
+      newsroom: @newsroom
     )
     research = research_service.research!
 
@@ -269,7 +270,8 @@ module PostGenerationCore
         associated_bundles: associated_bundles,
         fact_check_corrections: fact_check_corrections,
         processing_run: @processing_run,
-        research_briefing: research_briefing
+        research_briefing: research_briefing,
+        newsroom: @newsroom
       )
       prompt_builder.build
     end
