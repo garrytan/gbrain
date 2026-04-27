@@ -167,3 +167,41 @@ Editing: `mix credentials.edit ENV=<target>` decrypts to tmp, opens `$EDITOR`, v
 - **Infra modules are stateless.** `Infra.Adapters.*` are just wrappers. No caching, no state, no side effects beyond the HTTP/CLI call.
 - **Workers don't own business logic.** Oban jobs orchestrate context calls. If a worker is doing real logic, extract it to the context.
 - **Idempotency everywhere.** Every Oban job, every webhook handler, every external API call must be safe to repeat.
+
+## Brain runtime: tenant isolation invariant
+
+Many brains run as separate containers on the same Linux host. The
+isolation rule: **no brain container has a network listener reachable
+from outside itself.**
+
+Today (V1, `docker exec`-based control plane):
+
+- The Dockerfile has no `EXPOSE` directives.
+- The openclaw gateway runs `--bind loopback` (127.0.0.1 only).
+- The mothership reaches the gateway by `docker exec` into the
+  container — which goes through the docker daemon, **not** over the
+  network. The loopback bind is enough.
+- supervisord uses a unix socket at `/tmp/supervisor.sock` for
+  control. No TCP control plane.
+- mDNS broadcasting is disabled (`discovery.mdns.mode=off`) so the
+  gateway doesn't advertise itself on the docker bridge.
+
+`test/runtime_image_security_test.exs` static-checks the Dockerfile,
+supervisord.conf, and entrypoint.sh on every test run. Anything that
+would regress these (an `EXPOSE`, a non-loopback `--bind`, an
+`inet_http_server` for supervisord, mDNS re-enabled) fails CI loudly.
+
+When Phase 2 lands (the mothership↔gateway WS bridge that replaces
+`docker exec`), the gateway must bind on something the mothership can
+reach — at which point we have to:
+
+1. Drop `--auth none`. Use per-brain token auth on the gateway.
+2. Bind on a brain-specific docker network interface, not `0.0.0.0`,
+   or expose via a unix socket bind-mounted into the mothership.
+3. Update or delete the static checks above with an explicit
+   replacement that asserts the *new* invariant (e.g. "binds only on
+   the mothership-private network", "auth is non-`none`").
+
+Heartbeats from container → mothership (Phase 2 health monitoring)
+are **outbound only**, no listener required in the container. Safe by
+construction.
