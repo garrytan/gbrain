@@ -2,7 +2,8 @@ defmodule Mix.Tasks.Migrations.Check do
   @moduledoc """
   Verify migrations are reversible — or explicitly marked irreversible.
 
-      mix migrations.check
+      MIX_ENV=test mix migrations.check
+      mix migrations.check --force         # opt-in to running on dev
 
   Applies every migration, then attempts to roll each one back in LIFO
   order. Failure modes:
@@ -14,9 +15,18 @@ defmodule Mix.Tasks.Migrations.Check do
     - `down/0` raises anything else       → fail
       (syntax error, wrong column name, missing constraint, …)
 
-  Intended for CI. Run against a scratch database — the task assumes
-  the repo is empty (no leftover rows) and will blow up otherwise.
-  Locally: `MIX_ENV=test mix ecto.drop && mix ecto.create && mix migrations.check`.
+  ## Why this refuses to run in :dev by default
+
+  Rolling back migrations runs the auto-generated `drop table` for any
+  `def change do create table(...)` block. If your dev DB has data in
+  that table, **it's gone after this task runs.** The task is for CI,
+  where the test DB is always empty.
+
+  Pass `--force` to override (you'll be warned, then prompted). Or run
+  in :test where the destruction is harmless:
+
+      MIX_ENV=test mix ecto.drop && MIX_ENV=test mix ecto.create
+      MIX_ENV=test mix migrations.check
 
   ## Declaring a migration irreversible
 
@@ -36,8 +46,13 @@ defmodule Mix.Tasks.Migrations.Check do
 
   @shortdoc "Check that migrations are reversible (or deliberately marked irreversible)"
 
+  @switches [force: :boolean]
+
   @impl Mix.Task
-  def run(_args) do
+  def run(args) do
+    {opts, _} = OptionParser.parse!(args, strict: @switches)
+    refuse_in_dev_unless_forced!(opts)
+
     Mix.Task.run("app.start")
     repo = GStack.Repo
 
@@ -54,6 +69,43 @@ defmodule Mix.Tasks.Migrations.Check do
         Mix.shell().info(
           "migrations.check: halted at deliberately irreversible migration — #{Exception.message(e)} ✓"
         )
+    end
+  end
+
+  defp refuse_in_dev_unless_forced!(opts) do
+    env = Mix.env()
+
+    cond do
+      env != :dev ->
+        :ok
+
+      opts[:force] ->
+        Mix.shell().info([
+          IO.ANSI.yellow(),
+          "WARNING: migrations.check will roll back every migration on the :dev DB.\n",
+          "         Any data in tables created by `def change` blocks will be DESTROYED.\n",
+          IO.ANSI.reset()
+        ])
+
+        unless Mix.shell().yes?("Continue anyway?") do
+          Mix.shell().error("aborted")
+          exit({:shutdown, 1})
+        end
+
+      true ->
+        Mix.shell().error("""
+        migrations.check refuses to run in :dev — it would roll back every
+        migration on your dev DB and destroy data in tables created by any
+        `def change` block.
+
+        Run it against the test DB instead:
+
+            MIX_ENV=test mix migrations.check
+
+        Or override with --force if you really mean it (you'll be prompted).
+        """)
+
+        exit({:shutdown, 1})
     end
   end
 end
