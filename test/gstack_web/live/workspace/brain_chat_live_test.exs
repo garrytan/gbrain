@@ -236,42 +236,12 @@ defmodule GStackWeb.Workspace.BrainChatLiveTest do
       assert html =~ ~s(phx-hook="ChatComposer")
     end
 
-    test "my own messages render right-aligned; agent stays on the left",
+    test "every message — mine, teammates', agent — is left-aligned with author + avatar",
          %{conn: conn} do
-      user = user_fixture(name: "Brad")
-      org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
-
-      {:ok, _} =
-        %{brain_id: brain.id, user_id: user.id, content: "from me"}
-        |> Message.user_changeset()
-        |> Repo.insert()
-
-      {:ok, _} =
-        %{brain_id: brain.id, content: "from the brain"}
-        |> Message.assistant_changeset()
-        |> Repo.insert()
-
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
-
-      # Self message: right-aligned <li>, plain text content (no avatar)
-      assert html =~ "justify-end"
-      assert html =~ "from me"
-      assert html =~ ~s(class="max-w-[80%] text-right")
-
-      # Agent message: left-aligned, has avatar
-      assert html =~ "justify-start"
-      assert html =~ "from the brain"
-      assert html =~ ~s(class="flex gap-3 max-w-[85%]")
-    end
-
-    test "other org members' messages render on the left (not mine)", %{conn: conn} do
       me = user_fixture(name: "Me")
       teammate = user_fixture(name: "Teammate")
       org = org_fixture(creator: me)
 
-      # add teammate to org
       {:ok, _} =
         %{org_id: org.id, user_id: teammate.id, role: :member}
         |> GStack.Orgs.Membership.changeset()
@@ -281,17 +251,32 @@ defmodule GStackWeb.Workspace.BrainChatLiveTest do
       _machine = running_machine!(brain)
 
       {:ok, _} =
-        %{brain_id: brain.id, user_id: teammate.id, content: "hi from teammate"}
+        %{brain_id: brain.id, user_id: me.id, content: "from me"}
         |> Message.user_changeset()
+        |> Repo.insert()
+
+      {:ok, _} =
+        %{brain_id: brain.id, user_id: teammate.id, content: "from teammate"}
+        |> Message.user_changeset()
+        |> Repo.insert()
+
+      {:ok, _} =
+        %{brain_id: brain.id, content: "from the brain"}
+        |> Message.assistant_changeset()
         |> Repo.insert()
 
       {:ok, _view, html} = live(session_as(conn, me), ~p"/workspace/brains/#{brain.id}/chat")
 
-      # Teammate message is left-aligned with their name visible.
-      # Since right-aligned messages don't show the author name, the appearance
-      # of "Teammate" alongside the content is the proof it landed on the left.
-      assert html =~ "hi from teammate"
+      # All three messages render with their author name + content.
+      assert html =~ "from me"
+      assert html =~ "Me"
+      assert html =~ "from teammate"
       assert html =~ "Teammate"
+      assert html =~ "from the brain"
+
+      # No right-alignment anywhere on the chat thread.
+      refute html =~ "justify-end"
+      refute html =~ "text-right"
     end
   end
 

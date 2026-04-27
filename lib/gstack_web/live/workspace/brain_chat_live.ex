@@ -225,14 +225,6 @@ defmodule GStackWeb.Workspace.BrainChatLive do
   defp message_author(%OpenClawMessage{user: %{email: email}}, _brain), do: email
   defp message_author(_, _brain), do: "Someone"
 
-  # Whether a message belongs to the currently-signed-in user.
-  # Drives right-aligned styling (your own messages sit on the right
-  # like iMessage; everyone else — including the agent — is on the left).
-  defp mine?(%OpenClawMessage{role: :user, user_id: uid}, %{id: uid}) when is_integer(uid),
-    do: true
-
-  defp mine?(_, _), do: false
-
   defp format_time(%DateTime{} = dt),
     do: dt |> DateTime.to_time() |> Time.truncate(:second) |> Time.to_iso8601()
 
@@ -339,44 +331,27 @@ defmodule GStackWeb.Workspace.BrainChatLive do
           >
             <div class="max-w-3xl mx-auto">
               <ul :if={@messages != []} class="space-y-10">
-                <li
-                  :for={msg <- @messages}
-                  class={"flex " <> if mine?(msg, @user), do: "justify-end", else: "justify-start"}
-                >
-                  <%= if mine?(msg, @user) do %>
-                    <%!-- Right-aligned: your own messages. No avatar, time only — your
-                         name is implied by the alignment (multi-player viewers see your
-                         name on the *left* because it's not their message). --%>
-                    <div class="max-w-[80%] text-right">
-                      <p class="text-xs text-base-content/50">
-                        {format_time(msg.inserted_at)}
-                      </p>
+                <li :for={msg <- @messages} class="flex gap-3">
+                  <div class={
+                    "shrink-0 w-8 h-8 rounded-full flex items-center justify-center text-xs " <>
+                      if msg.role == :assistant, do: "bg-primary/15 text-primary",
+                      else: "bg-base-200 text-base-content/70"
+                  }>
+                    {String.first(message_author(msg, @brain))}
+                  </div>
+                  <div class="flex-1 min-w-0">
+                    <p class="text-xs text-base-content/60">
+                      <span class="display">{message_author(msg, @brain)}</span>
+                      <span class="ml-2 opacity-50">{format_time(msg.inserted_at)}</span>
+                    </p>
+                    <%= if msg.role == :assistant do %>
+                      <div class="chat-prose mt-1 break-words">
+                        {render_markdown(msg.content)}
+                      </div>
+                    <% else %>
                       <p class="mt-1 whitespace-pre-wrap break-words">{msg.content}</p>
-                    </div>
-                  <% else %>
-                    <div class="flex gap-3 max-w-[85%]">
-                      <div class={
-                        "shrink-0 w-8 h-8 rounded-full flex items-center justify-center text-xs " <>
-                          if msg.role == :assistant, do: "bg-primary/15 text-primary",
-                          else: "bg-base-200 text-base-content/70"
-                      }>
-                        {String.first(message_author(msg, @brain))}
-                      </div>
-                      <div class="flex-1 min-w-0">
-                        <p class="text-xs text-base-content/60">
-                          <span class="display">{message_author(msg, @brain)}</span>
-                          <span class="ml-2 opacity-50">{format_time(msg.inserted_at)}</span>
-                        </p>
-                        <%= if msg.role == :assistant do %>
-                          <div class="chat-prose mt-1 break-words">
-                            {render_markdown(msg.content)}
-                          </div>
-                        <% else %>
-                          <p class="mt-1 whitespace-pre-wrap break-words">{msg.content}</p>
-                        <% end %>
-                      </div>
-                    </div>
-                  <% end %>
+                    <% end %>
+                  </div>
                 </li>
               </ul>
 
