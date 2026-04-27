@@ -1445,4 +1445,46 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
     service = PostGenerationService.new(bundle)
     assert_equal "Kane Sutter", service.send(:derive_byline_override)
   end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Per-newsroom routing (Code E)
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "uses bundle.newsroom when initializer passes no newsroom" do
+    ra = Newsroom.find_by!(slug: "root-access")
+
+    root_source = ContentSource.create!(
+      newsroom: ra,
+      source_url: "https://x.com/ra-route/status/#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      published_at: Time.current
+    )
+    bundle = ContentBundle.create!(
+      newsroom: ra,
+      root_content_source: root_source,
+      bundle_type: :single
+    )
+
+    service = PostGenerationService.new(bundle)
+    assert_equal ra, service.instance_variable_get(:@newsroom)
+  end
+
+  test "raises when newsroom is missing on the bundle and no kwarg is given" do
+    root_source = ContentSource.create!(
+      source_url: "https://x.com/no-route/status/#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      published_at: Time.current
+    )
+    bundle = ContentBundle.create!(
+      root_content_source: root_source,
+      bundle_type: :single
+    )
+    # Force a bundle with no newsroom (defeats the soft-fallback callback so
+    # we can test the raise behavior — production code never lands here).
+    bundle.update_column(:newsroom_id, nil)
+
+    assert_raises(ArgumentError) do
+      PostGenerationService.new(bundle)
+    end
+  end
 end

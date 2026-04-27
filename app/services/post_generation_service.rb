@@ -3,7 +3,7 @@ class PostGenerationService
 
   def initialize(content_bundle, llm: nil, processing_run: nil, thinking_mode: :standard, newsroom: nil)
     @bundle = content_bundle
-    @newsroom = newsroom || Current.newsroom || derive_newsroom_from_bundle(content_bundle)
+    @newsroom = newsroom || derive_newsroom_from_bundle(content_bundle)
     @thinking_mode = thinking_mode
     model = thinking_mode == :max_thinking ? AnthropicAdapter::MODEL_OPUS : AnthropicAdapter::MODEL_SONNET
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: model))
@@ -174,7 +174,16 @@ class PostGenerationService
   end
 
   def derive_newsroom_from_bundle(bundle)
-    # Existing post on this bundle (regeneration case), otherwise default
-    bundle.post&.newsroom || Newsroom.default
+    # Per-newsroom independence (Schema C): bundle.newsroom is the canonical
+    # source. Regeneration callers can pass newsroom: explicitly; otherwise we
+    # require the bundle to know which newsroom owns it. The legacy
+    # Newsroom.default fallback was removed because it silently misrouted
+    # RA Posts into GL — now we fail loudly so the misroute can be caught
+    # at the call site (see CONTENT_PIPELINE.md "per-newsroom routing").
+    bundle.post&.newsroom || bundle.newsroom || raise(
+      ArgumentError,
+      "PostGenerationService cannot infer newsroom for ContentBundle##{bundle.id} " \
+      "— bundle.newsroom is nil and there's no existing post. Pass newsroom: explicitly."
+    )
   end
 end

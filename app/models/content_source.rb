@@ -460,12 +460,9 @@ class ContentSource < ApplicationRecord
   # two different rows, so every lookup must be newsroom-scoped.
   #
   # newsroom: defaults to Current.newsroom (set in HTTP requests). For
-  # background jobs and rake tasks, pass newsroom: explicitly.
-  #
-  # Transitional fallback: when no newsroom is resolvable, falls back to
-  # Newsroom.default (GL) and emits a Sentry breadcrumb so we can track
-  # un-audited callers. The hard raise (ArgumentError) lands in a follow-up
-  # commit after every caller threads newsroom through.
+  # background jobs and rake tasks, pass newsroom: explicitly. Raises
+  # ArgumentError when neither is resolvable (the per-newsroom contract
+  # requires every lookup to know which newsroom's row space to search).
   #
   # For writing_sample lookups (per-user voice content, newsroom-agnostic),
   # use find_writing_sample_by_url instead.
@@ -489,29 +486,16 @@ class ContentSource < ApplicationRecord
   end
 
   # Resolve newsroom for a per-newsroom lookup. Order: explicit kwarg →
-  # Current.newsroom → Newsroom.default (GL) with a Sentry breadcrumb for
-  # the un-audited caller. The default fallback exists during the lookup-
-  # audit transition; a follow-up commit replaces it with a hard raise
-  # once every job/rake-context caller threads newsroom explicitly.
+  # Current.newsroom → ArgumentError. The soft-fallback to GL was removed
+  # in Commit 10 once every audited caller threads newsroom explicitly
+  # (Code A-D). A missing newsroom is now a programmer error.
   def self.resolve_newsroom_for_lookup(newsroom, called_from:)
     return newsroom if newsroom
     return Current.newsroom if Current.newsroom
 
-    Rails.logger.warn(
-      "[ContentSource.#{called_from}] called without newsroom (Current.newsroom is nil); falling back to GL. " \
+    raise ArgumentError,
+      "ContentSource.#{called_from} requires a newsroom (kwarg or Current.newsroom). " \
       "Caller: #{caller_locations(2, 1)&.first}"
-    )
-    if defined?(Sentry)
-      Sentry.add_breadcrumb(
-        Sentry::Breadcrumb.new(
-          category: "content_source.lookup",
-          message: "find_by_url without newsroom",
-          level: "warning",
-          data: { caller: caller_locations(2, 1)&.first.to_s }
-        )
-      )
-    end
-    Newsroom.default
   end
   private_class_method :resolve_newsroom_for_lookup
 

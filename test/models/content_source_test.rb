@@ -254,25 +254,32 @@ class ContentSourceTest < ActiveSupport::TestCase
     assert_equal ra_source, ContentSource.find_by_url("https://example.com/per-newsroom-find", newsroom: ra)
   end
 
-  test "find_by_url falls back to GL when no newsroom is resolvable" do
+  test "find_by_url raises ArgumentError when no newsroom is resolvable" do
+    Current.newsroom = nil
+    assert_raises(ArgumentError) do
+      ContentSource.find_by_url("https://example.com/fallback-find")
+    end
+  end
+
+  test "find_by_url uses Current.newsroom when no kwarg given" do
     gl = Newsroom.find_by!(slug: "garrys-list")
     ra = Newsroom.find_by!(slug: "root-access")
 
-    gl_source = ContentSource.create!(
+    ContentSource.create!(
       newsroom: gl,
-      source_url: "https://example.com/fallback-find",
+      source_url: "https://example.com/current-newsroom-find",
       source_type: :article,
       raw_content: "GL copy"
     )
-    ContentSource.create!(
+    ra_source = ContentSource.create!(
       newsroom: ra,
-      source_url: "https://example.com/fallback-find",
+      source_url: "https://example.com/current-newsroom-find",
       source_type: :article,
       raw_content: "RA copy"
     )
 
-    Current.newsroom = nil
-    assert_equal gl_source, ContentSource.find_by_url("https://example.com/fallback-find")
+    Current.newsroom = ra
+    assert_equal ra_source, ContentSource.find_by_url("https://example.com/current-newsroom-find")
   end
 
   test "find_writing_sample_by_url ignores newsroom" do
