@@ -1,4 +1,4 @@
-defmodule Mix.Tasks.Gstack.Runtime.Build do
+defmodule Mix.Tasks.Gbrain.Runtime.Build do
   @moduledoc """
   Build the brain runtime Docker image used by the Docker adapter in
   dev. Tagged `gbrain-runtime:dev` — that's the tag
