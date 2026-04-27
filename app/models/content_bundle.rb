@@ -49,6 +49,7 @@ class ContentBundle < ApplicationRecord
 
   has_neighbors :embedding
 
+  belongs_to :newsroom
   belongs_to :root_content_source, class_name: "ContentSource", optional: true
   validates :root_content_source, presence: true, unless: :voice_extraction?
   belongs_to :promoted_by, class_name: "ContentBundle", optional: true
@@ -85,7 +86,7 @@ class ContentBundle < ApplicationRecord
   validate :cannot_merge_into_published_post
   validate :merge_target_same_newsroom
   validate :merge_candidate_same_newsroom
-  before_validation :default_newsroom_for_unscoped_creates
+  before_validation :default_newsroom_from_current
 
   # Worthiness evaluation now happens in ProcessJob (v0.13)
   # Removed: after_create_commit :queue_worthiness_evaluation
@@ -347,28 +348,13 @@ class ContentBundle < ApplicationRecord
     end
   end
 
-  # Soft-fallback for un-audited creates during the per-newsroom rollout.
-  # Mirrors ContentSource#default_newsroom_for_unscoped_creates: derive from
-  # the root source if available, fall back to GL with a Sentry breadcrumb.
-  def default_newsroom_for_unscoped_creates
+  # Auto-default newsroom from Current.newsroom (set by ApplicationController
+  # via outlet routing, or by OutletTestHelper in tests). Production paths that
+  # don't set Current (background jobs) MUST pass newsroom explicitly — they'll
+  # hard-fail validation if they don't, which is intentional. For voice_extraction
+  # bundles with no root_content_source, also fall back to the root's newsroom.
+  def default_newsroom_from_current
     return unless new_record?
-    return if newsroom_id.present? || newsroom.present?
-
-    inferred = root_content_source&.newsroom || Newsroom.default
-    if defined?(Sentry)
-      Sentry.add_breadcrumb(
-        Sentry::Breadcrumb.new(
-          category: "content_bundle.create",
-          message: "ContentBundle created without newsroom — defaulting from root_content_source / GL",
-          level: "warning",
-          data: {
-            bundle_type: bundle_type,
-            inferred_newsroom_id: inferred.id,
-            caller: caller_locations(2, 1)&.first.to_s
-          }
-        )
-      )
-    end
-    self.newsroom = inferred
+    self.newsroom ||= Current.newsroom || root_content_source&.newsroom
   end
 end

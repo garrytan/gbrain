@@ -91,7 +91,7 @@ class ContentSource < ApplicationRecord
   # Media content types (YouTube videos, etc.)
   MEDIA_TYPES = %w[youtube_video tiktok_video].freeze
 
-  belongs_to :newsroom, optional: true # Will become NOT NULL in Schema C
+  belongs_to :newsroom
   belongs_to :publication, optional: true
   belongs_to :writer, optional: true
   belongs_to :organization, optional: true
@@ -115,7 +115,7 @@ class ContentSource < ApplicationRecord
   belongs_to :pdf_hosted_file, optional: true
 
   before_validation :canonicalize_url
-  before_validation :default_newsroom_for_unscoped_creates
+  before_validation :default_newsroom_from_current
 
   # Trigger chunking/unchunking when worthiness changes
   after_commit :sync_chunks_on_worthiness_change, on: :update,
@@ -557,26 +557,12 @@ class ContentSource < ApplicationRecord
     self.source_url = self.class.canonicalize_url(source_url)
   end
 
-  # Soft-fallback for un-audited creates during the per-newsroom rollout:
-  # if a caller forgets to set newsroom_id, default to GL and emit a Sentry
-  # breadcrumb so we can find them. Code A audited the known callers; the
-  # remaining surfaces are tests/fixtures and any new code.
-  # Removed once all creates pass newsroom explicitly (post Commit 10).
-  def default_newsroom_for_unscoped_creates
-    return unless new_record?
-    return if newsroom_id.present? || newsroom.present?
-
-    if defined?(Sentry)
-      Sentry.add_breadcrumb(
-        Sentry::Breadcrumb.new(
-          category: "content_source.create",
-          message: "ContentSource created without newsroom — defaulting to GL",
-          level: "warning",
-          data: { source_url: source_url, source_type: source_type, caller: caller_locations(2, 1)&.first.to_s }
-        )
-      )
-    end
-    self.newsroom = Newsroom.default
+  # Auto-default newsroom from Current.newsroom (set by ApplicationController
+  # via outlet routing, or by OutletTestHelper in tests). Production paths that
+  # don't set Current (background jobs) MUST pass newsroom explicitly — they'll
+  # hard-fail validation if they don't, which is intentional.
+  def default_newsroom_from_current
+    self.newsroom ||= Current.newsroom if new_record?
   end
 
   def sync_chunks_on_worthiness_change
