@@ -14,17 +14,43 @@ defmodule GStack.Application do
       GStack.Vault,
       {DNSCluster, query: Application.get_env(:gstack, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: GStack.PubSub},
-      {Task.Supervisor, name: GStack.ChatTaskSupervisor},
-      {Task.Supervisor, name: GStack.Brains.LogStreamerSupervisor},
+
+      # ── Per-brain supervision ──────────────────────────────────
+      # Everything that talks to a brain instance lives under these
+      # supervisors. They're tuned to absorb flap from misbehaving
+      # instances (Docker daemon dropping, container crashloop, Fly
+      # API hiccups) without taking down the supervisor itself —
+      # because if a Task.Supervisor dies, every brain's tasks die
+      # with it.
+      #
+      #   max_restarts/max_seconds: 50/60 instead of the default 3/5
+      #     so we can survive bursts of failure.
+      #   max_children: hard cap on concurrent in-flight tasks so a
+      #     runaway loop can't exhaust process memory.
+      {Task.Supervisor,
+       name: GStack.ChatTaskSupervisor, max_restarts: 50, max_seconds: 60, max_children: 500},
+      {Registry, keys: :unique, name: GStack.Brains.LogStreamerRegistry},
+      {Task.Supervisor,
+       name: GStack.Brains.LogStreamerSupervisor,
+       max_restarts: 50,
+       max_seconds: 60,
+       max_children: 500},
       GStack.OpenClaw.PendingRegistry,
       GStack.RateLimit,
       {Oban, Application.fetch_env!(:gstack, Oban)},
       GStackWeb.Endpoint
     ]
 
-    # See https://hexdocs.pm/elixir/Supervisor.html
-    # for other strategies and supported options
-    opts = [strategy: :one_for_one, name: GStack.Supervisor]
+    # The top-level supervisor itself gets a generous restart budget
+    # too — a single flaky child shouldn't trigger a full BEAM exit
+    # before the platform's own restart kicks in.
+    opts = [
+      strategy: :one_for_one,
+      name: GStack.Supervisor,
+      max_restarts: 10,
+      max_seconds: 60
+    ]
+
     Supervisor.start_link(children, opts)
   end
 

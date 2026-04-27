@@ -33,35 +33,74 @@ defmodule GStack.Brains.LogStreamer do
   @poll_ms 2_000
   @max_idle_polls 1_800
 
+  @registry GStack.Brains.LogStreamerRegistry
+
   @doc """
   Start streaming for a brain under the LogStreamerSupervisor.
+
+  Idempotent: if a streamer is already running for this brain id (looked
+  up via the unique Registry), returns `{:ok, existing_pid}` instead of
+  spawning a duplicate. This matters because `Brains.provision/1` calls
+  `start/1` on success, and a flapping container plus a manual
+  Reprovision could otherwise stack streamers up.
   """
   @spec start(Brain.t() | integer()) :: DynamicSupervisor.on_start_child()
   def start(%Brain{id: id}), do: start(id)
 
   def start(brain_id) when is_integer(brain_id) do
-    Task.Supervisor.start_child(
-      GStack.Brains.LogStreamerSupervisor,
-      __MODULE__,
-      :run,
-      [brain_id],
-      restart: :transient
-    )
+    case Registry.lookup(@registry, brain_id) do
+      [{pid, _}] when is_pid(pid) ->
+        {:ok, pid}
+
+      [] ->
+        Task.Supervisor.start_child(
+          GStack.Brains.LogStreamerSupervisor,
+          __MODULE__,
+          :run,
+          [brain_id],
+          restart: :transient
+        )
+    end
   end
 
   @doc false
   def run(brain_id) do
-    case Brains.get(brain_id) do
-      nil ->
+    # Always exit cleanly. Whatever the underlying source does — Docker
+    # daemon dies mid-stream, Fly API 502s in a loop, schema drift —
+    # this Task should never raise back to its supervisor, because
+    # abnormal exits count against the supervisor's restart budget and
+    # a flapping streamer mustn't take down siblings.
+    try do
+      case Registry.register(@registry, brain_id, nil) do
+        {:ok, _} -> :ok
+        # Another streamer slipped in between our caller's lookup and
+        # this register — yield to it.
+        {:error, {:already_registered, _pid}} -> throw(:already_running)
+      end
+
+      case Brains.get(brain_id) do
+        nil ->
+          :ok
+
+        %Brain{} = brain ->
+          case Brains.current_machine(brain) do
+            nil -> :ok
+            %Machine{adapter: :docker} -> stream_docker(brain)
+            %Machine{adapter: :fly} = machine -> poll_fly(brain, machine, nil, 0)
+            _ -> :ok
+          end
+      end
+    catch
+      :throw, :already_running ->
         :ok
 
-      %Brain{} = brain ->
-        case Brains.current_machine(brain) do
-          nil -> :ok
-          %Machine{adapter: :docker} -> stream_docker(brain)
-          %Machine{adapter: :fly} = machine -> poll_fly(brain, machine, nil, 0)
-          _ -> :ok
-        end
+      kind, reason ->
+        # Defensive: we'd rather log + exit clean than have the supervisor
+        # tally an abnormal exit. The brain's chat is unaffected — only
+        # the live log stream stops.
+        require Logger
+        Logger.warning("[log_streamer] #{inspect(kind)} #{inspect(reason)} for brain=#{brain_id}")
+        :ok
     end
   end
 
