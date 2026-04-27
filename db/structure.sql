@@ -71,7 +71,7 @@ CREATE TABLE public.content_sources (
     last_error text,
     last_fetched_at timestamp(6) without time zone,
     metadata jsonb DEFAULT '{}'::jsonb,
-    newsroom_id bigint,
+    newsroom_id bigint NOT NULL,
     organization_id bigint,
     parent_content_source_id bigint,
     pdf_extraction_method character varying,
@@ -860,7 +860,7 @@ CREATE TABLE public.content_bundles (
     merged_at timestamp(6) without time zone,
     merged_into_id bigint,
     metadata jsonb DEFAULT '{}'::jsonb,
-    newsroom_id bigint,
+    newsroom_id bigint NOT NULL,
     post_worthy boolean,
     post_worthy_reasoning text,
     primary_author character varying,
@@ -2952,6 +2952,10 @@ CREATE UNIQUE INDEX idx_content_media_unique_source_url ON public.content_media 
 
 CREATE UNIQUE INDEX idx_content_sources_url_newsroom ON public.content_sources USING btree (source_url, newsroom_id) WHERE ((source_type)::text <> 'writing_sample'::text);
 
+-- Name: idx_content_sources_writing_sample_url; Type: INDEX
+
+CREATE UNIQUE INDEX idx_content_sources_writing_sample_url ON public.content_sources USING btree (source_url) WHERE ((source_type)::text = 'writing_sample'::text);
+
 -- Name: idx_eligible_unclassified; Type: INDEX
 
 CREATE INDEX idx_eligible_unclassified ON public.x_posts USING btree (x_account_id, classified_at) WHERE (x_account_id IS NOT NULL);
@@ -3679,10 +3683,6 @@ CREATE INDEX index_content_sources_on_search_vector ON public.content_sources US
 -- Name: index_content_sources_on_source_type; Type: INDEX
 
 CREATE INDEX index_content_sources_on_source_type ON public.content_sources USING btree (source_type);
-
--- Name: index_content_sources_on_source_url; Type: INDEX
-
-CREATE UNIQUE INDEX index_content_sources_on_source_url ON public.content_sources USING btree (source_url);
 
 -- Name: index_content_sources_on_writer_id; Type: INDEX
 
@@ -7278,5 +7278,9 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260427140630')
 ,('20260427140631')
 ,('20260427140700')
+,('20260427140800')
+,('20260427140801')
+,('20260427140802')
+,('20260427140803')
 ;
 

@@ -124,7 +124,14 @@ class ContentSource < ApplicationRecord
   after_commit :propagate_worthiness_to_bundle_items, on: :update,
                if: -> { saved_change_to_garrylist_worthy? && garrylist_worthy? }
 
-  validates :source_url, presence: true, uniqueness: true
+  validates :source_url, presence: true
+  # Per-newsroom uniqueness for non-writing_sample types: same URL is OK
+  # across newsrooms, not within a newsroom. Enforced at DB by
+  # idx_content_sources_url_newsroom (partial composite unique).
+  validates :source_url, uniqueness: { scope: :newsroom_id }, unless: :writing_sample?
+  # Writing samples keep global uniqueness (per-user voice content, not
+  # per-newsroom). Enforced at DB by idx_content_sources_writing_sample_url.
+  validates :source_url, uniqueness: true, if: :writing_sample?
   validates :source_type, presence: true
   validates :affinity_score, inclusion: { in: -100..100 }, allow_nil: true
 
