@@ -533,7 +533,25 @@ body > * { position: relative; z-index: 2; }
 }
 
 /* Typography for rendered-markdown brain replies. Keeps the bubble
-   tight: first/last children never add outside margins. */
+   tight: first/last children never add outside margins.
+
+   The whole chat surface — including markdown headings inside the
+   prose — uses the body sans-serif. Fraunces is editorial chrome
+   (the logo, marketing pages); chat content needs to be readable at
+   speed, not feel like reading a book. The explicit h1..h6 rule
+   below has to override the global heading font set in the typography
+   block above. */
+.chat-prose,
+.chat-prose h1,
+.chat-prose h2,
+.chat-prose h3,
+.chat-prose h4,
+.chat-prose h5,
+.chat-prose h6 {
+  font-family: var(--font-body);
+  font-variation-settings: normal;
+  letter-spacing: normal;
+}
 .chat-prose > :first-child { margin-top: 0; }
 .chat-prose > :last-child { margin-bottom: 0; }
 .chat-prose p { margin: 0.5em 0; }

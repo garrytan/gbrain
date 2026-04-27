@@ -390,7 +390,7 @@ defmodule GStackWeb.Workspace.BrainChatLive do
       <.avatar role={@msg.role} initial={String.first(message_author(@msg, @brain))} />
       <div class="flex-1 min-w-0">
         <p class="text-xs text-base-content/60">
-          <span class="display">{message_author(@msg, @brain)}</span>
+          <span class="font-medium">{message_author(@msg, @brain)}</span>
           <span class="ml-2 opacity-50">{format_time(@msg.inserted_at)}</span>
         </p>
         <%= if @msg.role == :assistant do %>
@@ -445,7 +445,7 @@ defmodule GStackWeb.Workspace.BrainChatLive do
       <.avatar role={:assistant} initial={String.first(@brain.name)} />
       <div class="flex-1 min-w-0">
         <p class="text-xs text-base-content/60">
-          <span class="display">{@brain.name}</span>
+          <span class="font-medium">{@brain.name}</span>
           <span class="ml-2 opacity-50">thinking…</span>
         </p>
         <div class="mt-1 inline-flex items-center gap-1.5 px-4 py-3 rounded-2xl bg-primary/10">
