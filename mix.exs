@@ -116,6 +116,9 @@ defmodule GBrain.MixProject do
       {:dns_cluster, "~> 0.2.0"},
       {:bandit, "~> 1.5"},
       {:req, "~> 0.5"},
+      # WebSocket client for the openclaw gateway operator-role
+      # protocol (v3). See docs/plans/brain-control-channel.md.
+      {:gun, "~> 2.1"},
       {:oban, "~> 2.18"},
       {:cloak_ecto, "~> 1.3"},
       {:earmark, "~> 1.4"},
