@@ -1,4 +1,4 @@
-defmodule Mix.Tasks.Gstack.Runtime.Cleanup do
+defmodule Mix.Tasks.Gbrain.Runtime.Cleanup do
   @moduledoc """
   Find (and optionally remove) Docker resources the mothership owns
   but no longer has a live brain row for. Reads `app=gbrain`-labeled
