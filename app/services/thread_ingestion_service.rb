@@ -48,6 +48,28 @@ class ThreadIngestionService
     @x_account_id ? XAccount.find(@x_account_id) : nil
   end
 
+  # Run a block once per (x_account, subscribed newsroom). Each invocation gets
+  # its own ThreadIngestionService instance scoped to that newsroom — every
+  # ContentSource/ContentBundle the inner block creates lands in that
+  # newsroom's row space, so GL and RA pipelines stay independent.
+  #
+  # If the x_account has no newsroom subscriptions (legacy tracked accounts),
+  # falls back to GL so existing behavior is preserved.
+  def self.for_each_subscriber(x_account, verbose: false, logger: nil, processing_run: nil)
+    newsrooms = x_account.newsrooms.to_a
+    newsrooms = [Newsroom.default] if newsrooms.empty?
+    newsrooms.each do |newsroom|
+      service = new(
+        x_account,
+        verbose: verbose,
+        logger: logger,
+        processing_run: processing_run,
+        newsroom: newsroom
+      )
+      yield service, newsroom
+    end
+  end
+
   # newsroom: every ContentSource and ContentBundle this run creates is
   # scoped to this newsroom. Defaults to GL during the lookup-audit
   # transition; for_each_subscriber (Commit 9) iterates per subscribed

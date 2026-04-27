@@ -110,10 +110,17 @@ class XIngestionJob < ApplicationJob
       return
     end
 
+    # Per-newsroom independence: fan out one pipeline run per
+    # (xpost, subscribed newsroom) pair. An x_account with no subscriptions
+    # falls back to GL so legacy tracked accounts keep working.
+    target_newsrooms = x_account.newsrooms.to_a
+    target_newsrooms = [Newsroom.default] if target_newsrooms.empty?
+    log "  Fan-out across #{target_newsrooms.count} newsroom(s): #{target_newsrooms.map(&:slug).join(', ')}"
+
     if @sequential
-      process_sequential(x_account, ingestion_tweets, tweets)
+      process_sequential(x_account, ingestion_tweets, tweets, target_newsrooms)
     else
-      fan_out_concurrent(x_account, ingestion_tweets)
+      fan_out_concurrent(x_account, ingestion_tweets, target_newsrooms)
     end
 
     log "Completed sync for @#{x_account.username}"
@@ -171,7 +178,7 @@ class XIngestionJob < ApplicationJob
   # Sequential mode - runs ProcessJob inline with verbose logging
   # ═══════════════════════════════════════════════════════════════════════════
 
-  def process_sequential(_x_account, ingestion_tweets, all_tweets)
+  def process_sequential(_x_account, ingestion_tweets, all_tweets, target_newsrooms)
     tweet_data_map = all_tweets.index_by { |t| t["id"] }
 
     start_time = Time.current
@@ -195,13 +202,22 @@ class XIngestionJob < ApplicationJob
       log "  [#{tweet_date}] #{tweet_preview}"
       log "============================================================"
 
-      # Run ProcessJob inline with verbose logging
-      concurrency_key = xpost.conversation_id || xpost.tweet_id
-      ProcessJob.perform_now(xpost.id, concurrency_key, { verbose: @verbose })
+      # Run ProcessJob inline once per subscribed newsroom — each pass is
+      # an independent pipeline writing into its own row space.
+      target_newsrooms.each do |newsroom|
+        log "  → newsroom: #{newsroom.slug}"
+        # Concurrency key is per-newsroom too: GL and RA can process the
+        # same conversation in parallel without contention.
+        concurrency_key = "#{newsroom.id}:#{xpost.conversation_id || xpost.tweet_id}"
+        ProcessJob.perform_now(
+          xpost.id, concurrency_key,
+          { verbose: @verbose, newsroom_id: newsroom.id }
+        )
 
-      xpost.reload
-      log "  → #{xpost.processing_step}"
-      log "  → Post: #{xpost.post&.title&.truncate(40) || 'none'}" if xpost.post_id
+        ingestion = xpost.ingestions.find_by(newsroom_id: newsroom.id)
+        log "    → #{ingestion&.processing_step || 'unknown'}"
+        log "    → Post: #{ingestion&.post&.title&.truncate(40) || 'none'}" if ingestion&.post_id
+      end
     end
   end
 
@@ -210,25 +226,31 @@ class XIngestionJob < ApplicationJob
   # Uses conversation_id as concurrency key to prevent duplicate work
   # ═══════════════════════════════════════════════════════════════════════════
 
-  def fan_out_concurrent(_x_account, ingestion_tweets)
+  def fan_out_concurrent(_x_account, ingestion_tweets, target_newsrooms)
     job_count = 0
     is_backfill = @since_date.present?
 
     ingestion_tweets.find_each do |xpost|
-      concurrency_key = xpost.conversation_id || xpost.tweet_id
+      target_newsrooms.each do |newsroom|
+        # Per-newsroom concurrency key: ProcessJob.limits_concurrency keys on
+        # this string, so GL and RA can process the same conversation_id in
+        # parallel without colliding.
+        concurrency_key = "#{newsroom.id}:#{xpost.conversation_id || xpost.tweet_id}"
+        opts = { newsroom_id: newsroom.id }
 
-      if is_backfill
-        # Backfill: route through BulkJob to cap concurrent heavy work
-        BulkJob.perform_later("ProcessJob", xpost.id, concurrency_key)
-      else
-        # Cron: enqueue directly for faster processing
-        ProcessJob.perform_later(xpost.id, concurrency_key)
+        if is_backfill
+          # Backfill: route through BulkJob to cap concurrent heavy work
+          BulkJob.perform_later("ProcessJob", xpost.id, concurrency_key, opts)
+        else
+          # Cron: enqueue directly for faster processing
+          ProcessJob.perform_later(xpost.id, concurrency_key, opts)
+        end
+        job_count += 1
       end
-      job_count += 1
     end
 
     queue_name = is_backfill ? "default (via BulkJob, priority 40)" : "default (direct, priority 40)"
-    log "  Fan-out: #{job_count} ProcessJob(s) queued to #{queue_name}"
+    log "  Fan-out: #{job_count} ProcessJob(s) queued across #{target_newsrooms.count} newsroom(s) to #{queue_name}"
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
