@@ -7,7 +7,8 @@ class PostWorthinessEvaluator
 
   def initialize(content_bundle)
     @bundle = content_bundle
-    @newsroom = content_bundle.newsroom || Newsroom.default
+    # bundle.newsroom is NOT NULL post-Schema C — never fall back to GL silently.
+    @newsroom = content_bundle.newsroom
     @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
   end
 

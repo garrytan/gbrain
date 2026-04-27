@@ -160,8 +160,13 @@ class XIngestionJobTest < ActiveSupport::TestCase
       raw_api_response: { "id" => "bulk_route_001", "text" => "Backfill tweet" }
     )
 
-    # skip_fetch + since_date = backfill mode, should use BulkJob
-    assert_enqueued_with(job: BulkJob, args: ["ProcessJob", xp.id, "conv_bulk_route"]) do
+    # skip_fetch + since_date = backfill mode, should use BulkJob.
+    # Per-newsroom fan-out namespaces concurrency_key + threads newsroom_id opts.
+    gl = Newsroom.find_by!(slug: "garrys-list")
+    assert_enqueued_with(
+      job: BulkJob,
+      args: ["ProcessJob", xp.id, "#{gl.id}:conv_bulk_route", { newsroom_id: gl.id }]
+    ) do
       XIngestionJob.perform_now(@garry.id,
         since_date: Date.new(2026, 1, 1),
         until_date: Date.new(2026, 1, 31),
@@ -215,9 +220,11 @@ class XIngestionJobTest < ActiveSupport::TestCase
 
     ingestion_tweets = XPost.where(tweet_id: %w[fanout_001 fanout_002 fanout_003]).should_ingest
 
-    # Should enqueue ProcessJob: 1 job per XPost = 3 jobs
+    # Should enqueue ProcessJob: 1 job per XPost per newsroom. With one
+    # subscribed newsroom (default fallback), that's 3 jobs.
+    target_newsrooms = [Newsroom.find_by!(slug: "garrys-list")]
     assert_enqueued_jobs 3, only: ProcessJob do
-      job.send(:fan_out_concurrent, @garry, ingestion_tweets)
+      job.send(:fan_out_concurrent, @garry, ingestion_tweets, target_newsrooms)
     end
   end
 
@@ -230,8 +237,9 @@ class XIngestionJobTest < ActiveSupport::TestCase
 
     ingestion_tweets = XPost.where(tweet_id: "orphan_001").should_ingest
 
+    target_newsrooms = [Newsroom.find_by!(slug: "garrys-list")]
     assert_enqueued_jobs 1, only: ProcessJob do
-      job.send(:fan_out_concurrent, @garry, ingestion_tweets)
+      job.send(:fan_out_concurrent, @garry, ingestion_tweets, target_newsrooms)
     end
   end
 

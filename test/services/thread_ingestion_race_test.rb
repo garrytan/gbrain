@@ -35,6 +35,9 @@ class ThreadIngestionRaceTest < ActiveSupport::TestCase
   test "RISK 1: concurrent ContentSource creation for same URL yields exactly one record" do
     url = "https://x.com/test/status/race_risk1_#{SecureRandom.hex(4)}"
     @test_urls << url
+    # New threads don't inherit Current.newsroom — pass explicitly so the
+    # race exercises the DB unique index, not the model presence validation.
+    newsroom = @newsroom
     results = []
     errors = []
 
@@ -42,6 +45,7 @@ class ThreadIngestionRaceTest < ActiveSupport::TestCase
       Thread.new do
         begin
           source = ContentSource.create!(
+            newsroom: newsroom,
             source_url: url,
             source_type: :tweet,
             title: "Race test tweet",
@@ -50,7 +54,7 @@ class ThreadIngestionRaceTest < ActiveSupport::TestCase
           results << source
         rescue ActiveRecord::RecordNotUnique, ActiveRecord::RecordInvalid
           # Expected race-loss path (unique index or validation)
-          existing = ContentSource.find_by(source_url: url)
+          existing = ContentSource.find_by(source_url: url, newsroom_id: newsroom.id)
           results << existing
         rescue => e
           errors << e

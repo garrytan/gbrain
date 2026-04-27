@@ -27,7 +27,9 @@ class PostResearchService
     @prior_insights = prior_insights
     @synthesis_context = synthesis_context
     @skip_discovery = skip_discovery
-    @newsroom = newsroom || bundle.newsroom || Newsroom.default
+    # bundle.newsroom is NOT NULL post-Schema C — drop the GL fallback that
+    # would silently route research-system-prompt copy through GL framing.
+    @newsroom = newsroom || bundle.newsroom
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
     @tool_log = []
     @tool_log_mutex = Mutex.new  # Thread-safe access for parallel execution

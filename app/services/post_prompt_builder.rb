@@ -21,7 +21,9 @@ class PostPromptBuilder
     @fact_check_corrections = fact_check_corrections
     @research_briefing = research_briefing
     @revise_context = revise_context  # Prior draft context for revise tier
-    @newsroom = newsroom || bundle.newsroom || Newsroom.default
+    # bundle.newsroom is NOT NULL post-Schema C — drop the legacy
+    # Newsroom.default fallback that would silently misroute prompts.
+    @newsroom = newsroom || bundle.newsroom
     @source_stats = nil
     @excluded_raw_content_ids = Set.new  # Sources whose raw_content was removed for budget
     @source_index = []  # Populated by format_linked_articles_json as side effect
