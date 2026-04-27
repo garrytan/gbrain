@@ -125,6 +125,7 @@ defmodule GStack.Brains do
 
   defdelegate send_message(brain, user, content), to: GStack.OpenClaw
   def list_messages(brain, opts \\ []), do: GStack.OpenClaw.list_messages(brain, opts)
+  defdelegate thinking?(brain), to: GStack.OpenClaw, as: :pending?
 
   @doc """
   Provision a brain by creating a Machine via the configured adapter,

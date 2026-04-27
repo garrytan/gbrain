@@ -79,7 +79,7 @@ defmodule GStackWeb.Workspace.BrainChatLive do
              |> assign(:provision_job, Brains.last_provision_job(brain))
              |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
              |> assign(:messages, messages)
-             |> assign(:awaiting_reply?, false)
+             |> assign(:awaiting_reply?, Brains.thinking?(brain))
              |> assign(:log, [])}
         end
     end
@@ -118,6 +118,11 @@ defmodule GStackWeb.Workspace.BrainChatLive do
   @impl true
   def handle_info({:brain_event, :status, status}, socket) do
     {:noreply, assign(socket, :status, status)}
+  end
+
+  @impl true
+  def handle_info({:brain_event, :pending, pending?}, socket) do
+    {:noreply, assign(socket, :awaiting_reply?, pending?)}
   end
 
   @impl true

@@ -16,6 +16,7 @@ defmodule GStack.Application do
       {Phoenix.PubSub, name: GStack.PubSub},
       {Task.Supervisor, name: GStack.ChatTaskSupervisor},
       {Task.Supervisor, name: GStack.Brains.LogStreamerSupervisor},
+      GStack.OpenClaw.PendingRegistry,
       GStack.RateLimit,
       {Oban, Application.fetch_env!(:gstack, Oban)},
       GStackWeb.Endpoint

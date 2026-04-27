@@ -168,6 +168,39 @@ defmodule GStackWeb.Workspace.BrainChatLiveTest do
       refute html =~ "<strong>markdown</strong>"
     end
 
+    test "shows the thinking bubble on mount when the brain has an outstanding request",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      # Simulate "the agent is currently thinking" — registry is the
+      # source of truth that survives refresh.
+      :ok = GStack.OpenClaw.PendingRegistry.mark_pending(brain.id)
+
+      try do
+        {:ok, _view, html} =
+          live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+        assert html =~ "thinking…"
+        assert html =~ "animate-bounce"
+      after
+        GStack.OpenClaw.PendingRegistry.mark_done(brain.id)
+      end
+    end
+
+    test "no thinking bubble on mount when nothing is in flight", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      refute html =~ "thinking…"
+    end
+
     test "thread container has the ChatScroll hook for sticky-bottom behavior",
          %{conn: conn} do
       user = user_fixture()

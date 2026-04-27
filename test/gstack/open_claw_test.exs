@@ -36,6 +36,35 @@ defmodule GStack.OpenClawTest do
     |> Repo.insert!()
   end
 
+  describe "pending?/1 (refresh-resilient thinking indicator)" do
+    test "is false before anything is sent" do
+      brain = brain_fixture(org_fixture())
+      refute OpenClaw.pending?(brain)
+    end
+
+    test "flips to true while the assistant task is in flight, then back to false" do
+      user = user_fixture()
+      brain = brain_fixture(org_fixture(creator: user))
+      _ = running_machine!(brain)
+
+      :ok = GStack.Brains.subscribe(brain)
+
+      # Trigger the async assistant call. The Stub adapter has no agent
+      # bound in this process, so the task will quickly fail and clear
+      # the pending flag in its `after` block.
+      assert {:ok, _msg} = OpenClaw.send_message(brain, user, "ping")
+
+      # The mark_pending happens synchronously inside send_message before
+      # the task is spawned, so this should observe the true state at
+      # least briefly. Wait for the pending->false broadcast which fires
+      # from the spawned task's `after` block.
+      assert_receive {:brain_event, :pending, true}, 500
+      assert_receive {:brain_event, :pending, false}, 1500
+
+      refute OpenClaw.pending?(brain)
+    end
+  end
+
   describe "send_message/3" do
     test "rejects empty content" do
       user = user_fixture()

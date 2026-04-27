@@ -37,6 +37,7 @@ defmodule GStack.OpenClaw do
   alias GStack.Brains
   alias GStack.Brains.Brain
   alias GStack.OpenClaw.Message
+  alias GStack.OpenClaw.PendingRegistry
   alias GStack.Infra.MachineAdapter
 
   @pubsub GStack.PubSub
@@ -150,22 +151,45 @@ defmodule GStack.OpenClaw do
   end
 
   defp ask_assistant_async(%Brain{} = brain, prompt) do
-    Task.Supervisor.start_child(GStack.ChatTaskSupervisor, fn ->
-      reply =
-        try do
-          case chat(brain, prompt) do
-            {:ok, output} -> output
-            {:error, reason} -> "(brain didn't reply: #{inspect(reason)})"
-          end
-        rescue
-          e -> "(brain crashed: #{Exception.message(e)})"
-        end
+    PendingRegistry.mark_pending(brain.id)
+    broadcast_pending(brain, true)
 
-      case create_assistant_message(brain, reply) do
-        {:ok, msg} -> broadcast_message(brain, msg)
-        _ -> :ok
+    Task.Supervisor.start_child(GStack.ChatTaskSupervisor, fn ->
+      try do
+        reply =
+          try do
+            case chat(brain, prompt) do
+              {:ok, output} -> output
+              {:error, reason} -> "(brain didn't reply: #{inspect(reason)})"
+            end
+          rescue
+            e -> "(brain crashed: #{Exception.message(e)})"
+          end
+
+        case create_assistant_message(brain, reply) do
+          {:ok, msg} -> broadcast_message(brain, msg)
+          _ -> :ok
+        end
+      after
+        PendingRegistry.mark_done(brain.id)
+        broadcast_pending(brain, false)
       end
     end)
+  end
+
+  @doc """
+  Whether this brain currently has an outstanding assistant request.
+  Used by the chat LiveView so the "thinking…" indicator survives
+  refreshes and renders for any newly-joined teammate too.
+  """
+  @spec pending?(Brain.t() | integer()) :: boolean()
+  def pending?(%Brain{id: id}), do: pending?(id)
+  def pending?(brain_id) when is_integer(brain_id), do: PendingRegistry.pending?(brain_id)
+
+  @doc "Broadcast a pending-state transition to the brain's topic."
+  def broadcast_pending(%Brain{} = brain, pending?) when is_boolean(pending?) do
+    Phoenix.PubSub.broadcast(@pubsub, Brains.topic(brain), {:brain_event, :pending, pending?})
+    :ok
   end
 
   @doc "Broadcast a chat message to the brain's topic."
