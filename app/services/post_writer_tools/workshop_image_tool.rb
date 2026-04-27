@@ -235,12 +235,14 @@ module PostWriterTools
 
     def create_bundle
       placeholder_source = ContentSource.create!(
+        newsroom: post.newsroom,
         source_type: :uploaded_image,
         source_url: "upload://workshop-#{post.id}-#{SecureRandom.uuid}",
         title: post.title.presence || "Image workshop bundle",
         crawl_status: :crawl_complete
       )
       bundle = ContentBundle.create!(
+        newsroom: post.newsroom,
         root_content_source: placeholder_source,
         bundle_type: :single,
         completeness_status: :bundle_complete,

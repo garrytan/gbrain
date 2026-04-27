@@ -156,7 +156,14 @@ class VoiceSampleIngester
   def ensure_bundle!
     return if @voice.extraction_bundle.present?
 
-    bundle = ContentBundle.create!(bundle_type: :voice_extraction)
+    # voice_extraction bundles aren't really newsroom-scoped (voices are
+    # per-user, not per-newsroom). They live under GL by convention so the
+    # NOT NULL newsroom_id constraint is satisfied. Search/RAG never reads
+    # voice_extraction bundles cross-newsroom anyway.
+    bundle = ContentBundle.create!(
+      newsroom: Newsroom.default,
+      bundle_type: :voice_extraction
+    )
     @voice.update!(extraction_bundle: bundle)
   end
 

@@ -51,6 +51,27 @@ class BundleMergeService
     return if bundle.merged?  # Already handled by another process
     return if @anchor_bundle.merged?  # Anchor was deduped into another bundle
 
+    # Defense-in-depth: refuse cross-newsroom merges. The model validation
+    # already blocks the update, but bailing here avoids partial state and
+    # surfaces the misuse loud and early.
+    if bundle.newsroom_id != @anchor_bundle.newsroom_id
+      Rails.logger.error(
+        "[BundleMergeService] refusing cross-newsroom merge: bundle##{bundle.id}=newsroom##{bundle.newsroom_id}, anchor##{@anchor_bundle.id}=newsroom##{@anchor_bundle.newsroom_id}"
+      )
+      Sentry.capture_message(
+        "BundleMergeService: cross-newsroom merge attempted",
+        level: :error,
+        extra: {
+          source_bundle_id: bundle.id,
+          source_newsroom_id: bundle.newsroom_id,
+          anchor_bundle_id: @anchor_bundle.id,
+          anchor_newsroom_id: @anchor_bundle.newsroom_id,
+          group_id: @group.id
+        }
+      ) if defined?(Sentry)
+      raise "BundleMergeService: cross-newsroom merge refused (bundle##{bundle.id} -> anchor##{@anchor_bundle.id})"
+    end
+
     # Copy unique items (uses shared method on ContentBundle)
     copied_ids = @anchor_bundle.copy_items_from!(bundle)
 

@@ -41,18 +41,22 @@ class PostCreationService
     post = nil
 
     ActiveRecord::Base.transaction do
-      # 1. Create a placeholder ContentSource as bundle root
+      # 1. Create a placeholder ContentSource as bundle root, scoped to the
+      #    target newsroom (per-newsroom independent ingestion).
       root_source = ContentSource.create!(
+        newsroom: @newsroom,
         source_type: :article,
         source_url: "admin://generated-#{SecureRandom.uuid}",
         title: "Admin-generated bundle",
         crawl_status: :crawl_complete
       )
 
-      # 2. Create a ContentBundle. Bundles are global raw material — newsroom
-      # scoping lives on the Post that wraps this bundle, not on the bundle
-      # itself. See plans/newsroom/overview.md (2026-04-08 decision).
+      # 2. Create a ContentBundle in the same newsroom. As of 2026-04-27,
+      #    bundles are per-newsroom (newsroom_id NOT NULL); the
+      #    "global raw material" model was retired in favor of brand
+      #    isolation across newsrooms.
       bundle = ContentBundle.create!(
+        newsroom: @newsroom,
         root_content_source: root_source,
         bundle_type: :single,
         completeness_status: :completeness_pending,

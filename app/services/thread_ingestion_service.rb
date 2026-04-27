@@ -819,8 +819,14 @@ class ThreadIngestionService
 
   def create_bundle(root_source, bundle_type:)
     # Check if this content source is already in ANY bundle (as root, quoted, thread_item, etc.)
-    # This prevents cross-account duplicates: if Garry already bundled Kane's tweet as a
-    # quoted item, Kane's pipeline shouldn't create a separate bundle for the same tweet.
+    # This prevents cross-account duplicates within the same newsroom: if Garry already
+    # bundled Kane's tweet as a quoted item, Kane's pipeline shouldn't create a separate
+    # bundle for the same tweet.
+    #
+    # Newsroom safety: this check is naturally newsroom-scoped because root_source.id
+    # is a per-newsroom row. The same tweet ingested by GL and RA produces TWO
+    # ContentSource rows with different ids, so each newsroom's pipeline sees only
+    # its own bundles here.
     existing_item = ContentBundleItem.find_by(content_source_id: root_source.id)
 
     if existing_item
@@ -832,6 +838,7 @@ class ThreadIngestionService
     end
 
     @created_bundle = ContentBundle.create!(
+      newsroom: @newsroom,
       root_content_source: root_source,
       bundle_type: bundle_type,
       feed_eligible: true,
