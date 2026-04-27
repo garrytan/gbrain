@@ -31,9 +31,25 @@ const liveSocket = new LiveSocket("/live", Socket, {
   params: {_csrf_token: csrfToken},
   hooks: {
     ...colocatedHooks,
-    ScrollBottom: {
-      mounted() { this.scrollToBottom() },
-      updated() { this.scrollToBottom() },
+    // Sticky-bottom scroll for the chat thread.
+    //
+    // - On mount: scroll to the latest message.
+    // - On update: scroll to bottom *only if* the user was already pinned
+    //   to the bottom (within ~80px). If they've scrolled up to read history,
+    //   leave them where they are — new messages don't yank them away.
+    ChatScroll: {
+      mounted() {
+        this.pinned = true
+        this.scrollToBottom()
+        this.el.addEventListener("scroll", () => {
+          const distanceFromBottom =
+            this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight
+          this.pinned = distanceFromBottom < 80
+        }, { passive: true })
+      },
+      updated() {
+        if (this.pinned) this.scrollToBottom()
+      },
       scrollToBottom() {
         this.el.scrollTop = this.el.scrollHeight
       }

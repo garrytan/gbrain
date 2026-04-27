@@ -58,7 +58,7 @@ defmodule GStackWeb.Router do
       on_mount: [{GStackWeb.LiveHelpers, :assign_current_user}] do
       live "/", HomeLive, :index
       live "/account", AccountLive, :show
-      live "/brains/:brain_id", BrainShowLive, :show
+      live "/brains/:brain_id/chat", BrainChatLive, :show
       live "/orgs/:org_id", OrgDashboardLive, :show
     end
   end

@@ -1,18 +1,21 @@
-defmodule GStackWeb.Workspace.BrainShowLive do
+defmodule GStackWeb.Workspace.BrainChatLive do
   @moduledoc """
-  Brain detail — see your brain, watch it provision, chat with it.
+  Brain chat — talk to a brain. The page IS the chat: full-height
+  layout with a scrollable thread and a pinned composer.
 
   Live signal sources, in order of preference:
 
-    1. **PubSub events** broadcast on the brain's topic — step logs,
-       status transitions, and chat messages arrive in near-real-time.
+    1. **PubSub events** broadcast on the brain's topic — chat messages,
+       status transitions, and provisioning step logs arrive in
+       near-real-time.
     2. **2-second poll fallback** — re-reads the brain row so the page
        converges even when broadcasts miss (cluster boundaries, process
        crashes, etc.).
 
   Chat is **multi-player**: any org member viewing this brain sees
   every message in the same thread. User messages carry the sender's
-  name; brain replies are attributed to the brain itself.
+  name; brain replies are attributed to the brain itself and rendered
+  as markdown (the agent emits markdown for emphasis, lists, code).
   """
 
   use GStackWeb, :live_view
@@ -152,20 +155,6 @@ defmodule GStackWeb.Workspace.BrainShowLive do
   end
 
   @impl true
-  def handle_event("delete", _params, socket) do
-    case Brains.delete(socket.assigns.brain) do
-      :ok ->
-        {:noreply,
-         socket
-         |> put_flash(:info, "Brain deleted.")
-         |> redirect(to: ~p"/workspace")}
-
-      {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Couldn't delete: #{inspect(reason)}")}
-    end
-  end
-
-  @impl true
   def handle_event("rename", %{"brain" => %{"name" => name}}, socket) do
     case Brains.update(socket.assigns.brain, %{"name" => name}) do
       {:ok, brain} ->
@@ -259,6 +248,16 @@ defmodule GStackWeb.Workspace.BrainShowLive do
   defp format_time(%DateTime{} = dt),
     do: dt |> DateTime.to_time() |> Time.truncate(:second) |> Time.to_iso8601()
 
+  # The agent emits markdown — bold, lists, fenced code. Earmark with
+  # `escape: true` (default) escapes inline HTML in the source so a
+  # prompt-injected `<script>` becomes text, not a tag.
+  defp render_markdown(content) when is_binary(content) do
+    case Earmark.as_html(content, compact_output: true) do
+      {:ok, html, _} -> Phoenix.HTML.raw(html)
+      {:error, html, _} -> Phoenix.HTML.raw(html)
+    end
+  end
+
   # ── Worker-error display helpers ────────────────────────────────
 
   defp last_worker_error(nil), do: nil
@@ -305,90 +304,50 @@ defmodule GStackWeb.Workspace.BrainShowLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="min-h-dvh flex flex-col">
+    <div class="h-dvh flex flex-col bg-base-100">
       <Layout.header current_user={@user} />
 
-      <main class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-16">
-        <p class="text-xs tracking-[0.2em] uppercase opacity-60">{@org.name}</p>
+      <div class="border-b border-base-content/10">
+        <div class="max-w-3xl mx-auto w-full px-6 py-4">
+          <.link
+            navigate={~p"/workspace"}
+            class="text-xs tracking-[0.2em] uppercase opacity-60 hover:opacity-100 transition-opacity"
+          >
+            ← {@org.name}
+          </.link>
 
-        <.form
-          for={@rename_form}
-          phx-submit="rename"
-          class="mt-1 flex items-baseline gap-3"
-        >
-          <input
-            type="text"
-            name="brain[name]"
-            value={Phoenix.HTML.Form.input_value(@rename_form, :name)}
-            class="display text-3xl md:text-4xl tracking-tight bg-transparent border-b border-transparent hover:border-base-content/20 focus:border-base-content/60 focus:outline-none transition-colors flex-1 min-w-0"
-            aria-label="Brain name"
-          />
-          <button type="submit" class="text-xs opacity-50 hover:opacity-100">
-            save
-          </button>
-        </.form>
+          <.form
+            for={@rename_form}
+            phx-submit="rename"
+            class="mt-1 flex items-baseline gap-3"
+          >
+            <input
+              type="text"
+              name="brain[name]"
+              value={Phoenix.HTML.Form.input_value(@rename_form, :name)}
+              class="display text-2xl md:text-3xl tracking-tight bg-transparent border-b border-transparent hover:border-base-content/20 focus:border-base-content/60 focus:outline-none transition-colors flex-1 min-w-0"
+              aria-label="Brain name"
+            />
+            <button type="submit" class="text-xs opacity-50 hover:opacity-100">
+              save
+            </button>
+          </.form>
 
-        <div class="mt-4 flex items-center gap-3">
-          <span class={"inline-block w-2.5 h-2.5 rounded-full " <> status_dot_class(@status)}></span>
-          <span class="display text-sm">{status_label(@status)}</span>
-        </div>
-
-        <details
-          :if={@status != :running or @log != []}
-          class="mt-4 group"
-        >
-          <summary class="cursor-pointer text-xs text-base-content/50 hover:text-base-content/80 select-none">
-            <span class="group-open:hidden">▸ Setup details</span>
-            <span class="hidden group-open:inline">▾ Setup details</span>
-            <span class="ml-2 opacity-50">{length(@log)} events</span>
-          </summary>
-          <div :if={@log == []} class="mt-2 px-3 py-2 text-xs text-base-content/50 italic">
-            Provisioning steps and status transitions stream here.
+          <div class="mt-2 flex items-center gap-2">
+            <span class={"inline-block w-2 h-2 rounded-full " <> status_dot_class(@status)}></span>
+            <span class="text-xs opacity-70">{status_label(@status)}</span>
           </div>
-          <ol
-            :if={@log != []}
-            class="mt-2 bg-base-200/50 rounded-md max-h-64 overflow-y-auto text-xs font-mono divide-y divide-base-300/40"
+        </div>
+      </div>
+
+      <main class="flex-1 flex flex-col min-h-0 max-w-3xl mx-auto w-full">
+        <%= if @status == :running do %>
+          <div
+            id="chat-thread"
+            phx-hook="ChatScroll"
+            class="flex-1 overflow-y-auto px-6 py-6"
           >
-            <li :for={{at, msg} <- @log} class="flex gap-3 px-3 py-1.5">
-              <span class="opacity-40 shrink-0">{format_time(at)}</span>
-              <span class="break-all">{msg}</span>
-            </li>
-          </ol>
-        </details>
-
-        <section
-          :if={worker_failed?(@provision_job)}
-          class="mt-6 rounded-lg border border-error/40 bg-error/5 p-5"
-        >
-          <p class="text-sm font-semibold text-error">Provisioning failed</p>
-
-          <p
-            :if={diagnose(last_worker_error(@provision_job))}
-            class="mt-2 text-sm text-base-content/80"
-          >
-            {diagnose(last_worker_error(@provision_job))}
-          </p>
-
-          <details class="mt-3">
-            <summary class="cursor-pointer text-xs text-base-content/50 hover:text-base-content/80">
-              Full worker error (attempt {@provision_job.attempt} / {@provision_job.max_attempts})
-            </summary>
-            <pre class="mt-2 p-3 bg-base-200/50 rounded text-xs font-mono overflow-x-auto whitespace-pre-wrap">{last_worker_error(@provision_job)}</pre>
-          </details>
-
-          <p class="mt-3 text-xs text-base-content/60">
-            Use the Reprovision button below after fixing the underlying issue.
-          </p>
-        </section>
-
-        <section class="mt-10">
-          <%= if @status == :running do %>
-            <ul
-              :if={@messages != []}
-              id="chat-thread"
-              class="space-y-5 mb-6"
-              phx-update="replace"
-            >
+            <ul :if={@messages != []} class="space-y-5">
               <li :for={msg <- @messages} class="flex gap-3">
                 <div class={
                   "shrink-0 w-8 h-8 rounded-full flex items-center justify-center text-xs " <>
@@ -402,16 +361,22 @@ defmodule GStackWeb.Workspace.BrainShowLive do
                     <span class="display">{message_author(msg, @brain)}</span>
                     <span class="ml-2 opacity-50">{format_time(msg.inserted_at)}</span>
                   </p>
-                  <p class="mt-1 whitespace-pre-wrap break-words">{msg.content}</p>
+                  <%= if msg.role == :assistant do %>
+                    <div class="chat-prose mt-1 break-words">
+                      {render_markdown(msg.content)}
+                    </div>
+                  <% else %>
+                    <p class="mt-1 whitespace-pre-wrap break-words">{msg.content}</p>
+                  <% end %>
                 </div>
               </li>
             </ul>
 
-            <div :if={@messages == []} class="mb-6 text-center text-base-content/50 py-10">
+            <div :if={@messages == []} class="text-center text-base-content/50 py-20">
               No messages yet. Say something to your brain.
             </div>
 
-            <div :if={@awaiting_reply?} class="flex gap-3 mb-6" aria-live="polite">
+            <div :if={@awaiting_reply?} class="mt-5 flex gap-3" aria-live="polite">
               <div class="shrink-0 w-8 h-8 rounded-full bg-primary/15 text-primary flex items-center justify-center text-xs">
                 {String.first(@brain.name)}
               </div>
@@ -439,8 +404,14 @@ defmodule GStackWeb.Workspace.BrainShowLive do
                 </div>
               </div>
             </div>
+          </div>
 
-            <.form for={@chat_form} phx-submit="send" class="flex gap-2">
+          <div class="border-t border-base-content/10 px-6 py-4">
+            <.form
+              for={@chat_form}
+              phx-submit="send"
+              class="flex items-center gap-1 pl-2 pr-1.5 py-1.5 rounded-full border border-base-content/15 focus-within:border-base-content/50 transition-colors bg-base-100"
+            >
               <input
                 type="text"
                 name="chat[content]"
@@ -448,44 +419,72 @@ defmodule GStackWeb.Workspace.BrainShowLive do
                 placeholder="Send a message…"
                 autocomplete="off"
                 autofocus
-                class="flex-1 px-4 py-3 rounded-full border border-base-content/15 focus:border-base-content/50 focus:outline-none"
+                class="flex-1 px-3 py-2 bg-transparent focus:outline-none text-base-content placeholder:text-base-content/40"
               />
-              <button type="submit" class="btn btn-primary rounded-full px-5">
+              <button
+                type="submit"
+                class="px-5 py-2 rounded-full bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
+              >
                 Send
               </button>
             </.form>
-          <% else %>
-            <div class="rounded-lg border border-base-content/10 p-8 text-center">
+          </div>
+        <% else %>
+          <div class="flex-1 overflow-y-auto px-6 py-12">
+            <section
+              :if={worker_failed?(@provision_job)}
+              class="rounded-lg border border-error/40 bg-error/5 p-5"
+            >
+              <p class="text-sm font-semibold text-error">Provisioning failed</p>
+
+              <p
+                :if={diagnose(last_worker_error(@provision_job))}
+                class="mt-2 text-sm text-base-content/80"
+              >
+                {diagnose(last_worker_error(@provision_job))}
+              </p>
+
+              <details class="mt-3">
+                <summary class="cursor-pointer text-xs text-base-content/50 hover:text-base-content/80">
+                  Full worker error (attempt {@provision_job.attempt} / {@provision_job.max_attempts})
+                </summary>
+                <pre class="mt-2 p-3 bg-base-200/50 rounded text-xs font-mono overflow-x-auto whitespace-pre-wrap">{last_worker_error(@provision_job)}</pre>
+              </details>
+
+              <button
+                phx-click="reprovision"
+                data-confirm="Wipe the current machine and try provisioning again?"
+                class="mt-4 inline-block px-4 py-2 rounded-full bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
+              >
+                Reprovision
+              </button>
+            </section>
+
+            <div
+              :if={not worker_failed?(@provision_job)}
+              class="rounded-lg border border-base-content/10 p-8 text-center"
+            >
               <p class="text-base-content/70">Your brain isn't ready yet.</p>
               <p class="mt-1 text-sm text-base-content/50">
                 Chat opens up as soon as the brain is running.
               </p>
             </div>
-          <% end %>
-        </section>
 
-        <section class="mt-10 flex items-center gap-4 text-sm">
-          <.link navigate={~p"/workspace"} class="opacity-60 hover:opacity-100">
-            ← Your brains
-          </.link>
-
-          <button
-            :if={@status not in [:running, :provisioning]}
-            phx-click="reprovision"
-            data-confirm="Wipe the current machine and try provisioning again?"
-            class="opacity-60 hover:opacity-100"
-          >
-            Reprovision
-          </button>
-
-          <button
-            phx-click="delete"
-            data-confirm="Delete this brain permanently?"
-            class="ml-auto opacity-40 hover:text-error hover:opacity-100"
-          >
-            Delete brain
-          </button>
-        </section>
+            <details :if={@log != []} class="mt-6 group">
+              <summary class="cursor-pointer text-xs text-base-content/50 hover:text-base-content/80 select-none">
+                <span class="group-open:hidden">▸ Setup details</span>
+                <span class="hidden group-open:inline">▾ Setup details</span>
+                <span class="ml-2 opacity-50">{length(@log)} events</span>
+              </summary>
+              <ol class="mt-2 bg-base-200/50 rounded-md max-h-64 overflow-y-auto text-xs font-mono divide-y divide-base-300/40">
+                <li :for={{at, msg} <- @log} class="flex gap-3 px-3 py-1.5">
+                  <span class="opacity-40 shrink-0">{format_time(at)}</span>
+                  <span class="break-all">{msg}</span>
+                </li>
+              </ol>
+            </details>
+          </div>
+        <% end %>
       </main>
     </div>
     """

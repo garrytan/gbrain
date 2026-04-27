@@ -1,4 +1,4 @@
-defmodule GStackWeb.Workspace.BrainShowLiveTest do
+defmodule GStackWeb.Workspace.BrainChatLiveTest do
   use GStackWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
@@ -35,7 +35,7 @@ defmodule GStackWeb.Workspace.BrainShowLiveTest do
     org = org_fixture(creator: user, name: "Acme Inc")
     brain = brain_fixture(org, name: "Brad's brain")
 
-    {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}")
+    {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
     assert html =~ "Brad&#39;s brain"
     assert html =~ "Acme Inc"
   end
@@ -45,7 +45,7 @@ defmodule GStackWeb.Workspace.BrainShowLiveTest do
     org = org_fixture(creator: user)
     brain = brain_fixture(org)
 
-    {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}")
+    {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
     assert html =~ "Not yet provisioned"
   end
 
@@ -55,14 +55,14 @@ defmodule GStackWeb.Workspace.BrainShowLiveTest do
     brain = brain_fixture(org)
 
     assert {:error, {:redirect, %{to: "/workspace"}}} =
-             live(session_as(conn, other), ~p"/workspace/brains/#{brain.id}")
+             live(session_as(conn, other), ~p"/workspace/brains/#{brain.id}/chat")
   end
 
   test "missing brain redirects to workspace", %{conn: conn} do
     user = user_fixture()
 
     assert {:error, {:redirect, %{to: "/workspace"}}} =
-             live(session_as(conn, user), ~p"/workspace/brains/9999999")
+             live(session_as(conn, user), ~p"/workspace/brains/9999999/chat")
   end
 
   test "anonymous visit redirects home", %{conn: conn} do
@@ -70,7 +70,7 @@ defmodule GStackWeb.Workspace.BrainShowLiveTest do
     brain = brain_fixture(org)
 
     assert {:error, {:redirect, %{to: "/"}}} =
-             live(conn, ~p"/workspace/brains/#{brain.id}")
+             live(conn, ~p"/workspace/brains/#{brain.id}/chat")
   end
 
   describe "chat (running brain)" do
@@ -80,7 +80,7 @@ defmodule GStackWeb.Workspace.BrainShowLiveTest do
       brain = brain_fixture(org)
       _machine = running_machine!(brain)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}")
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
 
       assert html =~ "No messages yet"
       assert html =~ ~s(name="chat[content]")
@@ -93,7 +93,7 @@ defmodule GStackWeb.Workspace.BrainShowLiveTest do
       brain = brain_fixture(org)
       _machine = running_machine!(brain)
 
-      {:ok, view, _html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}")
+      {:ok, view, _html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
 
       html =
         view
@@ -124,10 +124,86 @@ defmodule GStackWeb.Workspace.BrainShowLiveTest do
         |> Message.user_changeset()
         |> Repo.insert()
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}")
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
 
       assert html =~ "earlier note"
       assert html =~ "Brad"
+    end
+
+    test "renders assistant replies as markdown (bold/list/code)", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      {:ok, _} =
+        %{brain_id: brain.id, content: "Some **bold** and `code` and:\n\n- one\n- two"}
+        |> Message.assistant_changeset()
+        |> Repo.insert()
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      assert html =~ "<strong>bold</strong>"
+      # Earmark renders inline code with class="inline"; match permissively
+      assert html =~ ~r{<code[^>]*>code</code>}
+      assert html =~ "<li>one</li>"
+      assert html =~ "<li>two</li>"
+    end
+
+    test "user messages are NOT markdown-rendered (plain text only)", %{conn: conn} do
+      user = user_fixture(name: "Brad")
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      {:ok, _} =
+        %{brain_id: brain.id, user_id: user.id, content: "I love **markdown**"}
+        |> Message.user_changeset()
+        |> Repo.insert()
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      # Asterisks should appear literally, NOT rendered as <strong>
+      assert html =~ "I love **markdown**"
+      refute html =~ "<strong>markdown</strong>"
+    end
+
+    test "thread container has the ChatScroll hook for sticky-bottom behavior",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      assert html =~ ~s(phx-hook="ChatScroll")
+      assert html =~ ~s(id="chat-thread")
+    end
+
+    test "footer doesn't show 'Your brains' or 'Delete brain' on the chat page",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      refute html =~ "Your brains"
+      refute html =~ "Delete brain"
+    end
+  end
+
+  describe "URL routing" do
+    test "the legacy /workspace/brains/:id (without /chat) returns 404",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+
+      conn = get(session_as(conn, user), "/workspace/brains/#{brain.id}")
+      assert conn.status == 404
     end
   end
 end

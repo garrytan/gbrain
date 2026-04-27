@@ -99,7 +99,7 @@ defmodule GStackWeb.Workspace.HomeLive do
           <ul :if={brains != []} class="space-y-2">
             <li :for={b <- brains}>
               <.link
-                navigate={~p"/workspace/brains/#{b.id}"}
+                navigate={~p"/workspace/brains/#{b.id}/chat"}
                 class="block border border-base-content/10 rounded-lg px-4 py-3 hover:border-base-content/40 transition-colors group"
               >
                 <p class="display group-hover:text-primary transition-colors">

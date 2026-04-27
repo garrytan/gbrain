@@ -24,7 +24,7 @@ defmodule GStackWeb.Workspace.HomeLiveTest do
 
     {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace")
     assert html =~ "Brad&#39;s brain"
-    assert html =~ ~s|href="/workspace/brains/#{brain.id}"|
+    assert html =~ ~s|href="/workspace/brains/#{brain.id}/chat"|
     assert html =~ "+ New brain"
     assert html =~ ~s|href="/checkout/brain"|
   end

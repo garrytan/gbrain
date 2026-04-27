@@ -67,12 +67,12 @@ defmodule GStackWeb.Billing.CheckoutController do
       conn
       |> delete_session(:pending_brain)
       |> put_flash(:info, "Your brain is provisioning. Refresh in a minute.")
-      |> redirect(to: ~p"/workspace/brains/#{brain.id}")
+      |> redirect(to: ~p"/workspace/brains/#{brain.id}/chat")
     else
       {:already_provisioned, brain, _org} ->
         conn
         |> delete_session(:pending_brain)
-        |> redirect(to: ~p"/workspace/brains/#{brain.id}")
+        |> redirect(to: ~p"/workspace/brains/#{brain.id}/chat")
 
       _ ->
         conn
