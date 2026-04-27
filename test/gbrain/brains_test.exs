@@ -240,6 +240,126 @@ defmodule GBrain.BrainsTest do
     end
   end
 
+  describe "agent credentials at provision" do
+    setup do
+      {:ok, agent} = GBrain.Infra.Adapters.Stub.start_link()
+      {:ok, agent: agent}
+    end
+
+    test "mints an openclaw_credentials row keyed by brain_id", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _} = Brains.provision(brain)
+      end)
+
+      cred = GBrain.Repo.get_by(GBrain.OpenClaw.Credential, brain_id: brain.id)
+      assert cred
+      assert is_binary(cred.auth_token)
+      # Cloak round-trips on read, so what we get back is plaintext-shaped.
+      # The on-disk column is ciphertext — verified separately by the
+      # encryption test below.
+      assert byte_size(cred.auth_token) > 16
+    end
+
+    test "auth_token is stored as ciphertext on disk, not plaintext", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _} = Brains.provision(brain)
+      end)
+
+      # Read the raw bytea column, bypassing Cloak's read transform.
+      {:ok, %{rows: [[raw]]}} =
+        GBrain.Repo.query(
+          "SELECT auth_token FROM openclaw_credentials WHERE brain_id = $1",
+          [brain.id]
+        )
+
+      cred = GBrain.Repo.get_by(GBrain.OpenClaw.Credential, brain_id: brain.id)
+
+      # The bytes on disk must NOT match the plaintext we get back through
+      # the schema. If these match, encryption isn't happening.
+      refute raw == cred.auth_token
+    end
+
+    test "GATEWAY_AUTH_TOKEN is forwarded to the adapter via env", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _} = Brains.provision(brain)
+      end)
+
+      calls = GBrain.Infra.Adapters.Stub.calls(agent)
+
+      assert {:create_machine, _name, opts} =
+               Enum.find(calls, &match?({:create_machine, _, _}, &1))
+
+      env = Keyword.get(opts, :env, [])
+
+      assert {"GATEWAY_AUTH_TOKEN", token} =
+               Enum.find(env, &match?({"GATEWAY_AUTH_TOKEN", _}, &1))
+
+      assert is_binary(token)
+      assert byte_size(token) > 16
+    end
+
+    test "endpoint_url is persisted on the machine row from the adapter return", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _} = Brains.provision(brain)
+      end)
+
+      machine = Brains.current_machine(brain)
+      # Stub returns endpoint: %{host: "localhost", port: 18_042}.
+      assert machine.endpoint_url == "ws://localhost:18042"
+    end
+
+    test "recreate_machine reuses the existing token (does not mint a new one)", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _} = Brains.provision(brain)
+
+        token_before =
+          GBrain.Repo.get_by(GBrain.OpenClaw.Credential, brain_id: brain.id).auth_token
+
+        {:ok, _} = Brains.recreate_machine(brain)
+
+        token_after =
+          GBrain.Repo.get_by(GBrain.OpenClaw.Credential, brain_id: brain.id).auth_token
+
+        assert token_before == token_after
+      end)
+    end
+  end
+
+  describe "AgentControl dispatcher" do
+    test "client_for/1 returns the openclaw client for a default brain" do
+      brain = %GBrain.Brains.Brain{agent: :openclaw}
+      assert GBrain.AgentControl.client_for(brain) == GBrain.OpenClaw.WSClient
+    end
+
+    test "client_for/1 also accepts a bare atom" do
+      assert GBrain.AgentControl.client_for(:openclaw) == GBrain.OpenClaw.WSClient
+    end
+
+    test "credentials_for/1 returns the openclaw credentials for the brain" do
+      {:ok, agent} = GBrain.Infra.Adapters.Stub.start_link()
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _} = Brains.provision(brain)
+      end)
+
+      brain = GBrain.Repo.reload!(brain)
+      cred = GBrain.AgentControl.credentials_for(brain)
+      assert %GBrain.OpenClaw.Credential{} = cred
+      assert cred.brain_id == brain.id
+    end
+  end
+
   describe "labels passed to the adapter" do
     setup do
       {:ok, agent} = GBrain.Infra.Adapters.Stub.start_link()

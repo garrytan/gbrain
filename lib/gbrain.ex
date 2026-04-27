@@ -15,6 +15,7 @@ defmodule GBrain do
     exports: [
       Abilities,
       Accounts,
+      AgentControl,
       Brains,
       Brains.Brain,
       Channels,
@@ -22,6 +23,7 @@ defmodule GBrain do
       Credentials,
       Customers,
       OpenClaw,
+      OpenClaw.Credential,
       OpenClaw.Message,
       Orgs,
       Orgs.Org,

@@ -11,6 +11,11 @@ defmodule GBrain.Brains.Machine do
     field :adapter, Ecto.Enum, values: @adapters
     field :status, Ecto.Enum, values: @statuses, default: :pending
     field :external_id, :string
+    # Adapter-output, agent-agnostic URL string the mothership uses to
+    # reach this brain's agent. e.g. "ws://127.0.0.1:18234" (dev) or
+    # "ws://abc.vm.app.internal:18789" (Fly). The protocol spoken over
+    # this URL depends on the agent (brain.agent), not the adapter.
+    field :endpoint_url, :string
     field :last_healthy_at, :utc_datetime_usec
 
     belongs_to :brain, GBrain.Brains.Brain
@@ -35,6 +40,11 @@ defmodule GBrain.Brains.Machine do
   def external_id_changeset(%__MODULE__{} = machine, external_id) do
     machine
     |> cast(%{external_id: external_id}, [:external_id])
+  end
+
+  def endpoint_url_changeset(%__MODULE__{} = machine, endpoint_url) do
+    machine
+    |> cast(%{endpoint_url: endpoint_url}, [:endpoint_url])
   end
 
   @allowed_transitions %{

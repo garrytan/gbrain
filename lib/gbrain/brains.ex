@@ -15,6 +15,7 @@ defmodule GBrain.Brains do
   import Ecto.Query
   alias GBrain.Repo
   alias GBrain.Brains.{Brain, Entitlement, Machine, MachineFlyDetail}
+  alias GBrain.OpenClaw.Credential, as: OpenClawCredential
   alias GBrain.Orgs.Org
   alias GBrain.Infra.MachineAdapter
 
@@ -150,14 +151,19 @@ defmodule GBrain.Brains do
     with {:ok, machine} <- ensure_machine_record(brain, adapter_kind),
          {:ok, machine} <- mark_status(machine, :provisioning),
          _ <- broadcast_status(brain, :provisioning),
+         {:ok, auth_token} <- ensure_agent_credentials(brain),
          _ <- log(brain, "Creating volume…"),
          {:ok, %{id: volume_id}} <- adapter.create_volume(name, labels: labels),
          _ <- log(brain, "Volume ready (#{volume_id})"),
          _ <- log(brain, "Starting machine…"),
          {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
-           adapter.create_machine(name, env: build_env(brain), labels: labels),
+           adapter.create_machine(name,
+             env: build_env(brain, auth_token),
+             labels: labels
+           ),
          _ <- log(brain, "Machine started (#{machine_external_id})"),
          {:ok, machine} <- store_external_id(machine, machine_external_id),
+         {:ok, machine} <- store_endpoint_url(machine, endpoint),
          {:ok, machine} <- mark_status(machine, :running, %{last_healthy_at: now()}),
          _ <- broadcast_status(brain, :running),
          :ok <-
@@ -274,6 +280,12 @@ defmodule GBrain.Brains do
     labels = build_labels(brain)
     {existing_external_id, volume_id} = machine_external_ids(machine, name)
 
+    # Reuse the same gateway auth token across recreates — the volume
+    # already has it written into openclaw.json from the original
+    # provision. Minting a new one would also need a fresh
+    # entrypoint write into the existing config; not worth the complexity.
+    {:ok, auth_token} = ensure_agent_credentials(brain)
+
     log(brain, "[upgrade] removing existing container #{existing_external_id || "—"}…")
 
     _ =
@@ -289,8 +301,12 @@ defmodule GBrain.Brains do
     with {:ok, machine} <- mark_status(machine, :stopped),
          _ <- broadcast_status(brain, :stopped),
          {:ok, %{id: new_external_id, endpoint: endpoint}} <-
-           adapter.create_machine(name, env: build_env(brain), labels: labels),
+           adapter.create_machine(name,
+             env: build_env(brain, auth_token),
+             labels: labels
+           ),
          {:ok, machine} <- store_external_id(machine, new_external_id),
+         {:ok, machine} <- store_endpoint_url(machine, endpoint),
          {:ok, machine} <- mark_status(machine, :running, %{last_healthy_at: now()}),
          _ <- broadcast_status(brain, :running),
          :ok <-
@@ -431,8 +447,14 @@ defmodule GBrain.Brains do
     ]
   end
 
-  defp build_env(%Brain{} = brain) do
-    base = [{"BRAIN_ID", Integer.to_string(brain.id)}]
+  # Env passed into the brain runtime container. Includes the per-brain
+  # gateway auth token (Phase 2 control channel) so the entrypoint can
+  # stamp it into openclaw.json before supervisord starts the gateway.
+  defp build_env(%Brain{} = brain, auth_token) when is_binary(auth_token) do
+    base = [
+      {"BRAIN_ID", Integer.to_string(brain.id)},
+      {"GATEWAY_AUTH_TOKEN", auth_token}
+    ]
 
     # Forward the mothership's Anthropic key so the in-container entrypoint
     # can write openclaw's auth-profiles.json. Without this every chat fails
@@ -442,6 +464,40 @@ defmodule GBrain.Brains do
       _ -> base
     end
   end
+
+  # Mint or load the brain's openclaw gateway auth token. Idempotent: a
+  # second call on the same brain returns the existing ciphertext's
+  # plaintext (Cloak round-trips it on read). The runtime entrypoint
+  # writes the same token into the volume's openclaw.json on first
+  # boot — so reusing the token across recreates is exactly what keeps
+  # the brain reachable after a `mix gbrain.runtime.upgrade`.
+  defp ensure_agent_credentials(%Brain{id: brain_id}) do
+    case Repo.get_by(OpenClawCredential, brain_id: brain_id) do
+      %OpenClawCredential{auth_token: token} when is_binary(token) ->
+        {:ok, token}
+
+      nil ->
+        token = OpenClawCredential.generate_token()
+
+        case %{brain_id: brain_id, auth_token: token}
+             |> OpenClawCredential.create_changeset()
+             |> Repo.insert() do
+          {:ok, _row} -> {:ok, token}
+          {:error, changeset} -> {:error, changeset}
+        end
+    end
+  end
+
+  defp store_endpoint_url(%Machine{} = machine, %{host: host, port: port})
+       when is_binary(host) and is_integer(port) do
+    url = "ws://#{host}:#{port}"
+
+    machine
+    |> Machine.endpoint_url_changeset(url)
+    |> Repo.update()
+  end
+
+  defp store_endpoint_url(machine, _), do: {:ok, machine}
 
   defp machine_external_ids(%Machine{adapter: :fly, fly_detail: %MachineFlyDetail{} = detail}, _),
     do: {detail.fly_machine_id, detail.volume_id}
