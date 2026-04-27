@@ -242,6 +242,78 @@ defmodule GBrain.Brains do
   end
 
   @doc """
+  Recreate the brain's container against the current runtime image
+  while preserving its volume — and therefore the data on it: openclaw
+  session JSONL, agent memory, notes, settings.
+
+  This is the in-place upgrade path: edit `docker/gbrain-runtime/`,
+  rebuild the image with `mix gbrain.runtime.build`, then call this to
+  roll a brain onto the new image without losing state.
+
+  Idempotent. Returns `{:error, :no_machine}` if the brain has never
+  been provisioned (use `provision/1` instead). Refuses on a brain
+  mid-provisioning or already destroyed.
+  """
+  @spec recreate_machine(Brain.t()) :: {:ok, Machine.t()} | {:error, term()}
+  def recreate_machine(%Brain{} = brain) do
+    case current_machine(brain) do
+      nil ->
+        {:error, :no_machine}
+
+      %Machine{status: status} when status not in [:running, :degraded, :stopped] ->
+        {:error, {:bad_status, status}}
+
+      %Machine{} = machine ->
+        do_recreate(brain, Repo.preload(machine, :fly_detail))
+    end
+  end
+
+  defp do_recreate(%Brain{} = brain, %Machine{} = machine) do
+    adapter = MachineAdapter.adapter()
+    name = adapter_name(brain)
+    labels = build_labels(brain)
+    {existing_external_id, volume_id} = machine_external_ids(machine, name)
+
+    log(brain, "[upgrade] removing existing container #{existing_external_id || "—"}…")
+
+    _ =
+      if existing_external_id,
+        do: maybe_destroy_machine(adapter, existing_external_id),
+        else: :ok
+
+    log(
+      brain,
+      "[upgrade] starting container on current image (volume #{volume_id || "—"} preserved)…"
+    )
+
+    with {:ok, machine} <- mark_status(machine, :stopped),
+         _ <- broadcast_status(brain, :stopped),
+         {:ok, %{id: new_external_id, endpoint: endpoint}} <-
+           adapter.create_machine(name, env: build_env(brain), labels: labels),
+         {:ok, machine} <- store_external_id(machine, new_external_id),
+         {:ok, machine} <- mark_status(machine, :running, %{last_healthy_at: now()}),
+         _ <- broadcast_status(brain, :running),
+         :ok <-
+           upsert_adapter_details(machine, machine.adapter, %{
+             machine_external_id: new_external_id,
+             volume_id: volume_id,
+             endpoint: endpoint
+           }) do
+      log(brain, "[upgrade] running on current image")
+      _ = GBrain.Brains.LogStreamer.start(brain)
+      {:ok, machine}
+    else
+      {:error, reason} = err ->
+        log(brain, "[upgrade] failed: #{format_reason(reason)}")
+        broadcast_status(brain, :degraded)
+        err
+
+      other ->
+        other
+    end
+  end
+
+  @doc """
   Permanently delete a brain — destroys its machine + volume, then
   deletes the brain row (cascades to entitlement and machine_fly_details
   via FK on_delete: :delete_all).
@@ -374,7 +446,21 @@ defmodule GBrain.Brains do
   defp machine_external_ids(%Machine{adapter: :fly, fly_detail: %MachineFlyDetail{} = detail}, _),
     do: {detail.fly_machine_id, detail.volume_id}
 
-  defp machine_external_ids(%Machine{adapter: :docker}, name), do: {name, name}
+  # Docker adapter convention: container name == volume name == "gbrain-<brain-name>".
+  # Prefer the actual external_id stamped by `provision/1`; fall back to the
+  # derived name for legacy rows that pre-date the external_id column.
+  defp machine_external_ids(
+         %Machine{adapter: :docker, external_id: external_id},
+         _name
+       )
+       when is_binary(external_id) and external_id != "" do
+    {external_id, external_id}
+  end
+
+  defp machine_external_ids(%Machine{adapter: :docker}, name) do
+    derived = "gbrain-" <> name
+    {derived, derived}
+  end
 
   defp machine_external_ids(_, _), do: {nil, nil}
 

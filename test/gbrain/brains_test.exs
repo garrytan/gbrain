@@ -188,6 +188,58 @@ defmodule GBrain.BrainsTest do
     end
   end
 
+  describe "recreate_machine/1" do
+    setup do
+      {:ok, agent} = GBrain.Infra.Adapters.Stub.start_link()
+      {:ok, agent: agent}
+    end
+
+    test "destroys + recreates the container WITHOUT touching the volume", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _} = Brains.provision(brain)
+        calls_before = length(GBrain.Infra.Adapters.Stub.calls(agent))
+
+        assert {:ok, _machine} = Brains.recreate_machine(brain)
+
+        new_calls =
+          GBrain.Infra.Adapters.Stub.calls(agent)
+          |> Enum.drop(calls_before)
+
+        assert Enum.any?(new_calls, &match?({:destroy_machine, _}, &1))
+        assert Enum.any?(new_calls, &match?({:create_machine, _, _}, &1))
+
+        # The whole point of recreate_machine: the volume holds the brain's
+        # memory (openclaw session JSONL, agent state). If we touch it we
+        # silently amnesia the brain on every image upgrade.
+        refute Enum.any?(new_calls, &match?({:destroy_volume, _}, &1))
+        refute Enum.any?(new_calls, &match?({:create_volume, _, _}, &1))
+      end)
+    end
+
+    test "leaves the brain in :running state with last_healthy_at refreshed", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _} = Brains.provision(brain)
+        before = Brains.current_machine(brain)
+
+        assert {:ok, machine} = Brains.recreate_machine(brain)
+        assert machine.status == :running
+        assert DateTime.compare(machine.last_healthy_at, before.last_healthy_at) in [:gt, :eq]
+      end)
+    end
+
+    test "returns {:error, :no_machine} when brain has never been provisioned", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        assert {:error, :no_machine} = Brains.recreate_machine(brain)
+      end)
+    end
+  end
+
   describe "labels passed to the adapter" do
     setup do
       {:ok, agent} = GBrain.Infra.Adapters.Stub.start_link()
