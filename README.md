@@ -6,33 +6,38 @@ First use cases we're shipping: editorial research on SF government meetings, an
 
 ## macOS setup
 
-Install system dependencies:
+For a guided walkthrough, run the setup skill: invoke `/setup` from Claude Code, or read [`.claude/skills/setup/SKILL.md`](.claude/skills/setup/SKILL.md).
+
+The short version:
 
 ```bash
-brew bundle
+brew bundle                              # elixir, postgres, colima, docker, overmind, flyctl
 brew services start postgresql@17
+colima start                             # the docker daemon on macOS — must be running before mix setup
 ```
 
-Make sure Docker is running (Docker Desktop, OrbStack, or Colima). Provisioning each tenant boots a container from the `gbrain-runtime:dev` image, so you also need to build that image once:
-
-```bash
-docker build -t gbrain-runtime:dev docker/gbrain-runtime/
-```
-
-Get the dev credentials key from a teammate and place it at `config/credentials/dev.key`.
-The encrypted file `config/credentials/dev.yml.enc` is already in the repo; the key
-unlocks it at boot. It carries Cloak, Stripe, Google OAuth, and the Anthropic API
-key that drives the chat agent inside each tenant container. See
-[Credentials](#credentials) below for details.
+Get the dev credentials key from a teammate and drop it at `config/credentials/dev.key`.
+The encrypted file `config/credentials/dev.yml.enc` is already in the repo; the
+key unlocks it at boot. It carries Cloak, Stripe, Google OAuth, and the
+Anthropic API key the in-container agent uses. Details under
+[Credentials](#credentials) below.
 
 Run setup and start the server:
 
 ```bash
-mix setup
-mix phx.server
+mix setup                                # deps + DB + assets + builds gbrain-runtime:dev image
+mix gbrain.server                        # http://localhost:4300, named-node BEAM (sname: gbrain-dev)
 ```
 
-Visit [`localhost:4000`](http://localhost:4000).
+`mix gbrain.server` is `iex -S mix phx.server` with a named node so you can
+remote-shell in from another terminal:
+
+```bash
+mix gbrain.console                       # IEx attached to the running dev server
+```
+
+`Procfile.dev` runs the same command, so `overmind start -f Procfile.dev`
+works identically.
 
 ## Running tests
 
