@@ -79,6 +79,7 @@ defmodule GStackWeb.Workspace.BrainChatLive do
              |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
              |> assign(:messages, messages)
              |> assign(:awaiting_reply?, Brains.thinking?(brain))
+             |> assign(:gateway_flapping?, gateway_flapping_from_history?(messages))
              |> assign(:log, [])}
         end
     end
@@ -134,6 +135,7 @@ defmodule GStackWeb.Workspace.BrainChatLive do
       |> then(fn s ->
         if msg.role == :assistant, do: assign(s, :awaiting_reply?, false), else: s
       end)
+      |> apply_gateway_signal(msg)
 
     {:noreply, socket}
   end
@@ -204,6 +206,50 @@ defmodule GStackWeb.Workspace.BrainChatLive do
 
   defp machine_status(%Brain{machine: nil}), do: :no_machine
   defp machine_status(%Brain{machine: m}), do: m.status
+
+  # The DB knows the *machine* is running. The chat view also knows whether
+  # the *gateway* (the openclaw daemon inside that machine) is currently
+  # serving — by watching the message stream. A failed reply lands as a
+  # :system message; a successful reply lands as :assistant. We piggyback on
+  # those signals to flip the sidebar pill between "Running" and "Degraded"
+  # without polling. When the agent isn't really reachable, the user sees it.
+  defp apply_gateway_signal(socket, %OpenClawMessage{role: :system, content: content}) do
+    if gateway_failure_message?(content),
+      do: assign(socket, :gateway_flapping?, true),
+      else: socket
+  end
+
+  defp apply_gateway_signal(socket, %OpenClawMessage{role: :assistant}),
+    do: assign(socket, :gateway_flapping?, false)
+
+  defp apply_gateway_signal(socket, _), do: socket
+
+  defp gateway_failure_message?(content) when is_binary(content) do
+    String.starts_with?(content, "Brain didn't reply") or
+      String.starts_with?(content, "Brain crashed") or
+      String.contains?(content, "gateway closed") or
+      String.contains?(content, "Gateway agent failed")
+  end
+
+  defp gateway_failure_message?(_), do: false
+
+  # On mount, check the recent history: if the most recent system/assistant
+  # signal was a gateway failure, start in degraded; otherwise start clean.
+  defp gateway_flapping_from_history?(messages) when is_list(messages) do
+    messages
+    |> Enum.reverse()
+    |> Enum.find(&(&1.role in [:assistant, :system]))
+    |> case do
+      %OpenClawMessage{role: :system, content: c} -> gateway_failure_message?(c)
+      _ -> false
+    end
+  end
+
+  # Status the sidebar pill renders. Layers gateway liveness over the DB's
+  # machine status: if the machine is "running" but the gateway has been
+  # flapping, show :degraded.
+  defp display_status(:running, true), do: :degraded
+  defp display_status(machine_status, _flapping?), do: machine_status
 
   defp status_label(:no_machine), do: "Not yet provisioned"
   defp status_label(:pending), do: "Queued"
@@ -289,7 +335,11 @@ defmodule GStackWeb.Workspace.BrainChatLive do
   def render(assigns) do
     ~H"""
     <div class="h-dvh flex bg-base-100 text-base-content">
-      <.sidebar user={@user} brain={@brain} status={@status} />
+      <.sidebar
+        user={@user}
+        brain={@brain}
+        status={display_status(@status, @gateway_flapping?)}
+      />
 
       <main class="flex-1 min-w-0 relative">
         <%= if @status == :running do %>

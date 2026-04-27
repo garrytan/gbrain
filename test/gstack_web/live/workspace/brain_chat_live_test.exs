@@ -243,6 +243,63 @@ defmodule GStackWeb.Workspace.BrainChatLiveTest do
       refute html =~ "Sign out"
     end
 
+    test "sidebar drops to 'Degraded' when a gateway-failure system message lands",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      # No prior history → starts as Running
+      {:ok, view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      assert html =~ "Running"
+      refute html =~ "Degraded"
+
+      # A gateway-failure system message arrives
+      {:ok, msg} =
+        %{
+          brain_id: brain.id,
+          content: "Brain didn't reply: Gateway agent failed; gateway closed (1006)…"
+        }
+        |> Message.system_changeset()
+        |> Repo.insert()
+
+      send(view.pid, {:brain_event, :message, msg})
+
+      html = render(view)
+      assert html =~ "Degraded"
+      refute html =~ ">Running<"
+    end
+
+    test "sidebar climbs back to 'Running' when a real assistant reply lands",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      # Pre-existing failure in history → mounts as Degraded
+      {:ok, _} =
+        %{brain_id: brain.id, content: "Brain didn't reply: gateway closed"}
+        |> Message.system_changeset()
+        |> Repo.insert()
+
+      {:ok, view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      assert html =~ "Degraded"
+
+      # Then a successful assistant reply arrives
+      {:ok, msg} =
+        %{brain_id: brain.id, content: "PONG"}
+        |> Message.assistant_changeset()
+        |> Repo.insert()
+
+      send(view.pid, {:brain_event, :message, msg})
+
+      html = render(view)
+      assert html =~ "Running"
+      refute html =~ "Degraded"
+    end
+
     test "sidebar links the user's name to /workspace/account", %{conn: conn} do
       user = user_fixture(name: "Brad")
       org = org_fixture(creator: user)
