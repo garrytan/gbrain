@@ -37,4 +37,33 @@ class GenericEmailRunTest < ActiveSupport::TestCase
     run.blocks = [{ "id" => SecureRandom.uuid, "type" => "text", "content" => "no ai here" }]
     assert run.valid?, run.errors.full_messages.join("; ")
   end
+
+  test "static_run? is true when blocks contain no ai block" do
+    run = GenericEmailRun.new(name: "x")
+    run.blocks = [{ "id" => SecureRandom.uuid, "type" => "text", "content" => "static" }]
+    assert run.static_run?
+  end
+
+  test "static_run? is false when blocks contain an ai block" do
+    run = GenericEmailRun.new(name: "x")
+    run.blocks = [{ "id" => SecureRandom.uuid, "type" => "ai", "instructions" => "go" }]
+    assert_not run.static_run?
+  end
+
+  test "static_run? handles nil blocks" do
+    run = GenericEmailRun.new(name: "x")
+    run.blocks = nil
+    assert run.static_run?
+  end
+
+  test "static_subject length is capped at 200 chars" do
+    run = GenericEmailRun.new(name: "x", static_subject: "a" * 201)
+    assert_not run.valid?
+    assert_match(/too long/, run.errors[:static_subject].join)
+  end
+
+  test "static_subject blank is valid (set later via builder)" do
+    run = GenericEmailRun.new(name: "x", static_subject: nil)
+    assert run.valid?, run.errors.full_messages.join("; ")
+  end
 end

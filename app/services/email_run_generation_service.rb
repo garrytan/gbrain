@@ -32,6 +32,13 @@ class EmailRunGenerationService
   def generate!
     check_event_readiness!
 
+    # Pre-flight: a static run (no AI block) MUST have a static_subject set.
+    # Otherwise every recipient would get marked failed one by one — fail
+    # loudly before flipping status so the admin sees a single clear error.
+    if @runnable.static_run? && @runnable.static_subject.to_s.strip.empty?
+      raise Error, "This run has no AI block. Set the Subject field on the builder before generating."
+    end
+
     # Atomic status flip — guarantees only one generate! wins when two
     # requests race. The WHERE clause ensures concurrent callers that saw a
     # generateable status both try to flip, but only one row gets updated.

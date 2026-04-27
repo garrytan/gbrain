@@ -2,10 +2,6 @@
 # hash, reuses EventEmailPromptBuilder (which is already user_context-driven),
 # calls the LLM via the shared LlmEmailWriter concern, and stores the result
 # on the UserEmail record.
-#
-# Intentionally thin — mirrors EventEmailWriterService for the non-event path
-# so the two writers can share infrastructure (prompt builder, LLM concern,
-# block renderer) without forking either.
 class GenericEmailWriterService
   include VerboseLogging
   include GarryVoiceConcern
@@ -83,29 +79,38 @@ class GenericEmailWriterService
   private
 
   def static_run?
-    Array(@run.blocks).none? { |b| b["type"] == "ai" }
+    @run.static_run?
   end
 
+  # Static run — every recipient gets the admin-authored `static_subject`. We
+  # do NOT fall back to `@run.name` (admin-only label) — it was leaking into
+  # recipients' inboxes. If static_subject is blank we mark the email failed
+  # so the admin sees it in the reviewer instead of silently shipping garbage.
+  # EmailRunGenerationService also pre-flights this case before generation
+  # kicks off, but this is the in-job safety net.
+  #
+  # Static runs don't produce a per-recipient body — the email body lives
+  # entirely on run.blocks. The approval service snapshots those blocks
+  # onto user_email.blocks; generated_body stays blank intentionally.
   def store_static_result
-    # Static runs don't produce a per-recipient body — the email body lives
-    # entirely on run.blocks. The approval service snapshots those blocks
-    # onto user_email.blocks; generated_body stays blank intentionally.
+    subject = @run.static_subject.to_s.strip
+    if subject.empty?
+      @user_email.update!(
+        status: "failed",
+        error_message: "Static run requires a Subject — set the Subject field on the builder.",
+        generated_at: Time.current
+      )
+      return @user_email
+    end
+
     @user_email.update!(
       status: "generated",
-      generated_subject: static_subject,
+      generated_subject: subject,
       generated_body: "",
       personal_references: {},
       generated_at: Time.current
     )
     @user_email
-  end
-
-  # Subject for use_static recipients. Prefers the run's admin name (when set),
-  # then the event name (event-attached runs), then a generic fallback.
-  def static_subject
-    return @run.name if @run.name.present?
-    return @run.event.name if @run.event
-    "A note from Garry's List"
   end
 
   # Finds the recipient's EventMeetingGroup for you_should_meet emails. Same
@@ -160,11 +165,21 @@ class GenericEmailWriterService
     )
   end
 
+  # Used when the LLM call errors out on a run that DOES have an AI block.
+  # Prefer the admin-authored static_subject (the same human-written subject
+  # used for static runs); never use @run.name (admin-only label). If blank,
+  # mark the email failed so the admin notices in the reviewer.
   def apply_fallback(reason)
-    subject = @run.name.presence || "A note from Garry's List"
-    # No greeting here — EmailBlockRenderer prepends "Hi {first_name}," at
-    # render time via the ai block. Including it in the body too would
-    # produce "Hi NAME, Hi NAME," in the sent email.
+    subject = @run.static_subject.to_s.strip
+    if subject.empty?
+      @user_email.update!(
+        status: "failed",
+        error_message: "AI generation failed and no Subject fallback set: #{reason}".truncate(500),
+        generated_at: Time.current
+      )
+      return @user_email
+    end
+
     body = "This is a placeholder message from Garry's List."
     @user_email.update!(
       status: "generated",

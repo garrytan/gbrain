@@ -363,6 +363,7 @@ Audience-filter-based batch email run. Optionally attaches to an Event so the AI
 | sent_count | integer | integer. |
 | skipped_count | integer | integer. |
 | special_instructions | text | text (nullable). Legacy column; current path reads instructions from the ai block. |
+| static_subject | string | varchar(200), nullable. User-facing subject for static runs (no AI block) and fallback when AI generation fails. NEVER use `name` (admin-only label) as a subject source. EmailRunGenerationService pre-flights this field for static runs. |
 | generation_started_at | datetime | datetime (nullable). |
 | generation_completed_at | datetime | datetime (nullable). |
 | sent_at | datetime | datetime (nullable). |

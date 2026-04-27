@@ -82,4 +82,24 @@ class EmailRunGenerationServiceTest < ActiveSupport::TestCase
     assert_equal "event_save_the_date", email.email_type
     assert_equal run.id, email.generic_email_run_id
   end
+
+  test "pre-flights static run with blank static_subject and refuses to generate" do
+    # Static run = no AI block. Without static_subject, generating would
+    # mark every recipient failed one-by-one. Pre-flight catches it as a
+    # single clear error before any status flip.
+    run = GenericEmailRun.create!(
+      name: "INTERNAL ADMIN LABEL",
+      email_type: "initial_invite",
+      status: "pending",
+      audience_filter: { "membership_status" => ["member"] },
+      blocks: [{ "id" => "t1", "type" => "text", "content" => "static" }]
+    )
+
+    error = assert_raises(EmailRunGenerationService::Error) do
+      EmailRunGenerationService.new(run).generate!
+    end
+    assert_match(/no AI block.*Set the Subject field/i, error.message)
+    assert_equal "pending", run.reload.status,
+      "Status must NOT flip to generating when pre-flight fails"
+  end
 end

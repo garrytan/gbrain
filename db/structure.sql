@@ -1385,6 +1385,7 @@ CREATE TABLE public.generic_email_runs (
     sent_count integer DEFAULT 0 NOT NULL,
     skipped_count integer DEFAULT 0 NOT NULL,
     special_instructions text,
+    static_subject character varying(200),
     status character varying DEFAULT 'pending'::character varying NOT NULL,
     total_count integer DEFAULT 0 NOT NULL,
     triggered_by character varying,
@@ -7258,5 +7259,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260423103000')
 ,('20260424210000')
 ,('20260424210001')
+,('20260425100000')
 ;
 

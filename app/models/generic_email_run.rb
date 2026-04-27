@@ -23,12 +23,16 @@ class GenericEmailRun < ApplicationRecord
   # audience_filter: jsonb. Keys: membership_status, exclude_press,
   #   exclude_unsubscribed, audience_choice, limit.
   # blocks: jsonb (array of block hashes). See EmailBlockable for shapes.
+  # static_subject: varchar(200), nullable. User-facing subject for static
+  #   runs (no AI block) and fallback when AI generation fails. NEVER use
+  #   `name` (admin-only label) as a subject source.
 
   include BatchRunLifecycle
   include EmailBlockable
 
   STATUSES = %w[pending generating ready_for_review sending sent failed].freeze
   EMAIL_TYPES = %w[initial_invite follow_up you_should_meet save_the_date waitlist_invite].freeze
+  STATIC_SUBJECT_MAX = 200
 
   # Email types whose recipient selection is implicit in the email_type
   # itself (always against the attached event) rather than driven by
@@ -48,6 +52,7 @@ class GenericEmailRun < ApplicationRecord
 
   validates :status, inclusion: { in: STATUSES }
   validates :email_type, inclusion: { in: EMAIL_TYPES }
+  validates :static_subject, length: { maximum: STATIC_SUBJECT_MAX }, allow_blank: true
   # Server-side enforcement that event-typed runs require an attached event.
   # Without this, a crafted POST to admin/generic_email_runs#create with
   # email_type=save_the_date and no event_id falls through to membership-
@@ -56,6 +61,13 @@ class GenericEmailRun < ApplicationRecord
   validates :event, presence: true, if: -> { email_type.in?(EVENT_TYPED_EMAIL_TYPES) }
 
   after_initialize :set_default_blocks, if: :new_record?
+
+  # True when the admin has removed every AI block from the builder. In that
+  # case the writer service skips the LLM and the sent subject must come from
+  # `static_subject` — the run `name` is admin-only and never reaches users.
+  def static_run?
+    Array(blocks).none? { |b| b["type"] == "ai" }
+  end
 
   # Re-renders the reviewer page header (run name + counts) to any admin
   # currently subscribed via `turbo_stream_from @run`. Called explicitly after

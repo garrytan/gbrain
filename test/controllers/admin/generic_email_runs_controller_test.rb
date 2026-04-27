@@ -140,6 +140,50 @@ class Admin::GenericEmailRunsControllerTest < ActionDispatch::IntegrationTest
     assert_response :unprocessable_entity
   end
 
+  test "update_subject persists static_subject on a pending run" do
+    run = GenericEmailRun.create!(name: "x", email_type: "initial_invite", status: "pending", audience_filter: {})
+
+    patch update_subject_admin_generic_email_run_path(run),
+          params: { static_subject: "  My Subject  " },
+          as: :turbo_stream
+
+    assert_response :no_content
+    assert_equal "My Subject", run.reload.static_subject
+  end
+
+  test "update_subject clears static_subject when blank string sent" do
+    run = GenericEmailRun.create!(name: "x", email_type: "initial_invite", status: "pending", audience_filter: {}, static_subject: "Old Subject")
+
+    patch update_subject_admin_generic_email_run_path(run),
+          params: { static_subject: "" },
+          as: :turbo_stream
+
+    assert_response :no_content
+    assert_nil run.reload.static_subject
+  end
+
+  test "update_subject rejects update when run is not pending" do
+    run = GenericEmailRun.create!(name: "x", email_type: "initial_invite", status: "ready_for_review", audience_filter: {})
+
+    patch update_subject_admin_generic_email_run_path(run),
+          params: { static_subject: "Should not save" },
+          as: :turbo_stream
+
+    assert_response :unprocessable_entity
+    assert_nil run.reload.static_subject
+  end
+
+  test "update_subject returns 422 when subject exceeds 200 chars" do
+    run = GenericEmailRun.create!(name: "x", email_type: "initial_invite", status: "pending", audience_filter: {})
+
+    patch update_subject_admin_generic_email_run_path(run),
+          params: { static_subject: "a" * 201 },
+          as: :turbo_stream
+
+    assert_response :unprocessable_entity
+    assert_nil run.reload.static_subject
+  end
+
   private
 
   def sign_in_as(user)

@@ -6,7 +6,7 @@
 #   builder  → renders the shared email block builder (admin/email_blocks/_builder)
 #   show     → if status is pending, redirects to builder; otherwise renders show stub
 class Admin::GenericEmailRunsController < Admin::BaseController
-  before_action :set_run, only: [:show, :builder, :generate, :review, :generation_status, :send_queued, :retry_failed, :regenerate, :approve_all]
+  before_action :set_run, only: [:show, :builder, :generate, :review, :generation_status, :send_queued, :retry_failed, :regenerate, :approve_all, :update_subject]
 
   def create
     @run = GenericEmailRun.new(create_params)
@@ -43,6 +43,28 @@ class Admin::GenericEmailRunsController < Admin::BaseController
     respond_to do |format|
       format.json { render json: { error: e.message }, status: :unprocessable_entity }
       format.html { redirect_to builder_admin_generic_email_run_path(@run), alert: e.message }
+    end
+  end
+
+  # Inline auto-save endpoint for the Subject field on the builder. Kept
+  # separate from the polymorphic email_blocks#update so the field can live
+  # on the run itself (not in the blocks JSONB). Failures (status guard,
+  # validation) are reflected back into the builder flash via turbo_stream
+  # so the admin sees them — silent JSON-only 422s would mean the field
+  # appears to save but doesn't.
+  def update_subject
+    unless @run.status.to_s == "pending"
+      return render_subject_error("Run is no longer editable (status: #{@run.status})")
+    end
+
+    if @run.update(static_subject: params[:static_subject].to_s.strip.presence)
+      respond_to do |format|
+        format.turbo_stream { head :no_content }
+        format.json { render json: { static_subject: @run.static_subject } }
+        format.html { head :no_content }
+      end
+    else
+      render_subject_error(@run.errors.full_messages.to_sentence)
     end
   end
 
@@ -132,6 +154,23 @@ class Admin::GenericEmailRunsController < Admin::BaseController
 
   def set_run
     @run = GenericEmailRun.find(params[:id])
+  end
+
+  # Render an inline error in the builder flash for update_subject failures.
+  # The form submits via Turbo, so a JSON-only 422 would render nothing —
+  # admin would see the field appear to save successfully when it didn't.
+  def render_subject_error(message)
+    respond_to do |format|
+      format.turbo_stream do
+        render turbo_stream: turbo_stream.replace(
+          "email-builder-flash",
+          partial: "admin/email_blocks/flash",
+          locals: { message: message, kind: "error" }
+        ), status: :unprocessable_entity
+      end
+      format.json { render json: { error: message }, status: :unprocessable_entity }
+      format.html { redirect_to builder_admin_generic_email_run_path(@run), alert: message }
+    end
   end
 
   def create_params

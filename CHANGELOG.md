@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.32.2.0] - 2026-04-26
+
+### Fixed
+- **Static event emails were leaking the admin-only run name into recipients' inboxes.** When admins removed the AI block from a Generic Email Run (turning it into a fully static send), the writer service used `@run.name` as the email subject. That field is labeled "Name (admin only)" on the create modal — placeholder *"e.g. April members heads-up"* — but it was reaching real recipients. Same bug existed on the AI-block path's error fallback. Now the user-facing subject lives on a new `static_subject` column.
+- **Generic Email Mailer no longer falls back to `@run.name`** for the subject. New precedence: admin-edited `final_subject` → AI-generated subject → admin-authored `static_subject`. If all three are blank, the mailer raises `MissingSubjectError` rather than sending a subject-less or admin-label-subjected email.
+
+### Added
+- **"Subject" field on the email builder page.** Always-visible input at the top of the builder. Label switches to "Static Subject Fallback (used if AI fails)" when an AI block is present, or "Subject (sent to every recipient)" for static runs. Auto-saves on blur via Turbo. Failures (validation errors, status guard) render an inline flash on the builder instead of silent JSON-only 422s.
+- **Pre-flight guard in `EmailRunGenerationService`.** Static runs without `static_subject` now raise a clear error before generation kicks off, instead of marking every recipient failed one-by-one.
+
+### Changed
+- **`GenericEmailRun#static_run?`** moved from a private writer-service helper onto the model itself, so the controller, generation service, and builder view all share one definition.
+- **In-flight static runs without a subject set will refuse to generate after this deploy.** Admins will see a clear error directing them to fill in the new Subject field. No data loss; no automatic backfill (the whole point of the fix is to force admins to set a real subject).
+
 ## [1.32.1.1] - 2026-04-25
 
 ### Fixed

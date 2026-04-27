@@ -32,6 +32,40 @@
 
   <%= render partial: "admin/email_blocks/flash", locals: { message: "", kind: "info" } %>
 
+  <%# Subject field. The user-facing subject when there's no AI block, and the
+      fallback when AI generation fails. The run `name` is admin-only and
+      never reaches recipients. %>
+  <% has_ai = Array(runnable.blocks).any? { |b| b["type"] == "ai" } %>
+  <section class="email-builder__subject-row"
+           style="padding: 16px 24px; border-bottom: 1px solid var(--color-fog-dark); background: var(--color-fog);">
+    <%= form_with url: update_subject_admin_generic_email_run_path(runnable),
+                  method: :patch,
+                  local: false do |f| %>
+      <label for="generic_email_run_static_subject"
+             class="email-builder__label"
+             style="font-size: 12px; margin-bottom: 6px;">
+        <%= has_ai ? "Static Subject Fallback (used if AI fails)" : "Subject (sent to every recipient)" %>
+      </label>
+      <input id="generic_email_run_static_subject"
+             type="text"
+             name="static_subject"
+             value="<%= runnable.static_subject %>"
+             maxlength="200"
+             placeholder="<%= has_ai ? 'e.g. A quick update from Garry' : 'e.g. Tickets are live for our April Fireside' %>"
+             class="email-builder__field"
+             style="font-size: 14px; padding: 8px 10px; max-width: 640px;"
+             data-controller="form-auto-submit"
+             data-action="blur->form-auto-submit#submit">
+      <p style="font-size: 12px; color: var(--color-hills); margin: 6px 0 0;">
+        <% if has_ai %>
+          Used as the subject only if the AI generation errors. Without it, failed emails will be marked failed instead of sent with a placeholder.
+        <% else %>
+          No AI block — every recipient gets this exact subject. Required to send.
+        <% end %>
+      </p>
+    <% end %>
+  </section>
+
   <div class="email-builder__columns" style="display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; padding: 24px; align-items: start;">
     <section class="email-builder__edit-pane" aria-labelledby="email-builder-edit-heading">
       <h2 id="email-builder-edit-heading" style="font-family: 'Fraunces', serif; font-size: 18px; color: var(--color-earth); margin: 0 0 16px;">Blocks</h2>

@@ -841,6 +841,7 @@ Rails.application.routes.draw do
         post :retry_failed
         post :regenerate
         post :approve_all
+        patch :update_subject
       end
       resources :emails, controller: "generic_email_run_user_emails", only: [:show, :update] do
         member do
