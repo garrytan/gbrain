@@ -71,6 +71,7 @@ CREATE TABLE public.content_sources (
     last_error text,
     last_fetched_at timestamp(6) without time zone,
     metadata jsonb DEFAULT '{}'::jsonb,
+    newsroom_id bigint,
     organization_id bigint,
     parent_content_source_id bigint,
     pdf_extraction_method character varying,
@@ -2947,6 +2948,10 @@ CREATE INDEX idx_content_media_not_deleted ON public.content_media USING btree (
 
 CREATE UNIQUE INDEX idx_content_media_unique_source_url ON public.content_media USING btree (content_source_id, original_url) WHERE ((deleted_at IS NULL) AND (original_url IS NOT NULL));
 
+-- Name: idx_content_sources_url_newsroom; Type: INDEX
+
+CREATE UNIQUE INDEX idx_content_sources_url_newsroom ON public.content_sources USING btree (source_url, newsroom_id) WHERE ((source_type)::text <> 'writing_sample'::text);
+
 -- Name: idx_eligible_unclassified; Type: INDEX
 
 CREATE INDEX idx_eligible_unclassified ON public.x_posts USING btree (x_account_id, classified_at) WHERE (x_account_id IS NOT NULL);
@@ -2958,6 +2963,10 @@ CREATE UNIQUE INDEX idx_email_events_bridge_idempotency ON public.email_events U
 -- Name: idx_email_events_unique_webhook_id; Type: INDEX
 
 CREATE UNIQUE INDEX idx_email_events_unique_webhook_id ON public.email_events USING btree (webhook_id) WHERE (webhook_id IS NOT NULL);
+
+-- Name: idx_generic_email_runs_on_legacy_event_email_run_id; Type: INDEX
+
+CREATE UNIQUE INDEX idx_generic_email_runs_on_legacy_event_email_run_id ON public.generic_email_runs USING btree (legacy_event_email_run_id) WHERE (legacy_event_email_run_id IS NOT NULL);
 
 -- Name: idx_merge_candidates_group_bundle; Type: INDEX
 
@@ -3639,6 +3648,10 @@ CREATE INDEX index_content_sources_on_crawl_status_and_error_count ON public.con
 
 CREATE INDEX index_content_sources_on_garrylist_worthy ON public.content_sources USING btree (garrylist_worthy) WHERE (garrylist_worthy = true);
 
+-- Name: index_content_sources_on_newsroom_id; Type: INDEX
+
+CREATE INDEX index_content_sources_on_newsroom_id ON public.content_sources USING btree (newsroom_id);
+
 -- Name: index_content_sources_on_organization_id; Type: INDEX
 
 CREATE INDEX index_content_sources_on_organization_id ON public.content_sources USING btree (organization_id);
@@ -3954,10 +3967,6 @@ CREATE UNIQUE INDEX index_funnel_snapshots_on_date_and_newsroom_id ON public.fun
 -- Name: index_funnel_snapshots_on_newsroom_id; Type: INDEX
 
 CREATE INDEX index_funnel_snapshots_on_newsroom_id ON public.funnel_snapshots USING btree (newsroom_id);
-
--- Name: idx_generic_email_runs_on_legacy_event_email_run_id; Type: INDEX
-
-CREATE UNIQUE INDEX idx_generic_email_runs_on_legacy_event_email_run_id ON public.generic_email_runs USING btree (legacy_event_email_run_id) WHERE (legacy_event_email_run_id IS NOT NULL);
 
 -- Name: index_generic_email_runs_on_deleted_at; Type: INDEX
 
@@ -5470,6 +5479,11 @@ ALTER TABLE ONLY public.device_sightings
 ALTER TABLE ONLY public.event_meeting_emails
     ADD CONSTRAINT fk_rails_0985c6f299 FOREIGN KEY (event_meeting_group_id) REFERENCES public.event_meeting_groups(id);
 
+-- Name: user_emails fk_rails_09afe22b4d; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.user_emails
+    ADD CONSTRAINT fk_rails_09afe22b4d FOREIGN KEY (sent_by_id) REFERENCES public.users(id);
+
 -- Name: x_threads fk_rails_0a289097a8; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.x_threads
@@ -5960,6 +5974,11 @@ ALTER TABLE ONLY public.meeting_chat_messages
 ALTER TABLE ONLY public.user_memories
     ADD CONSTRAINT fk_rails_66667aed9d FOREIGN KEY (user_id) REFERENCES public.users(id);
 
+-- Name: content_sources fk_rails_673b0b830c; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.content_sources
+    ADD CONSTRAINT fk_rails_673b0b830c FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
+
 -- Name: story_posts fk_rails_67737c3054; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.story_posts
@@ -6054,11 +6073,6 @@ ALTER TABLE ONLY public.sessions
 
 ALTER TABLE ONLY public.sessions
     ADD CONSTRAINT fk_rails_7771cddb5b FOREIGN KEY (impersonating_user_id) REFERENCES public.users(id) ON DELETE SET NULL;
-
--- Name: user_emails fk_rails_09afe22b4d; Type: FK CONSTRAINT
-
-ALTER TABLE ONLY public.user_emails
-    ADD CONSTRAINT fk_rails_09afe22b4d FOREIGN KEY (sent_by_id) REFERENCES public.users(id);
 
 -- Name: user_emails fk_rails_782cfed63c; Type: FK CONSTRAINT
 
@@ -7260,5 +7274,8 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260424210000')
 ,('20260424210001')
 ,('20260425100000')
+,('20260427140629')
+,('20260427140630')
+,('20260427140631')
 ;
 

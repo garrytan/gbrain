@@ -69,6 +69,15 @@ class ContentSource < ApplicationRecord
   # == Non-Standard FKs ==
   # writer_id → User (denormalized from X account → SocialConnection → User)
   # parent_content_source_id → ContentSource (self-ref, tweet thread parent)
+  # newsroom_id → Newsroom. Per-newsroom independent ingestion pipelines —
+  #   the same source URL ingested by GL and RA produces two rows, one per
+  #   newsroom. Composite unique index on (source_url, newsroom_id) replaces
+  #   the global source_url uniqueness in Schema C.
+  #   EXCEPTION: writing_sample source_type. Writing samples are per-user
+  #   voice training content (managed in Odo) and stay newsroom-agnostic.
+  #   They are backfilled to GL but the partial unique index excludes them
+  #   from composite uniqueness — the existing global index continues to
+  #   enforce source_url uniqueness for writing_samples after Schema C.
 
   include Chunkable
 
@@ -82,6 +91,7 @@ class ContentSource < ApplicationRecord
   # Media content types (YouTube videos, etc.)
   MEDIA_TYPES = %w[youtube_video tiktok_video].freeze
 
+  belongs_to :newsroom, optional: true # Will become NOT NULL in Schema C
   belongs_to :publication, optional: true
   belongs_to :writer, optional: true
   belongs_to :organization, optional: true
