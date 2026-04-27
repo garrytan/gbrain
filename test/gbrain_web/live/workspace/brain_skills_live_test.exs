@@ -143,16 +143,12 @@ defmodule GBrainWeb.Workspace.BrainSkillsLiveTest do
 
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/skills")
 
-      # Eligible skill is shown.
       assert html =~ "1password"
       assert html =~ "Use the 1Password CLI"
-      # Ineligible skill is hidden — workstation-only skills pollute
-      # the page since brains run in a Linux container.
-      refute html =~ "github"
-      refute html =~ "Talk to GitHub"
-      # Active count + a footer note about what's been hidden.
-      assert html =~ "1 active"
-      assert html =~ "1 workstation-only skills hidden"
+      assert html =~ "github"
+      assert html =~ "Missing requirements"
+      assert html =~ "2 total"
+      assert html =~ "1 ready"
     end
 
     test "surfaces RPC errors in the error panel", %{conn: conn} do

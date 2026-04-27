@@ -88,6 +88,18 @@ openclaw config set discovery.mdns.mode off \
 openclaw config set plugins.allow '["acpx"]' --strict-json \
   || echo "[entrypoint] WARNING: openclaw config set plugins.allow failed" >&2
 
+# Trim the bundled skill catalog to ones that work in a Linux server
+# runtime. Openclaw's bundled set is workstation-flavored — 1Password
+# CLI, Apple Notes, Bear, brew-installed tools, etc. — none of which
+# can run here. Without this allowlist they show up in `skills.status`
+# (and the mothership UI) as inert noise, falsely implying the brain
+# has those abilities. Extend this list as we install more bins (e.g.
+# `gh` would unlock the github skill).
+openclaw config set skills.allowBundled \
+  '["healthcheck","node-connect","skill-creator","taskflow","taskflow-inbox-triage","weather"]' \
+  --strict-json \
+  || echo "[entrypoint] WARNING: openclaw config set skills.allowBundled failed" >&2
+
 openclaw mcp set gbrain '{"command":"gbrain","args":["serve"]}' \
   || echo "[entrypoint] WARNING: openclaw mcp set gbrain failed" >&2
 

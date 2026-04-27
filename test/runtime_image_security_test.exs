@@ -95,4 +95,16 @@ defmodule RuntimeImageSecurityTest do
     # presence to anything listening on the docker bridge.
     assert read!("entrypoint.sh") =~ "discovery.mdns.mode off"
   end
+
+  test "entrypoint scopes the bundled skill catalog with skills.allowBundled" do
+    # Openclaw ships with a workstation-flavored bundled catalog
+    # (1Password CLI, Apple Notes, Bear, brew-installed tools, …) that
+    # can't run in a Linux server runtime. Without this allowlist they
+    # surface in skills.status as inert noise. Allowlist must be set
+    # explicitly; expanding it requires installing the matching bins
+    # in the Dockerfile.
+    entry = read!("entrypoint.sh")
+    assert entry =~ "openclaw config set skills.allowBundled"
+    assert entry =~ ~r/--strict-json/
+  end
 end

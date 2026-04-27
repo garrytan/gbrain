@@ -72,30 +72,18 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
   defp load_skills(socket) do
     case Brains.list_skills(socket.assigns.brain) do
       {:ok, %{"skills" => skills}} when is_list(skills) ->
-        # Brains run in a Linux container (Docker in dev, microVM in
-        # prod). The openclaw skill catalog includes a lot of
-        # workstation-flavored skills (1Password CLI, Apple Notes,
-        # Bear, brew-installed tools…) that can't run there. Hide
-        # them: the page is "what THIS brain can do," not the catalog.
-        # Anything `eligible: false` means a required binary isn't on
-        # the brain's PATH — by definition not actually usable.
-        {usable, hidden} = Enum.split_with(skills, & &1["eligible"])
-
         socket
-        |> assign(:skills, usable)
-        |> assign(:hidden_count, length(hidden))
+        |> assign(:skills, skills)
         |> assign(:load_error, nil)
 
       {:ok, _other} ->
         socket
         |> assign(:skills, [])
-        |> assign(:hidden_count, 0)
         |> assign(:load_error, nil)
 
       {:error, reason} ->
         socket
         |> assign(:skills, [])
-        |> assign(:hidden_count, 0)
         |> assign(:load_error, reason)
     end
   end
@@ -117,9 +105,12 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
             <div>
               <h1 class="display text-3xl tracking-tight">Skills</h1>
               <p class="text-sm opacity-60 mt-1">
-                What this brain can do right now.
+                What this brain knows how to do.
                 <%= if @skills != [] do %>
-                  <span class="opacity-50">·</span> {length(@skills)} active
+                  <span class="opacity-50">·</span> {length(@skills)} total · {Enum.count(
+                    @skills,
+                    & &1["eligible"]
+                  )} ready
                 <% end %>
               </p>
             </div>
@@ -135,19 +126,13 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
             <% @load_error -> %>
               <.error_panel reason={@load_error} status={@status} />
             <% @skills == [] -> %>
-              <p class="opacity-60 text-sm">No skills are active on this brain yet.</p>
+              <p class="opacity-60 text-sm">No skills found.</p>
             <% true -> %>
               <ul class="flex flex-col gap-3">
                 <%= for skill <- @skills do %>
                   <.skill_row skill={skill} />
                 <% end %>
               </ul>
-          <% end %>
-
-          <%= if @hidden_count > 0 do %>
-            <p class="mt-8 text-xs opacity-40">
-              {@hidden_count} workstation-only skills hidden — they need tools that aren't in the brain runtime.
-            </p>
           <% end %>
         </div>
       </main>
@@ -191,14 +176,23 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
     """
   end
 
-  # Visible badges, in order. The skill list is already pre-filtered
-  # to eligible skills, so "missing requirements" can't fire here —
-  # only state-flavored signals (always-on, disabled, allowlist).
+  # Visible badges, in order. Only show ones that mean something — a
+  # skill that's eligible + enabled + not bundled doesn't need a row of
+  # green pills, it just shows up as the description.
   defp skill_badges(skill) do
     []
     |> badge_if(skill["always"], "Always on", "bg-primary/15 text-primary")
     |> badge_if(skill["disabled"], "Disabled", "bg-base-content/10 text-base-content/60")
-    |> badge_if(skill["blockedByAllowlist"], "Blocked", "bg-error/15 text-error")
+    |> badge_if(
+      skill["blockedByAllowlist"],
+      "Blocked",
+      "bg-error/15 text-error"
+    )
+    |> badge_if(
+      skill["eligible"] == false and not skill["disabled"],
+      "Missing requirements",
+      "bg-warning/15 text-warning"
+    )
   end
 
   defp badge_if(badges, false, _label, _class), do: badges
