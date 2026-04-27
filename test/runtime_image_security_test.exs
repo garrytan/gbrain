@@ -5,19 +5,29 @@ defmodule RuntimeImageSecurityTest do
   Static checks against the brain runtime image's network surface.
 
   Multi-tenant Linux production runs many brain containers on the
-  same host. Any port a container listens on outside loopback is a
-  potential cross-tenant attack surface, and any port a Dockerfile
-  EXPOSEs is a footgun (operators or compose-style configs may
-  publish it). The current invariant is:
+  same host (or 6PN in Fly). The previous (Phase 1) invariant said
+  "loopback bind, no auth" — safe because nothing was reachable from
+  outside the container.
 
-    - The Dockerfile has no EXPOSE directives.
-    - The openclaw gateway binds loopback only (`--bind loopback`).
-    - supervisord uses a unix socket (`/tmp/supervisor.sock`).
+  Phase 2 changes the bind so the mothership can reach the gateway
+  over a private network (host loopback in dev via port-map; Fly 6PN
+  in prod). The protection model moves to:
 
-  These tests fail loudly if any of those regress. When Phase 2 lands
-  (mothership-to-gateway WS), the bind config will need to change —
-  update or remove these tests deliberately at that point, with a
-  matching auth + token plan in place.
+    - Gateway binds `lan` (not `loopback`) — reachable from the
+      mothership-facing private interface.
+    - Gateway requires shared-secret auth (`gateway.auth.mode: token`).
+      No `--auth none` anywhere; no `gateway.auth.mode none` in
+      config-set commands.
+    - Entrypoint **fails fast** if `GATEWAY_AUTH_TOKEN` is missing —
+      a regression to "we forgot to wire auth" must not silently
+      degrade to no-auth.
+    - Dockerfile still has no EXPOSE directives — port-mapping is
+      driven by the adapter at run-time, not baked into the image.
+    - supervisord still on a unix socket (no TCP control plane).
+    - mDNS still off.
+
+  See docs/plans/brain-control-channel.md → "Replacing
+  runtime_image_security_test.exs".
   """
 
   @runtime_dir "docker/gbrain-runtime"
@@ -26,18 +36,50 @@ defmodule RuntimeImageSecurityTest do
 
   test "Dockerfile has no EXPOSE directives" do
     refute read!("Dockerfile") =~ ~r/^\s*EXPOSE/m,
-           "Runtime Dockerfile must not EXPOSE ports — every brain port is a tenant-isolation hazard."
+           "Runtime Dockerfile must not EXPOSE ports — port-mapping is driven by the adapter at provision time, not baked into the image."
   end
 
-  test "openclaw gateway binds loopback only" do
+  test "openclaw gateway is configured to bind on lan (not loopback)" do
+    entry = read!("entrypoint.sh")
+
+    assert entry =~ "openclaw config set gateway.bind lan",
+           "Phase 2 requires `gateway.bind lan` so the mothership can reach the gateway over the private network. Don't regress to loopback — the mothership can't reach loopback inside a container."
+  end
+
+  test "supervisord does not pass --bind / --auth flags (config wins)" do
     conf = read!("supervisord.conf")
-    assert conf =~ ~r/openclaw gateway run.*--bind loopback/
 
-    refute conf =~ ~r/--bind\s+0\.0\.0\.0/,
-           "Don't bind the gateway on all interfaces — multi-tenant Linux means another tenant's container can reach it."
+    refute conf =~ ~r/openclaw gateway run.*--bind/,
+           "supervisord must not pass --bind: CLI flags override the openclaw.json config and would silently undo gateway.bind=lan."
 
-    refute conf =~ ~r/--bind\s+\*/,
-           "Don't bind the gateway on a wildcard interface."
+    refute conf =~ ~r/openclaw gateway run.*--auth/,
+           "supervisord must not pass --auth: CLI flags override the openclaw.json config and would silently undo gateway.auth.mode=token."
+  end
+
+  test "gateway requires token auth (no auth=none anywhere)" do
+    entry = read!("entrypoint.sh")
+    conf = read!("supervisord.conf")
+
+    assert entry =~ "openclaw config set gateway.auth.mode token",
+           "Entrypoint must enable token-mode auth on the gateway. No fallback to `none`."
+
+    refute entry =~ ~r/gateway\.auth\.mode\s+none/,
+           "Don't set gateway.auth.mode to none — Phase 2 invariant."
+
+    refute conf =~ ~r/--auth\s+none/,
+           "Don't pass --auth none in supervisord — Phase 2 invariant."
+  end
+
+  test "entrypoint fails fast if GATEWAY_AUTH_TOKEN is unset" do
+    entry = read!("entrypoint.sh")
+
+    assert entry =~ ~r/GATEWAY_AUTH_TOKEN/,
+           "Entrypoint must consume GATEWAY_AUTH_TOKEN from env (passed by Brains.provision/1)."
+
+    # Stronger: the FATAL message has to mention the env var so an
+    # operator hitting this in logs knows what's missing.
+    assert entry =~ ~r/FATAL.*GATEWAY_AUTH_TOKEN/,
+           "Missing-token failure must mention GATEWAY_AUTH_TOKEN by name in its FATAL line."
   end
 
   test "supervisord control socket is a unix socket, not TCP" do

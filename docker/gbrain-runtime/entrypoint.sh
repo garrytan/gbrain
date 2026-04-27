@@ -6,6 +6,17 @@ set -euo pipefail
 command -v openclaw >/dev/null || { echo "[entrypoint] FATAL: openclaw missing from image" >&2; exit 1; }
 command -v gbrain >/dev/null || { echo "[entrypoint] FATAL: gbrain missing from image" >&2; exit 1; }
 
+# Phase 2 control channel: the gateway requires per-brain auth so the
+# mothership can reach it over a non-loopback bind. Mothership stamps
+# the token via Brains.provision/1 → adapter env. If we got here
+# without it, something upstream is broken — fail loud rather than
+# silently regressing to no-auth.
+if [ -z "${GATEWAY_AUTH_TOKEN:-}" ]; then
+  echo "[entrypoint] FATAL: GATEWAY_AUTH_TOKEN env var is required (Phase 2). Provisioning should pass it via the adapter." >&2
+  echo "[entrypoint]        For an existing brain, re-provision via \`mix gbrain.runtime.upgrade BRAIN=<id>\`." >&2
+  exit 1
+fi
+
 mkdir -p "$HOME/.gbrain"
 
 # Tenant-owned supervisord config directory. Hosted-mode recipes (at
@@ -45,6 +56,20 @@ openclaw config set agents.defaults.model anthropic/claude-sonnet-4-5 \
   || echo "[entrypoint] WARNING: openclaw config set agents.defaults.model failed" >&2
 openclaw config set gateway.mode local \
   || echo "[entrypoint] WARNING: openclaw config set gateway.mode failed" >&2
+
+# Phase 2 control channel: gateway binds on all interfaces inside the
+# container (the host-side port-map / Fly 6PN exposure layer is what
+# gates external reachability — see docs/plans/brain-control-channel.md
+# transport table) and requires a shared-secret token at WS connect.
+# In-container CLI authenticates with the same token via
+# gateway.auth.token, so chat (which still goes through `docker exec
+# ... openclaw agent ...`) keeps working.
+openclaw config set gateway.bind lan \
+  || { echo "[entrypoint] FATAL: openclaw config set gateway.bind lan failed" >&2; exit 1; }
+openclaw config set gateway.auth.mode token \
+  || { echo "[entrypoint] FATAL: openclaw config set gateway.auth.mode token failed" >&2; exit 1; }
+openclaw config set gateway.auth.token "$GATEWAY_AUTH_TOKEN" \
+  || { echo "[entrypoint] FATAL: openclaw config set gateway.auth.token failed" >&2; exit 1; }
 
 # Disable mDNS broadcasting. Inside a Docker container the multicast
 # stack is restricted, and the gateway's bonjour watchdog has been

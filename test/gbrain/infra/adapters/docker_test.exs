@@ -62,10 +62,38 @@ defmodule GBrain.Infra.Adapters.DockerTest do
         end
       ])
 
-      assert {:ok, %{id: "gbrain-alice", endpoint: %{host: "localhost", port: port}}} =
+      assert {:ok, %{id: "gbrain-alice", endpoint: %{host: "127.0.0.1", port: port}}} =
                Docker.create_machine("alice")
 
       assert port >= 18_000 and port < 19_000
+    end
+
+    test "binds host port to 127.0.0.1 (not 0.0.0.0) and maps to container's gateway port",
+         %{agent: agent} do
+      queue(agent, [
+        fn args ->
+          # Port-map flag must be `127.0.0.1:<host>:18789` — host loopback only,
+          # gateway port (18789) on the container side. Other docker tenants
+          # on the same host can't reach it because the publish is bound to
+          # the host's loopback interface.
+          assert Enum.any?(args, fn arg ->
+                   is_binary(arg) and
+                     String.starts_with?(arg, "127.0.0.1:") and
+                     String.ends_with?(arg, ":18789")
+                 end),
+                 "expected port-map of shape 127.0.0.1:<host>:18789 in args; got: #{inspect(args)}"
+
+          # And explicitly NOT a public publish (no host-IP-less form).
+          refute Enum.any?(args, fn arg ->
+                   is_binary(arg) and Regex.match?(~r/^\d+:18789$/, arg)
+                 end),
+                 "port-map must be bound to host loopback, not the wildcard interface"
+
+          {:ok, "abc123\n"}
+        end
+      ])
+
+      assert {:ok, _} = Docker.create_machine("alice")
     end
 
     test "passes caller-supplied labels through to docker", %{agent: agent} do

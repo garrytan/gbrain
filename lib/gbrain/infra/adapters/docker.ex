@@ -26,6 +26,12 @@ defmodule GBrain.Infra.Adapters.Docker do
   @port_base 18_000
   @port_span 1_000
 
+  # Inside-container port the openclaw gateway listens on. Host-side
+  # port-map binds to host loopback (`127.0.0.1:<host_port>`), so other
+  # tenants on the same docker host can't reach it.
+  # See docs/plans/brain-control-channel.md → transport table.
+  @gateway_port 18_789
+
   @type name :: String.t()
 
   # ---------------------------------------------------------------------
@@ -64,20 +70,26 @@ defmodule GBrain.Infra.Adapters.Docker do
     env = Keyword.get(opts, :env, [])
     labels = Keyword.get(opts, :labels, []) ++ [{"gbrain.kind", "machine"}]
 
+    # Map host_port → container's gateway port, bound to host loopback.
+    # This is the dev equivalent of Fly 6PN private addressing in prod:
+    # only the host (where the mothership runs) can reach the gateway;
+    # other tenant containers on this same docker host can't.
+    port_mapping = "127.0.0.1:#{host_port}:#{@gateway_port}"
+
     args =
       ["run", "-d", "--name", container, "--restart", "unless-stopped"] ++
         Enum.flat_map(env, fn {k, v} -> ["-e", "#{k}=#{v}"] end) ++
         label_flags(labels) ++
-        ["-v", "#{volume}:/data", "-p", "#{host_port}:8787", image]
+        ["-v", "#{volume}:/data", "-p", port_mapping, image]
 
     case cmd(args) do
       {:ok, _container_id} ->
-        {:ok, %{id: container, endpoint: %{host: "localhost", port: host_port}}}
+        {:ok, %{id: container, endpoint: %{host: "127.0.0.1", port: host_port}}}
 
       {:error, msg} = err ->
         if already_exists?(msg) do
           _ = start_machine(container)
-          {:ok, %{id: container, endpoint: %{host: "localhost", port: host_port}}}
+          {:ok, %{id: container, endpoint: %{host: "127.0.0.1", port: host_port}}}
         else
           err
         end
