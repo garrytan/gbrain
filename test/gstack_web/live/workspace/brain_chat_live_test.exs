@@ -30,14 +30,13 @@ defmodule GStackWeb.Workspace.BrainChatLiveTest do
     |> Repo.insert!()
   end
 
-  test "renders the brain name and org context for a member", %{conn: conn} do
+  test "renders the brain name in the sidebar for a member", %{conn: conn} do
     user = user_fixture()
     org = org_fixture(creator: user, name: "Acme Inc")
     brain = brain_fixture(org, name: "Brad's brain")
 
     {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
     assert html =~ "Brad&#39;s brain"
-    assert html =~ "Acme Inc"
   end
 
   test "shows 'Not yet provisioned' when no machine exists", %{conn: conn} do
@@ -227,8 +226,7 @@ defmodule GStackWeb.Workspace.BrainChatLiveTest do
       refute html =~ "Delete brain"
     end
 
-    test "sidebar shows org, brain name, status, user, and sign out",
-         %{conn: conn} do
+    test "sidebar shows brain name, status, and the user's name", %{conn: conn} do
       user = user_fixture(name: "Brad")
       org = org_fixture(creator: user, name: "Acme Inc")
       brain = brain_fixture(org, name: "Brad's brain")
@@ -237,11 +235,23 @@ defmodule GStackWeb.Workspace.BrainChatLiveTest do
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
 
       assert html =~ "<aside"
-      assert html =~ "Acme Inc"
       assert html =~ "Brad&#39;s brain"
       assert html =~ "Running"
       assert html =~ "Brad"
-      assert html =~ "Sign out"
+      # No org name redundancy, no inline sign-out clutter
+      refute html =~ "Acme Inc"
+      refute html =~ "Sign out"
+    end
+
+    test "sidebar links the user's name to /workspace/account", %{conn: conn} do
+      user = user_fixture(name: "Brad")
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      assert html =~ ~s(href="/workspace/account")
     end
 
     test "no rename input on the chat page", %{conn: conn} do

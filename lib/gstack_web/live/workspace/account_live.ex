@@ -103,6 +103,20 @@ defmodule GStackWeb.Workspace.AccountLive do
               Your last account can't be disconnected — you'd lose sign-in. Link another first.
             </p>
           </section>
+
+          <section class="mt-16 pt-8 border-t border-base-content/10">
+            <h2 class="text-xs tracking-[0.2em] uppercase opacity-60">Session</h2>
+            <p class="mt-3 text-base-content/70">
+              Signed in as <span class="font-medium">{@current_user.email}</span>.
+            </p>
+            <.link
+              href={~p"/session"}
+              method="delete"
+              class="mt-4 inline-block text-sm opacity-70 hover:opacity-100 hover:text-error"
+            >
+              Sign out
+            </.link>
+          </section>
         </div>
       </main>
     </div>

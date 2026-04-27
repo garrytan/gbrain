@@ -73,7 +73,6 @@ defmodule GStackWeb.Workspace.BrainChatLive do
              socket
              |> assign(:page_title, brain.name)
              |> assign(:user, user)
-             |> assign(:org, org)
              |> assign(:brain, brain)
              |> assign(:status, machine_status(brain))
              |> assign(:provision_job, Brains.last_provision_job(brain))
@@ -290,7 +289,7 @@ defmodule GStackWeb.Workspace.BrainChatLive do
   def render(assigns) do
     ~H"""
     <div class="h-dvh flex bg-base-100 text-base-content">
-      <.sidebar user={@user} org={@org} brain={@brain} status={@status} />
+      <.sidebar user={@user} brain={@brain} status={@status} />
 
       <main class="flex-1 min-w-0 relative">
         <%= if @status == :running do %>
@@ -313,7 +312,6 @@ defmodule GStackWeb.Workspace.BrainChatLive do
   # (e.g. a global chat sidebar), promote to lib/gstack_web/components/.
 
   attr :user, :map, required: true
-  attr :org, :map, required: true
   attr :brain, :map, required: true
   attr :status, :atom, required: true
 
@@ -330,27 +328,19 @@ defmodule GStackWeb.Workspace.BrainChatLive do
       </div>
 
       <div class="px-6 flex-1 min-h-0">
-        <p class="text-[10px] tracking-[0.22em] uppercase opacity-50">{@org.name}</p>
-        <p class="display text-lg leading-tight mt-1 break-words">{@brain.name}</p>
+        <p class="display text-lg leading-tight break-words">{@brain.name}</p>
         <div class="mt-2 flex items-center gap-2">
           <span class={"inline-block w-1.5 h-1.5 rounded-full " <> status_dot_class(@status)}></span>
           <span class="text-[11px] opacity-60">{status_label(@status)}</span>
         </div>
       </div>
 
-      <div class="px-6 py-5 text-sm">
+      <div class="px-6 py-5">
         <.link
           navigate={~p"/workspace/account"}
-          class="block opacity-70 hover:opacity-100 transition-opacity"
+          class="block text-sm opacity-70 hover:opacity-100 transition-opacity"
         >
           {@user.name || @user.email}
-        </.link>
-        <.link
-          href={~p"/session"}
-          method="delete"
-          class="block mt-1 text-xs opacity-40 hover:opacity-100 transition-opacity"
-        >
-          Sign out
         </.link>
       </div>
     </aside>
