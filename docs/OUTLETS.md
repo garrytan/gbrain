@@ -116,6 +116,25 @@ app/controllers/outlet/
 
 Routes are unchanged — `posts_path`, `root_path`, `feed_path`, etc. still work. The routes file points action handlers at `outlet/foo` controllers via `controller: "outlet/foo"`.
 
+## Per-newsroom voice + editorial focus (Schema E, 2026-04-27)
+
+Each `Newsroom` row carries:
+
+- `default_author_id` — FK to `User`. The default author for posts generated in this newsroom. `PostPromptBuilder.resolve_author` falls back to this user when no per-post author override is set, so voice resolution flows naturally through `WritingVoice.primary_for(default_author)`. Voices are managed in Odo (`/admin/odo/users/:user_id/voices`) and stay per-user — a YC partner who writes for both newsrooms keeps one voice across them.
+- `editorial_focus` — JSONB rubric:
+  ```json
+  {
+    "audience_description": "Founders, early-stage operators, and YC alumni",
+    "include_topics": ["startup operations", "venture mechanics", ...],
+    "exclude_topics": ["local civic content", "personal/lifestyle"],
+    "tone_notes": "founder-direct; specific examples; respect the reader's time",
+    "worthiness_threshold": "would a YC founder forward this to their cofounder"
+  }
+  ```
+  `PostPromptBuilder` interpolates `audience_description`, `include_topics`, `exclude_topics`, and `tone_notes` into the prompt opening. `PostWorthinessEvaluator` reads the include/exclude lists + `worthiness_threshold` for its rubric. Editorial tweaks land as a seed migration, not a code change.
+
+GL is seeded with the values ported from the previous hardcoded `PostWorthinessEvaluator` rubric. RA ships with a placeholder focus (`founder-direct` tone) and `default_author_id = nil` until an editor is assigned; in the interim the existing `User.garry_tan` fallback in `VoicePromptConcern` fires.
+
 ## Newsroom scoping (`for_outlet`)
 
 `Post`, `Story`, and `Channel` each have a `for_outlet` scope:
