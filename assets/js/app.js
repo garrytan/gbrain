@@ -53,6 +53,62 @@ const liveSocket = new LiveSocket("/live", Socket, {
       scrollToBottom() {
         this.el.scrollTop = this.el.scrollHeight
       }
+    },
+
+    // Chat composer.
+    //
+    // - Auto-grows the textarea up to its max-height, then scrolls internally.
+    // - Enter sends; Shift+Enter inserts a newline.
+    // - Click on Send (or Enter) submits the form, then *immediately* clears
+    //   and refocuses the textarea — synchronously, in the same user-gesture
+    //   tick — so iOS keeps the keyboard open across the roundtrip instead of
+    //   dismissing it and bouncing the layout.
+    ChatComposer: {
+      mounted() {
+        const form = this.el
+        const ta = form.querySelector("textarea[name='chat[content]']")
+        const send = form.querySelector("button[type='submit']")
+        if (!ta) return
+
+        this.ta = ta
+
+        const autogrow = () => {
+          ta.style.height = "auto"
+          ta.style.height = ta.scrollHeight + "px"
+        }
+        this.autogrow = autogrow
+        autogrow()
+        ta.addEventListener("input", autogrow)
+
+        const submitAndReset = () => {
+          if (!ta.value.trim()) return
+          // Submit first so the form's current value is captured for phx-submit,
+          // then clear + refocus synchronously to keep the iOS keyboard up.
+          form.requestSubmit()
+          ta.value = ""
+          autogrow()
+          ta.focus()
+        }
+
+        ta.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+            e.preventDefault()
+            submitAndReset()
+          }
+        })
+
+        if (send) {
+          send.addEventListener("click", (e) => {
+            e.preventDefault()
+            submitAndReset()
+          })
+        }
+      },
+      updated() {
+        // Server may have re-rendered with a different value (e.g. after
+        // a flash error left the form populated). Resync the auto-grow.
+        if (this.ta && this.autogrow) this.autogrow()
+      }
     }
   },
 })

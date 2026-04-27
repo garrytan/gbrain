@@ -23,7 +23,6 @@ defmodule GStackWeb.Workspace.BrainChatLive do
   alias GStack.{Brains, Orgs}
   alias GStack.Brains.Brain
   alias GStack.OpenClaw.Message, as: OpenClawMessage
-  alias GStackWeb.Workspace.Layout
 
   @poll_ms 2_000
   @max_log_lines 500
@@ -78,7 +77,6 @@ defmodule GStackWeb.Workspace.BrainChatLive do
              |> assign(:brain, brain)
              |> assign(:status, machine_status(brain))
              |> assign(:provision_job, Brains.last_provision_job(brain))
-             |> assign(:rename_form, to_form(%{"name" => brain.name}, as: :brain))
              |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
              |> assign(:messages, messages)
              |> assign(:awaiting_reply?, false)
@@ -155,24 +153,6 @@ defmodule GStackWeb.Workspace.BrainChatLive do
   end
 
   @impl true
-  def handle_event("rename", %{"brain" => %{"name" => name}}, socket) do
-    case Brains.update(socket.assigns.brain, %{"name" => name}) do
-      {:ok, brain} ->
-        brain = Brains.with_runtime(brain)
-
-        {:noreply,
-         socket
-         |> assign(:brain, brain)
-         |> assign(:page_title, brain.name)
-         |> assign(:rename_form, to_form(%{"name" => brain.name}, as: :brain))
-         |> put_flash(:info, "Renamed.")}
-
-      {:error, changeset} ->
-        {:noreply, assign(socket, :rename_form, to_form(changeset, as: :brain))}
-    end
-  end
-
-  @impl true
   def handle_event("send", %{"chat" => %{"content" => content}}, socket) do
     case Brains.send_message(socket.assigns.brain, socket.assigns.user, content) do
       {:ok, msg} ->
@@ -245,6 +225,14 @@ defmodule GStackWeb.Workspace.BrainChatLive do
   defp message_author(%OpenClawMessage{user: %{email: email}}, _brain), do: email
   defp message_author(_, _brain), do: "Someone"
 
+  # Whether a message belongs to the currently-signed-in user.
+  # Drives right-aligned styling (your own messages sit on the right
+  # like iMessage; everyone else — including the agent — is on the left).
+  defp mine?(%OpenClawMessage{role: :user, user_id: uid}, %{id: uid}) when is_integer(uid),
+    do: true
+
+  defp mine?(_, _), do: false
+
   defp format_time(%DateTime{} = dt),
     do: dt |> DateTime.to_time() |> Time.truncate(:second) |> Time.to_iso8601()
 
@@ -304,185 +292,222 @@ defmodule GStackWeb.Workspace.BrainChatLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="h-dvh flex flex-col bg-base-100">
-      <Layout.header current_user={@user} />
-
-      <div class="border-b border-base-content/10">
-        <div class="max-w-3xl mx-auto w-full px-6 py-4">
+    <div class="h-dvh flex bg-base-100 text-base-content">
+      <aside class="w-60 shrink-0 border-r border-base-content/10 flex flex-col">
+        <div class="px-6 py-6">
           <.link
             navigate={~p"/workspace"}
-            class="text-xs tracking-[0.2em] uppercase opacity-60 hover:opacity-100 transition-opacity"
+            class="display text-2xl tracking-tight opacity-80 hover:opacity-100 transition-opacity"
           >
-            ← {@org.name}
+            gbrain
           </.link>
+        </div>
 
-          <.form
-            for={@rename_form}
-            phx-submit="rename"
-            class="mt-1 flex items-baseline gap-3"
-          >
-            <input
-              type="text"
-              name="brain[name]"
-              value={Phoenix.HTML.Form.input_value(@rename_form, :name)}
-              class="display text-2xl md:text-3xl tracking-tight bg-transparent border-b border-transparent hover:border-base-content/20 focus:border-base-content/60 focus:outline-none transition-colors flex-1 min-w-0"
-              aria-label="Brain name"
-            />
-            <button type="submit" class="text-xs opacity-50 hover:opacity-100">
-              save
-            </button>
-          </.form>
-
+        <div class="px-6 flex-1 min-h-0">
+          <p class="text-[10px] tracking-[0.22em] uppercase opacity-50">{@org.name}</p>
+          <p class="display text-lg leading-tight mt-1 break-words">{@brain.name}</p>
           <div class="mt-2 flex items-center gap-2">
-            <span class={"inline-block w-2 h-2 rounded-full " <> status_dot_class(@status)}></span>
-            <span class="text-xs opacity-70">{status_label(@status)}</span>
+            <span class={"inline-block w-1.5 h-1.5 rounded-full " <> status_dot_class(@status)}>
+            </span>
+            <span class="text-[11px] opacity-60">{status_label(@status)}</span>
           </div>
         </div>
-      </div>
 
-      <main class="flex-1 flex flex-col min-h-0 max-w-3xl mx-auto w-full">
+        <div class="px-6 py-5 text-sm">
+          <.link
+            navigate={~p"/workspace/account"}
+            class="block opacity-70 hover:opacity-100 transition-opacity"
+          >
+            {@user.name || @user.email}
+          </.link>
+          <.link
+            href={~p"/session"}
+            method="delete"
+            class="block mt-1 text-xs opacity-40 hover:opacity-100 transition-opacity"
+          >
+            Sign out
+          </.link>
+        </div>
+      </aside>
+
+      <main class="flex-1 min-w-0 relative">
         <%= if @status == :running do %>
           <div
             id="chat-thread"
             phx-hook="ChatScroll"
-            class="flex-1 overflow-y-auto px-6 py-6"
+            class="absolute inset-0 overflow-y-auto px-6 pt-8"
           >
-            <ul :if={@messages != []} class="space-y-5">
-              <li :for={msg <- @messages} class="flex gap-3">
-                <div class={
-                  "shrink-0 w-8 h-8 rounded-full flex items-center justify-center text-xs " <>
-                    if msg.role == :assistant, do: "bg-primary/15 text-primary",
-                    else: "bg-base-200 text-base-content/70"
-                }>
-                  {String.first(message_author(msg, @brain))}
+            <div class="max-w-3xl mx-auto">
+              <ul :if={@messages != []} class="space-y-10">
+                <li
+                  :for={msg <- @messages}
+                  class={"flex " <> if mine?(msg, @user), do: "justify-end", else: "justify-start"}
+                >
+                  <%= if mine?(msg, @user) do %>
+                    <%!-- Right-aligned: your own messages. No avatar, time only — your
+                         name is implied by the alignment (multi-player viewers see your
+                         name on the *left* because it's not their message). --%>
+                    <div class="max-w-[80%] text-right">
+                      <p class="text-xs text-base-content/50">
+                        {format_time(msg.inserted_at)}
+                      </p>
+                      <p class="mt-1 whitespace-pre-wrap break-words">{msg.content}</p>
+                    </div>
+                  <% else %>
+                    <div class="flex gap-3 max-w-[85%]">
+                      <div class={
+                        "shrink-0 w-8 h-8 rounded-full flex items-center justify-center text-xs " <>
+                          if msg.role == :assistant, do: "bg-primary/15 text-primary",
+                          else: "bg-base-200 text-base-content/70"
+                      }>
+                        {String.first(message_author(msg, @brain))}
+                      </div>
+                      <div class="flex-1 min-w-0">
+                        <p class="text-xs text-base-content/60">
+                          <span class="display">{message_author(msg, @brain)}</span>
+                          <span class="ml-2 opacity-50">{format_time(msg.inserted_at)}</span>
+                        </p>
+                        <%= if msg.role == :assistant do %>
+                          <div class="chat-prose mt-1 break-words">
+                            {render_markdown(msg.content)}
+                          </div>
+                        <% else %>
+                          <p class="mt-1 whitespace-pre-wrap break-words">{msg.content}</p>
+                        <% end %>
+                      </div>
+                    </div>
+                  <% end %>
+                </li>
+              </ul>
+
+              <div :if={@messages == []} class="text-center text-base-content/50 py-20">
+                No messages yet. Say something to your brain.
+              </div>
+
+              <div :if={@awaiting_reply?} class="mt-10 flex gap-3" aria-live="polite">
+                <div class="shrink-0 w-8 h-8 rounded-full bg-primary/15 text-primary flex items-center justify-center text-xs">
+                  {String.first(@brain.name)}
                 </div>
                 <div class="flex-1 min-w-0">
                   <p class="text-xs text-base-content/60">
-                    <span class="display">{message_author(msg, @brain)}</span>
-                    <span class="ml-2 opacity-50">{format_time(msg.inserted_at)}</span>
+                    <span class="display">{@brain.name}</span>
+                    <span class="ml-2 opacity-50">thinking…</span>
                   </p>
-                  <%= if msg.role == :assistant do %>
-                    <div class="chat-prose mt-1 break-words">
-                      {render_markdown(msg.content)}
-                    </div>
-                  <% else %>
-                    <p class="mt-1 whitespace-pre-wrap break-words">{msg.content}</p>
-                  <% end %>
-                </div>
-              </li>
-            </ul>
-
-            <div :if={@messages == []} class="text-center text-base-content/50 py-20">
-              No messages yet. Say something to your brain.
-            </div>
-
-            <div :if={@awaiting_reply?} class="mt-5 flex gap-3" aria-live="polite">
-              <div class="shrink-0 w-8 h-8 rounded-full bg-primary/15 text-primary flex items-center justify-center text-xs">
-                {String.first(@brain.name)}
-              </div>
-              <div class="flex-1 min-w-0">
-                <p class="text-xs text-base-content/60">
-                  <span class="display">{@brain.name}</span>
-                  <span class="ml-2 opacity-50">thinking…</span>
-                </p>
-                <div class="mt-1 inline-flex items-center gap-1.5 px-4 py-3 rounded-2xl bg-primary/10">
-                  <span
-                    class="w-1.5 h-1.5 rounded-full bg-primary/70 animate-bounce"
-                    style="animation-delay: 0ms"
-                  >
-                  </span>
-                  <span
-                    class="w-1.5 h-1.5 rounded-full bg-primary/70 animate-bounce"
-                    style="animation-delay: 150ms"
-                  >
-                  </span>
-                  <span
-                    class="w-1.5 h-1.5 rounded-full bg-primary/70 animate-bounce"
-                    style="animation-delay: 300ms"
-                  >
-                  </span>
+                  <div class="mt-1 inline-flex items-center gap-1.5 px-4 py-3 rounded-2xl bg-primary/10">
+                    <span
+                      class="w-1.5 h-1.5 rounded-full bg-primary/70 animate-bounce"
+                      style="animation-delay: 0ms"
+                    >
+                    </span>
+                    <span
+                      class="w-1.5 h-1.5 rounded-full bg-primary/70 animate-bounce"
+                      style="animation-delay: 150ms"
+                    >
+                    </span>
+                    <span
+                      class="w-1.5 h-1.5 rounded-full bg-primary/70 animate-bounce"
+                      style="animation-delay: 300ms"
+                    >
+                    </span>
+                  </div>
                 </div>
               </div>
+
+              <%!-- Spacer so the last message clears the floating composer when tailing. --%>
+              <div class="h-32"></div>
             </div>
           </div>
 
-          <div class="border-t border-base-content/10 px-6 py-4">
+          <%!--
+            Floating composer. The outer wrapper is pointer-events-none so the
+            messages behind it stay clickable; the form re-enables them. The pill
+            uses a translucent bg + backdrop-blur so content sliding underneath
+            is visible-but-blurred (the "tailing" feeling the user asked for).
+
+            The textarea + hook combo handles auto-grow, Enter-to-send (Shift+Enter
+            for a newline), and an iOS-friendly clear-and-refocus that keeps the
+            keyboard up across the submit roundtrip.
+          --%>
+          <div class="absolute inset-x-0 bottom-0 px-6 pt-10 pb-5 pointer-events-none bg-gradient-to-t from-base-100 via-base-100/85 to-transparent">
             <.form
               for={@chat_form}
               phx-submit="send"
-              class="flex items-center gap-1 pl-2 pr-1.5 py-1.5 rounded-full border border-base-content/15 focus-within:border-base-content/50 transition-colors bg-base-100"
+              phx-hook="ChatComposer"
+              id="chat-composer"
+              class="pointer-events-auto max-w-3xl mx-auto flex items-end gap-1 pl-2 pr-1.5 py-1.5 rounded-3xl border border-base-content/15 focus-within:border-base-content/50 transition-colors bg-base-100/95 backdrop-blur shadow-lg shadow-base-content/5"
             >
-              <input
-                type="text"
+              <textarea
                 name="chat[content]"
-                value={Phoenix.HTML.Form.input_value(@chat_form, :content)}
+                rows="1"
                 placeholder="Send a message…"
                 autocomplete="off"
                 autofocus
-                class="flex-1 px-3 py-2 bg-transparent focus:outline-none text-base-content placeholder:text-base-content/40"
-              />
+                class="flex-1 px-3 py-2 bg-transparent focus:outline-none text-base-content placeholder:text-base-content/40 resize-none leading-6 max-h-48"
+              >{Phoenix.HTML.Form.input_value(@chat_form, :content)}</textarea>
               <button
                 type="submit"
-                class="px-5 py-2 rounded-full bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
+                class="shrink-0 px-5 py-2 rounded-full bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
               >
                 Send
               </button>
             </.form>
           </div>
         <% else %>
-          <div class="flex-1 overflow-y-auto px-6 py-12">
-            <section
-              :if={worker_failed?(@provision_job)}
-              class="rounded-lg border border-error/40 bg-error/5 p-5"
-            >
-              <p class="text-sm font-semibold text-error">Provisioning failed</p>
-
-              <p
-                :if={diagnose(last_worker_error(@provision_job))}
-                class="mt-2 text-sm text-base-content/80"
+          <div class="absolute inset-0 overflow-y-auto px-6 py-12">
+            <div class="max-w-3xl mx-auto">
+              <section
+                :if={worker_failed?(@provision_job)}
+                class="rounded-lg border border-error/40 bg-error/5 p-5"
               >
-                {diagnose(last_worker_error(@provision_job))}
-              </p>
+                <p class="text-sm font-semibold text-error">Provisioning failed</p>
 
-              <details class="mt-3">
-                <summary class="cursor-pointer text-xs text-base-content/50 hover:text-base-content/80">
-                  Full worker error (attempt {@provision_job.attempt} / {@provision_job.max_attempts})
+                <p
+                  :if={diagnose(last_worker_error(@provision_job))}
+                  class="mt-2 text-sm text-base-content/80"
+                >
+                  {diagnose(last_worker_error(@provision_job))}
+                </p>
+
+                <details class="mt-3">
+                  <summary class="cursor-pointer text-xs text-base-content/50 hover:text-base-content/80">
+                    Full worker error (attempt {@provision_job.attempt} / {@provision_job.max_attempts})
+                  </summary>
+                  <pre class="mt-2 p-3 bg-base-200/50 rounded text-xs font-mono overflow-x-auto whitespace-pre-wrap">{last_worker_error(@provision_job)}</pre>
+                </details>
+
+                <button
+                  phx-click="reprovision"
+                  data-confirm="Wipe the current machine and try provisioning again?"
+                  class="mt-4 inline-block px-4 py-2 rounded-full bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
+                >
+                  Reprovision
+                </button>
+              </section>
+
+              <div
+                :if={not worker_failed?(@provision_job)}
+                class="rounded-lg border border-base-content/10 p-8 text-center"
+              >
+                <p class="text-base-content/70">Your brain isn't ready yet.</p>
+                <p class="mt-1 text-sm text-base-content/50">
+                  Chat opens up as soon as the brain is running.
+                </p>
+              </div>
+
+              <details :if={@log != []} class="mt-6 group">
+                <summary class="cursor-pointer text-xs text-base-content/50 hover:text-base-content/80 select-none">
+                  <span class="group-open:hidden">▸ Setup details</span>
+                  <span class="hidden group-open:inline">▾ Setup details</span>
+                  <span class="ml-2 opacity-50">{length(@log)} events</span>
                 </summary>
-                <pre class="mt-2 p-3 bg-base-200/50 rounded text-xs font-mono overflow-x-auto whitespace-pre-wrap">{last_worker_error(@provision_job)}</pre>
+                <ol class="mt-2 bg-base-200/50 rounded-md max-h-64 overflow-y-auto text-xs font-mono divide-y divide-base-300/40">
+                  <li :for={{at, msg} <- @log} class="flex gap-3 px-3 py-1.5">
+                    <span class="opacity-40 shrink-0">{format_time(at)}</span>
+                    <span class="break-all">{msg}</span>
+                  </li>
+                </ol>
               </details>
-
-              <button
-                phx-click="reprovision"
-                data-confirm="Wipe the current machine and try provisioning again?"
-                class="mt-4 inline-block px-4 py-2 rounded-full bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
-              >
-                Reprovision
-              </button>
-            </section>
-
-            <div
-              :if={not worker_failed?(@provision_job)}
-              class="rounded-lg border border-base-content/10 p-8 text-center"
-            >
-              <p class="text-base-content/70">Your brain isn't ready yet.</p>
-              <p class="mt-1 text-sm text-base-content/50">
-                Chat opens up as soon as the brain is running.
-              </p>
             </div>
-
-            <details :if={@log != []} class="mt-6 group">
-              <summary class="cursor-pointer text-xs text-base-content/50 hover:text-base-content/80 select-none">
-                <span class="group-open:hidden">▸ Setup details</span>
-                <span class="hidden group-open:inline">▾ Setup details</span>
-                <span class="ml-2 opacity-50">{length(@log)} events</span>
-              </summary>
-              <ol class="mt-2 bg-base-200/50 rounded-md max-h-64 overflow-y-auto text-xs font-mono divide-y divide-base-300/40">
-                <li :for={{at, msg} <- @log} class="flex gap-3 px-3 py-1.5">
-                  <span class="opacity-40 shrink-0">{format_time(at)}</span>
-                  <span class="break-all">{msg}</span>
-                </li>
-              </ol>
-            </details>
           </div>
         <% end %>
       </main>

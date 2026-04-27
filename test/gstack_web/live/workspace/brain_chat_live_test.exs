@@ -193,6 +193,106 @@ defmodule GStackWeb.Workspace.BrainChatLiveTest do
       refute html =~ "Your brains"
       refute html =~ "Delete brain"
     end
+
+    test "sidebar shows org, brain name, status, user, and sign out",
+         %{conn: conn} do
+      user = user_fixture(name: "Brad")
+      org = org_fixture(creator: user, name: "Acme Inc")
+      brain = brain_fixture(org, name: "Brad's brain")
+      _machine = running_machine!(brain)
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      assert html =~ "<aside"
+      assert html =~ "Acme Inc"
+      assert html =~ "Brad&#39;s brain"
+      assert html =~ "Running"
+      assert html =~ "Brad"
+      assert html =~ "Sign out"
+    end
+
+    test "no rename input on the chat page", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      refute html =~ ~s(name="brain[name]")
+      refute html =~ ~s(phx-submit="rename")
+    end
+
+    test "composer is a textarea wired to the ChatComposer hook", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      assert html =~ ~s(<textarea)
+      assert html =~ ~s(name="chat[content]")
+      assert html =~ ~s(phx-hook="ChatComposer")
+    end
+
+    test "my own messages render right-aligned; agent stays on the left",
+         %{conn: conn} do
+      user = user_fixture(name: "Brad")
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      {:ok, _} =
+        %{brain_id: brain.id, user_id: user.id, content: "from me"}
+        |> Message.user_changeset()
+        |> Repo.insert()
+
+      {:ok, _} =
+        %{brain_id: brain.id, content: "from the brain"}
+        |> Message.assistant_changeset()
+        |> Repo.insert()
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      # Self message: right-aligned <li>, plain text content (no avatar)
+      assert html =~ "justify-end"
+      assert html =~ "from me"
+      assert html =~ ~s(class="max-w-[80%] text-right")
+
+      # Agent message: left-aligned, has avatar
+      assert html =~ "justify-start"
+      assert html =~ "from the brain"
+      assert html =~ ~s(class="flex gap-3 max-w-[85%]")
+    end
+
+    test "other org members' messages render on the left (not mine)", %{conn: conn} do
+      me = user_fixture(name: "Me")
+      teammate = user_fixture(name: "Teammate")
+      org = org_fixture(creator: me)
+
+      # add teammate to org
+      {:ok, _} =
+        %{org_id: org.id, user_id: teammate.id, role: :member}
+        |> GStack.Orgs.Membership.changeset()
+        |> Repo.insert()
+
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      {:ok, _} =
+        %{brain_id: brain.id, user_id: teammate.id, content: "hi from teammate"}
+        |> Message.user_changeset()
+        |> Repo.insert()
+
+      {:ok, _view, html} = live(session_as(conn, me), ~p"/workspace/brains/#{brain.id}/chat")
+
+      # Teammate message is left-aligned with their name visible.
+      # Since right-aligned messages don't show the author name, the appearance
+      # of "Teammate" alongside the content is the proof it landed on the left.
+      assert html =~ "hi from teammate"
+      assert html =~ "Teammate"
+    end
   end
 
   describe "URL routing" do
