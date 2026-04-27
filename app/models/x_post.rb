@@ -45,6 +45,11 @@ class XPost < ApplicationRecord
   belongs_to :in_reply_to, class_name: "XPost", optional: true
 
   has_many :ingest_logs, dependent: :destroy
+  # Per-newsroom pipeline state lives on XPostIngestion (one row per
+  # subscribing newsroom). Legacy columns (content_bundle_id, post_id,
+  # processing_step, etc.) remain populated for the GL pipeline for
+  # back-compat with admin views during the Code C ProcessJob refactor.
+  has_many :ingestions, class_name: "XPostIngestion", dependent: :destroy
 
   validates :tweet_id, presence: true, uniqueness: true
   validates :author_username, presence: true

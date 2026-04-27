@@ -2828,6 +2828,27 @@ CREATE TABLE public.x_accounts (
     writer_id bigint
 );
 
+-- Name: x_post_ingestions; Type: TABLE
+
+CREATE TABLE public.x_post_ingestions (
+    bundle_created_at timestamp(6) without time zone,
+    can_retry boolean DEFAULT true NOT NULL,
+    content_bundle_id bigint,
+    content_source_id bigint,
+    created_at timestamp(6) without time zone NOT NULL,
+    degraded_details jsonb,
+    degraded_reason character varying,
+    id BIGSERIAL PRIMARY KEY,
+    newsroom_id bigint NOT NULL,
+    post_generated_at timestamp(6) without time zone,
+    post_id bigint,
+    processing_attempted_at timestamp(6) without time zone,
+    processing_error text,
+    processing_step character varying,
+    updated_at timestamp(6) without time zone NOT NULL,
+    x_post_id bigint NOT NULL
+);
+
 -- Name: x_posts; Type: TABLE
 
 CREATE TABLE public.x_posts (
@@ -5304,6 +5325,34 @@ CREATE UNIQUE INDEX index_x_accounts_on_username ON public.x_accounts USING btre
 
 CREATE INDEX index_x_accounts_on_writer_id ON public.x_accounts USING btree (writer_id);
 
+-- Name: index_x_post_ingestions_on_content_bundle_id; Type: INDEX
+
+CREATE INDEX index_x_post_ingestions_on_content_bundle_id ON public.x_post_ingestions USING btree (content_bundle_id);
+
+-- Name: index_x_post_ingestions_on_content_source_id; Type: INDEX
+
+CREATE INDEX index_x_post_ingestions_on_content_source_id ON public.x_post_ingestions USING btree (content_source_id);
+
+-- Name: index_x_post_ingestions_on_newsroom_id; Type: INDEX
+
+CREATE INDEX index_x_post_ingestions_on_newsroom_id ON public.x_post_ingestions USING btree (newsroom_id);
+
+-- Name: index_x_post_ingestions_on_post_id; Type: INDEX
+
+CREATE INDEX index_x_post_ingestions_on_post_id ON public.x_post_ingestions USING btree (post_id);
+
+-- Name: index_x_post_ingestions_on_processing_step; Type: INDEX
+
+CREATE INDEX index_x_post_ingestions_on_processing_step ON public.x_post_ingestions USING btree (processing_step);
+
+-- Name: index_x_post_ingestions_on_x_post_id; Type: INDEX
+
+CREATE INDEX index_x_post_ingestions_on_x_post_id ON public.x_post_ingestions USING btree (x_post_id);
+
+-- Name: index_x_post_ingestions_on_x_post_id_and_newsroom_id; Type: INDEX
+
+CREATE UNIQUE INDEX index_x_post_ingestions_on_x_post_id_and_newsroom_id ON public.x_post_ingestions USING btree (x_post_id, newsroom_id);
+
 -- Name: index_x_posts_on_author_username_and_tweeted_at; Type: INDEX
 
 CREATE INDEX index_x_posts_on_author_username_and_tweeted_at ON public.x_posts USING btree (author_username, tweeted_at);
@@ -5479,6 +5528,11 @@ ALTER TABLE ONLY public.device_sightings
 ALTER TABLE ONLY public.event_meeting_emails
     ADD CONSTRAINT fk_rails_0985c6f299 FOREIGN KEY (event_meeting_group_id) REFERENCES public.event_meeting_groups(id);
 
+-- Name: x_post_ingestions fk_rails_09aae8f87e; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.x_post_ingestions
+    ADD CONSTRAINT fk_rails_09aae8f87e FOREIGN KEY (content_source_id) REFERENCES public.content_sources(id);
+
 -- Name: user_emails fk_rails_09afe22b4d; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.user_emails
@@ -5523,6 +5577,11 @@ ALTER TABLE ONLY public.districts
 
 ALTER TABLE ONLY public.enrichment_runs
     ADD CONSTRAINT fk_rails_115e0b0356 FOREIGN KEY (election_id) REFERENCES public.elections(id);
+
+-- Name: x_post_ingestions fk_rails_11ee5a88c8; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.x_post_ingestions
+    ADD CONSTRAINT fk_rails_11ee5a88c8 FOREIGN KEY (post_id) REFERENCES public.posts(id);
 
 -- Name: article_ideas fk_rails_12a4f70ccd; Type: FK CONSTRAINT
 
@@ -5799,6 +5858,11 @@ ALTER TABLE ONLY public.article_views
 ALTER TABLE ONLY public.pending_tool_actions
     ADD CONSTRAINT fk_rails_42c4f1d7eb FOREIGN KEY (user_id) REFERENCES public.users(id);
 
+-- Name: x_post_ingestions fk_rails_45081760f2; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.x_post_ingestions
+    ADD CONSTRAINT fk_rails_45081760f2 FOREIGN KEY (x_post_id) REFERENCES public.x_posts(id);
+
 -- Name: bookmark_folder_notifiers fk_rails_4695a26732; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.bookmark_folder_notifiers
@@ -5813,6 +5877,11 @@ ALTER TABLE ONLY public.bundle_merge_groups
 
 ALTER TABLE ONLY public.follow_ups
     ADD CONSTRAINT fk_rails_47d5d3d390 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+-- Name: x_post_ingestions fk_rails_492019a790; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.x_post_ingestions
+    ADD CONSTRAINT fk_rails_492019a790 FOREIGN KEY (newsroom_id) REFERENCES public.newsrooms(id);
 
 -- Name: stories fk_rails_49d937119a; Type: FK CONSTRAINT
 
@@ -5923,6 +5992,11 @@ ALTER TABLE ONLY public.event_meeting_emails
 
 ALTER TABLE ONLY public.civic_alerts
     ADD CONSTRAINT fk_rails_5a1efe605c FOREIGN KEY (channel_id) REFERENCES public.channels(id);
+
+-- Name: x_post_ingestions fk_rails_5bbc25ffb0; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.x_post_ingestions
+    ADD CONSTRAINT fk_rails_5bbc25ffb0 FOREIGN KEY (content_bundle_id) REFERENCES public.content_bundles(id);
 
 -- Name: meeting_chat_messages fk_rails_5f3d4bae0b; Type: FK CONSTRAINT
 
@@ -7282,5 +7356,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260427140801')
 ,('20260427140802')
 ,('20260427140803')
+,('20260427140900')
+,('20260427140901')
 ;
 
