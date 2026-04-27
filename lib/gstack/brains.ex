@@ -145,15 +145,17 @@ defmodule GStack.Brains do
 
     log(brain, "Resolving adapter: #{adapter_kind}")
 
+    labels = build_labels(brain)
+
     with {:ok, machine} <- ensure_machine_record(brain, adapter_kind),
          {:ok, machine} <- mark_status(machine, :provisioning),
          _ <- broadcast_status(brain, :provisioning),
          _ <- log(brain, "Creating volume…"),
-         {:ok, %{id: volume_id}} <- adapter.create_volume(name),
+         {:ok, %{id: volume_id}} <- adapter.create_volume(name, labels: labels),
          _ <- log(brain, "Volume ready (#{volume_id})"),
          _ <- log(brain, "Starting machine…"),
          {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
-           adapter.create_machine(name, env: build_env(brain)),
+           adapter.create_machine(name, env: build_env(brain), labels: labels),
          _ <- log(brain, "Machine started (#{machine_external_id})"),
          {:ok, machine} <- store_external_id(machine, machine_external_id),
          {:ok, machine} <- mark_status(machine, :running, %{last_healthy_at: now()}),
@@ -346,6 +348,16 @@ defmodule GStack.Brains do
   end
 
   defp upsert_adapter_details(%Machine{}, :docker, _), do: :ok
+
+  # Labels every adapter-managed resource gets stamped with so we can
+  # find what we own (vs. unrelated containers/volumes) and which brain
+  # owns each one. See GStack.Infra.Adapters.Docker.@moduledoc.
+  defp build_labels(%Brain{id: id}) do
+    [
+      {"app", "gstack"},
+      {"gstack.brain_id", Integer.to_string(id)}
+    ]
+  end
 
   defp build_env(%Brain{} = brain) do
     base = [{"BRAIN_ID", Integer.to_string(brain.id)}]

@@ -187,4 +187,37 @@ defmodule GStack.BrainsTest do
       end)
     end
   end
+
+  describe "labels passed to the adapter" do
+    setup do
+      {:ok, agent} = GStack.Infra.Adapters.Stub.start_link()
+      {:ok, agent: agent}
+    end
+
+    test "provision/1 tags the volume + machine with app=gstack and gstack.brain_id",
+         %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GStack.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _machine} = Brains.provision(brain)
+      end)
+
+      calls = GStack.Infra.Adapters.Stub.calls(agent)
+
+      assert {:create_volume, _name, vol_opts} =
+               Enum.find(calls, &match?({:create_volume, _, _}, &1))
+
+      assert {:create_machine, _name, mach_opts} =
+               Enum.find(calls, &match?({:create_machine, _, _}, &1))
+
+      vol_labels = Keyword.get(vol_opts, :labels, [])
+      mach_labels = Keyword.get(mach_opts, :labels, [])
+
+      assert {"app", "gstack"} in vol_labels
+      assert {"gstack.brain_id", Integer.to_string(brain.id)} in vol_labels
+
+      assert {"app", "gstack"} in mach_labels
+      assert {"gstack.brain_id", Integer.to_string(brain.id)} in mach_labels
+    end
+  end
 end

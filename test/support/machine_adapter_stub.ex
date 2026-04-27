@@ -32,9 +32,9 @@ defmodule GStack.Infra.Adapters.Stub do
   end
 
   @impl true
-  def create_volume(name, _opts \\ []) do
+  def create_volume(name, opts \\ []) do
     id = "vol-" <> name
-    record({:create_volume, name})
+    record({:create_volume, name, opts})
     Agent.update(agent(), fn s -> put_in(s, [:volumes, id], %{name: name}) end)
     {:ok, %{id: id}}
   end

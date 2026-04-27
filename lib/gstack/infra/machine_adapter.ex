@@ -13,6 +13,16 @@ defmodule GStack.Infra.MachineAdapter do
   @type volume_id :: String.t()
   @type endpoint :: %{host: String.t(), port: non_neg_integer()}
 
+  @typedoc """
+  Free-form metadata applied to a created resource so we can later
+  identify what the mothership owns (vs. unrelated containers/volumes
+  on the same host) and which brain a given resource belongs to.
+
+  Adapters that don't have a native label concept may ignore this
+  option, but Docker and Fly both do.
+  """
+  @type labels :: [{String.t() | atom(), String.t() | atom()}]
+
   @callback create_volume(name :: name(), opts :: keyword()) ::
               {:ok, %{id: volume_id()}} | {:error, term()}
 

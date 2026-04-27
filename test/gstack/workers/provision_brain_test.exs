@@ -24,7 +24,7 @@ defmodule GStack.Workers.ProvisionBrainTest do
     assert machine.status == :running
 
     calls = Stub.calls(agent)
-    assert {:create_volume, _} = Enum.find(calls, &match?({:create_volume, _}, &1))
+    assert {:create_volume, _, _} = Enum.find(calls, &match?({:create_volume, _, _}, &1))
     assert {:create_machine, _, _} = Enum.find(calls, &match?({:create_machine, _, _}, &1))
   end
 

@@ -16,20 +16,48 @@ defmodule GStack.Infra.Adapters.DockerTest do
   end
 
   describe "create_volume/2" do
-    test "creates a named volume", %{agent: agent} do
-      queue(agent, [fn ["volume", "create", "gbrain-alice"] -> {:ok, "gbrain-alice\n"} end])
+    test "creates a named volume tagged with gstack.kind=volume", %{agent: agent} do
+      queue(agent, [
+        fn args ->
+          assert hd(args) == "volume"
+          assert "gbrain-alice" in args
+          assert "--label" in args
+          assert "gstack.kind=volume" in args
+          {:ok, "gbrain-alice\n"}
+        end
+      ])
+
       assert {:ok, %{id: "gbrain-alice"}} = Docker.create_volume("alice")
+    end
+
+    test "passes caller-supplied labels through to docker", %{agent: agent} do
+      queue(agent, [
+        fn args ->
+          assert "app=gstack" in args
+          assert "gstack.brain_id=42" in args
+          assert "gstack.kind=volume" in args
+          {:ok, "gbrain-alice\n"}
+        end
+      ])
+
+      assert {:ok, _} =
+               Docker.create_volume("alice",
+                 labels: [{"app", "gstack"}, {"gstack.brain_id", "42"}]
+               )
     end
   end
 
   describe "create_machine/2" do
-    test "runs a container with mounted volume and port publish", %{agent: agent} do
+    test "runs a container with mounted volume, port publish, and gstack.kind=machine label",
+         %{agent: agent} do
       queue(agent, [
         fn args ->
           assert "run" == hd(args)
           assert "--name" in args
           assert "gbrain-alice" in args
           assert "gbrain-runtime:dev" in args
+          assert "--label" in args
+          assert "gstack.kind=machine" in args
           {:ok, "abc123\n"}
         end
       ])
@@ -38,6 +66,22 @@ defmodule GStack.Infra.Adapters.DockerTest do
                Docker.create_machine("alice")
 
       assert port >= 18_000 and port < 19_000
+    end
+
+    test "passes caller-supplied labels through to docker", %{agent: agent} do
+      queue(agent, [
+        fn args ->
+          assert "app=gstack" in args
+          assert "gstack.brain_id=42" in args
+          assert "gstack.kind=machine" in args
+          {:ok, "abc123\n"}
+        end
+      ])
+
+      assert {:ok, _} =
+               Docker.create_machine("alice",
+                 labels: [{"app", "gstack"}, {"gstack.brain_id", "42"}]
+               )
     end
 
     test "is idempotent when container already exists", %{agent: agent} do

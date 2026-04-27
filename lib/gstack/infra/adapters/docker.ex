@@ -7,6 +7,17 @@ defmodule GStack.Infra.Adapters.Docker do
   * "Volume" = a docker named volume `gbrain-<name>`
   * Each brain gets a host port from a small range (18000-18999)
     derived from the name so restarts are stable.
+
+  Every container and volume is also tagged with Docker labels so the
+  mothership (and operators) can find resources it owns even if the
+  naming scheme drifts:
+
+      docker ps   -a --filter label=app=gstack
+      docker volume ls --filter label=app=gstack
+      docker rm -f $(docker ps -aq --filter label=app=gstack)
+
+  See `mix gstack.runtime.cleanup` for a script that diffs live Docker
+  state against the DB and surfaces orphans.
   """
 
   @behaviour GStack.Infra.MachineAdapter
@@ -22,10 +33,16 @@ defmodule GStack.Infra.Adapters.Docker do
   # ---------------------------------------------------------------------
 
   @impl true
-  def create_volume(name, _opts \\ []) do
+  def create_volume(name, opts \\ []) do
     volume = volume_name(name)
+    labels = Keyword.get(opts, :labels, []) ++ [{"gstack.kind", "volume"}]
 
-    with {:ok, _} <- cmd(["volume", "create", volume]) do
+    args =
+      ["volume", "create"] ++
+        label_flags(labels) ++
+        [volume]
+
+    with {:ok, _} <- cmd(args) do
       {:ok, %{id: volume}}
     end
   end
@@ -45,10 +62,12 @@ defmodule GStack.Infra.Adapters.Docker do
     host_port = host_port_for(name)
     volume = volume_name(name)
     env = Keyword.get(opts, :env, [])
+    labels = Keyword.get(opts, :labels, []) ++ [{"gstack.kind", "machine"}]
 
     args =
       ["run", "-d", "--name", container, "--restart", "unless-stopped"] ++
         Enum.flat_map(env, fn {k, v} -> ["-e", "#{k}=#{v}"] end) ++
+        label_flags(labels) ++
         ["-v", "#{volume}:/data", "-p", "#{host_port}:8787", image]
 
     case cmd(args) do
@@ -139,6 +158,12 @@ defmodule GStack.Infra.Adapters.Docker do
   # ---------------------------------------------------------------------
   # Internals
   # ---------------------------------------------------------------------
+
+  # `docker run` and `docker volume create` accept any number of
+  # `--label key=value` pairs. Atom keys/values are coerced to strings.
+  defp label_flags(labels) do
+    Enum.flat_map(labels, fn {k, v} -> ["--label", "#{k}=#{v}"] end)
+  end
 
   defp parse_status("running"), do: :started
   defp parse_status("exited"), do: :stopped

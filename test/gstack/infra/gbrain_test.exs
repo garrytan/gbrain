@@ -25,7 +25,7 @@ defmodule GStack.Infra.GBrainTest do
                } = result
 
         calls = Stub.calls(agent)
-        assert Enum.any?(calls, &match?({:create_volume, "alice"}, &1))
+        assert Enum.any?(calls, &match?({:create_volume, "alice", _}, &1))
         assert Enum.any?(calls, &match?({:create_machine, "alice", _}, &1))
         assert Enum.any?(calls, &match?({:exec, _, ["gbrain", "doctor" | _]}, &1))
       end)
