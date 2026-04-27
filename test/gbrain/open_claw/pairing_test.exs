@@ -1,0 +1,201 @@
+defmodule GBrain.OpenClaw.PairingTest do
+  use GBrain.DataCase, async: true
+
+  alias GBrain.OpenClaw.Pairing
+  alias GBrain.OpenClaw.Credential
+  alias GBrain.Brains
+  alias GBrain.Brains.Machine
+
+  import GBrain.TestHelpers
+
+  setup do
+    {:ok, agent} = GBrain.Infra.Adapters.Stub.start_link()
+    brain = brain_fixture(org_fixture())
+
+    GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+      {:ok, _} = Brains.provision(brain)
+    end)
+
+    machine = Brains.current_machine(brain)
+    cred = GBrain.Repo.get_by(Credential, brain_id: brain.id)
+    {:ok, brain: brain, machine: machine, cred: cred, agent: agent}
+  end
+
+  describe "ensure_paired/2" do
+    test "returns :ok immediately when ws_caller succeeds first try (already paired)",
+         %{brain: brain} do
+      ws_caller =
+        record_calls(fn _url, _token ->
+          {:ok, %{"ok" => true}}
+        end)
+
+      assert :ok =
+               Pairing.ensure_paired(brain,
+                 ws_caller: ws_caller,
+                 approver: fn _, _, _ -> raise "should not approve" end,
+                 sleep: fn _ -> :ok end,
+                 readiness: fn _ -> :ok end
+               )
+
+      assert length(recorded_calls(ws_caller)) == 1
+    end
+
+    test "approves the pending pairing then retries on NOT_PAIRED", %{brain: brain} do
+      ws_results =
+        :counters.new(1, [:atomics])
+
+      ws_caller = fn _url, _token ->
+        case :counters.add(ws_results, 1, 1) do
+          _ ->
+            n = :counters.get(ws_results, 1)
+
+            if n == 1 do
+              {:error,
+               {:rpc_error,
+                %{
+                  "code" => "NOT_PAIRED",
+                  "details" => %{"requestId" => "req-abc"},
+                  "message" => "pairing required"
+                }}}
+            else
+              {:ok, %{"ok" => true}}
+            end
+        end
+      end
+
+      approver = record_calls(fn _machine, _token, _req_id -> :ok end)
+
+      assert :ok =
+               Pairing.ensure_paired(brain,
+                 ws_caller: ws_caller,
+                 approver: approver,
+                 sleep: fn _ -> :ok end,
+                 readiness: fn _ -> :ok end
+               )
+
+      assert [{[_machine, _token, "req-abc"], :ok}] = recorded_calls(approver)
+    end
+
+    test "returns {:error, :pairing_timeout} when deadline passes without success",
+         %{brain: brain} do
+      ws_caller = fn _url, _token -> {:error, :econnrefused} end
+
+      # `readiness :ok` clears the gate so we hit the actual loop;
+      # `timeout_ms: 5` makes the loop's deadline expire after the
+      # first ws_caller call. With sleep stubbed out the test is fast.
+      assert {:error, :pairing_timeout} =
+               Pairing.ensure_paired(brain,
+                 ws_caller: ws_caller,
+                 approver: fn _, _, _ -> raise "should not approve" end,
+                 sleep: fn _ -> :ok end,
+                 readiness: fn _ -> :ok end,
+                 timeout_ms: 5
+               )
+    end
+
+    test "returns {:error, :gateway_readiness_timeout} if gateway never reports ready",
+         %{brain: brain} do
+      assert {:error, :gateway_readiness_timeout} =
+               Pairing.ensure_paired(brain,
+                 ws_caller: fn _, _ -> raise "should not call ws" end,
+                 approver: fn _, _, _ -> raise "should not approve" end,
+                 sleep: fn _ -> :ok end,
+                 readiness: fn _ -> :not_ready end,
+                 timeout_ms: 5
+               )
+    end
+
+    test "surfaces approve failure as {:error, {:approve_failed, _}}",
+         %{brain: brain} do
+      ws_caller = fn _url, _token ->
+        {:error,
+         {:rpc_error,
+          %{"code" => "NOT_PAIRED", "details" => %{"requestId" => "req-xyz"}, "message" => "x"}}}
+      end
+
+      approver = fn _machine, _token, _req_id -> {:error, :exec_failed} end
+
+      assert {:error, {:approve_failed, :exec_failed}} =
+               Pairing.ensure_paired(brain,
+                 ws_caller: ws_caller,
+                 approver: approver,
+                 sleep: fn _ -> :ok end,
+                 readiness: fn _ -> :ok end
+               )
+    end
+
+    test "stops retrying on a non-NOT_PAIRED rpc_error (won't resolve by sleeping)",
+         %{brain: brain} do
+      err = {:rpc_error, %{"code" => "AUTH_TOKEN_MISMATCH", "message" => "bad token"}}
+      ws_caller = fn _url, _token -> {:error, err} end
+
+      assert {:error, ^err} =
+               Pairing.ensure_paired(brain,
+                 ws_caller: ws_caller,
+                 approver: fn _, _, _ -> raise "should not approve" end,
+                 sleep: fn _ -> :ok end,
+                 readiness: fn _ -> :ok end
+               )
+    end
+
+    test "returns {:error, :no_machine} when brain has no machine row" do
+      brain = brain_fixture(org_fixture())
+      assert {:error, :no_machine} = Pairing.ensure_paired(brain)
+    end
+
+    test "returns {:error, :no_endpoint_url} when machine wasn't given an endpoint",
+         %{brain: brain, machine: machine} do
+      {:ok, _} =
+        machine
+        |> Machine.endpoint_url_changeset(nil)
+        |> GBrain.Repo.update()
+
+      assert {:error, :no_endpoint_url} = Pairing.ensure_paired(brain)
+    end
+  end
+
+  # ── recording helper ─────────────────────────────────────────────
+
+  defp record_calls(fun) do
+    pid = self()
+    ref = make_ref()
+
+    wrapped = fn args, result ->
+      send(pid, {ref, args, result})
+      result
+    end
+
+    case :erlang.fun_info(fun, :arity) do
+      {:arity, 2} ->
+        f = fn a, b ->
+          result = fun.(a, b)
+          wrapped.([a, b], result)
+        end
+
+        Process.put({:record_ref, f}, ref)
+        f
+
+      {:arity, 3} ->
+        f = fn a, b, c ->
+          result = fun.(a, b, c)
+          wrapped.([a, b, c], result)
+        end
+
+        Process.put({:record_ref, f}, ref)
+        f
+    end
+  end
+
+  defp recorded_calls(fun) do
+    ref = Process.get({:record_ref, fun})
+    do_drain(ref, [])
+  end
+
+  defp do_drain(ref, acc) do
+    receive do
+      {^ref, args, result} -> do_drain(ref, [{args, result} | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+end

@@ -5,8 +5,7 @@ config :gbrain, GBrain.Vault,
   ciphers: [
     default: {
       Cloak.Ciphers.AES.GCM,
-      tag: "AES.GCM.V1",
-      key: :crypto.strong_rand_bytes(32)
+      tag: "AES.GCM.V1", key: :crypto.strong_rand_bytes(32)
     }
   ]
 
@@ -16,6 +15,10 @@ config :gbrain, :google_module, GBrainTest.OAuth.GoogleStub
 config :gbrain, :gbrain_health_check, fn _ -> true end
 config :gbrain, :gbrain_sleep, fn _ -> :ok end
 config :gbrain, :provision_sleep, fn _ -> :ok end
+# The Stub machine adapter doesn't run a real openclaw gateway —
+# substitute a no-op pairing so provision/recreate tests don't hang
+# waiting for a WS connection that's never coming.
+config :gbrain, :openclaw_pairing_module, GBrain.OpenClaw.Pairing.Stub
 
 # Configure your database
 #

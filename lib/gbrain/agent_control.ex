@@ -41,4 +41,27 @@ defmodule GBrain.AgentControl do
   def credentials_for(%Brain{agent: :openclaw, id: brain_id}) do
     Repo.get_by(OpenClawCredential, brain_id: brain_id)
   end
+
+  @doc """
+  Drive the brain's first-connect pairing in-band so that by the time
+  this returns, mothership-side code can talk to the agent without any
+  manual approval step. Idempotent — already-paired brains take a
+  single round-trip and return :ok.
+
+  Different agents may need different bootstrap dances; this is the
+  one function that hides that. For openclaw it's the WS handshake +
+  approve loop in `GBrain.OpenClaw.Pairing`.
+
+  The implementation module is pluggable per-agent via app config —
+  test config overrides openclaw to a no-op so the test suite doesn't
+  open real WS connections to the Stub adapter (there's nothing
+  listening). Production-like envs use the real `OpenClaw.Pairing`.
+  """
+  @spec ensure_paired(Brain.t(), keyword()) :: :ok | {:error, term()}
+  def ensure_paired(%Brain{agent: :openclaw} = brain, opts \\ []) do
+    pairing_module(:openclaw).ensure_paired(brain, opts)
+  end
+
+  defp pairing_module(:openclaw),
+    do: Application.get_env(:gbrain, :openclaw_pairing_module, GBrain.OpenClaw.Pairing)
 end

@@ -1,0 +1,209 @@
+defmodule GBrain.OpenClaw.Pairing do
+  @moduledoc """
+  In-band pairing for the mothership ↔ openclaw gateway WS channel.
+
+  Openclaw's protocol requires every operator-role connect to declare
+  a device identity (Ed25519 public key + signed challenge nonce).
+  First connect from a new device.id is held in a pending queue and
+  needs operator approval. The mothership has a stable identity (one
+  keypair across all brains, persisted to disk), so each brain pairs
+  with the mothership exactly once at provision time.
+
+  This module is what makes that one-time approval automatic: after
+  the runtime container boots, mothership tries to connect; if the
+  brain says `PAIRING_REQUIRED`, mothership runs
+  `device.pair.approve <requestId>` *inside the container* via
+  `MachineAdapter.exec` (using the same shared-secret token that
+  authorizes the gateway in the first place — it grants admin
+  authority by construction). Then it retries the connection. Done.
+
+  By the time `Brains.provision/1` returns, the brain is reachable
+  from mothership-side code with no further setup steps.
+  """
+
+  require Logger
+
+  alias GBrain.Brains
+  alias GBrain.Brains.{Brain, Machine}
+  alias GBrain.Infra.MachineAdapter
+  alias GBrain.OpenClaw.{Credential, WSClient}
+
+  @default_timeout_ms 90_000
+  @poll_interval_ms 2_000
+  @approve_settle_ms 500
+  @readiness_poll_interval_ms 1_500
+
+  @doc """
+  Loop until the brain accepts a paired WS connection from this
+  mothership, or the timeout expires.
+
+  Idempotent: a brain that's already paired (probe call returns OK on
+  first try) takes a single round-trip and returns immediately. A
+  fresh brain takes an approve + reconnect, typically <2s after the
+  gateway is up.
+
+  Returns `:ok` once a `health` call succeeds, or `{:error, reason}`.
+
+  ## Test injection
+
+  `opts` accepts `:ws_caller`, `:approver`, and `:sleep` overrides for
+  unit-testing the loop branches without a real gateway. The defaults
+  call into `WSClient`, `MachineAdapter`, and `Process.sleep/1`.
+  """
+  @spec ensure_paired(Brain.t(), keyword()) :: :ok | {:error, term()}
+  def ensure_paired(%Brain{} = brain, opts \\ []) do
+    timeout_ms = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
+    deadline = monotonic_ms() + timeout_ms
+
+    ws_caller = Keyword.get(opts, :ws_caller, &default_ws_call/2)
+    approver = Keyword.get(opts, :approver, &default_approve/3)
+    readiness = Keyword.get(opts, :readiness, &default_readiness/1)
+    sleep = Keyword.get(opts, :sleep, &Process.sleep/1)
+
+    with {:ok, %Machine{} = machine} <- fetch_machine(brain),
+         {:ok, endpoint_url} <- fetch_endpoint_url(machine),
+         {:ok, %Credential{auth_token: token}} <- fetch_credential(brain),
+         :ok <- wait_for_gateway_ready(brain, machine, deadline, readiness, sleep) do
+      loop(brain, machine, endpoint_url, token, deadline,
+        ws_caller: ws_caller,
+        approver: approver,
+        sleep: sleep
+      )
+    end
+  end
+
+  # ── readiness gate ────────────────────────────────────────────────
+  #
+  # The openclaw gateway has an awkward warmup window: it logs "ready"
+  # ~7s after container start, but its WS connect.challenge handler
+  # isn't actually wired up until plugins finish registering — which
+  # can be another 20-30s after the "ready" event. WS connects during
+  # that window time out server-side on the handshake (we've seen
+  # `[ws] handshake timeout` in the gateway log) which burns our
+  # client-side budget fast (each failed handshake costs ~10s).
+  #
+  # Solve cheaply with a docker-exec-based health probe: the
+  # in-container CLI talks to the local gateway via loopback + the
+  # same auth.token that's in the config. When `openclaw gateway
+  # health` returns OK, the WS surface is ready too. Polls cost
+  # ~100-300ms each — way less than a failed WS handshake.
+
+  defp wait_for_gateway_ready(brain, machine, deadline, readiness, sleep) do
+    cond do
+      monotonic_ms() > deadline ->
+        {:error, :gateway_readiness_timeout}
+
+      readiness.(machine) == :ok ->
+        Brains.log(brain, "[pair] gateway ready")
+        :ok
+
+      true ->
+        sleep.(@readiness_poll_interval_ms)
+        wait_for_gateway_ready(brain, machine, deadline, readiness, sleep)
+    end
+  end
+
+  defp default_readiness(%Machine{external_id: external_id}) when is_binary(external_id) do
+    case MachineAdapter.adapter().exec(external_id, ["openclaw", "gateway", "health"]) do
+      {:ok, output} ->
+        if String.contains?(String.downcase(output), "ok"), do: :ok, else: :not_ready
+
+      {:error, _} ->
+        :not_ready
+    end
+  end
+
+  defp default_readiness(_), do: :not_ready
+
+  # ── loop ──────────────────────────────────────────────────────────
+
+  defp loop(%Brain{} = brain, %Machine{} = machine, url, token, deadline, deps) do
+    cond do
+      monotonic_ms() > deadline ->
+        {:error, :pairing_timeout}
+
+      true ->
+        case deps[:ws_caller].(url, token) do
+          {:ok, _payload} ->
+            Brains.log(brain, "[pair] mothership paired with brain")
+            :ok
+
+          {:error,
+           {:rpc_error, %{"code" => "NOT_PAIRED", "details" => %{"requestId" => request_id}}}}
+          when is_binary(request_id) ->
+            Brains.log(brain, "[pair] approving pairing request #{request_id}")
+
+            case deps[:approver].(machine, token, request_id) do
+              :ok ->
+                # Small settle so the gateway commits the approval before
+                # we reconnect. Without this we sometimes still see
+                # NOT_PAIRED on the immediate next connect.
+                deps[:sleep].(@approve_settle_ms)
+                loop(brain, machine, url, token, deadline, deps)
+
+              {:error, reason} ->
+                Brains.log(brain, "[pair] approve failed: #{inspect(reason)}")
+                {:error, {:approve_failed, reason}}
+            end
+
+          {:error, {:rpc_error, _} = err} ->
+            # A schema/scope error that won't resolve by retrying.
+            Brains.log(brain, "[pair] RPC error: #{inspect(err)}")
+            {:error, err}
+
+          {:error, _transient} ->
+            # Connection refused / timeout / gun errors during gateway
+            # warmup. Sleep + retry until deadline.
+            deps[:sleep].(@poll_interval_ms)
+            loop(brain, machine, url, token, deadline, deps)
+        end
+    end
+  end
+
+  # ── default deps ──────────────────────────────────────────────────
+
+  defp default_ws_call(url, token), do: WSClient.call(url, token, "health", %{})
+
+  defp default_approve(%Machine{external_id: external_id}, token, request_id)
+       when is_binary(external_id) and is_binary(token) do
+    cmd = [
+      "openclaw",
+      "gateway",
+      "call",
+      "--token",
+      token,
+      "--json",
+      "--params",
+      Jason.encode!(%{requestId: request_id}),
+      "device.pair.approve"
+    ]
+
+    case MachineAdapter.adapter().exec(external_id, cmd) do
+      {:ok, _output} -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
+  # ── lookups ──────────────────────────────────────────────────────
+
+  defp fetch_machine(%Brain{} = brain) do
+    case Brains.current_machine(brain) do
+      %Machine{} = machine -> {:ok, machine}
+      nil -> {:error, :no_machine}
+    end
+  end
+
+  defp fetch_endpoint_url(%Machine{endpoint_url: url}) when is_binary(url) and url != "",
+    do: {:ok, url}
+
+  defp fetch_endpoint_url(%Machine{}), do: {:error, :no_endpoint_url}
+
+  defp fetch_credential(%Brain{id: brain_id}) do
+    case GBrain.Repo.get_by(Credential, brain_id: brain_id) do
+      %Credential{} = cred -> {:ok, cred}
+      nil -> {:error, :no_credential}
+    end
+  end
+
+  defp monotonic_ms, do: System.monotonic_time(:millisecond)
+end

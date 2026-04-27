@@ -171,7 +171,9 @@ defmodule GBrain.Brains do
              machine_external_id: machine_external_id,
              volume_id: volume_id,
              endpoint: endpoint
-           }) do
+           }),
+         _ <- log(brain, "Pairing mothership with agent…"),
+         :ok <- GBrain.AgentControl.ensure_paired(brain) do
       log(brain, "Brain is running")
       _ = GBrain.Brains.LogStreamer.start(brain)
       {:ok, machine}
@@ -314,7 +316,9 @@ defmodule GBrain.Brains do
              machine_external_id: new_external_id,
              volume_id: volume_id,
              endpoint: endpoint
-           }) do
+           }),
+         _ <- log(brain, "[upgrade] re-establishing mothership pairing…"),
+         :ok <- GBrain.AgentControl.ensure_paired(brain) do
       log(brain, "[upgrade] running on current image")
       _ = GBrain.Brains.LogStreamer.start(brain)
       {:ok, machine}
