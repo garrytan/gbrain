@@ -1,14 +1,28 @@
 class Admin::XPostsController < Admin::BaseController
-  def index
-    x_posts = XPost.includes(:content_source, :content_bundle, :post, :x_account)
-                   .order(tweeted_at: :desc)
+  # Admin is GL-only during the per-newsroom transition. We render each
+  # XPost's GL ingestion row's pipeline state, not the legacy XPost
+  # processing_step columns (which ProcessJob no longer writes to).
+  before_action :set_admin_newsroom
 
-    # Filter by processing_step
+  def index
+    # Eager-load the GL ingestion + the bundle/post via that ingestion.
+    x_posts = XPost
+      .joins("LEFT JOIN x_post_ingestions admin_ingestion " \
+             "ON admin_ingestion.x_post_id = x_posts.id " \
+             "AND admin_ingestion.newsroom_id = #{@admin_newsroom.id}")
+      .includes(:content_source, :x_account, ingestions: [:content_bundle, :post])
+      .select("x_posts.*, admin_ingestion.processing_step AS admin_step, " \
+              "admin_ingestion.post_id AS admin_post_id, " \
+              "admin_ingestion.content_bundle_id AS admin_bundle_id")
+      .order(tweeted_at: :desc)
+
+    # Filter by processing_step (reads the GL ingestion row).
     if params[:step].present?
-      x_posts = x_posts.where(processing_step: params[:step])
+      x_posts = x_posts.where("admin_ingestion.processing_step = ?", params[:step])
     end
 
-    # Filter by worthy status
+    # Filter by worthy status (XPost.garrylist_worthy is the classifier
+    # signal — kept on XPost because it's pre-pipeline and newsroom-agnostic).
     if params[:worthy].present?
       case params[:worthy]
       when "true" then x_posts = x_posts.worthy
@@ -17,9 +31,13 @@ class Admin::XPostsController < Admin::BaseController
       end
     end
 
-    # Filter by has_post
+    # Filter by has_post (reads the GL ingestion's post_id).
     if params[:has_post].present?
-      x_posts = params[:has_post] == "true" ? x_posts.where.not(post_id: nil) : x_posts.where(post_id: nil)
+      x_posts = if params[:has_post] == "true"
+        x_posts.where.not("admin_ingestion.post_id" => nil)
+      else
+        x_posts.where("admin_ingestion.post_id" => nil)
+      end
     end
 
     # Filter by tweet type (check both FK columns and raw_api_response JSON)
@@ -38,29 +56,35 @@ class Admin::XPostsController < Admin::BaseController
 
     @pagy, @x_posts = pagy(x_posts, limit: 30)
 
-    # Stats for sidebar
-    @step_counts = XPost.group(:processing_step).count
+    # Stats for sidebar — count by GL ingestion's processing_step.
+    @step_counts = XPostIngestion
+      .where(newsroom_id: @admin_newsroom.id)
+      .group(:processing_step)
+      .count
   end
 
   def show
-    @x_post = XPost.includes(:content_source, :content_bundle, :post, :x_account).find(params[:id])
+    @x_post = XPost.includes(:content_source, :x_account).find(params[:id])
     @logs = IngestLog.where(x_post: @x_post).order(:created_at).limit(100)
-    @bundle = @x_post.content_bundle
+    @ingestion = @x_post.ingestions.find_or_initialize_by(newsroom: @admin_newsroom)
+    @bundle = @ingestion.content_bundle
     @source = @x_post.content_source
     @media = @source&.content_media || []
-    @post = @x_post.post
+    @post = @ingestion.post
   end
 
   def reprocess
     @x_post = XPost.find(params[:id])
-    @x_post.update!(processing_step: :pending, processing_error: nil, processing_attempted_at: nil)
-    ProcessJob.perform_later(@x_post.id, @x_post.conversation_id || @x_post.tweet_id)
+    ingestion = @x_post.ingestions.find_or_create_by!(newsroom: @admin_newsroom)
+    ingestion.update!(processing_step: :pending, processing_error: nil, processing_attempted_at: nil)
+    concurrency_key = "#{@admin_newsroom.id}:#{@x_post.conversation_id || @x_post.tweet_id}"
+    ProcessJob.perform_later(@x_post.id, concurrency_key, { newsroom_id: @admin_newsroom.id })
     redirect_back fallback_location: admin_x_post_path(@x_post), notice: "Reprocessing queued"
   end
 
   def resync
     @x_post = XPost.find(params[:id])
-    bundle = @x_post.content_bundle
+    bundle = @x_post.ingestions.find_by(newsroom: @admin_newsroom)&.content_bundle
 
     unless bundle
       redirect_back fallback_location: admin_x_posts_path, alert: "XPost has no bundle to resync"
@@ -73,7 +97,7 @@ class Admin::XPostsController < Admin::BaseController
 
   def reingest
     @x_post = XPost.find(params[:id])
-    post = @x_post.post
+    post = @x_post.ingestions.find_by(newsroom: @admin_newsroom)&.post
 
     unless post
       redirect_back fallback_location: admin_x_posts_path, alert: "XPost has no post to reingest"
@@ -87,7 +111,8 @@ class Admin::XPostsController < Admin::BaseController
   def force_ingest
     @x_post = XPost.find(params[:id])
 
-    # If it was marked not worthy, override to worthy
+    # If it was marked not worthy, override to worthy. garrylist_worthy
+    # is the classifier signal on XPost — pre-pipeline, newsroom-agnostic.
     if @x_post.garrylist_worthy == false
       @x_post.update!(
         garrylist_worthy: true,
@@ -95,19 +120,29 @@ class Admin::XPostsController < Admin::BaseController
       )
     end
 
-    # Reset to pending and clear errors
-    @x_post.update!(
+    # Reset the GL ingestion row to pending and clear errors.
+    ingestion = @x_post.ingestions.find_or_create_by!(newsroom: @admin_newsroom)
+    ingestion.update!(
       processing_step: :pending,
       processing_error: nil,
       processing_attempted_at: Time.current
     )
 
-    # Queue for processing WITH force=true to bypass author check
-    # This allows admin to process any tweet, not just Garry's
-    concurrency_key = @x_post.conversation_id || @x_post.tweet_id
-    ProcessJob.perform_later(@x_post.id, concurrency_key, { verbose: true, force: true })
+    # Queue for processing WITH force=true to bypass author check.
+    # This allows admin to process any tweet, not just Garry's.
+    concurrency_key = "#{@admin_newsroom.id}:#{@x_post.conversation_id || @x_post.tweet_id}"
+    ProcessJob.perform_later(
+      @x_post.id, concurrency_key,
+      { verbose: true, force: true, newsroom_id: @admin_newsroom.id }
+    )
 
     redirect_back fallback_location: admin_x_posts_path,
       notice: "ProcessJob queued for XPost ##{@x_post.id} (force=true)"
+  end
+
+  private
+
+  def set_admin_newsroom
+    @admin_newsroom = Newsroom.default
   end
 end

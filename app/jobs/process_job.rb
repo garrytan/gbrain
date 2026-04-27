@@ -114,10 +114,10 @@ class ProcessJob < ApplicationJob
       with_timing("Step 5: Generate post") { step_5_generate }
     end
 
-    ilog "ProcessJob complete", metadata: { final_step: @xpost.processing_step }
+    ilog "ProcessJob complete", metadata: { final_step: @ingestion.processing_step }
 
     # Mark run as complete
-    complete_processing_run!(final_step: @xpost.processing_step)
+    complete_processing_run!(final_step: @ingestion.processing_step)
 
   rescue JobTimeout => e
     # Overall timeout - graceful degradation
@@ -128,8 +128,9 @@ class ProcessJob < ApplicationJob
     Sentry.capture_exception(e, extra: {
       xpost_id: @xpost&.id,
       tweet_id: @xpost&.tweet_id,
-      processing_step: @xpost&.processing_step,
-      bundle_id: @xpost&.content_bundle_id,
+      newsroom_id: @ingestion&.newsroom_id,
+      processing_step: @ingestion&.processing_step,
+      bundle_id: @ingestion&.content_bundle_id,
       job_id: job_id,
       attempt: executions
     })
@@ -139,24 +140,20 @@ class ProcessJob < ApplicationJob
          level: :error,
          metadata: { backtrace: e.backtrace.first(10) }
 
-    # Best-effort cleanup: update xpost and processing run. If the DB is down
-    # (the same failure that may have caused the original error), fall back to
-    # update_columns (skips validations) or swallow the error entirely.
+    # Best-effort cleanup. If the DB is down (the same failure that may have
+    # caused the original error), fall back to update_columns (skips
+    # validations) or swallow the error entirely.
     begin
-      update_pipeline_state!(
+      @ingestion&.update!(
         processing_step: :failed,
         processing_error: "#{e.class}: #{e.message}".truncate(1000),
         processing_attempted_at: Time.current
       )
     rescue => update_error
       begin
-        @xpost&.update_columns(
-          processing_step: "failed",
-          processing_error: "#{e.class}: #{e.message} (DB error during cleanup: #{update_error.class})".truncate(1000)
-        )
         @ingestion&.update_columns(
           processing_step: "failed",
-          processing_error: "#{e.class}: #{e.message}".truncate(1000)
+          processing_error: "#{e.class}: #{e.message} (DB error during cleanup: #{update_error.class})".truncate(1000)
         )
       rescue => columns_error
         Rails.logger.error "[ProcessJob] All cleanup paths failed for XPost##{@xpost&.id}: " \
@@ -191,9 +188,9 @@ class ProcessJob < ApplicationJob
   # rescue, Thread.kill, etc.). Pattern from GeneratePostFromBundleJob.
   # NOTE: Does NOT run on SIGKILL/OOM — StaleRunCleanupService handles those.
   def reset_stuck_post!
-    return unless @xpost&.content_bundle_id
+    return unless @ingestion&.content_bundle_id
 
-    post = Post.find_by(content_bundle_id: @xpost.content_bundle_id)
+    post = Post.find_by(content_bundle_id: @ingestion.content_bundle_id)
     return unless post
     return unless Post::STUCK_GENERATION_STATUSES.include?(post.generation_status)
     return if post.async_job_started_at.present? # admin job took over
@@ -216,7 +213,10 @@ class ProcessJob < ApplicationJob
   # STEP 1: INGEST (recursive via ThreadIngestionService)
   # ═══════════════════════════════════════════════════════════════════════════
   def step_1_ingest
-    return if @xpost.content_source_id.present?  # Already ingested
+    # Per-newsroom guard: skip only when THIS newsroom's pipeline already
+    # ingested. Two newsrooms subscribed to the same X account each get
+    # their own ingest pass.
+    return if @ingestion.content_source_id.present?
     return if should_stop?  # GracefulShutdown
 
     update_pipeline_state!(processing_step: :ingesting, processing_attempted_at: Time.current)
@@ -246,7 +246,7 @@ class ProcessJob < ApplicationJob
   # STEP 2: PARALLEL I/O (uses shared ParallelContentProcessor module)
   # ═══════════════════════════════════════════════════════════════════════════
   def step_2_parallel_io
-    bundle = @xpost.content_bundle
+    bundle = @ingestion.content_bundle
     return unless bundle
 
     update_pipeline_state!(processing_step: :parallel_io)
@@ -259,7 +259,7 @@ class ProcessJob < ApplicationJob
   # STEP 3: CHECK COMPLETENESS
   # ═══════════════════════════════════════════════════════════════════════════
   def step_3_check_complete
-    bundle = @xpost.content_bundle
+    bundle = @ingestion.content_bundle
     return unless bundle
     return if should_stop?  # GracefulShutdown
 
@@ -289,7 +289,7 @@ class ProcessJob < ApplicationJob
   # Non-fatal: if this fails, dedup falls back to source-overlap only.
   # ═══════════════════════════════════════════════════════════════════════════
   def step_3_25_generate_embedding
-    bundle = @xpost.content_bundle
+    bundle = @ingestion.content_bundle
     return unless bundle
     return if should_stop?
     return if @xpost.garrylist_worthy == false
@@ -310,7 +310,7 @@ class ProcessJob < ApplicationJob
   # On :flagged, pipeline continues normally (new bundle gets its own post).
   # ═══════════════════════════════════════════════════════════════════════════
   def step_3_5_dedup
-    bundle = @xpost.content_bundle
+    bundle = @ingestion.content_bundle
     return unless bundle
     return if should_stop?
 
@@ -331,9 +331,9 @@ class ProcessJob < ApplicationJob
   # STEP 4: EVALUATE WORTHINESS (skipped for corpus mode)
   # ═══════════════════════════════════════════════════════════════════════════
   def step_4_evaluate
-    bundle = @xpost.content_bundle
+    bundle = @ingestion.content_bundle
     return unless bundle
-    return if @xpost.step_merged?  # Dedup: bundle was merged
+    return if @ingestion.step_merged?  # Dedup: bundle was merged
     return if should_stop?  # GracefulShutdown
 
     # CORPUS MODE: Skip evaluation for pre-2026 tweets
@@ -366,9 +366,9 @@ class ProcessJob < ApplicationJob
   # The VideoGen pipeline reuses already-downloaded and transcribed media.
   # ═══════════════════════════════════════════════════════════════════════════
   def maybe_create_video_gen
-    bundle = @xpost.content_bundle
+    bundle = @ingestion.content_bundle
     return unless bundle
-    return if @xpost.step_merged?  # Dedup: bundle was merged
+    return if @ingestion.step_merged?  # Dedup: bundle was merged
     return unless FeatureFlag.enabled?(:auto_video_gen)
     return unless bundle.post_worthy?
     return unless @xpost.author_username == "garrytan"
@@ -415,9 +415,9 @@ class ProcessJob < ApplicationJob
   # that might deserve their own posts now that we have related content.
   # ═══════════════════════════════════════════════════════════════════════════
   def step_4_5_promote_related
-    bundle = @xpost.content_bundle
+    bundle = @ingestion.content_bundle
     return unless bundle
-    return if @xpost.step_merged?  # Dedup: bundle was merged
+    return if @ingestion.step_merged?  # Dedup: bundle was merged
     return unless bundle.post_worthy?
     return if should_stop?
 
@@ -452,16 +452,16 @@ class ProcessJob < ApplicationJob
   # IMPORTANT: Must always update processing_step to avoid limbo state
   # ═══════════════════════════════════════════════════════════════════════════
   def step_5_generate
-    bundle = @xpost.content_bundle
+    bundle = @ingestion.content_bundle
     return unless bundle
-    return if @xpost.step_merged?       # Dedup: bundle was merged
-    return if @xpost.step_corpus_only?  # Skip for corpus mode
-    return if @xpost.step_skipped?      # Skip for non-Garry
+    return if @ingestion.step_merged?       # Dedup: bundle was merged
+    return if @ingestion.step_corpus_only?  # Skip for corpus mode
+    return if @ingestion.step_skipped?      # Skip for non-Garry
     return if should_stop?              # GracefulShutdown
 
     # Handle not-worthy bundles - don't leave in limbo
     unless bundle.post_worthy?
-      update_pipeline_state!(processing_step: :not_worthy) unless @xpost.step_not_worthy?
+      update_pipeline_state!(processing_step: :not_worthy) unless @ingestion.step_not_worthy?
       return
     end
 
@@ -565,7 +565,7 @@ class ProcessJob < ApplicationJob
     timeout_processing_run!(final_step: @current_step.to_s)
 
     # If we have a bundle, try to generate anyway with whatever content we have
-    if @xpost.content_bundle.present?
+    if @ingestion.content_bundle.present?
       ilog "Attempting post generation with partial content"
       begin
         attempt_degraded_generation
@@ -586,9 +586,9 @@ class ProcessJob < ApplicationJob
   end
 
   def collect_degradation_details
-    return unless @xpost.content_bundle.present?
+    return unless @ingestion.content_bundle.present?
 
-    bundle = @xpost.content_bundle
+    bundle = @ingestion.content_bundle
     source_ids = bundle.content_sources.pluck(:id)
 
     # Collect failed/pending URLs
@@ -619,7 +619,7 @@ class ProcessJob < ApplicationJob
   end
 
   def attempt_degraded_generation
-    bundle = @xpost.content_bundle
+    bundle = @ingestion.content_bundle
 
     # Skip corpus mode
     if @xpost.tweeted_at.to_date < POST_GENERATION_CUTOFF
@@ -738,14 +738,13 @@ class ProcessJob < ApplicationJob
     Newsroom.default
   end
 
-  # Dual-write pipeline state: writes to XPost (legacy single-newsroom
-  # columns kept populated for admin-view back-compat) AND XPostIngestion
-  # (the new per-newsroom canonical row). Once admin views read from
-  # XPostIngestion exclusively (follow-up commit), the legacy XPost write
-  # goes away and this becomes a single update.
+  # Per-newsroom pipeline state writes go to XPostIngestion only. The legacy
+  # XPost columns (processing_step, content_bundle_id, content_source_id,
+  # post_id) are dead — they collapse to a single value per tweet but the
+  # pipeline now runs once per (xpost, newsroom). Admin views read from
+  # XPostIngestion (Newsroom.default-scoped during the GL-only-admin
+  # transition).
   def update_pipeline_state!(attrs)
-    @xpost.update!(attrs)
-
     ingestion_attrs = attrs.each_with_object({}) do |(key, value), out|
       case key
       when :content_bundle

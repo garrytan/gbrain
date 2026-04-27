@@ -105,43 +105,37 @@ class StaleRunCleanupService
     false
   end
 
-  # Phase 2: XPosts stuck at active processing steps for > 2 hours.
-  # These fell through all safety nets — the ProcessJob either crashed (OOM, deploy)
+  # Phase 2: per-newsroom pipeline rows stuck at active processing steps for > 2 hours.
+  # These fell through all safety nets — ProcessJob either crashed (OOM, deploy)
   # or the rescue block failed (DB connection lost during error handling).
   # Resetting to "failed" feeds into retry_failed_posts! on the next cycle.
   # Also repairs orphaned posts: if ProcessJob crashed after creating the post but
-  # before updating xpost.post_id, we find the post via the bundle and re-link it.
+  # before updating ingestion.post_id, we find the post via the bundle and re-link it.
   def recover_stuck_xposts!
-    stuck = XPost.where(processing_step: XPost::STUCK_PROCESSING_STEPS)
+    stuck_steps = XPost::STUCK_PROCESSING_STEPS
+    stuck = XPostIngestion
+      .where(processing_step: stuck_steps)
       .where("processing_attempted_at < ?", STUCK_GENERATING_THRESHOLD.ago)
+      .includes(:x_post)
 
     count = 0
-    stuck.find_each do |xpost|
-      # Find the linked Post — either via direct FK or via bundle (orphan repair)
-      post = if xpost.post_id.present?
-        Post.find_by(id: xpost.post_id)
-      elsif xpost.content_bundle_id.present?
-        ContentBundle.find_by(id: xpost.content_bundle_id)&.post
+    stuck.find_each do |ingestion|
+      xpost = ingestion.x_post
+      # Find the linked Post — direct FK or via bundle (orphan repair).
+      post = if ingestion.post_id.present?
+        Post.find_by(id: ingestion.post_id)
+      elsif ingestion.content_bundle_id.present?
+        ContentBundle.find_by(id: ingestion.content_bundle_id)&.post
       end
 
-      # Merge failure mark + linkage repair into single update
-      xpost_attrs = {
+      attrs = {
         processing_step: "failed",
-        processing_error: "Stuck in #{xpost.processing_step} — auto-recovered by StaleRunCleanupService"
+        processing_error: "Stuck in #{ingestion.processing_step} — auto-recovered by StaleRunCleanupService"
       }
-      xpost_attrs[:post_id] = post.id if post && xpost.post_id != post.id
-      xpost.update!(xpost_attrs)
+      attrs[:post_id] = post.id if post && ingestion.post_id != post.id
+      ingestion.update!(attrs)
 
-      # Mirror the recovery onto every XPostIngestion row that owns this
-      # XPost, so per-newsroom pipeline state stays aligned with the legacy
-      # XPost columns. Missing rows are tolerated (older XPosts pre-Schema D).
-      xpost.ingestions.where(processing_step: XPost::STUCK_PROCESSING_STEPS).find_each do |ingestion|
-        ingestion_attrs = xpost_attrs.dup
-        ingestion_attrs[:post_id] = post.id if post && ingestion.post_id != post.id
-        ingestion.update!(ingestion_attrs)
-      end
-
-      # Handle the linked post's state
+      # Handle the linked post's state.
       if post
         if Post::STUCK_GENERATION_STATUSES.include?(post.generation_status) && post.async_job_started_at.nil?
           post.update!(generation_status: "failed", async_job_type: nil)
@@ -151,11 +145,16 @@ class StaleRunCleanupService
       end
 
       Sentry.capture_message(
-        "StaleRunCleanupService recovered stuck XPost",
+        "StaleRunCleanupService recovered stuck XPostIngestion",
         level: :warning,
-        extra: { xpost_id: xpost.id, post_id: post&.id || xpost.post_id,
-                 repaired_linkage: post.present? && xpost.post_id_previously_was.nil?,
-                 processing_attempted_at: xpost.processing_attempted_at&.iso8601 }
+        extra: {
+          xpost_id: xpost.id,
+          newsroom_id: ingestion.newsroom_id,
+          ingestion_id: ingestion.id,
+          post_id: post&.id || ingestion.post_id,
+          repaired_linkage: post.present? && ingestion.post_id_previously_was.nil?,
+          processing_attempted_at: ingestion.processing_attempted_at&.iso8601
+        }
       )
       count += 1
     end
