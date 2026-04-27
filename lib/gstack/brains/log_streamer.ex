@@ -48,7 +48,18 @@ defmodule GStack.Brains.LogStreamer do
   def start(%Brain{id: id}), do: start(id)
 
   def start(brain_id) when is_integer(brain_id) do
-    case Registry.lookup(@registry, brain_id) do
+    # `Registry.lookup` raises ArgumentError if the named registry isn't
+    # running (e.g. a stale dev server booted before this child was
+    # added to the supervision tree). The streamer is best-effort live
+    # logs — never block provisioning on its absence.
+    existing =
+      try do
+        Registry.lookup(@registry, brain_id)
+      rescue
+        ArgumentError -> []
+      end
+
+    case existing do
       [{pid, _}] when is_pid(pid) ->
         {:ok, pid}
 
