@@ -33,9 +33,20 @@ defmodule Mix.Tasks.Gstack.Runtime.Build do
       docker ->
         Mix.shell().info("[gstack.runtime.build] building gbrain-runtime:dev …")
 
+        # Build context is the project root because the Dockerfile COPY's
+        # paths like `priv/recipes` and
+        # `docker/gbrain-runtime/email-collector/` — passing a subdir as
+        # context would put those out of reach.
         case System.cmd(
                docker,
-               ["build", "-t", "gbrain-runtime:dev", "docker/gbrain-runtime/"],
+               [
+                 "build",
+                 "-t",
+                 "gbrain-runtime:dev",
+                 "-f",
+                 "docker/gbrain-runtime/Dockerfile",
+                 "."
+               ],
                into: IO.stream(:stdio, :line),
                stderr_to_stdout: true
              ) do

@@ -45,6 +45,24 @@ openclaw config set agents.defaults.model anthropic/claude-sonnet-4-5 \
   || echo "[entrypoint] WARNING: openclaw config set agents.defaults.model failed" >&2
 openclaw config set gateway.mode local \
   || echo "[entrypoint] WARNING: openclaw config set gateway.mode failed" >&2
+
+# Disable mDNS broadcasting. Inside a Docker container the multicast
+# stack is restricted, and the gateway's bonjour watchdog has been
+# observed to crash the gateway in a tight loop ("service stuck in
+# announcing/probing" → exit 1 → supervisord respawn → ~30s cold
+# start). Hosted brains have no need to advertise themselves on a LAN
+# in any case.
+openclaw config set discovery.mdns.mode off \
+  || echo "[entrypoint] WARNING: openclaw config set discovery.mdns.mode failed" >&2
+
+# Trim the plugin set to just the agent runtime. The default load
+# pulls browser / device-pair / phone-control / talk-voice — none of
+# which are used by hosted chat. Skipping them shrinks cold-start
+# from ~30s to ~5s and removes a chunk of the gateway's crash surface.
+# Add plugins back to the allowlist when a feature actually needs one.
+openclaw config set plugins.allow '["acpx"]' --strict-json \
+  || echo "[entrypoint] WARNING: openclaw config set plugins.allow failed" >&2
+
 openclaw mcp set gbrain '{"command":"gbrain","args":["serve"]}' \
   || echo "[entrypoint] WARNING: openclaw mcp set gbrain failed" >&2
 
