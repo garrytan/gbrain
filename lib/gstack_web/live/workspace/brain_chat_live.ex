@@ -392,6 +392,8 @@ defmodule GStackWeb.Workspace.BrainChatLive do
   attr :msg, :map, required: true
   attr :brain, :map, required: true
 
+  defp message(%{msg: %{role: :system}} = assigns), do: system_message(assigns)
+
   defp message(assigns) do
     ~H"""
     <li class="flex gap-3">
@@ -407,6 +409,25 @@ defmodule GStackWeb.Workspace.BrainChatLive do
           <p class="mt-1 whitespace-pre-wrap break-words">{@msg.content}</p>
         <% end %>
       </div>
+    </li>
+    """
+  end
+
+  # Slack-style inline system line: centered, subtle, with thin dividers
+  # bracketing the text. Never an avatar — system messages aren't from
+  # anyone in particular, they're metadata about the chat itself.
+  attr :msg, :map, required: true
+  attr :brain, :map, required: true
+
+  defp system_message(assigns) do
+    ~H"""
+    <li class="flex items-center gap-3 text-xs text-base-content/50">
+      <span class="flex-1 h-px bg-base-content/10"></span>
+      <span class="px-2 italic max-w-[70%] text-center break-words">
+        {@msg.content}
+        <span class="ml-2 opacity-60 not-italic">{format_time(@msg.inserted_at)}</span>
+      </span>
+      <span class="flex-1 h-px bg-base-content/10"></span>
     </li>
     """
   end

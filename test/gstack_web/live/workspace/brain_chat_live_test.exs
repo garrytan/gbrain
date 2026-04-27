@@ -269,6 +269,30 @@ defmodule GStackWeb.Workspace.BrainChatLiveTest do
       assert html =~ ~s(phx-hook="ChatComposer")
     end
 
+    test "system messages render as inline metadata, not as a fake brain reply",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      {:ok, _} =
+        %{brain_id: brain.id, content: "Gateway closed unexpectedly"}
+        |> Message.system_changeset()
+        |> Repo.insert()
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      # Text shows up.
+      assert html =~ "Gateway closed unexpectedly"
+      # Italic inline-divider styling, not the avatar+name+content layout.
+      assert html =~ "italic"
+      # And it does NOT come with a chat-prose markdown block (that's
+      # what assistant replies use). System messages are pure text.
+      refute html =~
+               ~s(<div class="chat-prose mt-1 break-words">\n      <p>Gateway closed unexpectedly</p>)
+    end
+
     test "every message — mine, teammates', agent — is left-aligned with author + avatar",
          %{conn: conn} do
       me = user_fixture(name: "Me")

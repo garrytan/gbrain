@@ -65,6 +65,18 @@ defmodule GStack.OpenClawTest do
     end
   end
 
+  describe "system_message/2" do
+    test "inserts a :system message and broadcasts it on the brain topic" do
+      brain = brain_fixture(org_fixture())
+      :ok = GStack.Brains.subscribe(brain)
+
+      assert {:ok, %Message{role: :system, content: "Brain reset by Brad"}} =
+               OpenClaw.system_message(brain, "Brain reset by Brad")
+
+      assert_receive {:brain_event, :message, %Message{role: :system}}, 500
+    end
+  end
+
   describe "send_message/3" do
     test "rejects empty content" do
       user = user_fixture()

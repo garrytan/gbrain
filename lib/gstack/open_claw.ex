@@ -150,25 +150,44 @@ defmodule GStack.OpenClaw do
     |> Repo.insert()
   end
 
+  @doc """
+  Insert a Slack-style system message into the chat thread for a brain
+  and broadcast it. Use for chat-stream metadata: errors, lifecycle
+  events, "X joined", etc. — anything that is *not* the agent talking
+  but belongs visually inline with the conversation.
+  """
+  @spec system_message(Brain.t(), String.t()) :: {:ok, Message.t()} | {:error, term()}
+  def system_message(%Brain{} = brain, content) when is_binary(content) do
+    case %{brain_id: brain.id, content: content}
+         |> Message.system_changeset()
+         |> Repo.insert() do
+      {:ok, msg} ->
+        broadcast_message(brain, msg)
+        {:ok, msg}
+
+      err ->
+        err
+    end
+  end
+
   defp ask_assistant_async(%Brain{} = brain, prompt) do
     PendingRegistry.mark_pending(brain.id)
     broadcast_pending(brain, true)
 
     Task.Supervisor.start_child(GStack.ChatTaskSupervisor, fn ->
       try do
-        reply =
-          try do
-            case chat(brain, prompt) do
-              {:ok, output} -> output
-              {:error, reason} -> "(brain didn't reply: #{inspect(reason)})"
+        case safe_chat(brain, prompt) do
+          {:ok, reply} ->
+            case create_assistant_message(brain, reply) do
+              {:ok, msg} -> broadcast_message(brain, msg)
+              _ -> :ok
             end
-          rescue
-            e -> "(brain crashed: #{Exception.message(e)})"
-          end
 
-        case create_assistant_message(brain, reply) do
-          {:ok, msg} -> broadcast_message(brain, msg)
-          _ -> :ok
+          {:error, summary} ->
+            # The agent failed — render this as a system message so it's
+            # never confused for the brain talking. The UI shows it as
+            # subtle inline metadata, like Slack's "X left the channel."
+            _ = system_message(brain, summary)
         end
       after
         PendingRegistry.mark_done(brain.id)
@@ -176,6 +195,20 @@ defmodule GStack.OpenClaw do
       end
     end)
   end
+
+  # Wraps chat/3 so the spawned task gets a single tagged result and
+  # never has to think about exceptions in the adapter layer.
+  defp safe_chat(brain, prompt) do
+    case chat(brain, prompt) do
+      {:ok, output} -> {:ok, output}
+      {:error, reason} -> {:error, "Brain didn't reply: #{format_error(reason)}"}
+    end
+  rescue
+    e -> {:error, "Brain crashed: #{Exception.message(e)}"}
+  end
+
+  defp format_error(reason) when is_binary(reason), do: reason
+  defp format_error(reason), do: inspect(reason)
 
   @doc """
   Whether this brain currently has an outstanding assistant request.

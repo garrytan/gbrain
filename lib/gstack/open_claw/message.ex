@@ -6,6 +6,11 @@ defmodule GStack.OpenClaw.Message do
 
     role :user      — `user_id` set; that human sent this message
     role :assistant — `user_id` null; the agent's reply
+    role :system    — `user_id` null; chat-stream metadata (errors,
+                       lifecycle events, "X joined", etc.) — Slack-style
+                       inline system messages, owned by us not by the
+                       agent. Rendered distinctly so it never looks like
+                       the brain is talking.
 
   Terminology mirrors openclaw's (`user`/`assistant`); UI copy can
   still call it "the brain" — only the database speaks the agent's
@@ -17,7 +22,7 @@ defmodule GStack.OpenClaw.Message do
 
   @type t :: %__MODULE__{}
 
-  @roles ~w(user assistant)a
+  @roles ~w(user assistant system)a
 
   schema "openclaw_messages" do
     field :role, Ecto.Enum, values: @roles
@@ -47,6 +52,15 @@ defmodule GStack.OpenClaw.Message do
     |> put_change(:role, :assistant)
     |> validate_required([:brain_id, :content])
     |> validate_length(:content, min: 1, max: 64_000)
+    |> foreign_key_constraint(:brain_id)
+  end
+
+  def system_changeset(attrs) do
+    %__MODULE__{}
+    |> cast(attrs, [:brain_id, :content])
+    |> put_change(:role, :system)
+    |> validate_required([:brain_id, :content])
+    |> validate_length(:content, min: 1, max: 4_000)
     |> foreign_key_constraint(:brain_id)
   end
 end
