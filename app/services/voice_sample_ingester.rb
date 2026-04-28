@@ -142,7 +142,12 @@ class VoiceSampleIngester
   end
 
   def create_text_source(content, title)
+    # writing_sample ContentSources are user-scoped, not newsroom-scoped (the
+    # composite unique index excludes them). The newsroom_id column itself is
+    # still NOT NULL though, so we anchor them to GL by convention — same as
+    # voice_extraction bundles in #ensure_bundle!.
     ContentSource.create!(
+      newsroom: Newsroom.default,
       source_type: :writing_sample,
       source_url: "garrylist://writing-sample/#{SecureRandom.uuid}",
       raw_content: content,
