@@ -38,6 +38,10 @@ defmodule GBrain.Application do
       GBrain.OpenClaw.PendingRegistry,
       GBrain.RateLimit,
       {Oban, Application.fetch_env!(:gbrain, Oban)},
+      # CRDT-backed presence registry for brain agent liveness. Must
+      # start before the Endpoint so any early connect attempts have a
+      # tracker to register against.
+      GBrain.Brains.AgentPresence,
       GBrainWeb.Endpoint
     ]
 

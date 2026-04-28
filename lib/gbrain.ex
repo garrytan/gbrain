@@ -17,6 +17,7 @@ defmodule GBrain do
       Accounts,
       AgentControl,
       Brains,
+      Brains.AgentPresence,
       Brains.Brain,
       Channels,
       Content,

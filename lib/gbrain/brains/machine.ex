@@ -6,6 +6,12 @@ defmodule GBrain.Brains.Machine do
 
   @adapters ~w(docker fly)a
   @statuses ~w(pending provisioning running degraded stopped destroyed)a
+  # Observed-reality axis (separate from `status`, which is operator
+  # intent). `:ok` while the agent presence channel is healthy;
+  # `:degraded` when meta says `gateway_ok: false` despite the channel
+  # being up; `:unreachable` when presence shows `leave`; `:unknown`
+  # for never-seen rows. See `docs/plans/brain-health.md → Data model`.
+  @agent_statuses ~w(ok degraded unreachable unknown)a
 
   schema "machines" do
     field :adapter, Ecto.Enum, values: @adapters
@@ -18,6 +24,15 @@ defmodule GBrain.Brains.Machine do
     field :endpoint_url, :string
     field :last_healthy_at, :utc_datetime_usec
 
+    # Cached agent-health columns. Kept in sync by BrainAgentChannel on
+    # join + update_meta. The sidebar reads these on cold mount, before
+    # the first Phoenix.Presence diff lands. NULL until a brain has
+    # ever reported presence.
+    field :last_agent_at, :utc_datetime_usec
+    field :last_agent_status, Ecto.Enum, values: @agent_statuses
+    field :last_agent_latency_ms, :integer
+    field :consecutive_failures, :integer, default: 0
+
     belongs_to :brain, GBrain.Brains.Brain
     has_one :fly_detail, GBrain.Brains.MachineFlyDetail
 
@@ -26,6 +41,23 @@ defmodule GBrain.Brains.Machine do
 
   def adapters, do: @adapters
   def statuses, do: @statuses
+  def agent_statuses, do: @agent_statuses
+
+  @doc """
+  Updates the cached agent-health columns. Used by the channel on join
+  (status: :ok), on meta update (status derived from gateway_ok), and
+  on leave (status: :unreachable, latency: nil).
+  """
+  def agent_health_changeset(%__MODULE__{} = machine, attrs) do
+    machine
+    |> cast(attrs, [
+      :last_agent_at,
+      :last_agent_status,
+      :last_agent_latency_ms,
+      :consecutive_failures
+    ])
+    |> validate_inclusion(:last_agent_status, @agent_statuses)
+  end
 
   def create_changeset(attrs) do
     %__MODULE__{}

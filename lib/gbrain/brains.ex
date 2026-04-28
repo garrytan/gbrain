@@ -375,6 +375,48 @@ defmodule GBrain.Brains do
     end
   end
 
+  # ── Agent presence ──────────────────────────────────────────────
+
+  @doc """
+  Writes the cached agent-health columns for a brain. Called by
+  `BrainAgentChannel` on join, on meta updates, and on leave so the
+  sidebar can render a believable status before the first
+  Phoenix.Presence diff lands on a cold mount.
+
+  Silently no-ops if the brain has no machine row (e.g. the brain
+  was destroyed mid-disconnect). Logs but does not crash on
+  changeset errors — channel callbacks should not bring down a
+  brain's connection over a write hiccup.
+  """
+  @spec update_agent_health(integer(), map()) :: :ok
+  def update_agent_health(brain_id, attrs) when is_integer(brain_id) and is_map(attrs) do
+    case Repo.get_by(Machine, brain_id: brain_id) do
+      nil ->
+        :ok
+
+      %Machine{} = machine ->
+        attrs = Map.reject(attrs, fn {_k, v} -> is_nil(v) end)
+
+        machine
+        |> Machine.agent_health_changeset(attrs)
+        |> Repo.update()
+        |> case do
+          {:ok, _} ->
+            :ok
+
+          {:error, changeset} ->
+            require Logger
+
+            Logger.warning(
+              "[Brains.update_agent_health] could not write for brain=#{brain_id}: " <>
+                inspect(changeset.errors)
+            )
+
+            :ok
+        end
+    end
+  end
+
   # ── Agent calls ─────────────────────────────────────────────────
 
   @doc """
