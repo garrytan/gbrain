@@ -98,6 +98,29 @@ jobs:
             test-output.log
           retention-days: 7
 
+  packages:
+    name: packages (bun test)
+    runs-on: ubuntu-latest
+    # Hard gate. Each locally-authored npm-style package under packages/
+    # has its own bun test suite. A red package suite blocks the merge
+    # regardless of which file changed — the docs/packages.md rule.
+    # We always run all packages for now. When that gets slow, switch
+    # to per-package matrix jobs filtered by `paths:`.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: install + test every package
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for pkg in packages/*/; do
+            if [ -f "$pkg/package.json" ]; then
+              echo "::group::$pkg"
+              (cd "$pkg" && bun install --frozen-lockfile && bun test)
+              echo "::endgroup::"
+            fi
+          done
+
   secret-scan:
     name: secret scan
     runs-on: ubuntu-latest

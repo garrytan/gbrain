@@ -532,20 +532,56 @@ defmodule GBrain.Brains do
 
   # Env passed into the brain runtime container. Includes the per-brain
   # gateway auth token (Phase 2 control channel) so the entrypoint can
-  # stamp it into openclaw.json before supervisord starts the gateway.
+  # stamp it into openclaw.json before supervisord starts the gateway,
+  # plus the Host URL the openclaw-to-gbrain-host plugin uses to phone
+  # home for presence (see docs/plans/brain-health.md).
   defp build_env(%Brain{} = brain, auth_token) when is_binary(auth_token) do
     base = [
       {"BRAIN_ID", Integer.to_string(brain.id)},
-      {"GATEWAY_AUTH_TOKEN", auth_token}
+      {"GATEWAY_AUTH_TOKEN", auth_token},
+      {"GBRAIN_HOST_URL", gbrain_host_url()}
     ]
 
-    # Forward the mothership's Anthropic key so the in-container entrypoint
+    # Forward the GBrain Host's Anthropic key so the in-container entrypoint
     # can write openclaw's auth-profiles.json. Without this every chat fails
     # with "No API key found for provider anthropic".
     case System.get_env("ANTHROPIC_API_KEY") do
       key when is_binary(key) and key != "" -> base ++ [{"ANTHROPIC_API_KEY", key}]
       _ -> base
     end
+  end
+
+  # The WS URL of this Host that brain-side plugins (currently the
+  # openclaw-to-gbrain-host presence plugin) use to phone home. In dev
+  # we route through `host.docker.internal` so containers can reach
+  # the Phoenix server running on the host. In Fly we use the public
+  # WSS URL — brains land on the same Fly app's machines and connect
+  # over the public HTTPS endpoint, no 6PN required for the inbound
+  # direction (auth is the per-brain token).
+  defp gbrain_host_url do
+    Application.get_env(:gbrain, :gbrain_host_url) ||
+      default_gbrain_host_url()
+  end
+
+  defp default_gbrain_host_url do
+    config = Application.get_env(:gbrain, GBrainWeb.Endpoint, [])
+    url_cfg = Keyword.get(config, :url, [])
+    host = Keyword.get(url_cfg, :host, "localhost")
+    port = Keyword.get(url_cfg, :port) || Keyword.get(config, :http, [])[:port] || 4300
+    scheme = if Keyword.get(url_cfg, :scheme) == "https", do: "wss", else: "ws"
+
+    # Inside Docker, "localhost" resolves to the container itself.
+    # Rewrite to host.docker.internal so the brain can reach the Host
+    # running on the developer's machine. In prod the configured host
+    # is the public hostname and we leave it alone.
+    final_host =
+      case host do
+        "localhost" -> "host.docker.internal"
+        "127.0.0.1" -> "host.docker.internal"
+        other -> other
+      end
+
+    "#{scheme}://#{final_host}:#{port}"
   end
 
   # Mint or load the brain's openclaw gateway auth token. Idempotent: a

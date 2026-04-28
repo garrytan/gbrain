@@ -18,7 +18,7 @@ defmodule GBrain.Brains.AgentPresence do
 
   Every caller composes via `topic/1`. A peer file in the openclaw
   plugin source carries a matching helper so neither side embeds the
-  literal — see `packages/openclaw-mothership-link/src/topic.ts`.
+  literal — see `packages/openclaw-to-gbrain-host/src/topic.ts`.
 
   ## Future: machine/host presence
 

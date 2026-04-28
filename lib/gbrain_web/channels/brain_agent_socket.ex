@@ -3,7 +3,7 @@ defmodule GBrainWeb.BrainAgentSocket do
   Phoenix.Socket entry point for brain → mothership agent presence.
   Mounted at `/socket/brain-agent` (see `endpoint.ex`).
 
-  This is the inbound side of the openclaw mothership-link plugin.
+  This is the inbound side of the openclaw-to-gbrain-host plugin.
   Each brain's openclaw process opens one of these connections on
   startup and holds it open; while it's up, the brain is "present"
   per `Phoenix.Presence` (see `GBrain.Brains.AgentPresence`).

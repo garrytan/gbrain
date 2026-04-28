@@ -118,25 +118,25 @@ Openclaw exposes a real plugin SDK (`openclaw/plugin-sdk/*`). We ship a small na
 
 **Why a plugin, not a sidecar:** the plugin runs *inside* the openclaw gateway process. Plugin alive ⇔ gateway alive ⇔ agent capable of being responsive. End-to-end signal — the channel-zombie case (transport up, agent hung) is impossible at the plugin layer. A separate sidecar process couldn't make the same guarantee.
 
-**Layout.** Treated as a monorepo package — same anatomy as something we'd publish to npm, just kept local under `packages/`. Package name in `package.json` is `@gbrain/openclaw-mothership-link` (publishable identity matches local path). The `openclaw-` prefix follows openclaw's bundled-plugin naming (`acpx`, `voice-call`, etc.) — no `-plugin-` infix.
+**Layout.** Treated as a monorepo package — same anatomy as something we'd publish to npm, just kept local under `packages/`. Package name in `package.json` is `@gbrain/openclaw-to-gbrain-host` (publishable identity matches local path). The `openclaw-` prefix follows openclaw's bundled-plugin naming (`acpx`, `voice-call`, etc.) — no `-plugin-` infix.
 
 ```
-packages/openclaw-mothership-link/
+packages/openclaw-to-gbrain-host/
   src/
     index.ts             plugin entry — definePluginEntry
     channel.ts           wraps `phoenix` npm Channel client + reconnect
     heartbeat.ts         30s tick; reads `openclaw gateway health`; emits update_meta
     topic.ts             topic(brainId) helper — mirrors GBrain.Brains.AgentPresence.topic/1
   test/                  bun test — see "Tests for the package" section
-  package.json           { "name": "@gbrain/openclaw-mothership-link", "private": true, ... }
+  package.json           { "name": "@gbrain/openclaw-to-gbrain-host", "private": true, ... }
   README.md              what + why + env contract
 ```
 
 The Dockerfile COPYs this into the runtime image at build time:
 
 ```dockerfile
-COPY packages/openclaw-mothership-link /opt/openclaw-plugins/mothership-link
-RUN cd /opt/openclaw-plugins/mothership-link && bun install --production
+COPY packages/openclaw-to-gbrain-host /opt/openclaw-plugins/openclaw-to-gbrain-host
+RUN cd /opt/openclaw-plugins/openclaw-to-gbrain-host && bun install --production
 ```
 
 Future runtime images (GPU variant, headless variant, microVM image) consume the same package by COPY-ing from the same path. No vendoring, no submodules.
@@ -147,13 +147,13 @@ Future runtime images (GPU variant, headless variant, microVM image) consume the
 |---|---|---|
 | `BRAIN_ID` | already passed | Identifies the brain in `phx_join` |
 | `GATEWAY_AUTH_TOKEN` | already passed | Per-brain auth (reused from operator-role channel) |
-| `MOTHERSHIP_URL` | **NEW** — passed by `Brains.provision/1` | `ws://host.docker.internal:4300` (dev) or `wss://gbrain.fly.dev` (prod) |
+| `GBRAIN_HOST_URL` | **NEW** — passed by `Brains.provision/1` | `ws://host.docker.internal:4300` (dev) or `wss://gbrain.fly.dev` (prod) |
 
 **Behavior.**
 
 ```
 on plugin startup:
-  socket = new Socket(`${MOTHERSHIP_URL}/socket/brain-agent`, {
+  socket = new Socket(`${GBRAIN_HOST_URL}/socket/brain-agent`, {
     params: { token: GATEWAY_AUTH_TOKEN, brain_id: BRAIN_ID },
     reconnectAfterMs: backoffWithJitter,
   })
@@ -231,7 +231,7 @@ A low-cadence Oban Cron job catches the rare case where presence says "alive" bu
 
 ## Tests for the package
 
-The `@gbrain/openclaw-mothership-link` package owns its own test suite so it stays honest independently of the Elixir suite. Bun ships a built-in test runner; the package's `package.json` carries `bun test` as the entry. Tests live in `packages/openclaw-mothership-link/test/`.
+The `@gbrain/openclaw-to-gbrain-host` package owns its own test suite so it stays honest independently of the Elixir suite. Bun ships a built-in test runner; the package's `package.json` carries `bun test` as the entry. Tests live in `packages/openclaw-to-gbrain-host/test/`.
 
 Coverage that matters:
 
@@ -243,9 +243,9 @@ Coverage that matters:
 
 CI runs the package suite as a dedicated job in `.github/workflows/ci.yml`:
 
-- Step: `cd packages/openclaw-mothership-link && bun install --frozen-lockfile && bun test`
+- Step: `cd packages/openclaw-to-gbrain-host && bun install --frozen-lockfile && bun test`
 - Hard gate (red build on failure), same tier as `mix test`.
-- Triggered on any change under `packages/openclaw-mothership-link/**` AND on every PR to main (so a PR that breaks the package can't merge even if it doesn't touch the package's files directly — e.g. the topic format changing on the Elixir side).
+- Triggered on any change under `packages/openclaw-to-gbrain-host/**` AND on every PR to main (so a PR that breaks the package can't merge even if it doesn't touch the package's files directly — e.g. the topic format changing on the Elixir side).
 
 ## Migration story
 
@@ -268,8 +268,8 @@ What ships in v1:
 - Schema migration: 4 columns on `machines`.
 - `GBrain.Brains.AgentPresence` (Phoenix.Presence + `topic/1`, `brain_id_from_topic/1`).
 - `GBrainWeb.BrainAgentSocket` + `BrainAgentChannel`.
-- `mothership-link-plugin` openclaw plugin in `packages/openclaw-mothership-link/`.
-- `Brains.provision/1` passes `MOTHERSHIP_URL` via adapter env.
+- openclaw plugin in `packages/openclaw-to-gbrain-host/`.
+- `Brains.provision/1` passes `GBRAIN_HOST_URL` via adapter env.
 - `BrainSidebar.Components` derives status from presence; drop `gateway_flapping?`.
 - Tests at every layer:
   - `AgentPresence.topic/1` round-trip property test (topic ↔ brain_id).

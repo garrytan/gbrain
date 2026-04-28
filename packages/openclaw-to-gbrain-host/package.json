@@ -1,0 +1,26 @@
+{
+  "name": "@gbrain/openclaw-to-gbrain-host",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OpenClaw plugin that connects this brain runtime to the GBrain Host (the central control-plane app that manages every brain in the fleet). The Host uses this outbound WebSocket connection to know the brain is alive (Phoenix.Presence), measure latency, and receive events the agent emits. Don't delete: removing this plugin makes this brain appear offline in the Host's UI even when OpenClaw itself is running fine.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "scripts": {
+    "test": "bun test"
+  },
+  "openclaw": {
+    "extensions": ["./src/index.ts"],
+    "compat": {
+      "pluginApi": ">=2026.3.24-beta.2",
+      "minGatewayVersion": "2026.3.24-beta.2"
+    }
+  },
+  "dependencies": {
+    "phoenix": "^1.7.0"
+  },
+  "devDependencies": {
+    "@types/phoenix": "^1.6.6",
+    "@types/bun": "latest",
+    "typescript": "^5.4.0"
+  }
+}

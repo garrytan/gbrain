@@ -48,6 +48,11 @@ gbrain-*.tar
 npm-debug.log
 /assets/node_modules/
 
+# Locally-authored npm-style packages under /packages — see docs/packages.md.
+# We commit each package's bun.lock for reproducible installs (CI runs
+# `bun install --frozen-lockfile`) but exclude node_modules.
+/packages/*/node_modules/
+
 .gbrain/
 .gstack/
 .claude/

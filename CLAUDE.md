@@ -83,6 +83,7 @@ priv/
 - **[docs/architecture.md](docs/architecture.md)** — System design, modules, data flow
 - **[docs/http.md](docs/http.md)** — URL slugs, resource naming, folder-name = id = slug pattern
 - **[docs/fly.md](docs/fly.md)** — Fly.io deploy flow, regions, secrets, sizing rule
+- **[docs/packages.md](docs/packages.md)** — `packages/` convention: locally-authored npm-style packages (e.g. OpenClaw plugins). Naming, descriptions, layout, and the no-internal-jargon rule that makes a package readable by humans + LLMs in production logs.
 - **[docs/architecture.md](docs/architecture.md)** — System design, data model, brain lifecycle, adapter pattern, layer rules. Read this before non-trivial changes to the data plane or web sections.
 - **[docs/plans/](docs/plans/)** — Per-project scoping docs. One file per initiative, each describing what we're building, prerequisites, milestone breakdown with tests, open questions. Start here before building anything non-trivial — add a plan, get alignment, then execute.
 
@@ -271,6 +272,7 @@ This project is set up with a deliberate stack of guardrails — compile-time ch
 | `mix deps.get --check-locked` + `mix deps.unlock --check-unused` | `mix.lock` out of sync, orphaned entries in lockfile | `compile` job |
 | `mix xref graph --format cycles --fail-above 3` | New module-level dependency cycles | `compile` job — ratcheted at 3 (structural Phoenix/Oban/Ecto patterns) |
 | `mix test` (full suite, real Postgres) | Failing tests, coverage reports | `test` job |
+| `bun test` per package under `packages/` | JS/TS test failures in any locally-authored npm-style package — see [docs/packages.md](docs/packages.md) | `packages` job |
 | `.github/scripts/secret-scan.sh` | AWS/GitHub/Google/Slack/Stripe/OpenAI/Anthropic keys, private keys, JWTs — scans diff on PRs, full tree on push to `main` | `secret-scan` job |
 | `mix migrations.check` | Migrations with broken `down/0` — see ["Migrations must be reversible"](#migrations-must-be-reversible--or-explicitly-marked-irreversible) above | `migrations` job |
 

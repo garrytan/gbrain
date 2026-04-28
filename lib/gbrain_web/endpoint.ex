@@ -16,7 +16,7 @@ defmodule GBrainWeb.Endpoint do
     longpoll: [connect_info: [session: @session_options]]
 
   # Inbound presence channel for brain → mothership liveness (the
-  # openclaw mothership-link plugin opens one of these per brain).
+  # openclaw-to-gbrain-host plugin opens one of these per brain).
   # Auth happens in the Socket's connect/3, not here. Origin check
   # off because the peer is openclaw, not a browser.
   socket "/socket/brain-agent", GBrainWeb.BrainAgentSocket, websocket: [check_origin: false]
