@@ -345,6 +345,7 @@ Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background
 - **Ability** = a folder under `priv/abilities/<id>/` — an outcome-driven, packaged unlock (frontmatter + markdown body). Team-research abilities are the current hero set; personal ones are parked.
 - **Machine** = the actual compute (Docker container in dev, Fly Machine in staging/prod). 1:1 with a brain at any moment. Status: `pending → provisioning → running → degraded → stopped → destroyed`.
 - **Adapter** = an `Infra.MachineAdapter` implementation. The brain's `machine.adapter` field records which one was used. Per-adapter detail tables (`machine_fly_details`) hold provider-specific metadata; Docker computes everything from `brain.slug`.
+- **Target** = a deploy destination for the mothership — `staging` or `production`. Both build with `MIX_ENV=:prod`; they differ in which credentials they unlock and which Fly resources they touch. Selected at runtime via `GBRAIN_TARGET`; assets live under `targets/<name>/`. Distinct from `MIX_ENV` — that's the build env, "target" is where it deploys.
 - **Work log** = the UI surface that shows the org what its brains have been doing — cron fires, crawls, findings, notifications. Read off openclaw's session state; no separate persistence.
 - **Control plane** = our Phoenix app (manages users, orgs, brains, billing, auth). Sometimes called the *mothership* in the planning docs.
 - **Mothership** = synonym for control plane in `docs/plans/`.

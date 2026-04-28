@@ -13,6 +13,7 @@ GBrain is a Phoenix LiveView app that lets users provision and run gbrain instan
 | **Ability** | An outcome-shaped feature unlock — a folder under `priv/abilities/<id>/ability.md`. Clicking one is the entry point to creating a brain configured to do that thing. |
 | **Machine** | The compute layer. 1:1 with a brain at any moment. Status: `pending → provisioning → running → degraded → stopped → destroyed`. |
 | **Adapter** | A `GBrain.Infra.MachineAdapter` implementation. Docker in dev, Fly in staging/prod. Per-adapter detail tables (`machine_fly_details`) hold provider-specific metadata. |
+| **Target** | A deploy destination — `staging` or `production`. Both compile with `MIX_ENV=:prod`; differ in credentials + Fly resources. Selected via `GBRAIN_TARGET` at runtime. Distinct from `MIX_ENV` (build env). |
 | **Mothership / control plane** | This Phoenix app. Manages users, orgs, brains, billing, auth. Single-region (Fly), Postgres-backed. |
 
 ## The three web sections
@@ -44,6 +45,42 @@ The two planes also exchange **two streams** at runtime:
 - **Channel-up: brain → mothership.** Each brain's `openclaw-to-gbrain-host` plugin connects to `BrainAgentChannel` (Phoenix.Channel) and reports liveness/health via `Phoenix.Presence`. This is what populates `last_agent_status` and the sidebar status pill — and it's the signal that re-attaches mothership-side per-brain background processes after a deploy (see `Brains.ensure_attached/1`).
 
 - **Channel-down: mothership → brain.** For each `:running` brain mothership opens a long-lived WS via `OpenclawGateway.subscribe` to the brain's gateway and streams `sessions.messages.subscribe` events (tool calls, intermediate thoughts) into `openclaw_messages` rows tagged `:agent_event`. The chat LiveView renders them inline, refresh-survives, multi-viewer. See `docs/plans/agent-reasoning-stream.md` for the design.
+
+## Targets
+
+A **target** answers "which prod is this?" — `staging` or `production`. Both targets build the same way (`MIX_ENV=:prod`); they differ in their credentials, the Fly app they run as, and the Fly resources they manage. `MIX_ENV` is a *build-time* concept (Elixir's `:dev` / `:test` / `:prod`); a target is a *runtime* concept (where the prod build is actually deployed).
+
+```
+targets/
+├── staging/
+│   ├── fly.toml                 # mothership Fly app config
+│   ├── credentials.yml.enc      # Stripe, OAuth, Anthropic, Cloak key
+│   └── credentials.key          (gitignored — supplied via Fly secret in deploys)
+└── production/                   (when it exists)
+    ├── fly.toml
+    └── credentials.yml.enc
+```
+
+Mix env credentials (`config/credentials/dev.yml.enc`, `config/credentials/test.yml.enc`) are *not* targets — they're for local Mix invocations and never enter a release artifact.
+
+**Runtime selection:**
+
+- `GBRAIN_TARGET=staging` (or `production`) names the target. Loads `targets/<name>/credentials.yml.enc`.
+- `GBRAIN_TARGET_KEY=<base64key>` is the master key (a Fly secret in deployed envs; read from `targets/<name>/credentials.key` locally).
+- When `GBRAIN_TARGET` is unset, the runtime falls back to the mix-env layout — what dev and test rely on.
+
+**Why targets carry through to tenant Fly apps.** The Fly adapter constructs every per-brain app name as `gbrain-tenant-<target>-<brain.id>`. That means a staging mothership, by the structural shape of the names it generates, can never address a production tenant. See [`docs/plans/fly-adapter.md`](plans/fly-adapter.md) for the multi-tenant isolation design.
+
+**Mix tasks for managing target assets:**
+
+```bash
+mix targets.list                  # all known targets, file presence
+mix targets.info staging          # paths and presence for one target
+mix targets.generate <name>       # mint key + empty enc for a new target
+mix targets.edit <name>           # decrypt → $EDITOR → re-encrypt
+```
+
+Each task takes a positional target name; falls back to `GBRAIN_TARGET` env var if no arg given.
 
 ## Data model (control plane Postgres)
 
