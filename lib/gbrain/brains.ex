@@ -656,11 +656,16 @@ defmodule GBrain.Brains do
     # `find` with -printf isn't portable to BusyBox find; use stat for
     # the size + mtime to keep this working in any container the runtime
     # might land on. One stat call per file is fine for hundreds.
+    # Cap at 500 rows — a brain that accumulates more than that will
+    # show a truncated list rather than block the page on a stat scan
+    # of thousands of files. The UI surfaces "(showing recent 500)" if
+    # the cap kicks in (added when we ship paging; for now the slice is
+    # silent — kebab-only filenames keep the noise out).
     script =
       "test -d #{@notes_root} && " <>
         "find #{@notes_root} -type f -name '*.md' " <>
         "-exec stat -c '%Y %s %n' {} + 2>/dev/null " <>
-        "| sort -rn || true"
+        "| sort -rn | head -500 || true"
 
     cmd = ["sh", "-c", script]
 
@@ -670,7 +675,9 @@ defmodule GBrain.Brains do
     end
   end
 
-  defp parse_notes_output(output) do
+  @doc false
+  # Public for unit testing — pure function, no side effects.
+  def parse_notes_output(output) do
     output
     |> String.split("\n", trim: true)
     |> Enum.flat_map(fn line ->

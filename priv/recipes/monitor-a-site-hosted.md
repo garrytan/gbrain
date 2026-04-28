@@ -261,24 +261,38 @@ openclaw cron add watch-$SLUG \
   --command "/data/bin/run-$SLUG.sh"
 ```
 
-Cron expression mapping (5 fields: min hour dom mon dow):
+**Time zone — important.** The container clock runs in UTC. `0 9 * * *`
+fires at **9:00 UTC = 2:00 AM Pacific / 5:00 AM Eastern.** When the user
+says "9 in the morning," confirm whether they mean local or UTC, and
+convert before registering. If they're on the West Coast and want a
+9am brief, that's `0 17 * * *` (9 PT + 8 hours = 17 UTC during DST,
+or 16 UTC outside DST — pick the typical case and tell them which it
+is).
 
-| User asked for | Expression |
+Cron expression mapping (5 fields: min hour dom mon dow, ALL UTC):
+
+| User asked for (assuming UTC) | Expression |
 |----------------|------------|
 | every hour | `0 * * * *` |
 | every 6 hours | `0 */6 * * *` |
-| daily at 09:00 | `0 9 * * *` |
-| weekdays at 09:00 | `0 9 * * 1-5` |
-| weekly Mondays at 09:00 | `0 9 * * 1` |
+| daily at 09:00 UTC | `0 9 * * *` |
+| daily at 9am Pacific (PDT) | `0 16 * * *` |
+| daily at 9am Eastern (EDT) | `0 13 * * *` |
+| weekdays at 09:00 UTC | `0 9 * * 1-5` |
+| weekly Mondays at 09:00 UTC | `0 9 * * 1` |
 
-Verify the job registered:
+Verify the job registered — this is non-optional:
 
 ```bash
 openclaw cron list | grep watch-$SLUG
 ```
 
-If you don't see it, stop and investigate. Don't tell the user it's running
-when it isn't.
+If `cron list` doesn't show the job (registration silently failed —
+network glitch, malformed schedule, gateway hiccup), **stop**. Do not
+write the heartbeat marker in Step 6 and do not tell the user setup is
+complete. Tell them registration failed and what the error was. A
+cron the user thinks is running but isn't is the worst outcome — they
+won't notice until they wonder where their briefs went.
 
 **Test it once now** so a broken script doesn't sleep until next week before
 anyone notices:

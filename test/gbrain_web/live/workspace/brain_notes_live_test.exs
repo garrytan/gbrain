@@ -39,4 +39,26 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     assert {:error, {:redirect, %{to: "/workspace"}}} =
              live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
   end
+
+  test "unsafe ?path= doesn't crash and doesn't surface the path's contents", %{conn: conn} do
+    user = user_fixture()
+    org = org_fixture(creator: user)
+    brain = brain_fixture(org)
+
+    # Path traversal attempt — the LiveView's load_note pipeline
+    # rejects it via Brains.read_note's :unsafe_path return before any
+    # exec fires. The mount must complete cleanly and the unsafe path
+    # text must not echo into the rendered body. Brain has no machine,
+    # so we also expect the no-machine error panel to render, which
+    # confirms the page rendered through to its normal error state
+    # rather than crashing on the bad param.
+    {:ok, _view, html} =
+      live(
+        session_as(conn, user),
+        ~p"/workspace/brains/#{brain.id}/notes?path=../etc/passwd"
+      )
+
+    refute html =~ "/etc/passwd"
+    assert html =~ "This brain hasn&#39;t been provisioned"
+  end
 end
