@@ -131,6 +131,30 @@ without those binaries installed in the test env. No untested shell
 scripts; one Elixir code path that the app, CI, and operators all
 share.
 
+## CI auth — what the GH `FLY_API_TOKEN` secret must be
+
+Push needs to write to the registry path of every runtime app
+(`registry.fly.io/gbrain-runtime-<id>`). An app-scoped deploy token
+(the kind `fly launch` auto-creates) is only authorized for *one*
+app, so it'll get `NAME_UNKNOWN: app repository not found` for any
+other app's path.
+
+**Use an org-scoped token.** Mint one from the Fly dashboard
+(Personal → Access Tokens → New Org Deploy Token, scope = the org
+that owns the runtime apps), then:
+
+```bash
+gh secret set FLY_API_TOKEN --body "<paste-token>"
+```
+
+Note: org-scoped tokens themselves cannot mint new tokens via
+`fly tokens create org` — Fly restricts that to owner-level
+credentials. So mint via the web dashboard, not `flyctl`.
+
+The same token also works for local invocations of
+`mix gbrain.runtime.publish` / `verify` / `fly_setup` (set as
+`FLY_API_TOKEN` or `FLY_ACCESS_TOKEN` env var).
+
 ## Boundary
 
 `GBrain.RuntimeImages` lives inside the `GBrain` context boundary,
