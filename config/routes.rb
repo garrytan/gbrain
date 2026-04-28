@@ -257,6 +257,7 @@ Rails.application.routes.draw do
         resources :x, only: [:index, :show, :new, :create, :destroy], controller: "sources/x" do
           member do
             get :posts
+            post :sync
           end
         end
       end

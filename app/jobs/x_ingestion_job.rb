@@ -18,15 +18,22 @@ class XIngestionJob < ApplicationJob
   #   api_service    - Optional: inject API service for testing
   #   rate_limit_retries - Internal: tracks retry count for rate limit backoff
   #
+  # newsroom_id    - Optional: scope the per-newsroom fan-out to a single
+  #                  subscribing newsroom. Default (nil) fans out to every
+  #                  active subscribing newsroom (cron + admin behavior).
+  #                  Used by the per-newsroom Sync button so triggering
+  #                  Sync from GL's UI doesn't also rerun RA's pipeline.
   # Backwards compatible: old callers using (id, verbose:, sequential:, api_service:) still work
   def perform(x_account_id, since_date: nil, until_date: nil, skip_fetch: false,
-              verbose: false, sequential: false, api_service: nil, rate_limit_retries: 0)
+              verbose: false, sequential: false, api_service: nil, rate_limit_retries: 0,
+              newsroom_id: nil)
     @verbose = verbose
     @sequential = sequential
     @since_date = since_date.is_a?(String) ? Date.parse(since_date) : since_date
     @until_date = (until_date.is_a?(String) ? Date.parse(until_date) : until_date) || Date.current
     @skip_fetch = skip_fetch
     @rate_limit_retries = rate_limit_retries
+    @scoped_newsroom_id = newsroom_id
     setup_file_logging
 
     x_account = XAccount.find(x_account_id)
@@ -115,7 +122,21 @@ class XIngestionJob < ApplicationJob
     # account with zero active subscriptions is a configuration bug, not a
     # legacy case (the create_newsroom_x_accounts migration backfilled GL
     # for every active account that existed at cutover).
-    target_newsrooms = x_account.active_newsrooms.to_a
+    target_newsrooms = if @scoped_newsroom_id
+      # Manual sync from a single newsroom's UI: scope to that newsroom only.
+      # Validate the requested newsroom is actually subscribed; otherwise the
+      # ingestion would run against an orphaned row space.
+      scoped = x_account.active_newsrooms.where(id: @scoped_newsroom_id).to_a
+      if scoped.empty?
+        log_warn "Newsroom##{@scoped_newsroom_id} not actively subscribed to @#{x_account.username} — refusing scoped sync"
+        complete_processing_run!(final_step: "newsroom_not_subscribed")
+        return
+      end
+      scoped
+    else
+      x_account.active_newsrooms.to_a
+    end
+
     if target_newsrooms.empty?
       log_warn "No active newsroom subscriptions for @#{x_account.username} — skipping fan-out"
       Sentry.capture_message(
@@ -126,7 +147,7 @@ class XIngestionJob < ApplicationJob
       complete_processing_run!(final_step: "no_active_newsroom_subscriptions")
       return
     end
-    log "  Fan-out across #{target_newsrooms.count} newsroom(s): #{target_newsrooms.map(&:slug).join(', ')}"
+    log "  Fan-out across #{target_newsrooms.count} newsroom(s): #{target_newsrooms.map(&:slug).join(', ')}#{@scoped_newsroom_id ? ' (scoped)' : ''}"
 
     if @sequential
       process_sequential(x_account, ingestion_tweets, tweets, target_newsrooms)

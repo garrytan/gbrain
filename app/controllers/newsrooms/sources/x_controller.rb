@@ -71,6 +71,19 @@ module Newsrooms
           .includes(:author, :channels, :page_positions, { post_notes: [:author, :bookmark_folder] }, post_authors: :user)
         @pagy, @posts = pagy(posts, limit: 20)
       end
+
+      # Manual sync trigger from this newsroom's UI. Scoped to this newsroom
+      # only — the cron and admin sync both fan out across every subscribing
+      # newsroom; this one just rerun's THIS newsroom's pipeline so editors
+      # can pull latest posts on demand without rerunning siblings.
+      def sync
+        newsroom_x_account = @newsroom.newsroom_x_accounts.find(params[:id])
+        x_account = newsroom_x_account.x_account
+        XIngestionJob.perform_later(x_account.id, newsroom_id: @newsroom.id)
+        redirect_to newsrooms_sources_x_path(@newsroom, newsroom_x_account),
+          notice: "Sync queued for @#{x_account.username}. Posts will appear as they ingest.",
+          status: :see_other
+      end
     end
   end
 end
