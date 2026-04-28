@@ -111,10 +111,21 @@ class XIngestionJob < ApplicationJob
     end
 
     # Per-newsroom independence: fan out one pipeline run per
-    # (xpost, subscribed newsroom) pair. An x_account with no subscriptions
-    # falls back to GL so legacy tracked accounts keep working.
-    target_newsrooms = x_account.newsrooms.to_a
-    target_newsrooms = [Newsroom.default] if target_newsrooms.empty?
+    # (xpost, active subscribed newsroom) pair. No silent fallback — an
+    # account with zero active subscriptions is a configuration bug, not a
+    # legacy case (the create_newsroom_x_accounts migration backfilled GL
+    # for every active account that existed at cutover).
+    target_newsrooms = x_account.active_newsrooms.to_a
+    if target_newsrooms.empty?
+      log_warn "No active newsroom subscriptions for @#{x_account.username} — skipping fan-out"
+      Sentry.capture_message(
+        "XIngestionJob: x_account has no active newsroom subscriptions",
+        level: :warning,
+        extra: { x_account_id: x_account.id, username: x_account.username }
+      )
+      complete_processing_run!(final_step: "no_active_newsroom_subscriptions")
+      return
+    end
     log "  Fan-out across #{target_newsrooms.count} newsroom(s): #{target_newsrooms.map(&:slug).join(', ')}"
 
     if @sequential

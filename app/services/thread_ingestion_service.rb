@@ -48,16 +48,26 @@ class ThreadIngestionService
     @x_account_id ? XAccount.find(@x_account_id) : nil
   end
 
-  # Run a block once per (x_account, subscribed newsroom). Each invocation gets
-  # its own ThreadIngestionService instance scoped to that newsroom — every
-  # ContentSource/ContentBundle the inner block creates lands in that
-  # newsroom's row space, so GL and RA pipelines stay independent.
+  # Run a block once per (x_account, active subscribed newsroom). Each
+  # invocation gets its own ThreadIngestionService instance scoped to that
+  # newsroom — every ContentSource/ContentBundle the inner block creates
+  # lands in that newsroom's row space, so GL and RA pipelines stay
+  # independent.
   #
-  # If the x_account has no newsroom subscriptions (legacy tracked accounts),
-  # falls back to GL so existing behavior is preserved.
+  # No silent GL fallback. If the x_account has zero active subscriptions
+  # we yield nothing and emit a Sentry warning — silently routing tweets
+  # to GL would violate the "totally independent newsrooms" contract and
+  # cross-contaminate when a newsroom intentionally deactivates a feed.
   def self.for_each_subscriber(x_account, verbose: false, logger: nil, processing_run: nil)
-    newsrooms = x_account.newsrooms.to_a
-    newsrooms = [Newsroom.default] if newsrooms.empty?
+    newsrooms = x_account.active_newsrooms.to_a
+    if newsrooms.empty?
+      Sentry.capture_message(
+        "ThreadIngestionService: x_account has no active newsroom subscriptions",
+        level: :warning,
+        extra: { x_account_id: x_account.id, username: x_account.username }
+      )
+      return
+    end
     newsrooms.each do |newsroom|
       service = new(
         x_account,
