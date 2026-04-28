@@ -58,7 +58,14 @@ defmodule GBrain.RateLimit do
 
   @impl true
   def init(:ok) do
-    :ets.new(@table, [:set, :public, :named_table, write_concurrency: true, read_concurrency: true])
+    :ets.new(@table, [
+      :set,
+      :public,
+      :named_table,
+      write_concurrency: true,
+      read_concurrency: true
+    ])
+
     schedule_cleanup()
     {:ok, %{}}
   end
@@ -66,6 +73,7 @@ defmodule GBrain.RateLimit do
   @impl true
   def handle_info(:cleanup, state) do
     cutoff = System.os_time(:second) - 300
+
     # Sweep old buckets. Match spec: {{_bucket, _id, window_start}, _count} where window_start < cutoff.
     ms = [{{:"$1", :"$2"}, [{:<, {:element, 3, :"$1"}, cutoff}], [true]}]
     :ets.select_delete(@table, ms)

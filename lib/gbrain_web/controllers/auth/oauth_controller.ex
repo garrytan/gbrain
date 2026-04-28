@@ -16,7 +16,7 @@ defmodule GBrainWeb.Auth.OAuthController do
 
   use GBrainWeb, :controller
 
-  alias GBrain.Accounts
+  alias GBrain.{Accounts, Orgs}
 
   # Google HTTP module is looked up at runtime so tests can swap in a stub
   # without mocking HTTP. Defaults to the real GBrain.OAuth.Google module.
@@ -121,9 +121,28 @@ defmodule GBrainWeb.Auth.OAuthController do
   defp handle_callback(conn, _sign_in, profile, tokens, ability) do
     case Accounts.sign_in_with_oauth(:google, profile, tokens) do
       {:ok, user} ->
+        # Sign the user in first so a hiccup creating the workspace doesn't
+        # discard a successful OAuth — they keep their session and we recover
+        # the org on the next page load via Plugs.CurrentOrg + ensure_default_for.
+        conn = put_session(conn, :user_id, user.id)
+
+        # Domain-based auto-join: first user from a work domain creates an
+        # org tagged with that domain; subsequent sign-ins from the same
+        # domain auto-join it as members. Public emails get personal orgs.
+        case Orgs.ensure_default_for(user) do
+          {:ok, _org} ->
+            :ok
+
+          {:error, changeset} ->
+            require Logger
+
+            Logger.warning(
+              "Orgs.ensure_default_for failed for user_id=#{user.id}: #{inspect(changeset.errors)}"
+            )
+        end
+
         conn
         |> clear_oauth_session()
-        |> put_session(:user_id, user.id)
         |> maybe_create_setup_session(user, ability)
         |> put_flash(:info, "Connected to Google as #{profile.email}.")
         |> redirect(to: redirect_back(ability))

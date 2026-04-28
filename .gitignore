@@ -49,3 +49,5 @@ npm-debug.log
 /assets/node_modules/
 
 .gbrain/
+.gstack/
+.claude/
