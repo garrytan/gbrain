@@ -243,6 +243,61 @@ class XIngestionJobTest < ActiveSupport::TestCase
     end
   end
 
+  # ═══════════════════════════════════════════════════════════════════════════
+  # Per-newsroom scoped sync (manual Sync button) — newsroom_id: kwarg
+  # ═══════════════════════════════════════════════════════════════════════════
+
+  test "scoped sync refuses orphan newsroom (not subscribed to this account)" do
+    # Cache one ingestable tweet so we get past the early-return paths.
+    XPost.create!(
+      tweet_id: "scoped_orphan_001",
+      author_username: "garrytan",
+      text: "Cached tweet",
+      tweeted_at: Date.new(2026, 1, 10).to_time,
+      conversation_id: "conv_orphan",
+      garrylist_worthy: true,
+      classified_at: Time.current,
+      x_account: @garry,
+      raw_api_response: { "id" => "scoped_orphan_001", "text" => "Cached tweet" }
+    )
+
+    # Use root_access — the fixture set has no NewsroomXAccount linking
+    # root_access to @garry, so the orphan branch fires.
+    orphan_newsroom = newsrooms(:root_access)
+    refute @garry.active_newsrooms.exists?(id: orphan_newsroom.id),
+      "fixture invariant: root_access must not subscribe to @garry"
+
+    # No ProcessJobs may be enqueued — orphan check should short-circuit.
+    assert_no_enqueued_jobs only: ProcessJob do
+      XIngestionJob.perform_now(@garry.id,
+        since_date: Date.new(2026, 1, 1),
+        until_date: Date.new(2026, 1, 31),
+        skip_fetch: true,
+        newsroom_id: orphan_newsroom.id
+      )
+    end
+
+    # ProcessingRun records the refusal so the admin Sync UI can display it.
+    run = ProcessingRun.where(job_type: "XIngestionJob").order(started_at: :desc).first
+    assert_equal "newsroom_not_subscribed", run.final_step
+    assert_equal @garry.id.to_s, run.metadata["x_account_id"].to_s
+    assert_equal orphan_newsroom.id.to_s, run.metadata["scoped_newsroom_id"].to_s
+  end
+
+  test "ProcessingRun.metadata records x_account_id for the per-newsroom Sync status page" do
+    api = XIngestionJobSearchFallbackTest::FakeApiService.new(
+      timeline_tweets: [],
+      search_tweets: []
+    )
+
+    XIngestionJob.perform_now(@garry.id, api_service: api)
+
+    run = ProcessingRun.where(job_type: "XIngestionJob").order(started_at: :desc).first
+    assert_not_nil run, "XIngestionJob should record a ProcessingRun"
+    assert_equal @garry.id.to_s, run.metadata["x_account_id"].to_s,
+      "metadata.x_account_id is what the per-newsroom Sync UI filters runs by"
+  end
+
   test "last_tweet_id advances to newest fetched tweet not just ingested" do
     @garry.update!(last_tweet_id: nil)
 
