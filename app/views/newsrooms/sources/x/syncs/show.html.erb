@@ -34,26 +34,6 @@
     </tbody>
   </table>
 
-  <h2 class="text-base font-semibold text-earth-dark mb-3">Pipeline status</h2>
-  <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-8">
-    <%
-      stat_blocks = [
-        { label: "Total seen",           value: @counts[:total],                  color: "text-earth-dark" },
-        { label: "Posted to newsroom",   value: @counts[:completed],              color: "text-emerald-700" },
-        { label: "Filtered out",         value: @counts[:filtered],               color: "text-hills" },
-        { label: "Pending classification", value: @counts[:pending_classification], color: "text-hills" },
-        { label: "In flight",            value: @counts[:in_flight],              color: "text-bridge" },
-        { label: "Stuck or failed",      value: @counts[:stuck] + @counts[:failed], color: (@counts[:stuck] + @counts[:failed] > 0 ? "text-red-700" : "text-hills") }
-      ]
-    %>
-    <% stat_blocks.each do |b| %>
-      <div class="border border-fog rounded p-3">
-        <div class="text-xs uppercase tracking-wide text-hills mb-1"><%= b[:label] %></div>
-        <div class="text-xl font-semibold <%= b[:color] %>"><%= b[:value] %></div>
-      </div>
-    <% end %>
-  </div>
-
   <% if @needs_attention.any? %>
     <h2 class="text-base font-semibold text-earth-dark mb-2">
       Needs attention

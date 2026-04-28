@@ -207,6 +207,40 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
     assert_select "h1", /@#{@x_account.username}/
   end
 
+  test "sync GET surfaces stuck and failed ingestions in Needs Attention; hides healthy ones" do
+    stuck = XPost.create!(x_account: @x_account, tweet_id: "needs_stuck",
+      text: "stuck tweet", tweeted_at: 3.hours.ago,
+      processing_step: "evaluating", processing_attempted_at: 3.hours.ago)
+    XPostIngestion.create!(x_post: stuck, newsroom: @newsroom,
+      processing_step: "evaluating", processing_attempted_at: 3.hours.ago)
+
+    failed = XPost.create!(x_account: @x_account, tweet_id: "needs_failed",
+      text: "failed tweet", tweeted_at: 1.hour.ago,
+      processing_step: "failed")
+    XPostIngestion.create!(x_post: failed, newsroom: @newsroom,
+      processing_step: "failed", processing_error: "boom")
+
+    healthy = XPost.create!(x_account: @x_account, tweet_id: "needs_healthy",
+      text: "in-flight tweet", tweeted_at: 10.minutes.ago,
+      processing_step: "evaluating", processing_attempted_at: 10.minutes.ago)
+    XPostIngestion.create!(x_post: healthy, newsroom: @newsroom,
+      processing_step: "evaluating", processing_attempted_at: 10.minutes.ago)
+
+    done = XPost.create!(x_account: @x_account, tweet_id: "needs_done",
+      text: "complete tweet", tweeted_at: 1.day.ago,
+      processing_step: "complete")
+    XPostIngestion.create!(x_post: done, newsroom: @newsroom, processing_step: "complete")
+
+    get newsrooms_sources_x_sync_path(@newsroom, @join)
+    assert_response :success
+
+    body = response.body
+    assert_match(/needs_stuck/, body, "stuck ingestion (active step >2h) must surface")
+    assert_match(/needs_failed/, body, "failed ingestion must surface")
+    refute_match(/needs_healthy/, body, "in-flight ingestion <2h must NOT surface")
+    refute_match(/needs_done/, body, "complete ingestion must NOT surface")
+  end
+
   test "sync POST enqueues XIngestionJob scoped to this newsroom" do
     assert_enqueued_with(job: XIngestionJob, args: [@x_account.id, { newsroom_id: @newsroom.id }]) do
       post newsrooms_sources_x_sync_path(@newsroom, @join)

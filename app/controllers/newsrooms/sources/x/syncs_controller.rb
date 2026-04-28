@@ -13,12 +13,15 @@ module Newsrooms
       class SyncsController < Newsrooms::BaseController
         permit roles: [:admin]
 
-        # Pipeline step buckets for status display + actionability.
-        # In sync with XPost::STUCK_PROCESSING_STEPS and XPostIngestion's
-        # processing_step enum.
-        ACTIVE_STEPS = %w[ingesting parallel_io checking_completeness evaluating generating].freeze
-        TERMINAL_OK_STEPS = %w[complete corpus_only worthy bundle_ready ingested].freeze
-        TERMINAL_SKIP_STEPS = %w[not_worthy skipped merged].freeze
+        # Active pipeline steps. Used to detect stuck rows (mid-pipeline, not
+        # touched in STUCK_AFTER+). Includes the brief "between phases" states
+        # (ingested, bundle_ready, worthy) so a stall waiting for the next
+        # async job to pick up surfaces as Stuck instead of staying invisible.
+        # Cross-reference: XPostIngestion processing_step enum (see model docs).
+        ACTIVE_STEPS = %w[
+          ingesting ingested parallel_io checking_completeness
+          bundle_ready evaluating worthy generating
+        ].freeze
         STUCK_AFTER = 2.hours
 
         before_action :load_x_account
@@ -26,27 +29,12 @@ module Newsrooms
         def show
           @last_synced_at = @x_account.last_synced_at
 
-          ingestion_scope = ::XPostIngestion
+          # Needs-attention: ingestions the admin can act on.
+          # Stuck (active step, not touched in 2h+) OR explicitly failed.
+          @needs_attention = ::XPostIngestion
             .where(newsroom_id: @newsroom.id)
             .joins(:x_post)
             .where(x_posts: { x_account_id: @x_account.id })
-
-          # Bucketed counts: tells the editor at a glance "is anything broken?"
-          @counts = {
-            total: ingestion_scope.count,
-            completed: ingestion_scope.where(processing_step: TERMINAL_OK_STEPS).count,
-            filtered: ingestion_scope.where(processing_step: TERMINAL_SKIP_STEPS).count,
-            in_flight: ingestion_scope.where(processing_step: ACTIVE_STEPS)
-              .where("processing_attempted_at IS NULL OR processing_attempted_at >= ?", STUCK_AFTER.ago).count,
-            stuck: ingestion_scope.where(processing_step: ACTIVE_STEPS)
-              .where("processing_attempted_at < ?", STUCK_AFTER.ago).count,
-            failed: ingestion_scope.where(processing_step: "failed").count,
-            pending_classification: ingestion_scope.where(processing_step: "pending").count
-          }
-
-          # Needs-attention: rows the editor can actually do something about.
-          # Stuck (active step but not touched in 2h+) OR explicitly failed.
-          @needs_attention = ingestion_scope
             .where(
               "(processing_step IN (?) AND processing_attempted_at < ?) OR processing_step = ?",
               ACTIVE_STEPS, STUCK_AFTER.ago, "failed"
@@ -55,18 +43,21 @@ module Newsrooms
             .includes(:x_post, :post)
             .limit(20)
 
-          # Queue depth (ProcessJobs scoped to this newsroom). Tells the editor
-          # how much work is currently in the SolidQueue waiting to run.
-          arg_match = "%\"newsroom_id\":#{@newsroom.id}%"
+          # Queue depth = ProcessJobs + XIngestionJobs queued or running for
+          # this newsroom. Match the JSON-encoded `newsroom_id:` argument with
+          # a trailing delimiter so newsroom 1 doesn't pick up newsroom 10/12.
+          arg_match_comma = "%\"newsroom_id\":#{@newsroom.id},%"
+          arg_match_close = "%\"newsroom_id\":#{@newsroom.id}}%"
+          like_clause = "solid_queue_jobs.arguments LIKE ? OR solid_queue_jobs.arguments LIKE ?"
           ready_count = ::SolidQueue::ReadyExecution
             .joins(:job)
             .where(solid_queue_jobs: { class_name: %w[ProcessJob XIngestionJob], finished_at: nil })
-            .where("solid_queue_jobs.arguments LIKE ?", arg_match)
+            .where(like_clause, arg_match_comma, arg_match_close)
             .count
           claimed_count = ::SolidQueue::ClaimedExecution
             .joins(:job)
             .where(solid_queue_jobs: { class_name: %w[ProcessJob XIngestionJob], finished_at: nil })
-            .where("solid_queue_jobs.arguments LIKE ?", arg_match)
+            .where(like_clause, arg_match_comma, arg_match_close)
             .count
           @queued_jobs = ready_count + claimed_count
 
