@@ -99,24 +99,33 @@ jobs:
           retention-days: 7
 
   packages:
-    name: packages (bun test)
+    name: packages (per-package tests)
     runs-on: ubuntu-latest
-    # Hard gate. Each locally-authored npm-style package under packages/
-    # has its own bun test suite. A red package suite blocks the merge
-    # regardless of which file changed — the docs/packages.md rule.
-    # We always run all packages for now. When that gets slow, switch
-    # to per-package matrix jobs filtered by `paths:`.
+    # Hard gate. Each locally-authored package under packages/ has its
+    # own test suite — bun for npm-style, mix for Hex-style. A red
+    # package suite blocks the merge regardless of which file changed
+    # (docs/packages.md rule). We always run all packages for now;
+    # when that gets slow, switch to per-package matrix jobs filtered
+    # by `paths:`.
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: "1.19.5"
+          otp-version: "28.4.1"
       - name: install + test every package
         run: |
           set -euo pipefail
           shopt -s nullglob
           for pkg in packages/*/; do
             if [ -f "$pkg/package.json" ]; then
-              echo "::group::$pkg"
+              echo "::group::$pkg (bun)"
               (cd "$pkg" && bun install --frozen-lockfile && bun test)
+              echo "::endgroup::"
+            elif [ -f "$pkg/mix.exs" ]; then
+              echo "::group::$pkg (mix)"
+              (cd "$pkg" && mix deps.get && mix test)
               echo "::endgroup::"
             fi
           done

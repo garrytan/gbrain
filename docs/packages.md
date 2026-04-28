@@ -1,14 +1,25 @@
-# `packages/` — locally-authored npm-style packages
+# `packages/` — locally-authored, publishable-shape packages
 
 Anything under `packages/` is a self-contained package shaped like
-something we'd publish to npm — same `package.json`, same `src/`,
-same `test/` — kept local because we haven't decided to publish (or
-have actively decided not to).
+something we'd publish to a registry — same files, same layout —
+kept local because we haven't decided to publish (or have actively
+decided not to).
+
+Two flavors live side-by-side:
+
+| Flavor | Manifest | Test runner | Registry |
+|---|---|---|---|
+| npm-style (JS/TS) | `package.json` | `bun test` | npm |
+| Hex-style (Elixir) | `mix.exs` | `mix test` | Hex |
 
 The shape matches publishing intent because the moment we want to
-publish, the change is "remove `\"private\": true\` from
-`package.json` and run `npm publish`." No moves, no renames, no
-restructuring.
+publish, the change is "drop the local-only flag (or fill in the
+right metadata) and run `npm publish` / `mix hex.publish`." No
+moves, no renames, no restructuring.
+
+CI's `packages` job dispatches per package by manifest presence —
+`package.json` → `bun test`, `mix.exs` → `mix test`. A red package
+suite blocks the merge regardless of which file changed.
 
 ## When to add a package vs. drop a folder under `docker/<image>/`
 
