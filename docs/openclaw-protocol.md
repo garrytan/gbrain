@@ -45,6 +45,7 @@ or response shape = updating exactly one wrapper. Don't open-code
 | `health` | `GBrain.OpenClaw.Pairing.default_ws_call/2` | Round-trip ping used by the pairing loop to confirm the brain accepts our paired connection. |
 | `skills.status` | `GBrain.Brains.list_skills/1` | Read the brain's installed/eligible skills inventory; powers `/workspace/brains/:id/skills`. |
 | `agent` | `GBrain.Brains.send_agent_message/3` | Send one chat-style turn into the agent and return its reply. **Two-step method** — uses `expect_final: true`. Powers `/workspace/brains/:id/chat`. |
+| `sessions.messages.subscribe` | `GBrain.OpenClaw.SessionSubscriber.open_subscription/1` | Long-lived WS subscription to the brain's session events (tool calls, intermediate thoughts) so they stream into the chat thread as `:agent_event` rows. **Subscribe-style** — uses `OpenclawGateway.subscribe/6`, which keeps the WS open and forwards each `{type:"event"}` frame to the listener pid. |
 | `device.pair.approve` | `GBrain.OpenClaw.Pairing.default_approve/3` | In-container CLI call (not over WS) that approves a pairing request. The bootstrap step the WS handshake itself can't do until the device is approved. |
 
 ## Upgrade procedure

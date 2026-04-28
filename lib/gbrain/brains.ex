@@ -265,6 +265,23 @@ defmodule GBrain.Brains do
   end
 
   @doc """
+  Make sure background subscribers tied to a brain's reachable state
+  are running. Idempotent — a registry hit if one is already up.
+
+  Called whenever we get a fresh signal that the brain is alive but
+  no status transition just happened — most importantly on
+  `BrainAgentChannel.after_join`. This is what reattaches the
+  `SessionSubscriber` after a mothership deploy: the brain's
+  agent-host plugin reconnects to our channel, channel calls this,
+  subscriber spawns and starts streaming events again. Without it,
+  steady-state running brains would lose their subscriber forever.
+  """
+  @spec ensure_attached(Brain.t()) :: :ok
+  def ensure_attached(%Brain{} = brain) do
+    GBrain.AgentControl.on_status(brain, :running)
+  end
+
+  @doc """
   Enqueue an Oban job to provision this brain. Used by the checkout
   success handler — keeps web layers from importing the worker module
   directly (boundary constraint).

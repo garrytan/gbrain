@@ -39,6 +39,12 @@ The system splits into two planes that scale and fail independently:
 
 Mothership outages don't break running brains. Brain failures are isolated to that brain.
 
+The two planes also exchange **two streams** at runtime:
+
+- **Channel-up: brain → mothership.** Each brain's `openclaw-to-gbrain-host` plugin connects to `BrainAgentChannel` (Phoenix.Channel) and reports liveness/health via `Phoenix.Presence`. This is what populates `last_agent_status` and the sidebar status pill — and it's the signal that re-attaches mothership-side per-brain background processes after a deploy (see `Brains.ensure_attached/1`).
+
+- **Channel-down: mothership → brain.** For each `:running` brain mothership opens a long-lived WS via `OpenclawGateway.subscribe` to the brain's gateway and streams `sessions.messages.subscribe` events (tool calls, intermediate thoughts) into `openclaw_messages` rows tagged `:agent_event`. The chat LiveView renders them inline, refresh-survives, multi-viewer. See `docs/plans/agent-reasoning-stream.md` for the design.
+
 ## Data model (control plane Postgres)
 
 ```
@@ -62,10 +68,17 @@ machines(id, brain_id [unique], adapter, status, last_healthy_at)
 
 machine_fly_details(id, machine_id [unique], app_name, fly_machine_id, volume_id, fly_region, private_host)
 
+openclaw_credentials(id, brain_id [unique], auth_token [encrypted])
+
+openclaw_messages(id, brain_id, user_id, role, content, run_id, meta, inserted_at)
+-- role in :user | :assistant | :system | :agent_event
+-- run_id groups :agent_event rows from one openclaw run
+-- meta carries the AgentEvent kind + agent-specific payload
+
 oban_jobs  -- standard Oban
 ```
 
-Per-brain data (the actual brain content — markdown notes, agent state) lives on the runtime's volume, not in this Postgres.
+Per-brain data (the actual brain content — markdown notes, agent state) lives on the runtime's volume, not in this Postgres. `openclaw_messages` is a render cache + multi-player attribution + reasoning-trail layer on top of openclaw's own session JSONL on the volume.
 
 ## Slugs vs IDs
 
