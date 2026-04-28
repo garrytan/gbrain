@@ -121,6 +121,7 @@ module PostWriterTools
       media_records = ActiveRecord::Base.transaction do
         concepts.map do |concept|
           source = ContentSource.create!(
+            newsroom: post.newsroom,
             source_type: :ai_generated_image,
             source_url: "ai-image://#{SecureRandom.uuid}",
             title: "AI generated: #{post.title.to_s.truncate(80)}",

@@ -968,6 +968,7 @@ class Admin::PostsController < Admin::BaseController
 
     # Create ContentSource
     source = ContentSource.create!(
+      newsroom: @post.newsroom,
       source_type: is_pdf ? :pdf_document : :uploaded_image,
       source_url: "upload://#{SecureRandom.uuid}",
       title: file.original_filename,
@@ -1093,6 +1094,7 @@ class Admin::PostsController < Admin::BaseController
     bundle = @post.content_bundle || create_bundle_for_post(@post)
 
     source = ContentSource.create!(
+      newsroom: @post.newsroom,
       source_type: :ai_generated_image,
       source_url: "ai-image://#{SecureRandom.uuid}",
       title: "AI generated: #{@post.title.to_s.truncate(80)}",

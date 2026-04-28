@@ -301,6 +301,7 @@ module PostWriterTools
       return nil unless bundle
 
       source = ContentSource.create!(
+        newsroom: post.newsroom,
         source_type: :ai_generated_image,
         source_url: "ai-image://#{SecureRandom.uuid}",
         title: "AI generated: #{post.title.to_s.truncate(80)}",
