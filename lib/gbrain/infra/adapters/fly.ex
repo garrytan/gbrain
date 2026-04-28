@@ -118,7 +118,10 @@ defmodule GBrain.Infra.Adapters.Fly do
 
     case get("/apps/#{app_name}") do
       {:ok, app} ->
-        :ok = Safety.assert_safe!(app["name"] || app_name)
+        # Safety.assert_safe!/1 returns the name on success (and
+        # raises on unsafe), per its @spec. Binding to :ok crashes
+        # on the happy path — see test below.
+        _ = Safety.assert_safe!(app["name"] || app_name)
         actual_org = get_in(app, ["organization", "slug"]) || app["organization_slug"]
         actual_network = app["network"]
 
