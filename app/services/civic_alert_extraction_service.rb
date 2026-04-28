@@ -435,8 +435,11 @@ class CivicAlertExtractionService
     queries = build_rag_queries
     return "" if queries.empty?
 
+    # Civic alert extraction is GL-only by domain (San Francisco civic alerts).
+    # Pin RAG context to the default newsroom for the same reason as meeting
+    # extraction: keep cross-newsroom content out of GL-only briefings.
     results = queries.flat_map do |query|
-      chunks = ContentChunk.search(query, limit: RAG_RESULTS_PER_QUERY)
+      chunks = ContentChunk.search(query, limit: RAG_RESULTS_PER_QUERY, newsroom: Newsroom.default)
       chunks.map do |chunk|
         source = chunk.content_source
         "[Source: #{source&.title || 'untitled'}]\n#{chunk.chunk_text}"
