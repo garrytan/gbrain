@@ -47,8 +47,17 @@ class CrossNewsroomIsolationTest < ActiveSupport::TestCase
   end
 
   teardown do
-    ContentChunk.where("chunk_text LIKE ?", "cross-newsroom-test-%").delete_all
-    ContentSource.where("source_url LIKE ?", "https://example.com/cross-newsroom-%").delete_all
+    # Delete in FK-safe order: items + chunks → bundles → sources. The bundle
+    # discovery and promotion tests build ContentBundleItems and ContentBundles
+    # that reference the test ContentSources, so a naive delete_all on
+    # content_sources blows up with PG::ForeignKeyViolation.
+    src_ids = ContentSource.where("source_url LIKE ?", "https://example.com/cross-newsroom-%").pluck(:id)
+    bundle_ids = ContentBundle.where(root_content_source_id: src_ids).pluck(:id)
+    ContentBundleItem.where(content_bundle_id: bundle_ids).delete_all
+    ContentBundleItem.where(content_source_id: src_ids).delete_all
+    ContentChunk.where(content_source_id: src_ids).delete_all
+    ContentBundle.where(id: bundle_ids).delete_all
+    ContentSource.where(id: src_ids).delete_all
   end
 
   # ─── ContentChunk.search ───────────────────────────────────
