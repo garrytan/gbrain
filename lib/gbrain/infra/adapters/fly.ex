@@ -301,38 +301,26 @@ defmodule GBrain.Infra.Adapters.Fly do
   def destroy_machine(machine_id, opts \\ []) do
     app = require_app!(opts)
 
+    # Defense layer: assert the targeted app name matches our tenant
+    # pattern (and our current target). `Safety.assert_safe!` raises
+    # if it doesn't, so the adapter physically can't issue a DELETE
+    # against a control-plane app or a cross-target tenant.
+    _ = Safety.assert_safe!(app)
+
     Logger.warning("[fly] destroy_machine app=#{app} machine=#{machine_id}")
 
-    # Pre-flight: GET the machine, confirm it's in the app we expected.
-    # Fail closed: if the response doesn't carry an `app_name` we can
-    # check, refuse rather than proceed.
+    # Pre-flight: GET the machine. The Machines API doesn't carry
+    # `app_name` in the body — the binding is the URL path. So if
+    # `/apps/<app>/machines/<id>` returns 200, the machine genuinely
+    # lives in `app`. If it returns 404, the machine doesn't exist
+    # in `app`, so either it's already gone or it was never there;
+    # either way we don't issue the DELETE.
     case get("/apps/#{app}/machines/#{machine_id}") do
-      {:ok, machine} ->
-        actual = machine["app_name"]
-
-        cond do
-          not is_binary(actual) ->
-            raise """
-            REFUSING destroy_machine: Fly returned a machine with no
-            string `app_name` (got #{inspect(actual)}). Failing closed
-            — never delete a resource we can't identify.
-            """
-
-          actual != app ->
-            raise """
-            REFUSING destroy_machine: Fly returned app_name=#{inspect(actual)}
-            but the adapter targeted app=#{inspect(app)}. Aborting.
-            """
-
-          true ->
-            # Defense in depth: re-validate the actual name.
-            _ = Safety.assert_safe!(actual)
-
-            case delete("/apps/#{app}/machines/#{machine_id}?force=true") do
-              {:ok, _} -> :ok
-              {:error, %{status: 404}} -> :ok
-              {:error, _} = err -> err
-            end
+      {:ok, _machine} ->
+        case delete("/apps/#{app}/machines/#{machine_id}?force=true") do
+          {:ok, _} -> :ok
+          {:error, %{status: 404}} -> :ok
+          {:error, _} = err -> err
         end
 
       {:error, %{status: 404}} ->
