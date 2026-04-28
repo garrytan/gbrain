@@ -360,7 +360,7 @@ class XPost < ApplicationRecord
 
     if ingestion.new_record?
       ingestion.assign_attributes(attrs)
-      ingestion.save!  # XPostIngestion#after_save would mirror back, but the values already match
+      ingestion.save!
     else
       # update_columns skips callbacks → avoids the mirror callback writing back to us
       ingestion.update_columns(attrs.merge(updated_at: Time.current))

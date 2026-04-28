@@ -81,11 +81,14 @@ class XPostIngestion < ApplicationRecord
     gl = Newsroom.default
     return unless gl && newsroom_id == gl.id
 
-    # On CREATE, mirror every relevant column so XPost picks up defaults that
-    # exist on this table but not on XPost (e.g. can_retry default true here
-    # vs default false there). On UPDATE, mirror only what actually changed.
+    # On CREATE, mirror every relevant column whose value is non-nil so XPost
+    # picks up DB defaults that exist here but not on XPost (e.g. can_retry
+    # default true here vs default false there). Skipping nil values prevents
+    # mirroring `processing_step: nil` over XPost's "pending" default during
+    # the create-time mirror, which would otherwise wipe the legacy default.
+    # On UPDATE, mirror only what actually changed (nil writes are intentional).
     cols_to_mirror = if previously_new_record?
-      XPOST_LEGACY_MIRROR_COLUMNS
+      XPOST_LEGACY_MIRROR_COLUMNS.reject { |col| self[col].nil? }
     else
       saved_changes.keys & XPOST_LEGACY_MIRROR_COLUMNS
     end
