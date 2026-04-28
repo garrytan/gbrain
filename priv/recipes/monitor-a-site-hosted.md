@@ -86,10 +86,18 @@ gbrain data-research \
 
 If `data-research` doesn't fit the source (returns nothing, returns garbage,
 the page is JS-rendered or auth-walled), fall back to writing your own
-fetcher. Skeleton — copy and adapt:
+fetcher.
+
+**Important — write scripts with your file-writing tool, NOT shell
+heredocs.** The runtime's tool sandbox refuses `cat > file << EOF ...`
+as a "complex interpreter invocation." Use the same Write/edit tool you
+use for the markdown briefs: it accepts the full file body as a
+parameter. Then `chmod +x` is a single direct command.
+
+Skeleton for `/data/bin/fetch-<slug>.sh` — write this as a normal file,
+then run `chmod +x` separately:
 
 ```bash
-cat > /data/bin/fetch-$SLUG.sh <<'EOF'
 #!/usr/bin/env bash
 # Fetcher for <source name>. Writes one markdown brief per item to
 # /data/notes/watches/<slug>/<YYYY-MM-DD>--<item-id>.md and updates
@@ -108,8 +116,12 @@ LOG="/data/watches/$SLUG/run.log"
 # 4. log what you did to $LOG with a timestamp
 
 echo "$(date -Iseconds) ran" >> "$LOG"
-EOF
-chmod +x /data/bin/fetch-$SLUG.sh
+```
+
+Then make it executable:
+
+```bash
+chmod +x /data/bin/fetch-<slug>.sh
 ```
 
 **Each brief file** gets this frontmatter so the notes viewer can render it
@@ -151,10 +163,13 @@ re-runs must not duplicate items. The state file at
 `/data/watches/<slug>/state.json` is your dedup record.
 
 If you wrote a fallback fetcher in Step 3, it's already this script. If you
-used `data-research`, wrap it in a `run.sh` so the cron has one entrypoint:
+used `data-research`, wrap it in a `run.sh` so the cron has one
+entrypoint. **Same rule as Step 3: write the file with your file-writing
+tool, not a heredoc.**
+
+Body to write at `/data/bin/run-<slug>.sh`:
 
 ```bash
-cat > /data/bin/run-$SLUG.sh <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 SLUG="<paste slug>"
@@ -163,9 +178,9 @@ echo "$(date -Iseconds) start" >> "$LOG"
 gbrain data-research --source "<URL>" --limit 3 \
   --output-dir "/data/notes/watches/$SLUG" --markdown >> "$LOG" 2>&1
 echo "$(date -Iseconds) done" >> "$LOG"
-EOF
-chmod +x /data/bin/run-$SLUG.sh
 ```
+
+Then `chmod +x /data/bin/run-<slug>.sh`.
 
 **Always log to `/data/watches/<slug>/run.log`.** That's how support debugs a
 silent failure six weeks from now. If you skip the log, nobody will know why
