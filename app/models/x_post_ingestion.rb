@@ -81,10 +81,17 @@ class XPostIngestion < ApplicationRecord
     gl = Newsroom.default
     return unless gl && newsroom_id == gl.id
 
-    changed_mirrored = (saved_changes.keys & XPOST_LEGACY_MIRROR_COLUMNS)
-    return if changed_mirrored.empty?
+    # On CREATE, mirror every relevant column so XPost picks up defaults that
+    # exist on this table but not on XPost (e.g. can_retry default true here
+    # vs default false there). On UPDATE, mirror only what actually changed.
+    cols_to_mirror = if previously_new_record?
+      XPOST_LEGACY_MIRROR_COLUMNS
+    else
+      saved_changes.keys & XPOST_LEGACY_MIRROR_COLUMNS
+    end
+    return if cols_to_mirror.empty?
 
-    legacy_attrs = changed_mirrored.each_with_object({}) { |col, h| h[col] = self[col] }
+    legacy_attrs = cols_to_mirror.each_with_object({}) { |col, h| h[col] = self[col] }
     XPost.where(id: x_post_id).update_all(legacy_attrs.merge(updated_at: Time.current))
   end
 end
