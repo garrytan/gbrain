@@ -23,11 +23,10 @@ class VideoGenUrlProcessor
   def initialize(video_gen, verbose: false)
     @video_gen = video_gen
     @verbose = verbose
-    # VideoGen URL ingestion writes per-newsroom ContentSources/ContentMedia.
-    # Orphan video_gens (no associated post) can't resolve a newsroom — raise
-    # rather than silently routing into GL.
-    @newsroom = video_gen.post&.newsroom
-    raise "VideoGenUrlProcessor: video_gen ##{video_gen.id} has no post; cannot resolve newsroom" if @newsroom.nil?
+    # VideoGen sources are intermediate ingestion artifacts for video
+    # rendering. They follow the host post's newsroom when present, or
+    # default to GL for orphan video_gens (admin-triggered renders).
+    @newsroom = video_gen.post&.newsroom || Newsroom.default
     self.verbose_logging = verbose
   end
 

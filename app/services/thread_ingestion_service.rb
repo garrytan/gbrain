@@ -593,11 +593,11 @@ class ThreadIngestionService
     post = Post.find_by_slug(slug)
     return nil unless post
 
-    # Find the existing ContentSource for this post
-    # BlogPostRagService creates ContentSources with the PRIMARY slug URL
+    # Find the existing ContentSource for this post (in the post's newsroom).
+    # BlogPostRagService creates ContentSources with the PRIMARY slug URL.
     primary_slug = post.slug
     primary_url = "https://garryslist.org/posts/#{primary_slug}"
-    existing_source = ContentSource.find_by_url(primary_url)
+    existing_source = ContentSource.find_by_url(primary_url, newsroom: post.newsroom)
 
     if existing_source
       log "      [GARRYSLIST] Found existing ContentSource ##{existing_source.id} for Post ##{post.id}"
@@ -644,8 +644,8 @@ class ThreadIngestionService
         next
       end
 
-      # Check DB cache
-      existing = ContentSource.find_by_url(url)
+      # Check DB cache (newsroom-scoped)
+      existing = ContentSource.find_by_url(url, newsroom: @newsroom)
       if existing
         log "      [URL] CACHED: #{url.truncate(60)} (CS##{existing.id})"
         @processed_urls[url] = existing

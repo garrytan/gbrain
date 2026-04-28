@@ -3,15 +3,25 @@
 # Sets a default outlet for all tests (GL) and provides
 # a block helper to swap outlets for RA-specific assertions.
 module OutletTestHelper
-  # Use before_setup, not setup. In Rails 8, `setup do ... end` blocks register
-  # :before callbacks on the :setup chain, and ActiveSupport fires that chain
-  # from `before_setup` (BEFORE `def setup` runs). So if we set Current.newsroom
-  # in `def setup`, the `setup do` blocks already ran with Current = nil.
-  # Setting it in before_setup before super means it's live for every callback.
+  # Order matters here. Three forces converge in `before_setup`:
+  #
+  #   1. ActiveSupport::Testing::SetupAndTeardown is *prepended* into
+  #      ActiveSupport::TestCase. Its `before_setup` does `super; run_callbacks :setup`,
+  #      meaning every `setup do … end` block fires AFTER its super returns.
+  #   2. ActiveSupport::CurrentAttributes::TestHelper is *included* via the
+  #      Railtie. Its `before_setup` does `clear_all; super`, wiping every
+  #      Current.* attribute on its way down the chain.
+  #   3. OutletTestHelper is *included* later (in test_helper.rb), so it sits
+  #      ABOVE CurrentAttributes::TestHelper in the ancestor chain.
+  #
+  # If we set Current before super, CurrentAttributes::TestHelper.clear_all
+  # immediately blanks it back to nil. Calling super first lets the clear run,
+  # then we set Current, and SetupAndTeardown's run_callbacks :setup fires the
+  # `setup do` blocks with Current populated.
   def before_setup
+    super
     Current.outlet = Outlets::GarrysList
     Current.newsroom = Newsroom.find_by(slug: "garrys-list")
-    super
   end
 
   def with_outlet(outlet)

@@ -16,7 +16,7 @@ class FirecrawlServiceTest < ActiveSupport::TestCase
       "https://example.com/new-article-2"
     ]
 
-    filtered = FirecrawlService.filter_new_urls(urls)
+    filtered = FirecrawlService.filter_new_urls(urls, newsroom: Newsroom.default)
 
     assert_equal 2, filtered.count
     assert_not_includes filtered, existing_url
@@ -25,7 +25,7 @@ class FirecrawlServiceTest < ActiveSupport::TestCase
   end
 
   test "filter_new_urls returns empty array for empty input" do
-    filtered = FirecrawlService.filter_new_urls([])
+    filtered = FirecrawlService.filter_new_urls([], newsroom: Newsroom.default)
     assert_equal [], filtered
   end
 
@@ -35,7 +35,7 @@ class FirecrawlServiceTest < ActiveSupport::TestCase
       "https://example.com/article-2"
     ]
 
-    filtered = FirecrawlService.filter_new_urls(urls)
+    filtered = FirecrawlService.filter_new_urls(urls, newsroom: Newsroom.default)
 
     assert_equal urls, filtered
   end
