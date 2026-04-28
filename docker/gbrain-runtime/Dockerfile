@@ -41,6 +41,14 @@ RUN chmod +x /opt/email-collector/collector.mjs \
 # session context.
 COPY priv/recipes /opt/gbrain-recipes
 
+# OpenClaw plugin: connects this brain to the GBrain Host over a
+# Phoenix.Channel WebSocket so the Host UI can show this brain as
+# alive and (in the future) receive events. See
+# packages/openclaw-to-gbrain-host/README.md for what + why + the
+# env vars it expects (BRAIN_ID, GATEWAY_AUTH_TOKEN, GBRAIN_HOST_URL).
+COPY packages/openclaw-to-gbrain-host /opt/openclaw-plugins/openclaw-to-gbrain-host
+RUN cd /opt/openclaw-plugins/openclaw-to-gbrain-host && bun install --production --frozen-lockfile
+
 COPY docker/gbrain-runtime/supervisord.conf /etc/supervisor/conf.d/services.conf
 # Default supervisorctl config lookup points at /etc/supervisord.conf.
 # Symlink so hosted-mode recipes can run plain `supervisorctl update`

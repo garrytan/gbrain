@@ -14,10 +14,23 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
 
   # Insert a running machine for the brain. status :running + external_id set
   # mirrors what `Brains.provision/1` produces after a successful adapter call.
+  # Also seeds `last_agent_*` columns to a healthy reading so the new
+  # `Brains.derive_status/1` returns `:running`. Tests that want
+  # `:unreachable` or `:degraded` override the relevant attrs.
   defp running_machine!(brain, attrs \\ []) do
+    now = DateTime.utc_now()
+
     attrs =
       Keyword.merge(
-        [adapter: :docker, status: :running, external_id: "gbrain-b#{brain.id}"],
+        [
+          adapter: :docker,
+          status: :running,
+          external_id: "gbrain-b#{brain.id}",
+          last_agent_at: now,
+          last_agent_status: :ok,
+          last_agent_latency_ms: 12,
+          consecutive_failures: 0
+        ],
         attrs
       )
 
@@ -25,7 +38,11 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       brain_id: brain.id,
       adapter: attrs[:adapter],
       status: attrs[:status],
-      external_id: attrs[:external_id]
+      external_id: attrs[:external_id],
+      last_agent_at: attrs[:last_agent_at],
+      last_agent_status: attrs[:last_agent_status],
+      last_agent_latency_ms: attrs[:last_agent_latency_ms],
+      consecutive_failures: attrs[:consecutive_failures]
     }
     |> Repo.insert!()
   end
@@ -243,61 +260,39 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       refute html =~ "Sign out"
     end
 
-    test "sidebar drops to 'Degraded' when a gateway-failure system message lands",
+    test "sidebar flips to 'Unreachable' when last_agent_at goes stale",
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
       brain = brain_fixture(org)
-      _machine = running_machine!(brain)
 
-      # No prior history → starts as Running
-      {:ok, view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
-      assert html =~ "Running"
-      refute html =~ "Degraded"
+      # Seed the machine with a stale last_agent_at — older than the
+      # 90s freshness window — so derive_status/1 returns :unreachable
+      # despite the lifecycle status being :running.
+      _machine =
+        running_machine!(brain,
+          last_agent_at: DateTime.add(DateTime.utc_now(), -300, :second)
+        )
 
-      # A gateway-failure system message arrives
-      {:ok, msg} =
-        %{
-          brain_id: brain.id,
-          content: "Brain didn't reply: Gateway agent failed; gateway closed (1006)…"
-        }
-        |> Message.system_changeset()
-        |> Repo.insert()
-
-      send(view.pid, {:brain_event, :message, msg})
-
-      html = render(view)
-      assert html =~ "Degraded"
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      assert html =~ "Unreachable"
       refute html =~ ">Running<"
     end
 
-    test "sidebar climbs back to 'Running' when a real assistant reply lands",
+    test "sidebar shows 'Degraded' when last_agent_status is :degraded",
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
       brain = brain_fixture(org)
-      _machine = running_machine!(brain)
 
-      # Pre-existing failure in history → mounts as Degraded
-      {:ok, _} =
-        %{brain_id: brain.id, content: "Brain didn't reply: gateway closed"}
-        |> Message.system_changeset()
-        |> Repo.insert()
+      # Agent is connected and reporting, but its gateway_ok flag is
+      # false — the openclaw event loop is hung. The plugin keeps
+      # heartbeating; we just see a different last_agent_status.
+      _machine = running_machine!(brain, last_agent_status: :degraded)
 
-      {:ok, view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
       assert html =~ "Degraded"
-
-      # Then a successful assistant reply arrives
-      {:ok, msg} =
-        %{brain_id: brain.id, content: "PONG"}
-        |> Message.assistant_changeset()
-        |> Repo.insert()
-
-      send(view.pid, {:brain_event, :message, msg})
-
-      html = render(view)
-      assert html =~ "Running"
-      refute html =~ "Degraded"
+      refute html =~ ">Running<"
     end
 
     test "sidebar links the user's name to /workspace/account", %{conn: conn} do

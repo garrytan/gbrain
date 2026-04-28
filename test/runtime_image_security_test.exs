@@ -107,4 +107,33 @@ defmodule RuntimeImageSecurityTest do
     assert entry =~ "openclaw config set skills.allowBundled"
     assert entry =~ ~r/--strict-json/
   end
+
+  test "openclaw-to-gbrain-host plugin is vendored into the image" do
+    # The brain's only way of telling the GBrain Host "I'm alive"
+    # (Phoenix.Channel + Phoenix.Presence — see
+    # docs/plans/brain-health.md). If the plugin isn't COPYed into the
+    # image, the Host UI will show every brain as offline.
+    dockerfile = read!("Dockerfile")
+    assert dockerfile =~ "packages/openclaw-to-gbrain-host"
+
+    assert dockerfile =~ "/opt/openclaw-plugins/openclaw-to-gbrain-host",
+           "Plugin must be installed at the canonical path so the entrypoint can point plugins.load.paths at it."
+  end
+
+  test "entrypoint allowlists + load-paths the openclaw-to-gbrain-host plugin" do
+    # The Dockerfile vendors the plugin into the image but openclaw
+    # won't load it unless the entrypoint adds it to plugins.allow AND
+    # points plugins.load.paths at its install dir. Both writes must
+    # be present or the brain is silently invisible to the Host.
+    entry = read!("entrypoint.sh")
+
+    assert entry =~ "openclaw-to-gbrain-host",
+           "plugins.allow must include openclaw-to-gbrain-host"
+
+    assert entry =~ "plugins.load.paths",
+           "Must point plugins.load.paths at the in-image plugin install dir."
+
+    assert entry =~ "/opt/openclaw-plugins/openclaw-to-gbrain-host",
+           "plugins.load.paths must reference the canonical install path."
+  end
 end

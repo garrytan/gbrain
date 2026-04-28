@@ -92,6 +92,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   def status_label(:provisioning), do: "Provisioning"
   def status_label(:running), do: "Running"
   def status_label(:degraded), do: "Degraded"
+  def status_label(:unreachable), do: "Unreachable"
   def status_label(:stopped), do: "Stopped"
   def status_label(:destroyed), do: "Destroyed"
 
@@ -100,6 +101,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   def status_dot_class(:provisioning), do: "bg-warning animate-pulse"
   def status_dot_class(:pending), do: "bg-base-content/40 animate-pulse"
   def status_dot_class(:degraded), do: "bg-warning animate-none"
+  def status_dot_class(:unreachable), do: "bg-error animate-pulse"
   def status_dot_class(:stopped), do: "bg-base-content/40"
   def status_dot_class(:destroyed), do: "bg-error"
   def status_dot_class(:no_machine), do: "bg-base-content/30"

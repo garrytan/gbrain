@@ -377,6 +377,69 @@ defmodule GBrain.Brains do
 
   # ── Agent presence ──────────────────────────────────────────────
 
+  # Once a brain has been silent for this long without a presence diff
+  # or meta update, we treat it as unreachable on a cold mount even if
+  # `last_agent_status == :ok`. The plugin pings every 30s; a 90s
+  # window covers 3 missed beats — enough slack for transient network
+  # blips, tight enough to not lie.
+  @agent_staleness_threshold_ms 90_000
+
+  @doc """
+  Derives the user-facing status pill for a brain. Composes the
+  operator-intent (`machines.status`) with observed reality
+  (`last_agent_status`, freshness) — see
+  `docs/plans/brain-health.md → Data model`.
+
+  Returns one of:
+
+    * `:no_machine` — brain has never been provisioned
+    * `:pending` / `:provisioning` / `:stopped` / `:destroyed` —
+      lifecycle states; render directly, agent presence is irrelevant
+    * `:running` — machine is running AND the agent is reporting
+      healthy presence within the freshness window
+    * `:degraded` — machine is running, agent is connected, but its
+      gateway_ok flag says otherwise (event loop hung)
+    * `:unreachable` — machine is running but the agent isn't
+      reporting (presence dropped or never arrived)
+
+  Pure function over the brain's preloaded machine row. The LiveView
+  may also have live presence diffs in its assigns; those override
+  this derivation. This is the cold-mount fallback.
+  """
+  @spec derive_status(Brain.t(), DateTime.t()) :: atom()
+  def derive_status(%Brain{} = brain, now \\ DateTime.utc_now()) do
+    case current_machine(brain) do
+      nil -> :no_machine
+      %Machine{status: lifecycle} when lifecycle != :running -> lifecycle
+      %Machine{} = machine -> derive_running_machine_status(machine, now)
+    end
+  end
+
+  defp derive_running_machine_status(%Machine{} = machine, now) do
+    cond do
+      stale?(machine.last_agent_at, now) ->
+        :unreachable
+
+      machine.last_agent_status == :degraded ->
+        :degraded
+
+      machine.last_agent_status == :ok ->
+        :running
+
+      # No presence ever recorded; the machine is "running" per the
+      # adapter but we have no proof from the agent itself yet. Tell
+      # the user we don't know rather than asserting "Running."
+      true ->
+        :unreachable
+    end
+  end
+
+  defp stale?(nil, _now), do: true
+
+  defp stale?(%DateTime{} = at, %DateTime{} = now) do
+    DateTime.diff(now, at, :millisecond) > @agent_staleness_threshold_ms
+  end
+
   @doc """
   Writes the cached agent-health columns for a brain. Called by
   `BrainAgentChannel` on join, on meta updates, and on leave so the

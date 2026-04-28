@@ -1,0 +1,126 @@
+defmodule GBrain.BrainsDeriveStatusTest do
+  use GBrain.DataCase, async: false
+
+  import GBrain.TestHelpers
+
+  alias GBrain.Brains
+  alias GBrain.Brains.Machine
+
+  defp brain_with_machine!(attrs \\ []) do
+    brain = brain_fixture(org_fixture())
+    attrs = Keyword.merge([brain_id: brain.id, adapter: :docker, status: :pending], attrs)
+
+    machine = struct(Machine, attrs) |> Repo.insert!()
+    {brain, machine}
+  end
+
+  describe "derive_status/2 — lifecycle states pass through directly" do
+    test ":no_machine when the brain has never been provisioned" do
+      brain = brain_fixture(org_fixture())
+      assert Brains.derive_status(brain) == :no_machine
+    end
+
+    test ":pending renders directly" do
+      {brain, _m} = brain_with_machine!(status: :pending)
+      assert Brains.derive_status(brain) == :pending
+    end
+
+    test ":provisioning renders directly (booting)" do
+      {brain, _m} = brain_with_machine!(status: :provisioning)
+      assert Brains.derive_status(brain) == :provisioning
+    end
+
+    test ":stopped renders directly (shutting down/down)" do
+      {brain, _m} = brain_with_machine!(status: :stopped)
+      assert Brains.derive_status(brain) == :stopped
+    end
+
+    test ":destroyed renders directly" do
+      {brain, _m} = brain_with_machine!(status: :destroyed)
+      assert Brains.derive_status(brain) == :destroyed
+    end
+
+    test "lifecycle :degraded (set by adapter failure) renders directly" do
+      {brain, _m} = brain_with_machine!(status: :degraded)
+      assert Brains.derive_status(brain) == :degraded
+    end
+  end
+
+  describe "derive_status/2 — :running splits on observed reality" do
+    test ":running when machine is :running AND agent presence fresh AND :ok" do
+      now = DateTime.utc_now()
+
+      {brain, _m} =
+        brain_with_machine!(
+          status: :running,
+          last_agent_at: now,
+          last_agent_status: :ok
+        )
+
+      assert Brains.derive_status(brain, now) == :running
+    end
+
+    test ":degraded when agent meta says gateway_ok=false (last_agent_status is :degraded)" do
+      now = DateTime.utc_now()
+
+      {brain, _m} =
+        brain_with_machine!(
+          status: :running,
+          last_agent_at: now,
+          last_agent_status: :degraded
+        )
+
+      assert Brains.derive_status(brain, now) == :degraded
+    end
+
+    test ":unreachable when last_agent_at is nil — agent has never reported" do
+      now = DateTime.utc_now()
+      {brain, _m} = brain_with_machine!(status: :running, last_agent_at: nil)
+
+      assert Brains.derive_status(brain, now) == :unreachable
+    end
+
+    test ":unreachable when last_agent_at is older than 90s — presence has gone stale" do
+      now = DateTime.utc_now()
+      stale_at = DateTime.add(now, -100, :second)
+
+      {brain, _m} =
+        brain_with_machine!(
+          status: :running,
+          last_agent_at: stale_at,
+          last_agent_status: :ok
+        )
+
+      assert Brains.derive_status(brain, now) == :unreachable
+    end
+
+    test "stale beats degraded — if the brain is stale we don't pretend we know its agent state" do
+      now = DateTime.utc_now()
+      stale_at = DateTime.add(now, -100, :second)
+
+      {brain, _m} =
+        brain_with_machine!(
+          status: :running,
+          last_agent_at: stale_at,
+          last_agent_status: :degraded
+        )
+
+      assert Brains.derive_status(brain, now) == :unreachable
+    end
+
+    test "fresh boundary: 89s ago is still :running, 91s is :unreachable" do
+      now = DateTime.utc_now()
+      just_in = DateTime.add(now, -89, :second)
+      just_out = DateTime.add(now, -91, :second)
+
+      {brain_a, _} =
+        brain_with_machine!(status: :running, last_agent_at: just_in, last_agent_status: :ok)
+
+      {brain_b, _} =
+        brain_with_machine!(status: :running, last_agent_at: just_out, last_agent_status: :ok)
+
+      assert Brains.derive_status(brain_a, now) == :running
+      assert Brains.derive_status(brain_b, now) == :unreachable
+    end
+  end
+end

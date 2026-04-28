@@ -64,6 +64,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
           true ->
             if connected?(socket) do
               :ok = Brains.subscribe(brain)
+              :ok = subscribe_agent_presence(brain)
               schedule_poll()
             end
 
@@ -75,12 +76,12 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
              |> assign(:page_title, brain.name)
              |> assign(:user, user)
              |> assign(:brain, brain)
-             |> assign(:status, machine_status(brain))
+             |> assign(:status, Brains.derive_status(brain))
+             |> assign(:agent_present?, agent_present?(brain))
              |> assign(:provision_job, Brains.last_provision_job(brain))
              |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
              |> assign(:messages, messages)
              |> assign(:awaiting_reply?, Brains.thinking?(brain))
-             |> assign(:gateway_flapping?, gateway_flapping_from_history?(messages))
              |> assign(:log, [])}
         end
     end
@@ -101,14 +102,35 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
 
       brain ->
         brain = Brains.with_runtime(brain)
-        status = machine_status(brain)
 
         {:noreply,
          socket
          |> assign(:brain, brain)
-         |> assign(:status, status)
+         |> assign(:status, Brains.derive_status(brain))
          |> assign(:provision_job, Brains.last_provision_job(brain))}
     end
+  end
+
+  @impl true
+  def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff", payload: diff}, socket) do
+    %{joins: joins, leaves: leaves} = diff
+    brain = socket.assigns.brain
+    presence_key = "brain:#{brain.id}"
+
+    agent_present? =
+      cond do
+        Map.has_key?(joins, presence_key) -> true
+        Map.has_key?(leaves, presence_key) -> false
+        true -> socket.assigns.agent_present?
+      end
+
+    brain = Brains.with_runtime(brain)
+
+    {:noreply,
+     socket
+     |> assign(:agent_present?, agent_present?)
+     |> assign(:brain, brain)
+     |> assign(:status, Brains.derive_status(brain))}
   end
 
   @impl true
@@ -117,8 +139,17 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   end
 
   @impl true
-  def handle_info({:brain_event, :status, status}, socket) do
-    {:noreply, assign(socket, :status, status)}
+  def handle_info({:brain_event, :status, _status}, socket) do
+    # Lifecycle status changes refresh the brain row and re-derive
+    # the user-facing pill from (machine.status, presence). We don't
+    # blindly trust the broadcast value because it's only one of two
+    # axes that go into derive_status/1.
+    brain = Brains.with_runtime(socket.assigns.brain)
+
+    {:noreply,
+     socket
+     |> assign(:brain, brain)
+     |> assign(:status, Brains.derive_status(brain))}
   end
 
   @impl true
@@ -136,7 +167,6 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
       |> then(fn s ->
         if msg.role == :assistant, do: assign(s, :awaiting_reply?, false), else: s
       end)
-      |> apply_gateway_signal(msg)
 
     {:noreply, socket}
   end
@@ -150,7 +180,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
         {:noreply,
          socket
          |> assign(:brain, brain)
-         |> assign(:status, machine_status(brain))
+         |> assign(:status, Brains.derive_status(brain))
          |> assign(:provision_job, Brains.last_provision_job(brain))
          |> put_flash(:info, "Reprovisioning. Watch the details panel.")}
 
@@ -205,52 +235,24 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
     if Enum.any?(msgs, &(&1.id == id)), do: msgs, else: msgs ++ [msg]
   end
 
-  defp machine_status(%Brain{machine: nil}), do: :no_machine
-  defp machine_status(%Brain{machine: m}), do: m.status
-
-  # The DB knows the *machine* is running. The chat view also knows whether
-  # the *gateway* (the openclaw daemon inside that machine) is currently
-  # serving — by watching the message stream. A failed reply lands as a
-  # :system message; a successful reply lands as :assistant. We piggyback on
-  # those signals to flip the sidebar pill between "Running" and "Degraded"
-  # without polling. When the agent isn't really reachable, the user sees it.
-  defp apply_gateway_signal(socket, %OpenClawMessage{role: :system, content: content}) do
-    if gateway_failure_message?(content),
-      do: assign(socket, :gateway_flapping?, true),
-      else: socket
+  # Subscribe the LV to the openclaw-to-gbrain-host plugin's presence
+  # topic for this brain. When the brain's gateway joins/leaves the
+  # channel, Phoenix.Presence emits a `presence_diff` event we render.
+  # See docs/plans/brain-health.md.
+  defp subscribe_agent_presence(%Brain{id: brain_id}) do
+    topic = GBrain.Brains.AgentPresence.topic(brain_id)
+    Phoenix.PubSub.subscribe(GBrain.PubSub, topic)
   end
 
-  defp apply_gateway_signal(socket, %OpenClawMessage{role: :assistant}),
-    do: assign(socket, :gateway_flapping?, false)
-
-  defp apply_gateway_signal(socket, _), do: socket
-
-  defp gateway_failure_message?(content) when is_binary(content) do
-    String.starts_with?(content, "Brain didn't reply") or
-      String.starts_with?(content, "Brain crashed") or
-      String.contains?(content, "gateway closed") or
-      String.contains?(content, "Gateway agent failed")
-  end
-
-  defp gateway_failure_message?(_), do: false
-
-  # On mount, check the recent history: if the most recent system/assistant
-  # signal was a gateway failure, start in degraded; otherwise start clean.
-  defp gateway_flapping_from_history?(messages) when is_list(messages) do
-    messages
-    |> Enum.reverse()
-    |> Enum.find(&(&1.role in [:assistant, :system]))
-    |> case do
-      %OpenClawMessage{role: :system, content: c} -> gateway_failure_message?(c)
+  # Is the agent currently tracked in Phoenix.Presence? Cold-mount
+  # check; subsequent updates flow through `presence_diff` broadcasts
+  # so we don't need to re-list each render.
+  defp agent_present?(%Brain{id: brain_id}) do
+    case GBrain.Brains.AgentPresence.list(GBrain.Brains.AgentPresence.topic(brain_id)) do
+      map when map_size(map) > 0 -> true
       _ -> false
     end
   end
-
-  # Status the sidebar pill renders. Layers gateway liveness over the DB's
-  # machine status: if the machine is "running" but the gateway has been
-  # flapping, show :degraded.
-  defp display_status(:running, true), do: :degraded
-  defp display_status(machine_status, _flapping?), do: machine_status
 
   defp message_author(%OpenClawMessage{role: :assistant}, brain), do: brain.name
 
@@ -320,12 +322,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   def render(assigns) do
     ~H"""
     <div class="h-dvh flex bg-base-100 text-base-content">
-      <.sidebar
-        user={@user}
-        brain={@brain}
-        status={display_status(@status, @gateway_flapping?)}
-        section={:chat}
-      />
+      <.sidebar user={@user} brain={@brain} status={@status} section={:chat} />
 
       <main class="flex-1 min-w-0 relative">
         <%= if @status == :running do %>

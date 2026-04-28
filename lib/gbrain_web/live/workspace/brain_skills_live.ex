@@ -58,7 +58,7 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
              |> assign(:page_title, "#{brain.name} — Skills")
              |> assign(:user, user)
              |> assign(:brain, brain)
-             |> assign(:status, machine_status(brain))
+             |> assign(:status, Brains.derive_status(brain))
              |> load_skills()}
         end
     end
@@ -87,9 +87,6 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
         |> assign(:load_error, reason)
     end
   end
-
-  defp machine_status(%Brain{machine: nil}), do: :no_machine
-  defp machine_status(%Brain{machine: m}), do: m.status
 
   # ── Render ──────────────────────────────────────────────────────
 

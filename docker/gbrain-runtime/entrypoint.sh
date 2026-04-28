@@ -80,13 +80,22 @@ openclaw config set gateway.auth.token "$GATEWAY_AUTH_TOKEN" \
 openclaw config set discovery.mdns.mode off \
   || echo "[entrypoint] WARNING: openclaw config set discovery.mdns.mode failed" >&2
 
-# Trim the plugin set to just the agent runtime. The default load
-# pulls browser / device-pair / phone-control / talk-voice — none of
-# which are used by hosted chat. Skipping them shrinks cold-start
-# from ~30s to ~5s and removes a chunk of the gateway's crash surface.
-# Add plugins back to the allowlist when a feature actually needs one.
-openclaw config set plugins.allow '["acpx"]' --strict-json \
+# Trim the plugin set to: (1) the agent runtime (`acpx`), and (2) our
+# in-image openclaw-to-gbrain-host plugin that connects this brain to
+# the GBrain Host's presence channel. The default load pulls browser /
+# device-pair / phone-control / talk-voice — none of which are used by
+# hosted chat. Skipping them shrinks cold-start from ~30s to ~5s and
+# removes a chunk of the gateway's crash surface. Add plugins back to
+# the allowlist when a feature actually needs one.
+openclaw config set plugins.allow '["acpx","openclaw-to-gbrain-host"]' --strict-json \
   || echo "[entrypoint] WARNING: openclaw config set plugins.allow failed" >&2
+
+# Tell openclaw where to find the in-image plugin (vendored at build
+# time from packages/openclaw-to-gbrain-host/ — see
+# docker/gbrain-runtime/Dockerfile and docs/packages.md).
+openclaw config set plugins.load.paths \
+  '["/opt/openclaw-plugins/openclaw-to-gbrain-host"]' --strict-json \
+  || echo "[entrypoint] WARNING: openclaw config set plugins.load.paths failed" >&2
 
 # Trim the bundled skill catalog to ones that work in a Linux server
 # runtime. Openclaw's bundled set is workstation-flavored — 1Password
