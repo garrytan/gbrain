@@ -161,7 +161,7 @@ defmodule GBrain.Brains.LogStreamer do
   defp poll_fly(%Brain{} = brain, %Machine{} = machine, last_state, idle_polls) do
     fly_machine_id = fly_machine_id(machine)
 
-    case fly_machine_id && fetch_fly_status(fly_machine_id) do
+    case fly_machine_id && fetch_fly_status(brain, fly_machine_id) do
       nil ->
         :ok
 
@@ -193,8 +193,17 @@ defmodule GBrain.Brains.LogStreamer do
     end
   end
 
-  defp fetch_fly_status(fly_machine_id) do
-    GBrain.Infra.MachineAdapter.adapter().get_status(fly_machine_id)
+  defp fetch_fly_status(%Brain{id: brain_id}, fly_machine_id) do
+    adapter = GBrain.Infra.MachineAdapter.adapter()
+
+    opts =
+      if adapter == GBrain.Infra.Adapters.Fly do
+        [app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(brain_id)]
+      else
+        []
+      end
+
+    adapter.get_status(fly_machine_id, opts)
   end
 
   defp map_fly_state(:started), do: :running

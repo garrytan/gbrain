@@ -461,7 +461,8 @@ defmodule GBrain.Brains do
         {:error, :no_external_id}
 
       %Machine{external_id: external_id} ->
-        MachineAdapter.adapter().exec(external_id, cmd)
+        adapter = MachineAdapter.adapter()
+        adapter.exec(external_id, cmd, tenant_opts(adapter, brain))
     end
   end
 

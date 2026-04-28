@@ -25,7 +25,6 @@ defmodule GBrain.OpenClaw.Pairing do
 
   alias GBrain.Brains
   alias GBrain.Brains.{Brain, Machine}
-  alias GBrain.Infra.MachineAdapter
   alias GBrain.OpenClaw.Credential
 
   @default_timeout_ms 90_000
@@ -56,8 +55,8 @@ defmodule GBrain.OpenClaw.Pairing do
     deadline = monotonic_ms() + timeout_ms
 
     ws_caller = Keyword.get(opts, :ws_caller, &default_ws_call/2)
-    approver = Keyword.get(opts, :approver, &default_approve/3)
-    readiness = Keyword.get(opts, :readiness, &default_readiness/1)
+    approver = Keyword.get(opts, :approver, &default_approve/4)
+    readiness = Keyword.get(opts, :readiness, &default_readiness/2)
     sleep = Keyword.get(opts, :sleep, &Process.sleep/1)
 
     with {:ok, %Machine{} = machine} <- fetch_machine(brain),
@@ -93,7 +92,7 @@ defmodule GBrain.OpenClaw.Pairing do
       monotonic_ms() > deadline ->
         {:error, :gateway_readiness_timeout}
 
-      readiness.(machine) == :ok ->
+      readiness.(brain, machine) == :ok ->
         Brains.log(brain, "[pair] gateway ready")
         :ok
 
@@ -103,8 +102,14 @@ defmodule GBrain.OpenClaw.Pairing do
     end
   end
 
-  defp default_readiness(%Machine{external_id: external_id}) when is_binary(external_id) do
-    case MachineAdapter.adapter().exec(external_id, ["openclaw", "gateway", "health"]) do
+  # `Brains.exec/2` is the single entry point this layer uses to talk
+  # to a brain's container. Pairing is a gateway-protocol concern; it
+  # has no business knowing whether the underlying compute is Fly,
+  # Docker, or a stub. The compute adapter is hidden behind the
+  # `Brains` context — see the boundary rule on `GBrain.OpenClaw`.
+  defp default_readiness(%Brain{} = brain, %Machine{external_id: external_id})
+       when is_binary(external_id) do
+    case Brains.exec(brain, ["openclaw", "gateway", "health"]) do
       {:ok, output} ->
         if String.contains?(String.downcase(output), "ok"), do: :ok, else: :not_ready
 
@@ -113,7 +118,7 @@ defmodule GBrain.OpenClaw.Pairing do
     end
   end
 
-  defp default_readiness(_), do: :not_ready
+  defp default_readiness(_, _), do: :not_ready
 
   # ── loop ──────────────────────────────────────────────────────────
 
@@ -133,7 +138,7 @@ defmodule GBrain.OpenClaw.Pairing do
           when is_binary(request_id) ->
             Brains.log(brain, "[pair] approving pairing request #{request_id}")
 
-            case deps[:approver].(machine, token, request_id) do
+            case deps[:approver].(brain, machine, token, request_id) do
               :ok ->
                 # Small settle so the gateway commits the approval before
                 # we reconnect. Without this we sometimes still see
@@ -173,7 +178,7 @@ defmodule GBrain.OpenClaw.Pairing do
   defp default_ws_call(url, token),
     do: OpenclawGateway.call(url, token, "health", %{}, scopes: @paired_scopes)
 
-  defp default_approve(%Machine{external_id: external_id}, token, request_id)
+  defp default_approve(%Brain{} = brain, %Machine{external_id: external_id}, token, request_id)
        when is_binary(external_id) and is_binary(token) do
     cmd = [
       "openclaw",
@@ -187,7 +192,7 @@ defmodule GBrain.OpenClaw.Pairing do
       "device.pair.approve"
     ]
 
-    case MachineAdapter.adapter().exec(external_id, cmd) do
+    case Brains.exec(brain, cmd) do
       {:ok, _output} -> :ok
       {:error, _} = err -> err
     end

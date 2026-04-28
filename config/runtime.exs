@@ -147,6 +147,25 @@ config :gbrain, :oauth,
 fly_token = System.get_env("FLY_API_TOKEN")
 fly_org = System.get_env("FLY_ORG")
 
+# Fail fast: a deployed release (GBRAIN_TARGET set) must run on the
+# Fly adapter. If the operator forgot to set FLY_API_TOKEN/FLY_ORG,
+# the build-time default is `Docker`, which would crash on first
+# provision when there's no docker daemon. Better to refuse to boot
+# than to bake the misconfiguration into a running mothership.
+if is_binary(target) and target != "" do
+  if !fly_token or !fly_org do
+    raise """
+    GBRAIN_TARGET=#{target} is set, so this release expects to run on
+    the Fly Machines adapter, but FLY_API_TOKEN and/or FLY_ORG are
+    missing.
+
+    Set both via `mix targets.fly_secrets #{target}` (which reads
+    targets/#{target}/secrets.env), or via `fly secrets set
+    FLY_API_TOKEN=... FLY_ORG=... --app gbrain-#{target}`.
+    """
+  end
+end
+
 if fly_token && fly_org do
   config :gbrain, :machine_adapter, GBrain.Infra.Adapters.Fly
 

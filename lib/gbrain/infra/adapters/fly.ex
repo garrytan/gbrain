@@ -38,8 +38,10 @@ defmodule GBrain.Infra.Adapters.Fly do
 
   Every URL the adapter constructs routes through
   `GBrain.Infra.Adapters.Fly.Safety` — the single point of truth for
-  app-name construction and validation. Four independent layers
-  protect the control plane from accidental destruction. See
+  app-name construction and validation. Five independent layers
+  protect the control plane and peer targets from accidental
+  destruction (allowlist regex, blocklist, cross-target rejection,
+  pre-flight verification, plus structural construction). See
   `docs/plans/fly-adapter.md` for the design.
 
   ## Configuration (`config :gbrain, :fly`)
@@ -64,6 +66,8 @@ defmodule GBrain.Infra.Adapters.Fly do
 
   alias GBrain.Infra.Adapters.Fly.Safety
 
+  require Logger
+
   @api_base "https://api.machines.dev/v1"
   @runtime_port 8787
 
@@ -73,21 +77,27 @@ defmodule GBrain.Infra.Adapters.Fly do
   def ensure_app(brain_id) when is_integer(brain_id) do
     app_name = Safety.tenant_app_name!(brain_id)
     network = app_name
+    org = org_slug!()
 
     body = %{
       "app_name" => app_name,
-      "org_slug" => org_slug!(),
+      "org_slug" => org,
       "network" => network
     }
 
+    Logger.info("[fly] ensure_app brain=#{brain_id} app=#{app_name} org=#{org}")
+
     with {:ok, _} <- create_or_existing_app(app_name, body),
+         :ok <- assert_app_org_and_network!(app_name, org),
          :ok <- ensure_flycast_ip(app_name),
          :ok <- assert_no_public_ips!(app_name) do
       :ok
     end
   end
 
-  defp create_or_existing_app(_app_name, body) do
+  defp create_or_existing_app(app_name, body) do
+    _ = Safety.assert_safe!(app_name)
+
     case post("/apps", body) do
       {:ok, _} = ok -> ok
       # 422 "name has already been taken" — by us, on a previous
@@ -97,22 +107,67 @@ defmodule GBrain.Infra.Adapters.Fly do
     end
   end
 
+  # After create, verify Fly placed the app where we asked. If the
+  # token was scoped to a different org, or Fly silently put us on
+  # the default network, this catches it before we boot a workload.
+  defp assert_app_org_and_network!(app_name, expected_org) do
+    _ = Safety.assert_safe!(app_name)
+
+    case get("/apps/#{app_name}") do
+      {:ok, app} ->
+        :ok = Safety.assert_safe!(app["name"] || app_name)
+        actual_org = get_in(app, ["organization", "slug"]) || app["organization_slug"]
+        actual_network = app["network"]
+
+        cond do
+          is_binary(actual_org) and actual_org != expected_org ->
+            raise """
+            REFUSING to provision: tenant app #{app_name} landed in
+            org #{inspect(actual_org)} but config :org_slug is
+            #{inspect(expected_org)}. Aborting before any workload
+            attaches.
+            """
+
+          is_binary(actual_network) and actual_network != app_name ->
+            raise """
+            REFUSING to provision: tenant app #{app_name} is on
+            network #{inspect(actual_network)}, expected its own
+            custom 6PN named #{inspect(app_name)}. Without that
+            isolation, peer tenants would be reachable.
+            """
+
+          true ->
+            :ok
+        end
+
+      {:error, reason} ->
+        raise "Fly: could not GET /apps/#{app_name} for post-create audit: #{inspect(reason)}"
+    end
+  end
+
   @impl true
   def destroy_app(brain_id) when is_integer(brain_id) do
     app_name = Safety.tenant_app_name!(brain_id)
 
+    Logger.warning("[fly] destroy_app brain=#{brain_id} app=#{app_name}")
+
     # Pre-flight: GET the app, verify it really is this brain's app
     # before issuing the cascading destroy.
-    with {:ok, app} <- get("/apps/#{app_name}"),
-         :ok <- Safety.assert_belongs_to_brain!(app, brain_id) do
-      case delete("/apps/#{app_name}") do
-        {:ok, _} -> :ok
-        {:error, %{status: 404}} -> :ok
-        {:error, _} = err -> err
-      end
-    else
-      {:error, %{status: 404}} -> :ok
-      {:error, _} = err -> err
+    case get("/apps/#{app_name}") do
+      {:ok, app} ->
+        :ok = Safety.assert_belongs_to_brain!(app, brain_id)
+
+        case delete("/apps/#{app_name}") do
+          {:ok, _} -> :ok
+          {:error, %{status: 404}} -> :ok
+          {:error, _} = err -> err
+        end
+
+      {:error, %{status: 404}} ->
+        :ok
+
+      {:error, _} = err ->
+        err
     end
   end
 
@@ -225,20 +280,38 @@ defmodule GBrain.Infra.Adapters.Fly do
   def destroy_machine(machine_id, opts \\ []) do
     app = require_app!(opts)
 
+    Logger.warning("[fly] destroy_machine app=#{app} machine=#{machine_id}")
+
     # Pre-flight: GET the machine, confirm it's in the app we expected.
+    # Fail closed: if the response doesn't carry an `app_name` we can
+    # check, refuse rather than proceed.
     case get("/apps/#{app}/machines/#{machine_id}") do
       {:ok, machine} ->
-        if machine["app_name"] && machine["app_name"] != app do
-          raise """
-          REFUSING destroy_machine: Fly returned app_name=#{inspect(machine["app_name"])}
-          but the adapter targeted app=#{inspect(app)}. Aborting.
-          """
-        end
+        actual = machine["app_name"]
 
-        case delete("/apps/#{app}/machines/#{machine_id}?force=true") do
-          {:ok, _} -> :ok
-          {:error, %{status: 404}} -> :ok
-          {:error, _} = err -> err
+        cond do
+          not is_binary(actual) ->
+            raise """
+            REFUSING destroy_machine: Fly returned a machine with no
+            string `app_name` (got #{inspect(actual)}). Failing closed
+            — never delete a resource we can't identify.
+            """
+
+          actual != app ->
+            raise """
+            REFUSING destroy_machine: Fly returned app_name=#{inspect(actual)}
+            but the adapter targeted app=#{inspect(app)}. Aborting.
+            """
+
+          true ->
+            # Defense in depth: re-validate the actual name.
+            _ = Safety.assert_safe!(actual)
+
+            case delete("/apps/#{app}/machines/#{machine_id}?force=true") do
+              {:ok, _} -> :ok
+              {:error, %{status: 404}} -> :ok
+              {:error, _} = err -> err
+            end
         end
 
       {:error, %{status: 404}} ->
@@ -313,6 +386,7 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   defp ensure_flycast_ip(app_name) do
+    _ = Safety.assert_safe!(app_name)
     body = %{"type" => "private_v6"}
 
     case post("/apps/#{app_name}/ips", body) do
@@ -333,6 +407,8 @@ defmodule GBrain.Infra.Adapters.Fly do
   # Fly returns IPs at GET /apps/<app>/ips. Each entry has a "type"
   # field; we accept only "private_v6". Any other type aborts.
   defp assert_no_public_ips!(app_name) do
+    _ = Safety.assert_safe!(app_name)
+
     case get("/apps/#{app_name}/ips") do
       {:ok, %{"ips" => ips}} when is_list(ips) ->
         check_ips!(app_name, ips)

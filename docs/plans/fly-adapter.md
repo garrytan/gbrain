@@ -32,16 +32,22 @@ The runtime mothership reads `GBRAIN_TARGET` (and `GBRAIN_TARGET_KEY`) to pick i
 
 See [`docs/architecture.md` → "Targets"](../architecture.md) for the full data layout under `targets/<name>/`.
 
-## Safety: the adapter cannot touch the control plane
+## Safety: the adapter cannot touch the control plane or peer targets
 
-A bug in the adapter (or in any code that uses it) must not be able to delete `gbrain-staging`, `gbrain-production`, or any other non-tenant app. Four independent checks have to fail simultaneously for that to happen:
+A bug in the adapter (or in any code that uses it) must not be able to delete `gbrain-staging`, `gbrain-production`, any other non-tenant app, OR a tenant app belonging to a different target. **Five** independent checks have to fail simultaneously for that to happen:
 
-1. **App name is constructed, not passed.** Public adapter functions take a `%Brain{}` struct. The app name is computed inside the adapter as `"gbrain-tenant-#{target()}-#{brain.id}"`. Callers cannot supply a raw app name string.
-2. **Allowlist regex on every URL.** Before any HTTP call, the adapter validates the constructed app name against `~r/^gbrain-tenant-(staging|production)-\d+$/`. Anything else raises before the request goes out.
-3. **Hardcoded blocklist.** A short list of control-plane app names (`gbrain-staging`, `gbrain-production`, `gbrain`) is rejected even if it somehow passed the allowlist regex.
-4. **Pre-flight verification on destructive ops.** Before `apps destroy`, `machines delete`, or `volumes delete`, the adapter `GET`s the resource and asserts its `app_name` matches the pattern AND its tail (the brain_id segment) matches the brain we were asked to operate on. Any drift → abort, raise, log loudly.
+1. **App name is constructed, not passed.** Adapter callbacks like `ensure_app/1` take an `integer()` brain id; the app name is computed inside `Safety.tenant_app_name!/1` as `"gbrain-tenant-#{current_target!()}-#{brain_id}"`. Per-resource callbacks (volumes, machines, exec) take an `:app_name` opt that the orchestrator (`GBrain.Brains`) populates by calling that same function — callers in the web layer never pass a raw app name string.
+2. **Allowlist regex on every URL.** Before any HTTP call, the adapter validates the app name against `~r/^gbrain-tenant-(staging|production)-\d+$/`. Anything else raises before the request goes out.
+3. **Hardcoded blocklist.** A list of known control-plane app names (`gbrain`, `gbrain-staging`, `gbrain-production`, `gbrain-staging-runtime`, `gbrain-production-runtime`) is rejected even if it somehow passed the allowlist regex.
+4. **Cross-target rejection.** Even when a name matches the regex AND clears the blocklist, the *embedded target* must equal the running process's `:gbrain, :target` config. A staging mothership refuses to act on `gbrain-tenant-production-*` and vice versa. Stops a corrupted DB row, a bad `:app_name` opt, or a janitor walking the org's app list from triggering destructive ops in the wrong environment.
+5. **Pre-flight verification on destructive ops.** Before `apps destroy`, `machines delete`, or `volumes delete`, the adapter `GET`s the resource and asserts its `app_name` (a) is a binary string (fails closed if missing/nil), (b) clears `assert_safe!` on its own (so all four prior layers re-run on the live response), and (c) matches `tenant_app_name!(brain_id)`. Any drift → abort, raise, log loudly.
 
-Defense in depth. Any single layer would catch most bugs; all four layers together catch the kind of exotic memory-corruption or wire-format weirdness that bypasses individual checks.
+Plus two post-create audits on `ensure_app/1` (not strictly part of the destructive-op story, but in the same "fail closed" spirit):
+
+- **Org/network audit.** After `POST /apps`, the adapter `GET`s the new app and verifies `organization.slug == :org_slug` (catches a token scoped to the wrong org) and `network == app_name` (catches Fly silently placing the app on `default`, which would defeat tenant isolation).
+- **No-public-IPs audit.** After Flycast allocation, `GET /apps/<name>/ips` is checked: any `type` other than `private_v6`/`private_v4` aborts the provision before a workload boots.
+
+Defense in depth. Any single layer would catch most bugs; all layers together catch the kind of exotic memory-corruption, wire-format weirdness, or cross-environment misconfiguration that bypasses individual checks.
 
 ## Lifecycle
 

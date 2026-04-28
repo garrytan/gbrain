@@ -32,9 +32,9 @@ defmodule GBrain.OpenClaw.PairingTest do
       assert :ok =
                Pairing.ensure_paired(brain,
                  ws_caller: ws_caller,
-                 approver: fn _, _, _ -> raise "should not approve" end,
+                 approver: fn _, _, _, _ -> raise "should not approve" end,
                  sleep: fn _ -> :ok end,
-                 readiness: fn _ -> :ok end
+                 readiness: fn _, _ -> :ok end
                )
 
       assert length(recorded_calls(ws_caller)) == 1
@@ -63,17 +63,17 @@ defmodule GBrain.OpenClaw.PairingTest do
         end
       end
 
-      approver = record_calls(fn _machine, _token, _req_id -> :ok end)
+      approver = record_calls(fn _brain, _machine, _token, _req_id -> :ok end)
 
       assert :ok =
                Pairing.ensure_paired(brain,
                  ws_caller: ws_caller,
                  approver: approver,
                  sleep: fn _ -> :ok end,
-                 readiness: fn _ -> :ok end
+                 readiness: fn _, _ -> :ok end
                )
 
-      assert [{[_machine, _token, "req-abc"], :ok}] = recorded_calls(approver)
+      assert [{[_brain, _machine, _token, "req-abc"], :ok}] = recorded_calls(approver)
     end
 
     test "returns {:error, :pairing_timeout} when deadline passes without success",
@@ -86,9 +86,9 @@ defmodule GBrain.OpenClaw.PairingTest do
       assert {:error, :pairing_timeout} =
                Pairing.ensure_paired(brain,
                  ws_caller: ws_caller,
-                 approver: fn _, _, _ -> raise "should not approve" end,
+                 approver: fn _, _, _, _ -> raise "should not approve" end,
                  sleep: fn _ -> :ok end,
-                 readiness: fn _ -> :ok end,
+                 readiness: fn _, _ -> :ok end,
                  timeout_ms: 5
                )
     end
@@ -98,9 +98,9 @@ defmodule GBrain.OpenClaw.PairingTest do
       assert {:error, :gateway_readiness_timeout} =
                Pairing.ensure_paired(brain,
                  ws_caller: fn _, _ -> raise "should not call ws" end,
-                 approver: fn _, _, _ -> raise "should not approve" end,
+                 approver: fn _, _, _, _ -> raise "should not approve" end,
                  sleep: fn _ -> :ok end,
-                 readiness: fn _ -> :not_ready end,
+                 readiness: fn _, _ -> :not_ready end,
                  timeout_ms: 5
                )
     end
@@ -113,14 +113,14 @@ defmodule GBrain.OpenClaw.PairingTest do
           %{"code" => "NOT_PAIRED", "details" => %{"requestId" => "req-xyz"}, "message" => "x"}}}
       end
 
-      approver = fn _machine, _token, _req_id -> {:error, :exec_failed} end
+      approver = fn _brain, _machine, _token, _req_id -> {:error, :exec_failed} end
 
       assert {:error, {:approve_failed, :exec_failed}} =
                Pairing.ensure_paired(brain,
                  ws_caller: ws_caller,
                  approver: approver,
                  sleep: fn _ -> :ok end,
-                 readiness: fn _ -> :ok end
+                 readiness: fn _, _ -> :ok end
                )
     end
 
@@ -132,9 +132,9 @@ defmodule GBrain.OpenClaw.PairingTest do
       assert {:error, ^err} =
                Pairing.ensure_paired(brain,
                  ws_caller: ws_caller,
-                 approver: fn _, _, _ -> raise "should not approve" end,
+                 approver: fn _, _, _, _ -> raise "should not approve" end,
                  sleep: fn _ -> :ok end,
-                 readiness: fn _ -> :ok end
+                 readiness: fn _, _ -> :ok end
                )
     end
 
@@ -179,6 +179,15 @@ defmodule GBrain.OpenClaw.PairingTest do
         f = fn a, b, c ->
           result = fun.(a, b, c)
           wrapped.([a, b, c], result)
+        end
+
+        Process.put({:record_ref, f}, ref)
+        f
+
+      {:arity, 4} ->
+        f = fn a, b, c, d ->
+          result = fun.(a, b, c, d)
+          wrapped.([a, b, c, d], result)
         end
 
         Process.put({:record_ref, f}, ref)

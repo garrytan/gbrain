@@ -104,7 +104,7 @@ Bump on every release: tag with the commit sha, push, update
 ## 4. Mint an org-scoped Fly API token
 
 The mothership needs a token that can **create** new apps inside the
-org (a per-app deploy token can't do that). The four-layer safety in
+org (a per-app deploy token can't do that). The five-layer safety in
 `GBrain.Infra.Adapters.Fly.Safety` is what stops the control plane
 from getting destroyed by an over-privileged token — see
 [`docs/plans/fly-adapter.md`](../plans/fly-adapter.md).
@@ -191,6 +191,13 @@ Commit it.
 ```bash
 flyctl deploy --config targets/<target>/fly.toml
 ```
+
+> **Migrating an existing target from the old single-tenants-app
+> config?** Drop `FLY_TENANTS_APP` (no longer used) and make sure
+> `FLY_ORG` is set in `secrets.env` — `runtime.exs` will refuse to
+> boot a release with `GBRAIN_TARGET` set if `FLY_API_TOKEN` and
+> `FLY_ORG` aren't both present. Run `mix targets.fly_secrets
+> <target>` after editing `secrets.env`, then deploy.
 
 Watch the deploy land, then verify:
 

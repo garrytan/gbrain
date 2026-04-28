@@ -15,10 +15,13 @@ defmodule GBrain do
     exports: [
       Abilities,
       Accounts,
+      Accounts.User,
       AgentControl,
+      AgentEvent,
       Brains,
       Brains.AgentPresence,
       Brains.Brain,
+      Brains.Machine,
       Channels,
       Content,
       Credentials,

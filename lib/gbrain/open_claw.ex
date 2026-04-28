@@ -8,6 +8,15 @@ defmodule GBrain.OpenClaw do
   adapter is the transport ("get me into this container/VM");
   OpenClaw is the protocol ("once you're in, here's what to say").
 
+  This separation is enforced at compile time by the boundary
+  declaration below: `GBrain.OpenClaw` is a sub-boundary that
+  depends on the parent `GBrain` context but explicitly does NOT
+  list `GBrain.Infra` in its deps. Any direct reference from an
+  OpenClaw module to `GBrain.Infra.*` fails `mix compile
+  --warnings-as-errors`. Compute calls have to go through
+  `GBrain.Brains` (`Brains.exec/2`, etc.), which threads per-tenant
+  Fly safety opts internally.
+
   Today we reach OpenClaw by `exec`ing the `openclaw agent` CLI
   inside the container. The CLI is a thin client to the
   supervisord-managed `openclaw gateway` process (warm, plugins +
@@ -29,6 +38,16 @@ defmodule GBrain.OpenClaw do
   gateway only sees "the user said X"). When the two diverge, the
   gateway transcript wins.
   """
+
+  use Boundary,
+    # Gateway-protocol layer. Allowed to call into the parent
+    # `GBrain` context (Brains, Repo, AgentControl, …) but
+    # explicitly NOT into `GBrain.Infra` — compute is hidden
+    # behind Brains. Adding `GBrain.Infra` here would defeat the
+    # whole rule; refactor the call to go through `Brains.*`
+    # instead.
+    deps: [GBrain],
+    exports: [Credential, Message, Pairing, PendingRegistry, SessionSubscriber, EventTranslator]
 
   import Ecto.Query
 
