@@ -53,9 +53,11 @@ erl_crash.dump
 /priv/static/cache_manifest.json
 
 # Credential master keys never enter an image. They're supplied at
-# runtime via the CREDENTIALS_KEY Fly secret. The encrypted *.yml.enc
-# files DO ship with the release (mix.exs:copy_credentials/1), but the
-# keys that unlock them must not.
+# runtime via the GBRAIN_TARGET_KEY Fly secret (or CREDENTIALS_KEY for
+# the legacy mix-env layout). The encrypted *.yml.enc files DO ship
+# with the release (mix.exs:copy_credentials/1), but the keys that
+# unlock them must not.
 /config/credentials/*.key
+/targets/*/credentials.key
 # Per-env vault dumps are local-only paste-into-1Password staging files.
 /config/credentials/*.vault.txt

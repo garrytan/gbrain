@@ -35,27 +35,31 @@ defmodule GBrain.MixProject do
   # picks the matching .yml.enc at boot. Without all candidate files in
   # the artifact, the deploy target can't unlock its own secrets.
   #
-  # Why exclude dev: the dev key + ciphertext are committed for
-  # local-machine convenience; they should never reach a production
-  # artifact, and shipping them would widen the blast radius of any dev
-  # key leak. Test creds are excluded for the same reason — they're
-  # fakes, but they're test-only.
+  # Ships every deploy target's `credentials.yml.enc` into the release
+  # so a single image can serve any target — `GBRAIN_TARGET` at runtime
+  # picks which file to unlock. Dev/test credentials live under
+  # `config/credentials/` (different layout, see GBrain.Credentials)
+  # and never enter production artifacts.
+  #
+  # Master `*.key` files are *not* shipped — they're per-target Fly
+  # secrets, supplied at runtime via `GBRAIN_TARGET_KEY`.
   defp copy_credentials(release) do
-    src_dir = Path.join(File.cwd!(), "config/credentials")
-    dest_dir = Path.join(release.path, "config/credentials")
+    src_dir = Path.join(File.cwd!(), "targets")
+    dest_dir = Path.join(release.path, "targets")
 
-    File.mkdir_p!(dest_dir)
+    if File.dir?(src_dir) do
+      File.mkdir_p!(dest_dir)
 
-    src_dir
-    |> Path.join("*.yml.enc")
-    |> Path.wildcard()
-    |> Enum.reject(fn path ->
-      basename = Path.basename(path)
-      basename in ~w(dev.yml.enc test.yml.enc)
-    end)
-    |> Enum.each(fn src ->
-      File.cp!(src, Path.join(dest_dir, Path.basename(src)))
-    end)
+      src_dir
+      |> Path.join("*/credentials.yml.enc")
+      |> Path.wildcard()
+      |> Enum.each(fn src ->
+        target_name = src |> Path.dirname() |> Path.basename()
+        target_dest = Path.join(dest_dir, target_name)
+        File.mkdir_p!(target_dest)
+        File.cp!(src, Path.join(target_dest, "credentials.yml.enc"))
+      end)
+    end
 
     release
   end

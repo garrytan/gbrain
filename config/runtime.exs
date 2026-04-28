@@ -58,31 +58,34 @@ end
 config :gbrain, GBrainWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
-# Which credentials file to load. The CREDENTIALS_KEY env var carries
-# both pieces in one string: `"<name>:<base64key>"` (e.g.
-# `"staging:vw2av/..."`). The prefix names the file, the suffix is the
-# master key. One env var, no mismatch possible.
+# Pick which credentials to load. Two layouts (see GBrain.Credentials):
 #
-# When CREDENTIALS_KEY is unset (local dev) or bare (no prefix), fall
-# back to the build-time env (Mix.env() → dev/test/prod) to pick the
-# file. Local dev reads `<env>.key` from disk, no env var needed.
-credentials_file =
-  case GBrain.Credentials.parse_env_key() do
-    {name, _b64} when is_binary(name) -> name
-    _ -> to_string(config_env())
-  end
-
-# Load encrypted credentials (test.exs configures its own secrets). We skip
-# loading when the enc file is missing so that bootstrap tasks like
-# `mix credentials.generate` can run on a fresh checkout without chicken-
-# and-egg'ing against themselves.
+#   - **Target** (release on Fly): `GBRAIN_TARGET=staging` names the
+#     deploy target, `GBRAIN_TARGET_KEY=<base64key>` carries the master
+#     key (a Fly secret). Loads `targets/<target>/credentials.yml.enc`.
+#
+#   - **Mix env** (local dev/test): no GBRAIN_TARGET set; `Mix.env()`
+#     picks the file under `config/credentials/<env>.yml.enc`. Master
+#     key reads from disk (`<env>.key`).
+#
+# Test config is self-contained (see config/test.exs); we skip loading
+# entirely when MIX_ENV=:test. We also skip when the enc file is
+# missing so `mix targets.generate` / `mix credentials.generate` can
+# bootstrap on a fresh checkout.
 creds =
   cond do
     config_env() == :test ->
       %{}
 
-    File.exists?(GBrain.Credentials.enc_path(credentials_file)) ->
-      GBrain.Credentials.load(credentials_file)
+    target = System.get_env("GBRAIN_TARGET") ->
+      if File.exists?(GBrain.Credentials.target_enc_path(target)) do
+        GBrain.Credentials.load_target(target)
+      else
+        %{}
+      end
+
+    File.exists?(GBrain.Credentials.mix_env_enc_path(config_env())) ->
+      GBrain.Credentials.load_mix_env(config_env())
 
     true ->
       %{}

@@ -3,10 +3,14 @@
 
 # Credentials master keys — never commit.
 # Encrypted files (*.yml.enc) are committed; keys live locally + in Fly secrets.
+# Two layouts: mix-env credentials at config/credentials/, deploy-target
+# credentials at targets/<name>/. See GBrain.Credentials.
 /config/credentials/*.key
 !/config/credentials/test.key
-# Per-env vault dumps — paste-into-1Password copies of Fly secrets.
+/targets/*/credentials.key
+# Per-target vault dumps — paste-into-1Password copies of Fly secrets.
 /config/credentials/*.vault.txt
+/targets/*/credentials.vault.txt
 
 # The directory Mix will write compiled artifacts to.
 /_build/

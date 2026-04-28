@@ -70,12 +70,16 @@ RUN mix assets.deploy
 # Changes to config/runtime.exs don't require recompiling the code
 COPY config/runtime.exs config/
 
-# Encrypted credentials. Required by mix.exs:copy_credentials/1, which
-# bundles every non-dev *.yml.enc into the release tarball so the deploy
-# target can pick one at boot via APP_ENV. Master *.key files stay out
-# (gitignored locally; supplied at runtime via the CREDENTIALS_KEY Fly
-# secret).
-COPY config/credentials config/credentials
+# Per-target deploy artifacts: fly.toml + encrypted credentials per
+# target (staging, production, …). `mix.exs:copy_credentials/1`
+# bundles each target's `credentials.yml.enc` into the release at
+# `RELEASE_ROOT/targets/<name>/credentials.yml.enc`; runtime picks
+# which one to unlock via the `GBRAIN_TARGET` env var.
+#
+# Master `credentials.key` files stay out (gitignored locally,
+# .dockerignored on the way in); the key is supplied at runtime via
+# the `GBRAIN_TARGET_KEY` Fly secret.
+COPY targets targets
 
 COPY rel rel
 RUN mix release

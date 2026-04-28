@@ -32,6 +32,7 @@ defmodule GBrain do
       Plans,
       RateLimit,
       Repo,
+      Targets.CLI,
       Vault,
       Billing.Stripe,
       OAuth.Google
