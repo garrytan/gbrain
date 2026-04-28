@@ -815,7 +815,10 @@ class ProcessJobTest < ActiveSupport::TestCase
 
     pass_count = 0
 
-    # On first crawl, create a new PDF source that also needs processing
+    # On first crawl, create a new PDF source that also needs processing.
+    # The stub runs inside a Concurrent::Promises thread where Current.newsroom
+    # doesn't propagate, so pass `newsroom:` explicitly when creating sources.
+    bundle_newsroom = @mock_bundle.newsroom
     UrlContentFetcher.stubs(:fetch).with do |url, **opts|
       src = opts[:source]
       pass_count += 1
@@ -824,6 +827,7 @@ class ProcessJobTest < ActiveSupport::TestCase
         src.update!(crawl_status: :crawl_complete, raw_content: "Article with PDF")
         # Simulate discovering a PDF link during crawl
         pdf = ContentSource.create!(
+          newsroom: bundle_newsroom,
           source_url: "https://example.com/discovered.pdf",
           source_type: :pdf_document,
           crawl_status: :crawl_pending
