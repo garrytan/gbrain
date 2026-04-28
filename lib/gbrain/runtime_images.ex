@@ -205,6 +205,77 @@ defmodule GBrain.RuntimeImages do
   end
 
   @doc """
+  Ensure a Fly app exists at `registry.fly.io/gbrain-runtime-<id>`
+  so `docker push` can write there. Fly's container registry refuses
+  pushes to paths whose owning app doesn't exist —
+  `NAME_UNKNOWN: app repository not found`. This is the chicken
+  before the egg of `publish/2`.
+
+  Shells `fly apps create <name> --org <org>` (modelled on
+  `mix targets.fly_secrets`'s shell-out pattern). Idempotent — if
+  the app already exists, returns `:ok` without changing state.
+
+  ## Options
+
+    * `:org` (string) — Fly org slug. Falls back to `FLY_ORG` env.
+    * `:runner`, `:cd` — same as `build/2`.
+  """
+  @spec ensure_fly_app(String.t(), keyword()) :: :ok | {:error, term()}
+  def ensure_fly_app(id, opts \\ []) do
+    cd = opts[:cd] || File.cwd!()
+    runner = opts[:runner] || (&default_runner/3)
+    runtime = fetch!(id, cd)
+
+    org =
+      opts[:org] || System.get_env("FLY_ORG") ||
+        raise "ensure_fly_app needs an org (:org opt or FLY_ORG env)"
+
+    app_name = local_image(runtime)
+
+    # `into: ""` overrides the default runner's stdio stream so we
+    # actually capture flyctl's output as a binary — required because
+    # we have to look at the message to detect "already exists" (the
+    # idempotent path).
+    case runner.("fly", ["apps", "create", app_name, "--org", org],
+           cd: cd,
+           into: "",
+           stderr_to_stdout: true
+         ) do
+      {_, 0} ->
+        :ok
+
+      {out, _status} ->
+        out_str = to_string(out)
+
+        cond do
+          # flyctl returns non-0 with a recognizable message when the
+          # app already exists in our org. That's the expected
+          # idempotent path on every re-run after the first.
+          String.contains?(out_str, "Name has already been taken") -> :ok
+          String.contains?(out_str, "already exists") -> :ok
+          true -> {:error, {:fly_apps_create_failed, out_str}}
+        end
+    end
+  end
+
+  @doc """
+  Run `ensure_fly_app/2` for every runtime under
+  `docker/runtimes/`. Stops at the first failure. Setup tasks call
+  this so adding a new runtime dir doesn't require remembering to
+  pre-create the registry slot.
+  """
+  @spec ensure_fly_apps(keyword()) :: :ok | {:error, term()}
+  def ensure_fly_apps(opts \\ []) do
+    list(opts[:cd] || File.cwd!())
+    |> Enum.reduce_while(:ok, fn %{id: id}, _ ->
+      case ensure_fly_app(id, opts) do
+        :ok -> {:cont, :ok}
+        err -> {:halt, err}
+      end
+    end)
+  end
+
+  @doc """
   Verify every plan's pinned `docker.image:` resolves in its
   registry. The CI gate (`.github/workflows/runtime-image-gate.yml`)
   runs this on PRs that touch `priv/plans/**` or `docker/runtimes/**`

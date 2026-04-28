@@ -85,24 +85,32 @@ fly mpg attach gbrain-<target>-pg --app gbrain-<target>
 Save the value into `targets/<target>/secrets.env` too (next step) so
 there's one source of truth.
 
-## 3. Build and push the tenant runtime image
+## 3. Create runtime image registry apps + publish
 
-The mothership boots tenants from this image. The image name is
-target-agnostic — staging and production both pull from the same
-registry path (`registry.fly.io/gbrain-runtime-openclaw`). Image
-identity is pinned per-plan in `priv/plans/<id>/plan.md` →
-`docker.image:`, so promoting an image from staging to prod is a
-plan-frontmatter PR, not a re-tag.
+The mothership boots tenants from per-runtime images at
+`registry.fly.io/gbrain-runtime-<id>` — the registry path is target-
+agnostic (staging and production share it). Plan frontmatter
+(`priv/plans/<id>/plan.md` → `docker.image:`) pins which sha each
+plan boots; promoting an image from staging to prod is a plan PR.
 
-CI handles this automatically — `.github/workflows/runtime-image.yml`
-fires on every push to `main` that touches `docker/runtimes/**` and
-publishes `<sha>` + `latest` tags. To trigger manually for a single
-runtime, use the workflow_dispatch input.
-
-To publish locally (e.g. before CI exists for a fresh fork):
+Fly's container registry refuses pushes to paths whose owning Fly
+app doesn't exist, so first create the registry-only apps:
 
 ```bash
-export FLY_API_TOKEN=$(grep '^FLY_API_TOKEN=' .env | cut -d= -f2-)
+FLY_ORG=<your-org> mix gbrain.runtime.fly_setup
+```
+
+That walks `docker/runtimes/<id>/` and creates a Fly app per
+runtime (idempotent — re-running once they exist is a no-op).
+These apps never run a machine; they exist purely as a registry
+namespace.
+
+Then publish:
+
+```bash
+# CI does this automatically on push to main touching docker/runtimes/**.
+# To run it by hand:
+export FLY_API_TOKEN=$(grep '^FLY_ACCESS_TOKEN=' .env | cut -d= -f2-)
 SHA=$(git rev-parse --short HEAD)
 mix gbrain.runtime.publish openclaw --tag "$SHA" --tag latest
 ```

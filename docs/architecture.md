@@ -81,7 +81,18 @@ mix targets.edit <name>           # decrypt → $EDITOR → re-encrypt
 mix targets.fly_secrets <name>    # push targets/<name>/secrets.env to `fly secrets import`
 ```
 
-Each task takes a positional target name; falls back to `GBRAIN_TARGET` env var if no arg given. The full stand-up flow is in [`docs/runbooks/target-setup.md`](runbooks/target-setup.md).
+Each task takes a positional target name, then falls back to the `GBRAIN_TARGET` env var, then to `staging` (operator default — production has to be explicit). The full stand-up flow is in [`docs/runbooks/target-setup.md`](runbooks/target-setup.md).
+
+**Runtime images** — the Docker images tenants run on — are target-agnostic infrastructure, so they live in a parallel `gbrain.runtime.*` task family instead of `targets.*`:
+
+```bash
+mix gbrain.runtime.fly_setup [<id>]                      # create registry-only Fly apps (chicken before publish's egg)
+mix gbrain.runtime.build [<id>]                          # build locally → gbrain-runtime-<id>:dev
+mix gbrain.runtime.publish [<id>] --tag <tag> [--tag …]  # build + push to registry.fly.io/gbrain-runtime-<id>
+mix gbrain.runtime.verify                                # check every plan's docker.image: resolves in its registry (CI gate)
+```
+
+Day-to-day: `verify` runs as a CI gate on PRs, `publish` runs as a CI workflow on push to main. The other two are operator tools for fresh setup or manual overrides. Detailed walk-through: [`docs/runbooks/runtime-image.md`](runbooks/runtime-image.md).
 
 ## Data model (control plane Postgres)
 

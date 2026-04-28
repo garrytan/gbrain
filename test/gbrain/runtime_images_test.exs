@@ -218,6 +218,75 @@ defmodule GBrain.RuntimeImagesTest do
     end
   end
 
+  # ── ensure_fly_app/2 ──────────────────────────────────────────
+
+  describe "ensure_fly_app/2" do
+    test "shells `fly apps create <gbrain-runtime-id> --org <org>`" do
+      {runner, calls} = recording_runner({"", 0})
+
+      assert :ok = RuntimeImages.ensure_fly_app("openclaw", org: "gbrain", runner: runner)
+
+      [{"fly", args, _}] = get_calls(calls)
+      assert args == ["apps", "create", "gbrain-runtime-openclaw", "--org", "gbrain"]
+    end
+
+    test "treats `Name has already been taken` as :ok (idempotent)" do
+      runner = fn _, _, _ ->
+        {"Error: Name has already been taken: ...", 1}
+      end
+
+      assert :ok = RuntimeImages.ensure_fly_app("openclaw", org: "gbrain", runner: runner)
+    end
+
+    test "treats `already exists` as :ok (idempotent)" do
+      runner = fn _, _, _ ->
+        {"Error: app already exists in this org", 1}
+      end
+
+      assert :ok = RuntimeImages.ensure_fly_app("openclaw", org: "gbrain", runner: runner)
+    end
+
+    test "returns error tuple for non-idempotent flyctl failures" do
+      runner = fn _, _, _ ->
+        {"Error: not authorized", 1}
+      end
+
+      assert {:error, {:fly_apps_create_failed, msg}} =
+               RuntimeImages.ensure_fly_app("openclaw", org: "gbrain", runner: runner)
+
+      assert msg =~ "not authorized"
+    end
+
+    test "raises if no org is provided (opt or env)" do
+      original = System.get_env("FLY_ORG")
+      System.delete_env("FLY_ORG")
+
+      try do
+        assert_raise RuntimeError, ~r/FLY_ORG/, fn ->
+          RuntimeImages.ensure_fly_app("openclaw", runner: fn _, _, _ -> {"", 0} end)
+        end
+      after
+        if original, do: System.put_env("FLY_ORG", original)
+      end
+    end
+  end
+
+  describe "ensure_fly_apps/1" do
+    test "iterates every runtime, calling ensure_fly_app for each" do
+      {runner, calls} = recording_runner({"", 0})
+
+      assert :ok = RuntimeImages.ensure_fly_apps(org: "gbrain", runner: runner)
+
+      invocations = get_calls(calls)
+      # one runtime today (openclaw), so exactly one fly call.
+      assert length(invocations) >= 1
+
+      assert Enum.any?(invocations, fn {_, args, _} ->
+               args == ["apps", "create", "gbrain-runtime-openclaw", "--org", "gbrain"]
+             end)
+    end
+  end
+
   # ── verify_plan_images/1 ──────────────────────────────────────
 
   describe "verify_plan_images/1" do

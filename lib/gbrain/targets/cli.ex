@@ -15,7 +15,21 @@ defmodule GBrain.Targets.CLI do
 
   alias GBrain.Credentials
 
-  @doc "Resolve a target name from positional args or the GBRAIN_TARGET env var."
+  # Default for Mix-task invocations only. We default to staging
+  # because that's where 95% of operator activity happens; forgetting
+  # an arg should give you staging, not an error. Production has to
+  # be explicit (GBRAIN_TARGET=production or positional).
+  #
+  # This default only applies to `mix targets.*` tasks that route
+  # through here. The running app (config/runtime.exs) does NOT
+  # default — leaving GBRAIN_TARGET unset there falls into the
+  # mix-env credentials layout, which is what local dev needs.
+  @default_target "staging"
+
+  @doc """
+  Resolve a target name from positional args, the `GBRAIN_TARGET`
+  env var, or the default (`staging`).
+  """
   @spec resolve_target!([String.t()]) :: String.t()
   def resolve_target!(args) do
     case args do
@@ -28,11 +42,13 @@ defmodule GBrain.Targets.CLI do
             target
 
           _ ->
-            Mix.raise("""
-            No target specified.
-              mix targets.<verb> <name>          (positional)
-              GBRAIN_TARGET=<name> mix targets.<verb>   (env var)
-            """)
+            Mix.shell().info(
+              IO.ANSI.faint() <>
+                "[targets] no target given — defaulting to #{@default_target}" <>
+                IO.ANSI.reset()
+            )
+
+            @default_target
         end
     end
   end
