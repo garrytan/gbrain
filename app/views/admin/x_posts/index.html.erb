@@ -123,16 +123,24 @@
                 <% end %>
               </td>
               <td>
-                <%# Pipeline state lives on the GL ingestion row (admin is GL-scoped). %>
-                <% admin_step = xpost.try(:admin_step) || "pending" %>
-                <% step_badge = case admin_step
-                   when "complete" then "badge-success"
-                   when "failed" then "badge-danger"
-                   when "pending" then "badge-neutral"
-                   when "corpus_only", "skipped", "not_worthy" then "badge-warning"
-                   else "badge-info"
+                <%# Pipeline state lives on the GL ingestion row (admin is GL-scoped).
+                    nil admin_step means no XPostIngestion row exists for the GL
+                    newsroom — i.e. the tweet was never fanned out to GL (e.g. an
+                    RA-only subscription). Show that distinctly rather than masking
+                    it as "Pending". %>
+                <% admin_step = xpost.try(:admin_step) %>
+                <% step_label, step_badge = if admin_step.nil?
+                     ["Not in GL", "badge-neutral"]
+                   else
+                     [admin_step.titleize, case admin_step
+                       when "complete" then "badge-success"
+                       when "failed" then "badge-danger"
+                       when "pending" then "badge-neutral"
+                       when "corpus_only", "skipped", "not_worthy" then "badge-warning"
+                       else "badge-info"
+                       end]
                    end %>
-                <span class="badge <%= step_badge %>"><%= admin_step.titleize %></span>
+                <span class="badge <%= step_badge %>"><%= step_label %></span>
                 <% admin_error = xpost.ingestions.find { |i| i.newsroom_id == @admin_newsroom.id }&.processing_error %>
                 <% if admin_error.present? %>
                   <div class="text-xs text-danger" title="<%= admin_error %>"><%= admin_error.truncate(30) %></div>
