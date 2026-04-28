@@ -217,32 +217,37 @@ class CrossNewsroomIsolationTest < ActiveSupport::TestCase
   # ─── Channel.find_for_issue scoping (chat tools + memory extractor) ───
 
   test "Channel.find_for_issue scopes lookups by newsroom" do
-    # Two channels with the same display name but different newsrooms — the
-    # whole point of newsroom-scoped resolution is that "Housing" in RA chat
-    # can't resolve to GL's housing channel.
+    # Two channels with the same name (different newsrooms) — the whole point
+    # of newsroom-scoped resolution is that the exact-match lookup picks the
+    # in-newsroom row, not the other one. Use a unique random name so we
+    # don't collide with the channels.yml fixtures.
+    name = "x-newsroom-iso-#{SecureRandom.hex(3)}"
     gl_channel = Channel.create!(
-      name: "x-newsroom-housing-gl-#{SecureRandom.hex(2)}",
-      display_name: "Housing",
+      name: "#{name}-gl",
+      display_name: name,
       channel_type: :issue,
       newsroom: @gl
     )
     ra_channel = Channel.create!(
-      name: "x-newsroom-housing-ra-#{SecureRandom.hex(2)}",
-      display_name: "Housing",
+      name: "#{name}-ra",
+      display_name: name,
       channel_type: :issue,
       newsroom: @ra
     )
 
-    # Display-name match must be newsroom-scoped — both channels share "Housing"
-    found_gl = Channel.find_for_issue("Housing", newsroom: @gl)
-    found_ra = Channel.find_for_issue("Housing", newsroom: @ra)
+    # display_name match (the second branch of find_for_issue) is what the
+    # test pins down — exact-name match has different semantics here.
+    found_gl = Channel.find_for_issue(name, newsroom: @gl)
+    found_ra = Channel.find_for_issue(name, newsroom: @ra)
 
     assert_equal gl_channel, found_gl
     assert_equal ra_channel, found_ra
 
-    # Without newsroom: kwarg, behavior is global (back-compat).
-    found_global = Channel.find_for_issue("Housing")
-    assert [gl_channel, ra_channel].include?(found_global), "global lookup should still work"
+    # Without newsroom: kwarg, behavior is global (back-compat). Either of the
+    # two channels can win — we just assert the global lookup still returns
+    # one of ours, not nil.
+    found_global = Channel.find_for_issue(name)
+    assert [gl_channel, ra_channel].include?(found_global), "global lookup should still resolve to one of the test channels"
   ensure
     gl_channel&.destroy
     ra_channel&.destroy
