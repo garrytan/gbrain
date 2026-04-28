@@ -245,14 +245,12 @@ defmodule GBrain.Infra.Adapters.Fly do
           "internal_port" => @runtime_port
         }
       ],
-      # `size` is Fly's machine-size string (e.g. "shared-cpu-2x")
-      # passed through verbatim; `memory_mb` overrides the default
-      # RAM for that size if needed. The plan's `fly:` block carries
-      # both as the source of truth.
-      "guest" => %{
-        "size" => size,
-        "memory_mb" => memory_mb
-      }
+      # The Machines API doesn't take Fly's `<kind>-cpu-<n>x` shorthand
+      # — that's a flyctl convenience. The raw API needs `cpu_kind` +
+      # `cpus` separately, so split the plan's `size` here. The plan
+      # frontmatter keeps the shorthand because it's familiar (and
+      # what every Fly doc uses) but the adapter has to translate.
+      "guest" => Map.merge(parse_fly_size!(size), %{"memory_mb" => memory_mb})
     }
 
     config_block =
@@ -404,6 +402,23 @@ defmodule GBrain.Infra.Adapters.Fly do
 
   @spec machine_name(String.t()) :: String.t()
   def machine_name(name), do: "gbrain-" <> name
+
+  # Translate Fly's "shared-cpu-2x" / "performance-1x" / etc. into the
+  # `cpu_kind` + `cpus` keys the Machines API expects. Lives next to
+  # machine_name/1 so the adapter's name-shaping is in one place.
+  @spec parse_fly_size!(String.t()) :: %{String.t() => String.t() | integer()}
+  def parse_fly_size!(size) when is_binary(size) do
+    case Regex.run(~r/^(shared|performance)-cpu-(\d+)x$/, size) do
+      [_, kind, cpus] ->
+        %{"cpu_kind" => kind, "cpus" => String.to_integer(cpus)}
+
+      _ ->
+        raise """
+        Fly adapter: invalid plan.fly.size #{inspect(size)}.
+        Expected `<shared|performance>-cpu-<N>x` (e.g. shared-cpu-2x).
+        """
+    end
+  end
 
   @spec volume_name(String.t()) :: String.t()
   def volume_name(name), do: "gbrain_" <> String.replace(name, "-", "_")
