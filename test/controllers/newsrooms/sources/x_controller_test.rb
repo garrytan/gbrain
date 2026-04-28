@@ -208,25 +208,25 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "sync GET surfaces stuck and failed ingestions in Needs Attention; hides healthy ones" do
-    stuck = XPost.create!(x_account: @x_account, tweet_id: "needs_stuck",
+    stuck = XPost.create!(x_account: @x_account, tweet_id: "needs_stuck", author_username: @x_account.username,
       text: "stuck tweet", tweeted_at: 3.hours.ago,
       processing_step: "evaluating", processing_attempted_at: 3.hours.ago)
     XPostIngestion.create!(x_post: stuck, newsroom: @newsroom,
       processing_step: "evaluating", processing_attempted_at: 3.hours.ago)
 
-    failed = XPost.create!(x_account: @x_account, tweet_id: "needs_failed",
+    failed = XPost.create!(x_account: @x_account, tweet_id: "needs_failed", author_username: @x_account.username,
       text: "failed tweet", tweeted_at: 1.hour.ago,
       processing_step: "failed")
     XPostIngestion.create!(x_post: failed, newsroom: @newsroom,
       processing_step: "failed", processing_error: "boom")
 
-    healthy = XPost.create!(x_account: @x_account, tweet_id: "needs_healthy",
+    healthy = XPost.create!(x_account: @x_account, tweet_id: "needs_healthy", author_username: @x_account.username,
       text: "in-flight tweet", tweeted_at: 10.minutes.ago,
       processing_step: "evaluating", processing_attempted_at: 10.minutes.ago)
     XPostIngestion.create!(x_post: healthy, newsroom: @newsroom,
       processing_step: "evaluating", processing_attempted_at: 10.minutes.ago)
 
-    done = XPost.create!(x_account: @x_account, tweet_id: "needs_done",
+    done = XPost.create!(x_account: @x_account, tweet_id: "needs_done", author_username: @x_account.username,
       text: "complete tweet", tweeted_at: 1.day.ago,
       processing_step: "complete")
     XPostIngestion.create!(x_post: done, newsroom: @newsroom, processing_step: "complete")
@@ -275,8 +275,8 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
   # -- Sync retry --
 
   test "retry POST enqueues a scoped ProcessJob for the ingestion's tweet" do
-    xpost = XPost.create!(x_account: @x_account, tweet_id: "999000111", text: "stuck tweet",
-      tweeted_at: 3.hours.ago, processing_step: "ingesting", processing_attempted_at: 3.hours.ago)
+    xpost = XPost.create!(x_account: @x_account, tweet_id: "999000111", author_username: @x_account.username,
+      text: "stuck tweet", tweeted_at: 3.hours.ago, processing_step: "ingesting", processing_attempted_at: 3.hours.ago)
     ingestion = XPostIngestion.create!(x_post: xpost, newsroom: @newsroom,
       processing_step: "ingesting", processing_attempted_at: 3.hours.ago)
     expected_key = "#{@newsroom.id}:#{xpost.tweet_id}"
@@ -290,8 +290,8 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "retry of a cross-newsroom ingestion returns 404" do
-    xpost = XPost.create!(x_account: @x_account, tweet_id: "999000222", text: "other newsroom",
-      tweeted_at: 3.hours.ago, processing_step: "failed")
+    xpost = XPost.create!(x_account: @x_account, tweet_id: "999000222", author_username: @x_account.username,
+      text: "other newsroom", tweeted_at: 3.hours.ago, processing_step: "failed")
     other_ingestion = XPostIngestion.create!(x_post: xpost, newsroom: @other_newsroom,
       processing_step: "failed")
     assert_no_enqueued_jobs only: ProcessJob do
@@ -302,8 +302,8 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
 
   test "retry of a cross-account ingestion returns 404" do
     other_account = XAccount.create!(username: "other_handle_#{SecureRandom.hex(4)}", active: true)
-    xpost = XPost.create!(x_account: other_account, tweet_id: "999000333", text: "wrong account",
-      tweeted_at: 3.hours.ago, processing_step: "failed")
+    xpost = XPost.create!(x_account: other_account, tweet_id: "999000333", author_username: other_account.username,
+      text: "wrong account", tweeted_at: 3.hours.ago, processing_step: "failed")
     ingestion = XPostIngestion.create!(x_post: xpost, newsroom: @newsroom, processing_step: "failed")
     assert_no_enqueued_jobs only: ProcessJob do
       post retry_newsrooms_sources_x_sync_path(@newsroom, @join, ingestion_id: ingestion.id)
@@ -315,8 +315,8 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
     author = users(:applicant_user)
     @newsroom.newsroom_memberships.create!(user: author, role: "author")
     sign_in_as author
-    xpost = XPost.create!(x_account: @x_account, tweet_id: "999000444", text: "stuck",
-      tweeted_at: 3.hours.ago, processing_step: "failed")
+    xpost = XPost.create!(x_account: @x_account, tweet_id: "999000444", author_username: @x_account.username,
+      text: "stuck", tweeted_at: 3.hours.ago, processing_step: "failed")
     ingestion = XPostIngestion.create!(x_post: xpost, newsroom: @newsroom, processing_step: "failed")
     assert_no_enqueued_jobs only: ProcessJob do
       post retry_newsrooms_sources_x_sync_path(@newsroom, @join, ingestion_id: ingestion.id)

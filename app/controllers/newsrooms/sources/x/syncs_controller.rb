@@ -31,12 +31,17 @@ module Newsrooms
 
           # Needs-attention: ingestions the admin can act on.
           # Stuck (active step, not touched in 2h+) OR explicitly failed.
+          # NOTE: x_posts has its own processing_step/processing_attempted_at
+          # columns (legacy dual-write). The JOIN makes the unqualified raw
+          # SQL refs ambiguous on Postgres, so we explicitly target the
+          # x_post_ingestions table here.
           @needs_attention = ::XPostIngestion
             .where(newsroom_id: @newsroom.id)
             .joins(:x_post)
             .where(x_posts: { x_account_id: @x_account.id })
             .where(
-              "(processing_step IN (?) AND processing_attempted_at < ?) OR processing_step = ?",
+              "(x_post_ingestions.processing_step IN (?) AND x_post_ingestions.processing_attempted_at < ?) " \
+              "OR x_post_ingestions.processing_step = ?",
               ACTIVE_STEPS, STUCK_AFTER.ago, "failed"
             )
             .order(updated_at: :desc)

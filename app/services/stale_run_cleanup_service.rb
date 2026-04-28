@@ -160,7 +160,7 @@ class StaleRunCleanupService
       # Handle the linked post's state.
       if post
         if Post::STUCK_GENERATION_STATUSES.include?(post.generation_status) && post.async_job_started_at.nil?
-          update_post_with_retry!(post, generation_status: "failed", async_job_type: nil)
+          update_post_with_retry!(post, { generation_status: "failed", async_job_type: nil })
         elsif %w[generated edited].include?(post.generation_status)
           post.enqueue_featured_image_generation
         end
@@ -199,7 +199,7 @@ class StaleRunCleanupService
                     post.structured_content["body"].present?
       reset_to = has_content ? "generated" : "failed"
 
-      update_post_with_retry!(post, generation_status: reset_to, async_job_type: nil, async_job_started_at: nil)
+      update_post_with_retry!(post, { generation_status: reset_to, async_job_type: nil, async_job_started_at: nil })
 
       Sentry.capture_message(
         "StaleRunCleanupService recovered orphaned stuck post",
@@ -230,7 +230,7 @@ class StaleRunCleanupService
                     post.structured_content["body"].present?
       reset_to = has_content ? "generated" : "failed"
 
-      update_post_with_retry!(post, generation_status: reset_to, async_job_type: nil, async_job_started_at: nil)
+      update_post_with_retry!(post, { generation_status: reset_to, async_job_type: nil, async_job_started_at: nil })
 
       Sentry.capture_message(
         "StaleRunCleanupService recovered orphaned post (nil async_job_type)",
