@@ -1,4 +1,8 @@
 class Admin::ProcessingRunsController < Admin::BaseController
+  # GL-scoped during the per-newsroom transition. Pipeline state surfaced here
+  # comes from XPostIngestion's GL row; per-newsroom UI is V2 work.
+  permit roles: [:admin]
+
   def index
     runs = ProcessingRun.includes(:user, :post, :content_bundle, x_post: :post)
                         .order(started_at: :desc)

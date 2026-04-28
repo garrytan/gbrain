@@ -2,14 +2,21 @@ class Admin::XPostsController < Admin::BaseController
   # Admin is GL-only during the per-newsroom transition. We render each
   # XPost's GL ingestion row's pipeline state, not the legacy XPost
   # processing_step columns (which ProcessJob no longer writes to).
+  permit roles: [:admin]
   before_action :set_admin_newsroom
 
   def index
     # Eager-load the GL ingestion + the bundle/post via that ingestion.
+    # newsroom_id is parameterized via sanitize_sql_array so the join clause
+    # doesn't grow a refactor-sensitive interpolation site.
+    join_sql = ActiveRecord::Base.sanitize_sql_array([
+      "LEFT JOIN x_post_ingestions admin_ingestion " \
+        "ON admin_ingestion.x_post_id = x_posts.id " \
+        "AND admin_ingestion.newsroom_id = ?",
+      @admin_newsroom.id
+    ])
     x_posts = XPost
-      .joins("LEFT JOIN x_post_ingestions admin_ingestion " \
-             "ON admin_ingestion.x_post_id = x_posts.id " \
-             "AND admin_ingestion.newsroom_id = #{@admin_newsroom.id}")
+      .joins(join_sql)
       .includes(:content_source, :x_account, ingestions: [:content_bundle, :post])
       .select("x_posts.*, admin_ingestion.processing_step AS admin_step, " \
               "admin_ingestion.post_id AS admin_post_id, " \
