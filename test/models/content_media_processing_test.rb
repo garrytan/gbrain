@@ -1060,7 +1060,7 @@ class ContentMediaProcessingTest < ActiveSupport::TestCase
     )
 
     assert_raises(ArgumentError, "Unsupported image format") do
-      ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com")
+      ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com", newsroom: Newsroom.default)
     end
   end
 
@@ -1073,7 +1073,7 @@ class ContentMediaProcessingTest < ActiveSupport::TestCase
       type: "image/jpeg"
     )
 
-    media = ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com")
+    media = ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com", newsroom: Newsroom.default)
     assert_equal "photo", media.media_type
     assert media.persisted?
   end
@@ -1087,7 +1087,7 @@ class ContentMediaProcessingTest < ActiveSupport::TestCase
       type: "image/bmp"  # wrong content type — magic bytes should override
     )
 
-    media = ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com")
+    media = ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com", newsroom: Newsroom.default)
     assert_equal "photo", media.media_type
   end
 
@@ -1100,7 +1100,7 @@ class ContentMediaProcessingTest < ActiveSupport::TestCase
       type: "video/mp4"
     )
 
-    media = ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com")
+    media = ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com", newsroom: Newsroom.default)
     assert_equal "video", media.media_type
   end
 
@@ -1116,7 +1116,7 @@ class ContentMediaProcessingTest < ActiveSupport::TestCase
       filename: "photo.jpg",
       type: "image/jpeg"
     )
-    media = ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com")
+    media = ContentMedia.create_from_upload!(file: file, uploaded_by: "test@example.com", newsroom: Newsroom.default)
 
     assert_equal "image/jpeg", media.content_type
   end
