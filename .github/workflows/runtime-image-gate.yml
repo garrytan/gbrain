@@ -1,0 +1,71 @@
+name: runtime-image-gate
+
+# Block PRs whose `priv/plans/<id>/plan.md` `docker.image:` doesn't
+# yet exist in its registry. Catches the "bumped a plan ahead of the
+# image being published" failure mode at PR time, instead of letting
+# the brain quietly stick in `:provisioning` after merge.
+#
+# Triggers on PRs touching either side of the equation:
+#   * priv/plans/**       — plan bumped to a new image ref
+#   * docker/runtimes/**  — runtime sources changed; helps catch the
+#     case where someone forgets to also bump the plan
+#
+# Read-only by design: this workflow ONLY inspects manifests, it
+# never builds or pushes. The runtime-image.yml workflow is the only
+# writer to the registry. They run on different triggers + paths and
+# cannot race.
+#
+# Logic lives in `GBrain.RuntimeImages.verify_plan_images/1`
+# (lib/gbrain/runtime_images.ex) — fully tested via the same
+# injectable runner pattern used by build/publish.
+
+on:
+  pull_request:
+    paths:
+      - 'priv/plans/**'
+      - 'docker/runtimes/**'
+      - 'lib/gbrain/runtime_images.ex'
+      - 'lib/gbrain/plans/**'
+      - 'lib/mix/tasks/gbrain.runtime.verify.ex'
+      - '.github/workflows/runtime-image-gate.yml'
+
+concurrency:
+  group: runtime-image-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  ELIXIR_VERSION: "1.19.5"
+  OTP_VERSION: "28.1"
+  MIX_ENV: prod
+
+jobs:
+  verify:
+    name: verify plan-pinned images exist
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-prod-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            mix-prod-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
+
+      - run: mix deps.get --only prod
+
+      - name: Verify plan-pinned images
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: mix gbrain.runtime.verify

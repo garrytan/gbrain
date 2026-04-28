@@ -119,11 +119,12 @@ defmodule GBrain.RuntimeImagesTest do
       verbs = Enum.map(invocations, fn {"docker", [verb | _], _} -> verb end)
       assert verbs == ["login", "build", "push", "push"]
 
-      # login: registry + --password-stdin, token piped via :input
-      {"docker", login_args, login_opts} = Enum.at(invocations, 0)
+      # login: registry + token in argv (System.cmd/3 doesn't pipe stdin,
+      # so we accept the cosmetic ps-leak warning from docker)
+      {"docker", login_args, _login_opts} = Enum.at(invocations, 0)
       assert "registry.fly.io" in login_args
-      assert "--password-stdin" in login_args
-      assert login_opts[:input] == "fake-token"
+      assert "fake-token" in login_args
+      assert "-p" in login_args
 
       # build: registry tags only, no legacy dev tag
       {"docker", build_args, _} = Enum.at(invocations, 1)
@@ -152,19 +153,14 @@ defmodule GBrain.RuntimeImagesTest do
     end
 
     test "raises when no Fly token is available (opt or env)" do
-      original = System.get_env("FLY_API_TOKEN")
-      System.delete_env("FLY_API_TOKEN")
-
-      try do
+      with_no_fly_tokens(fn ->
         assert_raise RuntimeError, ~r/Fly token/, fn ->
           RuntimeImages.publish("openclaw",
             tags: ["x"],
             runner: fn _, _, _ -> {"", 0} end
           )
         end
-      after
-        if original, do: System.put_env("FLY_API_TOKEN", original)
-      end
+      end)
     end
 
     test "surfaces login failure without continuing to build/push" do
@@ -222,6 +218,86 @@ defmodule GBrain.RuntimeImagesTest do
     end
   end
 
+  # ── verify_plan_images/1 ──────────────────────────────────────
+
+  describe "verify_plan_images/1" do
+    test "logs into Fly registry once, then inspects each unique plan image" do
+      {runner, calls} = recording_runner({"", 0})
+
+      assert :ok = RuntimeImages.verify_plan_images(fly_token: "fake", runner: runner)
+
+      invocations = get_calls(calls)
+      verbs = Enum.map(invocations, fn {"docker", [verb | _], _} -> verb end)
+
+      # Every shipping plan currently pins the same fly registry image,
+      # so verbs == ["login", "manifest"] (one inspect per unique image).
+      assert "login" in verbs
+      assert "manifest" in verbs
+
+      manifest_call = Enum.find(invocations, fn {_, [v | _], _} -> v == "manifest" end)
+      assert manifest_call != nil
+
+      {"docker", ["manifest", "inspect", image], _} = manifest_call
+      assert String.starts_with?(image, "registry.fly.io/gbrain-runtime-")
+    end
+
+    test "returns {:error, %{missing: [...]}} when manifest inspect fails" do
+      runner = fn
+        "docker", ["login" | _], _ ->
+          {"", 0}
+
+        "docker", ["manifest", "inspect", _img], _ ->
+          {"manifest unknown", 1}
+      end
+
+      assert {:error, %{missing: missing}} =
+               RuntimeImages.verify_plan_images(fly_token: "fake", runner: runner)
+
+      assert missing != []
+      assert Enum.all?(missing, &String.starts_with?(&1, "registry.fly.io/"))
+    end
+
+    test "raises when a fly-registry image needs a token but none is provided" do
+      with_no_fly_tokens(fn ->
+        assert_raise RuntimeError, ~r/Fly token/, fn ->
+          RuntimeImages.verify_plan_images(runner: fn _, _, _ -> {"", 0} end)
+        end
+      end)
+    end
+
+    test "surfaces login failure without continuing to inspect" do
+      runner = fn
+        "docker", ["login" | _], _ -> {"bad token", 1}
+        "docker", _, _ -> raise "must not run after login fails"
+      end
+
+      assert {:error, {:docker_login_failed, 1, "bad token"}} =
+               RuntimeImages.verify_plan_images(fly_token: "fake", runner: runner)
+    end
+
+    test "deduplicates plans pointing at the same image (one inspect per unique ref)" do
+      {runner, calls} = recording_runner({"", 0})
+
+      :ok = RuntimeImages.verify_plan_images(fly_token: "fake", runner: runner)
+
+      manifest_calls =
+        get_calls(calls)
+        |> Enum.filter(fn {_, [v | _], _} -> v == "manifest" end)
+
+      # Both starter and pro currently pin the same image, so we expect
+      # exactly one inspect. Adding a plan with a distinct image will
+      # legitimately bump this — update the test deliberately when that
+      # happens.
+      images_inspected =
+        manifest_calls
+        |> Enum.map(fn {_, ["manifest", "inspect", img], _} -> img end)
+        |> Enum.uniq()
+
+      assert length(images_inspected) == length(manifest_calls),
+             "must not inspect the same image twice; got #{inspect(manifest_calls)}"
+    end
+  end
+
   # ── helpers ────────────────────────────────────────────────────
 
   # Returns {runner_fn, agent_pid}. The agent collects every call as
@@ -239,4 +315,20 @@ defmodule GBrain.RuntimeImagesTest do
   end
 
   defp get_calls(pid), do: Agent.get(pid, & &1)
+
+  # Both FLY_API_TOKEN and FLY_ACCESS_TOKEN are accepted fallbacks; a
+  # "no token" assertion has to clear both, then restore.
+  defp with_no_fly_tokens(fun) do
+    api = System.get_env("FLY_API_TOKEN")
+    access = System.get_env("FLY_ACCESS_TOKEN")
+    System.delete_env("FLY_API_TOKEN")
+    System.delete_env("FLY_ACCESS_TOKEN")
+
+    try do
+      fun.()
+    after
+      if api, do: System.put_env("FLY_API_TOKEN", api)
+      if access, do: System.put_env("FLY_ACCESS_TOKEN", access)
+    end
+  end
 end

@@ -168,9 +168,7 @@ defmodule GBrain.RuntimeImages do
         _ -> raise "publish/2 requires :tags as a non-empty list"
       end
 
-    fly_token =
-      opts[:fly_token] || System.get_env("FLY_API_TOKEN") ||
-        raise "publish/2 needs a Fly token (:fly_token opt or FLY_API_TOKEN env)"
+    fly_token = require_fly_token!(opts, "publish/2")
 
     cd = opts[:cd] || File.cwd!()
     runner = opts[:runner] || (&default_runner/3)
@@ -206,17 +204,87 @@ defmodule GBrain.RuntimeImages do
     end)
   end
 
+  @doc """
+  Verify every plan's pinned `docker.image:` resolves in its
+  registry. The CI gate (`.github/workflows/runtime-image-gate.yml`)
+  runs this on PRs that touch `priv/plans/**` or `docker/runtimes/**`
+  so a plan bump can't merge ahead of the image being published.
+
+  Uses `docker manifest inspect` per unique image — exit 0 means the
+  manifest exists, non-zero means it doesn't. For images on
+  `registry.fly.io/`, runs `docker login` first (Fly's registry is
+  private, so unauthenticated inspects 401).
+
+  Returns `:ok` when every image resolves, or
+  `{:error, %{missing: [image_ref, ...]}}` listing the failures.
+
+  ## Options
+
+    * `:fly_token` — required only if any plan references
+      `registry.fly.io/`. Falls back to `FLY_API_TOKEN` env.
+    * `:runner`, `:cd` — same as `build/2` / `publish/2`.
+  """
+  @spec verify_plan_images(keyword()) :: :ok | {:error, %{missing: [String.t()]}}
+  def verify_plan_images(opts \\ []) do
+    cd = opts[:cd] || File.cwd!()
+    runner = opts[:runner] || (&default_runner/3)
+
+    images =
+      GBrain.Plans.all()
+      |> Enum.map(& &1.docker.image)
+      |> Enum.uniq()
+
+    needs_fly_login? = Enum.any?(images, &String.starts_with?(&1, "#{@registry}/"))
+
+    with :ok <- maybe_fly_login(runner, cd, opts, needs_fly_login?) do
+      missing = Enum.reject(images, &manifest_resolves?(runner, cd, &1))
+
+      if missing == [], do: :ok, else: {:error, %{missing: missing}}
+    end
+  end
+
   # ── Internals ──────────────────────────────────────────────────
 
+  # We pass the token via `-p <token>` rather than `--password-stdin`
+  # because `System.cmd/3` doesn't pipe stdin (`:input` is a Port
+  # option only). The runner-injection pattern wants the
+  # System.cmd-shaped contract preserved so tests can stub one fn,
+  # so we accept the small ps-leak risk: this only runs in CI
+  # runners (ephemeral, single-tenant) and on developer machines
+  # where the token's already in `.env` plaintext. Docker prints a
+  # cosmetic warning about CLI passwords; ignore it.
   defp login(runner, cd, token) do
-    case runner.("docker", ["login", @registry, "-u", "x", "--password-stdin"],
+    case runner.("docker", ["login", @registry, "-u", "x", "-p", token],
            cd: cd,
-           input: token,
            stderr_to_stdout: true
          ) do
       {_, 0} -> :ok
       {out, status} -> {:error, {:docker_login_failed, status, to_string(out)}}
     end
+  end
+
+  defp manifest_resolves?(runner, cd, image) do
+    case runner.("docker", ["manifest", "inspect", image], cd: cd, stderr_to_stdout: true) do
+      {_, 0} -> true
+      _ -> false
+    end
+  end
+
+  defp maybe_fly_login(_runner, _cd, _opts, false), do: :ok
+
+  defp maybe_fly_login(runner, cd, opts, true) do
+    fly_token = require_fly_token!(opts, "verify_plan_images")
+    login(runner, cd, fly_token)
+  end
+
+  # Resolve the Fly token from either explicit opt or env. We accept
+  # both `FLY_API_TOKEN` (CI / Fly secret convention) and
+  # `FLY_ACCESS_TOKEN` (the variable flyctl reads, which is what
+  # `.env` carries for local dev). Same value either way.
+  defp require_fly_token!(opts, caller) do
+    opts[:fly_token] || System.get_env("FLY_API_TOKEN") ||
+      System.get_env("FLY_ACCESS_TOKEN") ||
+      raise "#{caller} needs a Fly token (:fly_token opt, FLY_API_TOKEN, or FLY_ACCESS_TOKEN env)"
   end
 
   defp push_each(runner, cd, runtime, tags) do
