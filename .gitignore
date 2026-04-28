@@ -12,6 +12,12 @@
 /config/credentials/*.vault.txt
 /targets/*/credentials.vault.txt
 
+# Per-target Fly platform secrets (FLY_API_TOKEN, DATABASE_URL,
+# SECRET_KEY_BASE, etc.) — fed to `mix targets.fly_secrets <target>`,
+# which pipes them to `fly secrets import`. The .example template is
+# committed; the filled-in copy is not.
+/targets/*/secrets.env
+
 # The directory Mix will write compiled artifacts to.
 /_build/
 

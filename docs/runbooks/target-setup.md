@@ -1,0 +1,309 @@
+# Runbook: stand up a new deploy target
+
+A **target** is a deploy destination — `staging`, `production`, etc.
+Each target has its own:
+
+- Mothership Fly app (e.g. `gbrain-staging`, `gbrain-prod`) — public,
+  serves the Phoenix LiveView UI at `https://<app>.fly.dev`.
+- Encrypted credentials file (`targets/<target>/credentials.yml.enc`)
+  shipped inside the release image.
+- Master key (`targets/<target>/credentials.key`) — gitignored, in
+  1Password, also a Fly secret.
+- Pool of tenant Fly apps (`gbrain-tenant-<target>-<brain.id>`) — one
+  per brain, provisioned on demand by the mothership. Locked-down:
+  custom 6PN per app, `private_v6` only, no public ingress.
+- `targets/<target>/fly.toml` describing the mothership app.
+- `targets/<target>/secrets.env` (gitignored) holding the Fly
+  platform secrets, fed in via `mix targets.fly_secrets <target>`.
+
+This runbook walks through standing up a fresh target end to end.
+The example uses `staging`; substitute your target name throughout
+(and remember `MIX_ENV` is always `prod` on Fly — `staging` /
+`production` are *targets*, not Mix envs; see
+[architecture.md → Targets](../architecture.md)).
+
+## Prereqs
+
+- `flyctl` installed and authed as a member of the Fly org
+  (`flyctl auth login`).
+- `docker buildx` working (Docker / Colima / Orbstack — anything
+  that can build linux/amd64 images).
+- A Fly organization that will own this target's mothership app
+  AND every tenant app it provisions. The runtime image lives in
+  the same org so Fly auto-provides the pull credential.
+- A 1Password vault entry to stash the master key + Fly token.
+
+## 1. Generate target credentials
+
+```bash
+mix targets.generate <target>
+```
+
+Creates:
+- `targets/<target>/credentials.key` — gitignored. **Copy into
+  1Password immediately.** This is the only thing that decrypts the
+  yml.enc; lose it and the secrets are gone.
+- `targets/<target>/credentials.yml.enc` — committed (encrypted),
+  starts empty.
+
+Then populate it:
+
+```bash
+mix targets.edit <target>
+```
+
+Drops you in `$EDITOR` on the decrypted YAML. Paste in:
+
+```yaml
+cloak_key: <run `mix phx.gen.secret` and base64-encode 32 bytes>
+stripe:
+  secret_key: sk_live_...
+  publishable_key: pk_live_...
+google_oauth:
+  client_id: ...
+  client_secret: ...
+anthropic_api_key: sk-ant-...
+```
+
+Save & quit; the file is re-encrypted in place. Commit
+`targets/<target>/credentials.yml.enc`.
+
+## 2. Create the mothership Fly app + Postgres
+
+```bash
+fly apps create gbrain-<target> --org <your-org>
+```
+
+Provision Managed Postgres in the same region:
+
+```bash
+fly mpg create --name gbrain-<target>-pg --region ord --org <your-org>
+fly mpg attach gbrain-<target>-pg --app gbrain-<target>
+```
+
+`fly mpg attach` writes `DATABASE_URL` to the app's secrets directly.
+Save the value into `targets/<target>/secrets.env` too (next step) so
+there's one source of truth.
+
+## 3. Build and push the tenant runtime image
+
+The mothership boots tenants from this image. Tag with the target
+so staging and production stay independent.
+
+```bash
+docker buildx build --platform linux/amd64 \
+  -t registry.fly.io/gbrain-runtime-<target>:latest \
+  -f docker/gbrain-runtime/Dockerfile docker/gbrain-runtime
+fly auth docker
+docker push registry.fly.io/gbrain-runtime-<target>:latest
+```
+
+Bump on every release: tag with the commit sha, push, update
+`FLY_TENANTS_IMAGE` (step 5), redeploy the mothership.
+
+## 4. Mint an org-scoped Fly API token
+
+The mothership needs a token that can **create** new apps inside the
+org (a per-app deploy token can't do that). The four-layer safety in
+`GBrain.Infra.Adapters.Fly.Safety` is what stops the control plane
+from getting destroyed by an over-privileged token — see
+[`docs/plans/fly-adapter.md`](../plans/fly-adapter.md).
+
+```bash
+fly tokens create org <your-org> --expiry 0h
+```
+
+Copy the token into 1Password and into `secrets.env` (next step).
+
+## 5. Fill in `secrets.env` and push it to Fly
+
+Copy the template:
+
+```bash
+cp targets/<target>/secrets.env.example targets/<target>/secrets.env
+```
+
+Edit `targets/<target>/secrets.env` (gitignored — values stay off
+GitHub):
+
+| Key | Where it comes from |
+|---|---|
+| `FLY_API_TOKEN` | step 4 (1Password) |
+| `FLY_ORG` | the org slug |
+| `FLY_TENANTS_IMAGE` | step 3 (`registry.fly.io/gbrain-runtime-<target>:latest`) |
+| `SECRET_KEY_BASE` | `mix phx.gen.secret` once, then 1Password |
+| `DATABASE_URL` | step 2 (`fly mpg attach` output) |
+
+Then push the lot to Fly:
+
+```bash
+mix targets.fly_secrets <target>
+```
+
+That task:
+- reads `targets/<target>/secrets.env`
+- prepends `GBRAIN_TARGET=<target>` and `GBRAIN_TARGET_KEY=<contents
+  of credentials.key>`
+- looks up the app name from `targets/<target>/fly.toml`
+- pipes everything to `fly secrets import --app <app>`
+
+Idempotent — Fly upserts each key. Re-run any time the file changes.
+Refuses to run while `secrets.env` still has `REPLACE_ME`
+placeholders.
+
+## 6. Write `targets/<target>/fly.toml`
+
+Copy `targets/staging/fly.toml` and swap the `app =` and
+`PHX_HOST = ` lines. Don't change `[[vm]]` size between targets —
+see [docs/fly.md → Instance sizing](../fly.md).
+
+```toml
+app = "gbrain-<target>"
+primary_region = "ord"
+kill_signal = "SIGTERM"
+kill_timeout = "5s"
+
+[deploy]
+  release_command = "/app/bin/migrate"
+
+[env]
+  PHX_HOST = "gbrain-<target>.fly.dev"
+  PORT = "8080"
+  PHX_SERVER = "true"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "1gb"
+```
+
+Commit it.
+
+## 7. Deploy
+
+```bash
+flyctl deploy --config targets/<target>/fly.toml
+```
+
+Watch the deploy land, then verify:
+
+```bash
+curl -I https://gbrain-<target>.fly.dev/
+# expect HTTP/2 200
+```
+
+The mothership is now public on its `*.fly.dev` URL. Tenant apps
+will be created on demand; they have no public route.
+
+## 8. Smoke test brain provisioning
+
+In the mothership console (`fly ssh console -a gbrain-<target> -C
+'/app/bin/gbrain remote'`):
+
+```elixir
+{:ok, org} = GBrain.Orgs.create(%{"name" => "Smoke", "slug" => "smoke"})
+{:ok, brain} = GBrain.Brains.create(org, %{"name" => "Smoke", "slug" => "smoke-1"})
+{:ok, _machine} = GBrain.Brains.provision(brain)
+```
+
+In the Fly dashboard, verify the new app:
+- Name: `gbrain-tenant-<target>-<brain.id>`
+- Network: `gbrain-tenant-<target>-<brain.id>` (its own custom 6PN,
+  **not** `default`)
+- Has **only** a `private_v6` IP — no public IPv4, no public IPv6
+- One machine + one volume in `iad`
+- Mothership reaches it at `gbrain-tenant-<target>-<brain.id>.flycast:8787`
+
+The lockdown invariants are enforced in
+[`lib/gbrain/infra/adapters/fly.ex`](../../lib/gbrain/infra/adapters/fly.ex)
+(`ensure_app/1` audits the IP list after creation and aborts if
+anything other than `private_v6` is allocated). **Never use the Fly
+console to assign a public IP to a tenant app** — the next
+`provision` will refuse to proceed.
+
+Tear down:
+
+```elixir
+:ok = GBrain.Brains.destroy_machine(brain)
+GBrain.Repo.delete(brain)
+```
+
+`destroy_machine/1` calls `destroy_app/1` after volume cleanup,
+which runs the safety pre-flight (GET the app, confirm `app_name`
+matches the brain's expected app) before issuing the cascading
+delete. The control-plane app is structurally unreachable through
+this path — see `Safety.assert_belongs_to_brain!/2`.
+
+## Routine ops
+
+### Roll the tenant runtime image
+
+```bash
+SHA=$(git rev-parse --short HEAD)
+docker buildx build --platform linux/amd64 \
+  -t registry.fly.io/gbrain-runtime-<target>:$SHA \
+  -t registry.fly.io/gbrain-runtime-<target>:latest \
+  -f docker/gbrain-runtime/Dockerfile docker/gbrain-runtime
+docker push registry.fly.io/gbrain-runtime-<target>:$SHA
+docker push registry.fly.io/gbrain-runtime-<target>:latest
+```
+
+Edit `targets/<target>/secrets.env` to pin the new SHA in
+`FLY_TENANTS_IMAGE` (a moving `:latest` tag is fine for staging,
+not for production). Then:
+
+```bash
+mix targets.fly_secrets <target>
+flyctl deploy --config targets/<target>/fly.toml
+```
+
+Existing tenant brains keep their old image until you call
+`Brains.recreate_machine/1` on them; new brains pick up the new image
+immediately.
+
+### Rotate the master credentials key
+
+```bash
+mix targets.edit <target>            # save current plaintext to a tmp file
+rm targets/<target>/credentials.{key,yml.enc}
+mix targets.generate <target>
+mix targets.edit <target>            # paste plaintext back
+mix targets.fly_secrets <target>     # ships the new GBRAIN_TARGET_KEY
+git add targets/<target>/credentials.yml.enc
+git commit -m "chore(<target>): rotate credentials key"
+flyctl deploy --config targets/<target>/fly.toml
+```
+
+### Rotate the Fly API token
+
+```bash
+fly tokens create org <your-org> --expiry 0h
+# Update targets/<target>/secrets.env, then:
+mix targets.fly_secrets <target>
+```
+
+(No deploy needed — `FLY_API_TOKEN` is read on demand by the Fly
+adapter, not at boot.)
+
+## Off-platform backup export — Phase 2 follow-up
+
+The `decision.md` plan calls for off-platform checkpoint export from
+day 1. Wire that up next:
+
+1. Daily Oban job: snapshot every brain volume via Fly API
+2. Weekly Oban job: copy the latest snapshot per brain to R2
+   (Cloudflare) or another S3-compatible target
+3. Weekly automated restore drill: pick a random brain in staging,
+   restore from the latest off-platform snapshot, verify
+   `gbrain doctor` passes, destroy the temp app
+
+Until that lands, leaving Fly later means losing pre-migration backup
+history. **Don't sign paying customers in production until #1+#2 are
+in place.**

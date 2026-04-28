@@ -83,6 +83,7 @@ mix targets.edit staging
 mix targets.generate production       # create a new target's key + empty file
 mix targets.list                      # what's on disk
 mix targets.info staging              # show paths + key presence
+mix targets.fly_secrets staging       # push targets/<t>/secrets.env to Fly
 ```
 
 The edit flow uses atomic rename, so a failed re-encrypt leaves the

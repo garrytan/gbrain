@@ -184,6 +184,123 @@ defmodule GBrain.Targets.CLI do
     :ok
   end
 
+  # ── fly_secrets ───────────────────────────────────────────────────
+
+  @doc """
+  Push every Fly platform secret for a target in one shot via
+  `fly secrets import`.
+
+  Reads:
+    * `targets/<target>/secrets.env` — KEY=VALUE lines (gitignored;
+      copy from `secrets.env.example`)
+    * `targets/<target>/credentials.key` — master key, exported as
+      `GBRAIN_TARGET_KEY`
+    * `targets/<target>/fly.toml` — to learn the Fly app name
+
+  Auto-prepends `GBRAIN_TARGET=<target>` and `GBRAIN_TARGET_KEY=<key>`
+  so `secrets.env` only needs to carry the things the human/1Password
+  fills in.
+
+  Idempotent — Fly upserts each key. Existing secrets not in the file
+  are left alone (use `fly secrets unset` to remove individual ones).
+  """
+  def fly_secrets(target) do
+    secrets_path = Path.join(["targets", target, "secrets.env"])
+    fly_toml_path = Path.join(["targets", target, "fly.toml"])
+
+    unless File.exists?(secrets_path) do
+      Mix.raise("""
+      No #{secrets_path}.
+      Copy the template:
+        cp targets/#{target}/secrets.env.example targets/#{target}/secrets.env
+      Then fill in the placeholders before re-running.
+      """)
+    end
+
+    unless File.exists?(fly_toml_path) do
+      Mix.raise("Missing #{fly_toml_path} — can't determine Fly app name.")
+    end
+
+    key_b64 = read_target_key_b64!(target)
+    app_name = read_fly_app_name!(fly_toml_path)
+    secrets_body = File.read!(secrets_path)
+
+    assert_no_placeholders!(secrets_body, secrets_path)
+
+    body =
+      [
+        "GBRAIN_TARGET=#{target}",
+        "GBRAIN_TARGET_KEY=#{key_b64}",
+        secrets_body
+      ]
+      |> Enum.join("\n")
+
+    Mix.shell().info("""
+    Importing Fly secrets for app=#{app_name} (target=#{target})...
+    """)
+
+    {output, status} =
+      System.cmd("fly", ["secrets", "import", "--app", app_name],
+        input: body,
+        stderr_to_stdout: true
+      )
+
+    Mix.shell().info(output)
+
+    if status != 0 do
+      Mix.raise("`fly secrets import` exited with status #{status}.")
+    end
+
+    Mix.shell().info("""
+    Done. Mothership will pick up the new values on next deploy or
+    `fly machines restart --app #{app_name}`.
+    """)
+
+    :ok
+  end
+
+  defp read_target_key_b64!(target) do
+    cond do
+      b64 = System.get_env("GBRAIN_TARGET_KEY") ->
+        b64
+
+      File.exists?(Credentials.target_key_path(target)) ->
+        File.read!(Credentials.target_key_path(target)) |> String.trim()
+
+      true ->
+        Mix.raise("""
+        No master key for target=#{target}.
+        Place it at #{Credentials.target_key_path(target)}, or pass
+        GBRAIN_TARGET_KEY=<base64key> in the env.
+        """)
+    end
+  end
+
+  defp read_fly_app_name!(fly_toml_path) do
+    fly_toml_path
+    |> File.read!()
+    |> String.split("\n")
+    |> Enum.find_value(fn line ->
+      case Regex.run(~r/^\s*app\s*=\s*"([^"]+)"\s*$/, line) do
+        [_, name] -> name
+        _ -> nil
+      end
+    end) ||
+      Mix.raise("""
+      Could not find an `app = "..."` line in #{fly_toml_path}.
+      """)
+  end
+
+  defp assert_no_placeholders!(body, path) do
+    if String.contains?(body, "REPLACE_ME") do
+      Mix.raise("""
+      #{path} still contains REPLACE_ME placeholders.
+      Fill in real values (from 1Password / `mix phx.gen.secret` /
+      `fly mpg attach`) before importing.
+      """)
+    end
+  end
+
   # ── helpers ───────────────────────────────────────────────────────
 
   defp read_target_key!(target) do

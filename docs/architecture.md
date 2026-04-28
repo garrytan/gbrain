@@ -78,9 +78,10 @@ mix targets.list                  # all known targets, file presence
 mix targets.info staging          # paths and presence for one target
 mix targets.generate <name>       # mint key + empty enc for a new target
 mix targets.edit <name>           # decrypt → $EDITOR → re-encrypt
+mix targets.fly_secrets <name>    # push targets/<name>/secrets.env to `fly secrets import`
 ```
 
-Each task takes a positional target name; falls back to `GBRAIN_TARGET` env var if no arg given.
+Each task takes a positional target name; falls back to `GBRAIN_TARGET` env var if no arg given. The full stand-up flow is in [`docs/runbooks/target-setup.md`](runbooks/target-setup.md).
 
 ## Data model (control plane Postgres)
 

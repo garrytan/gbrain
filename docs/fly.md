@@ -5,7 +5,7 @@ runtime machines on Fly. This is the operational side — accounts,
 regions, sizing, secrets, deploy flow. The architectural overview
 (adapters, lifecycle, two-plane model) lives in
 [architecture.md](architecture.md). The setup runbook for the brain
-runtime app lives in [runbooks/fly-tenant-provisioning-setup.md](runbooks/fly-tenant-provisioning-setup.md).
+runtime app lives in [runbooks/target-setup.md](runbooks/target-setup.md).
 
 ## Organization & access
 
@@ -157,12 +157,12 @@ been removed. We re-introduce CI deploys only after staging has built
 enough confidence that an unattended deploy isn't a foot-gun.
 
 ```bash
-# Staging — always first. fly.toml in the repo root targets gbrain-staging.
-flyctl deploy
+# Staging — always first.
+flyctl deploy --config targets/staging/fly.toml
 # Verify. Click around. Check Oban. Smoke the main flows.
 
 # Production. (When prod exists. Today it does not.)
-# flyctl deploy --config fly.prod.toml --app gbrain-prod
+# flyctl deploy --config targets/production/fly.toml
 ```
 
 Rules:
