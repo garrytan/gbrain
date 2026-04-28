@@ -83,7 +83,34 @@ defmodule GBrain.Orgs do
           {:create, domain} ->
             attrs = %{"name" => derive_org_name(user)}
             attrs = if domain, do: Map.put(attrs, "auto_join_domain", domain), else: attrs
-            create_with_owner(user, attrs)
+
+            case create_with_owner(user, attrs) do
+              {:ok, org} ->
+                {:ok, org}
+
+              {:error, %Ecto.Changeset{errors: errors}} when is_binary(domain) ->
+                # Race: a concurrent sign-up from the same domain just created
+                # the org and won the unique constraint on auto_join_domain.
+                # Look it up and join as a member.
+                if Keyword.has_key?(errors, :auto_join_domain) do
+                  case find_by_auto_join_domain(domain) do
+                    %Org{} = winner ->
+                      with {:ok, _membership} <- add_member(winner, user, :member) do
+                        {:ok, winner}
+                      end
+
+                    nil ->
+                      # Index says someone else has it but we can't read it back —
+                      # surface the original error so the caller can decide.
+                      {:error, %Ecto.Changeset{errors: errors}}
+                  end
+                else
+                  {:error, %Ecto.Changeset{errors: errors}}
+                end
+
+              {:error, changeset} ->
+                {:error, changeset}
+            end
         end
     end
   end

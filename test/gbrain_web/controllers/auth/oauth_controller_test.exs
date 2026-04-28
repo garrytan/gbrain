@@ -131,6 +131,12 @@ defmodule GBrainWeb.Auth.OAuthControllerTest do
       assert identity.sub == "sub-one"
       # Intent cleared on exit.
       assert get_session(conn, :oauth_intent) == nil
+
+      # ensure_default_for/1 is called from handle_callback after sign-in,
+      # so the user lands on a workspace (their personal org for example.com)
+      # without any further action. Regression guard for the auto-join wiring.
+      assert [%{org: %GBrain.Orgs.Org{} = org} | _] = GBrain.Orgs.list_for_user(user)
+      assert org.auto_join_domain == "example.com"
     end
 
     test "link path attaches a second Gmail to the current user", %{conn: conn} do
