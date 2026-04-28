@@ -358,6 +358,27 @@ defmodule GBrain.Infra.Adapters.Fly do
     end
   end
 
+  # ── Read-only helpers ───────────────────────────────────────────
+
+  @doc """
+  List every app in the configured Fly org. Used by the drift
+  janitor to compare live Fly state against the brains DB. Read-only;
+  doesn't require an `:app_name` opt. Returns `{:ok, [%{"name" => …}]}`
+  with whatever shape Fly's response carries.
+  """
+  @impl true
+  @spec list_org_apps() :: {:ok, [map()]} | {:error, term()}
+  def list_org_apps do
+    org = org_slug!()
+
+    case get("/apps?org_slug=#{org}") do
+      {:ok, %{"apps" => apps}} when is_list(apps) -> {:ok, apps}
+      {:ok, apps} when is_list(apps) -> {:ok, apps}
+      {:ok, body} -> {:error, {:unexpected_apps_shape, body}}
+      {:error, _} = err -> err
+    end
+  end
+
   # ── Naming helpers ──────────────────────────────────────────────
 
   @spec machine_name(String.t()) :: String.t()

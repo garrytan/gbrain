@@ -656,6 +656,102 @@ defmodule GBrain.Brains do
     end
   end
 
+  @doc """
+  Compare live Fly state against the brains DB and return a list of
+  drift findings. Used by `GBrain.Workers.TenantAppDrift` (the cron
+  janitor) to flag orphaned tenant apps, missing apps, and unknown
+  apps that don't fit any expected pattern.
+
+  Returns a `{:ok, %{orphans: [...], missing: [...], unknown: [...]}}`.
+  Empty lists in all three keys = clean.
+
+  Categories:
+    * `:orphans` — Fly app matches `is_tenant_app?` for this target,
+      but no `Brain` row exists with the matching id. Either a leftover
+      from a failed teardown, or a tenant the mothership lost track of.
+    * `:missing` — `Brain` row says the brain has a Fly machine, but
+      Fly doesn't have the corresponding tenant app. Brain is broken
+      / stuck / never finished provisioning.
+    * `:unknown` — Fly app in the org that isn't the mothership, isn't
+      a tenant app for this target, and isn't in the operator
+      allowlist (`:gbrain, :fly, :allowlisted_apps` config). Probably
+      a Postgres cluster or some other operator-managed workload that
+      should be added to the allowlist; could also be a stranger
+      workload to investigate.
+
+  Returns `{:ok, :not_applicable}` when the configured adapter doesn't
+  do org-wide listings (Docker dev, Stub tests). Returns
+  `{:error, reason}` if the platform call fails.
+  """
+  @spec audit_tenant_drift() ::
+          {:ok,
+           :not_applicable | %{orphans: [String.t()], missing: [map()], unknown: [String.t()]}}
+          | {:error, term()}
+  def audit_tenant_drift do
+    adapter = MachineAdapter.adapter()
+
+    case adapter.list_org_apps() do
+      {:ok, []} ->
+        {:ok, :not_applicable}
+
+      {:ok, apps} ->
+        live_names = for app <- apps, name = app["name"], is_binary(name), do: name
+        {:ok, classify_drift(live_names)}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp classify_drift(live_names) do
+    target = GBrain.Infra.Adapters.Fly.Safety.current_target!()
+    mothership = "gbrain-#{target}"
+    allowlist = Application.get_env(:gbrain, :fly, []) |> Keyword.get(:allowlisted_apps, [])
+
+    known_brain_ids =
+      Brain
+      |> select([b], b.id)
+      |> Repo.all()
+      |> MapSet.new()
+
+    expected_tenant_names =
+      known_brain_ids
+      |> Enum.map(&GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(&1))
+      |> MapSet.new()
+
+    live_set = MapSet.new(live_names)
+
+    orphans =
+      live_names
+      |> Enum.filter(&GBrain.Infra.Adapters.Fly.Safety.is_tenant_app?(&1))
+      |> Enum.reject(&MapSet.member?(expected_tenant_names, &1))
+
+    missing =
+      expected_tenant_names
+      |> MapSet.difference(live_set)
+      |> MapSet.to_list()
+      |> Enum.map(fn name -> %{name: name, brain_id: brain_id_from_name(name)} end)
+
+    unknown =
+      Enum.reject(live_names, fn name ->
+        name == mothership or
+          GBrain.Infra.Adapters.Fly.Safety.is_tenant_app?(name) or
+          name in allowlist
+      end)
+
+    %{orphans: orphans, missing: missing, unknown: unknown}
+  end
+
+  # Pull the brain id segment off a tenant app name. Safe to assume the
+  # caller already validated `is_tenant_app?`, so the regex match
+  # never fails here.
+  defp brain_id_from_name(name) do
+    case Regex.run(~r/^gbrain-tenant-(?:staging|production)-(\d+)$/, name) do
+      [_, id_str] -> String.to_integer(id_str)
+      _ -> nil
+    end
+  end
+
   # ── Internals ───────────────────────────────────────────────────
 
   # Adapters receive a string identifier for naming (containers,

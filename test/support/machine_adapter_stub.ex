@@ -47,6 +47,13 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
+  def list_org_apps do
+    record({:list_org_apps})
+    apps = Agent.get(agent(), & &1.apps) |> Enum.map(&%{"name" => "stub-app-#{&1}"})
+    {:ok, apps}
+  end
+
+  @impl true
   def create_volume(name, opts \\ []) do
     id = "vol-" <> name
     record({:create_volume, name, opts})

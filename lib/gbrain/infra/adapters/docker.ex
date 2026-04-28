@@ -48,6 +48,11 @@ defmodule GBrain.Infra.Adapters.Docker do
   @impl true
   def destroy_app(_brain_id), do: :ok
 
+  # Docker has no "org" concept. Drift checks are a Fly-only feature;
+  # returning [] makes the janitor a no-op in dev.
+  @impl true
+  def list_org_apps, do: {:ok, []}
+
   @impl true
   def create_volume(name, opts \\ []) do
     volume = volume_name(name)

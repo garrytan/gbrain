@@ -250,6 +250,39 @@ this path — see `Safety.assert_belongs_to_brain!/2`.
 
 ## Routine ops
 
+### Tenant-app drift janitor
+
+`GBrain.Workers.TenantAppDrift` runs hourly via Oban Cron (configured
+in `runtime.exs` whenever `FLY_API_TOKEN` + `FLY_ORG` are set). It
+lists the org's Fly apps, compares them to the brains DB, and logs
+warnings for:
+
+- **Orphans** — Fly tenant app exists, no matching `Brain` row.
+  Usually a leftover from a teardown that crashed mid-flight.
+- **Missing** — `Brain` row exists but Fly doesn't have its app.
+  The brain is broken; investigate the provision job logs.
+- **Unknown** — apps in the org that aren't the mothership, aren't
+  tenant apps for this target, and aren't in the operator allowlist.
+  Add expected non-tenant apps (e.g. `gbrain-<target>-pg` for
+  Managed Postgres) to the allowlist:
+
+  ```elixir
+  # In secrets.env (then `mix targets.fly_secrets <target>`):
+  # Not currently env-configurable — set via `:gbrain, :fly,
+  # :allowlisted_apps` in runtime.exs if you need it. Default is [].
+  ```
+
+The janitor **only logs** — it never deletes or creates anything.
+Drift is the cue for a human to look. Auto-deletion based on a drift
+signal alone is exactly the kind of thing the safety layers in
+`Adapters.Fly.Safety` are designed to prevent.
+
+To check the latest run output:
+
+```bash
+fly logs --app gbrain-<target> | grep '\[drift\]'
+```
+
 ### Roll the tenant runtime image
 
 ```bash

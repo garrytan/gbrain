@@ -178,6 +178,22 @@ if fly_token && fly_org do
     cpu_kind: System.get_env("FLY_TENANTS_CPU_KIND", "shared"),
     cpus: String.to_integer(System.get_env("FLY_TENANTS_CPUS", "1")),
     memory_mb: String.to_integer(System.get_env("FLY_TENANTS_MEMORY_MB", "1024"))
+
+  # Hourly drift check — reconciles live Fly state against the brains
+  # DB. Logs warnings on orphan/missing/unknown apps but never deletes
+  # anything. Only enabled in deployed targets where a real Fly adapter
+  # is configured; in dev/test the worker would no-op anyway because
+  # the Docker/Stub adapters return `[]` from `list_org_apps/0`.
+  config :gbrain, Oban,
+    engine: Oban.Engines.Basic,
+    queues: [default: 10, provisioning: 2, health: 5],
+    repo: GBrain.Repo,
+    plugins: [
+      {Oban.Plugins.Cron,
+       crontab: [
+         {"0 * * * *", GBrain.Workers.TenantAppDrift}
+       ]}
+    ]
 end
 
 if config_env() == :prod do

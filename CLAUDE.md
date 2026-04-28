@@ -260,6 +260,30 @@ Example — `Brains.provision/1`, `Brains.destroy_machine/1`, `Brains.enqueue_pr
 
 **Don't** "fix" a boundary warning by adding the Infra module to `exports:`. The warning is the rule working. Write the passthrough.
 
+### Need a new layer rule? Reach for `:boundary` first.
+
+When you want "module A must not call into module B," the answer is **always** `:boundary`. **Don't write a CI grep, don't write a custom Mix task, don't write an architecture-doc-only rule that nothing enforces.** `:boundary` runs at `mix compile` time, fails the build via `--warnings-as-errors`, and shows the offending file/line in the message. A grep approximates that; `:boundary` does it for real.
+
+Recipe — adding a sub-boundary inside an existing one (e.g., the `GBrain.OpenClaw` rule that protocol layers don't touch `GBrain.Infra`):
+
+1. **Pick the namespace.** A sub-boundary owns everything under `GBrain.<Subname>.*`. It's declared on the parent module (`lib/gbrain/<subname>.ex`).
+2. **Add the declaration.** In that file, alongside `defmodule GBrain.<Subname>`:
+
+   ```elixir
+   use Boundary,
+     deps: [GBrain],          # parent context (Brains, Repo, …); NOT GBrain.Infra
+     exports: [Foo, Bar]      # what callers outside the sub-boundary can reach
+   ```
+
+   `deps:` is what the sub-boundary is allowed to *call*. `exports:` is what others are allowed to *call into*. Omitting `GBrain.Infra` from `deps:` is what enforces the rule.
+3. **Run `mix compile`.** Boundary will surface every existing violation as a `forbidden reference …` warning. The first compile after adding a sub-boundary usually surfaces a few of these — that's the point.
+4. **Resolve violations one of two ways:**
+   - If the call really should go through a context (the common case): refactor the caller to use `Brains.exec/2`, `Brains.foo/1`, etc. Add the function to the context if it doesn't exist.
+   - If the call is referencing a module that *should* be public but isn't yet exported: add it to the parent boundary's `exports:` list in `lib/gbrain.ex`.
+5. **Smoke-test the boundary.** Add a temporary file with a deliberately-forbidden reference, run `mix compile`, confirm the warning appears, then delete the file. Catches the "did I actually wire this up right" class of mistake.
+
+That's the entire procedure. If you ever find yourself reaching for a shell script, a Mix grep task, or "I'll just leave a comment," stop — `:boundary` does this better.
+
 ### The point
 
 Agents (and humans) editing the web layer can't accidentally bypass brain lifecycle invariants, audit logging, or rate limiting by calling an adapter directly. Every operation on brain-owned infrastructure routes through a context function that can enforce those invariants in one place.

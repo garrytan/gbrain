@@ -62,6 +62,19 @@ defmodule GBrain.Infra.MachineAdapter do
   @callback exec(machine_id(), cmd :: [String.t()], opts :: keyword()) ::
               {:ok, String.t()} | {:error, term()}
 
+  @doc """
+  List every app this adapter manages within its configured scope.
+  Used by the drift janitor to reconcile control-plane DB state with
+  the live platform.
+
+  Adapters that don't have a meaningful "list of apps" concept (Docker
+  for dev, Stub for tests) return `{:ok, []}` — drift becomes a no-op
+  outside production targets.
+
+  Each map should at minimum carry `"name"` (string app name).
+  """
+  @callback list_org_apps() :: {:ok, [map()]} | {:error, term()}
+
   @doc "Returns the configured adapter module."
   @spec adapter() :: module()
   def adapter do
