@@ -37,6 +37,13 @@ ENV MIX_ENV="prod"
 
 # install mix dependencies
 COPY mix.exs mix.lock ./
+
+# In-repo path deps under packages/ — must exist on disk before
+# `mix deps.get` runs (Mix reads each path dep's mix.exs to gather
+# transitive deps). Only `openclaw_gateway` is a Mix dep; the npm
+# sibling under packages/ is unrelated to the mothership build.
+COPY packages/openclaw_gateway packages/openclaw_gateway
+
 RUN mix deps.get --only $MIX_ENV
 RUN mkdir config
 

@@ -148,13 +148,18 @@ CI runner loses CI's deploy scope, not customer-facing Stripe keys.
 
 ## Deploy flow
 
+**Deploys are manual today.** A push-to-`main` GitHub Action existed
+briefly and accumulated silent failures behind the scenes; it has
+been removed. We re-introduce CI deploys only after staging has built
+enough confidence that an unattended deploy isn't a foot-gun.
+
 ```bash
-# Staging — always first.
-fly deploy --config fly.staging.toml --app gbrain-staging
+# Staging — always first. fly.toml in the repo root targets gbrain-staging.
+flyctl deploy
 # Verify. Click around. Check Oban. Smoke the main flows.
 
-# Production.
-fly deploy --config fly.prod.toml --app gbrain-prod
+# Production. (When prod exists. Today it does not.)
+# flyctl deploy --config fly.prod.toml --app gbrain-prod
 ```
 
 Rules:
@@ -162,10 +167,13 @@ Rules:
 - **Staging always goes first.** No "quick hotfix straight to prod."
   The hotfix is also a deploy; staging is where we prove it doesn't
   make things worse.
-- **Migrations run as a release step.** Not as a manual `fly ssh
-  console` step. Once `fly.*.toml` exists, the `[deploy] release_command`
-  entry runs `Elixir.GBrain.Release.migrate` before the new image
-  serves traffic.
+- **One human runs the deploy command.** Not CI, not a webhook. The
+  person running `flyctl deploy` is on the hook for watching it boot
+  and rolling back if it doesn't.
+- **Migrations run as a release step.** `[deploy] release_command =
+  "/app/bin/migrate"` in `fly.toml` runs `Elixir.GBrain.Release.migrate`
+  before the new image serves traffic — same flow regardless of who
+  triggers the deploy.
 - **No `fly ssh console` for database mutations.** If it needs a
   migration, it gets a migration. If it needs one-off Ecto code, it
   gets a scripted mix task. Interactive console edits to prod are

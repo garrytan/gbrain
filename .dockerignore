@@ -36,6 +36,13 @@
 /deps/
 *.ez
 
+# Path-dep packages: ship sources only. Each in-repo Mix package has
+# its own _build/deps that the build stage rebuilds from scratch.
+/packages/*/_build/
+/packages/*/_build_test/
+/packages/*/deps/
+/packages/*/cover/
+
 # Generated on crash by the VM
 erl_crash.dump
 
