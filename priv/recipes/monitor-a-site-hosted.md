@@ -124,33 +124,97 @@ Then make it executable:
 chmod +x /data/bin/fetch-<slug>.sh
 ```
 
-**Each brief file** gets this frontmatter so the notes viewer can render it
-consistently:
+### Depth — go all the way to the source documents
+
+**This is the part that makes the brief worth reading.** Don't stop at
+the index/agenda page. For each item the meeting/post/filing covers,
+follow the link to its detail page or PDF and summarize what's actually
+in it.
+
+Concretely, for every item:
+
+1. **Find the per-item link.** Government portals (Legistar, OnBase,
+   etc.) have a "Legislation Details" / "Item Details" link per row.
+   News sites have full-article links. Dockets have a per-filing PDF.
+   If there's a "Meeting Minutes" PDF for the whole meeting, read that
+   too — that's where vote tallies and public-comment notes live.
+2. **Fetch + read it.** `curl` for HTML, `pdftotext` (already in the
+   image) or `gbrain data-research` for PDFs. If a page is JS-rendered,
+   look for an alternate format link (PDF, RSS, JSON API) before giving
+   up.
+3. **Capture vote breakdowns** when they exist — who voted yes/no/
+   abstain/absent. "Passed 3-0" is not enough; record the names if the
+   document records them.
+4. **Capture public comment** when present — even one line per
+   commenter ("Jane Smith, neighbor, opposed citing parking impact").
+5. **Quote, don't paraphrase, key decision language.** When an
+   ordinance gets adopted, quote the operative sentence. When a permit
+   is denied, quote the staff finding.
+6. **Note what's next.** Most items continue: "advanced to full Board
+   April 27", "set for hearing date", "continued to call of the chair".
+   Capture the next step.
+
+If a per-item document isn't accessible (auth-walled, broken link,
+404), say so explicitly in the brief — don't paper over it.
+
+**Each brief file** gets this frontmatter and structure:
 
 ```markdown
 ---
 title: <human-readable title>
-source: <URL of the original item>
+source: <URL of the original item / detail page>
 fetched: <ISO 8601 timestamp>
 watch: <slug>
 ---
 
 # <title>
 
-<2-4 paragraph summary. What was decided, who's involved, what to watch for.>
+## TL;DR
 
-## Key items
+<2-3 sentence headline summary. What happened, who's affected, why
+this meeting matters.>
 
-- bullet
-- bullet
+## Items
 
-## Source
+For each item on the agenda — one subsection per item. Don't collapse
+five items into a single bullet list.
 
-[<original URL>](<original URL>)
+### <Item title or file number>
+
+**What it is.** <One paragraph explaining the substance of the
+ordinance / appointment / hearing. Quote the operative language.>
+
+**What happened.** <Vote tally with names if recorded. "Passed as
+committee report 3-0 (Walton, Mandelman, Stefani)." If the item was
+amended, say what changed. If continued, say to when.>
+
+**Public comment.** <One bullet per commenter. "Jane Smith
+(neighbor) — opposed, parking concerns." Skip this section entirely
+if no public comment was recorded.>
+
+**What's next.** <Where this goes from here. "Advances to full Board
+April 27." or "Set for further hearing.">
+
+### <Next item title>
+
+…
+
+## What to watch
+
+<2-3 bullets. Items still pending, surprises, things a reporter or
+team member should track this week.>
+
+## Sources
+
+- Detail page: <URL>
+- Minutes PDF: <URL if you found one>
+- Per-item documents: list the URLs you actually read
 ```
 
 The user reads these in the notes viewer at
-`/workspace/brains/<id>/notes` — keep summaries skimmable, not exhaustive.
+`/workspace/brains/<id>/notes`. The TL;DR is for skimming; the **Items**
+section is the meat — leave it long. A 1500-word brief that quotes the
+actual decisions beats a 200-word brief that summarizes the agenda.
 
 After the backfill, **tell the user** how many briefs you wrote and name a
 couple ("I summarized 5 meetings, including the Apr 14 hearing on …"). Don't

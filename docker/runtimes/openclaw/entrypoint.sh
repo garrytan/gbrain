@@ -99,7 +99,9 @@ echo "$current_config" | jq \
   '. as $base | $base + {
     "agents": (($base.agents // {}) + {
       "defaults": ((($base.agents // {}).defaults // {}) + {
-        "model": "anthropic/claude-sonnet-4-5"
+        "model": "anthropic/claude-sonnet-4-5",
+        "pdfModel": "anthropic/claude-sonnet-4-5",
+        "timeoutSeconds": 600
       })
     }),
     "gateway": (($base.gateway // {}) + {
