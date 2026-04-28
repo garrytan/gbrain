@@ -130,6 +130,17 @@ class ResearchBriefingReviserService
   def loop_thinking_config = { type: "enabled", budget_tokens: 8192 }
   def loop_output_config = { effort: "high" }
 
+  # Override ToolCallingLoop's tool factory so SearchKnowledgeTool gets the
+  # post's newsroom. Without this the tool's hybrid_search runs unscoped and
+  # returns chunks from every newsroom's corpus into the briefing prompt.
+  def build_tool_instance(tool_class)
+    if tool_class == SearchKnowledgeTool
+      tool_class.new(user: loop_user, newsroom: @post.newsroom)
+    else
+      super
+    end
+  end
+
   private
 
   def build_user_message
@@ -174,7 +185,7 @@ class ResearchBriefingReviserService
   class SearchKnowledgeTool
     def self.name = "search_knowledge"
     def self.description
-      "Search the Garry's List knowledge base for specific facts, prior coverage, or source material."
+      "Search this newsroom's knowledge base for specific facts, prior coverage, or source material."
     end
 
     def self.input_schema
@@ -192,11 +203,13 @@ class ResearchBriefingReviserService
       { name: name, description: description, input_schema: input_schema }
     end
 
-    def initialize(user: nil) = nil
+    def initialize(user: nil, newsroom: nil)
+      @newsroom = newsroom
+    end
 
     def call(input)
       limit = (input["limit"] || 5).to_i.clamp(1, 10)
-      chunks = ContentChunk.hybrid_search(input["query"], limit: limit)
+      chunks = ContentChunk.hybrid_search(input["query"], limit: limit, newsroom: @newsroom)
 
       if chunks.empty?
         "No results found for: #{input['query']}"

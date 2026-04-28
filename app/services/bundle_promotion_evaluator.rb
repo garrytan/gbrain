@@ -57,10 +57,13 @@ class BundlePromotionEvaluator
 
   private
 
+  # Newsroom-scoped: a worthy GL bundle must not promote a near-duplicate RA
+  # bundle (or vice versa). Each newsroom evaluates its own corpus.
   def find_candidates
     # Fetch more than needed, then filter by distance in Ruby
     # (neighbor_distance is a virtual attribute, not a SQL column)
     results = ContentBundle
+      .where(newsroom_id: @worthy_bundle.newsroom_id)
       .not_worthy
       .not_promoted
       .with_embedding

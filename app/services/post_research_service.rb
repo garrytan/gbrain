@@ -1744,7 +1744,7 @@ class PostResearchService
       source_scope = ContentSource.all
       source_scope = source_scope.where(source_type: source_type) if source_type.present?
       if channel_name.present?
-        channel = Channel.find_for_issue(channel_name)
+        channel = Channel.find_for_issue(channel_name, newsroom: @newsroom)
         if channel
           channel_source_ids = XPost.where(channel_id: channel.id)
             .where.not(content_source_id: nil)
@@ -1754,7 +1754,7 @@ class PostResearchService
       end
     end
 
-    chunks = ContentChunk.search(query, limit: limit, source_scope: source_scope, exclude_source_ids: excluded_source_ids)
+    chunks = ContentChunk.search(query, limit: limit, source_scope: source_scope, exclude_source_ids: excluded_source_ids, newsroom: @newsroom)
 
     if chunks.empty?
       filter_info = [
@@ -1783,7 +1783,7 @@ class PostResearchService
     garry_scope = ContentSource.where(source_type: "tweet")
       .where("metadata->>'author_username' = ?", "garrytan")
 
-    chunks = ContentChunk.search(query, limit: limit, source_scope: garry_scope, exclude_source_ids: excluded_source_ids)
+    chunks = ContentChunk.search(query, limit: limit, source_scope: garry_scope, exclude_source_ids: excluded_source_ids, newsroom: @newsroom)
 
     if chunks.empty?
       return "No prior Garry takes found for: \"#{query}\""

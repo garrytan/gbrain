@@ -50,11 +50,14 @@ module ChatTools
       pub_slug = input["publication"] || input[:publication]
       min_affinity = (input["min_affinity"] || input[:min_affinity])&.to_i
 
-      # Eager load publication chain to avoid N+1 on affinity traversal
+      # Eager load publication chain to avoid N+1 on affinity traversal.
+      # Scope to the active newsroom so admins on RA chat don't see GL articles
+      # (and vice versa). After PR 942 every ContentSource has a newsroom_id.
       scope = ContentSource.articles
                            .where("content_sources.published_at >= ?", days.days.ago)
                            .where.not(title: nil)
                            .includes(publication: :organization)
+      scope = scope.where(newsroom: newsroom) if newsroom
 
       scope = scope.joins(:publication).where(publications: { slug: pub_slug }) if pub_slug.present?
 

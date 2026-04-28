@@ -32,9 +32,10 @@ module ChatTools
       }
     end
 
-    def initialize(user:, conversation: nil)
+    def initialize(user:, conversation: nil, newsroom: nil)
       @user = user
       @conversation = conversation
+      @newsroom = newsroom
       @district_lookup = DistrictLookup.for_user(user)
     end
 
@@ -44,6 +45,6 @@ module ChatTools
 
     private
 
-    attr_reader :user, :conversation, :district_lookup
+    attr_reader :user, :conversation, :newsroom, :district_lookup
   end
 end

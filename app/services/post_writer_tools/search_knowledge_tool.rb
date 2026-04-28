@@ -3,7 +3,7 @@ module PostWriterTools
     def self.name = "search_knowledge"
 
     def self.description
-      "Search the Garry's List knowledge base for facts, prior coverage, or source material. " \
+      "Search this newsroom's knowledge base for facts, prior coverage, or source material. " \
       "Use when the admin's feedback implies a factual gap or you need to find supporting evidence."
     end
 
@@ -23,7 +23,7 @@ module PostWriterTools
       return "Please provide a search query." if query.blank?
 
       limit = (input["limit"] || 5).to_i.clamp(1, 10)
-      chunks = ContentChunk.hybrid_search(query, limit: limit)
+      chunks = ContentChunk.hybrid_search(query, limit: limit, newsroom: @post.newsroom)
 
       if chunks.empty?
         "No results found for: #{query}"

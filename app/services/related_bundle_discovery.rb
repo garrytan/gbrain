@@ -48,13 +48,17 @@ class RelatedBundleDiscovery
 
   private
 
-  # Step 1a: Find bundles that share content sources with the current bundle
+  # Step 1a: Find bundles that share content sources with the current bundle.
+  # Newsroom-scoped: a GL bundle never surfaces to RA's article research, even
+  # when both newsrooms ingested the same root tweet (separate ContentSource +
+  # ContentBundle rows per newsroom post-PR 942).
   def find_by_source_overlap
     source_ids = @bundle.content_bundle_items.pluck(:content_source_id)
     return [] if source_ids.empty?
 
     # Self-join: find other bundles that reference any of our sources
     ContentBundle
+      .where(newsroom_id: @bundle.newsroom_id)
       .joins(:content_bundle_items)
       .where(content_bundle_items: { content_source_id: source_ids })
       .where.not(id: @excluded_ids.to_a)
@@ -64,7 +68,7 @@ class RelatedBundleDiscovery
       .to_a
   end
 
-  # Step 1b: Find bundles with similar embeddings
+  # Step 1b: Find bundles with similar embeddings (newsroom-scoped, see above).
   def find_by_semantic_similarity
     return [] unless @bundle.embedding.present?
 
@@ -72,6 +76,7 @@ class RelatedBundleDiscovery
 
     results = ContentBundle
       .with_embedding
+      .where(newsroom_id: @bundle.newsroom_id)
       .where.not(id: @excluded_ids.to_a)
       .where("content_bundles.created_at > ?", config[:time_range_days].days.ago)
       .nearest_neighbors(:embedding, @bundle.embedding, distance: "cosine")

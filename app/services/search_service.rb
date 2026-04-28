@@ -134,9 +134,10 @@ class SearchService
   end
 
   # Supplement keyword results with semantic (vector) search across blog posts.
-  # Appends new posts after keyword results, deduped by post ID.
+  # Appends new posts after keyword results, deduped by post ID. Newsroom-scoped
+  # so RA semantic search isn't ranked against GL blog corpus (and vice versa).
   def semantic_supplement(keyword_results)
-    blog_scope = ContentSource.where(source_type: "blog_post")
+    blog_scope = ContentSource.where(source_type: "blog_post", newsroom_id: @newsroom_id)
     chunks = ContentChunk.search(@raw_query, limit: @limit, source_scope: blog_scope)
     return keyword_results if chunks.empty?
 
