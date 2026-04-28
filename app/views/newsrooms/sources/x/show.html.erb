@@ -18,13 +18,17 @@
         <td class="text-hills pr-6 py-1 align-top">Posts in this newsroom</td>
         <td class="py-1">
           <%= link_to pluralize(@newsroom_x_account.posts_count, "post"),
-              posts_newsrooms_sources_x_path(@newsroom, @newsroom_x_account),
+              newsrooms_sources_x_posts_path(@newsroom, @newsroom_x_account),
               class: "text-bridge hover:underline" %>
         </td>
       </tr>
       <tr>
         <td class="text-hills pr-6 py-1 align-top">Last synced</td>
-        <td class="py-1"><%= @x_account.last_synced_at ? "#{time_ago_in_words(@x_account.last_synced_at)} ago" : "Never" %></td>
+        <td class="py-1">
+          <%= @x_account.last_synced_at ? "#{time_ago_in_words(@x_account.last_synced_at)} ago" : "Never" %>
+          &middot;
+          <%= link_to "View sync status", newsrooms_sources_x_sync_path(@newsroom, @newsroom_x_account), class: "text-bridge hover:underline" %>
+        </td>
       </tr>
       <tr>
         <td class="text-hills pr-6 py-1 align-top">Tracking since</td>
@@ -38,17 +42,6 @@
       <% end %>
     </tbody>
   </table>
-
-  <div class="border-t border-fog pt-6 mb-8">
-    <h2 class="text-base font-semibold text-earth-dark mb-2">Sync now</h2>
-    <p class="text-sm text-hills mb-3">
-      Pull the latest tweets from @<%= @x_account.username %> and run them through this newsroom's ingestion pipeline. The hourly cron does this automatically across every subscribing newsroom; use this when you want fresh posts immediately for <%= @newsroom.outlet.site_name %>.
-    </p>
-    <%= button_to "Sync @#{@x_account.username}",
-        sync_newsrooms_sources_x_path(@newsroom, @newsroom_x_account),
-        method: :post,
-        class: "text-sm px-3 py-2 rounded border border-fog-dark text-earth-dark hover:bg-fog-light cursor-pointer" %>
-  </div>
 
   <div class="border-t border-fog pt-6">
     <h2 class="text-base font-semibold text-earth-dark mb-2">Stop tracking</h2>

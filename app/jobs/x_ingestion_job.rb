@@ -44,8 +44,13 @@ class XIngestionJob < ApplicationJob
       raise ArgumentError, "skip_fetch: true requires since_date to be specified"
     end
 
-    # Start tracking
-    start_processing_run!
+    # Start tracking. Stash x_account_id + scoped newsroom_id in metadata so
+    # per-newsroom UIs (e.g. /sources/x/:id/posts/sync) can filter recent
+    # ingestion runs without joining to SolidQueue's argument JSON.
+    start_processing_run!(metadata: {
+      "x_account_id" => x_account.id,
+      "scoped_newsroom_id" => @scoped_newsroom_id
+    }.compact)
 
     log "Starting sync for @#{x_account.username} (mode: #{sequential ? 'sequential' : 'concurrent'})..."
     if @since_date

@@ -167,21 +167,21 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
 
   test "posts renders posts pulled from the tracked X account" do
     post = create_post_from_x_account(@x_account, title: "Tracked GrowSF Post")
-    get posts_newsrooms_sources_x_path(@newsroom, @join)
+    get newsrooms_sources_x_posts_path(@newsroom, @join)
     assert_response :success
     assert_select "h1", /@#{@x_account.username}/
     assert_match post.title, response.body
   end
 
   test "posts shows empty state when handle has no posts in this newsroom" do
-    get posts_newsrooms_sources_x_path(@newsroom, @join)
+    get newsrooms_sources_x_posts_path(@newsroom, @join)
     assert_response :success
     assert_select "td", text: "No posts found."
   end
 
   test "posts of another newsroom's join returns 404" do
     other_join = NewsroomXAccount.find_or_create_by!(newsroom: @other_newsroom, x_account: @x_account)
-    get posts_newsrooms_sources_x_path(@newsroom, other_join)
+    get newsrooms_sources_x_posts_path(@newsroom, other_join)
     assert_response :not_found
   end
 
@@ -189,13 +189,52 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
     author = users(:applicant_user)
     @newsroom.newsroom_memberships.create!(user: author, role: "author")
     sign_in_as author
-    get posts_newsrooms_sources_x_path(@newsroom, @join)
+    get newsrooms_sources_x_posts_path(@newsroom, @join)
     assert_response :redirect
   end
 
   test "unauthenticated redirected from posts" do
     sign_out
-    get posts_newsrooms_sources_x_path(@newsroom, @join)
+    get newsrooms_sources_x_posts_path(@newsroom, @join)
+    assert_response :redirect
+  end
+
+  # -- Sync (status + create) --
+
+  test "sync GET renders status page for the join's account" do
+    get newsrooms_sources_x_sync_path(@newsroom, @join)
+    assert_response :success
+    assert_select "h1", /@#{@x_account.username}/
+  end
+
+  test "sync POST enqueues XIngestionJob scoped to this newsroom" do
+    assert_enqueued_with(job: XIngestionJob, args: [@x_account.id, { newsroom_id: @newsroom.id }]) do
+      post newsrooms_sources_x_sync_path(@newsroom, @join)
+    end
+    assert_redirected_to newsrooms_sources_x_sync_path(@newsroom, @join)
+  end
+
+  test "sync of another newsroom's join returns 404" do
+    other_join = NewsroomXAccount.find_or_create_by!(newsroom: @other_newsroom, x_account: @x_account)
+    get newsrooms_sources_x_sync_path(@newsroom, other_join)
+    assert_response :not_found
+  end
+
+  test "non-admin denied on sync GET" do
+    author = users(:applicant_user)
+    @newsroom.newsroom_memberships.create!(user: author, role: "author")
+    sign_in_as author
+    get newsrooms_sources_x_sync_path(@newsroom, @join)
+    assert_response :redirect
+  end
+
+  test "non-admin denied on sync POST" do
+    author = users(:applicant_user)
+    @newsroom.newsroom_memberships.create!(user: author, role: "author")
+    sign_in_as author
+    assert_no_enqueued_jobs only: XIngestionJob do
+      post newsrooms_sources_x_sync_path(@newsroom, @join)
+    end
     assert_response :redirect
   end
 
