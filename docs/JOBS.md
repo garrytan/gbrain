@@ -169,7 +169,25 @@ This bit us on 2026-04-15: a staging digest run wedged at 410/3832 recipients be
 
 4. **Priority `User::Waiting` jobs get a 30s hard timeout** (see `ApplicationJob::CRITICAL_TIMEOUT`). If one hangs, it's killed to free the slot.
 
-5. **`self.max_execution_time = 2.minutes`** opts into a Sentry warning when a claimed execution exceeds that duration. The watchdog only alerts — SolidQueue still owns the claim lifecycle. This is observability, not a timeout enforcer.
+5. **`self.max_execution_time = 2.minutes`** sets a **per-socket TCP_USER_TIMEOUT** of `max_execution_time - 5s` on every TCP socket created during the job's `perform`. Note: this is a **per-socket** bound, not a wall-clock deadline — a fresh socket opened at second 174 of a 180s job still gets the full 175s. If data on a socket goes unacknowledged past the bound, the kernel forcibly closes the connection and raises `Errno::ETIMEDOUT` to Ruby (interruptible, unlike `ppoll`). The job's existing `rescue => e` handler catches it. See "TCP_USER_TIMEOUT enforcement" below and issue #943.
+
+### TCP_USER_TIMEOUT enforcement
+
+`TCP_USER_TIMEOUT` is a Linux kernel socket option (`setsockopt` at `SOL_TCP` opt 18, since Linux 2.6.37) that bounds the total time TCP holds a connection whose data is unacknowledged before forcibly closing it. Unlike `Net::HTTP#read_timeout` (userspace, fires only when the read syscall returns) and unlike `SO_RCVTIMEO` (per-recv, defeated by drip-feeding), `TCP_USER_TIMEOUT` operates inside the kernel — exactly where wedged Ruby threads park.
+
+**The wiring:**
+
+- `lib/tcp_connection.rb` — `TcpConnection.with_timeout(seconds) { ... }` sets a thread-local default that applies to every TCP socket created inside the block.
+- `config/initializers/tcp_user_timeout.rb` — prepends hooks on `Socket.tcp` and `TCPSocket.new`/`open` so every freshly-built outbound TCP socket gets `setsockopt(SOL_TCP, TCP_USER_TIMEOUT, ...)` applied automatically. Also sets `TcpConnection.global_default_seconds = 600` as a process-wide safety net (catches code paths without a `with_timeout` block).
+- `app/jobs/application_job.rb` — `around_perform` wraps the block in `TcpConnection.with_timeout(max_execution_time - 5)` whenever the job class declares `max_execution_time`. 5s headroom lets the rescue handler run after the kernel raises. Critical-pool jobs (Priority::User::Waiting) ALSO get `with_timeout(CRITICAL_TIMEOUT - 1)` on top of the existing `Timeout.timeout(CRITICAL_TIMEOUT)` — the discard semantic stays, but now backed by a kernel bound for ppoll-blocked syscalls.
+- `with_timeout` nesting takes the **min** of active and incoming values: a child block can never relax the parent's bound. `with_timeout(60) { with_timeout(600) { ... } }` keeps 60s as the active value throughout.
+- `config/database.yml` — `tcp_user_timeout: 600000` is a libpq connection parameter (PG 12+) that does the same thing for Postgres connections.
+
+**Linux-only.** macOS does not implement `TCP_USER_TIMEOUT` — `setsockopt` raises `Errno::ENOPROTOOPT` which we silently swallow. Dev work on Macs is unaffected; staging and prod (both Linux) get the enforcement.
+
+**Pooled connections caveat.** `Net::HTTP::Persistent` and similar pools retain the bound from whichever code path opened the socket, not the active `with_timeout` block. Per-block tightening is best-effort for pooled clients; the global default is the operative bound for those.
+
+**This makes most other timeout machinery redundant.** Once running clean in prod for 2+ weeks, the existing `Timeout.timeout` wrappers in `UserEmailGenerationJob#perform` and SDK per-request `request_timeout` parameters can be removed — the kernel handles it now.
 
 ### Reference: Anthropic client
 

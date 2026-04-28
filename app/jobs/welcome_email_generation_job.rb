@@ -4,6 +4,7 @@
 # The job also skips if the email is already past the generating state (race guard).
 class WelcomeEmailGenerationJob < ApplicationJob
   self.priority = Priority::User::Async
+  self.max_execution_time = 3.minutes # Opts into kernel-enforced TCP_USER_TIMEOUT (issue #943).
 
   # Only one welcome email generation per user at a time.
   # If a second job is queued for the same user, Solid Queue blocks it

@@ -1,5 +1,6 @@
 class GenericEmailGenerationJob < ApplicationJob
   self.priority = Priority::Admin::Waiting
+  self.max_execution_time = 3.minutes # Opts into kernel-enforced TCP_USER_TIMEOUT (issue #943).
 
   def perform(user_email_id)
     user_email = UserEmail.find_by(id: user_email_id)

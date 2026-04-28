@@ -12,6 +12,11 @@ class ApplicationJob < ActiveJob::Base
   # slots — three hangs = 60% capacity gone, magic links queue up.
   CRITICAL_TIMEOUT = 30
 
+  # Headroom between the kernel-enforced TCP_USER_TIMEOUT we set on each
+  # outbound socket and the job's max_execution_time. Lets the rescue path
+  # do a small amount of cleanup work after the kernel raises ETIMEDOUT.
+  TCP_TIMEOUT_HEADROOM = 5
+
   # Per-job maximum execution time for the watchdog reaper.
   # When a claimed execution exceeds this duration, the watchdog releases it
   # back to ready_executions so a fresh fiber can retry.
@@ -76,8 +81,17 @@ class ApplicationJob < ActiveJob::Base
     ApplicationJob.register_active_job(thread_id, description)
 
     if job.class.priority == Priority::User::Waiting
+      # Critical jobs get BOTH layers: the userspace Timeout.timeout discards
+      # the slot at CRITICAL_TIMEOUT (works for non-syscall hangs), AND
+      # TcpConnection.with_timeout puts a tighter kernel bound on every
+      # outbound TCP socket created during the job (works for ppoll-blocked
+      # syscalls, where Timeout.timeout is silently ignored). Without the
+      # kernel layer, a wedged realtime job pins its critical slot until the
+      # global default (600s) — defeating the discard semantic.
       begin
-        Timeout.timeout(CRITICAL_TIMEOUT) { block.call }
+        TcpConnection.with_timeout(CRITICAL_TIMEOUT - 1) do
+          Timeout.timeout(CRITICAL_TIMEOUT) { block.call }
+        end
       rescue Timeout::Error
         Rails.logger.error "[CriticalTimeout] #{job.class.name} exceeded #{CRITICAL_TIMEOUT}s — discarding to free slot"
         Sentry.capture_message(
@@ -87,6 +101,15 @@ class ApplicationJob < ActiveJob::Base
         ) if defined?(Sentry)
         # Don't re-raise — job is discarded, critical slot freed immediately
       end
+    elsif job.class.max_execution_time
+      # Per-socket TCP_USER_TIMEOUT for every outbound TCP connection opened
+      # during this perform. Each NEW socket gets max_execution_time - 5s as
+      # its kernel bound. This is a per-socket limit, not a wall-clock
+      # deadline — see docs/JOBS.md "TCP_USER_TIMEOUT enforcement". When the
+      # kernel raises Errno::ETIMEDOUT (interruptible, unlike ppoll), the
+      # job's existing rescue path catches it. See issue #943.
+      seconds = [job.class.max_execution_time.to_i - TCP_TIMEOUT_HEADROOM, 1].max
+      TcpConnection.with_timeout(seconds) { block.call }
     else
       block.call
     end

@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.32.3.0] - 2026-04-28
+
+### Added
+- **Kernel-enforced `TCP_USER_TIMEOUT` on every outbound TCP socket.** Replaces the broken `Timeout.timeout` userspace pattern that couldn't interrupt threads parked in `ppoll`/`recv` syscalls — the exact failure mode behind two recent wedge incidents. New `lib/tcp_connection.rb` module + `config/initializers/tcp_user_timeout.rb` prepend hooks on `Socket.tcp` and `TCPSocket.new`/`open` (both block and non-block forms) so every fresh outbound socket gets `setsockopt(SOL_TCP, TCP_USER_TIMEOUT, ms)` applied automatically. Linux-only enforcement; macOS dev silently no-ops via `Errno::ENOPROTOOPT`.
+- **`max_execution_time` is now a per-socket enforced bound, not just a Sentry hint.** When a job class declares it, every TCP socket opened during `perform` gets `TCP_USER_TIMEOUT = max_execution_time - 5s` set on it. Wedged sockets surface `Errno::ETIMEDOUT` (interruptible, unlike `ppoll`) instead of pinning a worker thread forever. Closes #943.
+- **Sibling email-generation jobs opt in:** `WelcomeEmailGenerationJob`, `OutreachEmailGenerationJob`, `GenericEmailGenerationJob` all gain `max_execution_time = 3.minutes`. `UserEmailGenerationJob` already had it; now it's enforced, not observed.
+- **Critical-pool jobs (`Priority::User::Waiting`) get layered protection.** Existing `Timeout.timeout(CRITICAL_TIMEOUT)` now wraps inside `TcpConnection.with_timeout(CRITICAL_TIMEOUT - 1)` so wedged magic-link / login / chat jobs are bounded by the kernel (29s), not the 600s global default.
+- **Postgres connections get the same treatment** via libpq's `tcp_user_timeout: 600000` connection parameter (PG 12+) on the default DB config in `database.yml`.
+
+### Changed
+- **Process-wide safety net:** `TcpConnection.global_default_seconds = 600` applies to any outbound TCP not wrapped in a `with_timeout` block (rake tasks, ad-hoc HTTP, etc).
+- **`TcpConnection.with_timeout` nesting takes the minimum of active and incoming values** — a child block can never relax the parent's bound.
+- **`maybe_apply!` distinguishes known-unsupported errors** (`ENOPROTOOPT`, `EINVAL` — silent on macOS) from unexpected ones (`EPERM`, `ENOMEM`, `EBADF` — fires Sentry warning so a silent failure on Linux can't disable enforcement unnoticed).
+
 ## [1.32.2.0] - 2026-04-26
 
 ### Fixed

@@ -25,6 +25,12 @@ default: &default
   # Budget per machine = 500 / 8 machines = 62, split per-DB in production/staging.
   # Default pool here applies to dev/test only.
   pool: <%= ENV.fetch("DB_POOL") { 30 } %>
+  # libpq's TCP_USER_TIMEOUT — kernel-enforced bound on unacknowledged data
+  # before forcibly closing the connection. Mirrors the application-level
+  # TCP_USER_TIMEOUT we set on outbound HTTP sockets (see issue #943) so a
+  # wedged Postgres connection doesn't pin a worker thread forever. Value is
+  # in milliseconds. PG 12+ libpq connection parameter.
+  tcp_user_timeout: 600000 # 10 minutes
 
 
 development:

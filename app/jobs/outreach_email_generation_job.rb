@@ -2,6 +2,7 @@
 # Pattern: follows WelcomeEmailGenerationJob exactly.
 class OutreachEmailGenerationJob < ApplicationJob
   self.priority = Priority::User::Async
+  self.max_execution_time = 3.minutes # Opts into kernel-enforced TCP_USER_TIMEOUT (issue #943).
 
   limits_concurrency to: 1, key: ->(user_id, **) { "outreach_email_#{user_id}" }
 
