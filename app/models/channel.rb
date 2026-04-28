@@ -104,28 +104,33 @@ class Channel < ApplicationRecord
   # Find a channel matching a query string. Accepts optional pre-computed
   # embedding to avoid redundant API calls when the caller has already
   # batch-embedded queries (e.g., ContentDiscoveryService).
-  def self.find_for_issue(query, embedding: nil)
+  # newsroom: scopes the lookup to channels owned by that newsroom (channels
+  # are per-newsroom — `belongs_to :newsroom, optional: true`). When nil the
+  # lookup is global; pass it from per-newsroom callers (chat tools, content
+  # relevance) so RA queries don't match GL channels and vice versa.
+  def self.find_for_issue(query, embedding: nil, newsroom: nil)
     return nil if query.blank?
 
     normalized = query.downcase.strip
+    base = newsroom ? where(newsroom_id: newsroom.id) : all
 
     # Try exact match on name first
-    exact = find_by("LOWER(name) = ?", normalized)
+    exact = base.find_by("LOWER(name) = ?", normalized)
     return exact if exact
 
     # Try display_name match
-    display = find_by("LOWER(display_name) = ?", normalized)
+    display = base.find_by("LOWER(display_name) = ?", normalized)
     return display if display
 
     # Try partial match on name or display_name
     sanitized = sanitize_sql_like(normalized)
-    partial = where("LOWER(name) LIKE ? OR LOWER(display_name) LIKE ?", "%#{sanitized}%", "%#{sanitized}%").first
+    partial = base.where("LOWER(name) LIKE ? OR LOWER(display_name) LIKE ?", "%#{sanitized}%", "%#{sanitized}%").first
     return partial if partial
 
     # Try keyword matching (keywords is a jsonb array)
     if column_names.include?("keywords")
       # Use jsonb containment operator for array of strings
-      keyword_match = where("keywords @> ?", [normalized].to_json).first
+      keyword_match = base.where("keywords @> ?", [normalized].to_json).first
       return keyword_match if keyword_match
     end
 
@@ -135,7 +140,8 @@ class Channel < ApplicationRecord
       begin
         query_embedding = embedding || EmbeddingService.embed(query)
         if query_embedding
-          nearest = active.nearest_neighbors(:embedding, query_embedding, distance: "cosine").limit(1).first
+          embedding_scope = newsroom ? active.where(newsroom_id: newsroom.id) : active
+          nearest = embedding_scope.nearest_neighbors(:embedding, query_embedding, distance: "cosine").limit(1).first
           return nearest if nearest
         end
       rescue StandardError => e
