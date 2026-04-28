@@ -13,39 +13,63 @@ module Newsrooms
       class SyncsController < Newsrooms::BaseController
         permit roles: [:admin]
 
+        # Pipeline step buckets for status display + actionability.
+        # In sync with XPost::STUCK_PROCESSING_STEPS and XPostIngestion's
+        # processing_step enum.
+        ACTIVE_STEPS = %w[ingesting parallel_io checking_completeness evaluating generating].freeze
+        TERMINAL_OK_STEPS = %w[complete corpus_only worthy bundle_ready ingested].freeze
+        TERMINAL_SKIP_STEPS = %w[not_worthy skipped merged].freeze
+        STUCK_AFTER = 2.hours
+
         before_action :load_x_account
 
         def show
           @last_synced_at = @x_account.last_synced_at
 
-          # Recent ingestion pipeline runs for this newsroom × x_account.
-          @recent_ingestions = ::XPostIngestion
+          ingestion_scope = ::XPostIngestion
             .where(newsroom_id: @newsroom.id)
             .joins(:x_post)
             .where(x_posts: { x_account_id: @x_account.id })
-            .order(updated_at: :desc)
-            .limit(20)
-            .includes(:x_post, :post)
 
-          # In-flight ProcessJobs targeting this newsroom (by concurrency key
-          # prefix; see XIngestionJob#fan_out_concurrent which sets the key
-          # to "<newsroom_id>:<conversation_id_or_tweet_id>").
-          # Use ready_executions / claimed_executions to detect active work.
+          # Bucketed counts: tells the editor at a glance "is anything broken?"
+          @counts = {
+            total: ingestion_scope.count,
+            completed: ingestion_scope.where(processing_step: TERMINAL_OK_STEPS).count,
+            filtered: ingestion_scope.where(processing_step: TERMINAL_SKIP_STEPS).count,
+            in_flight: ingestion_scope.where(processing_step: ACTIVE_STEPS)
+              .where("processing_attempted_at IS NULL OR processing_attempted_at >= ?", STUCK_AFTER.ago).count,
+            stuck: ingestion_scope.where(processing_step: ACTIVE_STEPS)
+              .where("processing_attempted_at < ?", STUCK_AFTER.ago).count,
+            failed: ingestion_scope.where(processing_step: "failed").count,
+            pending_classification: ingestion_scope.where(processing_step: "pending").count
+          }
+
+          # Needs-attention: rows the editor can actually do something about.
+          # Stuck (active step but not touched in 2h+) OR explicitly failed.
+          @needs_attention = ingestion_scope
+            .where(
+              "(processing_step IN (?) AND processing_attempted_at < ?) OR processing_step = ?",
+              ACTIVE_STEPS, STUCK_AFTER.ago, "failed"
+            )
+            .order(updated_at: :desc)
+            .includes(:x_post, :post)
+            .limit(20)
+
+          # Queue depth (ProcessJobs scoped to this newsroom). Tells the editor
+          # how much work is currently in the SolidQueue waiting to run.
+          arg_match = "%\"newsroom_id\":#{@newsroom.id}%"
           ready_count = ::SolidQueue::ReadyExecution
             .joins(:job)
             .where(solid_queue_jobs: { class_name: %w[ProcessJob XIngestionJob], finished_at: nil })
-            .where("solid_queue_jobs.arguments LIKE ?", "%\"newsroom_id\":#{@newsroom.id}%")
+            .where("solid_queue_jobs.arguments LIKE ?", arg_match)
             .count
           claimed_count = ::SolidQueue::ClaimedExecution
             .joins(:job)
             .where(solid_queue_jobs: { class_name: %w[ProcessJob XIngestionJob], finished_at: nil })
-            .where("solid_queue_jobs.arguments LIKE ?", "%\"newsroom_id\":#{@newsroom.id}%")
+            .where("solid_queue_jobs.arguments LIKE ?", arg_match)
             .count
-          @in_flight = ready_count + claimed_count
+          @queued_jobs = ready_count + claimed_count
 
-          # Recent ProcessingRuns for this account (XIngestionJob runs target
-          # the X account, not a specific newsroom — show recent overall
-          # runs so editors can see when the last sync fetched tweets).
           @recent_runs = ::ProcessingRun
             .where(job_type: "XIngestionJob")
             .where("metadata->>'x_account_id' = ?", @x_account.id.to_s)
@@ -57,6 +81,27 @@ module Newsrooms
           ::XIngestionJob.perform_later(@x_account.id, newsroom_id: @newsroom.id)
           redirect_to newsrooms_sources_x_sync_path(@newsroom, @newsroom_x_account),
             notice: "Sync queued for @#{@x_account.username}. Refresh this page to track progress.",
+            status: :see_other
+        end
+
+        # Re-enqueue a single stuck or failed ingestion. Scoped to this
+        # (newsroom, x_account) so cross-newsroom or cross-account IDs return
+        # 404 — admins can only retry rows in their own pipeline.
+        def retry
+          ingestion = ::XPostIngestion
+            .where(newsroom_id: @newsroom.id)
+            .joins(:x_post)
+            .where(x_posts: { x_account_id: @x_account.id })
+            .find(params[:ingestion_id])
+
+          # Reuse the same concurrency key shape as the per-newsroom fan-out
+          # in XIngestionJob — keeps GL+RA from colliding on the same tweet.
+          conv_or_tweet = ingestion.x_post.conversation_id || ingestion.x_post.tweet_id
+          key = "#{@newsroom.id}:#{conv_or_tweet}"
+          ::ProcessJob.perform_later(ingestion.x_post_id, key, { newsroom_id: @newsroom.id })
+
+          redirect_to newsrooms_sources_x_sync_path(@newsroom, @newsroom_x_account),
+            notice: "Retry queued for tweet ##{ingestion.x_post.tweet_id}.",
             status: :see_other
         end
 

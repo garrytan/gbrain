@@ -238,6 +238,58 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
     assert_response :redirect
   end
 
+  # -- Sync retry --
+
+  test "retry POST enqueues a scoped ProcessJob for the ingestion's tweet" do
+    xpost = XPost.create!(x_account: @x_account, tweet_id: "999000111", text: "stuck tweet",
+      tweeted_at: 3.hours.ago, processing_step: "ingesting", processing_attempted_at: 3.hours.ago)
+    ingestion = XPostIngestion.create!(x_post: xpost, newsroom: @newsroom,
+      processing_step: "ingesting", processing_attempted_at: 3.hours.ago)
+    expected_key = "#{@newsroom.id}:#{xpost.tweet_id}"
+    assert_enqueued_with(
+      job: ProcessJob,
+      args: [xpost.id, expected_key, { newsroom_id: @newsroom.id }]
+    ) do
+      post retry_newsrooms_sources_x_sync_path(@newsroom, @join, ingestion_id: ingestion.id)
+    end
+    assert_redirected_to newsrooms_sources_x_sync_path(@newsroom, @join)
+  end
+
+  test "retry of a cross-newsroom ingestion returns 404" do
+    xpost = XPost.create!(x_account: @x_account, tweet_id: "999000222", text: "other newsroom",
+      tweeted_at: 3.hours.ago, processing_step: "failed")
+    other_ingestion = XPostIngestion.create!(x_post: xpost, newsroom: @other_newsroom,
+      processing_step: "failed")
+    assert_no_enqueued_jobs only: ProcessJob do
+      post retry_newsrooms_sources_x_sync_path(@newsroom, @join, ingestion_id: other_ingestion.id)
+    end
+    assert_response :not_found
+  end
+
+  test "retry of a cross-account ingestion returns 404" do
+    other_account = XAccount.create!(username: "other_handle_#{SecureRandom.hex(4)}", active: true)
+    xpost = XPost.create!(x_account: other_account, tweet_id: "999000333", text: "wrong account",
+      tweeted_at: 3.hours.ago, processing_step: "failed")
+    ingestion = XPostIngestion.create!(x_post: xpost, newsroom: @newsroom, processing_step: "failed")
+    assert_no_enqueued_jobs only: ProcessJob do
+      post retry_newsrooms_sources_x_sync_path(@newsroom, @join, ingestion_id: ingestion.id)
+    end
+    assert_response :not_found
+  end
+
+  test "non-admin denied on retry" do
+    author = users(:applicant_user)
+    @newsroom.newsroom_memberships.create!(user: author, role: "author")
+    sign_in_as author
+    xpost = XPost.create!(x_account: @x_account, tweet_id: "999000444", text: "stuck",
+      tweeted_at: 3.hours.ago, processing_step: "failed")
+    ingestion = XPostIngestion.create!(x_post: xpost, newsroom: @newsroom, processing_step: "failed")
+    assert_no_enqueued_jobs only: ProcessJob do
+      post retry_newsrooms_sources_x_sync_path(@newsroom, @join, ingestion_id: ingestion.id)
+    end
+    assert_response :redirect
+  end
+
   # -- Destroy --
 
   test "destroy removes the join row" do

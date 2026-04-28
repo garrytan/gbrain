@@ -28,15 +28,91 @@
         <td class="py-1"><%= @last_synced_at ? "#{time_ago_in_words(@last_synced_at)} ago (#{l(@last_synced_at, format: :short)})" : "Never" %></td>
       </tr>
       <tr>
-        <td class="text-hills pr-6 py-1 align-top">In flight (this newsroom)</td>
-        <td class="py-1"><%= pluralize(@in_flight, "ProcessJob") %> queued or running</td>
+        <td class="text-hills pr-6 py-1 align-top">Queue depth (this newsroom)</td>
+        <td class="py-1"><%= pluralize(@queued_jobs, "job") %> waiting or running</td>
       </tr>
     </tbody>
   </table>
 
+  <h2 class="text-base font-semibold text-earth-dark mb-3">Pipeline status</h2>
+  <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-8">
+    <%
+      stat_blocks = [
+        { label: "Total seen",           value: @counts[:total],                  color: "text-earth-dark" },
+        { label: "Posted to newsroom",   value: @counts[:completed],              color: "text-emerald-700" },
+        { label: "Filtered out",         value: @counts[:filtered],               color: "text-hills" },
+        { label: "Pending classification", value: @counts[:pending_classification], color: "text-hills" },
+        { label: "In flight",            value: @counts[:in_flight],              color: "text-bridge" },
+        { label: "Stuck or failed",      value: @counts[:stuck] + @counts[:failed], color: (@counts[:stuck] + @counts[:failed] > 0 ? "text-red-700" : "text-hills") }
+      ]
+    %>
+    <% stat_blocks.each do |b| %>
+      <div class="border border-fog rounded p-3">
+        <div class="text-xs uppercase tracking-wide text-hills mb-1"><%= b[:label] %></div>
+        <div class="text-xl font-semibold <%= b[:color] %>"><%= b[:value] %></div>
+      </div>
+    <% end %>
+  </div>
+
+  <% if @needs_attention.any? %>
+    <h2 class="text-base font-semibold text-earth-dark mb-2">
+      Needs attention
+      <span class="text-xs font-normal text-hills">(<%= @needs_attention.size %>)</span>
+    </h2>
+    <p class="text-sm text-hills mb-3">
+      These ingestions either crashed or have been running for over 2 hours without progress. Retrying re-enqueues a fresh ProcessJob for this newsroom only.
+    </p>
+    <table class="w-full text-sm mb-8">
+      <thead class="text-xs text-hills border-b border-fog">
+        <tr>
+          <th class="text-left py-1">Tweet</th>
+          <th class="text-left py-1">Step</th>
+          <th class="text-left py-1">Last attempt</th>
+          <th class="text-left py-1">Error</th>
+          <th class="text-right py-1"></th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @needs_attention.each do |ing| %>
+          <% step = ing.processing_step.to_s %>
+          <% step_class = step == "failed" ? "text-red-700" : "text-amber-700" %>
+          <tr class="border-b border-fog/50 align-top">
+            <td class="py-2">
+              <% if ing.x_post&.tweet_id %>
+                <a href="https://x.com/<%= @x_account.username %>/status/<%= ing.x_post.tweet_id %>" target="_blank" rel="noopener" class="text-bridge hover:underline">
+                  <%= ing.x_post.tweet_id.to_s.last(10) %>
+                </a>
+              <% else %>
+                —
+              <% end %>
+            </td>
+            <td class="py-2">
+              <span class="text-xs font-medium <%= step_class %>"><%= step.titleize %></span>
+            </td>
+            <td class="py-2 text-hills whitespace-nowrap">
+              <%= ing.processing_attempted_at ? "#{time_ago_in_words(ing.processing_attempted_at)} ago" : "—" %>
+            </td>
+            <td class="py-2 text-hills">
+              <%= ing.processing_error.to_s.truncate(80).presence || "—" %>
+            </td>
+            <td class="py-2 text-right">
+              <%= button_to "Retry",
+                  retry_newsrooms_sources_x_sync_path(@newsroom, @newsroom_x_account, ingestion_id: ing.id),
+                  method: :post,
+                  class: "text-xs px-2 py-1 rounded border border-fog-dark text-earth-dark hover:bg-fog-light cursor-pointer" %>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  <% else %>
+    <h2 class="text-base font-semibold text-earth-dark mb-2">Needs attention</h2>
+    <p class="text-sm text-hills mb-8">No stuck or failed ingestions. Pipeline is healthy.</p>
+  <% end %>
+
   <h2 class="text-base font-semibold text-earth-dark mb-2">Recent ingestion runs</h2>
   <% if @recent_runs.any? %>
-    <table class="w-full text-sm mb-8">
+    <table class="w-full text-sm">
       <thead class="text-xs text-hills border-b border-fog">
         <tr>
           <th class="text-left py-1">Started</th>
@@ -59,60 +135,6 @@
       </tbody>
     </table>
   <% else %>
-    <p class="text-sm text-hills mb-8">No ingestion runs yet.</p>
-  <% end %>
-
-  <h2 class="text-base font-semibold text-earth-dark mb-2">
-    Recent tweets seen by this newsroom
-    <span class="text-xs font-normal text-hills">(#{20} most recent)</span>
-  </h2>
-  <% if @recent_ingestions.any? %>
-    <table class="w-full text-sm">
-      <thead class="text-xs text-hills border-b border-fog">
-        <tr>
-          <th class="text-left py-1">Updated</th>
-          <th class="text-left py-1">Tweet</th>
-          <th class="text-left py-1">Step</th>
-          <th class="text-left py-1">Post</th>
-        </tr>
-      </thead>
-      <tbody>
-        <% @recent_ingestions.each do |ing| %>
-          <% step = ing.processing_step.to_s %>
-          <% step_class = case step
-             when "complete", "post_generated", "bundled" then "text-emerald-700"
-             when "failed" then "text-red-700"
-             when "not_worthy", "corpus_only" then "text-hills"
-             else "text-earth-dark"
-             end %>
-          <tr class="border-b border-fog/50">
-            <td class="py-1.5 align-top text-hills whitespace-nowrap"><%= time_ago_in_words(ing.updated_at) %> ago</td>
-            <td class="py-1.5 align-top">
-              <% if ing.x_post&.tweet_id %>
-                <a href="https://x.com/<%= @x_account.username %>/status/<%= ing.x_post.tweet_id %>" target="_blank" rel="noopener" class="text-bridge hover:underline">
-                  <%= ing.x_post.tweet_id %>
-                </a>
-              <% else %>
-                —
-              <% end %>
-            </td>
-            <td class="py-1.5 align-top">
-              <span class="text-xs font-medium <%= step_class %>"><%= step.titleize %></span>
-            </td>
-            <td class="py-1.5 align-top">
-              <% if ing.post %>
-                <%= link_to ing.post.title.to_s.truncate(50).presence || "Post##{ing.post.id}",
-                    edit_newsrooms_post_path(@newsroom, ing.post),
-                    class: "text-bridge hover:underline" %>
-              <% else %>
-                <span class="text-hills">—</span>
-              <% end %>
-            </td>
-          </tr>
-        <% end %>
-      </tbody>
-    </table>
-  <% else %>
-    <p class="text-sm text-hills">No tweets ingested yet for this newsroom.</p>
+    <p class="text-sm text-hills">No ingestion runs yet.</p>
   <% end %>
 </div>
