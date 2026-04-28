@@ -15,6 +15,52 @@ module PostGenerationCore
     raise DeadlineExceeded, "exceeded deadline by #{overshoot}s"
   end
 
+  # Save a post robustly under concurrent updates. Generation runs for ~30-90s
+  # in LLM phases, during which other paths (StaleRunCleanupService cron,
+  # PostReingestJob, admin edits) can update the same row and bump
+  # lock_version. Without this, the long-running generator's final
+  # `post.update!` raises StaleObjectError and we mark the ingestion failed
+  # even though the LLM work succeeded.
+  #
+  # The block is the source of truth for what to write — on a stale collision
+  # we reload the post (picking up whoever-else's columns) and re-yield so
+  # the generator's just-computed content wins for the columns it owns.
+  # The Phase 1+2 LLM work was expensive; throwing it away on a benign
+  # concurrent edit is the wrong tradeoff.
+  def save_post_robustly!(post, attempts: 3)
+    last_error = nil
+    attempts.times do |i|
+      yield(post)
+      begin
+        post.save!
+        return post
+      rescue ActiveRecord::StaleObjectError => e
+        last_error = e
+        Rails.logger.warn(
+          "[PostGeneration] StaleObjectError on Post##{post.id} (attempt #{i + 1}/#{attempts}) — reloading and reapplying"
+        )
+        post.reload
+      end
+    end
+    raise last_error
+  end
+
+  # Failure-path companion to save_post_robustly!. The exception handler in
+  # generation/regeneration runs after Phase 1/2 have potentially yielded the
+  # GIL for tens of seconds — by the time we mark generation_status: :failed
+  # another path may have bumped lock_version. Skip the lock check on this
+  # specific defensive write (it touches only generation-pipeline columns
+  # the user UI never edits) so the post lands in a definitely-failed state
+  # regardless of concurrent activity.
+  def mark_post_failed_robustly!(post)
+    post.update_columns(
+      generation_status: "failed",
+      async_job_type: nil,
+      async_job_started_at: nil,
+      updated_at: Time.current
+    )
+  end
+
   # Single source of truth for article type classification.
   # Referenced by PostResearchService (schema enum), PostPromptBuilder (type-specific instructions),
   # ContextClassifierService (reclassification), and eval judges (type-aware scoring).
