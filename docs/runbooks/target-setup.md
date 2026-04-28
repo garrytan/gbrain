@@ -94,16 +94,22 @@ identity is pinned per-plan in `priv/plans/<id>/plan.md` →
 `docker.image:`, so promoting an image from staging to prod is a
 plan-frontmatter PR, not a re-tag.
 
+CI handles this automatically — `.github/workflows/runtime-image.yml`
+fires on every push to `main` that touches `docker/runtimes/**` and
+publishes `<sha>` + `latest` tags. To trigger manually for a single
+runtime, use the workflow_dispatch input.
+
+To publish locally (e.g. before CI exists for a fresh fork):
+
 ```bash
+export FLY_API_TOKEN=$(grep '^FLY_API_TOKEN=' .env | cut -d= -f2-)
 SHA=$(git rev-parse --short HEAD)
-docker buildx build --platform linux/amd64 \
-  -t registry.fly.io/gbrain-runtime-openclaw:$SHA \
-  -t registry.fly.io/gbrain-runtime-openclaw:latest \
-  -f docker/runtimes/openclaw/Dockerfile .
-fly auth docker
-docker push registry.fly.io/gbrain-runtime-openclaw:$SHA
-docker push registry.fly.io/gbrain-runtime-openclaw:latest
+mix gbrain.runtime.publish openclaw --tag "$SHA" --tag latest
 ```
+
+Both paths route through `GBrain.RuntimeImages.publish/2` — the
+`docker login` + `docker build` + `docker push` sequence lives in
+Elixir code with tests, not in a shell script.
 
 Bump on every release: tag with the commit sha, push, update the
 `docker.image:` field in any plan that should boot the new image,
@@ -296,14 +302,13 @@ fly logs --app gbrain-<target> | grep '\[drift\]'
 
 ### Roll the tenant runtime image
 
+CI publishes on every push to `main` touching `docker/runtimes/**`.
+To roll manually:
+
 ```bash
+export FLY_API_TOKEN=$(grep '^FLY_API_TOKEN=' .env | cut -d= -f2-)
 SHA=$(git rev-parse --short HEAD)
-docker buildx build --platform linux/amd64 \
-  -t registry.fly.io/gbrain-runtime-openclaw:$SHA \
-  -t registry.fly.io/gbrain-runtime-openclaw:latest \
-  -f docker/runtimes/openclaw/Dockerfile .
-docker push registry.fly.io/gbrain-runtime-openclaw:$SHA
-docker push registry.fly.io/gbrain-runtime-openclaw:latest
+mix gbrain.runtime.publish openclaw --tag "$SHA" --tag latest
 ```
 
 Edit `priv/plans/<id>/plan.md` → `docker.image:` to pin the new

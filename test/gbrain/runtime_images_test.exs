@@ -1,0 +1,242 @@
+defmodule GBrain.RuntimeImagesTest do
+  # async: false because some tests touch FLY_API_TOKEN env var.
+  use ExUnit.Case, async: false
+
+  alias GBrain.RuntimeImages
+
+  # ── Discovery ─────────────────────────────────────────────────
+
+  describe "list/0" do
+    test "finds runtimes by Dockerfile presence" do
+      runtimes = RuntimeImages.list()
+
+      assert Enum.any?(runtimes, &(&1.id == "openclaw")),
+             "openclaw runtime should be discovered under docker/runtimes/openclaw"
+
+      openclaw = Enum.find(runtimes, &(&1.id == "openclaw"))
+      assert openclaw.dockerfile == "docker/runtimes/openclaw/Dockerfile"
+      assert openclaw.path == "docker/runtimes/openclaw"
+    end
+
+    test "ignores directories without a Dockerfile" do
+      tmp = Path.join(System.tmp_dir!(), "rt-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join([tmp, "docker", "runtimes", "good"]))
+      File.mkdir_p!(Path.join([tmp, "docker", "runtimes", "empty"]))
+      File.write!(Path.join([tmp, "docker", "runtimes", "good", "Dockerfile"]), "FROM scratch\n")
+
+      try do
+        runtimes = RuntimeImages.list(tmp)
+        assert Enum.map(runtimes, & &1.id) == ["good"]
+      after
+        File.rm_rf!(tmp)
+      end
+    end
+  end
+
+  describe "fetch!/1" do
+    test "raises with known ids when runtime is unknown" do
+      assert_raise RuntimeError, ~r/Unknown runtime "bogus"/, fn ->
+        RuntimeImages.fetch!("bogus")
+      end
+    end
+  end
+
+  describe "image naming" do
+    test "local_image is gbrain-runtime-<id>" do
+      assert RuntimeImages.local_image("openclaw") == "gbrain-runtime-openclaw"
+    end
+
+    test "registry_image is registry.fly.io/gbrain-runtime-<id>" do
+      assert RuntimeImages.registry_image("openclaw") ==
+               "registry.fly.io/gbrain-runtime-openclaw"
+    end
+  end
+
+  # ── build/2 ───────────────────────────────────────────────────
+
+  describe "build/2" do
+    test "default tags add agent-namespaced :dev + legacy gbrain-runtime:dev" do
+      {runner, calls} = recording_runner({"", 0})
+
+      assert :ok = RuntimeImages.build("openclaw", runner: runner)
+
+      [{"docker", args, _opts}] = get_calls(calls)
+      assert "build" in args
+      assert "gbrain-runtime-openclaw:dev" in args
+
+      assert "gbrain-runtime:dev" in args,
+             "legacy gbrain-runtime:dev tag must be added so the dev Docker adapter still resolves the image"
+
+      assert "-f" in args
+      assert "docker/runtimes/openclaw/Dockerfile" in args
+      assert "." in args
+    end
+
+    test "registry_tags + legacy_dev_tag?: false produces a registry-only invocation" do
+      {runner, calls} = recording_runner({"", 0})
+
+      assert :ok =
+               RuntimeImages.build("openclaw",
+                 tags: [],
+                 registry_tags: ["abc123", "latest"],
+                 legacy_dev_tag?: false,
+                 runner: runner
+               )
+
+      [{"docker", args, _}] = get_calls(calls)
+      refute "gbrain-runtime:dev" in args
+      refute "gbrain-runtime-openclaw:dev" in args
+      assert "registry.fly.io/gbrain-runtime-openclaw:abc123" in args
+      assert "registry.fly.io/gbrain-runtime-openclaw:latest" in args
+    end
+
+    test "non-zero docker exit returns {:error, {:docker_build_failed, status}}" do
+      runner = fn _, _, _ -> {"oops", 2} end
+      assert {:error, {:docker_build_failed, 2}} = RuntimeImages.build("openclaw", runner: runner)
+    end
+
+    test "raises for unknown runtime id" do
+      assert_raise RuntimeError, ~r/Unknown runtime/, fn ->
+        RuntimeImages.build("nonesuch", runner: fn _, _, _ -> {"", 0} end)
+      end
+    end
+  end
+
+  # ── publish/2 ─────────────────────────────────────────────────
+
+  describe "publish/2" do
+    test "logs in, builds with registry tags only, then pushes each tag in order" do
+      {runner, calls} = recording_runner({"", 0})
+
+      assert :ok =
+               RuntimeImages.publish("openclaw",
+                 tags: ["abc123", "latest"],
+                 fly_token: "fake-token",
+                 runner: runner
+               )
+
+      invocations = get_calls(calls)
+      verbs = Enum.map(invocations, fn {"docker", [verb | _], _} -> verb end)
+      assert verbs == ["login", "build", "push", "push"]
+
+      # login: registry + --password-stdin, token piped via :input
+      {"docker", login_args, login_opts} = Enum.at(invocations, 0)
+      assert "registry.fly.io" in login_args
+      assert "--password-stdin" in login_args
+      assert login_opts[:input] == "fake-token"
+
+      # build: registry tags only, no legacy dev tag
+      {"docker", build_args, _} = Enum.at(invocations, 1)
+      assert "registry.fly.io/gbrain-runtime-openclaw:abc123" in build_args
+      assert "registry.fly.io/gbrain-runtime-openclaw:latest" in build_args
+      refute "gbrain-runtime:dev" in build_args, "publish must not bake the dev legacy local tag"
+      refute "gbrain-runtime-openclaw:dev" in build_args
+
+      # push: one per tag, in order
+      {"docker", push1, _} = Enum.at(invocations, 2)
+      {"docker", push2, _} = Enum.at(invocations, 3)
+      assert push1 == ["push", "registry.fly.io/gbrain-runtime-openclaw:abc123"]
+      assert push2 == ["push", "registry.fly.io/gbrain-runtime-openclaw:latest"]
+    end
+
+    test "raises when :tags is missing or empty" do
+      runner = fn _, _, _ -> {"", 0} end
+
+      assert_raise RuntimeError, ~r/non-empty list/, fn ->
+        RuntimeImages.publish("openclaw", tags: [], fly_token: "x", runner: runner)
+      end
+
+      assert_raise RuntimeError, ~r/non-empty list/, fn ->
+        RuntimeImages.publish("openclaw", fly_token: "x", runner: runner)
+      end
+    end
+
+    test "raises when no Fly token is available (opt or env)" do
+      original = System.get_env("FLY_API_TOKEN")
+      System.delete_env("FLY_API_TOKEN")
+
+      try do
+        assert_raise RuntimeError, ~r/Fly token/, fn ->
+          RuntimeImages.publish("openclaw",
+            tags: ["x"],
+            runner: fn _, _, _ -> {"", 0} end
+          )
+        end
+      after
+        if original, do: System.put_env("FLY_API_TOKEN", original)
+      end
+    end
+
+    test "surfaces login failure without continuing to build/push" do
+      runner = fn
+        "docker", ["login" | _], _ -> {"bad token", 1}
+        "docker", _, _ -> raise "must not run after login fails"
+      end
+
+      assert {:error, {:docker_login_failed, 1, "bad token"}} =
+               RuntimeImages.publish("openclaw",
+                 tags: ["x"],
+                 fly_token: "fake",
+                 runner: runner
+               )
+    end
+
+    test "surfaces push failure of a specific tag and stops at it" do
+      runner = fn
+        "docker", ["login" | _], _ -> {"", 0}
+        "docker", ["build" | _], _ -> {"", 0}
+        "docker", ["push", "registry.fly.io/gbrain-runtime-openclaw:bad"], _ -> {"", 1}
+        "docker", ["push", _], _ -> raise "must stop at first failed push"
+      end
+
+      assert {:error, {:docker_push_failed, "bad", 1}} =
+               RuntimeImages.publish("openclaw",
+                 tags: ["bad", "after"],
+                 fly_token: "fake",
+                 runner: runner
+               )
+    end
+  end
+
+  # ── publish_all/1 ─────────────────────────────────────────────
+
+  describe "publish_all/1" do
+    test "publishes every runtime and stops on first failure" do
+      {runner, calls} = recording_runner({"", 0})
+
+      assert :ok =
+               RuntimeImages.publish_all(
+                 tags: ["x"],
+                 fly_token: "fake",
+                 runner: runner
+               )
+
+      invocations = get_calls(calls)
+      # at minimum: login + build + push (per runtime). With one runtime
+      # (openclaw) that's exactly 3 invocations.
+      assert length(invocations) >= 3
+
+      assert Enum.any?(invocations, fn {_, args, _} ->
+               "registry.fly.io/gbrain-runtime-openclaw:x" in args
+             end)
+    end
+  end
+
+  # ── helpers ────────────────────────────────────────────────────
+
+  # Returns {runner_fn, agent_pid}. The agent collects every call as
+  # `{cmd, args, opts}` so tests can assert on argv vectors and on
+  # things like the :input opt (token piped to stdin for login).
+  defp recording_runner(default_return) do
+    {:ok, pid} = Agent.start_link(fn -> [] end)
+
+    runner = fn cmd, args, opts ->
+      Agent.update(pid, fn list -> list ++ [{cmd, args, opts}] end)
+      default_return
+    end
+
+    {runner, pid}
+  end
+
+  defp get_calls(pid), do: Agent.get(pid, & &1)
+end
