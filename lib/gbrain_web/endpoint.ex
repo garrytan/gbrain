@@ -4,11 +4,17 @@ defmodule GBrainWeb.Endpoint do
   # The session will be stored in the cookie and signed,
   # this means its contents can be read but not tampered with.
   # Set :encryption_salt if you would also like to encrypt it.
+  # `:secure` ties to whether the endpoint enforces HTTPS — i.e. prod.
+  # Setting it true in dev would silently drop the cookie on http://
+  # localhost. `:http_only` is always safe; no Plug.Conn user of the
+  # session needs JS access.
   @session_options [
     store: :cookie,
     key: "_gbrain_key",
     signing_salt: "U2hSE9DX",
-    same_site: "Lax"
+    same_site: "Lax",
+    http_only: true,
+    secure: Mix.env() == :prod
   ]
 
   socket "/live", Phoenix.LiveView.Socket,

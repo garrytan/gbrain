@@ -43,4 +43,34 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "Missing"
     end
   end
+
+  describe "authorize_session_for/2" do
+    alias GBrainWeb.Billing.CheckoutController
+
+    test "rejects when no user is signed in" do
+      session = %{"client_reference_id" => "1:2:plan_starter"}
+      assert CheckoutController.authorize_session_for(nil, session) == {:error, :unauthorized}
+    end
+
+    test "rejects when the session belongs to a different user" do
+      session = %{"client_reference_id" => "99:2:plan_starter"}
+
+      assert CheckoutController.authorize_session_for(%{id: 1}, session) ==
+               {:error, :unauthorized}
+    end
+
+    test "rejects on a malformed client_reference_id" do
+      assert CheckoutController.authorize_session_for(%{id: 1}, %{}) ==
+               {:error, :unauthorized}
+
+      assert CheckoutController.authorize_session_for(%{id: 1}, %{
+               "client_reference_id" => "garbage"
+             }) == {:error, :unauthorized}
+    end
+
+    test "accepts when the user_id matches" do
+      session = %{"client_reference_id" => "42:2:plan_starter"}
+      assert CheckoutController.authorize_session_for(%{id: 42}, session) == :ok
+    end
+  end
 end

@@ -58,9 +58,11 @@ defmodule GBrainWeb.Billing.CheckoutController do
 
   def success(conn, %{"session_id" => session_id}) do
     pending = get_session(conn, :pending_brain) || %{}
+    current_user = conn.assigns[:current_user]
 
     with {:ok, session} <- Stripe.retrieve_checkout_session(session_id),
          "paid" <- session["payment_status"],
+         :ok <- authorize_session_for(current_user, session),
          {:ok, brain, _entitlement, _org} <- finalize(session, pending) do
       {:ok, _job} = Brains.enqueue_provision(brain)
 
@@ -74,6 +76,11 @@ defmodule GBrainWeb.Billing.CheckoutController do
         |> delete_session(:pending_brain)
         |> redirect(to: ~p"/workspace/brains/#{brain.id}/chat")
 
+      {:error, :unauthorized} ->
+        conn
+        |> put_flash(:error, "That checkout session belongs to a different account.")
+        |> redirect(to: ~p"/")
+
       _ ->
         conn
         |> put_flash(:error, "Something went wrong verifying your payment.")
@@ -83,6 +90,22 @@ defmodule GBrainWeb.Billing.CheckoutController do
 
   def success(conn, _params) do
     conn |> put_flash(:error, "Missing checkout session.") |> redirect(to: ~p"/")
+  end
+
+  @doc false
+  # The success URL carries the Stripe session_id in the query string
+  # — meaning anyone who lands on it (link forwarded, browser history
+  # leak) could trigger provisioning under the original purchaser's
+  # account. Bind the URL to the signed-in user: the user_id baked
+  # into client_reference_id at checkout-start must match whoever's
+  # hitting /checkout/success.
+  def authorize_session_for(nil, _session), do: {:error, :unauthorized}
+
+  def authorize_session_for(%{id: current_user_id}, session) do
+    case parse_client_ref(session["client_reference_id"]) do
+      {:ok, {^current_user_id, _, _}} -> :ok
+      _ -> {:error, :unauthorized}
+    end
   end
 
   # ── Shared start logic ───────────────────────────────────────────
