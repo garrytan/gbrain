@@ -37,6 +37,7 @@ class Admin::HighlighterController < Admin::BaseController
       media = ContentMedia.create_from_upload!(
         file: file,
         uploaded_by: current_user.id,
+        newsroom: Current.newsroom || Newsroom.default,
         title: "Highlighter: #{file.original_filename}",
         metadata: { "source" => "highlighter" }
       )
