@@ -5,13 +5,15 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   shell stays identical across pages — only the active nav link
   changes.
 
-  Status-pill labels and dot colors live here too: every page that
-  shows a brain pill should agree on what "Running" looks like, what
-  "Degraded" looks like, and so on.
+  The status pill is rendered via `GBrainWeb.BrainComponents` —
+  every page that shows a brain status routes through that module so
+  pages can't drift on what "Running" or "Unreachable" looks like.
   """
 
   use Phoenix.Component
   use GBrainWeb, :verified_routes
+
+  import GBrainWeb.BrainComponents, only: [status_pill: 1]
 
   attr :user, :map, required: true
   attr :brain, :map, required: true
@@ -32,10 +34,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
 
       <div class="px-6">
         <p class="display text-lg leading-tight break-words">{@brain.name}</p>
-        <div class="mt-2 flex items-center gap-2">
-          <span class={"inline-block w-1.5 h-1.5 rounded-full " <> status_dot_class(@status)}></span>
-          <span class="text-[11px] opacity-60">{status_label(@status)}</span>
-        </div>
+        <.status_pill status={@status} class="mt-2 text-[11px]" />
       </div>
 
       <nav class="px-3 mt-6 flex-1 min-h-0 flex flex-col gap-0.5 text-sm">
@@ -85,24 +84,4 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
     </.link>
     """
   end
-
-  @doc "Human-friendly label for a brain status atom."
-  def status_label(:no_machine), do: "Not yet provisioned"
-  def status_label(:pending), do: "Queued"
-  def status_label(:provisioning), do: "Provisioning"
-  def status_label(:running), do: "Running"
-  def status_label(:degraded), do: "Degraded"
-  def status_label(:unreachable), do: "Unreachable"
-  def status_label(:stopped), do: "Stopped"
-  def status_label(:destroyed), do: "Destroyed"
-
-  @doc "Tailwind classes for the status dot for a brain status atom."
-  def status_dot_class(:running), do: "bg-success animate-none"
-  def status_dot_class(:provisioning), do: "bg-warning animate-pulse"
-  def status_dot_class(:pending), do: "bg-base-content/40 animate-pulse"
-  def status_dot_class(:degraded), do: "bg-warning animate-none"
-  def status_dot_class(:unreachable), do: "bg-error animate-pulse"
-  def status_dot_class(:stopped), do: "bg-base-content/40"
-  def status_dot_class(:destroyed), do: "bg-error"
-  def status_dot_class(:no_machine), do: "bg-base-content/30"
 end

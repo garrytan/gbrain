@@ -24,6 +24,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   alias GBrain.Brains.Brain
   alias GBrain.OpenClaw.Message, as: OpenClawMessage
   import GBrainWeb.Workspace.BrainSidebar.Components
+  import GBrainWeb.BrainComponents, only: [status_kind: 1]
 
   @poll_ms 2_000
   @max_log_lines 500
@@ -325,15 +326,18 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
       <.sidebar user={@user} brain={@brain} status={@status} section={:chat} />
 
       <main class="flex-1 min-w-0 relative">
-        <%= if @status == :running do %>
-          <.chat_pane
-            brain={@brain}
-            messages={@messages}
-            awaiting_reply?={@awaiting_reply?}
-            chat_form={@chat_form}
-          />
-        <% else %>
-          <.not_ready_pane provision_job={@provision_job} log={@log} />
+        <%= case status_kind(@status) do %>
+          <% :ready -> %>
+            <.chat_pane
+              brain={@brain}
+              messages={@messages}
+              awaiting_reply?={@awaiting_reply?}
+              chat_form={@chat_form}
+            />
+          <% :silent -> %>
+            <.agent_silent_pane status={@status} messages={@messages} log={@log} />
+          <% kind when kind in [:building, :terminal] -> %>
+            <.not_ready_pane provision_job={@provision_job} log={@log} />
         <% end %>
       </main>
     </div>
@@ -518,6 +522,64 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
           <p class="mt-1 text-sm text-base-content/50">
             Chat opens up as soon as the brain is running.
           </p>
+        </div>
+
+        <.setup_log :if={@log != []} entries={@log} />
+      </div>
+    </div>
+    """
+  end
+
+  attr :status, :atom, required: true
+  attr :messages, :list, required: true
+  attr :log, :list, required: true
+
+  # The brain has been provisioned — its container is up and the
+  # gateway is healthy — but the agent presence channel hasn't reported
+  # in within the freshness window (`:unreachable`) or is reporting a
+  # degraded gateway (`:degraded`). Distinct from `not_ready_pane`,
+  # which is for "the machine doesn't exist yet."
+  defp agent_silent_pane(assigns) do
+    ~H"""
+    <div class="absolute inset-0 overflow-y-auto px-6 py-12">
+      <div class="max-w-3xl mx-auto space-y-6">
+        <div class={[
+          "rounded-lg border p-6",
+          case @status do
+            :unreachable -> "border-error/40 bg-error/5"
+            :degraded -> "border-warning/40 bg-warning/5"
+          end
+        ]}>
+          <p class="font-medium">
+            <%= case @status do %>
+              <% :unreachable -> %>
+                Brain isn't responding right now.
+              <% :degraded -> %>
+                Brain is reporting trouble.
+            <% end %>
+          </p>
+          <p class="mt-1 text-sm text-base-content/70">
+            <%= case @status do %>
+              <% :unreachable -> %>
+                The container is up but the agent hasn't checked in for over 90 seconds.
+                Usually this clears on its own — the runtime tries to reconnect on a backoff.
+                If it sticks: <code class="text-xs">mix gbrain.brain.info</code>
+                will show what the gateway thinks is going on.
+              <% :degraded -> %>
+                The agent is connected but reporting that the gateway isn't healthy.
+                History below; new messages may not land cleanly until this clears.
+            <% end %>
+          </p>
+        </div>
+
+        <div :if={@messages != []} class="space-y-3">
+          <p class="text-xs uppercase tracking-wide text-base-content/40">History</p>
+          <div class="rounded-lg border border-base-content/10 p-4 space-y-3 max-h-96 overflow-y-auto">
+            <div :for={msg <- @messages} class="text-sm">
+              <span class="font-medium">{msg.role}:</span>
+              <span class="text-base-content/80">{msg.content}</span>
+            </div>
+          </div>
         </div>
 
         <.setup_log :if={@log != []} entries={@log} />

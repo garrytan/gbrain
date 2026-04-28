@@ -14,7 +14,6 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
   use GBrainWeb, :live_view
 
   alias GBrain.{Brains, Orgs}
-  alias GBrain.Brains.Brain
   import GBrainWeb.Workspace.BrainSidebar.Components
 
   @impl true

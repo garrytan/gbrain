@@ -15,6 +15,8 @@ defmodule GBrainWeb.Workspace.HomeLive do
   alias GBrain.{Brains, Orgs}
   alias GBrainWeb.Workspace.Layout
 
+  import GBrainWeb.BrainComponents, only: [status_pill: 1]
+
   @impl true
   def mount(_params, _session, socket) do
     case socket.assigns[:current_user] do
@@ -122,21 +124,10 @@ defmodule GBrainWeb.Workspace.HomeLive do
         </p>
       </div>
       <div class="flex items-center justify-between text-xs">
-        <.status_indicator status={machine_status(@brain)} />
+        <.status_pill status={Brains.derive_status(@brain)} />
         <span :if={@show_org} class="opacity-50 truncate ml-3">{@org.name}</span>
       </div>
     </.link>
-    """
-  end
-
-  attr :status, :atom, required: true
-
-  defp status_indicator(assigns) do
-    ~H"""
-    <div class="flex items-center gap-2">
-      <span class={"inline-block w-1.5 h-1.5 rounded-full " <> status_dot_class(@status)}></span>
-      <span class="opacity-70">{status_label(@status)}</span>
-    </div>
     """
   end
 
@@ -163,26 +154,4 @@ defmodule GBrainWeb.Workspace.HomeLive do
     </div>
     """
   end
-
-  # ── Helpers ─────────────────────────────────────────────────────
-
-  defp machine_status(%{machine: nil}), do: :no_machine
-  defp machine_status(%{machine: %{status: status}}), do: status
-  defp machine_status(_), do: :no_machine
-
-  defp status_label(:no_machine), do: "Not yet provisioned"
-  defp status_label(:pending), do: "Queued"
-  defp status_label(:provisioning), do: "Provisioning"
-  defp status_label(:running), do: "Running"
-  defp status_label(:degraded), do: "Degraded"
-  defp status_label(:stopped), do: "Stopped"
-  defp status_label(:destroyed), do: "Destroyed"
-
-  defp status_dot_class(:running), do: "bg-success"
-  defp status_dot_class(:provisioning), do: "bg-warning animate-pulse"
-  defp status_dot_class(:pending), do: "bg-base-content/40 animate-pulse"
-  defp status_dot_class(:degraded), do: "bg-warning"
-  defp status_dot_class(:stopped), do: "bg-base-content/40"
-  defp status_dot_class(:destroyed), do: "bg-error"
-  defp status_dot_class(:no_machine), do: "bg-base-content/30"
 end
