@@ -127,17 +127,22 @@ restore() {
 }
 trap restore EXIT INT TERM
 
-echo "==> Stopping workers (SIGTERM, allows in-flight job drain)"
+# Paranoid double-check: re-fetch the full machine list and verify each
+# target ID is still classified as a worker. Refuses to stop anything that
+# isn't. If this ever fires, something is very wrong — fail loud, do nothing.
+echo "==> Verifying worker classification (paranoid re-check)"
+ALL_MACHINES_JSON=$(fly machine list --app "$APP" --json)
 for id in $WORKER_IDS; do
-  # Paranoid double-check: re-fetch this machine's process group from Fly
-  # before stopping. Refuses to stop anything that isn't the worker group.
-  # If this ever fires, something is very wrong — fail loud, do nothing.
-  pg=$(fly machine status "$id" --app "$APP" --json 2>/dev/null | jq -r '.config.metadata.fly_process_group // "unknown"')
+  pg=$(echo "$ALL_MACHINES_JSON" | jq -r --arg id "$id" '.[] | select(.id == $id) | .config.metadata.fly_process_group // "unknown"')
   if [ "$pg" != "worker" ]; then
     echo "ABORT: machine $id has process_group='$pg', NOT 'worker'. Refusing to stop." >&2
     echo "       This should never happen. Inspect manually before retrying." >&2
     exit 3
   fi
+done
+
+echo "==> Stopping workers (SIGTERM, allows in-flight job drain)"
+for id in $WORKER_IDS; do
   echo "    stopping worker $id"
   fly machine stop "$id" --app "$APP" --signal SIGTERM
 done
