@@ -1,27 +1,25 @@
-defmodule GBrain.OpenClaw.WSClientTest do
+defmodule OpenclawGatewayTest do
   use ExUnit.Case, async: false
-
-  alias GBrain.OpenClaw.WSClient
 
   @moduledoc """
   Unit tests for the WS client's payload format, signature, and
   persisted-identity behavior. The integration check that ties these
-  together over a real WebSocket is `mix gbrain.openclaw.probe` against
-  a live brain.
+  together over a real WebSocket lives in the consumer (e.g. gbrain's
+  `mix gbrain.openclaw.probe` against a live gateway).
   """
 
   setup do
     path =
       Path.join(
         System.tmp_dir!(),
-        "gbrain-test-mothership-identity-#{System.unique_integer([:positive])}.json"
+        "openclaw-gateway-test-identity-#{System.unique_integer([:positive])}.json"
       )
 
-    System.put_env("MOTHERSHIP_DEVICE_IDENTITY_PATH", path)
+    System.put_env("OPENCLAW_GATEWAY_DEVICE_IDENTITY_PATH", path)
 
     on_exit(fn ->
       File.rm(path)
-      System.delete_env("MOTHERSHIP_DEVICE_IDENTITY_PATH")
+      System.delete_env("OPENCLAW_GATEWAY_DEVICE_IDENTITY_PATH")
     end)
 
     {:ok, path: path}
@@ -31,7 +29,7 @@ defmodule GBrain.OpenClaw.WSClientTest do
     test "first call mints + persists the keypair", %{path: path} do
       refute File.exists?(path)
 
-      {device_id, device_pub_b64url, private_bytes} = WSClient.__load_or_mint_identity__()
+      {device_id, device_pub_b64url, private_bytes} = OpenclawGateway.__load_or_mint_identity__()
 
       assert is_binary(device_id)
       # sha256 hex = 64 chars
@@ -46,8 +44,8 @@ defmodule GBrain.OpenClaw.WSClientTest do
     end
 
     test "second call returns the same keypair (stable device.id)", %{path: _path} do
-      {first_id, first_pub, first_priv} = WSClient.__load_or_mint_identity__()
-      {second_id, second_pub, second_priv} = WSClient.__load_or_mint_identity__()
+      {first_id, first_pub, first_priv} = OpenclawGateway.__load_or_mint_identity__()
+      {second_id, second_pub, second_priv} = OpenclawGateway.__load_or_mint_identity__()
 
       assert first_id == second_id
       assert first_pub == second_pub
@@ -55,7 +53,7 @@ defmodule GBrain.OpenClaw.WSClientTest do
     end
 
     test "device.id is the lowercase hex sha256 of the raw public key bytes" do
-      {device_id, device_pub_b64url, _} = WSClient.__load_or_mint_identity__()
+      {device_id, device_pub_b64url, _} = OpenclawGateway.__load_or_mint_identity__()
       raw_pub = Base.url_decode64!(device_pub_b64url, padding: false)
       expected = :crypto.hash(:sha256, raw_pub) |> Base.encode16(case: :lower)
       assert device_id == expected
@@ -67,7 +65,7 @@ defmodule GBrain.OpenClaw.WSClientTest do
       # Format: v2|deviceId|clientId|clientMode|role|scopes-joined|signedAtMs|token|nonce
       # See openclaw/src/gateway/device-auth.ts buildDeviceAuthPayload.
       payload =
-        WSClient.__build_v2_payload__(
+        OpenclawGateway.__build_v2_payload__(
           "abc123",
           "operator",
           ["operator.read", "operator.write"],
@@ -82,7 +80,7 @@ defmodule GBrain.OpenClaw.WSClientTest do
 
     test "empty token serializes as empty string between pipes" do
       payload =
-        WSClient.__build_v2_payload__("d", "operator", ["operator.read"], 1, nil, "n")
+        OpenclawGateway.__build_v2_payload__("d", "operator", ["operator.read"], 1, nil, "n")
 
       # nil token must produce an empty field, not "null" or omit the field —
       # otherwise the server-side string equality check fails.
@@ -90,16 +88,18 @@ defmodule GBrain.OpenClaw.WSClientTest do
     end
 
     test "no scopes serializes as empty field, not the literal '[]'" do
-      payload = WSClient.__build_v2_payload__("d", "operator", [], 1, "t", "n")
+      payload = OpenclawGateway.__build_v2_payload__("d", "operator", [], 1, "t", "n")
       assert String.contains?(payload, "|operator||1|t|n")
     end
   end
 
   describe "Ed25519 signature" do
     test "round-trips: signature verifies against the same public key" do
-      {_device_id, device_pub_b64url, private_bytes} = WSClient.__load_or_mint_identity__()
+      {_device_id, device_pub_b64url, private_bytes} =
+        OpenclawGateway.__load_or_mint_identity__()
+
       payload = "test-payload"
-      sig_b64url = WSClient.__sign_payload__(private_bytes, payload)
+      sig_b64url = OpenclawGateway.__sign_payload__(private_bytes, payload)
       sig = Base.url_decode64!(sig_b64url, padding: false)
       pub = Base.url_decode64!(device_pub_b64url, padding: false)
 
@@ -107,8 +107,8 @@ defmodule GBrain.OpenClaw.WSClientTest do
     end
 
     test "signature does NOT verify against a different public key" do
-      {_, _, private_bytes} = WSClient.__load_or_mint_identity__()
-      sig_b64url = WSClient.__sign_payload__(private_bytes, "msg")
+      {_, _, private_bytes} = OpenclawGateway.__load_or_mint_identity__()
+      sig_b64url = OpenclawGateway.__sign_payload__(private_bytes, "msg")
       sig = Base.url_decode64!(sig_b64url, padding: false)
 
       {wrong_pub, _wrong_priv} = :crypto.generate_key(:eddsa, :ed25519)
@@ -120,13 +120,13 @@ defmodule GBrain.OpenClaw.WSClientTest do
   describe "call/5 wire-level error handling" do
     test "returns {:error, {:bad_endpoint_url, _}} on non-ws:// URLs" do
       assert {:error, {:bad_endpoint_url, _}} =
-               WSClient.call("http://example.com", "tok", "health", %{})
+               OpenclawGateway.call("http://example.com", "tok", "health", %{})
     end
 
     test "returns an error tuple on connection refused" do
       # Pick a port that nothing's listening on. 127.0.0.1:1 is reserved
       # and unallocated so connect fails fast.
-      assert {:error, _} = WSClient.call("ws://127.0.0.1:1", "tok", "health", %{})
+      assert {:error, _} = OpenclawGateway.call("ws://127.0.0.1:1", "tok", "health", %{})
     end
   end
 end

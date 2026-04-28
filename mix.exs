@@ -117,8 +117,10 @@ defmodule GBrain.MixProject do
       {:bandit, "~> 1.5"},
       {:req, "~> 0.5"},
       # WebSocket client for the openclaw gateway operator-role
-      # protocol (v3). See docs/plans/brain-control-channel.md.
-      {:gun, "~> 2.1"},
+      # protocol (v3). Lives in packages/openclaw_gateway as a path
+      # dependency — Hex-publishable, not gbrain-specific. See
+      # docs/openclaw-protocol.md for the upgrade procedure.
+      {:openclaw_gateway, path: "packages/openclaw_gateway"},
       {:oban, "~> 2.18"},
       {:cloak_ecto, "~> 1.3"},
       {:earmark, "~> 1.4"},

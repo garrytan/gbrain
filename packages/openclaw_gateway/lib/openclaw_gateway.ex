@@ -1,36 +1,76 @@
-defmodule GBrain.OpenClaw.WSClient do
+defmodule OpenclawGateway do
   @moduledoc """
-  Operator-role WebSocket client for the openclaw gateway protocol
-  (v3, type-checked, schema-defined; see `docs/gateway/protocol.md`
-  in the openclaw repo).
+  Elixir client for OpenClaw's gateway WebSocket protocol.
 
-  Single-shot for now: opens a fresh gun connection, completes the v3
-  handshake (challenge → connect with signed device identity →
-  hello-ok), calls one method, and tears the connection down. A
-  long-lived per-brain GenServer comes later (milestone 3 in
-  `docs/plans/brain-control-channel.md`).
+  Speaks the same JSONRPC dialect the OpenClaw CLI does — opens a WS
+  connection to a running gateway, completes the v3 handshake (challenge
+  → connect with signed device identity → hello-ok), dispatches one
+  RPC method, and tears the connection down. **Use this any time you
+  want to drive an OpenClaw gateway from Elixir without going through
+  the `openclaw` shell command.**
+
+  ## When to use this vs. the CLI
+
+  The OpenClaw CLI (`openclaw …`) is itself a thin wrapper over this
+  same WebSocket API. From a long-running BEAM process, calling this
+  module directly is cleaner than `System.cmd("openclaw", […])`:
+
+    * No process forking per call.
+    * Clean, structured errors — `{:error, {:rpc_error, %{...}}}`,
+      `{:error, :final_response_timeout}`, `{:error, {:gateway_closed,
+      …}}` — instead of "look for it on stdout".
+    * No risk of CLI hangs (the `openclaw agent` subcommand has been
+      observed to write its reply to stdout but not exit cleanly,
+      hanging callers waiting on the process to finish).
+
+  ## Usage
+
+      {:ok, %{"version" => v}} =
+        OpenclawGateway.call("ws://brain.local:18789", token, "health", %{})
+
+      {:ok, payload} =
+        OpenclawGateway.call(url, token, "agent", %{
+          "message" => "hi",
+          "idempotencyKey" => "...",
+          "agentId" => "main",
+          "sessionId" => "...",
+          "thinking" => "minimal"
+        }, scopes: ["operator.read", "operator.write"], expect_final: true)
+
+  Single-shot per call. A long-lived per-target GenServer that holds the
+  socket open is straightforward on top of this — left to the caller.
 
   ## Auth model
 
-  Two layers of credentials, both required:
+  Two layers, both required:
 
-    * `auth.token` — the per-brain shared secret stored in
-      `openclaw_credentials.auth_token` (Cloak-encrypted in our DB,
-      stamped into the brain's `gateway.auth.token` config at
-      provision).
-    * `device` identity — Ed25519 keypair owned by the mothership.
-      Used to sign the connect.challenge nonce so the gateway can
-      verify the connection comes from a known device, not just
-      anyone with the token. Per-call generation today (probe-only);
-      a stable mothership-wide identity that brains can pre-pair
-      against comes in milestone 3.
+    * `auth.token` — the per-tenant shared secret. The gateway operator
+      provisions it and stores it locally; clients must present it in
+      the connect frame.
+    * `device` identity — Ed25519 keypair owned by *this* client. Used
+      to sign the gateway's `connect.challenge` nonce so the gateway
+      can recognize the connection comes from a known device, not just
+      anyone with the token. Identities are persisted to disk
+      (default: `tmp/openclaw-gateway-device-identity.json`,
+      configurable via `OPENCLAW_GATEWAY_DEVICE_IDENTITY_PATH`) so a
+      single client stays paired across restarts.
 
   ## Plain `ws://` over a private network
 
-  Mothership sets `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1` in the calling
-  process env so openclaw's client policy permits non-loopback `ws://`
-  for trusted private networks (Docker host loopback in dev, Fly 6PN
-  in prod). See plan doc → "Why no TLS."
+  This client sets `OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1` on the
+  *calling* process env so OpenClaw's connection-policy check permits
+  non-loopback `ws://` for trusted private networks (Docker host
+  loopback in dev, private mesh in prod). Production deployments that
+  expose the gateway on the open internet must terminate TLS at the
+  edge — this client speaks `ws://` only.
+
+  ## Two-step methods (`expect_final`)
+
+  A few gateway methods (notably `agent`) reply twice on the same
+  request id: an immediate `{status: "accepted"}` ack, then a final
+  `{status: "ok" | "error", result: …}` after the work completes.
+  Pass `expect_final: true` to wait for the second `res`; the first
+  one is silently consumed.
   """
 
   require Logger
@@ -38,9 +78,9 @@ defmodule GBrain.OpenClaw.WSClient do
   @protocol_version 3
   # `client.id` / `client.mode` must be values from openclaw's canonical
   # enums (src/gateway/protocol/client-info.ts). "gateway-client" +
-  # "backend" is the long-term identity for a server-side WS client like
-  # this one. `role: "operator"` is what the gateway authorizes against
-  # (separate axis from client.mode).
+  # "backend" is the long-term identity for a server-side WS client.
+  # `role: "operator"` is what the gateway authorizes against (separate
+  # axis from client.mode).
   @client_id "gateway-client"
   @client_mode "backend"
   @client_platform "elixir"
@@ -48,19 +88,37 @@ defmodule GBrain.OpenClaw.WSClient do
   @default_scopes ["operator.read"]
 
   # Reference-client constants from openclaw's src/gateway/client.ts.
-  # See protocol.md → "Client constants".
   @connect_timeout_ms 10_000
   @request_timeout_ms 30_000
+  # Some methods (notably `agent`) reply twice on the same id: first a
+  # quick `{status: "accepted"}` ack, then a final `{status: "ok" |
+  # "error", result}` after the run completes. Agent runs can take
+  # minutes for slow models or long tool chains; the final-wait timeout
+  # is a different beast from `@request_timeout_ms`.
+  @final_response_timeout_ms 180_000
 
   @type method :: String.t()
   @type params :: map()
   @type call_result :: {:ok, map()} | {:error, term()}
 
   @doc """
-  Open a connection to the brain at `endpoint_url`, complete the v3
+  Open a connection to the gateway at `endpoint_url`, complete the v3
   handshake authenticated with `auth_token`, call `method` with
   `params`, and return the response payload. Tears down the
   connection regardless of success/failure.
+
+  ## Options
+
+    * `:role` / `:scopes` — operator role + scope claims declared at
+      handshake. Default `"operator"` + `["operator.read"]`.
+    * `:expect_final` — `false` (default) returns on the first `res`
+      frame matching the request id. `true` waits for a SECOND `res`
+      with the same id and returns *that* payload — used by methods
+      like `agent` that ack-then-deliver. The first `res` (typically
+      `{status: "accepted"}`) is discarded.
+    * `:final_timeout_ms` — how long to wait for the final `res` when
+      `expect_final: true`. Defaults to `#{@final_response_timeout_ms}`
+      (3 minutes — covers reasonable agent runtimes).
   """
   @spec call(String.t(), String.t(), method(), params(), keyword()) :: call_result()
   def call(endpoint_url, auth_token, method, params \\ %{}, opts \\ [])
@@ -84,7 +142,7 @@ defmodule GBrain.OpenClaw.WSClient do
         {:error, {:bad_endpoint_url, "expected ws:// URL with host+port: #{endpoint_url}"}}
 
       {:error, reason} = err ->
-        Logger.warning("[ws_client] connection failed: #{inspect(reason)}")
+        Logger.warning("[openclaw_gateway] connection failed: #{inspect(reason)}")
         err
     end
   end
@@ -118,10 +176,17 @@ defmodule GBrain.OpenClaw.WSClient do
          {:ok, _hello} <- await_response(conn, stream_ref, connect_id) do
       method_id = next_id()
       method_frame = build_method_frame(method_id, method, params)
+      expect_final = Keyword.get(opts, :expect_final, false)
+      final_timeout = Keyword.get(opts, :final_timeout_ms, @final_response_timeout_ms)
 
       with :ok <- send_text(conn, stream_ref, method_frame),
            {:ok, payload} <- await_response(conn, stream_ref, method_id) do
-        {:ok, payload}
+        if expect_final do
+          # First res was the accepted-ack; wait for the final delivery.
+          await_final_response(conn, stream_ref, method_id, final_timeout)
+        else
+          {:ok, payload}
+        end
       end
     end
   end
@@ -197,6 +262,39 @@ defmodule GBrain.OpenClaw.WSClient do
     end
   end
 
+  # Waits for the SECOND `res` frame with the same id — the final
+  # delivery for two-step methods like `agent`. Identical decoding
+  # rules as `await_response/3` but a longer timeout because the agent
+  # may be doing real model work between the ack and the final reply.
+  defp await_final_response(conn, stream_ref, expected_id, timeout_ms) do
+    receive do
+      {:gun_ws, ^conn, ^stream_ref, {:text, body}} ->
+        case Jason.decode(body) do
+          {:ok, %{"type" => "res", "id" => ^expected_id, "ok" => true, "payload" => payload}} ->
+            {:ok, payload}
+
+          {:ok, %{"type" => "res", "id" => ^expected_id, "ok" => false, "error" => err}} ->
+            {:error, {:rpc_error, err}}
+
+          {:ok, %{"type" => "res", "id" => ^expected_id} = msg} ->
+            {:error, {:rpc_unexpected_shape, msg}}
+
+          {:ok, _other} ->
+            # Event frames or unrelated messages — discard, keep waiting
+            # for the final res.
+            await_final_response(conn, stream_ref, expected_id, timeout_ms)
+
+          {:error, reason} ->
+            {:error, {:bad_response_json, reason}}
+        end
+
+      {:gun_ws, ^conn, ^stream_ref, {:close, code, reason}} ->
+        {:error, {:gateway_closed, code, reason}}
+    after
+      timeout_ms -> {:error, :final_response_timeout}
+    end
+  end
+
   # ── frames ────────────────────────────────────────────────────────
 
   defp build_connect_frame(
@@ -256,8 +354,7 @@ defmodule GBrain.OpenClaw.WSClient do
   end
 
   # ── test surface ──────────────────────────────────────────────────
-  # Internal helpers exposed for unit tests. The integration check is
-  # `mix gbrain.openclaw.probe` against a real brain.
+  # Internal helpers exposed for unit tests.
 
   @doc false
   def __load_or_mint_identity__, do: generate_device_identity()
@@ -270,17 +367,8 @@ defmodule GBrain.OpenClaw.WSClient do
   def __sign_payload__(private_bytes, payload), do: sign_payload(private_bytes, payload)
 
   # ── device identity ───────────────────────────────────────────────
-  #
-  # The mothership has a stable Ed25519 keypair persisted to disk.
-  # device.id (sha256 of the public key, hex) is the same across probe
-  # invocations, BEAM restarts, and runtime upgrades — so a brain that
-  # paired with the mothership once stays paired.
-  #
-  # Path is configurable for tests; defaults to
-  # `tmp/mothership-device-identity.json` (gitignored). Production
-  # path is the encrypted credentials store — wired in milestone 3.
 
-  @default_identity_path "tmp/mothership-device-identity.json"
+  @default_identity_path "tmp/openclaw-gateway-device-identity.json"
 
   defp generate_device_identity do
     path = identity_path()
@@ -299,7 +387,7 @@ defmodule GBrain.OpenClaw.WSClient do
   end
 
   defp identity_path do
-    System.get_env("MOTHERSHIP_DEVICE_IDENTITY_PATH") || @default_identity_path
+    System.get_env("OPENCLAW_GATEWAY_DEVICE_IDENTITY_PATH") || @default_identity_path
   end
 
   defp mint_identity do
@@ -359,7 +447,7 @@ defmodule GBrain.OpenClaw.WSClient do
   end
 
   defp app_version do
-    case :application.get_key(:gbrain, :vsn) do
+    case :application.get_key(:openclaw_gateway, :vsn) do
       {:ok, vsn} -> List.to_string(vsn)
       _ -> "0.0.0"
     end

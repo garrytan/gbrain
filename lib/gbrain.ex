@@ -26,7 +26,6 @@ defmodule GBrain do
       OpenClaw,
       OpenClaw.Credential,
       OpenClaw.Message,
-      OpenClaw.WSClient,
       Orgs,
       Orgs.Org,
       Orgs.Membership,

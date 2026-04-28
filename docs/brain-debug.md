@@ -1,0 +1,95 @@
+# Brain debug toolkit
+
+When something's stuck — chat hangs, sidebar shows wrong status,
+agent isn't responding — you need to look at **both sides** of the
+brain link without remembering container names or volume layouts.
+
+These three mix tasks are the front door. They work for any brain by
+id, regardless of which adapter (Docker in dev, Fly in staging/prod)
+backs it. Run them from the repo root with `BRAIN=<id>` in the
+environment.
+
+## The three tasks
+
+### `mix gbrain.brain.info`
+
+One-shot snapshot: brain row, machine row, derived status (what the
+sidebar **should** show), gateway health, recent tasks, active
+sessions. Always start here — it usually tells you which side of the
+link is broken in 5 seconds.
+
+```
+BRAIN=3 mix gbrain.brain.info
+```
+
+### `mix gbrain.brain.ask`
+
+Send one agent turn directly to the gateway, bypassing the LiveView
+chat UI. If this returns a reply, the brain is fine and the bug is
+in the Host's UI/WS plumbing. If it hangs or errors, the brain or
+its model provider is the problem.
+
+```
+BRAIN=3 mix gbrain.brain.ask "ping — one short sentence"
+BRAIN=3 mix gbrain.brain.ask --thinking off "what's the date?"
+BRAIN=3 mix gbrain.brain.ask --session-id brain-3 "long form question…"
+```
+
+Defaults to `--session-id brain-<id>` (same session the chat UI
+uses) and `--thinking minimal`.
+
+### `mix gbrain.brain.exec`
+
+Run any command inside the brain's container. The escape hatch
+when info + ask aren't enough.
+
+```
+BRAIN=3 mix gbrain.brain.exec openclaw tasks list
+BRAIN=3 mix gbrain.brain.exec openclaw sessions --active 30
+BRAIN=3 mix gbrain.brain.exec openclaw logs --since 5m
+BRAIN=3 mix gbrain.brain.exec ls /data/.openclaw/agents/main/sessions
+BRAIN=3 mix gbrain.brain.exec sh -c "tail -50 /data/.openclaw/agents/main/sessions/*.jsonl"
+```
+
+Args after the task name go straight to `MachineAdapter.exec/2`
+(in dev: `docker exec gbrain-bN <args>`).
+
+## Diagnosis flow
+
+When a chat is "thinking" forever:
+
+1. **`mix gbrain.brain.info`** — does the gateway show `OK`? Is
+   `last_agent_at` recent? Are there any `running` tasks matching
+   what you just asked?
+2. **If gateway is healthy and no matching task**: the UI's request
+   never reached the gateway. Look at the LiveView side
+   (`brain_chat_live.ex`, the operator-role WS, `brain.endpoint_url`).
+3. **If gateway has a `running` task that matches**: the brain is
+   thinking for real. `mix gbrain.brain.exec openclaw tasks show
+   <task-id>` for detail.
+4. **If gateway returns errors**: `mix gbrain.brain.exec openclaw
+   logs --since 5m` for the gateway's view.
+5. **`mix gbrain.brain.ask`** to confirm the brain itself is
+   reachable — proves the bug isn't in the agent or model provider.
+
+## Why it's wrapped in mix tasks (not just `docker exec`)
+
+Two reasons:
+
+- **Adapter-agnostic.** Same commands work in dev and prod once Fly
+  exec lands. No `if-docker-then-X-else-Y` in your head.
+- **Boundary-clean.** Tasks call `GBrain.Brains.exec/2` (a context
+  function), which calls `MachineAdapter.exec/2`. That keeps the
+  rule that web/CLI never reaches into `GBrain.Infra` directly.
+
+## See also
+
+- `mix gbrain.runtime.upgrade BRAIN=<id>` — recreate the container
+  on the current image, preserving the volume.
+- `mix gbrain.console` — IEx attached to the running dev BEAM. Use
+  this when you need to inspect Host-side state (Repo, Oban,
+  AgentPresence, LiveView pids).
+- `docs/architecture.md` — system design, adapter pattern, lifecycle
+  states.
+- `docs/plans/brain-health.md` — how presence + DB cache + staleness
+  threshold compose into the sidebar pill.

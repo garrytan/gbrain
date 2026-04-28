@@ -11,8 +11,8 @@ defmodule GBrain.AgentControl do
 
   Today there is one agent (`:openclaw`) and one client. When a second
   agent lands (e.g. `:hermes`), it gets a new clause here, a new
-  `<agent>_credentials` table, and a new `<Agent>.WSClient` (or
-  `RPCClient`, or whatever shape the agent's native protocol takes).
+  `<agent>_credentials` table, and a new client module (`OpenclawGateway`,
+  `HermesClient`, or whatever shape the agent's native protocol takes).
   Adding the agent is **purely additive** — no refactor of callers.
 
   Callers go through `client_for/1` and `credentials_for/1`; they do
@@ -32,7 +32,7 @@ defmodule GBrain.AgentControl do
   def client_for(%Brain{agent: agent}), do: client_for(agent)
 
   def client_for(:openclaw),
-    do: Application.get_env(:gbrain, :openclaw_ws_client_module, GBrain.OpenClaw.WSClient)
+    do: Application.get_env(:gbrain, :openclaw_ws_client_module, OpenclawGateway)
 
   @doc """
   Returns the agent-specific credentials row for a brain (or nil if

@@ -6,7 +6,7 @@ defmodule GBrain.BrainsDeriveStatusTest do
   alias GBrain.Brains
   alias GBrain.Brains.Machine
 
-  defp brain_with_machine!(attrs \\ []) do
+  defp brain_with_machine!(attrs) do
     brain = brain_fixture(org_fixture())
     attrs = Keyword.merge([brain_id: brain.id, adapter: :docker, status: :pending], attrs)
 
@@ -33,6 +33,11 @@ defmodule GBrain.BrainsDeriveStatusTest do
     test ":stopped renders directly (shutting down/down)" do
       {brain, _m} = brain_with_machine!(status: :stopped)
       assert Brains.derive_status(brain) == :stopped
+    end
+
+    test ":upgrading renders directly (recreate-on-current-image in flight)" do
+      {brain, _m} = brain_with_machine!(status: :upgrading)
+      assert Brains.derive_status(brain) == :upgrading
     end
 
     test ":destroyed renders directly" do

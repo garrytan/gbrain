@@ -65,7 +65,7 @@ defmodule Mix.Tasks.Gbrain.Openclaw.Probe do
         IO.ANSI.reset()
     )
 
-    case GBrain.OpenClaw.WSClient.call(endpoint_url, cred.auth_token, "health", %{}) do
+    case OpenclawGateway.call(endpoint_url, cred.auth_token, "health", %{}) do
       {:ok, payload} ->
         Mix.shell().info(IO.ANSI.green() <> "  ✓ handshake + health OK" <> IO.ANSI.reset())
         Mix.shell().info("Response payload:")

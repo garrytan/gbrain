@@ -1,0 +1,76 @@
+defmodule Mix.Tasks.Gbrain.Brain.Ask do
+  @moduledoc """
+  Send a single agent turn into a brain and print the response.
+  Bypasses the LiveView chat UI entirely — talks directly to the
+  brain's openclaw gateway via `openclaw agent --session-id …`.
+
+      BRAIN=3 mix gbrain.brain.ask "Are you there? One short sentence."
+      BRAIN=3 mix gbrain.brain.ask --thinking off "What's the date?"
+
+  Use this when a chat is hanging in the UI and you need to know
+  whether the failure is in the LiveView/WS plumbing or in the brain
+  itself. If `gbrain.brain.ask` returns a reply, the brain is fine
+  and the bug is on the Host side.
+
+  Defaults the session id to `brain-<id>` to land in the same
+  conversation the chat UI uses. Override with --session-id.
+  """
+
+  use Mix.Task
+  use Boundary, top_level?: true, deps: [GBrain]
+
+  @shortdoc "Send one agent turn to a brain and print the reply"
+
+  @switches [thinking: :string, session_id: :string]
+
+  @impl Mix.Task
+  def run(args) do
+    {opts, rest} = OptionParser.parse!(args, switches: @switches)
+
+    message =
+      case rest do
+        [] -> Mix.raise(~s|Pass a message, e.g. BRAIN=3 mix gbrain.brain.ask "ping"|)
+        parts -> Enum.join(parts, " ")
+      end
+
+    Mix.Task.run("app.start")
+
+    brain_id = parse_brain_id()
+    brain = GBrain.Brains.get(brain_id) || Mix.raise("No brain with id #{brain_id}")
+
+    session_id = opts[:session_id] || "brain-#{brain.id}"
+    thinking = opts[:thinking] || "minimal"
+
+    cmd = [
+      "openclaw",
+      "agent",
+      "--session-id",
+      session_id,
+      "--thinking",
+      thinking,
+      "-m",
+      message
+    ]
+
+    case GBrain.Brains.exec(brain, cmd) do
+      {:ok, output} ->
+        IO.write(output)
+
+      {:error, reason} ->
+        Mix.raise("ask failed: #{inspect(reason)}")
+    end
+  end
+
+  defp parse_brain_id do
+    case System.get_env("BRAIN") do
+      nil ->
+        Mix.raise("Pass BRAIN=<id> in the environment.")
+
+      str ->
+        case Integer.parse(str) do
+          {n, ""} when n > 0 -> n
+          _ -> Mix.raise("BRAIN must be a positive integer (got #{inspect(str)})")
+        end
+    end
+  end
+end

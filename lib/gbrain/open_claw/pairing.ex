@@ -26,7 +26,7 @@ defmodule GBrain.OpenClaw.Pairing do
   alias GBrain.Brains
   alias GBrain.Brains.{Brain, Machine}
   alias GBrain.Infra.MachineAdapter
-  alias GBrain.OpenClaw.{Credential, WSClient}
+  alias GBrain.OpenClaw.Credential
 
   @default_timeout_ms 90_000
   @poll_interval_ms 2_000
@@ -48,7 +48,7 @@ defmodule GBrain.OpenClaw.Pairing do
 
   `opts` accepts `:ws_caller`, `:approver`, and `:sleep` overrides for
   unit-testing the loop branches without a real gateway. The defaults
-  call into `WSClient`, `MachineAdapter`, and `Process.sleep/1`.
+  call into `OpenclawGateway`, `MachineAdapter`, and `Process.sleep/1`.
   """
   @spec ensure_paired(Brain.t(), keyword()) :: :ok | {:error, term()}
   def ensure_paired(%Brain{} = brain, opts \\ []) do
@@ -162,7 +162,16 @@ defmodule GBrain.OpenClaw.Pairing do
 
   # ── default deps ──────────────────────────────────────────────────
 
-  defp default_ws_call(url, token), do: WSClient.call(url, token, "health", %{})
+  # The mothership pairs with `operator.read + operator.write` from the
+  # start. Read-only methods (`skills.status`, `health`) use whatever
+  # scopes the caller passes; write methods (`agent`, …) need
+  # `operator.write`. Pairing once for both means every freshly
+  # provisioned brain accepts every method we'd want to call on it
+  # without a scope-upgrade round trip later.
+  @paired_scopes ["operator.read", "operator.write"]
+
+  defp default_ws_call(url, token),
+    do: OpenclawGateway.call(url, token, "health", %{}, scopes: @paired_scopes)
 
   defp default_approve(%Machine{external_id: external_id}, token, request_id)
        when is_binary(external_id) and is_binary(token) do

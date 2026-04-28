@@ -73,8 +73,29 @@ defmodule GBrain.Brains.MachineTest do
       assert Machine.transition_changeset(stopped, :running).valid?
     end
 
+    test "allows running → upgrading → running (in-place image upgrade)" do
+      machine = machine_fixture(:running)
+      assert Machine.transition_changeset(machine, :upgrading).valid?
+
+      upgrading = %{machine | status: :upgrading}
+      assert Machine.transition_changeset(upgrading, :running).valid?
+    end
+
+    test "allows degraded → upgrading and stopped → upgrading (retry path)" do
+      degraded = machine_fixture(:degraded)
+      assert Machine.transition_changeset(degraded, :upgrading).valid?
+
+      stopped = machine_fixture(:stopped)
+      assert Machine.transition_changeset(stopped, :upgrading).valid?
+    end
+
+    test "allows upgrading → degraded (so a failed upgrade lands somewhere truthful)" do
+      machine = machine_fixture(:upgrading)
+      assert Machine.transition_changeset(machine, :degraded).valid?
+    end
+
     test "any status can go to destroyed" do
-      for status <- [:pending, :provisioning, :running, :degraded, :stopped] do
+      for status <- [:pending, :provisioning, :running, :degraded, :upgrading, :stopped] do
         machine = machine_fixture(status)
         cs = Machine.transition_changeset(machine, :destroyed)
         assert cs.valid?, "expected #{status} → destroyed to be valid"
@@ -84,7 +105,7 @@ defmodule GBrain.Brains.MachineTest do
     test "destroyed is terminal — no transitions out" do
       machine = machine_fixture(:destroyed)
 
-      for target <- [:pending, :provisioning, :running, :degraded, :stopped] do
+      for target <- [:pending, :provisioning, :running, :degraded, :upgrading, :stopped] do
         cs = Machine.transition_changeset(machine, target)
         refute cs.valid?, "expected destroyed → #{target} to be invalid"
       end
@@ -135,6 +156,7 @@ defmodule GBrain.Brains.MachineTest do
         :provisioning -> [:provisioning]
         :running -> [:provisioning, :running]
         :degraded -> [:provisioning, :running, :degraded]
+        :upgrading -> [:provisioning, :running, :upgrading]
         :stopped -> [:provisioning, :running, :stopped]
         :destroyed -> [:destroyed]
       end

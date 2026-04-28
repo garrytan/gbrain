@@ -22,7 +22,7 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
 
   alias GBrain.Brains.Machine
   alias GBrain.Infra.Adapters.Docker
-  alias GBrain.OpenClaw.{Credential, Pairing, WSClient}
+  alias GBrain.OpenClaw.{Credential, Pairing}
 
   import GBrain.TestHelpers
 
@@ -113,7 +113,7 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
     # `skills.status` is `operator.read`, returns the brain's skill
     # inventory.
     assert {:ok, payload} =
-             WSClient.call(endpoint_url, auth_token, "skills.status", %{})
+             OpenclawGateway.call(endpoint_url, auth_token, "skills.status", %{})
 
     # Sanity: the response is a map with something useful in it.
     # Don't pin the exact schema — that's openclaw's contract; we just

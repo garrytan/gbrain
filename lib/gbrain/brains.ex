@@ -268,7 +268,7 @@ defmodule GBrain.Brains do
       nil ->
         {:error, :no_machine}
 
-      %Machine{status: status} when status not in [:running, :degraded, :stopped] ->
+      %Machine{status: status} when status not in [:running, :degraded, :stopped, :upgrading] ->
         {:error, {:bad_status, status}}
 
       %Machine{} = machine ->
@@ -300,8 +300,8 @@ defmodule GBrain.Brains do
       "[upgrade] starting container on current image (volume #{volume_id || "—"} preserved)…"
     )
 
-    with {:ok, machine} <- mark_status(machine, :stopped),
-         _ <- broadcast_status(brain, :stopped),
+    with {:ok, machine} <- mark_status(machine, :upgrading),
+         _ <- broadcast_status(brain, :upgrading),
          {:ok, %{id: new_external_id, endpoint: endpoint}} <-
            adapter.create_machine(name,
              env: build_env(brain, auth_token),
@@ -350,6 +350,34 @@ defmodule GBrain.Brains do
   end
 
   @doc """
+  Run a shell command inside the brain's runtime container and return
+  its captured output. Adapter-agnostic: `docker exec` in dev,
+  `fly machine exec` in staging/prod.
+
+  Used by the `mix gbrain.brain.exec` task so operators (and AI
+  agents) can talk to the openclaw gateway from outside the
+  container without remembering the docker name. Wrapping it in the
+  Brains context keeps the adapter call inside the boundary.
+
+  Returns `{:error, :no_machine}` if the brain has never been
+  provisioned, or `{:error, :no_external_id}` if the machine row
+  exists but has no provider id stamped yet.
+  """
+  @spec exec(Brain.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
+  def exec(%Brain{} = brain, cmd) when is_list(cmd) do
+    case current_machine(brain) do
+      nil ->
+        {:error, :no_machine}
+
+      %Machine{external_id: nil} ->
+        {:error, :no_external_id}
+
+      %Machine{external_id: external_id} ->
+        MachineAdapter.adapter().exec(external_id, cmd)
+    end
+  end
+
+  @doc """
   Tear down a brain's machine + volume via the adapter and delete the
   machine row. Brain row stays — destruction at that level is a
   separate org-side decision.
@@ -393,7 +421,7 @@ defmodule GBrain.Brains do
   Returns one of:
 
     * `:no_machine` — brain has never been provisioned
-    * `:pending` / `:provisioning` / `:stopped` / `:destroyed` —
+    * `:pending` / `:provisioning` / `:upgrading` / `:stopped` / `:destroyed` —
       lifecycle states; render directly, agent presence is irrelevant
     * `:running` — machine is running AND the agent is reporting
       healthy presence within the freshness window
@@ -501,6 +529,112 @@ defmodule GBrain.Brains do
       {:ok, payload}
     end
   end
+
+  @doc """
+  Send a single chat-style turn to the brain's agent over the gateway
+  WebSocket and return the assistant's reply text.
+
+  Bypasses the openclaw CLI entirely — the CLI has a known bug where
+  `openclaw agent -m …` writes its reply to stdout but does not exit,
+  hanging any caller doing `docker exec`. This path uses the same
+  JSONRPC `agent` method the CLI calls into, but talks to the gateway
+  directly over the operator-role WS.
+
+  ## Options (all optional)
+
+    * `:agent` — agent id (default `"main"`).
+    * `:session_id` — gateway session key. Default `"brain-<id>"` so
+      multiple turns hit the same conversation.
+    * `:thinking` — `"off"|"minimal"|"low"|"medium"|"high"|"xhigh"`.
+      Default `"minimal"`.
+    * `:timeout_seconds` — server-side per-run timeout. Default 120.
+
+  ## Errors
+
+  Returns `{:error, {:rpc_error, %{...}}}` when the gateway reports a
+  protocol-level failure, `{:error, :final_response_timeout}` if the
+  agent run exceeds the WS final-response window, `{:error,
+  {:agent_error, summary}}` when the run itself failed inside the
+  brain. See `OpenclawGateway` for the full set.
+
+  Wire shape pinned: openclaw v3 protocol, method name `"agent"`. If
+  openclaw moves the method, change it here in one place.
+  """
+  @spec send_agent_message(Brain.t(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  def send_agent_message(%Brain{} = brain, message, opts \\ []) when is_binary(message) do
+    agent_id = Keyword.get(opts, :agent, "main")
+    session_id = Keyword.get(opts, :session_id, "brain-#{brain.id}")
+    thinking = Keyword.get(opts, :thinking, "minimal")
+    timeout_seconds = Keyword.get(opts, :timeout_seconds, 120)
+
+    params = %{
+      "message" => message,
+      "idempotencyKey" => new_idempotency_key(),
+      "agentId" => agent_id,
+      "sessionId" => session_id,
+      "thinking" => thinking,
+      "timeout" => timeout_seconds
+    }
+
+    final_timeout_ms = timeout_seconds * 1_000 + 30_000
+
+    with {:ok, %Machine{endpoint_url: url}} when is_binary(url) <- fetch_endpoint(brain),
+         {:ok, token} <- fetch_auth_token(brain),
+         client = GBrain.AgentControl.client_for(brain),
+         {:ok, payload} <-
+           client.call(url, token, "agent", params,
+             scopes: ["operator.read", "operator.write"],
+             expect_final: true,
+             final_timeout_ms: final_timeout_ms
+           ) do
+      extract_agent_reply(payload)
+    end
+  end
+
+  defp new_idempotency_key do
+    16 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
+  end
+
+  # The final `res` payload for the `agent` method has shape:
+  #   %{"runId" => _, "status" => "ok"|"error", "summary" => _, "result" => _}
+  # where `result` for an `ok` run is `%{"payloads" => [...], "meta" => _}`,
+  # and each payload is the *outbound-projected* shape
+  # `%{"text" => "...", "mediaUrl" => "..." | nil}` — flatter than the
+  # anthropic content-block form stored in the gateway's session JSONL.
+  defp extract_agent_reply(%{"status" => "ok", "result" => %{"payloads" => payloads}})
+       when is_list(payloads) do
+    text =
+      payloads
+      |> Enum.map(&payload_text/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("\n")
+      |> String.trim()
+
+    case text do
+      "" -> {:error, :empty_reply}
+      _ -> {:ok, text}
+    end
+  end
+
+  defp extract_agent_reply(%{"status" => "error", "summary" => summary}),
+    do: {:error, {:agent_error, summary}}
+
+  defp extract_agent_reply(other), do: {:error, {:unexpected_agent_payload, other}}
+
+  defp payload_text(%{"text" => text}) when is_binary(text), do: text
+
+  # Anthropic-style content blocks — present in some non-outbound payload
+  # shapes; harmless to also support so we don't crash on a future shape
+  # tweak.
+  defp payload_text(%{"content" => content}) when is_list(content) do
+    content
+    |> Enum.filter(&(is_map(&1) and Map.get(&1, "type") == "text"))
+    |> Enum.map_join("\n", &Map.get(&1, "text", ""))
+  end
+
+  defp payload_text(%{"content" => content}) when is_binary(content), do: content
+  defp payload_text(_), do: ""
 
   defp fetch_endpoint(%Brain{} = brain) do
     case current_machine(brain) do

@@ -1,0 +1,146 @@
+defmodule Mix.Tasks.Gbrain.Brain.Info do
+  @moduledoc """
+  Print a one-shot summary of a brain's runtime state — what the
+  Host knows + what the gateway knows.
+
+      BRAIN=3 mix gbrain.brain.info
+
+  Output sections:
+
+    * **Brain** — id, name, org, agent type
+    * **Machine** — adapter, lifecycle status, external id, endpoint,
+      last_agent_at + last_agent_status (the cached presence row)
+    * **Derived status** — what `Brains.derive_status/1` returns,
+      i.e. the truthful pill the UI should be showing
+    * **Gateway** — `openclaw gateway health` from inside the container
+    * **Tasks** — `openclaw tasks list` (most recent few)
+    * **Active sessions** — `openclaw sessions --active 30`
+
+  Useful when a chat hangs and you want one command that tells you
+  whether the failure is on the Host side (LiveView, WS, presence)
+  or the brain side (gateway, agent, model provider).
+  """
+
+  use Mix.Task
+  use Boundary, top_level?: true, deps: [GBrain]
+
+  @shortdoc "Print a brain's host + gateway state side by side"
+
+  @impl Mix.Task
+  def run(_args) do
+    Mix.Task.run("app.start")
+
+    brain_id = parse_brain_id()
+    brain = GBrain.Brains.get(brain_id) || Mix.raise("No brain with id #{brain_id}")
+    brain = GBrain.Brains.with_runtime(brain)
+
+    print_section("Brain", [
+      {"id", brain.id},
+      {"name", brain.name},
+      {"org_id", brain.org_id},
+      {"agent", brain.agent}
+    ])
+
+    machine = brain.machine
+
+    print_section("Machine", machine_lines(machine))
+
+    print_section("Derived status", [
+      {"status", inspect(GBrain.Brains.derive_status(brain))}
+    ])
+
+    if machine && machine.external_id do
+      run_remote(brain, "Gateway health", ["openclaw", "gateway", "health"])
+      run_remote(brain, "Tasks", ["openclaw", "tasks", "list"], lines: 8)
+      run_remote(brain, "Active sessions (30 min)", ["openclaw", "sessions", "--active", "30"])
+    else
+      IO.puts(
+        IO.ANSI.yellow() <> "\n(no container — skipping gateway introspection)" <> IO.ANSI.reset()
+      )
+    end
+  end
+
+  defp machine_lines(nil), do: [{"(no machine row)", "—"}]
+
+  defp machine_lines(m) do
+    [
+      {"adapter", m.adapter},
+      {"status", m.status},
+      {"external_id", m.external_id || "(unset)"},
+      {"endpoint_url", m.endpoint_url || "(unset)"},
+      {"last_agent_at", format_datetime(m.last_agent_at)},
+      {"last_agent_status", m.last_agent_status || "(never)"},
+      {"last_agent_latency_ms", m.last_agent_latency_ms || "—"},
+      {"consecutive_failures", m.consecutive_failures}
+    ]
+  end
+
+  defp format_datetime(nil), do: "(never)"
+  defp format_datetime(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
+
+  defp print_section(title, kvs) do
+    IO.puts(
+      "\n" <>
+        IO.ANSI.bright() <>
+        "── #{title} " <> String.duplicate("─", max(0, 60 - byte_size(title))) <> IO.ANSI.reset()
+    )
+
+    width =
+      kvs
+      |> Enum.map(fn {k, _} -> byte_size(to_string(k)) end)
+      |> Enum.max(fn -> 0 end)
+
+    Enum.each(kvs, fn {k, v} ->
+      key = String.pad_trailing(to_string(k), width)
+      IO.puts("  #{IO.ANSI.faint()}#{key}#{IO.ANSI.reset()}  #{v}")
+    end)
+  end
+
+  defp run_remote(brain, title, cmd, opts \\ []) do
+    IO.puts(
+      "\n" <>
+        IO.ANSI.bright() <>
+        "── #{title} " <> String.duplicate("─", max(0, 60 - byte_size(title))) <> IO.ANSI.reset()
+    )
+
+    case GBrain.Brains.exec(brain, cmd) do
+      {:ok, output} ->
+        output
+        |> String.trim()
+        |> truncate_lines(opts[:lines])
+        |> indent("  ")
+        |> IO.puts()
+
+      {:error, reason} ->
+        IO.puts("  #{IO.ANSI.red()}error: #{inspect(reason)}#{IO.ANSI.reset()}")
+    end
+  end
+
+  defp truncate_lines(text, nil), do: text
+
+  defp truncate_lines(text, n) when is_integer(n) do
+    case String.split(text, "\n") do
+      lines when length(lines) <= n ->
+        text
+
+      lines ->
+        Enum.take(lines, n) |> Enum.join("\n") |> Kernel.<>("\n  … (#{length(lines) - n} more)")
+    end
+  end
+
+  defp indent(text, prefix),
+    do: text |> String.split("\n") |> Enum.map_join("\n", &(prefix <> &1))
+
+  defp parse_brain_id do
+    case System.get_env("BRAIN") do
+      nil ->
+        Mix.raise("Pass BRAIN=<id> in the environment.")
+
+      str ->
+        case Integer.parse(str) do
+          {n, ""} when n > 0 -> n
+          _ -> Mix.raise("BRAIN must be a positive integer (got #{inspect(str)})")
+        end
+    end
+  end
+end

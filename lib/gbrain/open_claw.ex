@@ -38,14 +38,12 @@ defmodule GBrain.OpenClaw do
   alias GBrain.Brains.Brain
   alias GBrain.OpenClaw.Message
   alias GBrain.OpenClaw.PendingRegistry
-  alias GBrain.Infra.MachineAdapter
 
   @pubsub GBrain.PubSub
 
   @default_agent "main"
   @default_thinking "minimal"
   @default_timeout_seconds 120
-  @retry_backoff_ms 1_000
 
   # ── Chat ────────────────────────────────────────────────────────
 
@@ -56,36 +54,24 @@ defmodule GBrain.OpenClaw do
   is responsible for persisting via `send_message/3`; this is the
   raw "talk to the agent" primitive.
 
-  Retries once on transient adapter errors (gateway might be
-  mid-restart from supervisord).
+  Talks to the gateway directly over the operator-role WebSocket
+  (`Brains.send_agent_message/3`). Earlier revisions shelled out to
+  `docker exec gbrain-bN openclaw agent -m …`, which hung because
+  the openclaw CLI doesn't exit cleanly after a successful run.
   """
   @spec chat(Brain.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def chat(%Brain{} = brain, message, opts \\ []) when is_binary(message) do
-    machine_id = external_machine_id(brain, opts)
+    forward_opts =
+      opts
+      |> Keyword.take([:agent, :session_id, :thinking, :timeout_seconds])
+      |> Keyword.put_new(:agent, Keyword.get(opts, :agent, @default_agent))
+      |> Keyword.put_new(:thinking, Keyword.get(opts, :thinking, @default_thinking))
+      |> Keyword.put_new(
+        :timeout_seconds,
+        Keyword.get(opts, :timeout_seconds, @default_timeout_seconds)
+      )
 
-    cond do
-      is_nil(machine_id) ->
-        {:error, :no_machine}
-
-      true ->
-        argv = chat_argv(brain, message, opts)
-        adapter = adapter(opts)
-        sleep = Keyword.get(opts, :sleep, &Process.sleep/1)
-        backoff = Keyword.get(opts, :retry_backoff_ms, @retry_backoff_ms)
-
-        case adapter.exec(machine_id, argv) do
-          {:ok, output} ->
-            {:ok, String.trim(output)}
-
-          {:error, _} = first_err ->
-            sleep.(backoff)
-
-            case adapter.exec(machine_id, argv) do
-              {:ok, output} -> {:ok, String.trim(output)}
-              {:error, _} -> first_err
-            end
-        end
-    end
+    Brains.send_agent_message(brain, message, forward_opts)
   end
 
   # ── Multi-player chat persistence ───────────────────────────────
@@ -105,7 +91,7 @@ defmodule GBrain.OpenClaw do
       content == "" ->
         {:error, :empty}
 
-      is_nil(external_machine_id(brain, [])) ->
+      is_nil(external_machine_id(brain)) ->
         {:error, :no_machine}
 
       true ->
@@ -242,35 +228,10 @@ defmodule GBrain.OpenClaw do
 
   # ── Internals ───────────────────────────────────────────────────
 
-  defp chat_argv(%Brain{} = brain, message, opts) do
-    [
-      "openclaw",
-      "agent",
-      "--agent",
-      Keyword.get(opts, :agent, @default_agent),
-      "--session-id",
-      session_id(brain),
-      "--thinking",
-      Keyword.get(opts, :thinking, @default_thinking),
-      "--timeout",
-      Integer.to_string(Keyword.get(opts, :timeout_seconds, @default_timeout_seconds)),
-      "-m",
-      message
-    ]
-  end
-
-  defp external_machine_id(%Brain{} = brain, opts) do
-    case Keyword.get(opts, :machine_id) do
-      id when is_binary(id) ->
-        id
-
-      nil ->
-        case Brains.current_machine(brain) do
-          %{external_id: id} when is_binary(id) -> id
-          _ -> nil
-        end
+  defp external_machine_id(%Brain{} = brain) do
+    case Brains.current_machine(brain) do
+      %{external_id: id} when is_binary(id) -> id
+      _ -> nil
     end
   end
-
-  defp adapter(opts), do: Keyword.get(opts, :adapter) || MachineAdapter.adapter()
 end

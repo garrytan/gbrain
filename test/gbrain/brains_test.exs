@@ -231,6 +231,25 @@ defmodule GBrain.BrainsTest do
       end)
     end
 
+    test "broadcasts :upgrading mid-flight, not :stopped — sidebar shows the right intent",
+         %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _} = Brains.provision(brain)
+
+        :ok = Brains.subscribe(brain)
+        assert {:ok, _} = Brains.recreate_machine(brain)
+
+        # Recreate emits :upgrading first, then :running. The brain is
+        # never actually "stopped" — that label was an accidental
+        # consequence of reusing the lifecycle slot for transitions.
+        assert_receive {:brain_event, :status, :upgrading}, 500
+        assert_receive {:brain_event, :status, :running}, 500
+        refute_received {:brain_event, :status, :stopped}
+      end)
+    end
+
     test "returns {:error, :no_machine} when brain has never been provisioned", %{agent: agent} do
       brain = brain_fixture(org_fixture())
 
@@ -338,11 +357,11 @@ defmodule GBrain.BrainsTest do
   describe "AgentControl dispatcher" do
     test "client_for/1 returns the openclaw client for a default brain" do
       brain = %GBrain.Brains.Brain{agent: :openclaw}
-      assert GBrain.AgentControl.client_for(brain) == GBrain.OpenClaw.WSClient
+      assert GBrain.AgentControl.client_for(brain) == OpenclawGateway
     end
 
     test "client_for/1 also accepts a bare atom" do
-      assert GBrain.AgentControl.client_for(:openclaw) == GBrain.OpenClaw.WSClient
+      assert GBrain.AgentControl.client_for(:openclaw) == OpenclawGateway
     end
 
     test "credentials_for/1 returns the openclaw credentials for the brain" do

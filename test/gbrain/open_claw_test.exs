@@ -5,25 +5,19 @@ defmodule GBrain.OpenClawTest do
 
   alias GBrain.Brains.Machine
   alias GBrain.OpenClaw
+  alias GBrain.OpenClaw.Credential
   alias GBrain.OpenClaw.Message
   alias GBrain.Repo
-
-  # Test adapter whose exec/2 reads a counter Agent and decides whether to fail
-  # or succeed. Used by the retry test below.
-  defmodule FlakyAdapter do
-    def install(counter), do: Process.put(:flaky_counter, counter)
-
-    def exec(_id, _cmd) do
-      ctr = Process.get(:flaky_counter) || raise "counter not installed"
-      n = Agent.get_and_update(ctr, &{&1 + 1, &1 + 1})
-      if n == 1, do: {:error, :gateway_starting}, else: {:ok, "second-time-success\n"}
-    end
-  end
 
   defp running_machine!(brain, attrs \\ []) do
     attrs =
       Keyword.merge(
-        [adapter: :docker, status: :running, external_id: "gbrain-b#{brain.id}"],
+        [
+          adapter: :docker,
+          status: :running,
+          external_id: "gbrain-b#{brain.id}",
+          endpoint_url: "ws://127.0.0.1:18789"
+        ],
         attrs
       )
 
@@ -31,9 +25,22 @@ defmodule GBrain.OpenClawTest do
       brain_id: brain.id,
       adapter: attrs[:adapter],
       status: attrs[:status],
-      external_id: attrs[:external_id]
+      external_id: attrs[:external_id],
+      endpoint_url: attrs[:endpoint_url]
     }
     |> Repo.insert!()
+  end
+
+  defp insert_credential!(brain) do
+    %{brain_id: brain.id, auth_token: "tok-test-#{brain.id}"}
+    |> Credential.create_changeset()
+    |> Repo.insert!()
+  end
+
+  defp with_fake_ws(module) do
+    prior = Application.get_env(:gbrain, :openclaw_ws_client_module)
+    Application.put_env(:gbrain, :openclaw_ws_client_module, module)
+    on_exit(fn -> Application.put_env(:gbrain, :openclaw_ws_client_module, prior) end)
   end
 
   describe "pending?/1 (refresh-resilient thinking indicator)" do
@@ -117,51 +124,69 @@ defmodule GBrain.OpenClawTest do
   end
 
   describe "chat/3" do
-    setup do
-      {:ok, agent} = GBrain.Infra.Adapters.Stub.start_link()
-      {:ok, agent: agent}
-    end
-
-    test "execs the openclaw agent CLI inside the machine and returns the trimmed reply",
-         %{agent: agent} do
+    test "calls the agent method over WS and returns the assistant text" do
       brain = brain_fixture(org_fixture())
       _ = running_machine!(brain)
+      _ = insert_credential!(brain)
 
-      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        # Stub.exec returns "" by default for unknown commands; smoke-test the path
-        assert {:ok, ""} = OpenClaw.chat(brain, "what's up?")
-      end)
+      defmodule FakeWS.Echo do
+        def call(url, token, method, params, opts) do
+          send(:test_collector, {:ws_call, url, token, method, params, opts})
 
-      assert [{:exec, machine_id, argv}] =
-               GBrain.Infra.Adapters.Stub.calls(agent)
+          {:ok,
+           %{
+             "runId" => "r-1",
+             "status" => "ok",
+             "summary" => "completed",
+             "result" => %{
+               "payloads" => [%{"text" => "  hello back  ", "mediaUrl" => nil}],
+               "meta" => %{}
+             }
+           }}
+        end
+      end
 
-      assert machine_id == "gbrain-b#{brain.id}"
-      assert "openclaw" in argv
-      assert "agent" in argv
-      assert "--session-id" in argv
-      assert OpenClaw.session_id(brain) in argv
-      assert "-m" in argv
-      assert "what's up?" in argv
+      Process.register(self(), :test_collector)
+      with_fake_ws(FakeWS.Echo)
+
+      assert {:ok, "hello back"} = OpenClaw.chat(brain, "what's up?")
+
+      assert_received {:ws_call, _url, "tok-test-" <> _, "agent", params, opts}
+      assert params["message"] == "what's up?"
+      assert params["sessionId"] == OpenClaw.session_id(brain)
+      assert params["agentId"] == "main"
+      assert is_binary(params["idempotencyKey"]) and byte_size(params["idempotencyKey"]) > 0
+      assert opts[:expect_final] == true
     end
 
-    test "retries once on transient adapter errors" do
+    test "surfaces gateway-side agent errors as {:error, {:agent_error, summary}}" do
       brain = brain_fixture(org_fixture())
       _ = running_machine!(brain)
+      _ = insert_credential!(brain)
 
-      {:ok, ctr} = Agent.start_link(fn -> 0 end)
-      FlakyAdapter.install(ctr)
+      defmodule FakeWS.AgentErr do
+        def call(_url, _token, _method, _params, _opts) do
+          {:ok, %{"runId" => "r", "status" => "error", "summary" => "model exploded"}}
+        end
+      end
 
-      sleeps = self()
+      with_fake_ws(FakeWS.AgentErr)
 
-      assert {:ok, "second-time-success"} =
-               OpenClaw.chat(brain, "msg",
-                 adapter: FlakyAdapter,
-                 retry_backoff_ms: 0,
-                 sleep: fn _ -> send(sleeps, :slept) end
-               )
+      assert {:error, {:agent_error, "model exploded"}} = OpenClaw.chat(brain, "msg")
+    end
 
-      assert_receive :slept
-      assert Agent.get(ctr, & &1) == 2
+    test "passes through transport-level errors verbatim" do
+      brain = brain_fixture(org_fixture())
+      _ = running_machine!(brain)
+      _ = insert_credential!(brain)
+
+      defmodule FakeWS.Down do
+        def call(_url, _token, _method, _params, _opts), do: {:error, :final_response_timeout}
+      end
+
+      with_fake_ws(FakeWS.Down)
+
+      assert {:error, :final_response_timeout} = OpenClaw.chat(brain, "msg")
     end
   end
 end

@@ -84,6 +84,8 @@ priv/
 - **[docs/http.md](docs/http.md)** — URL slugs, resource naming, folder-name = id = slug pattern
 - **[docs/fly.md](docs/fly.md)** — Fly.io deploy flow, regions, secrets, sizing rule
 - **[docs/packages.md](docs/packages.md)** — `packages/` convention: locally-authored npm-style packages (e.g. OpenClaw plugins). Naming, descriptions, layout, and the no-internal-jargon rule that makes a package readable by humans + LLMs in production logs.
+- **[docs/brain-debug.md](docs/brain-debug.md)** — Mix tasks for jacking into a running brain by id (`gbrain.brain.info` / `.ask` / `.exec`). **Start here when a chat hangs, sidebar lies, or you need to see what the gateway thinks.**
+- **[docs/openclaw-protocol.md](docs/openclaw-protocol.md)** — Which OpenClaw protocol version we speak, every JSONRPC method we call (with the wrapper that owns it), and the upgrade procedure. **Read before bumping the OpenClaw runtime image.**
 - **[docs/architecture.md](docs/architecture.md)** — System design, data model, brain lifecycle, adapter pattern, layer rules. Read this before non-trivial changes to the data plane or web sections.
 - **[docs/plans/](docs/plans/)** — Per-project scoping docs. One file per initiative, each describing what we're building, prerequisites, milestone breakdown with tests, open questions. Start here before building anything non-trivial — add a plan, get alignment, then execute.
 
