@@ -447,10 +447,12 @@ class ProcessJobTest < ActiveSupport::TestCase
     # to simulate DB failure during error handling
     ProcessJob.any_instance.stubs(:step_1_ingest).raises(RuntimeError, "LLM exploded")
 
-    # Make xpost.update! always fail when setting processing_step to "failed",
-    # simulating persistent DB failure during error handling across all retries.
-    original_update = XPost.instance_method(:update!)
-    XPost.define_method(:update!) do |attrs|
+    # Make XPostIngestion.update! always fail when setting processing_step to
+    # "failed", simulating persistent DB failure during error handling. The
+    # canonical pipeline state lives on XPostIngestion now; the rescue path
+    # falls back to update_columns on the ingestion row.
+    original_update = XPostIngestion.instance_method(:update!)
+    XPostIngestion.define_method(:update!) do |attrs|
       if attrs[:processing_step]&.to_s == "failed"
         raise ActiveRecord::ConnectionNotEstablished, "DB connection lost"
       end
@@ -461,13 +463,16 @@ class ProcessJobTest < ActiveSupport::TestCase
     # The important thing is that update_columns fallback worked.
     ProcessJob.perform_now(xpost.id, xpost.conversation_id)
 
-    xpost.reload
-    assert_equal "failed", xpost.processing_step
-    assert_match(/LLM exploded/, xpost.processing_error)
-    assert_match(/DB error during cleanup/, xpost.processing_error)
+    # Read pipeline state from the GL ingestion (the legacy XPost columns are
+    # mirrored via XPostIngestion#after_save, but this test uses update_columns
+    # which skips callbacks — so XPost stays stale here).
+    ingestion = xpost.ingestions.find_by!(newsroom: Newsroom.default)
+    assert_equal "failed", ingestion.processing_step
+    assert_match(/LLM exploded/, ingestion.processing_error)
+    assert_match(/DB error during cleanup/, ingestion.processing_error)
   ensure
     # Restore original method
-    XPost.define_method(:update!) do |attrs|
+    XPostIngestion.define_method(:update!) do |attrs|
       original_update.bind(self).call(attrs)
     end if original_update
   end
