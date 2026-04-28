@@ -90,19 +90,21 @@ defmodule GBrain.Infra.Adapters.Fly do
 
     Logger.info("[fly] ensure_app brain=#{brain_id} app=#{app_name} org=#{org}")
 
-    # TODO(flycast): `ensure_flycast_ip/1` and `assert_no_public_ips!/1`
-    # both POST/GET `/apps/<name>/ips`, an endpoint that doesn't exist
-    # on the Machines API (or `api.fly.io/v1`). Fly only exposes IP
-    # management via GraphQL. First-ever staging provision surfaced
-    # this — the calls 404 with a generic "404 page not found".
+    # IP allocation + audit live on Fly's GraphQL API
+    # (`api.fly.io/graphql`), not the Machines REST endpoint, so they
+    # go through `Adapters.Fly.GraphQL`. Both calls are mandatory for
+    # the per-tenant 6PN isolation model:
     #
-    # Skipping is safe enough for now: Fly auto-assigns a private_v6
-    # to every machine on a custom 6PN, and we never request a public
-    # IP, so the audit is defense-in-depth, not the primary defense.
-    # Tenants are reachable from the mothership via the per-machine
-    # `private_ip`. Re-enable once the calls are ported to GraphQL.
+    #   * Flycast lets the mothership reach a tenant across networks
+    #     without merging them onto a shared 6PN.
+    #   * The post-create audit refuses to provision a workload onto
+    #     an app that for any reason has a non-`private_v6` IP — even
+    #     though we never ask for one, this is layered defense
+    #     against drift.
     with {:ok, _} <- create_or_existing_app(app_name, body),
-         :ok <- assert_app_org_and_network!(app_name, org) do
+         :ok <- assert_app_org_and_network!(app_name, org),
+         :ok <- ensure_flycast_ip(app_name),
+         :ok <- assert_no_public_ips!(app_name) do
       :ok
     end
   end
@@ -442,13 +444,63 @@ defmodule GBrain.Infra.Adapters.Fly do
     end
   end
 
-  # NOTE: ensure_flycast_ip/1, assert_no_public_ips!/1, and
-  # check_ips!/2 used to live here. They POSTed/GETed
-  # `/apps/<name>/ips`, an endpoint that doesn't exist on the
-  # Machines API or `api.fly.io/v1` — IP management is GraphQL-only.
-  # Removed (rather than warning-suppressed) so a future GraphQL
-  # port lands cleanly. See the TODO(flycast) comment on
-  # ensure_app/1 for the safety analysis of skipping these.
+  # Flycast IP allocation. Goes through GraphQL (api.fly.io/graphql),
+  # not the Machines REST endpoint — the Machines API doesn't expose
+  # IP management. `GraphQL.allocate_flycast_ip/2` is idempotent: if
+  # the IP already exists, it re-queries and returns the same
+  # address, so callers don't need to branch on first-vs-subsequent.
+  defp ensure_flycast_ip(app_name) do
+    _ = Safety.assert_safe!(app_name)
+
+    case GBrain.Infra.Adapters.Fly.GraphQL.allocate_flycast_ip(app_name) do
+      {:ok, _addr} -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
+  # Tenant apps must never have a public IP. We only ever ask Fly
+  # for `private_v6` (Flycast); if anything else is present — a
+  # public v4/v6 from a leftover state, a console mistake, anything
+  # — abort. The mothership will not provision a workload onto an
+  # app that has a route from the public internet.
+  #
+  # Layered defense, not the primary defense: we don't allocate
+  # public IPs anywhere in the codebase, but if drift introduces
+  # one, this check catches it before the workload boots.
+  defp assert_no_public_ips!(app_name) do
+    _ = Safety.assert_safe!(app_name)
+
+    case GBrain.Infra.Adapters.Fly.GraphQL.list_ip_addresses(app_name) do
+      {:ok, ips} ->
+        check_ips!(app_name, ips)
+
+      {:error, reason} ->
+        # Fail closed — better to refuse the workload than to deploy
+        # onto an app we can't audit.
+        raise "Fly: could not audit IPs on #{app_name}: #{inspect(reason)}"
+    end
+  end
+
+  defp check_ips!(app_name, ips) do
+    public =
+      Enum.reject(ips, fn ip ->
+        type = ip[:type] || ip["type"]
+        type in ["private_v6", "private_v4"]
+      end)
+
+    if public == [] do
+      :ok
+    else
+      types = Enum.map(public, &(&1[:type] || &1["type"])) |> Enum.uniq()
+
+      raise """
+      REFUSING to provision: tenant app #{app_name} has non-private IPs.
+      Found types: #{inspect(types)}.
+      Tenant apps must only have type=private_v6 (Flycast). Manually
+      release the public IP(s) and retry, or destroy the app.
+      """
+    end
+  end
 
   defp parse_state("started"), do: :started
   defp parse_state("starting"), do: :started
