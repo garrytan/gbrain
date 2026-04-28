@@ -2,14 +2,29 @@
  * The connection from this OpenClaw runtime to the GBrain Host.
  *
  * Holds a long-lived Phoenix.Channel WebSocket. While the link is
- * up, the brain is "present" cluster-wide on the Host
+ * joined, the brain is "present" cluster-wide on the Host
  * (Phoenix.Presence). On a 30s timer we push `update_meta` with
  * timestamps + a `gateway_ok` flag so the Host can compute per-brain
  * latency and surface a "agent hung but transport up" signal.
  *
- * Reconnect / channel-heartbeat is handled by Phoenix's own Socket;
- * we add jitter to its `reconnectAfterMs` so a Host deploy doesn't
- * cause a thundering reconnect storm across N brains.
+ * ## Reconnect
+ *
+ * We manage reconnects ourselves rather than trusting Phoenix.Socket's
+ * built-in `reconnectAfterMs` — its retry timer is fragile across
+ * runtimes (Bun's WS error events have a different shape than Node's,
+ * and we observed it silently giving up after a few errors). Every
+ * failure path — socket error, socket close, channel join error,
+ * channel join timeout — calls a single `scheduleReconnect`, which:
+ *
+ *   * Coalesces concurrent triggers (one pending timer at a time).
+ *   * Backs off on a configurable schedule with ±jitter.
+ *   * Resets the backoff index on every successful join, so a stable
+ *     connection that drops once retries quickly.
+ *   * Stops dead the moment `stop()` is called — no late callback
+ *     from a torn-down socket can resurrect the loop.
+ *
+ * The `update_meta` heartbeat only pushes when joined; if we're
+ * mid-reconnect it's a no-op until the next join lands.
  */
 
 import { Channel, Socket } from "phoenix";
@@ -34,18 +49,25 @@ export interface LinkConfig {
   /** How often to push `update_meta`. Defaults to 30s. */
   heartbeatIntervalMs?: number;
   /**
-   * Reconnect jitter range. The Phoenix Socket already retries with
-   * `reconnectAfterMs(tries)`; we wrap that with a ±20% jitter so a
-   * Host restart doesn't trigger a synchronized reconnect storm
-   * across the fleet.
+   * Reconnect-delay schedule in milliseconds, indexed by attempt
+   * count. The link clamps to the last entry, so a 4-element schedule
+   * caps the inter-retry delay at its tail. Defaults to
+   * `[1_000, 2_000, 5_000, 10_000]`.
+   */
+  reconnectScheduleMs?: number[];
+  /**
+   * Jitter applied to each reconnect delay, as a fraction of the base
+   * delay. `0.2` = ±20%. Spreads reconnects across the fleet so a
+   * Host restart doesn't cause a thundering herd.
    */
   reconnectJitter?: number;
   /** Health probe override (test hook). */
   healthProbe?: () => Promise<HealthResult>;
   /**
    * Phoenix Socket constructor override (test hook). When provided,
-   * the link calls this instead of the real `Socket`. Allows tests
-   * to inject a fake without spinning up a real WebSocket.
+   * the link calls this instead of the real `Socket` for every
+   * connect attempt. Each reconnect builds a fresh Socket via this
+   * factory.
    */
   socketFactory?: (url: string, opts: ConstructorParameters<typeof Socket>[1]) => Socket;
   /** Logger override (test hook). */
@@ -53,49 +75,142 @@ export interface LinkConfig {
 }
 
 export interface Link {
-  /** Stop the heartbeat timer and close the socket. */
+  /** Stop the heartbeat timer, cancel any pending reconnect, and close the socket. */
   stop(): void;
 }
 
 const DEFAULT_HEARTBEAT_MS = 30_000;
 const DEFAULT_JITTER = 0.2;
-const BASE_BACKOFFS_MS = [1_000, 2_000, 5_000, 10_000];
+const DEFAULT_SCHEDULE_MS = [1_000, 2_000, 5_000, 10_000];
+
+// Effectively never. Phoenix.Socket needs *some* value; we feed it
+// one that won't fire in any realistic process lifetime, and run our
+// own reconnect logic instead.
+const PHOENIX_NEVER_RECONNECT_MS = 1_000 * 60 * 60 * 24 * 365 * 10;
 
 /**
- * Construct + start the link. Returns a handle whose `stop()`
- * closes the connection. Idempotent: calling stop() twice is fine.
+ * Construct + start the link. Returns a handle whose `stop()` closes
+ * the connection and cancels every timer. Idempotent: calling stop()
+ * twice is safe.
  */
 export function startLink(cfg: LinkConfig): Link {
   const log = cfg.logger ?? console;
   const interval = cfg.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_MS;
   const jitter = cfg.reconnectJitter ?? DEFAULT_JITTER;
+  const schedule =
+    cfg.reconnectScheduleMs && cfg.reconnectScheduleMs.length > 0
+      ? cfg.reconnectScheduleMs
+      : DEFAULT_SCHEDULE_MS;
   const probe = cfg.healthProbe ?? runOpenclawGatewayHealth;
   const make = cfg.socketFactory ?? ((url, opts) => new Socket(url, opts));
-
   const socketUrl = `${stripTrailingSlash(cfg.gbrainHostUrl)}/socket/brain-agent`;
+  const channelTopic = topic(cfg.brainId);
 
-  const socket = make(socketUrl, {
-    params: { token: cfg.authToken, brain_id: cfg.brainId },
-    reconnectAfterMs: (tries) => withJitter(backoffMs(tries), jitter),
-  });
-
-  socket.onError((err) => log.warn(`${TAG} socket error: ${stringify(err)}`));
-  socket.onClose(() => log.warn(`${TAG} socket closed`));
-  socket.onOpen(() => log.log(`${TAG} socket open`));
-
-  socket.connect();
-
-  const channel: Channel = socket.channel(topic(cfg.brainId), {});
-  channel
-    .join()
-    .receive("ok", () => log.log(`${TAG} joined ${topic(cfg.brainId)}`))
-    .receive("error", (err: unknown) => log.warn(`${TAG} join failed: ${stringify(err)}`))
-    .receive("timeout", () => log.warn(`${TAG} join timed out`));
-
-  let seq = 0;
+  let currentSocket: Socket | null = null;
+  let currentChannel: Channel | null = null;
+  let joined = false;
   let stopped = false;
-  const tick = setInterval(async () => {
+  let seq = 0;
+  let attempt = 0;
+  let pendingReconnect: ReturnType<typeof setTimeout> | null = null;
+
+  const heartbeat = setInterval(() => {
+    void pushMeta();
+  }, interval);
+  unrefMaybe(heartbeat);
+
+  function teardown(): void {
+    joined = false;
+    if (currentChannel) {
+      try {
+        currentChannel.leave();
+      } catch {
+        // ignore — channel may already be torn down
+      }
+      currentChannel = null;
+    }
+    if (currentSocket) {
+      try {
+        currentSocket.disconnect();
+      } catch {
+        // ignore
+      }
+      currentSocket = null;
+    }
+  }
+
+  function scheduleReconnect(reason: string): void {
+    if (stopped || pendingReconnect) return;
+    const delay = withJitter(scheduleAt(schedule, attempt), jitter);
+    log.warn(`${TAG} reconnect in ${delay}ms (${reason}, attempt ${attempt + 1})`);
+    attempt += 1;
+    pendingReconnect = setTimeout(() => {
+      pendingReconnect = null;
+      connect();
+    }, delay);
+    unrefMaybe(pendingReconnect);
+  }
+
+  function connect(): void {
     if (stopped) return;
+    teardown();
+
+    const socket = make(socketUrl, {
+      params: { token: cfg.authToken, brain_id: cfg.brainId },
+      reconnectAfterMs: () => PHOENIX_NEVER_RECONNECT_MS,
+    });
+    currentSocket = socket;
+
+    socket.onOpen(() => {
+      // Stale callback — a previous, replaced socket firing late.
+      if (socket !== currentSocket) return;
+      log.log(`${TAG} socket open`);
+    });
+
+    socket.onError((err: unknown) => {
+      if (socket !== currentSocket) return;
+      log.warn(`${TAG} socket error: ${stringify(err)}`);
+      joined = false;
+      scheduleReconnect("socket error");
+    });
+
+    socket.onClose(() => {
+      if (socket !== currentSocket) return;
+      log.warn(`${TAG} socket closed`);
+      joined = false;
+      scheduleReconnect("socket closed");
+    });
+
+    socket.connect();
+
+    const channel = socket.channel(channelTopic, {});
+    currentChannel = channel;
+
+    channel
+      .join()
+      .receive("ok", () => {
+        if (channel !== currentChannel) return;
+        joined = true;
+        attempt = 0;
+        log.log(`${TAG} joined ${channelTopic}`);
+        // Push immediately so presence + DB pick up the new state
+        // without waiting up to `interval` ms for the next tick.
+        void pushMeta();
+      })
+      .receive("error", (err: unknown) => {
+        if (channel !== currentChannel) return;
+        log.warn(`${TAG} join failed: ${stringify(err)}`);
+        scheduleReconnect("join error");
+      })
+      .receive("timeout", () => {
+        if (channel !== currentChannel) return;
+        log.warn(`${TAG} join timed out`);
+        scheduleReconnect("join timeout");
+      });
+  }
+
+  async function pushMeta(): Promise<void> {
+    if (stopped || !joined || !currentChannel) return;
     seq += 1;
     const sentAt = Date.now();
     let gatewayOk = false;
@@ -105,37 +220,27 @@ export function startLink(cfg: LinkConfig): Link {
     } catch (err) {
       log.warn(`${TAG} health probe threw: ${stringify(err)}`);
     }
-
-    channel.push("update_meta", {
+    if (stopped || !joined || !currentChannel) return;
+    currentChannel.push("update_meta", {
       seq,
       client_sent_at_ms: sentAt,
       last_agent_tick_at: new Date(sentAt).toISOString(),
       gateway_ok: gatewayOk,
     });
-  }, interval);
-
-  // Allow Node/Bun process to exit even if the timer hasn't fired
-  // recently. This matters in tests; in the real plugin the gateway
-  // owns the lifetime regardless.
-  if (typeof tick === "object" && "unref" in tick && typeof tick.unref === "function") {
-    tick.unref();
   }
+
+  connect();
 
   return {
     stop() {
       if (stopped) return;
       stopped = true;
-      clearInterval(tick);
-      try {
-        channel.leave();
-      } catch {
-        // ignore
+      if (pendingReconnect) {
+        clearTimeout(pendingReconnect);
+        pendingReconnect = null;
       }
-      try {
-        socket.disconnect();
-      } catch {
-        // ignore
-      }
+      clearInterval(heartbeat);
+      teardown();
     },
   };
 }
@@ -144,16 +249,18 @@ function stripTrailingSlash(url: string): string {
   return url.endsWith("/") ? url.slice(0, -1) : url;
 }
 
-function backoffMs(tries: number): number {
-  // 1-indexed tries; clamp to BASE_BACKOFFS_MS length.
-  const idx = Math.max(0, Math.min(BASE_BACKOFFS_MS.length - 1, tries - 1));
-  return BASE_BACKOFFS_MS[idx];
+function scheduleAt(schedule: number[], tries: number): number {
+  // 1-indexed tries; clamp to schedule length. attempt=0 (haven't
+  // tried yet) reads index 0; attempt=N reads min(N, len-1).
+  const idx = Math.max(0, Math.min(schedule.length - 1, tries));
+  return schedule[idx]!;
 }
 
 function withJitter(value: number, jitter: number): number {
+  if (jitter === 0) return Math.max(1, Math.round(value));
   const delta = value * jitter;
   const offset = Math.random() * delta * 2 - delta;
-  return Math.max(100, Math.round(value + offset));
+  return Math.max(1, Math.round(value + offset));
 }
 
 function stringify(err: unknown): string {
@@ -162,5 +269,16 @@ function stringify(err: unknown): string {
     return JSON.stringify(err);
   } catch {
     return String(err);
+  }
+}
+
+function unrefMaybe(t: unknown): void {
+  if (
+    t &&
+    typeof t === "object" &&
+    "unref" in t &&
+    typeof (t as { unref: unknown }).unref === "function"
+  ) {
+    (t as { unref: () => void }).unref();
   }
 }
