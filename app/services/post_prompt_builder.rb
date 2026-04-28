@@ -1164,7 +1164,11 @@ class PostPromptBuilder
     quoted_id = refs.find { |r| r["type"] == "quoted" }&.dig("id")
     return tweet unless quoted_id
 
-    quoted_cs = ContentSource.where("metadata->>'tweet_id' = ?", quoted_id).first
+    # Newsroom-scoped: same tweet ingested by GL and RA has two ContentSource
+    # rows post-PR-942. Without the newsroom filter we'd grab whichever Postgres
+    # returns first, mixing the other newsroom's metadata (affinity, worthiness)
+    # into this prompt.
+    quoted_cs = ContentSource.where("metadata->>'tweet_id' = ?", quoted_id).where(newsroom_id: @newsroom.id).first
     quoted_cs || tweet
   end
 

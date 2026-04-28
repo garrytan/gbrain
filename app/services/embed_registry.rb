@@ -167,8 +167,12 @@ class EmbedRegistry
           tweet_ids = entries.filter_map { |e| e[:entry][:url][/status\/(\d+)/, 1] }
           return if tweet_ids.empty?
 
-          preloaded = ContentSource.where("metadata->>'tweet_id' IN (?)", tweet_ids)
-                                    .index_by { |cs| cs.metadata&.dig("tweet_id") }
+          # Newsroom-scoped when a bundle is in scope: same tweet has separate
+          # ContentSource rows per newsroom post-PR-942, and the rendering
+          # pipeline should pick THIS newsroom's row (preserving its metadata).
+          tweet_scope = ContentSource.where("metadata->>'tweet_id' IN (?)", tweet_ids)
+          tweet_scope = tweet_scope.where(newsroom_id: bundle.newsroom_id) if bundle&.newsroom_id
+          preloaded = tweet_scope.index_by { |cs| cs.metadata&.dig("tweet_id") }
 
           # Batch-preload quoted tweet data to avoid N+1 in find_quoted_tweet_info.
           # Fetch full ContentSource objects for quoted tweets (for date, avatar, verified, media).
@@ -176,8 +180,9 @@ class EmbedRegistry
             (cs.metadata&.dig("referenced_tweets") || []).filter_map { |r| r["id"] if r["type"] == "quoted" }
           }.uniq - tweet_ids # skip IDs we already have
           quoted_sources = if quoted_ids.any?
-            ContentSource.where("metadata->>'tweet_id' IN (?)", quoted_ids)
-                         .index_by { |cs| cs.metadata&.dig("tweet_id") }
+            quoted_scope = ContentSource.where("metadata->>'tweet_id' IN (?)", quoted_ids)
+            quoted_scope = quoted_scope.where(newsroom_id: bundle.newsroom_id) if bundle&.newsroom_id
+            quoted_scope.index_by { |cs| cs.metadata&.dig("tweet_id") }
           else
             {}
           end
@@ -232,8 +237,10 @@ class EmbedRegistry
           tweet_ids = entries.filter_map { |e| e[:entry][:url][/status\/(\d+)/, 1] }
           return if tweet_ids.empty?
 
-          preloaded = ContentSource.where("metadata->>'tweet_id' IN (?)", tweet_ids)
-                                    .index_by { |cs| cs.metadata&.dig("tweet_id") }
+          # Newsroom-scoped when a bundle is in scope (see tweet_handler).
+          scope = ContentSource.where("metadata->>'tweet_id' IN (?)", tweet_ids)
+          scope = scope.where(newsroom_id: bundle.newsroom_id) if bundle&.newsroom_id
+          preloaded = scope.index_by { |cs| cs.metadata&.dig("tweet_id") }
           entries.each do |ext|
             tweet_id = ext[:entry][:url][/status\/(\d+)/, 1]
             ext[:entry][:preloaded_source] = preloaded[tweet_id]
