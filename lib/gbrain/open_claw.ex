@@ -50,29 +50,101 @@ defmodule GBrain.OpenClaw do
   @doc """
   Send a chat message to the brain's agent and return its reply.
 
+  Talks to the gateway directly over the operator-role WebSocket via
+  `OpenclawGateway.call/5`. Earlier revisions shelled out to
+  `docker exec gbrain-bN openclaw agent -m …`, which hung because
+  the openclaw CLI doesn't exit cleanly after a successful run.
+
   Stable session id keeps conversation context across calls. Caller
   is responsible for persisting via `send_message/3`; this is the
   raw "talk to the agent" primitive.
 
-  Talks to the gateway directly over the operator-role WebSocket
-  (`Brains.send_agent_message/3`). Earlier revisions shelled out to
-  `docker exec gbrain-bN openclaw agent -m …`, which hung because
-  the openclaw CLI doesn't exit cleanly after a successful run.
+  ## Options (all optional)
+
+    * `:agent` — agent id (default `"main"`).
+    * `:session_id` — gateway session key. Default `"brain-<id>"` so
+      multiple turns hit the same conversation.
+    * `:thinking` — `"off"|"minimal"|"low"|"medium"|"high"|"xhigh"`.
+      Default `"minimal"`.
+    * `:timeout_seconds` — server-side per-run timeout. Default 120.
+
+  Wire shape pinned: openclaw v3 protocol, method name `"agent"`. If
+  openclaw moves the method, change it here in one place.
   """
   @spec chat(Brain.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
   def chat(%Brain{} = brain, message, opts \\ []) when is_binary(message) do
-    forward_opts =
-      opts
-      |> Keyword.take([:agent, :session_id, :thinking, :timeout_seconds])
-      |> Keyword.put_new(:agent, Keyword.get(opts, :agent, @default_agent))
-      |> Keyword.put_new(:thinking, Keyword.get(opts, :thinking, @default_thinking))
-      |> Keyword.put_new(
-        :timeout_seconds,
-        Keyword.get(opts, :timeout_seconds, @default_timeout_seconds)
-      )
+    agent_id = Keyword.get(opts, :agent, @default_agent)
+    session_id = Keyword.get(opts, :session_id, "brain-#{brain.id}")
+    thinking = Keyword.get(opts, :thinking, @default_thinking)
+    timeout_seconds = Keyword.get(opts, :timeout_seconds, @default_timeout_seconds)
 
-    Brains.send_agent_message(brain, message, forward_opts)
+    params = %{
+      "message" => message,
+      "idempotencyKey" => new_idempotency_key(),
+      "agentId" => agent_id,
+      "sessionId" => session_id,
+      "thinking" => thinking,
+      "timeout" => timeout_seconds
+    }
+
+    final_timeout_ms = timeout_seconds * 1_000 + 30_000
+
+    with {:ok, %{endpoint_url: url}} <- Brains.endpoint(brain),
+         {:ok, token} <- Brains.auth_token(brain),
+         client = GBrain.AgentControl.client_for(brain),
+         {:ok, payload} <-
+           client.call(url, token, "agent", params,
+             scopes: ["operator.read", "operator.write"],
+             expect_final: true,
+             final_timeout_ms: final_timeout_ms
+           ) do
+      extract_agent_reply(payload)
+    end
   end
+
+  defp new_idempotency_key do
+    16 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
+  end
+
+  # The final `res` payload for the `agent` method has shape:
+  #   %{"runId" => _, "status" => "ok"|"error", "summary" => _, "result" => _}
+  # where `result` for an `ok` run is `%{"payloads" => [...], "meta" => _}`,
+  # and each payload is the *outbound-projected* shape
+  # `%{"text" => "...", "mediaUrl" => "..." | nil}` — flatter than the
+  # anthropic content-block form stored in the gateway's session JSONL.
+  defp extract_agent_reply(%{"status" => "ok", "result" => %{"payloads" => payloads}})
+       when is_list(payloads) do
+    text =
+      payloads
+      |> Enum.map(&payload_text/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("\n")
+      |> String.trim()
+
+    case text do
+      "" -> {:error, :empty_reply}
+      _ -> {:ok, text}
+    end
+  end
+
+  defp extract_agent_reply(%{"status" => "error", "summary" => summary}),
+    do: {:error, {:agent_error, summary}}
+
+  defp extract_agent_reply(other), do: {:error, {:unexpected_agent_payload, other}}
+
+  defp payload_text(%{"text" => text}) when is_binary(text), do: text
+
+  # Anthropic-style content blocks — present in some non-outbound payload
+  # shapes; harmless to also support so we don't crash on a future shape
+  # tweak.
+  defp payload_text(%{"content" => content}) when is_list(content) do
+    content
+    |> Enum.filter(&(is_map(&1) and Map.get(&1, "type") == "text"))
+    |> Enum.map_join("\n", &Map.get(&1, "text", ""))
+  end
+
+  defp payload_text(%{"content" => content}) when is_binary(content), do: content
+  defp payload_text(_), do: ""
 
   # ── Multi-player chat persistence ───────────────────────────────
 

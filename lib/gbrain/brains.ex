@@ -162,16 +162,11 @@ defmodule GBrain.Brains do
              labels: labels
            ),
          _ <- log(brain, "Machine started (#{machine_external_id})"),
-         {:ok, machine} <- store_external_id(machine, machine_external_id),
-         {:ok, machine} <- store_endpoint_url(machine, endpoint),
-         {:ok, machine} <- mark_status(machine, :running, %{last_healthy_at: now()}),
-         _ <- broadcast_status(brain, :running),
-         :ok <-
-           upsert_adapter_details(machine, adapter_kind, %{
-             machine_external_id: machine_external_id,
-             volume_id: volume_id,
-             endpoint: endpoint
-           }),
+         {:ok, machine} <-
+           persist_running_machine(brain, machine, adapter_kind, machine_external_id,
+             endpoint: endpoint,
+             volume_id: volume_id
+           ),
          _ <- log(brain, "Pairing mothership with agent…"),
          :ok <- GBrain.AgentControl.ensure_paired(brain) do
       log(brain, "Brain is running")
@@ -185,6 +180,30 @@ defmodule GBrain.Brains do
 
       other ->
         other
+    end
+  end
+
+  # Both provision/1 and recreate_machine/1 land here once the adapter
+  # has handed back the new machine's external id + endpoint. Persist
+  # the columns, mark :running, broadcast, and upsert the adapter-
+  # specific detail row. The caller is responsible for the surrounding
+  # status transitions (`:provisioning` → here, or `:upgrading` → here)
+  # and the final pairing step (which has different logging context).
+  defp persist_running_machine(brain, machine, adapter_kind, external_id, opts) do
+    endpoint = Keyword.fetch!(opts, :endpoint)
+    volume_id = Keyword.fetch!(opts, :volume_id)
+
+    with {:ok, machine} <- store_external_id(machine, external_id),
+         {:ok, machine} <- store_endpoint_url(machine, endpoint),
+         {:ok, machine} <- mark_status(machine, :running, %{last_healthy_at: now()}),
+         _ <- broadcast_status(brain, :running),
+         :ok <-
+           upsert_adapter_details(machine, adapter_kind, %{
+             machine_external_id: external_id,
+             volume_id: volume_id,
+             endpoint: endpoint
+           }) do
+      {:ok, machine}
     end
   end
 
@@ -268,11 +287,37 @@ defmodule GBrain.Brains do
       nil ->
         {:error, :no_machine}
 
-      %Machine{status: status} when status not in [:running, :degraded, :stopped, :upgrading] ->
+      %Machine{status: :upgrading} ->
+        # Refusing :upgrading at the gate is what makes this safe under
+        # concurrency — `claim_upgrade/1` flips status atomically so the
+        # second racer sees :upgrading here and bails.
+        {:error, :concurrent_upgrade}
+
+      %Machine{status: status} when status not in [:running, :degraded, :stopped] ->
         {:error, {:bad_status, status}}
 
       %Machine{} = machine ->
-        do_recreate(brain, Repo.preload(machine, :fly_detail))
+        case claim_upgrade(machine) do
+          {:ok, machine} ->
+            do_recreate(brain, Repo.preload(machine, :fly_detail))
+
+          {:error, :concurrent_upgrade} = err ->
+            err
+        end
+    end
+  end
+
+  # Atomically transition `machine.status` to `:upgrading`, refusing if
+  # something else already moved the row out from under us. Postgres
+  # `UPDATE ... WHERE status = ?` is the compare-and-swap: the second
+  # caller's update matches zero rows because the first caller already
+  # changed status. No row-level lock needed; CAS handles the race.
+  defp claim_upgrade(%Machine{id: id, status: from_status}) do
+    q = from(m in Machine, where: m.id == ^id and m.status == ^from_status)
+
+    case Repo.update_all(q, set: [status: :upgrading, updated_at: DateTime.utc_now()]) do
+      {1, _} -> {:ok, Repo.get!(Machine, id)}
+      {0, _} -> {:error, :concurrent_upgrade}
     end
   end
 
@@ -300,23 +345,20 @@ defmodule GBrain.Brains do
       "[upgrade] starting container on current image (volume #{volume_id || "—"} preserved)…"
     )
 
-    with {:ok, machine} <- mark_status(machine, :upgrading),
-         _ <- broadcast_status(brain, :upgrading),
-         {:ok, %{id: new_external_id, endpoint: endpoint}} <-
+    # Status is already :upgrading — claim_upgrade/1 set it atomically
+    # before we got here. Just announce it on the topic and proceed.
+    _ = broadcast_status(brain, :upgrading)
+
+    with {:ok, %{id: new_external_id, endpoint: endpoint}} <-
            adapter.create_machine(name,
              env: build_env(brain, auth_token),
              labels: labels
            ),
-         {:ok, machine} <- store_external_id(machine, new_external_id),
-         {:ok, machine} <- store_endpoint_url(machine, endpoint),
-         {:ok, machine} <- mark_status(machine, :running, %{last_healthy_at: now()}),
-         _ <- broadcast_status(brain, :running),
-         :ok <-
-           upsert_adapter_details(machine, machine.adapter, %{
-             machine_external_id: new_external_id,
-             volume_id: volume_id,
-             endpoint: endpoint
-           }),
+         {:ok, machine} <-
+           persist_running_machine(brain, machine, machine.adapter, new_external_id,
+             endpoint: endpoint,
+             volume_id: volume_id
+           ),
          _ <- log(brain, "[upgrade] re-establishing mothership pairing…"),
          :ok <- GBrain.AgentControl.ensure_paired(brain) do
       log(brain, "[upgrade] running on current image")
@@ -522,8 +564,8 @@ defmodule GBrain.Brains do
   """
   @spec list_skills(Brain.t()) :: {:ok, map()} | {:error, term()}
   def list_skills(%Brain{} = brain) do
-    with {:ok, %Machine{endpoint_url: url}} when is_binary(url) <- fetch_endpoint(brain),
-         {:ok, token} <- fetch_auth_token(brain),
+    with {:ok, %Machine{endpoint_url: url}} when is_binary(url) <- endpoint(brain),
+         {:ok, token} <- auth_token(brain),
          client = GBrain.AgentControl.client_for(brain),
          {:ok, payload} <- client.call(url, token, "skills.status", %{}) do
       {:ok, payload}
@@ -531,112 +573,15 @@ defmodule GBrain.Brains do
   end
 
   @doc """
-  Send a single chat-style turn to the brain's agent over the gateway
-  WebSocket and return the assistant's reply text.
+  The current machine row for a brain, ready for an agent RPC call —
+  i.e. provisioned and carrying an `endpoint_url`. Returns
+  `{:error, :no_machine}` or `{:error, :no_endpoint_url}` otherwise.
 
-  Bypasses the openclaw CLI entirely — the CLI has a known bug where
-  `openclaw agent -m …` writes its reply to stdout but does not exit,
-  hanging any caller doing `docker exec`. This path uses the same
-  JSONRPC `agent` method the CLI calls into, but talks to the gateway
-  directly over the operator-role WS.
-
-  ## Options (all optional)
-
-    * `:agent` — agent id (default `"main"`).
-    * `:session_id` — gateway session key. Default `"brain-<id>"` so
-      multiple turns hit the same conversation.
-    * `:thinking` — `"off"|"minimal"|"low"|"medium"|"high"|"xhigh"`.
-      Default `"minimal"`.
-    * `:timeout_seconds` — server-side per-run timeout. Default 120.
-
-  ## Errors
-
-  Returns `{:error, {:rpc_error, %{...}}}` when the gateway reports a
-  protocol-level failure, `{:error, :final_response_timeout}` if the
-  agent run exceeds the WS final-response window, `{:error,
-  {:agent_error, summary}}` when the run itself failed inside the
-  brain. See `OpenclawGateway` for the full set.
-
-  Wire shape pinned: openclaw v3 protocol, method name `"agent"`. If
-  openclaw moves the method, change it here in one place.
+  Public so per-agent modules (e.g. `GBrain.OpenClaw`) can resolve the
+  brain's endpoint without re-implementing the lookup.
   """
-  @spec send_agent_message(Brain.t(), String.t(), keyword()) ::
-          {:ok, String.t()} | {:error, term()}
-  def send_agent_message(%Brain{} = brain, message, opts \\ []) when is_binary(message) do
-    agent_id = Keyword.get(opts, :agent, "main")
-    session_id = Keyword.get(opts, :session_id, "brain-#{brain.id}")
-    thinking = Keyword.get(opts, :thinking, "minimal")
-    timeout_seconds = Keyword.get(opts, :timeout_seconds, 120)
-
-    params = %{
-      "message" => message,
-      "idempotencyKey" => new_idempotency_key(),
-      "agentId" => agent_id,
-      "sessionId" => session_id,
-      "thinking" => thinking,
-      "timeout" => timeout_seconds
-    }
-
-    final_timeout_ms = timeout_seconds * 1_000 + 30_000
-
-    with {:ok, %Machine{endpoint_url: url}} when is_binary(url) <- fetch_endpoint(brain),
-         {:ok, token} <- fetch_auth_token(brain),
-         client = GBrain.AgentControl.client_for(brain),
-         {:ok, payload} <-
-           client.call(url, token, "agent", params,
-             scopes: ["operator.read", "operator.write"],
-             expect_final: true,
-             final_timeout_ms: final_timeout_ms
-           ) do
-      extract_agent_reply(payload)
-    end
-  end
-
-  defp new_idempotency_key do
-    16 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
-  end
-
-  # The final `res` payload for the `agent` method has shape:
-  #   %{"runId" => _, "status" => "ok"|"error", "summary" => _, "result" => _}
-  # where `result` for an `ok` run is `%{"payloads" => [...], "meta" => _}`,
-  # and each payload is the *outbound-projected* shape
-  # `%{"text" => "...", "mediaUrl" => "..." | nil}` — flatter than the
-  # anthropic content-block form stored in the gateway's session JSONL.
-  defp extract_agent_reply(%{"status" => "ok", "result" => %{"payloads" => payloads}})
-       when is_list(payloads) do
-    text =
-      payloads
-      |> Enum.map(&payload_text/1)
-      |> Enum.reject(&(&1 == ""))
-      |> Enum.join("\n")
-      |> String.trim()
-
-    case text do
-      "" -> {:error, :empty_reply}
-      _ -> {:ok, text}
-    end
-  end
-
-  defp extract_agent_reply(%{"status" => "error", "summary" => summary}),
-    do: {:error, {:agent_error, summary}}
-
-  defp extract_agent_reply(other), do: {:error, {:unexpected_agent_payload, other}}
-
-  defp payload_text(%{"text" => text}) when is_binary(text), do: text
-
-  # Anthropic-style content blocks — present in some non-outbound payload
-  # shapes; harmless to also support so we don't crash on a future shape
-  # tweak.
-  defp payload_text(%{"content" => content}) when is_list(content) do
-    content
-    |> Enum.filter(&(is_map(&1) and Map.get(&1, "type") == "text"))
-    |> Enum.map_join("\n", &Map.get(&1, "text", ""))
-  end
-
-  defp payload_text(%{"content" => content}) when is_binary(content), do: content
-  defp payload_text(_), do: ""
-
-  defp fetch_endpoint(%Brain{} = brain) do
+  @spec endpoint(Brain.t()) :: {:ok, Machine.t()} | {:error, term()}
+  def endpoint(%Brain{} = brain) do
     case current_machine(brain) do
       nil -> {:error, :no_machine}
       %Machine{endpoint_url: nil} -> {:error, :no_endpoint_url}
@@ -644,7 +589,15 @@ defmodule GBrain.Brains do
     end
   end
 
-  defp fetch_auth_token(%Brain{} = brain) do
+  @doc """
+  The auth token a brain uses to talk to its agent's gateway. Returns
+  `{:error, :no_credentials}` if the brain has no agent credentials
+  yet (provision in flight).
+
+  Public so per-agent modules can authenticate WS calls.
+  """
+  @spec auth_token(Brain.t()) :: {:ok, String.t()} | {:error, :no_credentials}
+  def auth_token(%Brain{} = brain) do
     case GBrain.AgentControl.credentials_for(brain) do
       nil -> {:error, :no_credentials}
       %{auth_token: token} -> {:ok, token}

@@ -250,6 +250,22 @@ defmodule GBrain.BrainsTest do
       end)
     end
 
+    test "refuses a second concurrent recreate while one is in flight", %{agent: agent} do
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, _} = Brains.provision(brain)
+
+        # Hand-flip the row to :upgrading so we can simulate the in-flight
+        # state without racing the test against a live recreate. This is
+        # exactly the row state a concurrent caller would see.
+        machine = Brains.current_machine(brain)
+        Ecto.Changeset.change(machine, status: :upgrading) |> GBrain.Repo.update!()
+
+        assert {:error, :concurrent_upgrade} = Brains.recreate_machine(brain)
+      end)
+    end
+
     test "returns {:error, :no_machine} when brain has never been provisioned", %{agent: agent} do
       brain = brain_fixture(org_fixture())
 
