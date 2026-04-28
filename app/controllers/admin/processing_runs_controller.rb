@@ -1,7 +1,12 @@
 class Admin::ProcessingRunsController < Admin::BaseController
   # GL-scoped during the per-newsroom transition. Pipeline state surfaced here
   # comes from XPostIngestion's GL row; per-newsroom UI is V2 work.
-  permit roles: [:admin]
+  #
+  # No permit declaration on purpose — Authorizable's default-deny treats this
+  # as super-admin-only. The retry / retry_all_failed actions hardcode
+  # `newsroom = Newsroom.default` and would otherwise let an RA newsroom admin
+  # mutate GL pipeline state from the RA hostname. Only super-admins
+  # (current_user.admin?) operate these views.
 
   def index
     runs = ProcessingRun.includes(:user, :post, :content_bundle, x_post: :post)

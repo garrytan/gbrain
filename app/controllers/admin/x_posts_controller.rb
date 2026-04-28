@@ -2,7 +2,13 @@ class Admin::XPostsController < Admin::BaseController
   # Admin is GL-only during the per-newsroom transition. We render each
   # XPost's GL ingestion row's pipeline state, not the legacy XPost
   # processing_step columns (which ProcessJob no longer writes to).
-  permit roles: [:admin]
+  #
+  # No permit declaration on purpose — Authorizable's default-deny treats this
+  # as super-admin-only. A non-super-admin reaching this controller via the RA
+  # hostname could otherwise read AND mutate GL pipeline data (retry, retry_all)
+  # because @admin_newsroom is hardcoded to Newsroom.default. Per-newsroom
+  # admin UI is V2 work; until then, only super-admins (current_user.admin?)
+  # may operate these views.
   before_action :set_admin_newsroom
 
   def index
