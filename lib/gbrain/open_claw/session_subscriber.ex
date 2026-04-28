@@ -157,7 +157,12 @@ defmodule GBrain.OpenClaw.SessionSubscriber do
   # return an FK error which we log; the lifecycle hook will stop us
   # shortly via :destroyed → terminate/1.
   def handle_info({:gateway_event, frame}, %{brain: brain} = state) do
-    run_id = state.run_id || extract_run_id(frame)
+    # Frame's runId always wins. State.run_id is *only* a fallback for
+    # frames that don't carry one — that way a new run starting (R2)
+    # cleanly takes over from the previous one (R1) instead of every
+    # event after R1 forever being attributed to R1.
+    frame_run_id = extract_run_id(frame)
+    run_id = frame_run_id || state.run_id
 
     Enum.each(EventTranslator.translate(frame, run_id), fn event ->
       case Brains.record_agent_event(brain, event) do
@@ -171,9 +176,7 @@ defmodule GBrain.OpenClaw.SessionSubscriber do
       end
     end)
 
-    # Track the latest run_id we've seen so future events without one
-    # still group correctly.
-    {:noreply, %{state | run_id: run_id || state.run_id}}
+    {:noreply, %{state | run_id: run_id}}
   end
 
   # Subscription told us the WS closed cleanly. Reconnect with backoff.

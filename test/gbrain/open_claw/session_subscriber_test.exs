@@ -56,6 +56,31 @@ defmodule GBrain.OpenClaw.SessionSubscriberTest do
       :ok = SessionSubscriber.terminate(brain)
     end
 
+    test "events from a new run override the carry-over from a previous run" do
+      # Regression: state.run_id used to be sticky once set. A new run's
+      # events would all be attributed to the FIRST run we ever saw.
+      brain = brain_fixture(org_fixture())
+      :ok = Brains.subscribe(brain)
+      {:ok, pid} = SessionSubscriber.ensure(brain)
+
+      send(pid, {:gateway_event, tool_frame("R1", "fetch", %{"url" => "https://a.example"})})
+      assert_receive {:brain_event, :message, %Message{run_id: "R1"}}, 500
+
+      # Mid-run event without a runId — should carry over from R1.
+      send(pid, {:gateway_event, tool_frame(nil, "fetch", %{"url" => "https://b.example"})})
+      assert_receive {:brain_event, :message, %Message{run_id: "R1"}}, 500
+
+      # New run starts. Event MUST be attributed to R2, not R1.
+      send(pid, {:gateway_event, tool_frame("R2", "fetch", %{"url" => "https://c.example"})})
+      assert_receive {:brain_event, :message, %Message{run_id: "R2"}}, 500
+
+      # Subsequent nil-runId event now carries over from R2, not R1.
+      send(pid, {:gateway_event, tool_frame(nil, "fetch", %{"url" => "https://d.example"})})
+      assert_receive {:brain_event, :message, %Message{run_id: "R2"}}, 500
+
+      :ok = SessionSubscriber.terminate(brain)
+    end
+
     test "an unknown event kind is recorded as :other so the activity feed still ticks" do
       brain = brain_fixture(org_fixture())
       :ok = Brains.subscribe(brain)
@@ -118,6 +143,14 @@ defmodule GBrain.OpenClaw.SessionSubscriberTest do
       assert :ok = Brains.broadcast_status(brain, :pending)
       assert Registry.lookup(GBrain.OpenClaw.SubscriberRegistry, brain.id) == []
     end
+  end
+
+  defp tool_frame(run_id, tool, args) do
+    payload =
+      %{"tool" => tool, "args" => args}
+      |> then(fn p -> if run_id, do: Map.put(p, "runId", run_id), else: p end)
+
+    %{"type" => "event", "event" => "session.tool", "payload" => payload}
   end
 
   describe "AgentEvent struct (sanity)" do
