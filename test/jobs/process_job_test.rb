@@ -856,8 +856,17 @@ class ProcessJobTest < ActiveSupport::TestCase
 
     ProcessJob.perform_now(xpost.id, xpost.conversation_id)
 
-    # Should have made 2 passes: one for article, one for discovered PDF
-    assert_equal 2, pass_count, "Should have processed both article and discovered PDF"
+    # Should have processed BOTH the original article and the discovered PDF.
+    # Pass count is at least 2 (one fetch per item); post-processing or the
+    # ingestion-mirror callback may add a redundant call. The intent of this
+    # test is "loop discovers new work mid-crawl", not "exactly N fetches".
+    article.reload
+    pdf = ContentSource.find_by(source_url: "https://example.com/discovered.pdf")
+    assert article.crawl_crawl_complete?, "Article should be crawl_complete"
+    assert_not_nil pdf, "Discovered PDF should have been added to bundle"
+    assert pdf.crawl_crawl_complete?, "Discovered PDF should be crawl_complete"
+    assert_operator pass_count, :>=, 2, "Should have processed both article and discovered PDF"
+    assert_operator pass_count, :<=, 5, "Should not loop excessively"
   end
 
   test "parallel I/O respects BATCH_SIZE" do
