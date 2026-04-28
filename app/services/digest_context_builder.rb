@@ -182,10 +182,12 @@ class DigestContextBuilder
     return {} unless has_interest_signals?
 
     # Digest is GL-only by product design (Root Access has no email features).
-    # Scope to the default newsroom so a future RA email build cannot leak GL
-    # blog posts into RA digests (or vice versa) without an explicit decision.
+    # Pass newsroom: explicitly so the channel-expansion step inside
+    # ContentRelevanceService also stays in-newsroom (without it, GL interests
+    # could match RA-named channels).
     results = ContentRelevanceService.for_user(@user, limit: 20,
-      source_scope: ContentSource.where(source_type: "blog_post", newsroom: Newsroom.default))
+      source_scope: ContentSource.where(source_type: "blog_post", newsroom: Newsroom.default),
+      newsroom: Newsroom.default)
 
     scores = {}
     results.each_with_index do |chunk, rank|

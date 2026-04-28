@@ -45,21 +45,25 @@ class ContentRelevanceService
   RECENCY_BOOST = 0.001
   PER_INTEREST_LIMIT = 20
 
-  def self.search(interests:, limit: 10, source_scope: nil)
-    new(source_scope: source_scope).search(interests, limit: limit)
+  def self.search(interests:, limit: 10, source_scope: nil, newsroom: nil)
+    new(source_scope: source_scope, newsroom: newsroom).search(interests, limit: limit)
   end
 
   # Derive interests from user's profile, channel preferences, and memories.
   # Returns empty array if user has no signal data.
-  def self.for_user(user, limit: 10, source_scope: nil)
+  def self.for_user(user, limit: 10, source_scope: nil, newsroom: nil)
     interests = derive_user_interests(user)
     return [] if interests.empty?
 
-    search(interests: interests, limit: limit, source_scope: source_scope)
+    search(interests: interests, limit: limit, source_scope: source_scope, newsroom: newsroom)
   end
 
-  def initialize(source_scope: nil)
+  # newsroom: scopes the channel-expansion lookup AND the chunk searches by
+  # newsroom. The digest pipeline passes Newsroom.default explicitly; the rake
+  # task passes whatever the operator wants. nil = global (back-compat).
+  def initialize(source_scope: nil, newsroom: nil)
     @source_scope = source_scope
+    @newsroom = newsroom
   end
 
   def search(interests, limit: 10)
@@ -78,20 +82,24 @@ class ContentRelevanceService
     seed_source_ids = Set.new
 
     paired.each do |interest, emb|
-      # Primary vector search (global or scoped)
-      primary_results = ContentChunk.search(embedding: emb, limit: PER_INTEREST_LIMIT, source_scope: @source_scope)
+      # Primary vector search (global or scoped). Newsroom kwarg is forwarded
+      # only when the caller asked for newsroom isolation — otherwise the
+      # search stays global to preserve existing rake-task behavior.
+      primary_results = chunk_search(embedding: emb, source_scope: @source_scope)
       if primary_results.any?
         all_ranked_lists << primary_results.to_a
         primary_results.each { |c| seed_source_ids << c.content_source_id }
       end
 
-      # Channel expansion — find content in the same topic channel
-      channel = Channel.find_for_issue(interest, embedding: emb)
+      # Channel expansion — find content in the same topic channel.
+      # find_for_issue is newsroom-scoped so RA digest interests don't match
+      # GL channels (and vice versa).
+      channel = Channel.find_for_issue(interest, embedding: emb, newsroom: @newsroom)
       if channel
         channel_scope = channel_content_scope(channel)
         # Intersect with source_scope if provided
         channel_scope = channel_scope.where(id: @source_scope.select(:id)) if @source_scope
-        channel_results = ContentChunk.search(embedding: emb, limit: PER_INTEREST_LIMIT, source_scope: channel_scope)
+        channel_results = chunk_search(embedding: emb, source_scope: channel_scope)
         if channel_results.any?
           all_ranked_lists << channel_results.to_a
           channel_results.each { |c| seed_source_ids << c.content_source_id }
@@ -106,7 +114,7 @@ class ContentRelevanceService
       bundle_scope = bundle_scope.where(id: @source_scope.select(:id)) if @source_scope
 
       paired.each do |_, emb|
-        bundle_results = ContentChunk.search(embedding: emb, limit: PER_INTEREST_LIMIT, source_scope: bundle_scope)
+        bundle_results = chunk_search(embedding: emb, source_scope: bundle_scope)
         all_ranked_lists << bundle_results.to_a if bundle_results.any?
       end
     end
@@ -148,6 +156,17 @@ class ContentRelevanceService
   end
 
   private
+
+  # Centralized chunk-search helper. Forwards `newsroom:` only when set so
+  # legacy callers (rake task with no newsroom) keep their global behavior.
+  # scope_to_newsroom raises on nil, so guard the kwarg here.
+  def chunk_search(embedding:, source_scope:)
+    if @newsroom
+      ContentChunk.search(embedding: embedding, limit: PER_INTEREST_LIMIT, source_scope: source_scope, newsroom: @newsroom)
+    else
+      ContentChunk.search(embedding: embedding, limit: PER_INTEREST_LIMIT, source_scope: source_scope)
+    end
+  end
 
   def rrf_merge(ranked_lists)
     self.class.rrf_merge(ranked_lists)

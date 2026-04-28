@@ -100,8 +100,11 @@ module ChatTools
     private
 
     # Semantic fallback: search via RAG vector similarity, map chunks back to articles.
+    # newsroom: is passed explicitly (in addition to the pre-filtered scope) so a
+    # future refactor that unsets the scope can't open the search up to other
+    # newsrooms' corpus.
     def semantic_article_search(topic, scope, limit)
-      chunks = ContentChunk.search(topic, limit: limit, source_scope: scope)
+      chunks = ContentChunk.search(topic, limit: limit, source_scope: scope, newsroom: newsroom)
       return [] if chunks.empty?
 
       source_ids = chunks.map(&:content_source_id).uniq

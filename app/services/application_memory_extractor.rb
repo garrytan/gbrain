@@ -154,14 +154,19 @@ class ApplicationMemoryExtractor
   # Channel linking follows SaveMemoryTool#find_channel_for_memory pattern:
   # 1. Try explicit channel_name from LLM
   # 2. For issue/politician categories, try to find channel from content
+  # Membership applications are GL-only by product domain (Garry's List is the
+  # 501(c)(4) civic engagement platform; Root Access has no application flow).
+  # Pin channel resolution to the default newsroom so an RA-named topic can't
+  # accidentally pick up a same-name GL channel — and vice versa if RA ever
+  # adds applications.
   def find_channel(channel_name, category, content)
     if channel_name.present?
-      channel = Channel.find_for_issue(channel_name)
+      channel = Channel.find_for_issue(channel_name, newsroom: Newsroom.default)
       return channel if channel
     end
 
     if %w[issue politician].include?(category)
-      return Channel.find_for_issue(content)
+      return Channel.find_for_issue(content, newsroom: Newsroom.default)
     end
 
     nil

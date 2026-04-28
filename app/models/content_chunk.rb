@@ -309,10 +309,19 @@ class ContentChunk < ApplicationRecord
   # Intersect (or initialize) source_scope with a per-newsroom filter so RAG
   # consumers can express "search this newsroom only" without rebuilding scopes.
   # writing_sample sources are user-scoped (newsroom_id NULL by design) — they
-  # are intentionally excluded by `where(newsroom: ...)`.
+  # are intentionally excluded by the newsroom_id filter.
+  #
+  # Accepts a Newsroom instance or an integer/string id so callers don't need
+  # to reach for `.id` everywhere (SearchService stores @newsroom_id directly).
+  # Raises if newsroom is nil — callers should either pass a real newsroom or
+  # omit the kwarg entirely. A nil newsroom would translate to
+  # `where(newsroom_id: nil)`, which silently matches writing_sample rows
+  # only — a confusing failure mode this guard prevents.
   def self.scope_to_newsroom(source_scope, newsroom)
+    raise ArgumentError, "scope_to_newsroom called with nil newsroom — pass a Newsroom instance or omit the kwarg entirely" if newsroom.nil?
     base = source_scope || ContentSource.all
-    base.where(newsroom: newsroom)
+    newsroom_id = newsroom.is_a?(Newsroom) ? newsroom.id : newsroom
+    base.where(newsroom_id: newsroom_id)
   end
 
   # ─────────────────────────────────────────────────────────

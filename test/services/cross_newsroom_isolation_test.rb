@@ -213,4 +213,90 @@ class CrossNewsroomIsolationTest < ActiveSupport::TestCase
     assert_includes candidate_ids, gl_candidate.id
     refute_includes candidate_ids, ra_candidate.id, "promotion evaluator leaked RA bundle into GL evaluation"
   end
+
+  # ─── Channel.find_for_issue scoping (chat tools + memory extractor) ───
+
+  test "Channel.find_for_issue scopes lookups by newsroom" do
+    gl_channel = Channel.create!(
+      name: "x-newsroom-housing-gl-#{SecureRandom.hex(2)}",
+      display_name: "Housing",
+      channel_type: :issue,
+      newsroom: @gl,
+      kind: :public_channel
+    )
+    ra_channel = Channel.create!(
+      name: "x-newsroom-housing-ra-#{SecureRandom.hex(2)}",
+      display_name: "Housing",
+      channel_type: :issue,
+      newsroom: @ra,
+      kind: :public_channel
+    )
+
+    # Display-name match must be newsroom-scoped — both channels share "Housing"
+    found_gl = Channel.find_for_issue("Housing", newsroom: @gl)
+    found_ra = Channel.find_for_issue("Housing", newsroom: @ra)
+
+    assert_equal gl_channel, found_gl
+    assert_equal ra_channel, found_ra
+
+    # Without newsroom: kwarg, behavior is global (back-compat).
+    found_global = Channel.find_for_issue("Housing")
+    assert [gl_channel, ra_channel].include?(found_global), "global lookup should still work"
+  ensure
+    gl_channel&.destroy
+    ra_channel&.destroy
+  end
+
+  test "ChatTools::SaveMemoryTool scopes channel lookup by newsroom" do
+    captured = {}
+    Channel.stubs(:find_for_issue).with do |name, **opts|
+      captured[:name] = name
+      captured[:newsroom] = opts[:newsroom]
+      true
+    end.returns(nil)
+
+    tool = ChatTools::SaveMemoryTool.new(user: users(:garry_tan), newsroom: @ra)
+    tool.send(:find_channel_for_memory, { "channel_name" => "Housing" })
+
+    assert_equal "Housing", captured[:name]
+    assert_equal @ra, captured[:newsroom], "SaveMemoryTool must pass its newsroom into Channel.find_for_issue"
+  end
+
+  test "ChatTools::UpdateProfileTool scopes channel lookup by newsroom" do
+    captured = {}
+    Channel.stubs(:find_for_issue).with do |name, **opts|
+      captured[:name] = name
+      captured[:newsroom] = opts[:newsroom]
+      true
+    end.returns(nil)
+
+    tool = ChatTools::UpdateProfileTool.new(user: users(:garry_tan), newsroom: @ra)
+    tool.send(:sync_issue_to_channel_preference, issue: "Housing", stance: "support", reasoning: "test", confidence: 1.0)
+
+    assert_equal "Housing", captured[:name]
+    assert_equal @ra, captured[:newsroom]
+  end
+
+  test "ApplicationMemoryExtractor pins channel lookup to default newsroom" do
+    captured_newsroom = nil
+    Channel.stubs(:find_for_issue).with do |_name, **opts|
+      captured_newsroom = opts[:newsroom]
+      true
+    end.returns(nil)
+
+    user = users(:garry_tan)
+    extractor = ApplicationMemoryExtractor.new(user)
+    extractor.send(:find_channel, "Housing", "issue", "housing policy")
+
+    assert_equal Newsroom.default, captured_newsroom,
+      "membership applications are GL-only by domain — channel lookup must pin to Newsroom.default"
+  end
+
+  # ─── scope_to_newsroom guard ───
+
+  test "ContentChunk.scope_to_newsroom raises on nil newsroom" do
+    assert_raises(ArgumentError) do
+      ContentChunk.scope_to_newsroom(nil, nil)
+    end
+  end
 end
