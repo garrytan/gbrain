@@ -13,53 +13,28 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Brains, Orgs}
+  alias GBrain.Brains
+  alias GBrainWeb.Workspace.BrainAccess
   import GBrainWeb.Workspace.BrainSidebar.Components
 
   @impl true
   def mount(%{"brain_id" => brain_id}, _session, socket) do
     user = socket.assigns[:current_user]
 
-    brain =
-      case Integer.parse(brain_id) do
-        {id, ""} -> Brains.get(id)
-        _ -> nil
-      end
+    case BrainAccess.authorize(user, brain_id) do
+      {:redirect, path, msg} ->
+        {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
 
-    cond do
-      is_nil(user) ->
+      {:ok, brain, _org} ->
+        brain = Brains.with_runtime(brain)
+
         {:ok,
          socket
-         |> put_flash(:error, "Sign in to view this brain.")
-         |> redirect(to: ~p"/")}
-
-      is_nil(brain) ->
-        {:ok,
-         socket
-         |> put_flash(:error, "Brain not found.")
-         |> redirect(to: ~p"/workspace")}
-
-      true ->
-        org = Orgs.get(brain.org_id)
-
-        cond do
-          is_nil(org) or not Orgs.member?(org, user) ->
-            {:ok,
-             socket
-             |> put_flash(:error, "You don't have access to that brain.")
-             |> redirect(to: ~p"/workspace")}
-
-          true ->
-            brain = Brains.with_runtime(brain)
-
-            {:ok,
-             socket
-             |> assign(:page_title, "#{brain.name} — Skills")
-             |> assign(:user, user)
-             |> assign(:brain, brain)
-             |> assign(:status, Brains.derive_status(brain))
-             |> load_skills()}
-        end
+         |> assign(:page_title, "#{brain.name} — Skills")
+         |> assign(:user, user)
+         |> assign(:brain, brain)
+         |> assign(:status, Brains.derive_status(brain))
+         |> load_skills()}
     end
   end
 

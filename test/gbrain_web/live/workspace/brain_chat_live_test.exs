@@ -1,6 +1,7 @@
 defmodule GBrainWeb.Workspace.BrainChatLiveTest do
   use GBrainWeb.ConnCase, async: true
 
+  import Ecto.Query
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
@@ -127,6 +128,43 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
                Repo.get_by(Message, brain_id: brain.id, role: :user, content: "Hello brain")
 
       assert uid == user.id
+    end
+
+    test "rate-limits chat sends per user", %{conn: conn} do
+      # Use a freshly-created user so we start with a clean rate-limit
+      # bucket — the limiter is process-global.
+      user = user_fixture(name: "Spammy")
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+      _machine = running_machine!(brain)
+
+      {:ok, view, _html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      # Burn through the budget (20 per minute).
+      for i <- 1..20 do
+        view
+        |> form("form[phx-submit=send]", chat: %{content: "msg #{i}"})
+        |> render_submit()
+      end
+
+      # 21st send should be dropped by the rate limiter — no message row
+      # gets persisted. Flash lives in the root layout, which
+      # render_submit doesn't include, so we assert on the side effect
+      # we actually care about: nothing more makes it to the DB.
+      view
+      |> form("form[phx-submit=send]", chat: %{content: "one too many"})
+      |> render_submit()
+
+      count =
+        Repo.one(
+          from(m in Message,
+            where: m.brain_id == ^brain.id and m.role == :user,
+            select: count(m.id)
+          )
+        )
+
+      assert count == 20
+      refute Repo.get_by(Message, brain_id: brain.id, content: "one too many")
     end
 
     test "renders existing messages on mount", %{conn: conn} do

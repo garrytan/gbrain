@@ -20,11 +20,19 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Brains, Orgs}
+  alias GBrain.{Brains, RateLimit}
   alias GBrain.Brains.Brain
   alias GBrain.OpenClaw.Message, as: OpenClawMessage
+  alias GBrainWeb.Workspace.BrainAccess
   import GBrainWeb.Workspace.BrainSidebar.Components
-  import GBrainWeb.BrainComponents, only: [status_kind: 1]
+  import GBrainWeb.BrainComponents, only: [status_kind: 1, status_alert_class: 1]
+
+  # Per-user chat send budget. The agent run behind every "send" calls
+  # Anthropic; an unbounded user can rack up arbitrary spend. The limit
+  # is per *user*, not per brain — a user with three brains shouldn't
+  # get 3× budget. Tuned for human pace: ~one message per 3 seconds.
+  @chat_send_limit 20
+  @chat_send_window_seconds 60
 
   @poll_ms 2_000
   @max_log_lines 500
@@ -33,58 +41,32 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   def mount(%{"brain_id" => brain_id}, _session, socket) do
     user = socket.assigns[:current_user]
 
-    brain =
-      case Integer.parse(brain_id) do
-        {id, ""} -> Brains.get(id)
-        _ -> nil
-      end
+    case BrainAccess.authorize(user, brain_id) do
+      {:redirect, path, msg} ->
+        {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
 
-    cond do
-      is_nil(user) ->
-        {:ok,
-         socket
-         |> put_flash(:error, "Sign in to view this brain.")
-         |> redirect(to: ~p"/")}
-
-      is_nil(brain) ->
-        {:ok,
-         socket
-         |> put_flash(:error, "Brain not found.")
-         |> redirect(to: ~p"/workspace")}
-
-      true ->
-        org = Orgs.get(brain.org_id)
-
-        cond do
-          is_nil(org) or not Orgs.member?(org, user) ->
-            {:ok,
-             socket
-             |> put_flash(:error, "You don't have access to that brain.")
-             |> redirect(to: ~p"/workspace")}
-
-          true ->
-            if connected?(socket) do
-              :ok = Brains.subscribe(brain)
-              :ok = subscribe_agent_presence(brain)
-              schedule_poll()
-            end
-
-            brain = Brains.with_runtime(brain)
-            messages = Brains.list_messages(brain)
-
-            {:ok,
-             socket
-             |> assign(:page_title, brain.name)
-             |> assign(:user, user)
-             |> assign(:brain, brain)
-             |> assign(:status, Brains.derive_status(brain))
-             |> assign(:agent_present?, agent_present?(brain))
-             |> assign(:provision_job, Brains.last_provision_job(brain))
-             |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
-             |> assign(:messages, messages)
-             |> assign(:awaiting_reply?, Brains.thinking?(brain))
-             |> assign(:log, [])}
+      {:ok, brain, _org} ->
+        if connected?(socket) do
+          :ok = Brains.subscribe(brain)
+          :ok = subscribe_agent_presence(brain)
+          schedule_poll()
         end
+
+        brain = Brains.with_runtime(brain)
+        messages = Brains.list_messages(brain)
+
+        {:ok,
+         socket
+         |> assign(:page_title, brain.name)
+         |> assign(:user, user)
+         |> assign(:brain, brain)
+         |> assign(:status, Brains.derive_status(brain))
+         |> assign(:agent_present?, agent_present?(brain))
+         |> assign(:provision_job, Brains.last_provision_job(brain))
+         |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
+         |> assign(:messages, messages)
+         |> assign(:awaiting_reply?, Brains.thinking?(brain))
+         |> assign(:log, [])}
     end
   end
 
@@ -192,22 +174,35 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
 
   @impl true
   def handle_event("send", %{"chat" => %{"content" => content}}, socket) do
-    case Brains.send_message(socket.assigns.brain, socket.assigns.user, content) do
-      {:ok, msg} ->
+    user = socket.assigns.user
+
+    case RateLimit.check(:chat_send, user.id, @chat_send_limit, @chat_send_window_seconds) do
+      {:error, {:rate_limited, retry_after}} ->
         {:noreply,
-         socket
-         |> update(:messages, fn msgs -> append_unique(msgs, msg) end)
-         |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
-         |> assign(:awaiting_reply?, true)}
+         put_flash(
+           socket,
+           :error,
+           "You're sending messages too fast. Try again in #{retry_after}s."
+         )}
 
-      {:error, :empty} ->
-        {:noreply, socket}
+      :ok ->
+        case Brains.send_message(socket.assigns.brain, user, content) do
+          {:ok, msg} ->
+            {:noreply,
+             socket
+             |> update(:messages, fn msgs -> append_unique(msgs, msg) end)
+             |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
+             |> assign(:awaiting_reply?, true)}
 
-      {:error, :no_machine} ->
-        {:noreply, put_flash(socket, :error, "Brain isn't running yet.")}
+          {:error, :empty} ->
+            {:noreply, socket}
 
-      {:error, _changeset} ->
-        {:noreply, put_flash(socket, :error, "Couldn't send.")}
+          {:error, :no_machine} ->
+            {:noreply, put_flash(socket, :error, "Brain isn't running yet.")}
+
+          {:error, _changeset} ->
+            {:noreply, put_flash(socket, :error, "Couldn't send.")}
+        end
     end
   end
 
@@ -543,13 +538,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
     ~H"""
     <div class="absolute inset-0 overflow-y-auto px-6 py-12">
       <div class="max-w-3xl mx-auto space-y-6">
-        <div class={[
-          "rounded-lg border p-6",
-          case @status do
-            :unreachable -> "border-error/40 bg-error/5"
-            :degraded -> "border-warning/40 bg-warning/5"
-          end
-        ]}>
+        <div class={["rounded-lg border p-6", status_alert_class(@status)]}>
           <p class="font-medium">
             <%= case @status do %>
               <% :unreachable -> %>

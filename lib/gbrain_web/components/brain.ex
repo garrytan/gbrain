@@ -68,6 +68,27 @@ defmodule GBrainWeb.BrainComponents do
   def status_label(:stopped), do: "Stopped"
   def status_label(:destroyed), do: "Destroyed"
 
+  @doc """
+  Tailwind classes for the *border + background* of an alert container
+  rendering content about a brain in this status — the "something needs
+  attention" panes (unreachable, degraded, terminal). Returned as one
+  class string ready to drop into `class={...}`.
+
+  Pages that render an alert MUST get the colors from here, not inline.
+  Otherwise: sidebar pill says one thing in error red, alert pane says
+  the same thing in warning yellow, and the user has to guess which
+  axis to trust. That's the bug class `BrainComponents` exists to
+  prevent — same module, same answer.
+  """
+  @spec status_alert_class(atom()) :: String.t()
+  def status_alert_class(:unreachable), do: "border-error/40 bg-error/5"
+  def status_alert_class(:degraded), do: "border-warning/40 bg-warning/5"
+  def status_alert_class(:stopped), do: "border-base-content/20 bg-base-content/5"
+  def status_alert_class(:destroyed), do: "border-error/40 bg-error/5"
+  # Lifecycle/building states render in the neutral "wait" pane that
+  # never raises an alert, so a class isn't needed for them. If a page
+  # decides to show a building alert in the future, add the clause here.
+
   @doc "Tailwind classes for the colored status dot."
   @spec status_dot_class(atom()) :: String.t()
   def status_dot_class(:running), do: "bg-success animate-none"
