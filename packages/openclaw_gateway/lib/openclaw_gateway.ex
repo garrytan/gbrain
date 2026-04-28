@@ -125,6 +125,68 @@ defmodule OpenclawGateway do
       when is_binary(endpoint_url) and is_binary(auth_token) and is_binary(method) do
     System.put_env("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", "1")
 
+    with {:ok, conn, stream_ref} <- open_ws(endpoint_url) do
+      try do
+        do_handshake_and_call(conn, stream_ref, auth_token, method, params, opts)
+      after
+        :gun.close(conn)
+      end
+    end
+  end
+
+  @doc """
+  Open a long-lived WS to the gateway, complete the handshake, dispatch
+  a subscribe-style method, and forward every event frame the gateway
+  broadcasts to `listener_pid` until it disconnects or someone stops it.
+
+  Use this for methods that hand back a stream of pushed events on the
+  same connection — `sessions.messages.subscribe`, `sessions.subscribe`,
+  etc. The first `res` for the request id is consumed as the
+  subscribe-ack; everything after is forwarded.
+
+  Returns `{:ok, pid}` once the subscribe-ack lands. The pid is the
+  Subscription GenServer; treat it as opaque. Stop it with
+  `unsubscribe/1` (or by exiting the listener — the GenServer is
+  monitored against listener death).
+
+  Listener receives:
+
+      {:gateway_event, frame_map}     # each {type:"event", ...} frame
+      {:gateway_closed, reason}       # subscription terminated
+
+  ## Options
+
+  Same as `call/5` plus an `:ack_timeout_ms` for the initial subscribe
+  response (default `#{@request_timeout_ms}`).
+  """
+  @spec subscribe(String.t(), String.t(), method(), params(), pid(), keyword()) ::
+          {:ok, pid()} | {:error, term()}
+  def subscribe(endpoint_url, auth_token, method, params, listener_pid, opts \\ [])
+      when is_binary(endpoint_url) and is_binary(auth_token) and is_binary(method) and
+             is_pid(listener_pid) do
+    OpenclawGateway.Subscription.start(
+      endpoint_url: endpoint_url,
+      auth_token: auth_token,
+      method: method,
+      params: params,
+      listener_pid: listener_pid,
+      opts: opts
+    )
+  end
+
+  @doc """
+  Stop a subscription started by `subscribe/6`. Idempotent.
+  Returns `:ok`.
+  """
+  @spec unsubscribe(pid()) :: :ok
+  def unsubscribe(pid) when is_pid(pid) do
+    if Process.alive?(pid), do: GenServer.stop(pid, :normal, 5_000)
+    :ok
+  end
+
+  defp open_ws(endpoint_url) do
+    System.put_env("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", "1")
+
     with {:ok, %URI{host: host, port: port, scheme: "ws"}} <- URI.new(endpoint_url),
          {:ok, host_charlist} <- {:ok, String.to_charlist(host)},
          {:ok, conn} <-
@@ -132,11 +194,7 @@ defmodule OpenclawGateway do
          {:ok, _proto} <- :gun.await_up(conn, @connect_timeout_ms),
          stream_ref = :gun.ws_upgrade(conn, "/"),
          :ok <- await_ws_upgrade(conn, stream_ref) do
-      try do
-        do_handshake_and_call(conn, stream_ref, auth_token, method, params, opts)
-      after
-        :gun.close(conn)
-      end
+      {:ok, conn, stream_ref}
     else
       {:ok, %URI{}} ->
         {:error, {:bad_endpoint_url, "expected ws:// URL with host+port: #{endpoint_url}"}}
@@ -147,9 +205,36 @@ defmodule OpenclawGateway do
     end
   end
 
+  @doc false
+  def __open_ws__(endpoint_url), do: open_ws(endpoint_url)
+
   # ── handshake + method dispatch ───────────────────────────────────
 
   defp do_handshake_and_call(conn, stream_ref, auth_token, method, params, opts) do
+    with :ok <- handshake(conn, stream_ref, auth_token, opts) do
+      method_id = next_id()
+      method_frame = build_method_frame(method_id, method, params)
+      expect_final = Keyword.get(opts, :expect_final, false)
+      final_timeout = Keyword.get(opts, :final_timeout_ms, @final_response_timeout_ms)
+
+      with :ok <- send_text(conn, stream_ref, method_frame),
+           {:ok, payload} <- await_response(conn, stream_ref, method_id) do
+        if expect_final do
+          # First res was the accepted-ack; wait for the final delivery.
+          await_final_response(conn, stream_ref, method_id, final_timeout)
+        else
+          {:ok, payload}
+        end
+      end
+    end
+  end
+
+  @doc false
+  # Shared by `call/5` and `OpenclawGateway.Subscription`. Runs the v3
+  # connect handshake on a freshly-upgraded WS: receive challenge, sign,
+  # send connect frame, wait for hello-ok. Returns `:ok` once the
+  # connection is authenticated and ready for method calls.
+  def handshake(conn, stream_ref, auth_token, opts) do
     role = Keyword.get(opts, :role, @default_role)
     scopes = Keyword.get(opts, :scopes, @default_scopes)
 
@@ -174,20 +259,47 @@ defmodule OpenclawGateway do
            ),
          :ok <- send_text(conn, stream_ref, connect_frame),
          {:ok, _hello} <- await_response(conn, stream_ref, connect_id) do
-      method_id = next_id()
-      method_frame = build_method_frame(method_id, method, params)
-      expect_final = Keyword.get(opts, :expect_final, false)
-      final_timeout = Keyword.get(opts, :final_timeout_ms, @final_response_timeout_ms)
+      :ok
+    end
+  end
 
-      with :ok <- send_text(conn, stream_ref, method_frame),
-           {:ok, payload} <- await_response(conn, stream_ref, method_id) do
-        if expect_final do
-          # First res was the accepted-ack; wait for the final delivery.
-          await_final_response(conn, stream_ref, method_id, final_timeout)
-        else
-          {:ok, payload}
+  @doc false
+  # Public for `Subscription` to call. Sends a method frame and returns
+  # the request id so the caller can correlate the response.
+  def send_method(conn, stream_ref, method, params) do
+    method_id = next_id()
+    frame = build_method_frame(method_id, method, params)
+
+    case send_text(conn, stream_ref, frame) do
+      :ok -> {:ok, method_id}
+      err -> err
+    end
+  end
+
+  @doc false
+  # Public for `Subscription`. Wait for the response to a specific id —
+  # used to consume the subscribe-ack before entering the event loop.
+  def await_method_response(conn, stream_ref, method_id, timeout_ms) do
+    receive do
+      {:gun_ws, ^conn, ^stream_ref, {:text, body}} ->
+        case Jason.decode(body) do
+          {:ok, %{"type" => "res", "id" => ^method_id, "ok" => true, "payload" => payload}} ->
+            {:ok, payload}
+
+          {:ok, %{"type" => "res", "id" => ^method_id, "ok" => false, "error" => err}} ->
+            {:error, {:rpc_error, err}}
+
+          {:ok, _other} ->
+            await_method_response(conn, stream_ref, method_id, timeout_ms)
+
+          {:error, reason} ->
+            {:error, {:bad_response_json, reason}}
         end
-      end
+
+      {:gun_ws, ^conn, ^stream_ref, {:close, code, reason}} ->
+        {:error, {:gateway_closed, code, reason}}
+    after
+      timeout_ms -> {:error, :response_timeout}
     end
   end
 
