@@ -182,8 +182,8 @@ defmodule GBrain.BrainsTest do
         assert Brains.current_machine(brain) == nil
 
         calls = GBrain.Infra.Adapters.Stub.calls(agent)
-        assert Enum.any?(calls, &match?({:destroy_machine, _}, &1))
-        assert Enum.any?(calls, &match?({:destroy_volume, _}, &1))
+        assert Enum.any?(calls, &match?({:destroy_machine, _, _}, &1))
+        assert Enum.any?(calls, &match?({:destroy_volume, _, _}, &1))
       end)
     end
   end
@@ -207,13 +207,13 @@ defmodule GBrain.BrainsTest do
           GBrain.Infra.Adapters.Stub.calls(agent)
           |> Enum.drop(calls_before)
 
-        assert Enum.any?(new_calls, &match?({:destroy_machine, _}, &1))
+        assert Enum.any?(new_calls, &match?({:destroy_machine, _, _}, &1))
         assert Enum.any?(new_calls, &match?({:create_machine, _, _}, &1))
 
         # The whole point of recreate_machine: the volume holds the brain's
         # memory (openclaw session JSONL, agent state). If we touch it we
         # silently amnesia the brain on every image upgrade.
-        refute Enum.any?(new_calls, &match?({:destroy_volume, _}, &1))
+        refute Enum.any?(new_calls, &match?({:destroy_volume, _, _}, &1))
         refute Enum.any?(new_calls, &match?({:create_volume, _, _}, &1))
       end)
     end

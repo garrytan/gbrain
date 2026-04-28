@@ -1,6 +1,6 @@
 # Plan: Fly tenant-per-app adapter
 
-**Status:** designing 2026-04-28. Replaces the one-app-many-machines model in [`docs/runbooks/fly-tenants-app-setup.md`](../runbooks/fly-tenants-app-setup.md). Cross-ref: [architecture.md → Targets](../architecture.md), [docs/openclaw-protocol.md](../openclaw-protocol.md).
+**Status:** designing 2026-04-28. Replaces the one-app-many-machines model; the new app-per-tenant setup is documented in [`docs/runbooks/fly-tenant-provisioning-setup.md`](../runbooks/fly-tenant-provisioning-setup.md). Cross-ref: [architecture.md → Targets](../architecture.md), [docs/openclaw-protocol.md](../openclaw-protocol.md).
 
 ## What we're solving
 
@@ -119,7 +119,7 @@ Allocate private Flycast on each new app. Update `endpoint.host` to `<tenant-app
 - Plus standard happy-path tests for the new lifecycle.
 
 ### M7 — Update the runbook
-`docs/runbooks/fly-tenants-app-setup.md` rewritten for app-per-tenant. The setup is now: pick a target, set its env vars, deploy. App creation happens lazily via the adapter.
+`docs/runbooks/fly-tenant-provisioning-setup.md` (renamed) covers the app-per-tenant setup. The flow is now: pick a target, set its env vars, deploy. App creation happens lazily via `Fly.ensure_app/1`.
 
 ## Open questions
 

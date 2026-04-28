@@ -38,6 +38,16 @@ defmodule GBrain.Infra.Adapters.Docker do
   # Public API
   # ---------------------------------------------------------------------
 
+  # Docker has no "app" concept — everything's a container on the
+  # host. `ensure_app`/`destroy_app` are no-ops here; they exist on
+  # the behaviour for the Fly adapter to use for per-tenant app
+  # lifecycle.
+  @impl true
+  def ensure_app(_brain_id), do: :ok
+
+  @impl true
+  def destroy_app(_brain_id), do: :ok
+
   @impl true
   def create_volume(name, opts \\ []) do
     volume = volume_name(name)
@@ -54,7 +64,7 @@ defmodule GBrain.Infra.Adapters.Docker do
   end
 
   @impl true
-  def destroy_volume(volume_id) do
+  def destroy_volume(volume_id, _opts \\ []) do
     case cmd(["volume", "rm", "-f", volume_id]) do
       {:ok, _} -> :ok
       {:error, output} -> if missing?(output), do: :ok, else: {:error, output}
@@ -97,7 +107,7 @@ defmodule GBrain.Infra.Adapters.Docker do
   end
 
   @impl true
-  def start_machine(machine_id) do
+  def start_machine(machine_id, _opts \\ []) do
     case cmd(["start", machine_id]) do
       {:ok, _} -> :ok
       err -> err
@@ -105,7 +115,7 @@ defmodule GBrain.Infra.Adapters.Docker do
   end
 
   @impl true
-  def stop_machine(machine_id) do
+  def stop_machine(machine_id, _opts \\ []) do
     case cmd(["stop", machine_id]) do
       {:ok, _} -> :ok
       err -> err
@@ -113,7 +123,7 @@ defmodule GBrain.Infra.Adapters.Docker do
   end
 
   @impl true
-  def restart_machine(machine_id) do
+  def restart_machine(machine_id, _opts \\ []) do
     case cmd(["restart", machine_id]) do
       {:ok, _} -> :ok
       err -> err
@@ -121,7 +131,7 @@ defmodule GBrain.Infra.Adapters.Docker do
   end
 
   @impl true
-  def destroy_machine(machine_id) do
+  def destroy_machine(machine_id, _opts \\ []) do
     case cmd(["rm", "-f", machine_id]) do
       {:ok, _} -> :ok
       {:error, output} -> if missing?(output), do: :ok, else: {:error, output}
@@ -129,7 +139,7 @@ defmodule GBrain.Infra.Adapters.Docker do
   end
 
   @impl true
-  def get_status(machine_id) do
+  def get_status(machine_id, _opts \\ []) do
     case cmd(["inspect", "-f", "{{.State.Status}}", machine_id]) do
       {:ok, output} ->
         {:ok, parse_status(String.trim(output))}
@@ -144,8 +154,8 @@ defmodule GBrain.Infra.Adapters.Docker do
   end
 
   @impl true
-  def exec(machine_id, cmd) when is_list(cmd) do
-    case cmd(["exec", machine_id] ++ cmd) do
+  def exec(machine_id, exec_cmd, _opts \\ []) when is_list(exec_cmd) do
+    case cmd(["exec", machine_id] ++ exec_cmd) do
       {:ok, output} -> {:ok, output}
       err -> err
     end

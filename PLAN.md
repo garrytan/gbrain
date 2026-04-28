@@ -461,16 +461,19 @@ Encrypted columns (`mcp_token_encrypted`, `llm_key_encrypted`, OAuth tokens on b
 
 ## Environment / secrets
 
-Application secrets live in **encrypted per-env credentials files** rather than
-the process environment. See `lib/gbrain/credentials.ex` and the README
-"Credentials" section for the full model.
+Application secrets live in **encrypted credentials files** rather than the
+process environment. See `lib/gbrain/credentials.ex`, the README "Credentials"
+section, and [docs/architecture.md → Targets](docs/architecture.md) for the
+full model.
 
-- `config/credentials/<env>.yml.enc` — committed, AES-GCM encrypted YAML.
-  Contains `cloak_key`, `stripe.secret_key`, `stripe.publishable_key`,
-  `google_oauth.client_id`/`client_secret`, `anthropic_api_key`, and any other
-  app-level secrets. Edit with `mix credentials.edit ENV=<env>`.
-- `config/credentials/<env>.key` — the master key. Gitignored. Lives on each
-  developer's machine and as `CREDENTIALS_KEY` in Fly secrets for prod.
+- **Local dev/test (Mix env layout):** `config/credentials/<env>.{yml.enc,key}`
+  for `dev` and `test`. Edit with `mix credentials.edit ENV=<env>`.
+- **Deploy targets (target layout):** `targets/<target>/credentials.{yml.enc,key}`
+  for `staging` and `production` (both run `MIX_ENV=prod`). Edit with
+  `mix targets.edit <target>`. Master key ships as the `GBRAIN_TARGET_KEY` Fly
+  secret; `GBRAIN_TARGET=<name>` selects which file to decrypt.
+- Both layouts hold the same shape — `cloak_key`, `stripe.*`, `google_oauth.*`,
+  `anthropic_api_key`, etc. — encrypted with AES-GCM.
 - `ANTHROPIC_API_KEY` is the one value surfaced into the OS environment at boot
   (via `Credentials.export_env/1`) so that provisioning code can forward it to
   tenant containers.
@@ -478,7 +481,7 @@ the process environment. See `lib/gbrain/credentials.ex` and the README
 Infrastructure/platform creds that need to be available at `mix release` time
 or to ops tooling still live in the environment:
 
-- `FLY_API_TOKEN`, `FLY_APP_TENANT_NAMESPACE`, `FLY_RUNTIME_IMAGE`
+- `FLY_API_TOKEN`, `FLY_ORG`, `FLY_TENANTS_IMAGE`
 - `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID`, `Tigris_BUCKET`, `Tigris_ACCESS_KEY`, `Tigris_SECRET_KEY`
 - `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_MONTHLY`, `STRIPE_PRICE_ANNUAL` (webhook routing / price IDs — not secrets in the same sense)
 - `SLACK_ALERT_WEBHOOK` or PagerDuty key

@@ -8,7 +8,7 @@ defmodule GBrain.Brains.LogStreamerTest do
   # The streamer's docker/fly streaming paths require real
   # infrastructure (Docker daemon running, Fly machines API
   # responding). Those are exercised at the integration level
-  # — see docs/runbooks/fly-tenants-app-setup.md for the manual
+  # — see docs/runbooks/fly-tenant-provisioning-setup.md for the manual
   # smoke. The unit tests below cover the dispatch / safety
   # guards that should hold without infrastructure.
 

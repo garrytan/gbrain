@@ -27,7 +27,7 @@ defmodule GBrain.Infra.GBrainTest do
         calls = Stub.calls(agent)
         assert Enum.any?(calls, &match?({:create_volume, "alice", _}, &1))
         assert Enum.any?(calls, &match?({:create_machine, "alice", _}, &1))
-        assert Enum.any?(calls, &match?({:exec, _, ["gbrain", "doctor" | _]}, &1))
+        assert Enum.any?(calls, &match?({:exec, _, ["gbrain", "doctor" | _], _}, &1))
       end)
     end
 
@@ -67,8 +67,8 @@ defmodule GBrain.Infra.GBrainTest do
         assert :ok = GBrain.teardown("mach-alice", "vol-alice", adapter: Stub)
 
         calls = Stub.calls(agent)
-        assert Enum.any?(calls, &match?({:destroy_machine, "mach-alice"}, &1))
-        assert Enum.any?(calls, &match?({:destroy_volume, "vol-alice"}, &1))
+        assert Enum.any?(calls, &match?({:destroy_machine, "mach-alice", _}, &1))
+        assert Enum.any?(calls, &match?({:destroy_volume, "vol-alice", _}, &1))
       end)
     end
 
@@ -113,7 +113,7 @@ defmodule GBrain.Infra.GBrainTest do
 
         assert Enum.any?(
                  Stub.calls(agent),
-                 &match?({:exec, "mach-alice", ["gbrain", "ask", "what do I know?"]}, &1)
+                 &match?({:exec, "mach-alice", ["gbrain", "ask", "what do I know?"], _}, &1)
                )
       end)
     end

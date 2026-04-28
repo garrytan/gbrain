@@ -1,63 +1,167 @@
 defmodule GBrain.Infra.Adapters.Fly do
   @moduledoc """
-  Fly Machines API adapter. One Fly app holds many tenant Machines;
-  each brain gets its own Machine + Volume.
+  Fly Machines API adapter — **one Fly app per brain** (app-per-tenant
+  pattern, per Fly's [Custom Private Networks](https://fly.io/docs/networking/custom-private-networks/)
+  documentation).
 
-  Configuration (`config :gbrain, :fly`):
-    * `:app_name`  — the Fly app holding all brain machines (e.g.,
-      `"gbrain-tenants-staging"`)
-    * `:api_token` — `FLY_API_TOKEN`-equivalent secret
-    * `:region`    — default region for new machines (e.g., `"iad"`)
-    * `:image`     — container image for new machines (e.g.,
-      `"registry.fly.io/gbrain-runtime:<sha>"`)
+  ## Network lockdown for tenant apps
+
+  Each tenant app is provisioned with the smallest possible blast
+  radius:
+
+    * **Custom 6PN per app.** `network: <app_name>` on the create
+      call puts the app on its own private network. Per Fly's docs,
+      custom networks are kernel-isolated by eBPF: a tenant cannot
+      reach peer tenants on their networks, cannot resolve their
+      `.flycast` / `.internal` hostnames, and cannot send traffic
+      to them.
+    * **No public IPs.** We only allocate a Flycast IP
+      (`type: "private_v6"`); we never call `/apps/<app>/ips` with
+      `v4` or `v6`. After `ensure_app/1` we audit the app's IPs
+      and abort if anything public has snuck in. So the tenant has
+      no inbound route from the internet — the runtime port is
+      reachable only over Flycast, only from inside the Fly org.
+    * **Only the mothership reaches tenants.** Mothership →
+      tenant goes via `<app>.flycast:8787` (cross-6PN works from
+      the default 6PN of any same-org app). Tenants don't need to
+      call back into the mothership; we drive them by EXEC over
+      the Machines API control plane (HTTPS at `api.machines.dev`,
+      not 6PN).
+    * **Outbound internet stays open.** Custom-6PN machines retain
+      NAT64 egress to the public internet via Fly's edge, so the
+      tenant can call LLMs, scrape public sources, etc.
+
+  Net effect: no inbounds except from the mothership, no peer
+  visibility, outbound internet works.
+
+  ## Safety against control-plane self-destruction
+
+  Every URL the adapter constructs routes through
+  `GBrain.Infra.Adapters.Fly.Safety` — the single point of truth for
+  app-name construction and validation. Four independent layers
+  protect the control plane from accidental destruction. See
+  `docs/plans/fly-adapter.md` for the design.
+
+  ## Configuration (`config :gbrain, :fly`)
+
+    * `:api_token` — Fly API token (org-scoped is fine; the safety
+      layer is what stops it from touching the control plane)
+    * `:org_slug` — Fly org slug to create new tenant apps in
+    * `:region` — default region for new apps + machines
+    * `:image` — runtime container image
     * `:volume_size_gb` — default volume size (default: 1)
-    * `:cpu_kind`  — `"shared"` or `"performance"` (default: `"shared"`)
-    * `:cpus`      — vCPU count (default: 1)
+    * `:cpu_kind` — `"shared"` or `"performance"` (default: `"shared"`)
+    * `:cpus` — vCPU count (default: 1)
     * `:memory_mb` — RAM (default: 1024)
 
-  Endpoint conventions:
-    * Machine private host: `<machine_id>.vm.<app>.internal`
-    * Machine `endpoint.port` is fixed at 8787 (matches Docker adapter
-      and the runtime image).
+  The deploy target (`staging`/`production`) is read separately from
+  `Application.get_env(:gbrain, :target)`, set by `runtime.exs` from
+  `GBRAIN_TARGET`. App names embed the target so a staging mothership
+  can never structurally name a production app.
   """
 
   @behaviour GBrain.Infra.MachineAdapter
 
+  alias GBrain.Infra.Adapters.Fly.Safety
+
   @api_base "https://api.machines.dev/v1"
   @runtime_port 8787
 
-  # ── MachineAdapter callbacks ────────────────────────────────────
+  # ── App lifecycle ─────────────────────────────────────────────────
+
+  @impl true
+  def ensure_app(brain_id) when is_integer(brain_id) do
+    app_name = Safety.tenant_app_name!(brain_id)
+    network = app_name
+
+    body = %{
+      "app_name" => app_name,
+      "org_slug" => org_slug!(),
+      "network" => network
+    }
+
+    with {:ok, _} <- create_or_existing_app(app_name, body),
+         :ok <- ensure_flycast_ip(app_name),
+         :ok <- assert_no_public_ips!(app_name) do
+      :ok
+    end
+  end
+
+  defp create_or_existing_app(_app_name, body) do
+    case post("/apps", body) do
+      {:ok, _} = ok -> ok
+      # 422 "name has already been taken" — by us, on a previous
+      # provision attempt — is benign for an idempotent flow.
+      {:error, %{status: 422}} -> {:ok, :existing}
+      {:error, _} = err -> err
+    end
+  end
+
+  @impl true
+  def destroy_app(brain_id) when is_integer(brain_id) do
+    app_name = Safety.tenant_app_name!(brain_id)
+
+    # Pre-flight: GET the app, verify it really is this brain's app
+    # before issuing the cascading destroy.
+    with {:ok, app} <- get("/apps/#{app_name}"),
+         :ok <- Safety.assert_belongs_to_brain!(app, brain_id) do
+      case delete("/apps/#{app_name}") do
+        {:ok, _} -> :ok
+        {:error, %{status: 404}} -> :ok
+        {:error, _} = err -> err
+      end
+    else
+      {:error, %{status: 404}} -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
+  # ── Volumes ───────────────────────────────────────────────────────
 
   @impl true
   def create_volume(name, opts \\ []) do
+    app = require_app!(opts)
+
     body = %{
       "name" => volume_name(name),
-      "region" => opts[:region] || config(:region, "iad"),
+      "region" => opts[:region] || config(:region, "ord"),
       "size_gb" => opts[:size_gb] || config(:volume_size_gb, 1)
     }
 
-    case post("/apps/#{app()}/volumes", body) do
+    case post("/apps/#{app}/volumes", body) do
       {:ok, %{"id" => id}} -> {:ok, %{id: id}}
       {:error, _} = err -> err
     end
   end
 
   @impl true
-  def destroy_volume(volume_id) when is_binary(volume_id) do
-    case delete("/apps/#{app()}/volumes/#{volume_id}") do
+  def destroy_volume(volume_id, opts \\ []) when is_binary(volume_id) do
+    app = require_app!(opts)
+
+    case delete("/apps/#{app}/volumes/#{volume_id}") do
       {:ok, _} -> :ok
       {:error, %{status: 404}} -> :ok
       {:error, _} = err -> err
     end
   end
 
+  # ── Machines ──────────────────────────────────────────────────────
+
   @impl true
   def create_machine(name, opts \\ []) do
+    app = require_app!(opts)
     image = opts[:image] || config(:image) || raise "Fly adapter: :image config required"
     env = opts[:env] || []
     volume_id = opts[:volume_id]
-    region = opts[:region] || config(:region, "iad")
+    region = opts[:region] || config(:region, "ord")
 
+    # The `services` block is what the Fly proxy forwards to the
+    # container. Since the only IP on this app is the Flycast
+    # `private_v6` (we audit this in `ensure_app/1`), this service
+    # is reachable only over Flycast — i.e., only from the
+    # mothership's default 6PN within the same org. Custom-6PN
+    # peers (other tenants) cannot resolve `<app>.flycast` and
+    # cannot route to it.
     config_block = %{
       "image" => image,
       "env" => env_to_map(env),
@@ -88,10 +192,11 @@ defmodule GBrain.Infra.Adapters.Fly do
       "config" => config_block
     }
 
-    case post("/apps/#{app()}/machines", body) do
+    case post("/apps/#{app}/machines", body) do
       {:ok, %{"id" => id}} ->
-        host = "#{id}.vm.#{app()}.internal"
-        {:ok, %{id: id, endpoint: %{host: host, port: @runtime_port}}}
+        # Endpoint resolves via Flycast — `<app>.flycast` works from
+        # the mothership's default 6PN within the same org.
+        {:ok, %{id: id, endpoint: %{host: "#{app}.flycast", port: @runtime_port}}}
 
       {:error, _} = err ->
         err
@@ -99,32 +204,56 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @impl true
-  def start_machine(machine_id) do
-    simple_action_post("/apps/#{app()}/machines/#{machine_id}/start")
+  def start_machine(machine_id, opts \\ []) do
+    app = require_app!(opts)
+    simple_action_post("/apps/#{app}/machines/#{machine_id}/start")
   end
 
   @impl true
-  def stop_machine(machine_id) do
-    simple_action_post("/apps/#{app()}/machines/#{machine_id}/stop")
+  def stop_machine(machine_id, opts \\ []) do
+    app = require_app!(opts)
+    simple_action_post("/apps/#{app}/machines/#{machine_id}/stop")
   end
 
   @impl true
-  def restart_machine(machine_id) do
-    simple_action_post("/apps/#{app()}/machines/#{machine_id}/restart")
+  def restart_machine(machine_id, opts \\ []) do
+    app = require_app!(opts)
+    simple_action_post("/apps/#{app}/machines/#{machine_id}/restart")
   end
 
   @impl true
-  def destroy_machine(machine_id) do
-    case delete("/apps/#{app()}/machines/#{machine_id}?force=true") do
-      {:ok, _} -> :ok
-      {:error, %{status: 404}} -> :ok
-      {:error, _} = err -> err
+  def destroy_machine(machine_id, opts \\ []) do
+    app = require_app!(opts)
+
+    # Pre-flight: GET the machine, confirm it's in the app we expected.
+    case get("/apps/#{app}/machines/#{machine_id}") do
+      {:ok, machine} ->
+        if machine["app_name"] && machine["app_name"] != app do
+          raise """
+          REFUSING destroy_machine: Fly returned app_name=#{inspect(machine["app_name"])}
+          but the adapter targeted app=#{inspect(app)}. Aborting.
+          """
+        end
+
+        case delete("/apps/#{app}/machines/#{machine_id}?force=true") do
+          {:ok, _} -> :ok
+          {:error, %{status: 404}} -> :ok
+          {:error, _} = err -> err
+        end
+
+      {:error, %{status: 404}} ->
+        :ok
+
+      {:error, _} = err ->
+        err
     end
   end
 
   @impl true
-  def get_status(machine_id) do
-    case get("/apps/#{app()}/machines/#{machine_id}") do
+  def get_status(machine_id, opts \\ []) do
+    app = require_app!(opts)
+
+    case get("/apps/#{app}/machines/#{machine_id}") do
       {:ok, %{"state" => state}} ->
         {:ok, parse_state(state)}
 
@@ -137,10 +266,11 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @impl true
-  def exec(machine_id, cmd) when is_list(cmd) do
+  def exec(machine_id, cmd, opts \\ []) when is_list(cmd) do
+    app = require_app!(opts)
     body = %{"command" => cmd}
 
-    case post("/apps/#{app()}/machines/#{machine_id}/exec", body) do
+    case post("/apps/#{app}/machines/#{machine_id}/exec", body) do
       {:ok, %{"stdout" => stdout, "stderr" => stderr, "exit_code" => 0}} ->
         {:ok, [stdout, stderr] |> Enum.reject(&(&1 in [nil, ""])) |> Enum.join("")}
 
@@ -164,6 +294,83 @@ defmodule GBrain.Infra.Adapters.Fly do
   def volume_name(name), do: "gbrain_" <> String.replace(name, "-", "_")
 
   # ── Internals ───────────────────────────────────────────────────
+
+  # Every URL goes through here. Pulls `:app_name` from opts,
+  # validates it via the Safety module, returns it for interpolation.
+  # No URL is ever constructed from a raw config string — even one
+  # we set ourselves at boot. The check is defense-in-depth.
+  defp require_app!(opts) do
+    case Keyword.fetch(opts, :app_name) do
+      {:ok, name} ->
+        Safety.assert_safe!(name)
+
+      :error ->
+        raise """
+        Fly adapter call missing :app_name opt.
+        Callers must pass `app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(brain)`.
+        """
+    end
+  end
+
+  defp ensure_flycast_ip(app_name) do
+    body = %{"type" => "private_v6"}
+
+    case post("/apps/#{app_name}/ips", body) do
+      {:ok, _} -> :ok
+      # 409 / 422 — already allocated.
+      {:error, %{status: 409}} -> :ok
+      {:error, %{status: 422}} -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
+  # Tenant apps must never have a public IP. We only ever ask Fly
+  # for `private_v6` (Flycast); if anything else is present — a
+  # public v4/v6 from a leftover state, a console mistake, anything
+  # — abort. The mothership will not provision a workload onto an
+  # app that has a route from the public internet.
+  #
+  # Fly returns IPs at GET /apps/<app>/ips. Each entry has a "type"
+  # field; we accept only "private_v6". Any other type aborts.
+  defp assert_no_public_ips!(app_name) do
+    case get("/apps/#{app_name}/ips") do
+      {:ok, %{"ips" => ips}} when is_list(ips) ->
+        check_ips!(app_name, ips)
+
+      {:ok, ips} when is_list(ips) ->
+        check_ips!(app_name, ips)
+
+      # If Fly's IP list is unreachable, fail closed — better to
+      # block provisioning than to deploy a tenant onto an app we
+      # can't audit.
+      {:ok, body} ->
+        raise "Fly: unexpected /apps/#{app_name}/ips response shape: #{inspect(body)}"
+
+      {:error, reason} ->
+        raise "Fly: could not audit IPs on #{app_name}: #{inspect(reason)}"
+    end
+  end
+
+  defp check_ips!(app_name, ips) do
+    public =
+      Enum.reject(ips, fn ip ->
+        type = ip["type"] || ip[:type]
+        type in ["private_v6", "private_v4"]
+      end)
+
+    if public == [] do
+      :ok
+    else
+      types = Enum.map(public, & &1["type"]) |> Enum.uniq()
+
+      raise """
+      REFUSING to provision: tenant app #{app_name} has non-private IPs.
+      Found types: #{inspect(types)}.
+      Tenant apps must only have type=private_v6 (Flycast). Manually
+      release the public IP(s) and retry, or destroy the app.
+      """
+    end
+  end
 
   defp parse_state("started"), do: :started
   defp parse_state("starting"), do: :started
@@ -214,17 +421,17 @@ defmodule GBrain.Infra.Adapters.Fly do
 
   defp headers do
     [
-      {"authorization", "Bearer #{api_token()}"},
+      {"authorization", "Bearer #{api_token!()}"},
       {"content-type", "application/json"}
     ]
   end
 
-  defp app do
-    config(:app_name) || raise "Fly adapter: :app_name config required"
+  defp api_token! do
+    config(:api_token) || raise "Fly adapter: :api_token config required (FLY_API_TOKEN)"
   end
 
-  defp api_token do
-    config(:api_token) || raise "Fly adapter: :api_token config required (FLY_API_TOKEN)"
+  defp org_slug! do
+    config(:org_slug) || raise "Fly adapter: :org_slug config required (FLY_ORG)"
   end
 
   defp config(key, default \\ nil) do

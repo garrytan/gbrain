@@ -50,31 +50,39 @@ fake values, so tests work with zero setup.
 
 ## Credentials
 
-Secrets live in per-target encrypted files under `config/credentials/`:
+Two separate layouts on disk, one per audience:
 
 ```
-config/credentials/
-  dev.yml.enc          ← committed
-  dev.key              ← gitignored, ask a teammate
-  test.yml.enc         ← committed (fake values only)
-  test.key             ← committed (fake values only)
-  staging.yml.enc      ← committed (deploy-only, ships in the release image)
-  staging.key          ← gitignored, in 1Password + Fly secret
-  production.yml.enc   ← committed (when prod comes online)
-  production.key       ← gitignored, in 1Password + Fly secret
+config/credentials/             ← local Mix invocations (dev, test)
+  dev.yml.enc                     committed
+  dev.key                         gitignored, ask a teammate
+  test.yml.enc                    committed (fake values only)
+  test.key                        committed (fake values only)
+
+targets/                        ← deploy destinations (staging, production)
+  staging/
+    credentials.yml.enc           committed (ships in the release image)
+    credentials.key               gitignored, in 1Password + Fly secret
+  production/
+    credentials.yml.enc           committed (when prod comes online)
+    credentials.key               gitignored, in 1Password + Fly secret
 ```
 
-The file name is the *credentials target* — what we call a particular set
-of secrets. `dev` and `test` happen to match `Mix.env()` names; `staging`
-and `production` are deploy targets that all run with `MIX_ENV=prod` but
-load their own credentials at boot.
+Targets are **not** Mix envs — `staging` and `production` both build
+with `MIX_ENV=prod` and pick which file to decrypt at boot from
+`GBRAIN_TARGET`. See [docs/architecture.md → Targets](docs/architecture.md).
 
 ### Editing credentials
 
 ```bash
+# Local dev/test (Mix-env layout):
 mix credentials.edit ENV=dev          # opens $EDITOR on decrypted contents
-mix credentials.edit ENV=staging
-mix credentials.generate ENV=staging  # create a new target's key + empty file
+
+# Deploy targets (positional arg, no env vars):
+mix targets.edit staging
+mix targets.generate production       # create a new target's key + empty file
+mix targets.list                      # what's on disk
+mix targets.info staging              # show paths + key presence
 ```
 
 The edit flow uses atomic rename, so a failed re-encrypt leaves the
@@ -82,38 +90,38 @@ original file untouched.
 
 ### How the right file gets loaded at boot
 
-One env var carries both pieces of info as a `name:key` pair:
+Two env vars in a release:
 
 ```
-CREDENTIALS_KEY=staging:vw2av/Ni1/UpV8CvxJs91QFuoCGsvOKOkATESGJdffk=
+GBRAIN_TARGET=staging
+GBRAIN_TARGET_KEY=vw2av/Ni1/UpV8CvxJs91QFuoCGsvOKOkATESGJdffk=
 ```
 
-- The **prefix** before `:` names the credentials file (`staging` →
-  `config/credentials/staging.yml.enc`).
-- The **suffix** is the base64 master key.
-- One env var ships both pieces; they can't mismatch.
+- `GBRAIN_TARGET` names the directory (`staging` →
+  `targets/staging/credentials.yml.enc`).
+- `GBRAIN_TARGET_KEY` is the base64 master key.
 
-When `CREDENTIALS_KEY` is unset (local dev), `runtime.exs` falls back
-to `Mix.env()` for the file name and reads the matching `<env>.key`
+When `GBRAIN_TARGET` is unset (local dev), `runtime.exs` falls back
+to `Mix.env()` and reads `config/credentials/<env>.{key,yml.enc}`
 from disk. So `mix phx.server` with no env vars Just Works in dev.
 
 ### Rotating a key
 
-1. `mix credentials.edit ENV=staging` — save current plaintext somewhere temporarily.
-2. `rm config/credentials/staging.{key,yml.enc}`
-3. `mix credentials.generate ENV=staging`
-4. `mix credentials.edit ENV=staging` — paste the plaintext back.
-5. `fly secrets set CREDENTIALS_KEY="staging:$(cat config/credentials/staging.key)" --app gbrain-staging`
-6. Commit the new `staging.yml.enc`, deploy.
+1. `mix targets.edit staging` — save current plaintext somewhere temporarily.
+2. `rm targets/staging/credentials.{key,yml.enc}`
+3. `mix targets.generate staging`
+4. `mix targets.edit staging` — paste the plaintext back.
+5. `fly secrets set GBRAIN_TARGET_KEY="$(cat targets/staging/credentials.key)" --app gbrain-staging`
+6. Commit the new `targets/staging/credentials.yml.enc`, deploy.
 
 ### Production / staging
 
-Each Fly app needs **one** Fly secret: `CREDENTIALS_KEY` set to
-`<target>:<base64key>` (e.g. `staging:vw2av/…` on `gbrain-staging`,
-`production:…` on the prod app). The encrypted `<target>.yml.enc` files
-ship inside the release via a `:steps` callback in `mix.exs`. The same
-image SHA can deploy to either target — the prefix on the key is what
-selects which file to decrypt.
+Each Fly app needs two Fly secrets: `GBRAIN_TARGET=<target>` (e.g.
+`staging`) and `GBRAIN_TARGET_KEY=<base64key>`. The encrypted
+`targets/<target>/credentials.yml.enc` files ship inside the release
+via a `:steps` callback in `mix.exs`. The same image SHA can deploy
+to either target — `GBRAIN_TARGET` is what selects which file to
+decrypt.
 
 ## Guardrails
 

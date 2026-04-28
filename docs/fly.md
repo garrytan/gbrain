@@ -5,7 +5,7 @@ runtime machines on Fly. This is the operational side — accounts,
 regions, sizing, secrets, deploy flow. The architectural overview
 (adapters, lifecycle, two-plane model) lives in
 [architecture.md](architecture.md). The setup runbook for the brain
-runtime app lives in [runbooks/fly-tenants-app-setup.md](runbooks/fly-tenants-app-setup.md).
+runtime app lives in [runbooks/fly-tenant-provisioning-setup.md](runbooks/fly-tenant-provisioning-setup.md).
 
 ## Organization & access
 
@@ -28,7 +28,7 @@ Two classes of compute, deployed differently:
 | Class | Deploy model | Who owns it |
 |-------|-------------|-------------|
 | **Mothership** (this repo) | One Fly app per env: `gbrain-staging`, `gbrain-prod`. Deployed via `fly deploy`. | Us. |
-| **Brain runtime machines** (gbrain + OpenClaw container) | Provisioned on demand by the mothership via the Fly Machines API. One machine + one volume per brain. Machine name derived from `brain.id` (e.g. `gbrain-b42`). | The mothership manages them; engineers rarely touch one by hand. |
+| **Brain runtime apps** (gbrain + OpenClaw container) | One Fly app per brain, provisioned on demand by the mothership via the Fly Machines API. App name = `gbrain-tenant-<target>-<brain.id>`; each app holds one machine + one volume on its own custom 6PN, so kernel-level eBPF blocks tenant ↔ tenant traffic. | The mothership manages them; engineers rarely touch one by hand. |
 
 The control plane's `GBrain.Infra.MachineAdapter` is the one entry point
 that talks to the Machines API. Nothing else in the codebase pokes Fly
@@ -111,34 +111,37 @@ Two flavors:
 
 1. **Encrypted credentials file** — Cloak key, Stripe, Google OAuth,
    Anthropic API key. One encrypted file per *target* (staging,
-   production, …) lives at `config/credentials/<target>.yml.enc` in
-   the repo. The release ships every non-dev target file inside the
-   image; one Fly secret tells the running app which one to unlock and
-   how:
+   production, …) lives at `targets/<target>/credentials.yml.enc` in
+   the repo. The release ships every target's encrypted file inside
+   the image; two Fly secrets tell the running app which one to unlock:
 
    ```bash
    fly secrets set \
-     CREDENTIALS_KEY="staging:$(cat config/credentials/staging.key)" \
+     GBRAIN_TARGET=staging \
+     GBRAIN_TARGET_KEY="$(cat targets/staging/credentials.key)" \
      --app gbrain-staging
    ```
 
-   The `name:key` value carries both pieces — the prefix names the
-   file (`staging` → `staging.yml.enc`), the suffix is the master key.
-   They ship as one string so they can't mismatch.
+   `GBRAIN_TARGET` names the directory (`staging` →
+   `targets/staging/credentials.yml.enc`); `GBRAIN_TARGET_KEY` is the
+   base64 master key.
 
-   For production, set `CREDENTIALS_KEY=production:<that-key>` on the
-   prod app. Same image SHA can deploy to either target — the prefix
-   on the key selects which file gets decrypted at boot.
+   For production, set `GBRAIN_TARGET=production` +
+   `GBRAIN_TARGET_KEY=<that-key>` on the prod app. Same image SHA can
+   deploy to either target — `GBRAIN_TARGET` is what selects which
+   file gets decrypted at boot.
 
    See the README's [Credentials](../README.md#credentials) section
-   for the rotation playbook.
+   for the rotation playbook, and
+   [docs/architecture.md → Targets](architecture.md) for the layout.
 
 2. **Runtime-only secrets** — never checked in, set directly via Fly:
    - `DATABASE_URL` — Managed Postgres connection string
    - `SECRET_KEY_BASE` — Phoenix session signing
    - `PHX_HOST` — the canonical public hostname for the env
    - `FLY_API_TOKEN` — so the control plane's `MachineAdapter` can
-     call the Machines API to provision brains
+     call the Machines API to provision tenant apps + brains
+   - `FLY_ORG` — Fly org slug where new tenant apps are created
    - `DNS_CLUSTER_QUERY` — libcluster discovery query (when multi-node)
 
 Never put a runtime-only secret into the encrypted credentials file —

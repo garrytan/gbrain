@@ -160,6 +160,7 @@ defmodule GBrain.Brains do
     adapter = MachineAdapter.adapter()
     adapter_kind = adapter_kind(adapter)
     name = adapter_name(brain)
+    tenant_opts = tenant_opts(adapter, brain)
 
     log(brain, "Resolving adapter: #{adapter_kind}")
 
@@ -169,14 +170,18 @@ defmodule GBrain.Brains do
          {:ok, machine} <- mark_status(machine, :provisioning),
          _ <- broadcast_status(brain, :provisioning),
          {:ok, auth_token} <- ensure_agent_credentials(brain),
+         _ <- log(brain, "Ensuring tenant app…"),
+         :ok <- adapter.ensure_app(brain.id),
          _ <- log(brain, "Creating volume…"),
-         {:ok, %{id: volume_id}} <- adapter.create_volume(name, labels: labels),
+         {:ok, %{id: volume_id}} <-
+           adapter.create_volume(name, [labels: labels] ++ tenant_opts),
          _ <- log(brain, "Volume ready (#{volume_id})"),
          _ <- log(brain, "Starting machine…"),
          {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
-           adapter.create_machine(name,
-             env: build_env(brain, auth_token),
-             labels: labels
+           adapter.create_machine(
+             name,
+             [env: build_env(brain, auth_token), labels: labels, volume_id: volume_id] ++
+               tenant_opts
            ),
          _ <- log(brain, "Machine started (#{machine_external_id})"),
          {:ok, machine} <-
@@ -215,7 +220,7 @@ defmodule GBrain.Brains do
          {:ok, machine} <- mark_status(machine, :running, %{last_healthy_at: now()}),
          _ <- broadcast_status(brain, :running),
          :ok <-
-           upsert_adapter_details(machine, adapter_kind, %{
+           upsert_adapter_details(machine, adapter_kind, brain, %{
              machine_external_id: external_id,
              volume_id: volume_id,
              endpoint: endpoint
@@ -364,6 +369,7 @@ defmodule GBrain.Brains do
     adapter = MachineAdapter.adapter()
     name = adapter_name(brain)
     labels = build_labels(brain)
+    tenant_opts = tenant_opts(adapter, brain)
     {existing_external_id, volume_id} = machine_external_ids(machine, name)
 
     # Reuse the same gateway auth token across recreates — the volume
@@ -376,7 +382,7 @@ defmodule GBrain.Brains do
 
     _ =
       if existing_external_id,
-        do: maybe_destroy_machine(adapter, existing_external_id),
+        do: maybe_destroy_machine(adapter, existing_external_id, tenant_opts),
         else: :ok
 
     log(
@@ -389,9 +395,10 @@ defmodule GBrain.Brains do
     _ = broadcast_status(brain, :upgrading)
 
     with {:ok, %{id: new_external_id, endpoint: endpoint}} <-
-           adapter.create_machine(name,
-             env: build_env(brain, auth_token),
-             labels: labels
+           adapter.create_machine(
+             name,
+             [env: build_env(brain, auth_token), labels: labels, volume_id: volume_id] ++
+               tenant_opts
            ),
          {:ok, machine} <-
            persist_running_machine(brain, machine, machine.adapter, new_external_id,
@@ -467,6 +474,7 @@ defmodule GBrain.Brains do
   def destroy_machine(%Brain{} = brain) do
     adapter = MachineAdapter.adapter()
     name = adapter_name(brain)
+    tenant_opts = tenant_opts(adapter, brain)
 
     case current_machine(brain) do
       nil ->
@@ -475,9 +483,13 @@ defmodule GBrain.Brains do
       %Machine{} = machine ->
         machine = Repo.preload(machine, :fly_detail)
 
+        # Order: machine → volume → app (Fly only). On Fly, destroying
+        # the app cascades, but we delete machine + volume first
+        # explicitly so the per-resource pre-flight checks can run.
         with {external_id, volume_id} <- machine_external_ids(machine, name),
-             :ok <- maybe_destroy_machine(adapter, external_id),
-             :ok <- maybe_destroy_volume(adapter, volume_id),
+             :ok <- maybe_destroy_machine(adapter, external_id, tenant_opts),
+             :ok <- maybe_destroy_volume(adapter, volume_id, tenant_opts),
+             :ok <- adapter.destroy_app(brain.id),
              {:ok, _} <- Repo.delete(machine) do
           :ok
         end
@@ -676,12 +688,12 @@ defmodule GBrain.Brains do
 
   defp store_external_id(machine, _), do: {:ok, machine}
 
-  defp upsert_adapter_details(%Machine{id: machine_id}, :fly, %{
+  defp upsert_adapter_details(%Machine{id: machine_id}, :fly, %Brain{} = brain, %{
          machine_external_id: external_id,
          volume_id: volume_id,
          endpoint: endpoint
        }) do
-    app_name = fly_app_name()
+    app_name = GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(brain.id)
     private_host = endpoint && Map.get(endpoint, :host)
 
     attrs = %{
@@ -707,7 +719,7 @@ defmodule GBrain.Brains do
     end
   end
 
-  defp upsert_adapter_details(%Machine{}, :docker, _), do: :ok
+  defp upsert_adapter_details(%Machine{}, :docker, %Brain{}, _), do: :ok
 
   # Labels every adapter-managed resource gets stamped with so we can
   # find what we own (vs. unrelated containers/volumes) and which brain
@@ -828,19 +840,19 @@ defmodule GBrain.Brains do
 
   defp machine_external_ids(_, _), do: {nil, nil}
 
-  defp maybe_destroy_machine(_adapter, nil), do: :ok
+  defp maybe_destroy_machine(_adapter, nil, _opts), do: :ok
 
-  defp maybe_destroy_machine(adapter, external_id) do
-    case adapter.destroy_machine(external_id) do
+  defp maybe_destroy_machine(adapter, external_id, opts) do
+    case adapter.destroy_machine(external_id, opts) do
       :ok -> :ok
       {:error, _} = err -> err
     end
   end
 
-  defp maybe_destroy_volume(_adapter, nil), do: :ok
+  defp maybe_destroy_volume(_adapter, nil, _opts), do: :ok
 
-  defp maybe_destroy_volume(adapter, volume_id) do
-    case adapter.destroy_volume(volume_id) do
+  defp maybe_destroy_volume(adapter, volume_id, opts) do
+    case adapter.destroy_volume(volume_id, opts) do
       :ok -> :ok
       {:error, _} = err -> err
     end
@@ -850,10 +862,15 @@ defmodule GBrain.Brains do
   defp adapter_kind(GBrain.Infra.Adapters.Fly), do: :fly
   defp adapter_kind(_), do: :docker
 
-  defp fly_app_name do
-    Application.get_env(:gbrain, :fly, [])
-    |> Keyword.get(:app_name, "gbrain-tenants")
+  # Per-call opts that the Fly adapter needs (`:app_name` carrying the
+  # safe per-tenant Fly app name). Other adapters get `[]` and ignore.
+  # This is the only place we call into Fly.Safety; the adapter then
+  # re-validates on its own as defense-in-depth.
+  defp tenant_opts(GBrain.Infra.Adapters.Fly, %Brain{id: brain_id}) do
+    [app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(brain_id)]
   end
+
+  defp tenant_opts(_adapter, _brain), do: []
 
   defp now, do: DateTime.utc_now() |> DateTime.truncate(:microsecond)
 end

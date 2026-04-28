@@ -136,16 +136,17 @@ The brain detail page (`/workspace/brains/:id`) streams the container's
 separate terminal to watch it boot.
 
 Credentials live in **`config/credentials/dev.yml.enc`** — same
-encrypted-YAML pattern as staging/prod. Edit with
-`mix credentials.edit ENV=dev`. The decryption key lives at
-`config/credentials/dev.key` (gitignored).
+encrypted-YAML pattern that the deploy targets use, just with a
+different on-disk layout (`targets/<target>/credentials.yml.enc` for
+`staging` / `production`; see [docs/architecture.md → Targets](docs/architecture.md)).
+Edit with `mix credentials.edit ENV=dev`. The decryption key lives
+at `config/credentials/dev.key` (gitignored).
 
 `.env` at the repo root is loaded by `config/runtime.exs` for
 non-secret runtime overrides only. Typical contents:
 
 ```
 PORT=4300                                 # local dev port
-# CREDENTIALS_KEY=dev:<base64key>         # only if you don't have dev.key on disk
 ```
 
 Don't put product secrets (Stripe keys, OAuth client secrets,

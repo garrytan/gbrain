@@ -72,12 +72,22 @@ config :gbrain, GBrainWeb.Endpoint,
 # entirely when MIX_ENV=:test. We also skip when the enc file is
 # missing so `mix targets.generate` / `mix credentials.generate` can
 # bootstrap on a fresh checkout.
+target = System.get_env("GBRAIN_TARGET")
+
+# Tenant Fly apps are named `gbrain-tenant-<target>-<brain.id>`. The
+# Fly adapter reads `:gbrain, :target` to build that string and to
+# enforce the allowlist on every API call. Set whenever `GBRAIN_TARGET`
+# is present (i.e., in deployed releases).
+if is_binary(target) and target != "" do
+  config :gbrain, :target, target
+end
+
 creds =
   cond do
     config_env() == :test ->
       %{}
 
-    target = System.get_env("GBRAIN_TARGET") ->
+    is_binary(target) and target != "" ->
       if File.exists?(GBrain.Credentials.target_enc_path(target)) do
         GBrain.Credentials.load_target(target)
       else
@@ -128,18 +138,21 @@ config :gbrain, :oauth,
         ~w(openid email profile)
   ]
 
-# Fly Machines adapter — used in staging/prod when a Fly app + token are
-# available. Falls through to the compile-time default (Docker in dev,
-# Stub in test) when these envs aren't set.
+# Fly Machines adapter — used in staging/prod when a Fly API token + org
+# are available. Each brain gets its own Fly app named
+# `gbrain-tenant-<target>-<brain.id>`, created on demand by the adapter
+# (`ensure_app/1`); there's no shared tenants app. Falls through to the
+# compile-time default (Docker in dev, Stub in test) when these envs
+# aren't set.
 fly_token = System.get_env("FLY_API_TOKEN")
-fly_app = System.get_env("FLY_TENANTS_APP")
+fly_org = System.get_env("FLY_ORG")
 
-if fly_token && fly_app do
+if fly_token && fly_org do
   config :gbrain, :machine_adapter, GBrain.Infra.Adapters.Fly
 
   config :gbrain, :fly,
     api_token: fly_token,
-    app_name: fly_app,
+    org_slug: fly_org,
     region: System.get_env("FLY_TENANTS_REGION", "iad"),
     image: System.get_env("FLY_TENANTS_IMAGE"),
     volume_size_gb: String.to_integer(System.get_env("FLY_TENANTS_VOLUME_GB", "1")),

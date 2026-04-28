@@ -8,5 +8,5 @@ defmodule GBrain.Infra do
 
   use Boundary,
     deps: [],
-    exports: [GBrain, MachineAdapter]
+    exports: [GBrain, MachineAdapter, Adapters.Fly.Safety]
 end

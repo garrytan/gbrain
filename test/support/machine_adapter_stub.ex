@@ -7,7 +7,8 @@ defmodule GBrain.Infra.Adapters.Stub do
 
   @behaviour GBrain.Infra.MachineAdapter
 
-  def start_link, do: Agent.start_link(fn -> %{calls: [], machines: %{}, volumes: %{}} end)
+  def start_link,
+    do: Agent.start_link(fn -> %{calls: [], machines: %{}, volumes: %{}, apps: MapSet.new()} end)
 
   def calls(agent), do: Agent.get(agent, & &1.calls) |> Enum.reverse()
 
@@ -32,6 +33,20 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
+  def ensure_app(brain_id) do
+    record({:ensure_app, brain_id})
+    Agent.update(agent(), fn s -> %{s | apps: MapSet.put(s.apps, brain_id)} end)
+    :ok
+  end
+
+  @impl true
+  def destroy_app(brain_id) do
+    record({:destroy_app, brain_id})
+    Agent.update(agent(), fn s -> %{s | apps: MapSet.delete(s.apps, brain_id)} end)
+    :ok
+  end
+
+  @impl true
   def create_volume(name, opts \\ []) do
     id = "vol-" <> name
     record({:create_volume, name, opts})
@@ -40,8 +55,8 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
-  def destroy_volume(id) do
-    record({:destroy_volume, id})
+  def destroy_volume(id, opts \\ []) do
+    record({:destroy_volume, id, opts})
     Agent.update(agent(), fn s -> %{s | volumes: Map.delete(s.volumes, id)} end)
     :ok
   end
@@ -59,35 +74,35 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
-  def start_machine(id) do
-    record({:start_machine, id})
+  def start_machine(id, opts \\ []) do
+    record({:start_machine, id, opts})
     Agent.update(agent(), fn s -> put_in(s, [:machines, id, :status], :started) end)
     :ok
   end
 
   @impl true
-  def stop_machine(id) do
-    record({:stop_machine, id})
+  def stop_machine(id, opts \\ []) do
+    record({:stop_machine, id, opts})
     Agent.update(agent(), fn s -> put_in(s, [:machines, id, :status], :stopped) end)
     :ok
   end
 
   @impl true
-  def restart_machine(id) do
-    record({:restart_machine, id})
+  def restart_machine(id, opts \\ []) do
+    record({:restart_machine, id, opts})
     :ok
   end
 
   @impl true
-  def destroy_machine(id) do
-    record({:destroy_machine, id})
+  def destroy_machine(id, opts \\ []) do
+    record({:destroy_machine, id, opts})
     Agent.update(agent(), fn s -> %{s | machines: Map.delete(s.machines, id)} end)
     :ok
   end
 
   @impl true
-  def get_status(id) do
-    record({:get_status, id})
+  def get_status(id, opts \\ []) do
+    record({:get_status, id, opts})
 
     case Agent.get(agent(), & &1.machines[id]) do
       nil -> {:ok, :missing}
@@ -96,8 +111,8 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
-  def exec(id, cmd) do
-    record({:exec, id, cmd})
+  def exec(id, cmd, opts \\ []) do
+    record({:exec, id, cmd, opts})
 
     case cmd do
       ["gbrain", "doctor" | _] -> {:ok, ~s|{"ok":true}|}
