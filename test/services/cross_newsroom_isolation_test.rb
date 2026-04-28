@@ -217,19 +217,20 @@ class CrossNewsroomIsolationTest < ActiveSupport::TestCase
   # ─── Channel.find_for_issue scoping (chat tools + memory extractor) ───
 
   test "Channel.find_for_issue scopes lookups by newsroom" do
+    # Two channels with the same display name but different newsrooms — the
+    # whole point of newsroom-scoped resolution is that "Housing" in RA chat
+    # can't resolve to GL's housing channel.
     gl_channel = Channel.create!(
       name: "x-newsroom-housing-gl-#{SecureRandom.hex(2)}",
       display_name: "Housing",
       channel_type: :issue,
-      newsroom: @gl,
-      kind: :public_channel
+      newsroom: @gl
     )
     ra_channel = Channel.create!(
       name: "x-newsroom-housing-ra-#{SecureRandom.hex(2)}",
       display_name: "Housing",
       channel_type: :issue,
-      newsroom: @ra,
-      kind: :public_channel
+      newsroom: @ra
     )
 
     # Display-name match must be newsroom-scoped — both channels share "Housing"
