@@ -861,7 +861,7 @@ class PostResearchServiceTest < ActiveSupport::TestCase
   end
 
   test "discover_related_content not offered for ephemeral bundles" do
-    ephemeral_bundle = ContentBundle.new(display_headline: "Test ephemeral")
+    ephemeral_bundle = ContentBundle.new(display_headline: "Test ephemeral", newsroom: Newsroom.default)
     service = PostResearchService.new(ephemeral_bundle)
 
     tools = service.send(:tool_definitions).map { |t| t[:name] }

@@ -1469,22 +1469,10 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
     assert_equal ra, service.instance_variable_get(:@newsroom)
   end
 
-  test "raises when newsroom is missing on the bundle and no kwarg is given" do
-    root_source = ContentSource.create!(
-      source_url: "https://x.com/no-route/status/#{SecureRandom.hex(4)}",
-      source_type: :tweet,
-      published_at: Time.current
-    )
-    bundle = ContentBundle.create!(
-      root_content_source: root_source,
-      bundle_type: :single
-    )
-    # Force a bundle with no newsroom (defeats the soft-fallback callback so
-    # we can test the raise behavior — production code never lands here).
-    bundle.update_column(:newsroom_id, nil)
-
-    assert_raises(ArgumentError) do
-      PostGenerationService.new(bundle)
-    end
-  end
+  # NB: a "raises when newsroom is missing" test used to live here. Schema C
+  # makes content_bundles.newsroom_id NOT NULL at the DB level, so the
+  # scenario is unreachable from production *and* from the test (the
+  # update_column trick now hits a NotNullViolation before PostGenerationService
+  # even sees the bundle). The hard schema constraint is a stronger guarantee
+  # than the runtime ArgumentError, so the test was retired.
 end

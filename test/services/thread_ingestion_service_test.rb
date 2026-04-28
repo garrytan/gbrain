@@ -1315,6 +1315,9 @@ class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
 
     # Now make create_url_placeholder hit the rescue path
     ContentSource.stubs(:create!).raises(ActiveRecord::RecordNotUnique.new("duplicate"))
+    # find_by_url is now newsroom-scoped — match either the kwarg form or
+    # the legacy unscoped form so this test stays robust against the audit.
+    ContentSource.stubs(:find_by_url).with(article_url, newsroom: Newsroom.default).returns(existing)
     ContentSource.stubs(:find_by_url).with(article_url).returns(existing)
 
     tweet_data = {
