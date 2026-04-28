@@ -50,6 +50,21 @@ defmodule GBrain.OpenClaw.EventTranslatorTest do
       assert verb == "Searching: Contra Costa property tax delinquent 2026"
     end
 
+    test "read with an empty path → falls back to the input, doesn't crash" do
+      # Path.join([]) raises — the translator must handle this without
+      # taking down the SessionSubscriber for one bad event.
+      frame = %{
+        "event" => "session.tool",
+        "payload" => %{
+          "runId" => "r1",
+          "tool" => "read",
+          "args" => %{"path" => ""}
+        }
+      }
+
+      assert [%AgentEvent{verb: "Reading "}] = EventTranslator.translate(frame)
+    end
+
     test "unknown tool → 'Using <tool-name>' fallback" do
       frame = %{
         "event" => "session.tool",

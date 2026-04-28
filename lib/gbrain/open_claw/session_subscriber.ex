@@ -99,11 +99,10 @@ defmodule GBrain.OpenClaw.SessionSubscriber do
 
   @impl true
   def init(%Brain{} = brain) do
-    Process.flag(:trap_exit, true)
-
     state = %{
-      brain_id: brain.id,
+      brain: brain,
       subscription: nil,
+      subscription_monitor: nil,
       run_id: nil,
       backoff_ms: @initial_backoff_ms
     }
@@ -116,75 +115,90 @@ defmodule GBrain.OpenClaw.SessionSubscriber do
   end
 
   @impl true
-  def handle_info(:connect, %{brain_id: brain_id} = state) do
+  def handle_info(:connect, %{brain: %Brain{id: brain_id}} = state) do
+    # Refresh the brain row on each (re)connect so an `endpoint_url`
+    # change (machine moved, container recreated) is picked up. If the
+    # row is gone, the brain has been deleted — stop quietly; the
+    # lifecycle hook will already be tearing us down.
     case Brains.get(brain_id) do
       nil ->
-        # Brain was deleted before we got here. Stop quietly.
         {:stop, :normal, state}
 
       brain ->
         case open_subscription(brain) do
           {:ok, sub_pid} ->
             Logger.debug("[session_subscriber] brain=#{brain.id} subscribed")
-            {:noreply, %{state | subscription: sub_pid, backoff_ms: @initial_backoff_ms}}
+            ref = Process.monitor(sub_pid)
+
+            {:noreply,
+             %{
+               state
+               | brain: brain,
+                 subscription: sub_pid,
+                 subscription_monitor: ref,
+                 backoff_ms: @initial_backoff_ms
+             }}
 
           {:error, reason} ->
             Logger.warning(
               "[session_subscriber] brain=#{brain.id} subscribe failed: #{inspect(reason)} — backing off"
             )
 
-            schedule_reconnect(state)
+            schedule_reconnect(%{state | brain: brain})
         end
     end
   end
 
   # An event landed. Translate, persist, broadcast — all done by
-  # Brains.record_agent_event/2. Skip events that produce no
-  # AgentEvents (translator returned []).
-  def handle_info({:gateway_event, frame}, %{brain_id: brain_id} = state) do
-    brain = Brains.get(brain_id)
+  # Brains.record_agent_event/2. The brain is cached in state from the
+  # most recent connect so we don't hit the DB once per event.
+  #
+  # If the brain row is concurrently deleted, record_agent_event will
+  # return an FK error which we log; the lifecycle hook will stop us
+  # shortly via :destroyed → terminate/1.
+  def handle_info({:gateway_event, frame}, %{brain: brain} = state) do
+    run_id = state.run_id || extract_run_id(frame)
 
-    if brain do
-      run_id = state.run_id || extract_run_id(frame)
+    Enum.each(EventTranslator.translate(frame, run_id), fn event ->
+      case Brains.record_agent_event(brain, event) do
+        {:ok, _msg} ->
+          :ok
 
-      Enum.each(EventTranslator.translate(frame, run_id), fn event ->
-        case Brains.record_agent_event(brain, event) do
-          {:ok, _msg} ->
-            :ok
+        {:error, reason} ->
+          Logger.warning(
+            "[session_subscriber] brain=#{brain.id} record failed: #{inspect(reason)}"
+          )
+      end
+    end)
 
-          {:error, reason} ->
-            Logger.warning(
-              "[session_subscriber] brain=#{brain.id} record failed: #{inspect(reason)}"
-            )
-        end
-      end)
-
-      # Track the latest run_id we've seen so future events without one
-      # still group correctly.
-      {:noreply, %{state | run_id: run_id || state.run_id}}
-    else
-      # Brain deleted out from under us; stop on next opportunity.
-      {:stop, :normal, state}
-    end
+    # Track the latest run_id we've seen so future events without one
+    # still group correctly.
+    {:noreply, %{state | run_id: run_id || state.run_id}}
   end
 
-  # Subscription closed (gateway dropped, listener killed it, etc.) —
-  # reconnect with backoff. The subscription has already terminated.
+  # Subscription told us the WS closed cleanly. Reconnect with backoff.
+  # The subscription pid will also DOWN shortly; we clear the monitor
+  # ref here so that DOWN doesn't double-schedule a reconnect.
   def handle_info({:gateway_closed, reason}, state) do
     Logger.info(
-      "[session_subscriber] brain=#{state.brain_id} subscription closed: #{inspect(reason)} — reconnecting"
+      "[session_subscriber] brain=#{state.brain.id} subscription closed: #{inspect(reason)} — reconnecting"
     )
 
-    schedule_reconnect(%{state | subscription: nil})
+    schedule_reconnect(clear_subscription(state))
   end
 
-  # Subscription process exited (link). Same as a close.
-  def handle_info({:EXIT, sub_pid, reason}, %{subscription: sub_pid} = state) do
+  # Subscription process died — either because we asked it to (above),
+  # or because it crashed unexpectedly. If subscription_monitor is nil
+  # we already handled the close path; ignore the late DOWN.
+  def handle_info(
+        {:DOWN, ref, :process, _pid, reason},
+        %{subscription_monitor: ref} = state
+      ) do
     Logger.info(
-      "[session_subscriber] brain=#{state.brain_id} subscription EXIT: #{inspect(reason)} — reconnecting"
+      "[session_subscriber] brain=#{state.brain.id} subscription DOWN: #{inspect(reason)} — reconnecting"
     )
 
-    schedule_reconnect(%{state | subscription: nil})
+    schedule_reconnect(clear_subscription(state))
   end
 
   def handle_info(_msg, state), do: {:noreply, state}
@@ -218,6 +232,13 @@ defmodule GBrain.OpenClaw.SessionSubscriber do
     next_backoff = min(backoff * 2, @max_backoff_ms)
     {:noreply, %{state | backoff_ms: next_backoff}}
   end
+
+  defp clear_subscription(%{subscription_monitor: ref} = state) when is_reference(ref) do
+    Process.demonitor(ref, [:flush])
+    %{state | subscription: nil, subscription_monitor: nil}
+  end
+
+  defp clear_subscription(state), do: %{state | subscription: nil, subscription_monitor: nil}
 
   defp extract_run_id(%{"payload" => %{"runId" => run_id}}) when is_binary(run_id), do: run_id
   defp extract_run_id(%{"payload" => %{"run_id" => run_id}}) when is_binary(run_id), do: run_id

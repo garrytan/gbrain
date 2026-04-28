@@ -356,9 +356,11 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
       phx-hook="ChatScroll"
       class="absolute inset-0 overflow-y-auto px-6 pt-8"
     >
+      <% items = group_chat_items(@messages) %>
+      <% last_idx = length(items) - 1 %>
       <div class="max-w-3xl mx-auto">
         <ul :if={@messages != []} class="space-y-10">
-          <%= for {item, idx} <- Enum.with_index(group_chat_items(@messages)) do %>
+          <%= for {item, idx} <- Enum.with_index(items) do %>
             <%= case item do %>
               <% {:message, msg} -> %>
                 <.message msg={msg} brain={@brain} />
@@ -366,10 +368,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
                 <.event_block
                   run_id={run_id}
                   events={events}
-                  live?={
-                    @awaiting_reply? and
-                      idx == length(group_chat_items(@messages)) - 1
-                  }
+                  live?={@awaiting_reply? and idx == last_idx}
                 />
             <% end %>
           <% end %>
@@ -451,27 +450,39 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   end
 
   # Walk the message list and collapse runs of `:agent_event` rows
-  # sharing a `run_id` into one rendered block. Other roles pass
-  # through unchanged. Returns a list of `{:message, msg}` /
+  # sharing a non-nil `run_id` into one rendered block. Other roles
+  # pass through unchanged. Returns a list of `{:message, msg}` /
   # `{:event_block, run_id, events}` tuples for the template.
+  #
+  # Events accumulate as a reversed list inside the accumulator (cheap
+  # prepend) and are reversed once when the run ends.
   defp group_chat_items(messages) do
     messages
     |> Enum.reduce([], fn msg, acc ->
       cond do
-        msg.role == :agent_event ->
+        msg.role == :agent_event and is_binary(msg.run_id) ->
           case acc do
-            [{:event_block, rid, events} | rest] when rid == msg.run_id ->
-              [{:event_block, rid, events ++ [msg]} | rest]
+            [{:event_block, rid, events_rev} | rest] when rid == msg.run_id ->
+              [{:event_block, rid, [msg | events_rev]} | rest]
 
             _ ->
               [{:event_block, msg.run_id, [msg]} | acc]
           end
+
+        msg.role == :agent_event ->
+          # nil run_id — render as its own one-event block so unrelated
+          # events don't collapse into the same group.
+          [{:event_block, nil, [msg]} | acc]
 
         true ->
           [{:message, msg} | acc]
       end
     end)
     |> Enum.reverse()
+    |> Enum.map(fn
+      {:event_block, rid, events_rev} -> {:event_block, rid, Enum.reverse(events_rev)}
+      other -> other
+    end)
   end
 
   # Slack-style inline system line: centered, subtle, with thin dividers

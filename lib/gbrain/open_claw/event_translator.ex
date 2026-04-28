@@ -125,10 +125,11 @@ defmodule GBrain.OpenClaw.EventTranslator do
   defp short_path(path) do
     # Long absolute paths are noisy in the trail. Keep the last two
     # segments — usually meaningful, never overflows a chat row.
-    path
-    |> Path.split()
-    |> Enum.take(-2)
-    |> Path.join()
+    # `Path.join([])` raises, so guard the empty/blank case.
+    case path |> Path.split() |> Enum.take(-2) do
+      [] -> path
+      segments -> Path.join(segments)
+    end
   end
 
   defp short_text(text, limit \\ 80) do
