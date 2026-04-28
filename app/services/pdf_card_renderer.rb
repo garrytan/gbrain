@@ -31,9 +31,13 @@ class PdfCardRenderer
       )
     end
 
-    # Render a PDF card from URL (looks up ContentSource for Current.newsroom).
+    # Render a PDF card from URL. Looks up ContentSource scoped to
+    # Current.newsroom (set in HTTP context); falls back to Newsroom.default
+    # so the renderer can serve from rake tasks / non-web contexts without
+    # raising the per-newsroom find_by_url ArgumentError.
     def render_from_url(url)
-      source = ContentSource.find_by_url(url)
+      lookup_newsroom = Current.newsroom || Newsroom.default
+      source = ContentSource.find_by_url(url, newsroom: lookup_newsroom)
       return render_fallback_card(url) unless source
 
       render(source)

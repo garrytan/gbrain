@@ -75,17 +75,27 @@ namespace :pdf do
     url = args[:url]
     puts "Extracting PDF from: #{url}"
 
+    # Rake tasks run outside HTTP context — Current.newsroom is nil. Default
+    # to Garry's List for legacy CLI behavior; pass NEWSROOM_SLUG=root-access
+    # to scope to a different newsroom.
+    newsroom = if ENV["NEWSROOM_SLUG"].present?
+      Newsroom.find_by!(slug: ENV["NEWSROOM_SLUG"])
+    else
+      Newsroom.default
+    end
+
     # Find or create ContentSource
-    source = ContentSource.find_by_url(url)
+    source = ContentSource.find_by_url(url, newsroom: newsroom)
     if source
       puts "Found existing ContentSource ##{source.id}"
     else
       source = ContentSource.create!(
         source_url: url,
+        newsroom: newsroom,
         source_type: :pdf_document,
         crawl_status: :crawl_pending
       )
-      puts "Created ContentSource ##{source.id}"
+      puts "Created ContentSource ##{source.id} in newsroom #{newsroom.slug}"
     end
 
     # Extract
