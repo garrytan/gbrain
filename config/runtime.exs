@@ -172,7 +172,7 @@ if fly_token && fly_org do
   config :gbrain, :fly,
     api_token: fly_token,
     org_slug: fly_org,
-    region: System.get_env("FLY_TENANTS_REGION", "iad"),
+    region: System.get_env("FLY_TENANTS_REGION", "ord"),
     image: System.get_env("FLY_TENANTS_IMAGE"),
     volume_size_gb: String.to_integer(System.get_env("FLY_TENANTS_VOLUME_GB", "1")),
     cpu_kind: System.get_env("FLY_TENANTS_CPU_KIND", "shared"),
