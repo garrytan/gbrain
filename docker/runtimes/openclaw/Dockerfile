@@ -27,9 +27,9 @@ RUN printf '#!/usr/bin/env bash\nexec bun run /opt/gbrain/src/cli.ts "$@"\n' > /
 RUN mkdir -p /data && chown -R gbrain:gbrain /data /opt/gbrain /home/gbrain
 
 # Pre-built email collector — the deterministic "code for data" layer the
-# email-to-brain recipe already calls for. See docker/gbrain-runtime/email-collector/README.md
+# email-to-brain recipe already calls for. See docker/runtimes/openclaw/email-collector/README.md
 # for why this ships pre-built instead of LLM-authored per install.
-COPY docker/gbrain-runtime/email-collector/collector.mjs /opt/email-collector/collector.mjs
+COPY docker/runtimes/openclaw/email-collector/collector.mjs /opt/email-collector/collector.mjs
 RUN chmod +x /opt/email-collector/collector.mjs \
     && printf '#!/usr/bin/env bash\nexec /usr/bin/node /opt/email-collector/collector.mjs "$@"\n' \
        > /usr/local/bin/gbrain-email-collector \
@@ -49,12 +49,12 @@ COPY priv/recipes /opt/gbrain-recipes
 COPY packages/openclaw-to-gbrain-host /opt/openclaw-plugins/openclaw-to-gbrain-host
 RUN cd /opt/openclaw-plugins/openclaw-to-gbrain-host && bun install --production --frozen-lockfile
 
-COPY docker/gbrain-runtime/supervisord.conf /etc/supervisor/conf.d/services.conf
+COPY docker/runtimes/openclaw/supervisord.conf /etc/supervisor/conf.d/services.conf
 # Default supervisorctl config lookup points at /etc/supervisord.conf.
 # Symlink so hosted-mode recipes can run plain `supervisorctl update`
 # without needing to know our non-default config path.
 RUN ln -sf /etc/supervisor/conf.d/services.conf /etc/supervisord.conf
-COPY docker/gbrain-runtime/entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY docker/runtimes/openclaw/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
 USER gbrain

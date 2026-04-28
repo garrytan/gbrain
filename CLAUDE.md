@@ -66,13 +66,23 @@ priv/
 │       └── ability.md         # frontmatter (title, channels, ornament) + SEO body
 └── plans/
     └── <plan-id>/
-        └── plan.md            # frontmatter (price, machine size, description) + marketing body
-                                # siblings (Dockerfile, supervisord.conf, etc.) added when needed
+        └── plan.md            # frontmatter (stripe + docker + fly blocks) + marketing body
+
+docker/
+└── runtimes/
+    └── openclaw/              # the agent runtime image — Dockerfile + entrypoint + sidecars
+        ├── Dockerfile
+        ├── entrypoint.sh
+        ├── supervisord.conf
+        └── ...
 ```
 
 - The folder name is the id is the URL slug. One string ties filesystem, URL, and data together.
 - Structured data always goes in frontmatter. Prose, explanations, and anything a human writes for humans goes in the markdown body.
 - Adding an ability or a new plan tier is a PR that drops a folder in. No migrations, no admin UI, no database writes.
+- Plan frontmatter uses adapter-namespaced blocks (`stripe:` / `docker:` / `fly:`) so each subsystem reads only its own keys — `plan.docker.image`, `plan.fly.size`, `plan.stripe.lookup_key`. No semantic mangling between platforms.
+- Image identity is **pinned per plan** in `docker.image:`, not in env vars or runtime config. Bumping a runtime image is a plan PR, version-controlled and revertable.
+- Runtime images live under `docker/runtimes/<agent-name>/` (one per agent — `openclaw`, future `hermes`, …). The image tag matches: `registry.fly.io/gbrain-runtime-openclaw:<sha>`. Capability variants of an existing agent are suffix folders when they happen (`openclaw-research/`).
 - `GBrain.Abilities` and `GBrain.Plans` compile the catalog into the binary via `@external_resource` — edits recompile the module automatically.
 
 ## Docs
@@ -118,7 +128,7 @@ GBrain.Brains.last_provision_job(brain)   # last Oban worker run + errors
 `mix setup` includes `mix gbrain.runtime.build`, which Docker-builds
 the brain runtime image as `gbrain-runtime:dev` — that's the tag the
 Docker adapter looks for when provisioning. Re-run `mix gbrain.runtime.build`
-after editing anything under `docker/gbrain-runtime/`.
+after editing anything under `docker/runtimes/openclaw/`.
 
 ### End-to-end local provisioning
 
@@ -367,7 +377,7 @@ Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background
 - **Org member** = a user who belongs to an org via `org_memberships`. Two roles: `:admin` (CRUD brains, manage members) or `:member` (use any brain — V1 is free-for-all).
 - **Customer** = a row linking a user to their `stripe_customer_id`. Created the first time the user pays. One customer per user; many subscriptions per customer.
 - **Brain** = the runtime instance — what the org creates, names, and uses. Owned by an org. Has at most one `BrainEntitlement` (Stripe subscription pointer) and at most one `Machine` (compute) at any time. Provisioning happens after Stripe confirms payment.
-- **Plan** = a folder under `priv/plans/<id>/plan.md` — the sellable tier (price, machine size, claude tokens budget). The frontmatter's `stripe_lookup_key` (e.g. `plan_starter_16900`) is what `Billing.Stripe` find-or-creates against. Adding a tier is a PR.
+- **Plan** = a folder under `priv/plans/<id>/plan.md` — the sellable tier. Frontmatter is split into adapter-namespaced blocks: `stripe:` (lookup_key + price_cents), `docker:` (image), `fly:` (size + memory_mb + volume_gb). `Billing.Stripe` find-or-creates against `stripe.lookup_key`; `Brains.provision/1` reads `docker.image` + `fly.*` for the machine config. Adding a tier or rolling an image is a PR.
 - **Ability** = a folder under `priv/abilities/<id>/` — an outcome-driven, packaged unlock (frontmatter + markdown body). Team-research abilities are the current hero set; personal ones are parked.
 - **Machine** = the actual compute (Docker container in dev, Fly Machine in staging/prod). 1:1 with a brain at any moment. Status: `pending → provisioning → running → degraded → stopped → destroyed`.
 - **Adapter** = an `Infra.MachineAdapter` implementation. The brain's `machine.adapter` field records which one was used. Per-adapter detail tables (`machine_fly_details`) hold provider-specific metadata; Docker computes everything from `brain.slug`.

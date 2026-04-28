@@ -161,8 +161,11 @@ defmodule GBrain.Brains do
     adapter_kind = adapter_kind(adapter)
     name = adapter_name(brain)
     tenant_opts = tenant_opts(adapter, brain)
+    plan = plan_for(brain)
+    plan_opts = plan_opts(plan)
 
     log(brain, "Resolving adapter: #{adapter_kind}")
+    log(brain, "Resolved plan: #{plan.id} (#{plan.docker.image})")
 
     labels = build_labels(brain)
 
@@ -174,14 +177,18 @@ defmodule GBrain.Brains do
          :ok <- adapter.ensure_app(brain.id),
          _ <- log(brain, "Creating volume…"),
          {:ok, %{id: volume_id}} <-
-           adapter.create_volume(name, [labels: labels] ++ tenant_opts),
+           adapter.create_volume(
+             name,
+             [labels: labels] ++ tenant_opts ++ plan_opts.volume
+           ),
          _ <- log(brain, "Volume ready (#{volume_id})"),
          _ <- log(brain, "Starting machine…"),
          {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
            adapter.create_machine(
              name,
              [env: build_env(brain, auth_token), labels: labels, volume_id: volume_id] ++
-               tenant_opts
+               tenant_opts ++
+               plan_opts.machine
            ),
          _ <- log(brain, "Machine started (#{machine_external_id})"),
          {:ok, machine} <-
@@ -317,7 +324,7 @@ defmodule GBrain.Brains do
   while preserving its volume — and therefore the data on it: openclaw
   session JSONL, agent memory, notes, settings.
 
-  This is the in-place upgrade path: edit `docker/gbrain-runtime/`,
+  This is the in-place upgrade path: edit `docker/runtimes/openclaw/`,
   rebuild the image with `mix gbrain.runtime.build`, then call this to
   roll a brain onto the new image without losing state.
 
@@ -370,6 +377,8 @@ defmodule GBrain.Brains do
     name = adapter_name(brain)
     labels = build_labels(brain)
     tenant_opts = tenant_opts(adapter, brain)
+    plan = plan_for(brain)
+    plan_opts = plan_opts(plan)
     {existing_external_id, volume_id} = machine_external_ids(machine, name)
 
     # Reuse the same gateway auth token across recreates — the volume
@@ -398,7 +407,7 @@ defmodule GBrain.Brains do
            adapter.create_machine(
              name,
              [env: build_env(brain, auth_token), labels: labels, volume_id: volume_id] ++
-               tenant_opts
+               tenant_opts ++ plan_opts.machine
            ),
          {:ok, machine} <-
            persist_running_machine(brain, machine, machine.adapter, new_external_id,
@@ -968,6 +977,28 @@ defmodule GBrain.Brains do
   end
 
   defp tenant_opts(_adapter, _brain), do: []
+
+  # Resolve which plan a brain runs on. Today every brain uses the
+  # default plan because we don't persist the plan a customer
+  # purchased; the checkout flow tracks `plan_id` through Stripe
+  # metadata only. When `Brain.plan_id` is added, swap this for
+  # `Plans.get(brain.plan_id) || Plans.default()`.
+  defp plan_for(%Brain{}), do: GBrain.Plans.default()
+
+  # Translate the plan's `docker:` and `fly:` blocks into adapter opts
+  # for `create_machine` and `create_volume`. The Fly adapter consumes
+  # `:image`, `:size`, `:memory_mb`, and `:size_gb`; the Docker adapter
+  # only consumes `:image` and ignores the rest.
+  defp plan_opts(plan) do
+    %{
+      machine: [
+        image: plan.docker.image,
+        size: plan.fly.size,
+        memory_mb: plan.fly.memory_mb
+      ],
+      volume: [size_gb: plan.fly.volume_gb]
+    }
+  end
 
   defp now, do: DateTime.utc_now() |> DateTime.truncate(:microsecond)
 end

@@ -6,7 +6,7 @@ defmodule Mix.Tasks.Gbrain.Runtime.Upgrade do
 
       mix gbrain.runtime.upgrade BRAIN=3
 
-  Run this after editing files under `docker/gbrain-runtime/` and
+  Run this after editing files under `docker/runtimes/openclaw/` and
   rebuilding with `mix gbrain.runtime.build`. The brain's machine row
   stays put; only the container is replaced.
   """

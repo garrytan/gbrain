@@ -7,7 +7,7 @@ defmodule Mix.Tasks.Gbrain.Runtime.Build do
       mix gbrain.runtime.build
 
   Wired into `mix setup` so first-time clones pick it up automatically.
-  Re-run after editing `docker/gbrain-runtime/Dockerfile` (or any of
+  Re-run after editing `docker/runtimes/openclaw/Dockerfile` (or any of
   its siblings) to refresh the local image.
 
   Skips silently if Docker isn't running — the rest of the dev loop
@@ -35,7 +35,7 @@ defmodule Mix.Tasks.Gbrain.Runtime.Build do
 
         # Build context is the project root because the Dockerfile COPY's
         # paths like `priv/recipes` and
-        # `docker/gbrain-runtime/email-collector/` — passing a subdir as
+        # `docker/runtimes/openclaw/email-collector/` — passing a subdir as
         # context would put those out of reach.
         case System.cmd(
                docker,
@@ -44,7 +44,7 @@ defmodule Mix.Tasks.Gbrain.Runtime.Build do
                  "-t",
                  "gbrain-runtime:dev",
                  "-f",
-                 "docker/gbrain-runtime/Dockerfile",
+                 "docker/runtimes/openclaw/Dockerfile",
                  "."
                ],
                into: IO.stream(:stdio, :line),

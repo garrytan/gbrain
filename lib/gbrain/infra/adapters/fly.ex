@@ -50,11 +50,14 @@ defmodule GBrain.Infra.Adapters.Fly do
       layer is what stops it from touching the control plane)
     * `:org_slug` — Fly org slug to create new tenant apps in
     * `:region` — default region for new apps + machines
-    * `:image` — runtime container image
-    * `:volume_size_gb` — default volume size (default: 1)
-    * `:cpu_kind` — `"shared"` or `"performance"` (default: `"shared"`)
-    * `:cpus` — vCPU count (default: 1)
-    * `:memory_mb` — RAM (default: 1024)
+
+  Per-tenant compute specs (image, machine size, RAM, volume size)
+  come from the brain's plan, not from this config —
+  `priv/plans/<id>/plan.md` carries the `docker:` and `fly:` blocks
+  the orchestrator (`GBrain.Brains`) reads at provision time. That
+  way a "starter" plan and a "pro" plan running on the same
+  mothership get different machine sizes without an env-var
+  redeploy.
 
   The deploy target (`staging`/`production`) is read separately from
   `Application.get_env(:gbrain, :target)`, set by `runtime.exs` from
@@ -180,7 +183,8 @@ defmodule GBrain.Infra.Adapters.Fly do
     body = %{
       "name" => volume_name(name),
       "region" => opts[:region] || config(:region, "ord"),
-      "size_gb" => opts[:size_gb] || config(:volume_size_gb, 1)
+      "size_gb" =>
+        opts[:size_gb] || raise("Fly adapter: :size_gb opt is required (plan.fly.volume_gb)")
     }
 
     case post("/apps/#{app}/volumes", body) do
@@ -205,7 +209,9 @@ defmodule GBrain.Infra.Adapters.Fly do
   @impl true
   def create_machine(name, opts \\ []) do
     app = require_app!(opts)
-    image = opts[:image] || config(:image) || raise "Fly adapter: :image config required"
+    image = opts[:image] || raise "Fly adapter: :image opt is required (set in plan frontmatter)"
+    size = opts[:size] || raise "Fly adapter: :size opt is required (set in plan.fly.size)"
+    memory_mb = opts[:memory_mb] || raise "Fly adapter: :memory_mb opt is required"
     env = opts[:env] || []
     volume_id = opts[:volume_id]
     region = opts[:region] || config(:region, "ord")
@@ -227,10 +233,13 @@ defmodule GBrain.Infra.Adapters.Fly do
           "internal_port" => @runtime_port
         }
       ],
+      # `size` is Fly's machine-size string (e.g. "shared-cpu-2x")
+      # passed through verbatim; `memory_mb` overrides the default
+      # RAM for that size if needed. The plan's `fly:` block carries
+      # both as the source of truth.
       "guest" => %{
-        "cpu_kind" => config(:cpu_kind, "shared"),
-        "cpus" => config(:cpus, 1),
-        "memory_mb" => config(:memory_mb, 1024)
+        "size" => size,
+        "memory_mb" => memory_mb
       }
     }
 

@@ -87,19 +87,27 @@ there's one source of truth.
 
 ## 3. Build and push the tenant runtime image
 
-The mothership boots tenants from this image. Tag with the target
-so staging and production stay independent.
+The mothership boots tenants from this image. The image name is
+target-agnostic — staging and production both pull from the same
+registry path (`registry.fly.io/gbrain-runtime-openclaw`). Image
+identity is pinned per-plan in `priv/plans/<id>/plan.md` →
+`docker.image:`, so promoting an image from staging to prod is a
+plan-frontmatter PR, not a re-tag.
 
 ```bash
+SHA=$(git rev-parse --short HEAD)
 docker buildx build --platform linux/amd64 \
-  -t registry.fly.io/gbrain-runtime-<target>:latest \
-  -f docker/gbrain-runtime/Dockerfile docker/gbrain-runtime
+  -t registry.fly.io/gbrain-runtime-openclaw:$SHA \
+  -t registry.fly.io/gbrain-runtime-openclaw:latest \
+  -f docker/runtimes/openclaw/Dockerfile .
 fly auth docker
-docker push registry.fly.io/gbrain-runtime-<target>:latest
+docker push registry.fly.io/gbrain-runtime-openclaw:$SHA
+docker push registry.fly.io/gbrain-runtime-openclaw:latest
 ```
 
-Bump on every release: tag with the commit sha, push, update
-`FLY_TENANTS_IMAGE` (step 5), redeploy the mothership.
+Bump on every release: tag with the commit sha, push, update the
+`docker.image:` field in any plan that should boot the new image,
+deploy.
 
 ## 4. Mint an org-scoped Fly API token
 
@@ -130,9 +138,12 @@ GitHub):
 |---|---|
 | `FLY_API_TOKEN` | step 4 (1Password) |
 | `FLY_ORG` | the org slug |
-| `FLY_TENANTS_IMAGE` | step 3 (`registry.fly.io/gbrain-runtime-<target>:latest`) |
 | `SECRET_KEY_BASE` | `mix phx.gen.secret` once, then 1Password |
 | `DATABASE_URL` | step 2 (`fly mpg attach` output) |
+
+Note: the runtime image isn't here. Image identity lives in plan
+frontmatter (`priv/plans/<id>/plan.md` → `docker.image:`) where
+it's version-controlled and PR-reviewable.
 
 Then push the lot to Fly:
 
@@ -288,19 +299,19 @@ fly logs --app gbrain-<target> | grep '\[drift\]'
 ```bash
 SHA=$(git rev-parse --short HEAD)
 docker buildx build --platform linux/amd64 \
-  -t registry.fly.io/gbrain-runtime-<target>:$SHA \
-  -t registry.fly.io/gbrain-runtime-<target>:latest \
-  -f docker/gbrain-runtime/Dockerfile docker/gbrain-runtime
-docker push registry.fly.io/gbrain-runtime-<target>:$SHA
-docker push registry.fly.io/gbrain-runtime-<target>:latest
+  -t registry.fly.io/gbrain-runtime-openclaw:$SHA \
+  -t registry.fly.io/gbrain-runtime-openclaw:latest \
+  -f docker/runtimes/openclaw/Dockerfile .
+docker push registry.fly.io/gbrain-runtime-openclaw:$SHA
+docker push registry.fly.io/gbrain-runtime-openclaw:latest
 ```
 
-Edit `targets/<target>/secrets.env` to pin the new SHA in
-`FLY_TENANTS_IMAGE` (a moving `:latest` tag is fine for staging,
-not for production). Then:
+Edit `priv/plans/<id>/plan.md` → `docker.image:` to pin the new
+SHA in any plan that should pick up the new image (`:latest` is
+fine for staging while you iterate; pin a SHA before you want
+prod-grade reproducibility). Commit + deploy:
 
 ```bash
-mix targets.fly_secrets <target>
 flyctl deploy --config targets/<target>/fly.toml
 ```
 

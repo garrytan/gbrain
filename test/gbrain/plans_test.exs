@@ -6,32 +6,34 @@ defmodule GBrain.PlansTest do
   test "all/0 returns plan tiers sorted by price" do
     plans = Plans.all()
     assert length(plans) >= 2
-    prices = Enum.map(plans, & &1.price_cents)
+    prices = Enum.map(plans, & &1.stripe.price_cents)
     assert prices == Enum.sort(prices)
   end
 
-  test "get/1 returns a plan by id" do
+  test "get/1 returns a plan by id with nested adapter blocks" do
     plan = Plans.get("starter")
     assert plan.id == "starter"
-    assert plan.title == "Starter"
-    assert plan.price_cents == 16900
-    assert plan.machine_ram_gb == 8
-    assert plan.claude_tokens_monthly == 500_000
+    assert plan.name == "Starter"
+    assert plan.description =~ "email"
+
+    assert plan.stripe.lookup_key == "plan_starter_16900"
+    assert plan.stripe.price_cents == 16900
+
+    assert plan.docker.image =~ "gbrain-runtime-openclaw"
+
+    assert plan.fly.size == "shared-cpu-2x"
+    assert plan.fly.memory_mb == 8192
+    assert plan.fly.volume_gb == 1
   end
 
   test "get/1 returns nil for unknown id" do
     assert Plans.get("nonexistent") == nil
   end
 
-  test "each plan has a stripe_lookup_key derived from id and price" do
-    plan = Plans.get("starter")
-    assert plan.stripe_lookup_key == "plan_starter_16900"
-  end
-
   test "default/0 returns the cheapest tier" do
     default = Plans.default()
     all = Plans.all()
-    assert default.price_cents == hd(all).price_cents
+    assert default.stripe.price_cents == hd(all).stripe.price_cents
   end
 
   test "plans have rendered HTML bodies" do

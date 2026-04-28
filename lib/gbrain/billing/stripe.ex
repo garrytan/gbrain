@@ -3,7 +3,7 @@ defmodule GBrain.Billing.Stripe do
   Thin Stripe API wrapper using Req. No SDK dependency.
 
   Prices are derived from the plan catalog, not created manually in
-  the Stripe dashboard. Each plan tier has a `stripe_lookup_key`
+  the Stripe dashboard. Each plan tier has a `stripe.lookup_key`
   (e.g. `plan_starter_16900`) that maps to a Stripe Price. On first
   checkout, `ensure_price/1` finds or creates the Price (and its
   parent Product) automatically.
@@ -24,7 +24,7 @@ defmodule GBrain.Billing.Stripe do
   a Product and a recurring Price in one shot.
   """
   @spec ensure_price(map()) :: {:ok, String.t()} | {:error, term()}
-  def ensure_price(%{stripe_lookup_key: lookup_key} = plan) do
+  def ensure_price(%{stripe: %{lookup_key: lookup_key}} = plan) do
     case find_price_by_lookup_key(lookup_key) do
       {:ok, price_id} ->
         {:ok, price_id}
@@ -113,8 +113,8 @@ defmodule GBrain.Billing.Stripe do
 
   defp create_product(plan) do
     body = %{
-      "name" => "gbrain #{plan.title}",
-      "description" => plan.tagline,
+      "name" => "gbrain #{plan.name}",
+      "description" => plan.description,
       "metadata[plan_id]" => plan.id
     }
 
@@ -124,10 +124,10 @@ defmodule GBrain.Billing.Stripe do
   defp create_price(product_id, plan) do
     body = %{
       "product" => product_id,
-      "unit_amount" => Integer.to_string(plan.price_cents),
+      "unit_amount" => Integer.to_string(plan.stripe.price_cents),
       "currency" => "usd",
       "recurring[interval]" => "month",
-      "lookup_key" => plan.stripe_lookup_key,
+      "lookup_key" => plan.stripe.lookup_key,
       "transfer_lookup_key" => "true"
     }
 

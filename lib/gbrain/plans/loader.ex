@@ -1,35 +1,62 @@
 defmodule GBrain.Plans.Loader do
   @moduledoc """
   Parses a `priv/plans/<slug>/plan.md` file into the plan map used by
-  `GBrain.Plans`. Same frontmatter pattern as abilities.
+  `GBrain.Plans`.
 
-  Required frontmatter fields:
-    - title
-    - price_cents (integer)
-    - machine_ram_gb (integer)
-    - claude_tokens_monthly (integer)
+  ## Frontmatter shape
 
-  Optional:
-    - tagline
+  Top level: marketing fields humans read.
+    - `name` (required) — display title
+    - `description` — short tagline (optional)
+
+  Adapter-namespaced blocks group config by who consumes it:
+
+    stripe:
+      lookup_key: plan_starter_16900
+      price_cents: 16900
+
+    docker:
+      image: registry.fly.io/gbrain-runtime-openclaw:abc123def
+
+    fly:
+      size: shared-cpu-2x
+      memory_mb: 4096
+      volume_gb: 1
+
+  The returned plan map mirrors this structure — callers say
+  `plan.stripe.lookup_key`, `plan.docker.image`, `plan.fly.size`.
   """
 
   @spec parse!(Path.t()) :: map()
   def parse!(path) do
     content = File.read!(path)
     {frontmatter, body_md} = split_frontmatter!(path, content)
-    meta = parse_yaml_subset!(path, frontmatter)
+    meta = parse_yaml!(path, frontmatter)
     slug = path |> Path.dirname() |> Path.basename()
-    price_cents = require_integer!(path, meta, "price_cents")
+
+    stripe = require_block!(path, meta, "stripe", ~w(lookup_key price_cents))
+    docker = require_block!(path, meta, "docker", ~w(image))
+    fly = require_block!(path, meta, "fly", ~w(size memory_mb volume_gb))
+
+    price_cents = require_integer!(path, stripe, "stripe.price_cents")
 
     %{
       id: slug,
-      title: require_string!(path, meta, "title"),
-      tagline: string(meta, "tagline", ""),
-      price_cents: price_cents,
-      price_dollars: price_cents |> div(100) |> Integer.to_string(),
-      machine_ram_gb: require_integer!(path, meta, "machine_ram_gb"),
-      claude_tokens_monthly: require_integer!(path, meta, "claude_tokens_monthly"),
-      stripe_lookup_key: "plan_#{slug}_#{price_cents}",
+      name: require_string!(path, meta, "name"),
+      description: string(meta, "description", ""),
+      stripe: %{
+        lookup_key: require_string!(path, stripe, "stripe.lookup_key"),
+        price_cents: price_cents,
+        price_dollars: price_cents |> div(100) |> Integer.to_string()
+      },
+      docker: %{
+        image: require_string!(path, docker, "docker.image")
+      },
+      fly: %{
+        size: require_string!(path, fly, "fly.size"),
+        memory_mb: require_integer!(path, fly, "fly.memory_mb"),
+        volume_gb: require_integer!(path, fly, "fly.volume_gb")
+      },
       body_md: body_md,
       body_html: render_html(body_md),
       source_path: path
@@ -43,77 +70,68 @@ defmodule GBrain.Plans.Loader do
     end
   end
 
-  defp parse_yaml_subset!(path, text) do
-    text
-    |> String.split("\n")
-    |> Enum.reduce({%{}, nil}, fn line, {acc, current_key} ->
-      cond do
-        String.trim(line) == "" ->
-          {acc, current_key}
+  defp parse_yaml!(path, text) do
+    case YamlElixir.read_from_string(text) do
+      {:ok, map} when is_map(map) ->
+        map
 
-        String.starts_with?(line, "#") ->
-          {acc, current_key}
+      {:ok, other} ->
+        raise "plan at #{path}: frontmatter must be a YAML map, got #{inspect(other)}"
 
-        current_key != nil and String.match?(line, ~r/^\s+-\s+/) ->
-          item = line |> String.replace(~r/^\s+-\s+/, "") |> unquote_string()
-          existing = Map.get(acc, current_key, [])
-          {Map.put(acc, current_key, existing ++ [item]), current_key}
-
-        String.match?(line, ~r/^[a-zA-Z_][\w]*:\s*$/) ->
-          key = line |> String.split(":", parts: 2) |> hd() |> String.trim()
-          {Map.put(acc, key, []), key}
-
-        String.match?(line, ~r/^[a-zA-Z_][\w]*:\s+/) ->
-          [key, rest] = String.split(line, ":", parts: 2)
-          key = String.trim(key)
-          value = String.trim(rest) |> unquote_string()
-          {Map.put(acc, key, value), nil}
-
-        true ->
-          raise "plan at #{path}: couldn't parse frontmatter line: #{inspect(line)}"
-      end
-    end)
-    |> elem(0)
-  end
-
-  defp unquote_string(s) do
-    cond do
-      String.starts_with?(s, "\"") and String.ends_with?(s, "\"") -> String.slice(s, 1..-2//1)
-      String.starts_with?(s, "'") and String.ends_with?(s, "'") -> String.slice(s, 1..-2//1)
-      true -> s
+      {:error, reason} ->
+        raise "plan at #{path}: invalid YAML — #{inspect(reason)}"
     end
   end
 
-  defp require_string!(path, meta, key) do
+  defp require_block!(path, meta, key, required_fields) do
     case Map.get(meta, key) do
-      nil -> raise "plan at #{path} is missing required field: #{key}"
-      "" -> raise "plan at #{path} has empty required field: #{key}"
-      v when is_binary(v) -> v
-      other -> raise "plan at #{path}: field #{key} expected string, got #{inspect(other)}"
-    end
-  end
+      block when is_map(block) ->
+        for f <- required_fields do
+          if Map.get(block, f) in [nil, ""] do
+            raise "plan at #{path}: missing required field #{key}.#{f}"
+          end
+        end
 
-  defp require_integer!(path, meta, key) do
-    case Map.get(meta, key) do
+        block
+
       nil ->
-        raise "plan at #{path} is missing required field: #{key}"
+        raise "plan at #{path}: missing required block `#{key}:`"
+
+      other ->
+        raise "plan at #{path}: `#{key}:` must be a map, got #{inspect(other)}"
+    end
+  end
+
+  defp require_string!(path, map, label) do
+    key = label |> String.split(".") |> List.last()
+
+    case Map.get(map, key) do
+      v when is_binary(v) and v != "" -> v
+      other -> raise "plan at #{path}: #{label} expected non-empty string, got #{inspect(other)}"
+    end
+  end
+
+  defp require_integer!(path, map, label) do
+    key = label |> String.split(".") |> List.last()
+
+    case Map.get(map, key) do
+      v when is_integer(v) ->
+        v
 
       v when is_binary(v) ->
         case Integer.parse(v) do
           {int, ""} -> int
-          _ -> raise "plan at #{path}: field #{key} expected integer, got #{inspect(v)}"
+          _ -> raise "plan at #{path}: #{label} expected integer, got #{inspect(v)}"
         end
 
       other ->
-        raise "plan at #{path}: field #{key} expected integer, got #{inspect(other)}"
+        raise "plan at #{path}: #{label} expected integer, got #{inspect(other)}"
     end
   end
 
   defp string(meta, key, default) do
     case Map.get(meta, key) do
-      nil -> default
-      "" -> default
-      v when is_binary(v) -> v
+      v when is_binary(v) and v != "" -> v
       _ -> default
     end
   end

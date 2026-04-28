@@ -2,31 +2,59 @@ defmodule GBrain.Plans do
   @moduledoc """
   Plan tiers — the thing a user pays for.
 
-  A plan is a sellable compute tier: machine size, Claude token budget,
-  and a price. Lives on disk at `priv/plans/<id>/plan.md` with
-  frontmatter for structured fields and a markdown body for marketing.
+  A plan is a sellable compute tier: a runtime image, a machine size,
+  and a price. Lives on disk at `priv/plans/<id>/plan.md` with YAML
+  frontmatter for structured config and a markdown body for marketing
+  copy.
 
   Same compile-time catalog pattern as `GBrain.Abilities`: the folder
   name is the id is the URL slug, `@external_resource` triggers
   recompilation on edits, and the catalog is baked into the binary.
 
-  Each plan has a `stripe_lookup_key` derived from its id and price:
-  `plan_starter_16900`. This key is used to find or create the
-  corresponding Stripe Price at checkout time — no manual Stripe
-  dashboard work needed.
+  ## Frontmatter shape
+
+  Adapter-namespaced blocks make explicit which subsystem consumes
+  each field — no shared keys, no semantic mangling between platforms:
+
+      ---
+      name: Starter
+      description: A starter brain for one or two researchers.
+
+      stripe:
+        lookup_key: plan_starter_16900
+        price_cents: 16900
+
+      docker:
+        image: registry.fly.io/gbrain-runtime-openclaw:abc123def
+
+      fly:
+        size: shared-cpu-2x
+        memory_mb: 4096
+        volume_gb: 1
+      ---
+
+  Callers reach in via the corresponding nested key:
+  `plan.stripe.lookup_key`, `plan.docker.image`, `plan.fly.size`.
+  Bumping a runtime image or repricing a tier is a plan PR.
   """
 
   alias GBrain.Plans.Loader
 
   @type t :: %{
           id: String.t(),
-          title: String.t(),
-          tagline: String.t(),
-          price_cents: integer(),
-          price_dollars: String.t(),
-          machine_ram_gb: integer(),
-          claude_tokens_monthly: integer(),
-          stripe_lookup_key: String.t(),
+          name: String.t(),
+          description: String.t(),
+          stripe: %{
+            lookup_key: String.t(),
+            price_cents: integer(),
+            price_dollars: String.t()
+          },
+          docker: %{image: String.t()},
+          fly: %{
+            size: String.t(),
+            memory_mb: integer(),
+            volume_gb: integer()
+          },
           body_md: String.t(),
           body_html: String.t(),
           source_path: Path.t()
@@ -43,7 +71,7 @@ defmodule GBrain.Plans do
 
   @doc "All plan tiers, sorted by price (cheapest first)."
   @spec all() :: [t()]
-  def all, do: @plans |> Enum.sort_by(& &1.price_cents)
+  def all, do: @plans |> Enum.sort_by(& &1.stripe.price_cents)
 
   @doc "Fetch a plan tier by id. Returns nil if not found."
   @spec get(String.t() | atom()) :: t() | nil

@@ -92,7 +92,7 @@ openclaw config set plugins.allow '["acpx","openclaw-to-gbrain-host"]' --strict-
 
 # Tell openclaw where to find the in-image plugin (vendored at build
 # time from packages/openclaw-to-gbrain-host/ — see
-# docker/gbrain-runtime/Dockerfile and docs/packages.md).
+# docker/runtimes/openclaw/Dockerfile and docs/packages.md).
 openclaw config set plugins.load.paths \
   '["/opt/openclaw-plugins/openclaw-to-gbrain-host"]' --strict-json \
   || echo "[entrypoint] WARNING: openclaw config set plugins.load.paths failed" >&2

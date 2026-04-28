@@ -30,7 +30,7 @@ defmodule RuntimeImageSecurityTest do
   runtime_image_security_test.exs".
   """
 
-  @runtime_dir "docker/gbrain-runtime"
+  @runtime_dir "docker/runtimes/openclaw"
 
   defp read!(name), do: File.read!(Path.join(@runtime_dir, name))
 
