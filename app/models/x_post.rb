@@ -85,6 +85,21 @@ class XPost < ApplicationRecord
   after_commit :propagate_worthiness_to_content_source, on: [:create, :update],
                if: :saved_change_to_garrylist_worthy?
 
+  # Back-compat: any direct write to legacy XPost pipeline columns also
+  # syncs to the GL XPostIngestion row (creating one if missing). Lets
+  # callers that haven't migrated yet (admin tools, tests, recovery
+  # scripts) drive the per-newsroom pipeline state via XPost while the
+  # canonical state lives on XPostIngestion. Pair with the
+  # XPostIngestion#after_save callback that mirrors back to XPost.
+  after_save :sync_legacy_columns_to_gl_ingestion
+
+  XPOST_LEGACY_PIPELINE_COLUMNS = %w[
+    processing_step processing_error processing_attempted_at
+    bundle_created_at post_generated_at
+    can_retry degraded_reason degraded_details
+    content_source_id content_bundle_id post_id
+  ].freeze
+
   # Extract tweet ID from an x.com or twitter.com status URL.
   # @param url [String] URL like "https://x.com/user/status/12345"
   # @return [String, nil] The tweet ID, or nil if URL is not a tweet status
@@ -331,6 +346,25 @@ class XPost < ApplicationRecord
   def propagate_worthiness_to_content_source
     return unless content_source
     content_source.update!(garrylist_worthy: garrylist_worthy)
+  end
+
+  def sync_legacy_columns_to_gl_ingestion
+    changed = saved_changes.keys & XPOST_LEGACY_PIPELINE_COLUMNS
+    return if changed.empty?
+
+    gl = Newsroom.default
+    return unless gl  # tests/specs that boot before the GL fixture loads
+
+    ingestion = XPostIngestion.find_or_initialize_by(x_post_id: id, newsroom_id: gl.id)
+    attrs = changed.each_with_object({}) { |col, h| h[col] = self[col] }
+
+    if ingestion.new_record?
+      ingestion.assign_attributes(attrs)
+      ingestion.save!  # XPostIngestion#after_save would mirror back, but the values already match
+    else
+      # update_columns skips callbacks → avoids the mirror callback writing back to us
+      ingestion.update_columns(attrs.merge(updated_at: Time.current))
+    end
   end
 
   def twitter_url?(url)

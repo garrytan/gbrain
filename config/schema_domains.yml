@@ -66,6 +66,7 @@ rag_and_ingestion:
   - ContentMedia
   - CrawlRun
   - XPost
+  - XPostIngestion
   - XAccount
   - NewsroomXAccount
   - XThread

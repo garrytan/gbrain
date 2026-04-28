@@ -756,6 +756,8 @@ class ProcessJob < ApplicationJob
       end
     end
     @ingestion.update!(ingestion_attrs) if ingestion_attrs.any?
+    # XPostIngestion#after_save mirrors GL ingestion state back to XPost
+    # legacy columns — see app/models/x_post_ingestion.rb.
   end
 
   # Columns mirrored on XPostIngestion (the per-newsroom pipeline row).

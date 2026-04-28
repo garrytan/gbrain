@@ -59,4 +59,32 @@ class XPostIngestion < ApplicationRecord
   validates :x_post_id, uniqueness: { scope: :newsroom_id }
 
   scope :for_newsroom, ->(newsroom) { where(newsroom: newsroom) }
+
+  # Back-compat: mirror pipeline state to the legacy XPost columns for the
+  # GL ingestion only. Admin views and StaleRunCleanupService still read
+  # these columns directly during the per-newsroom transition; the dual-write
+  # keeps them in sync until they migrate to XPostIngestion JOINs in a
+  # follow-up cleanup commit.
+  after_save :mirror_to_legacy_xpost_columns
+
+  # Columns that exist on both tables and should stay in sync for the GL row.
+  XPOST_LEGACY_MIRROR_COLUMNS = %w[
+    processing_step processing_error processing_attempted_at
+    bundle_created_at post_generated_at
+    can_retry degraded_reason degraded_details
+    content_source_id content_bundle_id post_id
+  ].freeze
+
+  private
+
+  def mirror_to_legacy_xpost_columns
+    gl = Newsroom.default
+    return unless gl && newsroom_id == gl.id
+
+    changed_mirrored = (saved_changes.keys & XPOST_LEGACY_MIRROR_COLUMNS)
+    return if changed_mirrored.empty?
+
+    legacy_attrs = changed_mirrored.each_with_object({}) { |col, h| h[col] = self[col] }
+    XPost.where(id: x_post_id).update_all(legacy_attrs.merge(updated_at: Time.current))
+  end
 end

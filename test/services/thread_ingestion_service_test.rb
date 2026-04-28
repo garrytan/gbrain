@@ -1315,10 +1315,9 @@ class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
 
     # Now make create_url_placeholder hit the rescue path
     ContentSource.stubs(:create!).raises(ActiveRecord::RecordNotUnique.new("duplicate"))
-    # find_by_url is now newsroom-scoped — match either the kwarg form or
-    # the legacy unscoped form so this test stays robust against the audit.
-    ContentSource.stubs(:find_by_url).with(article_url, newsroom: Newsroom.default).returns(existing)
-    ContentSource.stubs(:find_by_url).with(article_url).returns(existing)
+    # find_by_url is now newsroom-scoped. Stub broadly — Mocha's identity-style
+    # matching on AR objects across separate `Newsroom.default` calls is brittle.
+    ContentSource.stubs(:find_by_url).returns(existing)
 
     tweet_data = {
       "id" => "race_test",

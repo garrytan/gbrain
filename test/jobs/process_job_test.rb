@@ -1368,9 +1368,7 @@ class ProcessJobTest < ActiveSupport::TestCase
       bundle.update!(embedding: Array.new(1536) { 0.1 }, topic_summary: "Housing")
     }
 
-    job = ProcessJob.new
-    job.instance_variable_set(:@xpost, xpost)
-    job.instance_variable_set(:@job_id, "test")
+    job = build_job_with_ingestion(xpost, content_bundle: @mock_bundle)
     job.send(:step_3_25_generate_embedding)
 
     assert embedding_generated, "Should have called generate_embedding!"
@@ -1393,9 +1391,7 @@ class ProcessJobTest < ActiveSupport::TestCase
 
     BundlePromotionEvaluator.expects(:generate_embedding!).never
 
-    job = ProcessJob.new
-    job.instance_variable_set(:@xpost, xpost)
-    job.instance_variable_set(:@job_id, "test")
+    job = build_job_with_ingestion(xpost, content_bundle: @mock_bundle)
     job.send(:step_3_25_generate_embedding)
   end
 
@@ -1416,12 +1412,33 @@ class ProcessJobTest < ActiveSupport::TestCase
 
     BundlePromotionEvaluator.stubs(:generate_embedding!).raises(RuntimeError.new("API timeout"))
 
-    job = ProcessJob.new
-    job.instance_variable_set(:@xpost, xpost)
-    job.instance_variable_set(:@job_id, "test")
+    job = build_job_with_ingestion(xpost, content_bundle: @mock_bundle)
     # Should not raise
     assert_nothing_raised do
       job.send(:step_3_25_generate_embedding)
     end
+  end
+
+  private
+
+  # Build a ProcessJob with @xpost, @ingestion, @newsroom and @job_id wired.
+  # Tests that bypass perform() and call step_* methods directly need the
+  # XPostIngestion row set up so update_pipeline_state! / step_3_25_generate_embedding
+  # don't NPE on @ingestion.
+  def build_job_with_ingestion(xpost, newsroom: Newsroom.default, content_bundle: nil, content_source: nil)
+    ingestion = XPostIngestion.find_or_create_by!(x_post: xpost, newsroom: newsroom) do |i|
+      i.content_bundle = content_bundle
+      i.content_source = content_source
+    end
+    if content_bundle && ingestion.content_bundle_id != content_bundle.id
+      ingestion.update!(content_bundle: content_bundle)
+    end
+
+    job = ProcessJob.new
+    job.instance_variable_set(:@xpost, xpost)
+    job.instance_variable_set(:@ingestion, ingestion)
+    job.instance_variable_set(:@newsroom, newsroom)
+    job.instance_variable_set(:@job_id, "test")
+    job
   end
 end
