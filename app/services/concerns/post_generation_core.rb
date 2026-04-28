@@ -52,6 +52,11 @@ module PostGenerationCore
   # specific defensive write (it touches only generation-pipeline columns
   # the user UI never edits) so the post lands in a definitely-failed state
   # regardless of concurrent activity.
+  #
+  # update_columns bypasses callbacks, so we explicitly invalidate the
+  # homepage + post-show caches that after_commit would have fired —
+  # otherwise a previously-generated Post that fails regeneration retains
+  # stale page caches showing the prior content until TTL expires.
   def mark_post_failed_robustly!(post)
     post.update_columns(
       generation_status: "failed",
@@ -59,6 +64,10 @@ module PostGenerationCore
       async_job_started_at: nil,
       updated_at: Time.current
     )
+    post.invalidate_content_caches! if post.respond_to?(:invalidate_content_caches!)
+  rescue StandardError => e
+    # Cache invalidation must never block the failure write.
+    Rails.logger.warn "[PostGeneration] cache invalidation after failure mark failed (non-fatal): #{e.class}: #{e.message}"
   end
 
   # Single source of truth for article type classification.
