@@ -46,9 +46,12 @@ module Newsrooms
           # Queue depth = ProcessJobs + XIngestionJobs queued or running for
           # this newsroom. Match the JSON-encoded `newsroom_id:` argument with
           # a trailing delimiter so newsroom 1 doesn't pick up newsroom 10/12.
+          # NOTE: parens around the OR are required — AR ANDs each `.where`
+          # element, and SQL AND binds tighter than OR. Without them, the
+          # second LIKE escapes the class_name + finished_at scoping.
           arg_match_comma = "%\"newsroom_id\":#{@newsroom.id},%"
           arg_match_close = "%\"newsroom_id\":#{@newsroom.id}}%"
-          like_clause = "solid_queue_jobs.arguments LIKE ? OR solid_queue_jobs.arguments LIKE ?"
+          like_clause = "(solid_queue_jobs.arguments LIKE ? OR solid_queue_jobs.arguments LIKE ?)"
           ready_count = ::SolidQueue::ReadyExecution
             .joins(:job)
             .where(solid_queue_jobs: { class_name: %w[ProcessJob XIngestionJob], finished_at: nil })
