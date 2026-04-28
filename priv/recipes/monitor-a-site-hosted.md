@@ -1,0 +1,276 @@
+---
+id: monitor-a-site-hosted
+name: Monitor a Site (Hosted)
+version: 0.1.0
+description: Generic site watcher. User says "monitor X" or "watch Y" — agent scopes the site with the user, fetches the most recent N items, writes one markdown brief per item to /data/notes/watches/<slug>/, and registers an openclaw cron job to summarize new items going forward.
+category: sense
+triggers:
+  - "monitor"
+  - "watch this site"
+  - "watch the"
+  - "track"
+  - "keep an eye on"
+  - "subscribe to"
+  - "follow this"
+  - "summarize"
+setup_time: 3-5 min for the backfill, ~30s for the cron registration
+cost_estimate: "$0.10–1.00 for a typical 5-item backfill (varies with page size)"
+---
+
+# Monitor a Site (Hosted Mode)
+
+**Purpose.** Turn any public web source — government meeting portals, blogs,
+docket pages, RSS feeds, town zoning sites — into a stream of markdown briefs
+the user can skim. Backfill the most recent items now, then summarize new ones
+on a schedule. One generic recipe; the per-site work is yours.
+
+**This file is written FOR YOU, the agent inside the tenant container.** Read
+it top to bottom before you do anything. Confirm with the user at the
+checkpoints marked **ASK USER**. Don't skip steps.
+
+## What you have to work with
+
+- **`gbrain` MCP** — `data-research` and friends. First thing to try for any
+  fetch + summarize task. Most pages it handles cleanly.
+- **Shell + curl + python3 + node** — escape hatch for sites `data-research`
+  can't handle (auth-walled, JS-rendered, PDF-only). You can write a small
+  fetcher on the fly; keep it under 100 lines and put it in `/data/bin/`.
+- **`openclaw cron`** — the scheduler. `add / list / runs / rm`. Use this for
+  the recurring run, NOT supervisord. See Step 5.
+- **`/data`** — persistent volume. Notes go in `/data/notes/`, scripts in
+  `/data/bin/`, state in `/data/watches/<slug>/state.json`.
+
+## Step 1 — ASK USER — scope
+
+Ask, in chat, in your own words. You need four things back. Pick sensible
+defaults and offer them:
+
+1. **What site.** A URL or a name like "SF Rules Committee." If they give a
+   name, find the canonical page yourself and confirm the URL with them
+   before scraping.
+2. **What "items" means.** For a meeting portal it's meetings. For a blog
+   it's posts. For a docket it's filings. Ask: "What should I count as a
+   single item to summarize?"
+3. **How many to backfill.** Default `5`. They can ask for more.
+4. **Cadence going forward.** Default daily at 09:00 local. They can ask for
+   weekly, hourly, etc. Convert to a cron expression in Step 5.
+
+Save their answers. You'll need them again.
+
+## Step 2 — pick a slug
+
+Make a kebab-case slug from the source name. For "SF Rules Committee" use
+`sf-rules-committee`. For "Palo Alto Planning Commission" use
+`palo-alto-planning-commission`. The slug is the only string that ties the
+notes folder, the cron job name, the state file, and the log path together —
+so pick once and reuse.
+
+```bash
+SLUG="sf-rules-committee"   # ← replace with what you picked
+mkdir -p /data/notes/watches/$SLUG
+mkdir -p /data/watches/$SLUG
+```
+
+## Step 3 — backfill the most recent N items
+
+Try `gbrain data-research` first. It already knows how to fetch HTML and
+summarize. Example shape (you adapt the prompt to the user's source):
+
+```bash
+gbrain data-research \
+  --source "<URL the user gave you>" \
+  --limit 5 \
+  --output-dir /data/notes/watches/$SLUG \
+  --markdown
+```
+
+If `data-research` doesn't fit the source (returns nothing, returns garbage,
+the page is JS-rendered or auth-walled), fall back to writing your own
+fetcher. Skeleton — copy and adapt:
+
+```bash
+cat > /data/bin/fetch-$SLUG.sh <<'EOF'
+#!/usr/bin/env bash
+# Fetcher for <source name>. Writes one markdown brief per item to
+# /data/notes/watches/<slug>/<YYYY-MM-DD>--<item-id>.md and updates
+# /data/watches/<slug>/state.json with the ids it has already seen.
+set -euo pipefail
+SLUG="<paste slug>"
+URL="<paste URL>"
+OUT_DIR="/data/notes/watches/$SLUG"
+STATE="/data/watches/$SLUG/state.json"
+LOG="/data/watches/$SLUG/run.log"
+
+# 1. fetch the index page
+# 2. extract item URLs (curl + python3/jq for parsing)
+# 3. for each unseen item: fetch detail, summarize via gbrain or claude,
+#    write to $OUT_DIR/<date>--<id>.md, append id to $STATE
+# 4. log what you did to $LOG with a timestamp
+
+echo "$(date -Iseconds) ran" >> "$LOG"
+EOF
+chmod +x /data/bin/fetch-$SLUG.sh
+```
+
+**Each brief file** gets this frontmatter so the notes viewer can render it
+consistently:
+
+```markdown
+---
+title: <human-readable title>
+source: <URL of the original item>
+fetched: <ISO 8601 timestamp>
+watch: <slug>
+---
+
+# <title>
+
+<2-4 paragraph summary. What was decided, who's involved, what to watch for.>
+
+## Key items
+
+- bullet
+- bullet
+
+## Source
+
+[<original URL>](<original URL>)
+```
+
+The user reads these in the notes viewer at
+`/workspace/brains/<id>/notes` — keep summaries skimmable, not exhaustive.
+
+After the backfill, **tell the user** how many briefs you wrote and name a
+couple ("I summarized 5 meetings, including the Apr 14 hearing on …"). Don't
+move on until they've acknowledged.
+
+## Step 4 — write the run script the cron will call
+
+The cron job re-runs the fetcher on a schedule. Keep idempotency in mind:
+re-runs must not duplicate items. The state file at
+`/data/watches/<slug>/state.json` is your dedup record.
+
+If you wrote a fallback fetcher in Step 3, it's already this script. If you
+used `data-research`, wrap it in a `run.sh` so the cron has one entrypoint:
+
+```bash
+cat > /data/bin/run-$SLUG.sh <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+SLUG="<paste slug>"
+LOG="/data/watches/$SLUG/run.log"
+echo "$(date -Iseconds) start" >> "$LOG"
+gbrain data-research --source "<URL>" --limit 3 \
+  --output-dir "/data/notes/watches/$SLUG" --markdown >> "$LOG" 2>&1
+echo "$(date -Iseconds) done" >> "$LOG"
+EOF
+chmod +x /data/bin/run-$SLUG.sh
+```
+
+**Always log to `/data/watches/<slug>/run.log`.** That's how support debugs a
+silent failure six weeks from now. If you skip the log, nobody will know why
+the next briefing didn't show up.
+
+## Step 5 — register the cron job
+
+Use openclaw cron, NOT supervisord. The job name MUST be `watch-<slug>` so
+listings stay grouped:
+
+```bash
+openclaw cron add watch-$SLUG \
+  --schedule "<cron expression>" \
+  --command "/data/bin/run-$SLUG.sh"
+```
+
+Cron expression mapping (5 fields: min hour dom mon dow):
+
+| User asked for | Expression |
+|----------------|------------|
+| every hour | `0 * * * *` |
+| every 6 hours | `0 */6 * * *` |
+| daily at 09:00 | `0 9 * * *` |
+| weekdays at 09:00 | `0 9 * * 1-5` |
+| weekly Mondays at 09:00 | `0 9 * * 1` |
+
+Verify the job registered:
+
+```bash
+openclaw cron list | grep watch-$SLUG
+```
+
+If you don't see it, stop and investigate. Don't tell the user it's running
+when it isn't.
+
+**Test it once now** so a broken script doesn't sleep until next week before
+anyone notices:
+
+```bash
+openclaw cron run watch-$SLUG
+sleep 5
+tail -20 /data/watches/$SLUG/run.log
+```
+
+If the test run logs an error, fix the script and re-run before declaring
+success.
+
+## Step 6 — heartbeat and confirm
+
+Write a setup-complete marker so support can later see what was installed:
+
+```bash
+mkdir -p $HOME/.gbrain/integrations/monitor-a-site-hosted
+cat >> $HOME/.gbrain/integrations/monitor-a-site-hosted/heartbeat.jsonl <<EOF
+{"ts":"$(date -u +%Y-%m-%dT%H:%M:%SZ)","event":"setup_complete","slug":"$SLUG","schedule":"<cron expression>"}
+EOF
+```
+
+Then a chat message in this shape:
+
+> "Done. I summarized the last <N> items from <source> — you can read them at
+> Notes → <human source name>. I'll check for new items <human cadence
+> description> and add a brief whenever there's something. Say 'show me what's
+> new' anytime."
+
+## Conventions you MUST follow
+
+These exist so the platform UI, support, and future recipe upgrades all line
+up. Don't invent your own paths.
+
+| Thing | Path |
+|-------|------|
+| Brief markdown | `/data/notes/watches/<slug>/<YYYY-MM-DD>--<item-id>.md` |
+| State / dedup | `/data/watches/<slug>/state.json` |
+| Run log | `/data/watches/<slug>/run.log` |
+| Fetcher script | `/data/bin/fetch-<slug>.sh` |
+| Run wrapper | `/data/bin/run-<slug>.sh` |
+| Cron job name | `watch-<slug>` |
+| Heartbeat | `~/.gbrain/integrations/monitor-a-site-hosted/heartbeat.jsonl` |
+
+The notes viewer reads `/data/notes/**/*.md` — anything you write under that
+tree shows up. The slug under `/watches/` is the directory the user sees as a
+section header.
+
+## Troubleshooting for you (the agent)
+
+- **`data-research` returns empty.** Likely JS-rendered. Either skip it and
+  write a curl+python3 fetcher, or look for an RSS/Atom feed on the same
+  site (most government and news portals expose one).
+- **Cron registers but never fires.** Run `openclaw cron list` and confirm
+  the schedule. Run `openclaw cron runs watch-<slug>` for the run history.
+  If the history is empty after the expected time, the gateway scheduler
+  may be down — `openclaw cron run watch-<slug>` will tell you immediately.
+- **Same item summarized twice.** Your state.json isn't being read. Check
+  the dedup logic in `run-<slug>.sh` actually reads from the right path
+  before fetching.
+- **PDF-only agendas (common for gov).** `gbrain data-research` handles many
+  PDFs; if it chokes, `pdftotext` is in the image (install it in the
+  Dockerfile if not — it's small).
+
+## Why this recipe exists
+
+We deliberately don't ship per-vertical recipes (one for SF gov meetings,
+one for SEC filings, one for blogs). The capability — fetch a page, summarize,
+schedule, dedup — is the same across every "watch X" use case. Per-vertical
+recipes would mean shipping ten near-identical files; one generic recipe + a
+strong slug convention means the platform UI can find every watch the user
+has set up regardless of source.
