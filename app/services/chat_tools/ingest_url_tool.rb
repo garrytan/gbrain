@@ -42,7 +42,12 @@ module ChatTools
       trigger_analysis = input.key?("trigger_analysis") ? input["trigger_analysis"] : (input.key?(:trigger_analysis) ? input[:trigger_analysis] : true)
 
       # Check for existing record (idempotent) — scoped to active newsroom.
-      newsroom = Current.newsroom || Newsroom.default
+      # Chat runs in HTTP context, so Current.newsroom must be set by the
+      # outlet routing in ApplicationController. No GL fallback — silently
+      # routing an RA user's ingest into GL is the bug this whole refactor
+      # was unwinding.
+      newsroom = Current.newsroom
+      return "Error: no newsroom in context. Reload the page and try again." if newsroom.nil?
       existing = ContentSource.find_by_url(url, newsroom: newsroom)
       if existing
         return format_existing(existing)

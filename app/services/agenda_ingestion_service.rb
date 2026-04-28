@@ -41,7 +41,8 @@ class AgendaIngestionService
       return @meeting.content_source
     end
 
-    source = UrlContentFetcher.fetch(@meeting.agenda_url, verbose: true)
+    # Government meeting agendas are Bay Area civic content — GL territory.
+    source = UrlContentFetcher.fetch(@meeting.agenda_url, verbose: true, newsroom: Newsroom.default)
     @meeting.update!(content_source: source)
     source
   end

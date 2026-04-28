@@ -3,18 +3,23 @@ require "test_helper"
 class TweetUrlCrawlerTest < ActiveSupport::TestCase
   setup do
     @x_account = x_accounts(:garrytan)
-    @crawler = TweetUrlCrawler.new(x_account: @x_account, verbose: false)
+    @newsroom = Newsroom.find_by!(slug: "garrys-list")
+    @crawler = TweetUrlCrawler.new(x_account: @x_account, newsroom: @newsroom, verbose: false)
     @tweet = content_sources(:garry_housing_thread)
   end
 
   test "initializes with x_account" do
-    crawler = TweetUrlCrawler.new(x_account: @x_account)
+    crawler = TweetUrlCrawler.new(x_account: @x_account, newsroom: @newsroom)
     assert_kind_of TweetUrlCrawler, crawler
   end
 
   test "initializes with verbose flag" do
-    crawler = TweetUrlCrawler.new(x_account: @x_account, verbose: true)
+    crawler = TweetUrlCrawler.new(x_account: @x_account, newsroom: @newsroom, verbose: true)
     assert_kind_of TweetUrlCrawler, crawler
+  end
+
+  test "raises ArgumentError when newsroom is missing" do
+    assert_raises(ArgumentError) { TweetUrlCrawler.new(x_account: @x_account, newsroom: nil) }
   end
 
   # determine_source_type tests
@@ -89,7 +94,7 @@ class TweetUrlCrawlerTest < ActiveSupport::TestCase
     # define_singleton_method leaks across tests if not cleaned up.
     original_fetch = UrlContentFetcher.method(:fetch)
     UrlContentFetcher.unstub(:fetch)
-    UrlContentFetcher.define_singleton_method(:fetch) do |fetch_url, source: nil, verbose: false|
+    UrlContentFetcher.define_singleton_method(:fetch) do |fetch_url, source: nil, verbose: false, newsroom: nil|
       source.update!(
         source_type: :instagram_post,
         crawl_status: "crawl_complete",
@@ -134,7 +139,7 @@ class TweetUrlCrawlerTest < ActiveSupport::TestCase
     # update the placeholder source_url to the already-existing canonical URL)
     original_fetch = UrlContentFetcher.method(:fetch)
     UrlContentFetcher.unstub(:fetch)
-    UrlContentFetcher.define_singleton_method(:fetch) do |_url, source: nil, verbose: false|
+    UrlContentFetcher.define_singleton_method(:fetch) do |_url, source: nil, verbose: false, newsroom: nil|
       raise ActiveRecord::RecordNotUnique, "Duplicate entry '#{canonical_url}'"
     end
 

@@ -23,9 +23,11 @@ class VideoGenUrlProcessor
   def initialize(video_gen, verbose: false)
     @video_gen = video_gen
     @verbose = verbose
-    # VideoGen sometimes runs detached from a post; fall back to GL for the
-    # newsroom-scoped ContentSource lookups/creates below.
-    @newsroom = video_gen.post&.newsroom || Newsroom.default
+    # VideoGen URL ingestion writes per-newsroom ContentSources/ContentMedia.
+    # Orphan video_gens (no associated post) can't resolve a newsroom — raise
+    # rather than silently routing into GL.
+    @newsroom = video_gen.post&.newsroom
+    raise "VideoGenUrlProcessor: video_gen ##{video_gen.id} has no post; cannot resolve newsroom" if @newsroom.nil?
     self.verbose_logging = verbose
   end
 
@@ -128,7 +130,7 @@ class VideoGenUrlProcessor
       return
     end
 
-    source = ThreadIngestionService.new(x_account, verbose: @verbose).ingest_tweet_with_context(tweet_data)
+    source = ThreadIngestionService.new(x_account, verbose: @verbose, newsroom: @newsroom).ingest_tweet_with_context(tweet_data)
     return unless source
 
     # Find video media on this tweet's source

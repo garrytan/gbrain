@@ -28,8 +28,11 @@ class MediaIngestService
     # Canonicalize URL to match ContentSource's before_validation
     canonical_url = ContentSource.canonicalize_url(@url)
 
-    # Resolve newsroom (admin-triggered ingestion runs in HTTP context).
-    newsroom = Current.newsroom || Newsroom.default
+    # Admin-triggered ingestion runs in HTTP context — Current.newsroom is
+    # set by ApplicationController via outlet routing. Hard-fail if it's
+    # missing rather than silently routing to GL.
+    newsroom = Current.newsroom
+    raise ArgumentError, "MediaIngestService requires Current.newsroom (set by outlet routing)" if newsroom.nil?
 
     # Dedup: check if already ingested in this newsroom
     existing_source = ContentSource.find_by(source_url: canonical_url, newsroom_id: newsroom.id)
@@ -67,11 +70,11 @@ class MediaIngestService
   rescue URI::InvalidURIError
     { success: false, error: "Invalid URL format" }
   rescue ActiveRecord::RecordNotUnique
-    # Race condition: another request created the same source
-    newsroom = Current.newsroom || Newsroom.default
+    # Race condition: another request created the same source.
+    # Current.newsroom is guaranteed set by the precondition above.
     source = ContentSource.find_by!(
       source_url: ContentSource.canonicalize_url(@url),
-      newsroom_id: newsroom.id
+      newsroom_id: Current.newsroom.id
     )
     media = source.content_media.first
     { success: true, content_media: media, content_source: source }

@@ -534,7 +534,7 @@ end
 class ThreadIngestionServiceMethodsTest < ActiveSupport::TestCase
   setup do
     @garry = x_accounts(:garrytan)
-    @service = ThreadIngestionService.new(@garry)
+    @service = )
   end
 
   # Tweet type detection

@@ -125,17 +125,23 @@ module ChatTools
       end
 
       # Check which URLs already exist in our DB (scoped to this newsroom).
+      # Chat runs in HTTP context — no silent GL fallback. If Current isn't
+      # set, skip the existence check rather than mislabeling sibling-newsroom
+      # rows as "already in DB."
       all_urls = (results[:captain_verified].map { |r| r[:url] } +
                   results[:captain_unverified].map { |r| r[:url] } +
                   results[:exa].map { |r| r[:url] }).compact.uniq
-      newsroom = Current.newsroom || Newsroom.default
-      existing_urls = ContentSource
-        .where(
-          source_url: all_urls.map { |u| ContentSource.canonicalize_url(u) },
-          newsroom_id: newsroom.id
-        )
-        .pluck(:source_url)
-        .to_set
+      existing_urls = if Current.newsroom
+        ContentSource
+          .where(
+            source_url: all_urls.map { |u| ContentSource.canonicalize_url(u) },
+            newsroom_id: Current.newsroom.id
+          )
+          .pluck(:source_url)
+          .to_set
+      else
+        Set.new
+      end
 
       format_results(writer_name, results, existing_urls)
     rescue => e

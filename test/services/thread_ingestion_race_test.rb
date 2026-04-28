@@ -208,7 +208,7 @@ class ThreadIngestionRaceTest < ActiveSupport::TestCase
   # RISK 7: ThreadIngestionService handles bundle item RecordNotUnique
   # ═══════════════════════════════════════════════════════════════════════════
   test "RISK 7: ThreadIngestionService add_to_bundle handles RecordNotUnique" do
-    service = ThreadIngestionService.new(@garry, verbose: false)
+    service = ThreadIngestionService.new(@garry, verbose: false, newsroom: Newsroom.default)
 
     source = ContentSource.create!(
       source_url: "https://x.com/test/status/risk7_#{SecureRandom.hex(4)}",

@@ -12,7 +12,7 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
   # ═══════════════════════════════════════════════════════════════════════════
 
   def create_service_with_mocks(thread_tweets: [])
-    service = ThreadIngestionService.new(@x_account)
+    service = )
 
     # Override methods that call external services
     # Note: crawl_url was DELETED (Concurrency v4 — process_urls creates placeholders)
@@ -756,7 +756,7 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
   # ═══════════════════════════════════════════════════════════════════════════
 
   test "detect_url_type returns article for regular domains" do
-    service = ThreadIngestionService.new(@x_account)
+    service = )
 
     type, meta = service.send(:detect_url_type, "https://randomsite.com/page")
     assert_equal :article, type
@@ -767,7 +767,7 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
   end
 
   test "detect_url_type returns youtube_video for YouTube URLs" do
-    service = ThreadIngestionService.new(@x_account)
+    service = )
 
     type, meta = service.send(:detect_url_type, "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
     assert_equal :youtube_video, type
@@ -779,7 +779,7 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
   end
 
   test "detect_url_type returns pdf_document for PDF URLs" do
-    service = ThreadIngestionService.new(@x_account)
+    service = )
 
     type, meta = service.send(:detect_url_type, "https://example.com/report.pdf")
     assert_equal :pdf_document, type
@@ -798,7 +798,7 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
       active: true,
       can_become_root_content_source: true
     )
-    service = ThreadIngestionService.new(contributor)
+    service = )
     service.define_singleton_method(:fetch_thread) { |*| [] }
 
     tweet = load_fixture("simple_tweet.json")
@@ -824,7 +824,7 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
       active: true,
       can_become_root_content_source: false
     )
-    service = ThreadIngestionService.new(non_contributor)
+    service = )
     service.define_singleton_method(:fetch_thread) { |*| [] }
 
     tweet = load_fixture("simple_tweet.json")
@@ -849,7 +849,7 @@ class ThreadIngestionServiceTest < ActiveSupport::TestCase
       active: true,
       can_become_root_content_source: true
     )
-    service = ThreadIngestionService.new(contributor)
+    service = )
     service.define_singleton_method(:fetch_thread) { |*| [] }
 
     repost_tweet = {
@@ -967,7 +967,7 @@ end
 class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
   setup do
     @x_account = x_accounts(:garrytan)
-    @service = ThreadIngestionService.new(@x_account)
+    @service = )
   end
 
   # ─────────────────────────────────────────────────────────────────────────────
@@ -1107,7 +1107,7 @@ class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────────────────────────
 
   test "process_urls creates YouTube placeholder with video_id" do
-    service = ThreadIngestionService.new(@x_account)
+    service = )
 
     tweet_source = ContentSource.create!(
       source_url: "https://twitter.com/test/status/yt_placeholder_test",
@@ -1144,7 +1144,7 @@ class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
   end
 
   test "process_urls reuses cached YouTube source by video_id" do
-    service = ThreadIngestionService.new(@x_account)
+    service = )
 
     unique_video_id = SecureRandom.alphanumeric(11)  # YouTube IDs are exactly 11 chars
 
@@ -1187,7 +1187,7 @@ class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────────────────────────
 
   test "process_urls creates PDF placeholder" do
-    service = ThreadIngestionService.new(@x_account)
+    service = )
 
     unique_pdf_id = SecureRandom.hex(4)
     pdf_url = "https://example.com/test-#{unique_pdf_id}.pdf"
@@ -1222,7 +1222,7 @@ class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────────────────────────
 
   test "process_urls creates article placeholder" do
-    service = ThreadIngestionService.new(@x_account)
+    service = )
 
     unique_id = SecureRandom.hex(4)
     article_url = "https://sfchronicle.com/article/test-#{unique_id}"
@@ -1255,7 +1255,7 @@ class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
   end
 
   test "process_urls reuses cached ContentSource" do
-    service = ThreadIngestionService.new(@x_account)
+    service = )
 
     unique_id = SecureRandom.hex(4)
     article_url = "https://example.com/cached-#{unique_id}"
@@ -1294,7 +1294,7 @@ class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
   end
 
   test "process_urls handles RecordNotUnique race condition" do
-    service = ThreadIngestionService.new(@x_account)
+    service = )
 
     unique_id = SecureRandom.hex(4)
     article_url = "https://example.com/race-#{unique_id}"
@@ -1334,7 +1334,7 @@ class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
   end
 
   test "process_urls deduplicates within same run" do
-    service = ThreadIngestionService.new(@x_account)
+    service = )
 
     unique_id = SecureRandom.hex(4)
     article_url = "https://example.com/dedup-#{unique_id}"
@@ -1364,7 +1364,7 @@ class ThreadIngestionServiceTcoUrlTest < ActiveSupport::TestCase
   end
 
   test "process_urls adds linked_article to bundle" do
-    service = ThreadIngestionService.new(@x_account)
+    service = )
 
     unique_id = SecureRandom.hex(4)
     article_url = "https://example.com/bundle-#{unique_id}"
@@ -1414,7 +1414,7 @@ class ThreadIngestionServiceRealApiTest < ActiveSupport::TestCase
   end
 
   def create_service_with_mocks(thread_tweets: [])
-    service = ThreadIngestionService.new(@x_account)
+    service = )
 
     # Note: crawl_url was DELETED (Concurrency v4 — process_urls creates placeholders)
     # Note: process_media no longer calls external APIs (just sets metadata flag)
@@ -1673,7 +1673,7 @@ end
 class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
   setup do
     @x_account = x_accounts(:garrytan)
-    @service = ThreadIngestionService.new(@x_account)
+    @service = )
     @post = posts(:published_post)
     @primary_slug = permaslugs(:published_post_permaslug).slug
     @old_slug = permaslugs(:published_post_old_permaslug).slug
@@ -1878,7 +1878,7 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
     initial_count = ContentSource.where("source_url LIKE ?", "%garryslist.org%").count
 
     # Create service with mocked thread fetching but real URL handling
-    service = ThreadIngestionService.new(@x_account)
+    service = )
     service.define_singleton_method(:fetch_thread) { |*| [] }
     service.define_singleton_method(:process_media) { |*| nil }
 
@@ -1917,7 +1917,7 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
     # Count garryslist sources before ingestion (fixtures may have some)
     initial_count = ContentSource.where("source_url LIKE ?", "%garryslist.org%").count
 
-    service = ThreadIngestionService.new(@x_account)
+    service = )
     service.define_singleton_method(:fetch_thread) { |*| [] }
     service.define_singleton_method(:process_media) { |*| nil }
 
@@ -1950,7 +1950,7 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
       }
     }
 
-    service = ThreadIngestionService.new(@x_account)
+    service = )
     service.define_singleton_method(:fetch_thread) { |*| [] }
     service.define_singleton_method(:process_media) { |*| nil }
 
@@ -2059,7 +2059,7 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
       }
     }
 
-    service = ThreadIngestionService.new(@x_account)
+    service = )
     service.define_singleton_method(:fetch_thread) { |*| [] }
     service.define_singleton_method(:process_media) { |*| nil }
 
@@ -2106,7 +2106,7 @@ class ThreadIngestionServiceGarryslistUrlTest < ActiveSupport::TestCase
       }
     })
 
-    service = ThreadIngestionService.new(@x_account)
+    service = )
     service.define_singleton_method(:fetch_thread) { |*| [] }
     service.define_singleton_method(:process_media) { |*| nil }
 
@@ -2154,7 +2154,7 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────────────────────────
 
   test "with_outcome creates outcome on success" do
-    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run, newsroom: Newsroom.default)
 
     # Call a method that uses with_outcome internally
     result = service.send(:with_outcome, "test_operation", service_name: "test_service", target_url: "https://example.com") do
@@ -2172,7 +2172,7 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
   end
 
   test "with_outcome creates outcome on failure and re-raises" do
-    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run, newsroom: Newsroom.default)
 
     error = assert_raises(RuntimeError) do
       service.send(:with_outcome, "failing_operation", service_name: "error_service") do
@@ -2191,7 +2191,7 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
   end
 
   test "with_outcome skips tracking when no processing_run" do
-    service = ThreadIngestionService.new(@x_account)  # No processing_run
+    service = )  # No processing_run
 
     # Should still work, just no tracking
     result = service.send(:with_outcome, "untracked_op", service_name: "test") do
@@ -2207,7 +2207,7 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────────────────────────
 
   test "fetch_thread creates x_api_fetch_thread outcome" do
-    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run, newsroom: Newsroom.default)
 
     # Mock X API to return empty thread
     service.x_api_service.stubs(:fetch_thread).returns([])
@@ -2229,7 +2229,7 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
 
   test "url_fetch outcome is tracked when crawl succeeds" do
     # Test that with_outcome creates url_fetch outcomes when URL fetching works
-    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run, newsroom: Newsroom.default)
 
     # Directly call with_outcome to verify it creates outcomes
     result = service.send(:with_outcome, "url_fetch", service_name: "firecrawl", target_url: "https://example.com/test") do
@@ -2249,7 +2249,7 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────────────────────────
 
   test "process_urls creates PDF placeholder with crawl_pending status" do
-    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run, newsroom: Newsroom.default)
 
     unique_id = SecureRandom.hex(4)
     pdf_url = "https://example.com/document-#{unique_id}.pdf"
@@ -2281,7 +2281,7 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────────────────────────
 
   test "process_media sets tweet_media_pending flag" do
-    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run, newsroom: Newsroom.default)
 
     unique_id = SecureRandom.hex(4)
     tweet_source = ContentSource.create!(
@@ -2305,7 +2305,7 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
   end
 
   test "process_media skips when no _media_includes" do
-    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run, newsroom: Newsroom.default)
 
     tweet_source = ContentSource.create!(
       source_url: "https://x.com/test/status/no_media_test",
@@ -2324,7 +2324,7 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
   end
 
   test "process_media skips when content_media already exists" do
-    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run, newsroom: Newsroom.default)
 
     unique_id = SecureRandom.hex(4)
     tweet_source = ContentSource.create!(
@@ -2361,7 +2361,7 @@ class ThreadIngestionServiceOutcomeTrackingTest < ActiveSupport::TestCase
 
   test "media_processing outcome is tracked when processing succeeds" do
     # Test that with_outcome creates media_processing outcomes
-    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run)
+    service = ThreadIngestionService.new(@x_account, processing_run: @processing_run, newsroom: Newsroom.default)
 
     # Directly call with_outcome to verify it creates outcomes
     result = service.send(:with_outcome, "media_processing", service_name: "content_media_processor", target_url: "https://example.com/article") do

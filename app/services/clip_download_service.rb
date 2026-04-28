@@ -94,7 +94,11 @@ class ClipDownloadService
   def download_and_store(url, index)
     # Stable synthetic key — signed URLs change on every Mosaic run
     stable_url = "mosaic://video_gen/#{@video_gen.id}/clip/#{index + 1}"
-    newsroom = @video_gen.post&.newsroom || Newsroom.default
+    # VideoGen clips are stored under the host post's newsroom. Orphan
+    # video_gens (no post) are an unsupported state — raise rather than
+    # silently routing the synthetic source into GL.
+    newsroom = @video_gen.post&.newsroom
+    raise "ClipDownloadService: video_gen ##{@video_gen.id} has no post; cannot resolve newsroom" if newsroom.nil?
     source = ContentSource.find_or_create_by!(source_url: stable_url, newsroom_id: newsroom.id) do |s|
       s.source_type = :article
       s.title = "#{@video_gen.topic} - Clip #{index + 1}"

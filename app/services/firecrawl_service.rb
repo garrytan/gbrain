@@ -70,13 +70,13 @@ class FirecrawlService
 
     # Filter out URLs that already exist in ContentSource for the given newsroom.
     # Per-newsroom: same URL ingested by GL and RA are independent rows, so dedup
-    # is scoped. Defaults to GL with a Sentry breadcrumb during the lookup-audit
-    # transition; switches to a hard raise after every caller threads newsroom.
-    def filter_new_urls(urls, newsroom: nil)
+    # must be scoped. newsroom: is required — the answer changes per newsroom and
+    # silently picking GL would underreport "already-ingested" for RA crawls.
+    def filter_new_urls(urls, newsroom:)
+      raise ArgumentError, "FirecrawlService.filter_new_urls requires newsroom:" if newsroom.nil?
       return [] if urls.empty?
-      effective_newsroom = newsroom || Current.newsroom || Newsroom.default
       existing_urls = ContentSource
-        .where(source_url: urls, newsroom_id: effective_newsroom.id)
+        .where(source_url: urls, newsroom_id: newsroom.id)
         .pluck(:source_url)
         .to_set
       urls.reject { |url| existing_urls.include?(url) }

@@ -70,17 +70,18 @@ class ThreadIngestionService
     end
   end
 
-  # newsroom: every ContentSource and ContentBundle this run creates is
-  # scoped to this newsroom. Defaults to GL during the lookup-audit
-  # transition; for_each_subscriber (Commit 9) iterates per subscribed
-  # newsroom and threads it through here.
-  def initialize(x_account, verbose: false, logger: nil, processing_run: nil, newsroom: nil)
+  # newsroom: required. Every ContentSource and ContentBundle this run
+  # creates is scoped to this newsroom. Per-newsroom independent ingestion
+  # means callers must explicitly thread the target newsroom — there is no
+  # silent fallback to GL.
+  def initialize(x_account, verbose: false, logger: nil, processing_run: nil, newsroom:)
+    raise ArgumentError, "ThreadIngestionService requires newsroom:" if newsroom.nil?
     @x_account_id = x_account.is_a?(XAccount) ? x_account.id : x_account
     @logger = logger
     @x_api_service = XApiService.new(logger: logger)
     @verbose = verbose
     @processing_run = processing_run
-    @newsroom = newsroom || Newsroom.default
+    @newsroom = newsroom
 
     # State tracking (reset per ingestion)
     reset_state!

@@ -47,7 +47,8 @@ class ContentDiscoveryService
     x_account = find_x_account
     return @stats unless x_account
 
-    @ingestion_service = ThreadIngestionService.new(x_account, verbose: @verbose)
+    # Discovery writes per-newsroom rows into the bundle's newsroom.
+    @ingestion_service = ThreadIngestionService.new(x_account, verbose: @verbose, newsroom: @bundle.newsroom)
 
     # Discover new thread items
     discover_thread_items(tweet_data, root_source)

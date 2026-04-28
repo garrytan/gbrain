@@ -28,14 +28,20 @@ class UrlContentFetcher
 
   attr_reader :url, :source, :verbose, :newsroom
 
-  # newsroom: required for new-source paths. When passed an existing :source,
-  # we inherit its newsroom. Defaults to Current.newsroom -> Newsroom.default
-  # during the lookup-audit transition (matches ContentSource.find_by_url).
+  # Resolution order: explicit newsroom kwarg → existing source's newsroom
+  # (when re-fetching) → Current.newsroom (HTTP context). Raises when none
+  # resolves — every caller must know which newsroom this fetch belongs to,
+  # because the resulting ContentSource is per-newsroom.
   def initialize(url, source: nil, verbose: false, newsroom: nil)
     @url = url
     @source = source
     @verbose = verbose
-    @newsroom = newsroom || source&.newsroom || Current.newsroom || Newsroom.default
+    @newsroom = newsroom || source&.newsroom || Current.newsroom
+    if @newsroom.nil?
+      raise ArgumentError,
+        "UrlContentFetcher requires a newsroom (kwarg, existing source, or Current.newsroom). " \
+        "Caller: #{caller_locations(2, 1)&.first}"
+    end
     self.verbose_logging = verbose
   end
 

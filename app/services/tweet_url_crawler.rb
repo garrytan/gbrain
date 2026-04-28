@@ -1,10 +1,11 @@
 class TweetUrlCrawler
-  def initialize(x_account:, verbose: false, newsroom: nil)
+  # newsroom: required. Every ContentSource and TweetLink this crawler
+  # creates lives in the calling pipeline's newsroom — no silent GL fallback.
+  def initialize(x_account:, newsroom:, verbose: false)
+    raise ArgumentError, "TweetUrlCrawler requires newsroom:" if newsroom.nil?
     @x_account = x_account
     @verbose = verbose
-    # Inherit the calling pipeline's newsroom; ThreadIngestionService passes
-    # this through so per-newsroom independent ingestion stays consistent.
-    @newsroom = newsroom || Newsroom.default
+    @newsroom = newsroom
   end
 
   # Crawl all accumulated URLs and create TweetLinks
