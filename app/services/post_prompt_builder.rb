@@ -1916,8 +1916,20 @@ class PostPromptBuilder
     voice
   end
 
+  # Voice resolution chain for the bundle being prompted:
+  #   1. Per-post author override (set on regenerate / manual edit)
+  #   2. Newsroom default_author (per-newsroom voice owner; nil for RA on V1)
+  #   3. User.garry_tan (final fallback so voice_dna lookup never gets nil)
+  #
+  # The Garry fallback is intentional for V1 of per-newsroom generation: RA's
+  # default_author is intentionally nil until RA's editorial author is wired up
+  # (see plan, "Voice fallback for RA"). The rest of PostPromptBuilder is
+  # structurally Garry-coded (voice_mandate_section, sounds_like_garry, etc.) —
+  # full author parameterization is V2 work and is gated on RA actually being
+  # subscribed to any X account. Until then, RA falls through to Garry voice
+  # by design.
   def resolve_author
-    @bundle.post&.author || @newsroom.default_author
+    @bundle.post&.author || @newsroom.default_author || User.garry_tan
   end
 
   def resolve_post
