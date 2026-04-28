@@ -8,8 +8,18 @@ class AddNewsroomToContentSources < ActiveRecord::Migration[8.0]
   # content is per-user, not per-newsroom). The composite unique index added
   # in the next migration uses a partial filter so writing_samples keep their
   # existing global uniqueness semantics.
+  #
+  # IMPORTANT: index built CONCURRENTLY and FK validation deferred. content_sources
+  # is the RAG-corpus-sized hot table. A blocking ACCESS EXCLUSIVE add_index runs
+  # behind concurrent writes and effectively wedges the queue (saw this on
+  # staging 2026-04-28 — single migration ran past 10-min release_command
+  # timeout before being killed). Concurrent + unvalidated FK keeps the lock
+  # window short on prod.
+  disable_ddl_transaction!
 
   def change
-    add_reference :content_sources, :newsroom, null: true, foreign_key: true, index: true
+    add_column :content_sources, :newsroom_id, :bigint
+    add_index :content_sources, :newsroom_id, algorithm: :concurrently
+    add_foreign_key :content_sources, :newsroom, validate: false
   end
 end
