@@ -203,7 +203,41 @@ defmodule GBrainWeb.Layouts do
       end)
 
     ~H"""
+    <%!--
+    Collapsible. The bar reads its initial visibility from
+    localStorage on first render so the choice persists across
+    navigation; the pill in the corner is the always-visible escape
+    hatch. JS lives inline (a few lines) so we don't need a Phoenix
+    hook just for show/hide. Same script handles both directions.
+    --%>
+    <script>
+      (function () {
+        var hidden = localStorage.getItem("gbrain.devToolbar.hidden") === "1";
+        document.documentElement.classList.toggle("dev-toolbar-hidden", hidden);
+        window.__toggleDevToolbar = function () {
+          var nowHidden = !document.documentElement.classList.contains("dev-toolbar-hidden");
+          document.documentElement.classList.toggle("dev-toolbar-hidden", nowHidden);
+          localStorage.setItem("gbrain.devToolbar.hidden", nowHidden ? "1" : "0");
+        };
+      })();
+    </script>
+    <style>
+      html.dev-toolbar-hidden [data-dev-toolbar-bar] { display: none; }
+      html:not(.dev-toolbar-hidden) [data-dev-toolbar-pill] { display: none; }
+    </style>
+
+    <button
+      type="button"
+      data-dev-toolbar-pill
+      onclick="window.__toggleDevToolbar()"
+      class="fixed bottom-3 right-3 z-[60] bg-green-600 text-white px-2 py-1 rounded shadow-lg text-[10px] font-bold tracking-wide hover:bg-green-500"
+      title="Show dev toolbar"
+    >
+      DEV
+    </button>
+
     <div
+      data-dev-toolbar-bar
       class="bg-neutral text-neutral-content px-3 py-1 flex items-center justify-between text-xs z-[60]"
       data-testid="dev-toolbar"
     >
@@ -269,6 +303,15 @@ defmodule GBrainWeb.Layouts do
             Log out
           </button>
         </form>
+
+        <button
+          type="button"
+          onclick="window.__toggleDevToolbar()"
+          class="ml-1 px-1.5 py-0.5 rounded text-[11px] opacity-60 hover:opacity-100 hover:bg-neutral-content/10"
+          title="Hide the dev toolbar (a small DEV pill in the corner brings it back)"
+        >
+          ×
+        </button>
       </div>
     </div>
     """
