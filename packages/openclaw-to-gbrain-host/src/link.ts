@@ -28,6 +28,7 @@
  */
 
 import { Channel, Socket } from "phoenix";
+import WebSocket from "ws";
 import type { HealthResult } from "./health.js";
 import { runOpenclawGatewayHealth } from "./health.js";
 import { topic } from "./topic.js";
@@ -155,16 +156,23 @@ export function startLink(cfg: LinkConfig): Link {
     if (stopped) return;
     teardown();
 
-    // Use Phoenix's default transport (`globalThis.WebSocket`, which on
-    // Node 22 is undici). We previously pinned the `ws` package here on
-    // a hunch that Fly's edge was rejecting undici's HTTP/2 upgrade,
-    // but never verified it once the actual blockers (port, auth,
-    // ownership, IPv6 DNS) were fixed. Drop the dep — if undici turns
-    // out to fail the upgrade, we'll see real evidence in the brain
-    // logs and re-add the pin with a captured reproduction.
+    // Pin the `ws` package as the WebSocket transport. Without this,
+    // Phoenix falls through to `globalThis.WebSocket` whose
+    // implementation depends on the host runtime — under openclaw's
+    // jiti-based plugin loader it routes the upgrade over HTTP/2,
+    // which Fly's edge rejects with HTTP/2 400 (the same request over
+    // HTTP/1.1 returns 101 Switching Protocols). `ws` is HTTP/1.1-only
+    // and is the de-facto standard Node WebSocket client, so we
+    // always negotiate the upgrade Fly accepts.
+    //
+    // Don't drop this on the theory that "the dep is unused now" —
+    // it was already dropped once (b958e21) and brain 5 went silent
+    // in staging because the heartbeat plugin couldn't reach the
+    // mothership.
     const socket = make(socketUrl, {
       params: { token: cfg.authToken, brain_id: cfg.brainId },
       reconnectAfterMs: () => PHOENIX_NEVER_RECONNECT_MS,
+      transport: WebSocket as unknown as new (endpoint: string) => object,
     });
     currentSocket = socket;
 

@@ -220,17 +220,22 @@ describe("startLink — initial wiring", () => {
     expect(reconnect(99)).toBeGreaterThan(1_000_000_000);
   });
 
-  test("uses Phoenix's default transport (no explicit pin)", () => {
-    // We previously pinned the `ws` package because we suspected
-    // undici (Node 22's built-in WebSocket) failed Fly's edge upgrade.
-    // Once port + auth + IPv6-DNS were fixed the link established
-    // cleanly with the default transport, so the pin came out. If
-    // undici regresses against Fly we'll see it in the brain logs
-    // and re-pin with a captured reproduction.
+  test("pins the `ws` package as the WebSocket transport", () => {
+    // Phoenix falls through to `globalThis.WebSocket` when no
+    // transport is supplied. Under openclaw's jiti-based plugin
+    // loader that global routes the upgrade over HTTP/2, which Fly's
+    // edge rejects with HTTP/2 400 (the same request over HTTP/1.1
+    // returns 101 Switching Protocols). Pinning `ws` (HTTP/1.1-only)
+    // makes the upgrade reliable.
+    //
+    // This was already removed once (b958e21) on the assumption it
+    // was unused; brain 5 went silent in staging. Don't drop again
+    // without a captured repro that proves undici upgrades work
+    // through Fly's edge for our path.
     const h = harness();
     start(h.cfg);
     const transport = (h.current().opts as { transport?: unknown })?.transport;
-    expect(transport).toBeUndefined();
+    expect(transport).toBeDefined();
   });
 
   test("connects the socket and joins the canonical topic", () => {
