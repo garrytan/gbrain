@@ -1,13 +1,18 @@
 /**
- * Reads the local openclaw gateway's health by shelling to
- * `openclaw gateway health`. Cheap (~100-300ms each), reuses the
- * gateway's own auth (CLI uses the same token from openclaw config).
+ * Reads the local openclaw gateway's health by hitting its loopback
+ * HTTP endpoint at `http://127.0.0.1:18789/health` (typical
+ * response: `{"ok": true, "status": "live"}`, ~20ms round trip).
  *
- * Returns a normalized result. Never throws — a thrown shell command
- * becomes `{ ok: false }` so the heartbeat loop stays robust.
+ * Why not shell out to `openclaw gateway health`? That CLI takes
+ * ~18s to cold-boot Node + openclaw on every invocation, which
+ * blows past any reasonable heartbeat timeout and made the plugin
+ * permanently report `gateway_ok: false` even when the gateway was
+ * fine. The HTTP endpoint the CLI uses under the hood is fast and
+ * reachable from in-process; we just call it directly.
+ *
+ * Returns a normalized result. Never throws — any failure becomes
+ * `{ ok: false }` so the heartbeat loop stays robust.
  */
-
-import { spawn } from "node:child_process";
 
 export interface HealthResult {
   /** Did the local gateway report OK? */
@@ -16,53 +21,40 @@ export interface HealthResult {
   raw: string;
 }
 
-const HEALTH_TIMEOUT_MS = 5_000;
+const HEALTH_TIMEOUT_MS = 3_000;
 const MAX_OUTPUT_BYTES = 4_096;
+const DEFAULT_GATEWAY_HEALTH_URL = "http://127.0.0.1:18789/health";
 
-export async function runOpenclawGatewayHealth(): Promise<HealthResult> {
-  return new Promise<HealthResult>((resolve) => {
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    const child = spawn("openclaw", ["gateway", "health"], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+export async function runOpenclawGatewayHealth(
+  url: string = DEFAULT_GATEWAY_HEALTH_URL,
+): Promise<HealthResult> {
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), HEALTH_TIMEOUT_MS);
 
-    const timeout = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          // ignore — process may already be gone
-        }
-        resolve({ ok: false, raw: "timeout" });
-      }
-    }, HEALTH_TIMEOUT_MS);
-
-    child.stdout?.on("data", (chunk: Buffer) => {
-      if (stdout.length < MAX_OUTPUT_BYTES) stdout += chunk.toString("utf8");
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      if (stderr.length < MAX_OUTPUT_BYTES) stderr += chunk.toString("utf8");
-    });
-
-    child.on("error", () => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timeout);
-        resolve({ ok: false, raw: stderr.trim() || "spawn-error" });
-      }
-    });
-
-    child.on("close", (code) => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timeout);
-        const raw = (stdout + stderr).trim();
-        const ok = code === 0 && /\bOK\b/i.test(raw);
-        resolve({ ok, raw: raw.slice(0, MAX_OUTPUT_BYTES) });
-      }
-    });
-  });
+  try {
+    const res = await fetch(url, { signal: ac.signal });
+    const text = (await res.text()).slice(0, MAX_OUTPUT_BYTES);
+    if (!res.ok) {
+      return { ok: false, raw: `http ${res.status}: ${text}` };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { ok: false, raw: `non-json: ${text}` };
+    }
+    const ok =
+      !!parsed &&
+      typeof parsed === "object" &&
+      (parsed as { ok?: unknown }).ok === true;
+    return { ok, raw: text };
+  } catch (err) {
+    const reason =
+      err instanceof Error
+        ? `${err.constructor.name}: ${err.message}`
+        : String(err);
+    return { ok: false, raw: reason };
+  } finally {
+    clearTimeout(timer);
+  }
 }
