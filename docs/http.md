@@ -186,3 +186,33 @@ URLs are UX. A few rules:
 - **Stable slugs.** Once a resource has a URL, it keeps it. Renames ship with a 301 from the old path.
 
 When in doubt, open DevTools on the page you changed and look: status code right? ETag present? URL shape consistent with the rest of the site? If any of those feels sloppy, fix it before shipping.
+
+## Confirmations are sub-resources, not modals
+
+Destructive (and otherwise consequential) actions go through a
+**confirmation page** that lives at a real URL on the resource:
+
+```
+GET  /<resource_path>/confirmation?intent=<intent>
+POST /<resource_path>/confirmation             # answer=yes|no
+```
+
+Full design in [`docs/confirmation.md`](confirmation.md). The
+HTTP-relevant rules:
+
+- **No `data-confirm`.** That attribute triggers `window.confirm()`
+  and depends on JavaScript. It's banned in this codebase. A grep
+  for `data-confirm` should return zero hits.
+- **Confirmation lives under the resource.** A brain's at
+  `/workspace/brains/3`; its confirmation is at
+  `/workspace/brains/3/confirmation`. The `intent` query param
+  picks the action (`destroy`, `reprovision`, …).
+- **POST creates a confirmation answer.** `answer=yes` performs the
+  action; `answer=no` is the cancel link rendered as a `<.link>`
+  back to the listing — the page never POSTs `no` itself.
+- **Server-side gating.** When the confirmation has a typed-name
+  challenge, the server validates the typed text on POST regardless
+  of any client-side state.
+- **The action only lives behind the confirmation route.** The
+  parent LiveView links to the confirmation; it does not own a
+  `phx-click` handler for the destructive action.

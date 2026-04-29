@@ -54,6 +54,24 @@ BRAIN=3 mix gbrain.brain.exec sh -c "tail -50 /data/.openclaw/agents/main/sessio
 Args after the task name go straight to `MachineAdapter.exec/2`
 (in dev: `docker exec gbrain-bN <args>`).
 
+### `mix gbrain.brain.tail`
+
+Stream the brain's live activity bus to stdout — chat sends/replies,
+chat errors, lifecycle transitions, pairing attempts. Same data the
+`/admin/brains/:id/activity` page shows, terminal face. Useful for
+agents and CLI users who want to see what's happening *as* it
+happens; pair with `mix gbrain.brain.ask` in another terminal.
+
+```
+BRAIN=3 mix gbrain.brain.tail
+BRAIN=3 mix gbrain.brain.tail --kinds chat_error,lifecycle
+BRAIN=3 mix gbrain.brain.tail --limit 10
+```
+
+The bus is in-memory PubSub (`GBrain.Brains.AdminBus`) — there's no
+historical buffer. Anything emitted before you start tailing is
+gone. That's fine; it's an investigative tool, not an audit log.
+
 ## Diagnosis flow
 
 When a chat is "thinking" forever:

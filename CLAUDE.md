@@ -64,6 +64,8 @@ Two corollaries that follow from this:
 
 - **Don't do crazy shit to the browser/medium/HTTP.** Respect how the web works. No scroll-jacking, no preventing back-button, no rewriting the URL on every interaction, no client-side routers that break refresh, no polyfills for things that already work, no JS dependency for content reveal that `<details>` could do, no fixed-position headers that swallow tap targets on mobile keyboards. The median user is on a mid-range phone over flaky LTE — every byte and every blocked render is a feature regression. When you must alter browser behavior (modal scroll-lock, full-screen takeover), do the minimum and undo it on close.
 
+- **No `data-confirm` / JS modals for destructive actions.** Use the page-based confirmation pattern: a real URL at `/<resource_path>/confirmation` with the consequences listed in plain prose. Modals depend on JS, fight focus management, and skip the URL bar; pages get back/forward/refresh/share for free and degrade without JavaScript. Pattern + recipe in [`docs/confirmation.md`](docs/confirmation.md). A grep for `data-confirm` should return zero hits.
+
 ## Catalog layout
 
 Abilities and plans are folder-based content, loaded at compile time. Same pattern for both: a single `.md` with YAML frontmatter for structured fields plus markdown prose, and sibling files for anything that isn't data.
@@ -103,7 +105,7 @@ docker/
 - **[docs/http.md](docs/http.md)** — URL slugs, resource naming, folder-name = id = slug pattern
 - **[docs/fly.md](docs/fly.md)** — Fly.io deploy flow, regions, secrets, sizing rule
 - **[docs/packages.md](docs/packages.md)** — `packages/` convention: locally-authored npm-style packages (e.g. OpenClaw plugins). Naming, descriptions, layout, and the no-internal-jargon rule that makes a package readable by humans + LLMs in production logs.
-- **[docs/brain-debug.md](docs/brain-debug.md)** — Mix tasks for jacking into a running brain by id (`gbrain.brain.info` / `.ask` / `.exec`). **Start here when a chat hangs, sidebar lies, or you need to see what the gateway thinks.**
+- **[docs/brain-debug.md](docs/brain-debug.md)** — Mix tasks for jacking into a running brain by id (`gbrain.brain.info` / `.ask` / `.exec` / `.tail`). **Start here when a chat hangs, sidebar lies, or you need to see what the gateway thinks.** `mix gbrain.brain.tail BRAIN=<id>` is the agent/CLI face of the same activity feed the `/admin/brains/:id/activity` page shows.
 - **[docs/openclaw-protocol.md](docs/openclaw-protocol.md)** — Which OpenClaw protocol version we speak, every JSONRPC method we call (with the wrapper that owns it), and the upgrade procedure. **Read before bumping the OpenClaw runtime image.**
 - **[docs/architecture.md](docs/architecture.md)** — System design, data model, brain lifecycle, adapter pattern, layer rules. Read this before non-trivial changes to the data plane or web sections.
 - **[docs/runbooks/target-setup.md](docs/runbooks/target-setup.md)** — Stand up a new deploy target (staging/production) end-to-end: `mix targets.generate` → fly app → secrets → deploy. **Start here when you've forgotten which `mix targets.*` task to run when.**
@@ -235,7 +237,7 @@ The web side of the app is split into three named sections, reflected in routes,
 | **Marketing** | `/`, `/abilities/:id`, `/privacy` | `lib/gbrain_web/controllers/marketing/` | `GBrainWeb.Marketing.*` | Public, anonymous-friendly |
 | **Auth + billing** | `/auth/google/*`, `/session`, `/checkout/*` | `lib/gbrain_web/controllers/{auth,billing}/` | `GBrainWeb.Auth.*`, `GBrainWeb.Billing.*` | Cross-cutting flows that move users between sections |
 | **Workspace** | `/workspace`, `/workspace/account`, `/workspace/orgs/:id` | `lib/gbrain_web/live/workspace/` | `GBrainWeb.Workspace.*` | Signed-in users — what you actually pay for |
-| **Admin** *(reserved)* | `/admin/*` | `lib/gbrain_web/live/admin/` | `GBrainWeb.Admin.*` | gbrain operators (not built yet) |
+| **Admin** | `/admin/*` | `lib/gbrain_web/live/admin/` | `GBrainWeb.Admin.*` | gbrain operators on the email allow-list (`:admin_emails` config; default `brad@overton.xyz`, `jamison@overton.xyz`). Anyone else gets 404. |
 
 **Shared UI** lives in `lib/gbrain_web/components/`:
 - `core_components.ex` — Phoenix-generated primitives (buttons, inputs, modals)
