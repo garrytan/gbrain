@@ -635,10 +635,15 @@ defmodule GBrain.Brains do
   end
 
   # ── Notes ───────────────────────────────────────────────────────
-  # Markdown briefs the in-container agent (recipes, watches) writes
-  # under `/data/notes/`. Read-only surface for the workspace UI.
+  # Markdown pages the in-container agent writes under `/data/brain/`
+  # via gbrain's brain-ops contract — people, companies, meetings,
+  # concepts, civic, etc. Read-only surface for the workspace UI.
+  #
+  # We deliberately read from /data/brain/ (gbrain's canonical brain
+  # tree) rather than a custom notes path so the viewer surfaces
+  # exactly what gbrain wrote — backlinks, citations, the whole thing.
 
-  @notes_root "/data/notes"
+  @notes_root "/data/brain"
 
   @doc """
   List markdown notes on a brain's volume. Returns a list of maps

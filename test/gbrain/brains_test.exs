@@ -456,13 +456,13 @@ defmodule GBrain.BrainsTest do
   describe "notes — parse_notes_output/1" do
     test "parses well-formed stat output and returns relative paths" do
       raw = """
-      1714000000 1234 /data/notes/watches/sf-rules-committee/2026-04-22--abc.md
-      1713900000 567 /data/notes/scratch.md
+      1714000000 1234 /data/brain/meetings/sf-rules-committee/2026-04-22--abc.md
+      1713900000 567 /data/brain/scratch.md
       """
 
       assert [
                %{
-                 path: "watches/sf-rules-committee/2026-04-22--abc.md",
+                 path: "meetings/sf-rules-committee/2026-04-22--abc.md",
                  bytes: 1234,
                  mtime: %DateTime{}
                },
@@ -473,20 +473,20 @@ defmodule GBrain.BrainsTest do
     test "drops malformed rows instead of crashing" do
       raw = """
       not-a-stat-row
-      garbage size /data/notes/x.md
+      garbage size /data/brain/x.md
       1714000000 1234
       """
 
       assert [] = Brains.parse_notes_output(raw)
     end
 
-    test "drops paths outside /data/notes/" do
+    test "drops paths outside /data/brain/" do
       raw = "1714000000 1234 /etc/passwd\n"
       assert [] = Brains.parse_notes_output(raw)
     end
 
     test "preserves space-containing filenames via parts:3" do
-      raw = "1714000000 1234 /data/notes/has space.md\n"
+      raw = "1714000000 1234 /data/brain/has space.md\n"
 
       assert [%{path: "has space.md", bytes: 1234}] = Brains.parse_notes_output(raw)
     end
@@ -530,7 +530,7 @@ defmodule GBrain.BrainsTest do
       # brain with no machine, that returns :no_machine. Different
       # error == different code path, which is what we're asserting.
       assert {:error, :no_machine} =
-               Brains.read_note(brain, "watches/sf-rules-committee/2026-04-22--abc.md")
+               Brains.read_note(brain, "meetings/sf-rules-committee/2026-04-22--abc.md")
     end
   end
 end
