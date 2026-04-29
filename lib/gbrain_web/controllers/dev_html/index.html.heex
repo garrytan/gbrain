@@ -1,0 +1,107 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-2xl mx-auto w-full px-6 pt-8 flex items-baseline justify-between">
+    <p class="display text-2xl tracking-tight">Dev console</p>
+    <.link navigate={~p"/"} class="text-sm opacity-60 hover:opacity-100">
+      ← back to app
+    </.link>
+  </header>
+
+  <main class="flex-1 max-w-2xl mx-auto w-full px-6 pt-10 pb-16">
+    <p class="text-xs tracking-[0.2em] uppercase opacity-60">
+      Local development only
+    </p>
+    <h1 class="display text-4xl tracking-tight mt-1">Sign in as anyone</h1>
+    <p class="mt-3 text-sm text-base-content/65 max-w-prose">
+      Skip Google OAuth in development. Pick a user — or type a new email
+      to create one — and you'll be signed in. Auto-join by email domain
+      runs the same way the production sign-in does.
+    </p>
+
+    <%!-- New-user create form. Posts to /dev/login; the controller
+         creates the user if no row matches. --%>
+    <form
+      action={~p"/dev/login"}
+      method="post"
+      class="mt-8 flex flex-col sm:flex-row items-stretch gap-2"
+    >
+      <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+      <input
+        type="email"
+        name="email"
+        placeholder="someone@example.com"
+        autocomplete="off"
+        required
+        class="flex-1 px-3 py-2 rounded-md bg-base-200/60 border border-base-content/10 text-sm placeholder:text-base-content/40 min-h-[44px]"
+      />
+      <button
+        type="submit"
+        class="btn btn-primary rounded-full px-5 min-h-[44px]"
+      >
+        Sign in
+      </button>
+    </form>
+
+    <%!-- Existing users — one tap to sign in as that user. --%>
+    <section :if={@users != []} class="mt-12">
+      <p class="display text-lg">Existing users</p>
+      <ul class="mt-4 divide-y divide-base-content/5 border-y border-base-content/5">
+        <li :for={u <- @users} class="py-2">
+          <form
+            action={~p"/dev/login"}
+            method="post"
+            class="flex items-center justify-between gap-4"
+          >
+            <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+            <input type="hidden" name="email" value={u.email} />
+            <span class="truncate text-sm">{u.email}</span>
+            <button
+              type="submit"
+              class="text-sm tracking-tight opacity-70 hover:opacity-100 min-h-[44px] px-3 shrink-0"
+            >
+              Sign in →
+            </button>
+          </form>
+        </li>
+      </ul>
+    </section>
+
+    <%!-- Sign out — visible when a session is active. --%>
+    <section :if={@current_user} class="mt-12">
+      <p class="display text-lg">Current session</p>
+      <p class="mt-2 text-sm">
+        Signed in as <span class="font-medium">{@current_user.email}</span>
+      </p>
+      <p :if={@current_org} class="text-sm text-base-content/65">
+        Org: {@current_org.name}
+      </p>
+      <form action={~p"/dev/logout"} method="post" class="mt-4">
+        <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+        <button
+          type="submit"
+          class="text-sm tracking-tight opacity-70 hover:opacity-100 min-h-[44px] px-3 border border-base-content/15 rounded-md"
+        >
+          Sign out
+        </button>
+      </form>
+    </section>
+
+    <%!-- Build context — what branch + worktree am I looking at? --%>
+    <section class="mt-16">
+      <p class="display text-lg">Build</p>
+      <dl class="mt-4 text-sm grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1">
+        <dt class="opacity-55">Branch</dt>
+        <dd class="font-mono">{@branch}</dd>
+        <dt class="opacity-55">Workspace</dt>
+        <dd class="font-mono">{@workspace}</dd>
+      </dl>
+      <p class="mt-6 text-sm">
+        <.link
+          navigate={~p"/dev/dashboard"}
+          class="opacity-70 hover:opacity-100 underline"
+        >
+          LiveDashboard →
+        </.link>
+      </p>
+    </section>
+  </main>
+</div>

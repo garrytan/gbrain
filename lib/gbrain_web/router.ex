@@ -84,13 +84,16 @@ defmodule GBrainWeb.Router do
   #   ...
   # end
 
-  # Enable LiveDashboard + dev-login bypass in development
+  # Dev console + LiveDashboard. Routes are mounted ONLY in dev — the
+  # whole block is gated at compile time, so the URLs literally do not
+  # exist in any other build. No runtime authz needed.
   if Application.compile_env(:gbrain, :dev_routes) do
     import Phoenix.LiveDashboard.Router
 
     scope "/dev", GBrainWeb do
       pipe_through :browser
 
+      get "/", DevController, :index
       post "/login", DevController, :login
       post "/logout", DevController, :logout
     end

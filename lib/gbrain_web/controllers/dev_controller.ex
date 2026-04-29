@@ -1,25 +1,31 @@
 defmodule GBrainWeb.DevController do
   @moduledoc """
-  Dev-only login bypass. Lets you sign in as any user by email without going
-  through Google OAuth. Creates the user on the fly if missing, then runs
-  the same `Orgs.ensure_default_for/1` the prod sign-in path uses (so
+  Dev console at `/dev`. Sign in as any user without going through
+  Google OAuth. Creates the user on the fly if missing, then runs the
+  same `Orgs.ensure_default_for/1` the prod sign-in path uses (so
   domain-based auto-join behaves identically).
 
-  Routes are only mounted when `:dev_routes` is true (see router).
+  The whole controller — page + login + logout — is mounted **only when
+  `:dev_routes` is true** (see router). In any other build the routes
+  literally don't exist; no runtime check needed.
 
   Deliberately uses `Phoenix.Controller` directly instead of
-  `use GBrainWeb, :controller` — the latter pulls in `verified_routes`
-  (which references `GBrainWeb.Router`), and combined with the router's
-  reference to this module would extend the existing 17-module web
-  cycle by one. We don't need `~p` sigils here, so we skip the import
-  and stay outside the cycle.
+  `use GBrainWeb, :controller` so the implementation doesn't pull
+  `verified_routes` and join the existing web-module cycle.
   """
   use Phoenix.Controller, formats: [:html]
   import Plug.Conn
 
   alias GBrain.{Accounts, Orgs}
 
-  plug :ensure_dev_only
+  def index(conn, _params) do
+    conn
+    |> assign(:users, Accounts.list_users())
+    |> assign(:branch, git_branch())
+    |> assign(:workspace, workspace_name())
+    |> put_view(GBrainWeb.DevHTML)
+    |> render(:index)
+  end
 
   def login(conn, %{"email" => email}) when is_binary(email) and email != "" do
     user = Accounts.find_or_create_user_by_email!(email)
@@ -28,35 +34,27 @@ defmodule GBrainWeb.DevController do
     conn
     |> put_session(:user_id, user.id)
     |> put_flash(:info, "Signed in as #{user.email}")
-    |> redirect(to: redirect_target(conn))
+    |> redirect(to: "/")
   end
 
   def login(conn, _params) do
     conn
-    |> put_flash(:error, "email param required")
-    |> redirect(to: redirect_target(conn))
+    |> put_flash(:error, "Pick a user first.")
+    |> redirect(to: "/dev")
   end
 
   def logout(conn, _params) do
     conn
     |> configure_session(drop: true)
-    |> redirect(to: "/")
+    |> redirect(to: "/dev")
   end
 
-  defp redirect_target(conn) do
-    case get_req_header(conn, "referer") do
-      [ref | _] -> URI.parse(ref).path || "/"
-      _ -> "/"
+  defp git_branch do
+    case System.cmd("git", ["rev-parse", "--abbrev-ref", "HEAD"], stderr_to_stdout: true) do
+      {out, 0} -> String.trim(out)
+      _ -> "unknown"
     end
   end
 
-  defp ensure_dev_only(conn, _opts) do
-    if GBrainWeb.DevToolbar.enabled?() do
-      conn
-    else
-      conn
-      |> send_resp(404, "")
-      |> halt()
-    end
-  end
+  defp workspace_name, do: File.cwd!() |> Path.basename()
 end
