@@ -466,25 +466,33 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
     <div class="h-dvh flex bg-base-100 text-base-content">
       <.sidebar user={@user} brain={@brain} status={@status} section={:chat} />
 
-      <main class="flex-1 min-w-0 relative">
-        <%= case status_kind(@status) do %>
-          <% :ready -> %>
-            <.chat_pane
-              brain={@brain}
-              messages={@messages}
-              awaiting_reply?={@awaiting_reply?}
-              chat_form={@chat_form}
-            />
-          <% :silent -> %>
-            <.agent_silent_pane
-              status={@status}
-              messages={@messages}
-              log={@log}
-              compute_health={@compute_health}
-            />
-          <% kind when kind in [:building, :terminal] -> %>
-            <.not_ready_pane provision_job={@provision_job} log={@log} />
-        <% end %>
+      <main class="flex-1 min-w-0 relative flex flex-col">
+        <.mobile_brain_topbar
+          user={@user}
+          brain={@brain}
+          status={@status}
+          section={:chat}
+        />
+        <div class="flex-1 min-h-0 relative">
+          <%= case status_kind(@status) do %>
+            <% :ready -> %>
+              <.chat_pane
+                brain={@brain}
+                messages={@messages}
+                awaiting_reply?={@awaiting_reply?}
+                chat_form={@chat_form}
+              />
+            <% :silent -> %>
+              <.agent_silent_pane
+                status={@status}
+                messages={@messages}
+                log={@log}
+                compute_health={@compute_health}
+              />
+            <% kind when kind in [:building, :terminal] -> %>
+              <.not_ready_pane provision_job={@provision_job} log={@log} />
+          <% end %>
+        </div>
       </main>
     </div>
     """
@@ -507,22 +515,9 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
       phx-hook="ChatScroll"
       class="absolute inset-0 overflow-y-auto px-6 pt-8"
     >
-      <% items = group_chat_items(@messages) %>
-      <% last_idx = length(items) - 1 %>
       <div class="max-w-3xl mx-auto">
         <ul :if={@messages != []} class="space-y-10">
-          <%= for {item, idx} <- Enum.with_index(items) do %>
-            <%= case item do %>
-              <% {:message, msg} -> %>
-                <.message msg={msg} brain={@brain} />
-              <% {:event_block, run_id, events} -> %>
-                <.event_block
-                  run_id={run_id}
-                  events={events}
-                  live?={@awaiting_reply? and idx == last_idx}
-                />
-            <% end %>
-          <% end %>
+          <.message :for={msg <- @messages} msg={msg} brain={@brain} />
         </ul>
 
         <div :if={@messages == []} class="text-center text-base-content/50 py-20">
@@ -562,78 +557,6 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
       </div>
     </li>
     """
-  end
-
-  # Collapsible block of agent reasoning events for one run. Casual
-  # users get the magic-helper feel — a small ticker line. Power users
-  # click to see the trail of tool calls / intermediate thoughts that
-  # produced the final reply. Multi-viewer + refresh-survives because
-  # every event is a row in `openclaw_messages`; the load query and
-  # PubSub broadcast are the same as for chat messages.
-  attr :run_id, :string, default: nil
-  attr :events, :list, required: true
-  attr :live?, :boolean, default: false
-
-  defp event_block(assigns) do
-    ~H"""
-    <li>
-      <details class="group">
-        <summary class="cursor-pointer select-none flex items-center gap-2 text-xs text-base-content/55 italic py-1 list-none">
-          <span class="opacity-50 group-open:hidden">▸</span>
-          <span class="opacity-50 hidden group-open:inline">▾</span>
-          <span :if={@live?} class="inline-block animate-pulse not-italic">⠋</span>
-          <span class="not-italic font-mono opacity-70 truncate max-w-md">
-            <%= if @live? do %>
-              {List.last(@events).content}
-            <% else %>
-              {length(@events)} {if length(@events) == 1, do: "action", else: "actions"}
-            <% end %>
-          </span>
-        </summary>
-        <ul class="ml-6 mt-2 space-y-1">
-          <li :for={ev <- @events} class="text-xs text-base-content/55 italic">
-            <span class="not-italic font-mono opacity-70">{ev.content}</span>
-          </li>
-        </ul>
-      </details>
-    </li>
-    """
-  end
-
-  # Walk the message list and collapse runs of `:agent_event` rows
-  # sharing a non-nil `run_id` into one rendered block. Other roles
-  # pass through unchanged. Returns a list of `{:message, msg}` /
-  # `{:event_block, run_id, events}` tuples for the template.
-  #
-  # Events accumulate as a reversed list inside the accumulator (cheap
-  # prepend) and are reversed once when the run ends.
-  defp group_chat_items(messages) do
-    messages
-    |> Enum.reduce([], fn msg, acc ->
-      cond do
-        msg.role == :agent_event and is_binary(msg.run_id) ->
-          case acc do
-            [{:event_block, rid, events_rev} | rest] when rid == msg.run_id ->
-              [{:event_block, rid, [msg | events_rev]} | rest]
-
-            _ ->
-              [{:event_block, msg.run_id, [msg]} | acc]
-          end
-
-        msg.role == :agent_event ->
-          # nil run_id — render as its own one-event block so unrelated
-          # events don't collapse into the same group.
-          [{:event_block, nil, [msg]} | acc]
-
-        true ->
-          [{:message, msg} | acc]
-      end
-    end)
-    |> Enum.reverse()
-    |> Enum.map(fn
-      {:event_block, rid, events_rev} -> {:event_block, rid, Enum.reverse(events_rev)}
-      other -> other
-    end)
   end
 
   # Slack-style inline system line: centered, subtle, with thin dividers

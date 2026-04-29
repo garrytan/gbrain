@@ -184,63 +184,6 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       assert html =~ "Brad"
     end
 
-    test "renders agent events as a collapsible details block", %{conn: conn} do
-      user = user_fixture(name: "Brad")
-      org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
-
-      # Persisted by SessionSubscriber in production; we shortcut here
-      # to a direct insert to test the render path.
-      {:ok, _} =
-        GBrain.OpenClaw.record_agent_event(brain, %GBrain.AgentEvent{
-          run_id: "run-1",
-          kind: :tool_call,
-          verb: "Reading taxcolp.ccctcc.us",
-          meta: %{"tool" => "fetch"}
-        })
-
-      {:ok, _} =
-        GBrain.OpenClaw.record_agent_event(brain, %GBrain.AgentEvent{
-          run_id: "run-1",
-          kind: :tool_call,
-          verb: "Searching skills inventory"
-        })
-
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
-
-      # Collapsed details block visible by default — power users click
-      # to expand and see the full trail.
-      assert html =~ "<details"
-      # Both verbs are in the DOM (inside the expanded list portion).
-      assert html =~ "Reading taxcolp.ccctcc.us"
-      assert html =~ "Searching skills inventory"
-      # Summary shows the count when not live.
-      assert html =~ "2 actions"
-    end
-
-    test "agent events live-update via PubSub between user msg and assistant reply", %{conn: conn} do
-      user = user_fixture(name: "Brad")
-      org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
-
-      {:ok, view, _html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
-
-      # Simulate the SessionSubscriber emitting an event for an
-      # in-flight run.
-      {:ok, _} =
-        GBrain.OpenClaw.record_agent_event(brain, %GBrain.AgentEvent{
-          run_id: "live-run",
-          kind: :tool_call,
-          verb: "Fetching example.com"
-        })
-
-      # PubSub propagates; LV re-renders; trail line is now visible.
-      html = render(view)
-      assert html =~ "Fetching example.com"
-    end
-
     test "renders assistant replies as markdown (bold/list/code)", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)

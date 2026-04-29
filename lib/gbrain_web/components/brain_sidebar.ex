@@ -22,45 +22,156 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
 
   def sidebar(assigns) do
     ~H"""
-    <aside class="w-60 shrink-0 border-r border-base-content/10 flex flex-col">
-      <div class="px-6 py-6">
-        <.link
-          navigate={~p"/workspace"}
-          class="display text-2xl tracking-tight opacity-80 hover:opacity-100 transition-opacity"
-        >
-          gbrain
-        </.link>
-      </div>
-
-      <div class="px-6">
-        <p class="display text-lg leading-tight break-words">{@brain.name}</p>
-        <.status_pill status={@status} class="mt-2 text-[11px]" />
-      </div>
-
-      <nav class="px-3 mt-6 flex-1 min-h-0 flex flex-col gap-0.5 text-sm">
-        <.nav_link
-          navigate={~p"/workspace/brains/#{@brain.id}/chat"}
-          active?={@section == :chat}
-        >
-          Chat
-        </.nav_link>
-        <.nav_link
-          navigate={~p"/workspace/brains/#{@brain.id}/skills"}
-          active?={@section == :skills}
-        >
-          Skills
-        </.nav_link>
-      </nav>
-
-      <div class="px-6 py-5">
-        <.link
-          navigate={~p"/workspace/account"}
-          class="block text-sm opacity-70 hover:opacity-100 transition-opacity"
-        >
-          {@user.name || @user.email}
-        </.link>
-      </div>
+    <%!--
+      Desktop: persistent left rail.
+      Mobile: hidden. The companion <.mobile_brain_topbar /> renders a
+      [ Menu ] button that opens the same content full-viewport.
+    --%>
+    <aside class="hidden md:flex w-60 shrink-0 border-r border-base-content/10 flex-col">
+      <.brain_sidebar_inner user={@user} brain={@brain} status={@status} section={@section} />
     </aside>
+    """
+  end
+
+  @doc """
+  Companion top bar for the chat/skills page on mobile. Shows the brain
+  name + a labeled `[ Menu ]` button. Tapping opens the brain sidebar
+  full-viewport (matching the workspace header pattern). Hidden on
+  desktop where the sidebar is always visible.
+
+  Use INSIDE `<main>` so the menu overlay stays scoped to the brain
+  page and doesn't conflict with the workspace header overlay.
+  """
+  attr :user, :map, required: true
+  attr :brain, :map, required: true
+  attr :status, :atom, required: true
+  attr :section, :atom, required: true
+
+  def mobile_brain_topbar(assigns) do
+    ~H"""
+    <div class="md:hidden border-b border-base-content/10 px-5 py-3 flex items-center justify-between gap-3">
+      <p class="display text-base leading-tight truncate">{@brain.name}</p>
+      <button
+        id="brain-menu-toggle"
+        type="button"
+        aria-expanded="false"
+        aria-controls="brain-menu-overlay"
+        class="brain-menu-btn grid place-items-center min-h-[44px] min-w-[88px] px-4 rounded-full border border-base-content/25 hover:border-base-content/55 hover:bg-base-content/5 text-sm font-medium tracking-tight transition-colors shrink-0"
+        onclick="window.toggleBrainMenu && window.toggleBrainMenu()"
+      >
+        <span class="brain-menu-label brain-menu-label--menu col-start-1 row-start-1">Menu</span>
+        <span class="brain-menu-label brain-menu-label--close col-start-1 row-start-1">Close</span>
+      </button>
+    </div>
+
+    <div
+      id="brain-menu-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Brain navigation"
+      hidden
+      class="md:hidden fixed inset-0 z-50 bg-base-100 overflow-y-auto"
+    >
+      <div class="px-5 py-3 border-b border-base-content/10">
+        <button
+          type="button"
+          aria-label="Close menu"
+          class="ml-auto grid place-items-center min-h-[44px] min-w-[88px] px-4 rounded-full border border-base-content/25 hover:border-base-content/55 hover:bg-base-content/5 text-sm font-medium tracking-tight transition-colors"
+          onclick="window.toggleBrainMenu && window.toggleBrainMenu()"
+        >
+          Close
+        </button>
+      </div>
+      <div class="flex flex-col">
+        <.brain_sidebar_inner user={@user} brain={@brain} status={@status} section={@section} />
+      </div>
+    </div>
+
+    <style>
+      .brain-menu-label { transition: opacity 180ms ease, transform 180ms ease; }
+      .brain-menu-btn .brain-menu-label--close { opacity: 0; transform: translateY(4px); }
+      .brain-menu-btn[aria-expanded="true"] .brain-menu-label--menu { opacity: 0; transform: translateY(-4px); }
+      .brain-menu-btn[aria-expanded="true"] .brain-menu-label--close { opacity: 1; transform: translateY(0); }
+    </style>
+
+    <script>
+      (function () {
+        if (window.toggleBrainMenu) return;
+        const overlay = document.getElementById('brain-menu-overlay');
+        const toggle  = document.getElementById('brain-menu-toggle');
+        if (!overlay || !toggle) return;
+        let lastFocused = null;
+
+        function setOpen(open) {
+          if (open) {
+            lastFocused = document.activeElement;
+            overlay.hidden = false;
+            toggle.setAttribute('aria-expanded', 'true');
+            document.body.style.overflow = 'hidden';
+          } else {
+            overlay.hidden = true;
+            toggle.setAttribute('aria-expanded', 'false');
+            document.body.style.overflow = '';
+            if (lastFocused && typeof lastFocused.focus === 'function') {
+              lastFocused.focus();
+            }
+          }
+        }
+
+        window.toggleBrainMenu = function () { setOpen(overlay.hidden); };
+
+        document.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && !overlay.hidden) setOpen(false);
+        });
+      })();
+    </script>
+    """
+  end
+
+  attr :user, :map, required: true
+  attr :brain, :map, required: true
+  attr :status, :atom, required: true
+  attr :section, :atom, required: true
+
+  defp brain_sidebar_inner(assigns) do
+    ~H"""
+    <div class="px-6 py-6">
+      <.link
+        navigate={~p"/workspace"}
+        class="display text-2xl tracking-tight opacity-80 hover:opacity-100 transition-opacity"
+      >
+        gbrain
+      </.link>
+    </div>
+
+    <div class="px-6">
+      <p class="display text-lg leading-tight break-words">{@brain.name}</p>
+      <.status_pill status={@status} class="mt-2 text-[11px]" />
+    </div>
+
+    <nav class="px-3 mt-6 flex-1 min-h-0 flex flex-col gap-0.5 text-sm">
+      <.nav_link
+        navigate={~p"/workspace/brains/#{@brain.id}/chat"}
+        active?={@section == :chat}
+      >
+        Chat
+      </.nav_link>
+      <.nav_link
+        navigate={~p"/workspace/brains/#{@brain.id}/skills"}
+        active?={@section == :skills}
+      >
+        Skills
+      </.nav_link>
+    </nav>
+
+    <div class="px-6 py-5">
+      <.link
+        navigate={~p"/workspace/account"}
+        class="block text-sm opacity-70 hover:opacity-100 transition-opacity"
+      >
+        {@user.name || @user.email}
+      </.link>
+    </div>
     """
   end
 

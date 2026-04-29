@@ -71,7 +71,13 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
       <.sidebar user={@user} brain={@brain} status={@status} section={:skills} />
 
       <main class="flex-1 min-w-0 overflow-y-auto">
-        <div class="max-w-3xl mx-auto px-8 py-10">
+        <.mobile_brain_topbar
+          user={@user}
+          brain={@brain}
+          status={@status}
+          section={:skills}
+        />
+        <div class="max-w-3xl mx-auto px-6 sm:px-8 py-10">
           <div class="flex items-baseline justify-between mb-6">
             <div>
               <h1 class="display text-3xl tracking-tight">Skills</h1>

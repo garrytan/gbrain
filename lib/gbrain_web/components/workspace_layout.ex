@@ -51,7 +51,135 @@ defmodule GBrainWeb.Workspace.Layout do
           Sign out
         </.link>
       </div>
+
+      <%!--
+        Mobile menu toggle. Outline button; the "Menu" / "Close" labels
+        live as two absolutely-stacked spans and crossfade based on
+        `aria-expanded`. Same button toggles both states; the close
+        button inside the overlay just delegates to this one's click.
+        Escape closes; focus returns to the toggle.
+      --%>
+      <button
+        id="ws-menu-toggle"
+        type="button"
+        aria-expanded="false"
+        aria-controls="ws-menu-overlay"
+        class="ws-menu-btn md:hidden grid place-items-center min-h-[44px] min-w-[88px] px-4 rounded-full border border-base-content/25 hover:border-base-content/55 hover:bg-base-content/5 text-sm font-medium tracking-tight transition-colors"
+        onclick="window.toggleWsMenu && window.toggleWsMenu()"
+      >
+        <span class="ws-menu-label ws-menu-label--menu col-start-1 row-start-1">Menu</span>
+        <span class="ws-menu-label ws-menu-label--close col-start-1 row-start-1">Close</span>
+      </button>
     </header>
+
+    <div
+      id="ws-menu-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Site navigation"
+      hidden
+      class="md:hidden fixed inset-0 z-50 bg-base-100 overflow-y-auto"
+    >
+      <header class="max-w-3xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
+        <.link
+          navigate={~p"/"}
+          class="display text-2xl tracking-tight opacity-70 hover:opacity-100"
+        >
+          gbrain
+        </.link>
+        <button
+          type="button"
+          aria-label="Close menu"
+          class="grid place-items-center min-h-[44px] min-w-[88px] px-4 rounded-full border border-base-content/25 hover:border-base-content/55 hover:bg-base-content/5 text-sm font-medium tracking-tight transition-colors"
+          onclick="window.toggleWsMenu && window.toggleWsMenu()"
+        >
+          Close
+        </button>
+      </header>
+
+      <nav
+        aria-label="Primary"
+        class="max-w-3xl mx-auto w-full px-6 pt-16 pb-16 flex flex-col gap-8"
+      >
+        <.link
+          :if={@current_org}
+          navigate={~p"/workspace/orgs/#{@current_org.id}"}
+          class="display text-3xl tracking-tight opacity-80 hover:opacity-100"
+        >
+          People
+        </.link>
+        <.link
+          navigate={~p"/workspace"}
+          class="display text-3xl tracking-tight opacity-80 hover:opacity-100"
+        >
+          Brains
+        </.link>
+        <.link
+          navigate={~p"/workspace/account"}
+          class="display text-3xl tracking-tight opacity-80 hover:opacity-100"
+        >
+          {@current_user.name || @current_user.email}
+        </.link>
+        <.link
+          href={~p"/session"}
+          method="delete"
+          class="display text-3xl tracking-tight opacity-50 hover:opacity-100"
+        >
+          Sign out
+        </.link>
+      </nav>
+    </div>
+
+    <%!--
+      Crossfade between Menu / Close. Two spans stacked in the same
+      grid cell; the CSS keys off `aria-expanded` on the button itself,
+      so the JS only manipulates that attribute (no innerText juggling).
+    --%>
+    <style>
+      .ws-menu-label { transition: opacity 180ms ease, transform 180ms ease; }
+      .ws-menu-btn .ws-menu-label--close { opacity: 0; transform: translateY(4px); }
+      .ws-menu-btn[aria-expanded="true"] .ws-menu-label--menu { opacity: 0; transform: translateY(-4px); }
+      .ws-menu-btn[aria-expanded="true"] .ws-menu-label--close { opacity: 1; transform: translateY(0); }
+    </style>
+
+    <%!--
+      Toggle wiring. Inline so it works on dead views too. Single source
+      of truth: ARIA state + overlay visibility + body scroll lock +
+      focus return.
+    --%>
+    <script>
+      (function () {
+        if (window.toggleWsMenu) return; // idempotent across re-mounts
+        const overlay = document.getElementById('ws-menu-overlay');
+        const toggle  = document.getElementById('ws-menu-toggle');
+        if (!overlay || !toggle) return;
+        let lastFocused = null;
+
+        function setOpen(open) {
+          if (open) {
+            lastFocused = document.activeElement;
+            overlay.hidden = false;
+            toggle.setAttribute('aria-expanded', 'true');
+            document.body.style.overflow = 'hidden';
+          } else {
+            overlay.hidden = true;
+            toggle.setAttribute('aria-expanded', 'false');
+            document.body.style.overflow = '';
+            if (lastFocused && typeof lastFocused.focus === 'function') {
+              lastFocused.focus();
+            }
+          }
+        }
+
+        window.toggleWsMenu = function () {
+          setOpen(overlay.hidden);
+        };
+
+        document.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && !overlay.hidden) setOpen(false);
+        });
+      })();
+    </script>
     """
   end
 end

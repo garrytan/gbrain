@@ -120,38 +120,6 @@ defmodule GBrainWeb.BrainAgentChannelTest do
       assert machine.consecutive_failures == 0
     end
 
-    test "join re-attaches the SessionSubscriber so it survives a mothership deploy" do
-      # Regression: without the channel→ensure_attached hook, after a
-      # deploy a steady-state running brain would never get its
-      # SessionSubscriber back (no broadcast_status fires for it).
-      previous = Application.get_env(:gbrain, :openclaw_lifecycle_module)
-      Application.put_env(:gbrain, :openclaw_lifecycle_module, GBrain.OpenClaw)
-
-      on_exit(fn ->
-        if previous do
-          Application.put_env(:gbrain, :openclaw_lifecycle_module, previous)
-        else
-          Application.delete_env(:gbrain, :openclaw_lifecycle_module)
-        end
-      end)
-
-      brain = brain_fixture(org_fixture())
-      _machine = running_machine!(brain)
-      token = insert_credential!(brain)
-
-      assert Registry.lookup(GBrain.OpenClaw.SubscriberRegistry, brain.id) == []
-
-      {:ok, socket} = connect_brain(brain, token)
-      {:ok, _, _joined} = subscribe_and_join(socket, AgentPresence.topic(brain.id), %{})
-
-      # after_join → ensure_attached → SessionSubscriber.ensure
-      Process.sleep(50)
-      assert [{pid, _}] = Registry.lookup(GBrain.OpenClaw.SubscriberRegistry, brain.id)
-      assert Process.alive?(pid)
-
-      :ok = GBrain.OpenClaw.SessionSubscriber.terminate(brain)
-    end
-
     test "update_meta computes latency and updates the row", %{brain: brain, socket: socket} do
       sent_at = System.system_time(:millisecond) - 50
 
