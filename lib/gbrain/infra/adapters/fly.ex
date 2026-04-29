@@ -22,11 +22,12 @@ defmodule GBrain.Infra.Adapters.Fly do
       no inbound route from the internet — the runtime port is
       reachable only over Flycast, only from inside the Fly org.
     * **Only the mothership reaches tenants.** Mothership →
-      tenant goes via `<app>.flycast:8787` (cross-6PN works from
-      the default 6PN of any same-org app). Tenants don't need to
-      call back into the mothership; we drive them by EXEC over
-      the Machines API control plane (HTTPS at `api.machines.dev`,
-      not 6PN).
+      tenant goes via `<app>.flycast:18789` (the openclaw gateway
+      port — same as `Adapters.Docker.@gateway_port`); cross-6PN
+      works from the default 6PN of any same-org app. Tenants
+      don't need to call back into the mothership; we drive them
+      by EXEC over the Machines API control plane (HTTPS at
+      `api.machines.dev`, not 6PN).
     * **Outbound internet stays open.** Custom-6PN machines retain
       NAT64 egress to the public internet via Fly's edge, so the
       tenant can call LLMs, scrape public sources, etc.
@@ -72,7 +73,15 @@ defmodule GBrain.Infra.Adapters.Fly do
   require Logger
 
   @api_base "https://api.machines.dev/v1"
-  @runtime_port 8787
+
+  # Port the openclaw gateway listens on inside the runtime image.
+  # Openclaw hardcodes 18789 (matches Adapters.Docker.@gateway_port).
+  # The previous value here was 8787 — picked at random without
+  # verifying — which left mothership→brain Flycast traffic dead:
+  # the Fly service routed flycast:8787 to internal 8787, but
+  # nothing in the container listened there, so every exec/chat
+  # call timed out and the chat surface looked permanently broken.
+  @gateway_port 18_789
 
   # ── App lifecycle ─────────────────────────────────────────────────
 
@@ -242,9 +251,9 @@ defmodule GBrain.Infra.Adapters.Fly do
       "env" => env_to_map(env),
       "services" => [
         %{
-          "ports" => [%{"port" => @runtime_port}],
+          "ports" => [%{"port" => @gateway_port}],
           "protocol" => "tcp",
-          "internal_port" => @runtime_port
+          "internal_port" => @gateway_port
         }
       ],
       # The Machines API doesn't take Fly's `<kind>-cpu-<n>x` shorthand
@@ -272,7 +281,7 @@ defmodule GBrain.Infra.Adapters.Fly do
       {:ok, %{"id" => id}} ->
         # Endpoint resolves via Flycast — `<app>.flycast` works from
         # the mothership's default 6PN within the same org.
-        {:ok, %{id: id, endpoint: %{host: "#{app}.flycast", port: @runtime_port}}}
+        {:ok, %{id: id, endpoint: %{host: "#{app}.flycast", port: @gateway_port}}}
 
       {:error, _} = err ->
         err
