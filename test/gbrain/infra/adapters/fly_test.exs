@@ -3,6 +3,22 @@ defmodule GBrain.Infra.Adapters.FlyTest do
 
   alias GBrain.Infra.Adapters.Fly
 
+  describe "wrap_exec_as_gbrain/1" do
+    test "prepends runuser -u gbrain -- so the command runs as gbrain" do
+      assert Fly.wrap_exec_as_gbrain(["openclaw", "gateway", "health"]) ==
+               ["runuser", "-u", "gbrain", "--", "openclaw", "gateway", "health"]
+    end
+
+    test "preserves the original argv exactly (no quoting/escaping)" do
+      cmd = ["bash", "-lc", "echo $HOME && ls -la"]
+      assert Fly.wrap_exec_as_gbrain(cmd) == ["runuser", "-u", "gbrain", "--" | cmd]
+    end
+
+    test "works on a single-element command" do
+      assert Fly.wrap_exec_as_gbrain(["true"]) == ["runuser", "-u", "gbrain", "--", "true"]
+    end
+  end
+
   describe "parse_fly_size!/1" do
     test "splits Fly's shorthand into cpu_kind + cpus" do
       assert Fly.parse_fly_size!("shared-cpu-2x") == %{"cpu_kind" => "shared", "cpus" => 2}

@@ -463,7 +463,17 @@ defmodule GBrain.Infra.Adapters.Fly do
   @impl true
   def exec(machine_id, cmd, opts \\ []) when is_list(cmd) do
     app = require_app!(opts)
-    body = %{"command" => cmd}
+    # Fly's Machines API exec runs as the container's default user
+    # (root in our image — the entrypoint needs root for the volume
+    # chown + supervisord). Wrap in `runuser -u gbrain --` so
+    # mothership-invoked commands match the supervised workload's
+    # uid. Symmetric with Docker.exec's `--user gbrain` flag — the
+    # Fly API has no native `user` field, so we wrap. Without this,
+    # readiness probes / pairing approvals could leave root-owned
+    # state on the volume that locks out subsequent gbrain writes
+    # (we hit this exact race on Docker; the Fly side hasn't bitten
+    # us in production but the same window theoretically exists).
+    body = %{"command" => wrap_exec_as_gbrain(cmd)}
 
     case post("/apps/#{app}/machines/#{machine_id}/exec", body) do
       {:ok, %{"stdout" => stdout, "stderr" => stderr, "exit_code" => 0}} ->
@@ -505,6 +515,21 @@ defmodule GBrain.Infra.Adapters.Fly do
   @spec per_call_opts(integer()) :: keyword()
   def per_call_opts(brain_id) when is_integer(brain_id) do
     [app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(brain_id)]
+  end
+
+  @doc """
+  Wrap an exec command in `runuser -u gbrain --` so it runs with
+  the same uid as the supervised workload. Public so tests can
+  exercise the wrap shape without standing up an HTTP fake.
+
+  Background: Fly's Machines API exec endpoint runs as the
+  container's default user (root in our image). Symmetric to
+  Docker.exec's `--user gbrain` flag — Fly has no native `user`
+  field, so we wrap.
+  """
+  @spec wrap_exec_as_gbrain([String.t()]) :: [String.t()]
+  def wrap_exec_as_gbrain(cmd) when is_list(cmd) do
+    ["runuser", "-u", "gbrain", "--"] ++ cmd
   end
 
   @doc """
