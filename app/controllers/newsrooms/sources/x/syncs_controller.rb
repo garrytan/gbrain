@@ -100,9 +100,13 @@ module Newsrooms
         # NOTE: parens around the OR are required — AR ANDs each `.where`
         # element, and SQL AND binds tighter than OR. Without them, the
         # second LIKE escapes the class_name + finished_at scoping.
-        # Falls back to 0 if the SolidQueue tables don't exist (test env
-        # without the queue shard migrated). Page still renders.
+        # Returns 0 if the SolidQueue tables aren't present (test env
+        # without the queue shard migrated). Pre-checking via
+        # `data_source_exists?` avoids running the failing query at all —
+        # rescuing post-hoc would leave the AR connection's transaction in
+        # an aborted state, poisoning later queries in the same request.
         def solid_queue_depth_for_newsroom
+          return 0 unless solid_queue_tables_available?
           arg_match_comma = "%\"newsroom_id\":#{@newsroom.id},%"
           arg_match_close = "%\"newsroom_id\":#{@newsroom.id}}%"
           like_clause = "(solid_queue_jobs.arguments LIKE ? OR solid_queue_jobs.arguments LIKE ?)"
@@ -116,9 +120,16 @@ module Newsrooms
             .where(solid_queue_jobs: { class_name: klasses, finished_at: nil })
             .where(like_clause, arg_match_comma, arg_match_close).count
           ready + claimed
-        rescue ActiveRecord::StatementInvalid => e
-          Rails.logger.warn "[SyncsController] queue depth unavailable: #{e.class}: #{e.message.truncate(120)}"
-          0
+        end
+
+        def solid_queue_tables_available?
+          conn = ::SolidQueue::Job.connection
+          conn.data_source_exists?("solid_queue_jobs") &&
+            conn.data_source_exists?("solid_queue_ready_executions") &&
+            conn.data_source_exists?("solid_queue_claimed_executions")
+        rescue StandardError => e
+          Rails.logger.warn "[SyncsController] SolidQueue introspection failed: #{e.class}: #{e.message.truncate(120)}"
+          false
         end
       end
     end
