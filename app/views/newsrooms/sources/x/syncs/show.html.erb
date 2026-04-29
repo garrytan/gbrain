@@ -9,19 +9,20 @@
     &nbsp;/&nbsp; Sync
   </div>
 
-  <div class="flex items-start justify-between mb-6">
-    <div>
+  <div class="flex items-center justify-between mb-6 gap-4">
+    <div class="min-w-0">
       <h1 class="text-2xl font-semibold font-display text-earth-dark mb-1">
         Sync status — @<%= @x_account.username %>
       </h1>
       <p class="text-sm text-hills">
-        Pulls the latest tweets and runs them through <%= @newsroom.outlet.site_name %>'s pipeline. The hourly cron does this automatically across every subscribing newsroom; the button below runs only for this newsroom.
+        Pulls the latest tweets and runs them through <%= @newsroom.outlet.site_name %>'s pipeline. The hourly cron does this automatically across every subscribing newsroom; the button runs only for this newsroom.
       </p>
     </div>
     <%= button_to "Sync now",
         newsrooms_sources_x_sync_path(@newsroom, @newsroom_x_account),
         method: :post,
-        class: "shrink-0 ml-4 text-sm px-3 py-2 rounded border border-fog-dark text-earth-dark hover:bg-fog-light cursor-pointer" %>
+        class: "shrink-0 whitespace-nowrap px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90 cursor-pointer",
+        style: "background: var(--bridge);" %>
   </div>
 
   <table class="text-sm mb-8">
