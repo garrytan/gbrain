@@ -10,11 +10,13 @@ defmodule GBrainWeb.Workspace.Layout do
   use GBrainWeb, :verified_routes
 
   @doc """
-  The standard header for any /app page. Logo links back to the
-  marketing landing; user name links to /app/account; sign-out is a
-  delete to /session.
+  The standard header for any /workspace page. Logo links back to the
+  marketing landing; "People" links to the current org's admin page
+  (members + pending invites + invite link); user name links to
+  /workspace/account; sign-out is a delete to /session.
   """
   attr :current_user, :map, required: true
+  attr :current_org, :map, default: nil
 
   def header(assigns) do
     ~H"""
@@ -25,7 +27,16 @@ defmodule GBrainWeb.Workspace.Layout do
       >
         gbrain
       </.link>
-      <div class="flex items-center gap-5 text-sm">
+
+      <%!-- Desktop nav: ≥md --%>
+      <div class="hidden md:flex items-center gap-5 text-sm">
+        <.link
+          :if={@current_org}
+          navigate={~p"/workspace/orgs/#{@current_org.id}"}
+          class="opacity-70 hover:opacity-100"
+        >
+          People
+        </.link>
         <.link
           navigate={~p"/workspace/account"}
           class="opacity-70 hover:opacity-100"

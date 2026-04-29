@@ -69,6 +69,8 @@ defmodule GBrainWeb.Router do
       live "/brains/:brain_id/chat", BrainChatLive, :show
       live "/brains/:brain_id/skills", BrainSkillsLive, :show
       live "/orgs/:org_id", OrgDashboardLive, :show
+      live "/orgs/:org_id/members", OrgMembersLive, :index
+      live "/orgs/:org_id/invitations", OrgInvitationsLive, :index
     end
   end
 

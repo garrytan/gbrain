@@ -54,7 +54,7 @@ defmodule GBrainWeb.Workspace.AccountLive do
   def render(assigns) do
     ~H"""
     <div class="min-h-dvh flex flex-col">
-      <Layout.header current_user={@current_user} />
+      <Layout.header current_user={@current_user} current_org={@current_org} />
 
       <main class="flex-1 px-6 pt-12 pb-16">
         <div class="max-w-3xl mx-auto">
