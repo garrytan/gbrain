@@ -53,6 +53,16 @@ defmodule GBrain.Infra.Adapters.Docker do
   @impl true
   def list_org_apps, do: {:ok, []}
 
+  # Docker calls don't need any per-tenant opts — there's no
+  # multi-app namespace to scope to.
+  @impl true
+  def per_call_opts(_brain_id), do: []
+
+  # Drift is a fleet-wide concept; Docker dev runs one host with
+  # locally-named containers. Always-applicable answer: `:not_applicable`.
+  @impl true
+  def audit_drift(_known_brain_ids), do: {:ok, :not_applicable}
+
   @impl true
   def create_volume(name, opts \\ []) do
     volume = volume_name(name)

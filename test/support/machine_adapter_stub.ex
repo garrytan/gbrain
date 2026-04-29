@@ -145,6 +145,12 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
+  def per_call_opts(_brain_id), do: []
+
+  @impl true
+  def audit_drift(_known_brain_ids), do: {:ok, :not_applicable}
+
+  @impl true
   def exec(id, cmd, opts \\ []) do
     record({:exec, id, cmd, opts})
 

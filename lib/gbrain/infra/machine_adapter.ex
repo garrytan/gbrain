@@ -19,9 +19,10 @@ defmodule GBrain.Infra.MachineAdapter do
 
   All other callbacks accept an optional `:app_name` in opts. The
   Fly adapter requires it (every URL it builds is scoped to that
-  app); Docker and Stub ignore it. Callers pass the value computed
-  by `GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!/1` so the
-  whole flow is impossible to misroute.
+  app); Docker and Stub ignore it. Callers get the right value via
+  `per_call_opts(brain_id)` — the adapter knows how to compute its
+  own per-tenant opts (Fly: `[app_name: ...]`; Docker/Stub: `[]`)
+  so callers in `GBrain.Brains` don't need to import Fly internals.
   """
 
   @type name :: String.t()
@@ -149,6 +150,47 @@ defmodule GBrain.Infra.MachineAdapter do
   Each map should at minimum carry `"name"` (string app name).
   """
   @callback list_org_apps() :: {:ok, [map()]} | {:error, term()}
+
+  @doc """
+  Per-call opts the adapter wants threaded through every per-tenant
+  call (`create_machine`, `destroy_machine`, `inspect_machine`, `exec`,
+  …). Lets `GBrain.Brains` stay provider-neutral — it asks the adapter
+  what to pass instead of importing Fly internals to compute it.
+
+  Fly returns `[app_name: Safety.tenant_app_name!(brain_id)]`. Docker
+  and Stub return `[]`. Callers pass the result through unchanged.
+  """
+  @callback per_call_opts(brain_id()) :: keyword()
+
+  @typedoc """
+  Result of `audit_drift/1`. `:not_applicable` for adapters that
+  have no concept of "list of tenant apps" (Docker, Stub). Otherwise
+  a classification of every live app in the adapter's scope:
+
+    * `:orphans` — app exists on the platform but no `Brain` row
+      claims it.
+    * `:missing` — `Brain` row claims an app that doesn't exist on
+      the platform.
+    * `:unknown` — app belongs to the org but isn't ours
+      (mothership, allowlisted operator workloads, or stranger).
+  """
+  @type drift :: %{
+          orphans: [String.t()],
+          missing: [%{name: String.t(), brain_id: integer() | nil}],
+          unknown: [String.t()]
+        }
+
+  @doc """
+  Reconcile the platform's view of tenant apps with the mothership's
+  expected set. Fly does the real work; Docker/Stub return
+  `{:ok, :not_applicable}` (drift is a fleet-wide concept).
+
+  `known_brain_ids` is a list of every `brain.id` the mothership
+  thinks should have a tenant app. The adapter is responsible for
+  mapping those to platform names (Fly: `tenant_app_name!/1`).
+  """
+  @callback audit_drift([brain_id()]) ::
+              {:ok, :not_applicable | drift()} | {:error, term()}
 
   @doc "Returns the configured adapter module."
   @spec adapter() :: module()

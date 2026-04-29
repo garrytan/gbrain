@@ -501,6 +501,93 @@ defmodule GBrain.Infra.Adapters.Fly do
     end
   end
 
+  @impl true
+  @spec per_call_opts(integer()) :: keyword()
+  def per_call_opts(brain_id) when is_integer(brain_id) do
+    [app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(brain_id)]
+  end
+
+  @doc """
+  Drift classifier for the Fly fleet. Pulls the live app list,
+  compares against the mothership's known brain ids, and returns
+  per-bucket diffs. Surfaces from `Brains.audit_tenant_drift/0`
+  through the adapter callback so context code stays
+  provider-neutral.
+  """
+  @impl true
+  @spec audit_drift([integer()]) ::
+          {:ok, :not_applicable | GBrain.Infra.MachineAdapter.drift()} | {:error, term()}
+  def audit_drift(known_brain_ids) when is_list(known_brain_ids) do
+    case list_org_apps() do
+      {:ok, []} ->
+        {:ok, :not_applicable}
+
+      {:ok, apps} ->
+        live_names = for app <- apps, name = app["name"], is_binary(name), do: name
+        {:ok, classify_drift(live_names, known_brain_ids)}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  @doc """
+  Pure classifier — given the live tenant-app names and the
+  mothership's known brain ids, bucket every name into orphan /
+  missing / unknown. Public so tests can exercise the logic
+  without standing up a fake adapter that fetches the list.
+  """
+  @spec classify_drift([String.t()], [integer()]) :: GBrain.Infra.MachineAdapter.drift()
+  def classify_drift(live_names, known_brain_ids) do
+    target = GBrain.Infra.Adapters.Fly.Safety.current_target!()
+    mothership = "gbrain-#{target}"
+    allowlist = Application.get_env(:gbrain, :fly, []) |> Keyword.get(:allowlisted_apps, [])
+
+    expected_tenant_names =
+      known_brain_ids
+      |> Enum.map(&GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!/1)
+      |> MapSet.new()
+
+    live_set = MapSet.new(live_names)
+
+    orphans =
+      live_names
+      |> Enum.filter(&GBrain.Infra.Adapters.Fly.Safety.is_tenant_app?/1)
+      |> Enum.reject(&MapSet.member?(expected_tenant_names, &1))
+
+    missing =
+      expected_tenant_names
+      |> MapSet.difference(live_set)
+      |> MapSet.to_list()
+      |> Enum.map(fn name -> %{name: name, brain_id: brain_id_from_tenant_name(name)} end)
+
+    unknown =
+      Enum.reject(live_names, fn name ->
+        name == mothership or
+          GBrain.Infra.Adapters.Fly.Safety.is_tenant_app?(name) or
+          name in allowlist
+      end)
+
+    %{orphans: orphans, missing: missing, unknown: unknown}
+  end
+
+  # Reverse the `gbrain-tenant-<target>-<id>` shape from
+  # Fly.Safety.tenant_app_name! into a `brain_id` integer. nil if
+  # parsing fails (defensive — this drives a UI report, not control
+  # flow).
+  defp brain_id_from_tenant_name(name) do
+    case Regex.run(~r/-(\d+)$/, name) do
+      [_, id_str] ->
+        case Integer.parse(id_str) do
+          {id, ""} -> id
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
   # ── Naming helpers ──────────────────────────────────────────────
 
   @spec machine_name(String.t()) :: String.t()

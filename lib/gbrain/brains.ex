@@ -160,7 +160,7 @@ defmodule GBrain.Brains do
     adapter = MachineAdapter.adapter()
     adapter_kind = adapter_kind(adapter)
     name = adapter_name(brain)
-    tenant_opts = tenant_opts(adapter, brain)
+    tenant_opts = adapter.per_call_opts(brain.id)
     plan = plan_for(brain)
     plan_opts = plan_opts(plan)
 
@@ -412,7 +412,7 @@ defmodule GBrain.Brains do
     adapter = MachineAdapter.adapter()
     name = adapter_name(brain)
     labels = build_labels(brain)
-    tenant_opts = tenant_opts(adapter, brain)
+    tenant_opts = adapter.per_call_opts(brain.id)
     plan = plan_for(brain)
     plan_opts = plan_opts(plan)
     {existing_external_id, volume_id} = machine_external_ids(machine, name)
@@ -519,7 +519,7 @@ defmodule GBrain.Brains do
 
       %Machine{external_id: external_id} ->
         adapter = MachineAdapter.adapter()
-        adapter.exec(external_id, cmd, tenant_opts(adapter, brain))
+        adapter.exec(external_id, cmd, adapter.per_call_opts(brain.id))
     end
   end
 
@@ -570,7 +570,7 @@ defmodule GBrain.Brains do
 
       %Machine{} = machine ->
         with {:ok, %{host: _, port: _} = endpoint} <-
-               adapter.endpoint_for(name, tenant_opts(adapter, brain)),
+               adapter.endpoint_for(name, adapter.per_call_opts(brain.id)),
              {:ok, updated} <- store_endpoint_url(machine, endpoint),
              {:ok, _row} <-
                GBrain.Brains.Lifecycle.log_event(brain, :repair_worker,
@@ -596,7 +596,7 @@ defmodule GBrain.Brains do
   def destroy_machine(%Brain{} = brain) do
     adapter = MachineAdapter.adapter()
     name = adapter_name(brain)
-    tenant_opts = tenant_opts(adapter, brain)
+    tenant_opts = adapter.per_call_opts(brain.id)
 
     case current_machine(brain) do
       nil ->
@@ -735,10 +735,11 @@ defmodule GBrain.Brains do
   This function takes a `Brain` struct, not an id. Web callers MUST
   authorize the user against the brain *before* loading the struct
   (see `GBrainWeb.Workspace.BrainAccess.authorize/2`); we trust the
-  struct as already-vouched-for here. The Fly adapter URL is
-  constructed from `Fly.Safety.tenant_app_name!(brain.id)`, so the
-  HTTP call can only ever ask about *this* brain's app — there's no
-  way to widen scope by passing a different brain id mid-flight.
+  struct as already-vouched-for here. The adapter's `per_call_opts/1`
+  callback computes the per-tenant scope (Fly returns
+  `[app_name: tenant_app_name!(brain.id)]`), so the HTTP call can
+  only ever ask about *this* brain's app — there's no way to widen
+  scope by passing a different brain id mid-flight.
   """
   @spec compute_health(Brain.t(), DateTime.t()) :: compute_health()
   def compute_health(%Brain{} = brain, now \\ DateTime.utc_now()) do
@@ -758,7 +759,7 @@ defmodule GBrain.Brains do
         # brain's host, try again." Diagnostic mix tasks see the
         # same tagged tuple.
         try do
-          case adapter.inspect_machine(external_id, tenant_opts(adapter, brain)) do
+          case adapter.inspect_machine(external_id, adapter.per_call_opts(brain.id)) do
             {:ok, snapshot} -> classify_compute_health(snapshot, now)
             {:error, reason} -> {:error, reason}
           end
@@ -995,72 +996,14 @@ defmodule GBrain.Brains do
   `{:error, reason}` if the platform call fails.
   """
   @spec audit_tenant_drift() ::
-          {:ok,
-           :not_applicable | %{orphans: [String.t()], missing: [map()], unknown: [String.t()]}}
-          | {:error, term()}
+          {:ok, :not_applicable | MachineAdapter.drift()} | {:error, term()}
   def audit_tenant_drift do
-    adapter = MachineAdapter.adapter()
-
-    case adapter.list_org_apps() do
-      {:ok, []} ->
-        {:ok, :not_applicable}
-
-      {:ok, apps} ->
-        live_names = for app <- apps, name = app["name"], is_binary(name), do: name
-        {:ok, classify_drift(live_names)}
-
-      {:error, _} = err ->
-        err
-    end
-  end
-
-  defp classify_drift(live_names) do
-    target = GBrain.Infra.Adapters.Fly.Safety.current_target!()
-    mothership = "gbrain-#{target}"
-    allowlist = Application.get_env(:gbrain, :fly, []) |> Keyword.get(:allowlisted_apps, [])
-
     known_brain_ids =
       Brain
       |> select([b], b.id)
       |> Repo.all()
-      |> MapSet.new()
 
-    expected_tenant_names =
-      known_brain_ids
-      |> Enum.map(&GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(&1))
-      |> MapSet.new()
-
-    live_set = MapSet.new(live_names)
-
-    orphans =
-      live_names
-      |> Enum.filter(&GBrain.Infra.Adapters.Fly.Safety.is_tenant_app?(&1))
-      |> Enum.reject(&MapSet.member?(expected_tenant_names, &1))
-
-    missing =
-      expected_tenant_names
-      |> MapSet.difference(live_set)
-      |> MapSet.to_list()
-      |> Enum.map(fn name -> %{name: name, brain_id: brain_id_from_name(name)} end)
-
-    unknown =
-      Enum.reject(live_names, fn name ->
-        name == mothership or
-          GBrain.Infra.Adapters.Fly.Safety.is_tenant_app?(name) or
-          name in allowlist
-      end)
-
-    %{orphans: orphans, missing: missing, unknown: unknown}
-  end
-
-  # Pull the brain id segment off a tenant app name. Safe to assume the
-  # caller already validated `is_tenant_app?`, so the regex match
-  # never fails here.
-  defp brain_id_from_name(name) do
-    case Regex.run(~r/^gbrain-tenant-(?:staging|production)-(\d+)$/, name) do
-      [_, id_str] -> String.to_integer(id_str)
-      _ -> nil
-    end
+    MachineAdapter.adapter().audit_drift(known_brain_ids)
   end
 
   # ── Internals ───────────────────────────────────────────────────
@@ -1272,16 +1215,6 @@ defmodule GBrain.Brains do
   defp adapter_kind(GBrain.Infra.Adapters.Docker), do: :docker
   defp adapter_kind(GBrain.Infra.Adapters.Fly), do: :fly
   defp adapter_kind(_), do: :docker
-
-  # Per-call opts that the Fly adapter needs (`:app_name` carrying the
-  # safe per-tenant Fly app name). Other adapters get `[]` and ignore.
-  # This is the only place we call into Fly.Safety; the adapter then
-  # re-validates on its own as defense-in-depth.
-  defp tenant_opts(GBrain.Infra.Adapters.Fly, %Brain{id: brain_id}) do
-    [app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(brain_id)]
-  end
-
-  defp tenant_opts(_adapter, _brain), do: []
 
   # Resolve which plan a brain runs on. Today every brain uses the
   # default plan because we don't persist the plan a customer
