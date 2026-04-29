@@ -439,7 +439,13 @@ defmodule GBrain.Brains do
     # and stamped the transition row before we got here. Nothing to
     # log here; proceed.
 
-    with {:ok, %{id: new_external_id, endpoint: endpoint}} <-
+    # ensure_app is idempotent and self-healing on Fly — re-runs
+    # the Flycast IP allocation + custom 6PN check, which catches
+    # the case where a tenant app's IP was destroyed out-of-band
+    # (we hit this on staging 2026-04-28 with brain 2). Cheap on
+    # Docker (no-op).
+    with :ok <- adapter.ensure_app(brain.id),
+         {:ok, %{id: new_external_id, endpoint: endpoint}} <-
            adapter.create_machine(
              name,
              [env: build_env(brain, auth_token), labels: labels, volume_id: volume_id] ++
@@ -515,6 +521,27 @@ defmodule GBrain.Brains do
         adapter = MachineAdapter.adapter()
         adapter.exec(external_id, cmd, tenant_opts(adapter, brain))
     end
+  end
+
+  @doc """
+  Recover a brain whose runtime image is stale or whose underlying
+  container is wedged. Equivalent to `recreate_machine/1` but stamps
+  the timeline with `source: :recovery_worker` so an operator can
+  tell "this transition was a deliberate recovery, not a routine
+  upgrade." The volume is preserved; only the container is replaced.
+
+  Use when the brain's gateway no longer responds (HTTP /health
+  closed, WS upgrade :closed) and `repair_endpoint/1` isn't enough —
+  the runtime itself needs a current image.
+  """
+  @spec recover_runtime(Brain.t()) :: {:ok, Machine.t()} | {:error, term()}
+  def recover_runtime(%Brain{} = brain) do
+    _ =
+      GBrain.Brains.Lifecycle.log_event(brain, :recovery_worker,
+        reason: "runtime recovery initiated (recreate_machine on current image)"
+      )
+
+    recreate_machine(brain)
   end
 
   @doc """
