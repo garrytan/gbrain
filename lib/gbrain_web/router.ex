@@ -16,6 +16,13 @@ defmodule GBrainWeb.Router do
     plug :accepts, ["json"]
   end
 
+  # Admin pipeline: 404s anyone whose email isn't in :gbrain,
+  # :admin_emails. The 404 (vs 403) hides the section's existence
+  # from non-admins entirely. See GBrainWeb.Admin.Auth.
+  pipeline :require_admin do
+    plug GBrainWeb.Admin.Auth
+  end
+
   # ── Marketing site ─────────────────────────────────────────────
   # Public, anonymous-friendly. Lives at the root.
 
@@ -66,23 +73,42 @@ defmodule GBrainWeb.Router do
       on_mount: [{GBrainWeb.LiveHelpers, :assign_current_user}] do
       live "/", HomeLive, :index
       live "/account", AccountLive, :show
+
+      live "/account/identities/:id/confirmation",
+           AccountIdentityConfirmationLive,
+           :show
+
       live "/brains/:brain_id/chat", BrainChatLive, :show
       live "/brains/:brain_id/skills", BrainSkillsLive, :show
+      live "/brains/:brain_id/settings", BrainSettingsLive, :show
+      live "/brains/:brain_id/confirmation", BrainConfirmationLive, :show
       live "/orgs/:org_id", OrgDashboardLive, :show
       live "/orgs/:org_id/members", OrgMembersLive, :index
+
+      live "/orgs/:org_id/members/:user_id/confirmation",
+           OrgMemberConfirmationLive,
+           :show
+
       live "/orgs/:org_id/invitations", OrgInvitationsLive, :index
     end
   end
 
   # ── Admin (operator tools) ─────────────────────────────────────
-  # Reserved namespace for the gbrain operator view. Not implemented
-  # in V1; the scope sits empty so the section's place in the routing
-  # is obvious.
-  #
-  # scope "/admin", GBrainWeb.Admin do
-  #   pipe_through [:browser, :require_admin]
-  #   ...
-  # end
+  # Allow-list-gated operator surface. The pipeline 404s any user not
+  # in :gbrain, :admin_emails — the section's existence isn't part
+  # of the public surface. V1 surfaces a live activity tail per brain;
+  # the data isn't persisted (PubSub-only via Brains.AdminBus).
+
+  scope "/admin", GBrainWeb.Admin do
+    pipe_through [:browser, :require_admin]
+
+    live_session :admin,
+      on_mount: [{GBrainWeb.Admin.Auth, :require_admin}] do
+      live "/", BrainsLive, :index
+      live "/brains", BrainsLive, :index
+      live "/brains/:brain_id/activity", BrainActivityLive, :show
+    end
+  end
 
   # Dev console + LiveDashboard. Routes are mounted ONLY in dev — the
   # whole block is gated at compile time, so the URLs literally do not

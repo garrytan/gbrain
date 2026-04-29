@@ -18,9 +18,11 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   attr :user, :map, required: true
   attr :brain, :map, required: true
   attr :status, :atom, required: true
-  attr :section, :atom, required: true, doc: "current page — :chat | :skills"
+  attr :section, :atom, required: true, doc: "current page — :chat | :skills | :settings"
 
   def sidebar(assigns) do
+    assigns = assign_new(assigns, :show_settings?, fn -> show_settings?(assigns) end)
+
     ~H"""
     <%!--
       Desktop: persistent left rail.
@@ -28,7 +30,13 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
       [ Menu ] button that opens the same content full-viewport.
     --%>
     <aside class="hidden md:flex w-60 shrink-0 border-r border-base-content/10 flex-col">
-      <.brain_sidebar_inner user={@user} brain={@brain} status={@status} section={@section} />
+      <.brain_sidebar_inner
+        user={@user}
+        brain={@brain}
+        status={@status}
+        section={@section}
+        show_settings?={@show_settings?}
+      />
     </aside>
     """
   end
@@ -48,6 +56,8 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   attr :section, :atom, required: true
 
   def mobile_brain_topbar(assigns) do
+    assigns = assign_new(assigns, :show_settings?, fn -> show_settings?(assigns) end)
+
     ~H"""
     <div class="md:hidden border-b border-base-content/10 px-5 py-3 flex items-center justify-between gap-3">
       <p class="display text-base leading-tight truncate">{@brain.name}</p>
@@ -83,7 +93,13 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
         </button>
       </div>
       <div class="flex flex-col">
-        <.brain_sidebar_inner user={@user} brain={@brain} status={@status} section={@section} />
+        <.brain_sidebar_inner
+          user={@user}
+          brain={@brain}
+          status={@status}
+          section={@section}
+          show_settings?={@show_settings?}
+        />
       </div>
     </div>
 
@@ -132,6 +148,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   attr :brain, :map, required: true
   attr :status, :atom, required: true
   attr :section, :atom, required: true
+  attr :show_settings?, :boolean, default: false
 
   defp brain_sidebar_inner(assigns) do
     ~H"""
@@ -161,6 +178,13 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
         active?={@section == :skills}
       >
         Skills
+      </.nav_link>
+      <.nav_link
+        :if={@show_settings?}
+        navigate={~p"/workspace/brains/#{@brain.id}/settings"}
+        active?={@section == :settings}
+      >
+        Settings
       </.nav_link>
     </nav>
 
@@ -195,4 +219,17 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
     </.link>
     """
   end
+
+  # Settings is admin-only because the only thing on the page right now
+  # is the destruction Danger Zone. When member-safe settings land
+  # (notification prefs, display options), this gate moves into the
+  # Settings page itself and the link shows for everyone.
+  defp show_settings?(%{user: user, brain: %{org_id: org_id}}) when not is_nil(user) do
+    case GBrain.Orgs.get(org_id) do
+      %GBrain.Orgs.Org{} = org -> GBrain.Orgs.admin?(org, user)
+      _ -> false
+    end
+  end
+
+  defp show_settings?(_), do: false
 end
