@@ -49,6 +49,39 @@ class BackfillXPostIngestionsFromXPosts < ActiveRecord::Migration[8.0]
       SQL
     end
 
+    # Final mop-up for rows inserted past max_id during the migration window.
+    # ProcessJob workers are drained for the deploy, but recurring schedulers
+    # (Solid Queue recurring tasks, cron) could still create x_posts in the
+    # gap between max_id sampling and migration completion. Without this, any
+    # such row is missed, the count parity check below raises, and the
+    # 15-migration chain aborts. ON CONFLICT keeps it idempotent.
+    execute(<<~SQL)
+      INSERT INTO x_post_ingestions (
+        x_post_id, newsroom_id,
+        content_source_id, content_bundle_id, post_id,
+        processing_step, processing_error, processing_attempted_at,
+        bundle_created_at, post_generated_at,
+        can_retry, degraded_reason, degraded_details,
+        created_at, updated_at
+      )
+      SELECT
+        xp.id, #{gl.id},
+        xp.content_source_id, xp.content_bundle_id, xp.post_id,
+        xp.processing_step, xp.processing_error, xp.processing_attempted_at,
+        xp.bundle_created_at, xp.post_generated_at,
+        COALESCE(xp.can_retry, TRUE), xp.degraded_reason, xp.degraded_details,
+        NOW(), NOW()
+      FROM x_posts xp
+      WHERE xp.id > #{max_id}
+        AND (
+          xp.content_bundle_id IS NOT NULL
+          OR xp.content_source_id IS NOT NULL
+          OR xp.post_id IS NOT NULL
+          OR xp.processing_step IS NOT NULL
+        )
+      ON CONFLICT (x_post_id, newsroom_id) DO NOTHING
+    SQL
+
     # Verify count parity: every XPost with pipeline state has a GL ingestion row.
     expected = execute(<<~SQL).first["count"].to_i
       SELECT COUNT(*) FROM x_posts

@@ -15,6 +15,7 @@ class AddCompositePartialUniqueIndexOnContentSources < ActiveRecord::Migration[8
               unique: true,
               where: "source_type != 'writing_sample'",
               algorithm: :concurrently,
+              if_not_exists: true,
               name: "idx_content_sources_url_newsroom"
   end
 end

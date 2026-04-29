@@ -13,6 +13,7 @@ class AddWritingSampleUniqueIndexOnContentSources < ActiveRecord::Migration[8.0]
               unique: true,
               where: "source_type = 'writing_sample'",
               algorithm: :concurrently,
+              if_not_exists: true,
               name: "idx_content_sources_writing_sample_url"
   end
 end

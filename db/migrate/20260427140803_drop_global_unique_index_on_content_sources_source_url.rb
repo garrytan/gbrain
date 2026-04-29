@@ -12,6 +12,7 @@ class DropGlobalUniqueIndexOnContentSourcesSourceUrl < ActiveRecord::Migration[8
     remove_index :content_sources, :source_url,
                  unique: true,
                  algorithm: :concurrently,
+                 if_exists: true,
                  name: "index_content_sources_on_source_url"
   end
 end

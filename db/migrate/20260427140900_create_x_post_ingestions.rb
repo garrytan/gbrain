@@ -8,8 +8,11 @@ class CreateXPostIngestions < ActiveRecord::Migration[8.0]
   # ProcessJob will operate on (xpost, newsroom) and read/write state from
   # the matching XPostIngestion row in a follow-up commit (Code C).
 
+  # `if_not_exists` is belt-and-suspenders for dev DBs that may have the
+  # table from prior in-progress branches. The migration itself runs in a
+  # DDL transaction so a fresh prod attempt is naturally atomic.
   def change
-    create_table :x_post_ingestions do |t|
+    create_table :x_post_ingestions, if_not_exists: true do |t|
       t.references :x_post, null: false, foreign_key: true
       t.references :newsroom, null: false, foreign_key: true
       t.references :content_source, foreign_key: true
@@ -26,7 +29,8 @@ class CreateXPostIngestions < ActiveRecord::Migration[8.0]
       t.timestamps
     end
 
-    add_index :x_post_ingestions, [:x_post_id, :newsroom_id], unique: true
-    add_index :x_post_ingestions, :processing_step
+    add_index :x_post_ingestions, [:x_post_id, :newsroom_id],
+              unique: true, if_not_exists: true
+    add_index :x_post_ingestions, :processing_step, if_not_exists: true
   end
 end

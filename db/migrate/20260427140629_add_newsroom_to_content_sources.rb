@@ -15,11 +15,19 @@ class AddNewsroomToContentSources < ActiveRecord::Migration[8.0]
   # staging 2026-04-28 — single migration ran past 10-min release_command
   # timeout before being killed). Concurrent + unvalidated FK keeps the lock
   # window short on prod.
+  #
+  # Each step is idempotent. `disable_ddl_transaction!` means a mid-migration
+  # crash leaves prior steps applied without recording the migration as done —
+  # next attempt must resume gracefully. Belt-and-suspenders since this
+  # migration partially applied on prod 2026-04-29 before the FK fix landed.
   disable_ddl_transaction!
 
   def change
-    add_column :content_sources, :newsroom_id, :bigint
-    add_index :content_sources, :newsroom_id, algorithm: :concurrently
-    add_foreign_key :content_sources, :newsrooms, validate: false
+    add_column :content_sources, :newsroom_id, :bigint, if_not_exists: true
+    add_index :content_sources, :newsroom_id,
+      algorithm: :concurrently, if_not_exists: true
+    unless foreign_key_exists?(:content_sources, :newsrooms)
+      add_foreign_key :content_sources, :newsrooms, validate: false
+    end
   end
 end

@@ -66,6 +66,12 @@ class SeedNewsroomDefaultAuthorsAndEditorialFocus < ActiveRecord::Migration[8.0]
     garry_email = defined?(User::GARRY_TAN_EMAIL) ? User::GARRY_TAN_EMAIL : "garry@garryslist.org"
     garry_id = select_value(sanitize_sql_for_conditions(["SELECT id FROM users WHERE email_address = ? LIMIT 1", garry_email]))
 
+    # Loud failure beats silent NULL. The migration's contract is "GL is
+    # seeded fully — default_author = Garry"; we'd rather abort the deploy
+    # than quietly land a half-seeded newsroom that breaks PostPromptBuilder
+    # hours later, far from the migration log.
+    raise "Cannot seed GL: user with email_address=#{garry_email.inspect} not found" unless garry_id
+
     execute(sanitize_sql_for_conditions([
       "UPDATE newsrooms SET default_author_id = ?, editorial_focus = ?::jsonb WHERE slug = ?",
       garry_id, GL_EDITORIAL_FOCUS.to_json, "garrys-list"
@@ -75,6 +81,23 @@ class SeedNewsroomDefaultAuthorsAndEditorialFocus < ActiveRecord::Migration[8.0]
       "UPDATE newsrooms SET editorial_focus = ?::jsonb WHERE slug = ?",
       RA_EDITORIAL_FOCUS.to_json, "root-access"
     ]))
+
+    # Verify post-UPDATE — same defense-in-depth principle. The 2026-04-28
+    # staging incident (raw SQL fix in 510aef050) was a silent no-op via
+    # model schema cache; raw SQL solved that, but a verification is the
+    # belt to that suspenders. We want to know now, not when a generated
+    # post is authored by nobody.
+    gl_default_author = select_value(sanitize_sql_for_conditions([
+      "SELECT default_author_id FROM newsrooms WHERE slug = ?", "garrys-list"
+    ]))
+    raise "Seed verification failed: garrys-list default_author_id is NULL after UPDATE" unless gl_default_author
+
+    gl_focus = select_value(sanitize_sql_for_conditions([
+      "SELECT editorial_focus::text FROM newsrooms WHERE slug = ?", "garrys-list"
+    ]))
+    if gl_focus.nil? || gl_focus == "{}" || gl_focus == "null"
+      raise "Seed verification failed: garrys-list editorial_focus is empty after UPDATE"
+    end
   end
 
   def down

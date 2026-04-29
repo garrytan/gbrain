@@ -43,6 +43,39 @@ class BackfillContentBundlesNewsroom < ActiveRecord::Migration[8.0]
       .where(newsroom_id: nil, bundle_type: "voice_extraction")
       .in_batches(of: 1000) { |batch| batch.update_all(newsroom_id: gl.id) }
 
+    # Step 3: late-derive from root for any bundle inserted past the original
+    # max_id. Workers are drained for the deploy but cron writers can still
+    # create bundles in the gap. Use the same UPDATE-FROM as step 1 so newly
+    # inserted bundles get their newsroom_id from their root (correct for a
+    # multi-newsroom future), not blanket-defaulted to GL.
+    execute(<<~SQL)
+      UPDATE content_bundles cb
+      SET newsroom_id = cs.newsroom_id
+      FROM content_sources cs
+      WHERE cb.root_content_source_id = cs.id
+        AND cb.newsroom_id IS NULL
+        AND cb.id > #{max_id}
+    SQL
+
+    # Step 4: orphan-root rescue. Anything still NULL is either a true orphan
+    # (root_content_source_id points to a deleted CS — INNER JOIN dropped it)
+    # or a non-voice_extraction bundle with NULL root (shouldn't happen per
+    # validation, but defense-in-depth). Default to GL with a log line so
+    # post-deploy audits can find these. Bounded loop prevents pathological
+    # concurrent-insert spin even though prod's hazard is near-zero.
+    max_iterations = 200
+    iterations = 0
+    loop do
+      iterations += 1
+      affected = ContentBundle.unscoped
+        .where(newsroom_id: nil)
+        .limit(1000)
+        .update_all(newsroom_id: gl.id)
+      break if affected == 0
+      Rails.logger.info("[BackfillContentBundles] orphan rescue: #{affected} rows -> GL (iteration #{iterations})")
+      raise "BackfillContentBundles mop-up exceeded #{max_iterations} iterations (#{iterations * 1000}+ rows). Investigate before retrying." if iterations >= max_iterations
+    end
+
     # Verify completeness.
     null_count = ContentBundle.unscoped.where(newsroom_id: nil).count
     if null_count > 0
