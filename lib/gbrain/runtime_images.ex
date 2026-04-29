@@ -134,15 +134,32 @@ defmodule GBrain.RuntimeImages do
 
     platform = opts[:platform]
 
-    args =
-      ["build"]
-      |> maybe_append_platform(platform)
-      |> append_tags(local_image(runtime), tags)
-      |> append_tags(registry_image(runtime), registry_tags)
-      |> maybe_append_legacy(legacy? and "dev" in tags)
-      |> Kernel.++(["-f", runtime.dockerfile, "."])
+    # Cross-platform builds (e.g. linux/amd64 on Apple Silicon) use
+    # buildx — the legacy builder fails partway through multi-stage
+    # cross-builds with "image was found but does not provide the
+    # specified platform" at the first COPY after a RUN, because the
+    # intermediate image's manifest list doesn't carry the requested
+    # platform tag. `buildx build --load` handles cross-platform
+    # correctly *and* loads the result into the local docker store
+    # so the subsequent `docker push` can find it.
+    {cmd, args} =
+      if platform do
+        {"docker",
+         ["buildx", "build", "--load", "--platform", platform]
+         |> append_tags(local_image(runtime), tags)
+         |> append_tags(registry_image(runtime), registry_tags)
+         |> maybe_append_legacy(legacy? and "dev" in tags)
+         |> Kernel.++(["-f", runtime.dockerfile, "."])}
+      else
+        {"docker",
+         ["build"]
+         |> append_tags(local_image(runtime), tags)
+         |> append_tags(registry_image(runtime), registry_tags)
+         |> maybe_append_legacy(legacy? and "dev" in tags)
+         |> Kernel.++(["-f", runtime.dockerfile, "."])}
+      end
 
-    case runner.("docker", args, cd: cd, stderr_to_stdout: true) do
+    case runner.(cmd, args, cd: cd, stderr_to_stdout: true) do
       {_, 0} -> :ok
       {_, status} -> {:error, {:docker_build_failed, status}}
     end
@@ -386,11 +403,6 @@ defmodule GBrain.RuntimeImages do
 
   defp maybe_append_legacy(args, false), do: args
   defp maybe_append_legacy(args, true), do: args ++ ["-t", @legacy_local_tag]
-
-  defp maybe_append_platform(args, nil), do: args
-
-  defp maybe_append_platform(args, platform) when is_binary(platform),
-    do: args ++ ["--platform", platform]
 
   # Default runner streams output line-by-line so dev `mix` invocations
   # show docker's progress in real time. Callers wanting silent capture

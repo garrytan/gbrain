@@ -117,7 +117,7 @@ defmodule GBrain.RuntimeImagesTest do
 
       invocations = get_calls(calls)
       verbs = Enum.map(invocations, fn {"docker", [verb | _], _} -> verb end)
-      assert verbs == ["login", "build", "push", "push"]
+      assert verbs == ["login", "buildx", "push", "push"]
 
       # login: registry + token in argv (System.cmd/3 doesn't pipe stdin,
       # so we accept the cosmetic ps-leak warning from docker)
@@ -126,8 +126,14 @@ defmodule GBrain.RuntimeImagesTest do
       assert "fake-token" in login_args
       assert "-p" in login_args
 
-      # build: registry tags only, no legacy dev tag
+      # build: registry tags only, no legacy dev tag. Cross-platform
+      # builds use `docker buildx build --load` instead of plain
+      # `docker build` — the legacy builder fails partway through
+      # multi-stage cross-builds on Apple Silicon. `--load` puts the
+      # image in the local docker store so the subsequent `push` can
+      # find it.
       {"docker", build_args, _} = Enum.at(invocations, 1)
+      assert ["buildx", "build", "--load" | _] = build_args
       assert "registry.fly.io/gbrain-runtime-openclaw:abc123" in build_args
       assert "registry.fly.io/gbrain-runtime-openclaw:latest" in build_args
       refute "gbrain-runtime:dev" in build_args, "publish must not bake the dev legacy local tag"
@@ -187,7 +193,7 @@ defmodule GBrain.RuntimeImagesTest do
     test "surfaces push failure of a specific tag and stops at it" do
       runner = fn
         "docker", ["login" | _], _ -> {"", 0}
-        "docker", ["build" | _], _ -> {"", 0}
+        "docker", ["buildx", "build" | _], _ -> {"", 0}
         "docker", ["push", "registry.fly.io/gbrain-runtime-openclaw:bad"], _ -> {"", 1}
         "docker", ["push", _], _ -> raise "must stop at first failed push"
       end
