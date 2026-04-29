@@ -290,27 +290,36 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   defp worker_failed?(%{state: state}) when state in ["discarded", "retryable"], do: true
   defp worker_failed?(_), do: false
 
+  # Dev-only hints. In prod the Docker adapter never runs, so these
+  # never match — the generic "couldn't bring this brain online" copy
+  # in `provision_failed` is what customers see. We keep these in dev
+  # because the engineer running `mix gbrain.server` is the user.
   defp diagnose(error_string) when is_binary(error_string) do
-    cond do
-      String.contains?(error_string, "docker.sock") and
-          String.contains?(error_string, "no such file") ->
-        "Docker daemon isn't reachable. If you use Colima, run `colima start`. " <>
-          "If you use Docker Desktop, start it. Then click Reprovision."
+    if dev?() do
+      cond do
+        String.contains?(error_string, "docker.sock") and
+            String.contains?(error_string, "no such file") ->
+          "Docker daemon isn't reachable. If you use Colima, run `colima start`. " <>
+            "If you use Docker Desktop, start it. Then click Try again."
 
-      String.contains?(error_string, "Cannot connect to the Docker daemon") ->
-        "Docker daemon isn't running. Start it and click Reprovision."
+        String.contains?(error_string, "Cannot connect to the Docker daemon") ->
+          "Docker daemon isn't running. Start it and click Try again."
 
-      String.contains?(error_string, "Unable to find image") or
-          String.contains?(error_string, "manifest unknown") ->
-        "Runtime image gbrain-runtime:dev isn't built. Run `mix gbrain.runtime.build` " <>
-          "and click Reprovision."
+        String.contains?(error_string, "Unable to find image") or
+            String.contains?(error_string, "manifest unknown") ->
+          "Runtime image gbrain-runtime:dev isn't built. Run `mix gbrain.runtime.build` " <>
+            "and click Try again."
 
-      true ->
-        nil
+        true ->
+          nil
+      end
     end
   end
 
   defp diagnose(_), do: nil
+
+  @dev? Mix.env() == :dev
+  defp dev?, do: @dev?
 
   # ── Render ──────────────────────────────────────────────────────
 
@@ -635,13 +644,11 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
           <p class="mt-1 text-sm text-base-content/70">
             <%= case @status do %>
               <% :unreachable -> %>
-                The container is up but the agent hasn't checked in for over 90 seconds.
-                Usually this clears on its own — the runtime tries to reconnect on a backoff.
-                If it sticks: <code class="text-xs">mix gbrain.brain.info</code>
-                will show what the gateway thinks is going on.
+                Your brain is online but hasn't reported in for a minute or two.
+                It usually reconnects on its own — try refreshing in a moment.
               <% :degraded -> %>
-                The agent is connected but reporting that the gateway isn't healthy.
-                History below; new messages may not land cleanly until this clears.
+                Your brain is reachable but reporting trouble.
+                History is below; new messages may not land cleanly until this clears.
             <% end %>
           </p>
         </div>
@@ -665,30 +672,26 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   attr :job, :map, required: true
 
   defp provision_failed(assigns) do
+    assigns = assign(assigns, :hint, diagnose(last_worker_error(assigns.job)))
+
     ~H"""
     <section class="rounded-lg border border-error/40 bg-error/5 p-5">
       <p class="text-sm font-semibold text-error">Provisioning failed</p>
 
-      <p
-        :if={diagnose(last_worker_error(@job))}
-        class="mt-2 text-sm text-base-content/80"
-      >
-        {diagnose(last_worker_error(@job))}
+      <p class="mt-2 text-sm text-base-content/80">
+        <%= if @hint do %>
+          {@hint}
+        <% else %>
+          We couldn't bring this brain online. Try again — and if it keeps happening, get in touch.
+        <% end %>
       </p>
-
-      <details class="mt-3">
-        <summary class="cursor-pointer text-xs text-base-content/50 hover:text-base-content/80">
-          Full worker error (attempt {@job.attempt} / {@job.max_attempts})
-        </summary>
-        <pre class="mt-2 p-3 bg-base-200/50 rounded text-xs font-mono overflow-x-auto whitespace-pre-wrap">{last_worker_error(@job)}</pre>
-      </details>
 
       <button
         phx-click="reprovision"
         data-confirm="Wipe the current machine and try provisioning again?"
         class="mt-4 inline-block px-4 py-2 rounded-full bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
       >
-        Reprovision
+        Try again
       </button>
     </section>
     """
