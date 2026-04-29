@@ -3,6 +3,19 @@
 # brain container must be a no-op.
 set -euo pipefail
 
+# Two-phase entry: when invoked as root (Fly's default for containers
+# without USER), fix ownership on /data and re-exec ourselves as
+# `gbrain`. Without this step, anything that runs in the container
+# before us (Fly's init or some openclaw-side initialization we
+# haven't pinned down — empirically /data/.openclaw lands as
+# root-owned on first boot) leaves /data partly root-owned and the
+# unprivileged gbrain user can't mkdir under .openclaw, wedging the
+# brain into a permission-denied crash loop.
+if [ "$(id -u)" = "0" ]; then
+  chown -R gbrain:gbrain /data
+  exec su -s /bin/bash -p gbrain "$0" "$@"
+fi
+
 command -v openclaw >/dev/null || { echo "[entrypoint] FATAL: openclaw missing from image" >&2; exit 1; }
 command -v gbrain >/dev/null || { echo "[entrypoint] FATAL: gbrain missing from image" >&2; exit 1; }
 
