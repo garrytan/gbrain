@@ -159,15 +159,16 @@ export function startLink(cfg: LinkConfig): Link {
     const socket = make(socketUrl, {
       params: { token: cfg.authToken, brain_id: cfg.brainId },
       reconnectAfterMs: () => PHOENIX_NEVER_RECONNECT_MS,
-      // Pin the `ws` package as the WebSocket transport. Without
-      // this Phoenix falls through to `globalThis.WebSocket`, whose
-      // implementation depends on the host runtime — under
-      // openclaw's jiti-based plugin loader it routes the upgrade
-      // over HTTP/2, which Fly's edge rejects with HTTP/2 400 (the
-      // same request over HTTP/1.1 returns 101 Switching Protocols).
-      // `ws` is HTTP/1.1-only and is the de-facto standard Node
-      // WebSocket client, so we always negotiate the upgrade Fly
-      // accepts.
+      // Pin the `ws` package as the WebSocket transport rather than
+      // falling through to `globalThis.WebSocket` (Node 22's undici).
+      // Empirically the link establishes cleanly to Fly's edge with
+      // this pin in place; we have not run a controlled comparison
+      // without it, so don't claim more than that. `ws` is the
+      // de-facto standard Node WS client (HTTP/1.1, well-maintained),
+      // so the cost of keeping the pin is near-zero. Removing it
+      // requires rebuilding the runtime image and resetting a brain
+      // to verify undici works against Fly's edge — a separate slice
+      // worth doing only if there's a reason to drop the dep.
       transport: WebSocket as unknown as new (endpoint: string) => object,
     });
     currentSocket = socket;
