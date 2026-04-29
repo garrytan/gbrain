@@ -82,6 +82,24 @@ if is_binary(target) and target != "" do
   config :gbrain, :target, target
 end
 
+# Optional override for the /admin allow-list. Comma-separated emails;
+# whitespace tolerated. Overrides the static list in config.exs entirely.
+case System.get_env("GBRAIN_ADMIN_EMAILS") do
+  nil ->
+    :ok
+
+  csv ->
+    emails =
+      csv
+      |> String.split(",", trim: true)
+      |> Enum.map(&(&1 |> String.trim() |> String.downcase()))
+      |> Enum.reject(&(&1 == ""))
+
+    if emails != [] do
+      config :gbrain, :admin_emails, emails
+    end
+end
+
 creds =
   cond do
     config_env() == :test ->

@@ -18,6 +18,7 @@ defmodule GBrain do
       Accounts.User,
       AgentControl,
       Brains,
+      Brains.AdminBus,
       Brains.AgentPresence,
       Brains.Brain,
       Brains.Lifecycle,

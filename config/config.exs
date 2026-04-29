@@ -19,6 +19,13 @@ config :gbrain, Oban,
 
 config :gbrain, :machine_adapter, GBrain.Infra.Adapters.Docker
 
+# Allow-list of email addresses with access to the /admin section.
+# Anyone signed in as any other email gets a 404 for the whole
+# namespace — the section's existence isn't even discoverable.
+# Override via the GBRAIN_ADMIN_EMAILS env var (comma-separated) at
+# runtime; see config/runtime.exs.
+config :gbrain, :admin_emails, ["brad@overton.xyz", "jamison@overton.xyz"]
+
 config :gbrain, :openclaw,
   timeout_seconds: 120,
   slow_hint_ms: 5_000,
