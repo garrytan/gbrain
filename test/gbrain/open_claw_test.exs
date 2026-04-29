@@ -84,66 +84,6 @@ defmodule GBrain.OpenClawTest do
     end
   end
 
-  describe "record_agent_event/2" do
-    alias GBrain.AgentEvent
-
-    test "inserts an :agent_event row, stores verb + kind + meta, broadcasts" do
-      brain = brain_fixture(org_fixture())
-      :ok = GBrain.Brains.subscribe(brain)
-
-      event = %AgentEvent{
-        run_id: "run-abc",
-        kind: :tool_call,
-        verb: "Reading taxcolp.ccctcc.us",
-        meta: %{"tool" => "fetch", "url" => "https://taxcolp.ccctcc.us/lookup/"}
-      }
-
-      assert {:ok, %Message{} = msg} = OpenClaw.record_agent_event(brain, event)
-      assert msg.role == :agent_event
-      assert msg.content == "Reading taxcolp.ccctcc.us"
-      assert msg.run_id == "run-abc"
-      assert msg.meta["kind"] == "tool_call"
-      assert msg.meta["tool"] == "fetch"
-
-      assert_receive {:brain_event, :message, %Message{role: :agent_event}}, 500
-    end
-
-    test "Brains.record_agent_event/2 dispatches to OpenClaw for an :openclaw brain" do
-      brain = brain_fixture(org_fixture())
-      :ok = GBrain.Brains.subscribe(brain)
-
-      event = %AgentEvent{kind: :status, verb: "Working…"}
-
-      assert {:ok, %Message{role: :agent_event, content: "Working…"}} =
-               GBrain.Brains.record_agent_event(brain, event)
-
-      assert_receive {:brain_event, :message, %Message{role: :agent_event}}, 500
-    end
-
-    test "list_messages/2 returns :agent_event rows in order alongside other roles" do
-      user = user_fixture()
-      brain = brain_fixture(org_fixture(creator: user))
-      _machine = running_machine!(brain)
-
-      {:ok, _user_msg} = OpenClaw.send_message(brain, user, "ping")
-
-      {:ok, _evt} =
-        OpenClaw.record_agent_event(brain, %AgentEvent{
-          run_id: "r1",
-          kind: :tool_call,
-          verb: "Searching"
-        })
-
-      {:ok, _sys} = OpenClaw.system_message(brain, "Brain didn't reply: timeout")
-
-      msgs = GBrain.Brains.list_messages(brain)
-      roles = Enum.map(msgs, & &1.role)
-      assert :user in roles
-      assert :agent_event in roles
-      assert :system in roles
-    end
-  end
-
   describe "send_message/3" do
     test "rejects empty content" do
       user = user_fixture()

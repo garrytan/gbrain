@@ -47,7 +47,7 @@ defmodule GBrain.OpenClaw do
     # whole rule; refactor the call to go through `Brains.*`
     # instead.
     deps: [GBrain],
-    exports: [Credential, Message, Pairing, PendingRegistry, SessionSubscriber, EventTranslator]
+    exports: [Credential, Message, Pairing, PendingRegistry]
 
   import Ecto.Query
 
@@ -110,6 +110,7 @@ defmodule GBrain.OpenClaw do
 
     with {:ok, %{endpoint_url: url}} <- Brains.endpoint(brain),
          {:ok, token} <- Brains.auth_token(brain),
+         :ok <- GBrain.AgentControl.ensure_paired(brain, timeout_ms: 30_000),
          client = GBrain.AgentControl.client_for(brain),
          {:ok, payload} <-
            client.call(url, token, "agent", params,
@@ -247,45 +248,6 @@ defmodule GBrain.OpenClaw do
     end
   end
 
-  @doc """
-  Persist one normalized agent event into the brain's chat stream and
-  broadcast it. Called by the per-agent translator (today
-  `GBrain.OpenClaw.EventTranslator`; future
-  `GBrain.Hermes.EventTranslator`) after it converts a native gateway
-  frame into a `%GBrain.AgentEvent{}`.
-
-  Stores `verb` in `content`, `kind` and the agent-specific raw payload
-  in `meta`, optional `run_id` for grouping. Broadcasts on the brain's
-  topic so every connected chat LiveView picks it up.
-
-  Public so agents not living in this module can also push events via
-  `Brains.record_agent_event/2`.
-  """
-  @spec record_agent_event(Brain.t(), GBrain.AgentEvent.t()) ::
-          {:ok, Message.t()} | {:error, Ecto.Changeset.t()}
-  def record_agent_event(%Brain{} = brain, %GBrain.AgentEvent{} = event) do
-    meta =
-      event.meta
-      |> Map.new(fn {k, v} -> {to_string(k), v} end)
-      |> Map.put("kind", to_string(event.kind))
-
-    attrs = %{
-      brain_id: brain.id,
-      content: event.verb,
-      run_id: event.run_id,
-      meta: meta
-    }
-
-    case attrs |> Message.agent_event_changeset() |> Repo.insert() do
-      {:ok, msg} ->
-        broadcast_message(brain, msg)
-        {:ok, msg}
-
-      err ->
-        err
-    end
-  end
-
   defp ask_assistant_async(%Brain{} = brain, prompt) do
     PendingRegistry.mark_pending(brain.id)
     broadcast_pending(brain, true)
@@ -346,36 +308,6 @@ defmodule GBrain.OpenClaw do
     Phoenix.PubSub.broadcast(@pubsub, Brains.topic(brain), {:brain_event, :message, msg})
     :ok
   end
-
-  @doc """
-  Lifecycle hook called by `AgentControl.on_status/2` after every
-  status transition for an openclaw brain. Starts the
-  `SessionSubscriber` while the brain is in a reachable state,
-  terminates it when the machine is gone. Idempotent on both sides.
-
-  Reachable states: `:running`, `:degraded`, `:upgrading`. The
-  subscriber's own reconnect logic absorbs transient gateway
-  disconnects within those states.
-
-  Terminal/unreachable states (`:stopped`, `:destroyed`) tear the
-  subscriber down so it isn't sitting in a reconnect loop against a
-  machine that doesn't exist.
-
-  Other states (`:no_machine`, `:pending`, `:provisioning`) are
-  no-ops — the gateway isn't ready to subscribe to yet.
-  """
-  @spec on_status(Brain.t(), atom()) :: :ok
-  def on_status(%Brain{} = brain, status)
-      when status in [:running, :degraded, :upgrading] do
-    _ = GBrain.OpenClaw.SessionSubscriber.ensure(brain)
-    :ok
-  end
-
-  def on_status(%Brain{} = brain, status) when status in [:stopped, :destroyed] do
-    GBrain.OpenClaw.SessionSubscriber.terminate(brain)
-  end
-
-  def on_status(_brain, _status), do: :ok
 
   # ── Session id ──────────────────────────────────────────────────
 

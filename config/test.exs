@@ -20,19 +20,6 @@ config :gbrain, :provision_sleep, fn _ -> :ok end
 # waiting for a WS connection that's never coming.
 config :gbrain, :openclaw_pairing_module, GBrain.OpenClaw.Pairing.Stub
 
-# Same reason: the SessionSubscriber would otherwise try to open a
-# real subscribe WS against the Stub adapter's non-existent gateway.
-# The stub returns an idle pid so the subscriber's lifecycle wiring
-# runs end-to-end (start, monitor, terminate) without network.
-config :gbrain, :openclaw_subscribe_module, GBrainTest.OpenclawGatewayStub
-
-# Status-driven lifecycle hook is a no-op in tests — broadcast_status
-# fires constantly during provision/recreate and we don't want each
-# call to spawn a SessionSubscriber under a DynamicSupervisor that
-# doesn't share the test's Ecto sandbox checkout. Tests that want to
-# exercise the subscriber call SessionSubscriber.ensure/1 directly.
-config :gbrain, :openclaw_lifecycle_module, GBrainTest.OpenclawLifecycleStub
-
 # Configure your database
 #
 # The MIX_TEST_PARTITION environment variable can be used

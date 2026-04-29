@@ -129,23 +129,6 @@ defmodule GBrain.Brains do
   defdelegate thinking?(brain), to: GBrain.OpenClaw, as: :pending?
 
   @doc """
-  Record an agent-emitted reasoning event into the brain's chat stream.
-
-  The event is a normalized `%GBrain.AgentEvent{}` produced by the
-  agent module's translator (today `GBrain.OpenClaw.EventTranslator`;
-  future `GBrain.Hermes.EventTranslator`). This function dispatches
-  to the right per-agent recorder based on `brain.agent` — same
-  pattern as `AgentControl.client_for/1`.
-
-  Returns the inserted message row on success, broadcast on the
-  brain's topic so connected chat LiveViews update live.
-  """
-  @spec record_agent_event(Brain.t(), GBrain.AgentEvent.t()) ::
-          {:ok, GBrain.OpenClaw.Message.t()} | {:error, Ecto.Changeset.t()}
-  def record_agent_event(%Brain{agent: :openclaw} = brain, %GBrain.AgentEvent{} = event),
-    do: GBrain.OpenClaw.record_agent_event(brain, event)
-
-  @doc """
   Provision a brain by creating a Machine via the configured adapter,
   creating a volume, then a machine, persisting adapter-specific
   details (Fly only at present).
@@ -277,32 +260,10 @@ defmodule GBrain.Brains do
     :ok
   end
 
-  @doc """
-  Broadcast a status transition to the brain's topic and tick the
-  per-agent lifecycle hook (start/stop the agent-event subscriber as
-  the machine becomes reachable / goes away).
-  """
+  @doc "Broadcast a status transition to the brain's topic."
   def broadcast_status(%Brain{} = brain, status) when is_atom(status) do
     Phoenix.PubSub.broadcast(@pubsub, topic(brain), {:brain_event, :status, status})
-    GBrain.AgentControl.on_status(brain, status)
     :ok
-  end
-
-  @doc """
-  Make sure background subscribers tied to a brain's reachable state
-  are running. Idempotent — a registry hit if one is already up.
-
-  Called whenever we get a fresh signal that the brain is alive but
-  no status transition just happened — most importantly on
-  `BrainAgentChannel.after_join`. This is what reattaches the
-  `SessionSubscriber` after a mothership deploy: the brain's
-  agent-host plugin reconnects to our channel, channel calls this,
-  subscriber spawns and starts streaming events again. Without it,
-  steady-state running brains would lose their subscriber forever.
-  """
-  @spec ensure_attached(Brain.t()) :: :ok
-  def ensure_attached(%Brain{} = brain) do
-    GBrain.AgentControl.on_status(brain, :running)
   end
 
   @doc """

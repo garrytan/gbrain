@@ -36,18 +36,6 @@ defmodule GBrain.Application do
        max_seconds: 60,
        max_children: 500},
       GBrain.OpenClaw.PendingRegistry,
-
-      # Per-brain agent-event subscribers. One SessionSubscriber per
-      # brain, started when the brain reaches :running, terminated on
-      # :destroyed. Registry-keyed by brain_id so the lifecycle hook
-      # can find existing subscribers in O(1) without scanning the
-      # supervisor's children.
-      {Registry, keys: :unique, name: GBrain.OpenClaw.SubscriberRegistry},
-      {DynamicSupervisor,
-       name: GBrain.OpenClaw.SubscriberSupervisor,
-       strategy: :one_for_one,
-       max_restarts: 50,
-       max_seconds: 60},
       GBrain.RateLimit,
       {Oban, Application.fetch_env!(:gbrain, Oban)},
       # CRDT-backed presence registry for brain agent liveness. Must

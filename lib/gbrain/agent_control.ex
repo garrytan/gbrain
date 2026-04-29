@@ -66,28 +66,4 @@ defmodule GBrain.AgentControl do
 
   defp pairing_module(:openclaw),
     do: Application.get_env(:gbrain, :openclaw_pairing_module, GBrain.OpenClaw.Pairing)
-
-  @doc """
-  Lifecycle hook fired by `Brains.broadcast_status/2` after every
-  status transition. Lets the per-agent module react — for openclaw,
-  starting/stopping the `SessionSubscriber` so agent events flow into
-  the chat stream while the brain is reachable, and stop the moment
-  it isn't.
-
-  Idempotent. Always returns `:ok` — failure to start/stop a
-  subscriber must never break the broader status-broadcast flow.
-
-  The implementation module is pluggable per-agent via app config —
-  test config swaps openclaw to a no-op so the test suite doesn't
-  spawn subscribers under sandbox-owned processes.
-  """
-  @spec on_status(Brain.t(), atom()) :: :ok
-  def on_status(%Brain{agent: :openclaw} = brain, status) do
-    lifecycle_module(:openclaw).on_status(brain, status)
-  end
-
-  def on_status(_brain, _status), do: :ok
-
-  defp lifecycle_module(:openclaw),
-    do: Application.get_env(:gbrain, :openclaw_lifecycle_module, GBrain.OpenClaw)
 end

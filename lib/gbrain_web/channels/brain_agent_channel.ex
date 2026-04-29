@@ -73,16 +73,6 @@ defmodule GBrainWeb.BrainAgentChannel do
       consecutive_failures: 0
     })
 
-    # Brain just told us it's alive — make sure the per-brain
-    # background subscribers are attached. After a mothership deploy
-    # this is the signal that re-spawns the SessionSubscriber for a
-    # steady-state running brain (no status transition would fire on
-    # its own to do it).
-    case Brains.get(brain_id) do
-      nil -> :ok
-      brain -> Brains.ensure_attached(brain)
-    end
-
     {:noreply, socket}
   end
 
