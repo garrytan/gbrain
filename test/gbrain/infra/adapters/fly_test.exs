@@ -4,18 +4,35 @@ defmodule GBrain.Infra.Adapters.FlyTest do
   alias GBrain.Infra.Adapters.Fly
 
   describe "wrap_exec_as_gbrain/1" do
-    test "prepends runuser -u gbrain -- so the command runs as gbrain" do
+    test "prepends runuser -u gbrain -- env HOME=/data" do
+      # `env HOME=/data` is load-bearing: see invariant #3 in
+      # docs/runbooks/brain-runtime-invariants.md. Without it, runuser
+      # resets HOME to /home/gbrain and the openclaw CLI reads
+      # config from the wrong directory.
       assert Fly.wrap_exec_as_gbrain(["openclaw", "gateway", "health"]) ==
-               ["runuser", "-u", "gbrain", "--", "openclaw", "gateway", "health"]
+               [
+                 "runuser",
+                 "-u",
+                 "gbrain",
+                 "--",
+                 "env",
+                 "HOME=/data",
+                 "openclaw",
+                 "gateway",
+                 "health"
+               ]
     end
 
     test "preserves the original argv exactly (no quoting/escaping)" do
       cmd = ["bash", "-lc", "echo $HOME && ls -la"]
-      assert Fly.wrap_exec_as_gbrain(cmd) == ["runuser", "-u", "gbrain", "--" | cmd]
+
+      assert Fly.wrap_exec_as_gbrain(cmd) ==
+               ["runuser", "-u", "gbrain", "--", "env", "HOME=/data" | cmd]
     end
 
     test "works on a single-element command" do
-      assert Fly.wrap_exec_as_gbrain(["true"]) == ["runuser", "-u", "gbrain", "--", "true"]
+      assert Fly.wrap_exec_as_gbrain(["true"]) ==
+               ["runuser", "-u", "gbrain", "--", "env", "HOME=/data", "true"]
     end
   end
 

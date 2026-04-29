@@ -87,6 +87,22 @@ export HOME=/data       # don't trust runuser's HOME default
 GBRAIN_PHASE
 ```
 
+**Same trap on the mothership side.** `Adapters.Fly.wrap_exec_as_gbrain/1`
+wraps every exec from the mothership in `runuser -u gbrain --`. It
+must also force HOME, because the openclaw CLI reads its auth token
+from `$HOME/.openclaw/openclaw.json`. The wrapper is now:
+
+```elixir
+["runuser", "-u", "gbrain", "--", "env", "HOME=/data"] ++ cmd
+```
+
+Symptom of forgetting: every readiness probe / debug exec returns
+`unauthorized: gateway token missing (set gateway.remote.token to
+match gateway.auth.token)` even when the gateway is healthy. The
+mothership reads that as `:gateway_readiness_timeout` and the brain
+gets marked degraded for no good reason. **Don't drop `env HOME=/data`
+from the wrapper. Test asserts on its presence.**
+
 ### 4. The volume gets chowned to gbrain at every boot
 
 Fly mounts the tenant volume with uid 0; even on subsequent

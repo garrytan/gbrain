@@ -518,18 +518,29 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @doc """
-  Wrap an exec command in `runuser -u gbrain --` so it runs with
-  the same uid as the supervised workload. Public so tests can
+  Wrap an exec command in `runuser -u gbrain -- env HOME=/data` so
+  it runs with the same uid as the supervised workload AND with
+  HOME pointing at the persistent volume. Public so tests can
   exercise the wrap shape without standing up an HTTP fake.
 
   Background: Fly's Machines API exec endpoint runs as the
   container's default user (root in our image). Symmetric to
   Docker.exec's `--user gbrain` flag — Fly has no native `user`
   field, so we wrap.
+
+  The `env HOME=/data` part is non-optional. Per
+  `docs/runbooks/brain-runtime-invariants.md` invariant #3:
+  `runuser -u gbrain` resets HOME to gbrain's /etc/passwd entry
+  (`/home/gbrain`), not the Dockerfile's `ENV HOME=/data`. Without
+  this override, the openclaw CLI reads its config from
+  `/home/gbrain/.openclaw/` (empty) instead of
+  `/data/.openclaw/openclaw.json` (the real config), and every
+  health/exec call returns "unauthorized: gateway token missing"
+  even when the gateway itself is healthy.
   """
   @spec wrap_exec_as_gbrain([String.t()]) :: [String.t()]
   def wrap_exec_as_gbrain(cmd) when is_list(cmd) do
-    ["runuser", "-u", "gbrain", "--"] ++ cmd
+    ["runuser", "-u", "gbrain", "--", "env", "HOME=/data"] ++ cmd
   end
 
   @doc """
