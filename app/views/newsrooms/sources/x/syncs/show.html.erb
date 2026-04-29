@@ -1,3 +1,6 @@
+<% turbo_refreshes_with method: :morph, scroll: :preserve %>
+<%= turbo_stream_from [@newsroom_x_account, :sync] %>
+
 <div class="p-4 md:p-6 max-w-3xl">
   <div class="text-xs text-hills mb-1">
     <%= link_to "Sources", newsrooms_sources_x_index_path(@newsroom), class: "hover:underline" %>

@@ -67,6 +67,11 @@ class XPostIngestion < ApplicationRecord
   # follow-up cleanup commit.
   after_save :mirror_to_legacy_xpost_columns
 
+  # Morph the per-newsroom Sync status page when this ingestion changes —
+  # rows leave Needs Attention as they transition out of stuck steps,
+  # the recent-runs panel updates, queue counts shift.
+  after_save_commit :broadcast_sync_refresh, if: :saved_change_to_processing_step?
+
   # Columns that exist on both tables and should stay in sync for the GL row.
   XPOST_LEGACY_MIRROR_COLUMNS = %w[
     processing_step processing_error processing_attempted_at
@@ -96,5 +101,13 @@ class XPostIngestion < ApplicationRecord
 
     legacy_attrs = cols_to_mirror.each_with_object({}) { |col, h| h[col] = self[col] }
     XPost.where(id: x_post_id).update_all(legacy_attrs.merge(updated_at: Time.current))
+  end
+
+  def broadcast_sync_refresh
+    join = NewsroomXAccount.find_by(newsroom_id: newsroom_id, x_account_id: x_post&.x_account_id)
+    return unless join
+    Turbo::StreamsChannel.broadcast_refresh_later_to([join, :sync])
+  rescue => e
+    Rails.logger.warn "[XPostIngestion##{id}] sync broadcast failed: #{e.class}: #{e.message}"
   end
 end

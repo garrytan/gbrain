@@ -78,8 +78,9 @@ module Newsrooms
 
         def create
           ::XIngestionJob.perform_later(@x_account.id, newsroom_id: @newsroom.id)
+          # No flash notice — the page morphs to reflect the new ProcessingRun
+          # and queue depth. Pattern mirrors Newsrooms::Posts::ApprovalsController.
           redirect_to newsrooms_sources_x_sync_path(@newsroom, @newsroom_x_account),
-            notice: "Sync queued for @#{@x_account.username}. Refresh this page to track progress.",
             status: :see_other
         end
 
@@ -99,8 +100,9 @@ module Newsrooms
           key = "#{@newsroom.id}:#{conv_or_tweet}"
           ::ProcessJob.perform_later(ingestion.x_post_id, key, { newsroom_id: @newsroom.id })
 
+          # No flash — ingestion broadcasts a refresh as it transitions away
+          # from a stuck step, so the row morphs out of Needs Attention.
           redirect_to newsrooms_sources_x_sync_path(@newsroom, @newsroom_x_account),
-            notice: "Retry queued for tweet ##{ingestion.x_post.tweet_id}.",
             status: :see_other
         end
 
