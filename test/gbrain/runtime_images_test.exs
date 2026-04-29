@@ -133,6 +133,13 @@ defmodule GBrain.RuntimeImagesTest do
       refute "gbrain-runtime:dev" in build_args, "publish must not bake the dev legacy local tag"
       refute "gbrain-runtime-openclaw:dev" in build_args
 
+      # build: forces linux/amd64 — Fly Machines run amd64, and a
+      # naive `docker build` on Apple Silicon produces an arm64
+      # image that fails at boot with `Exec format error`.
+      assert "--platform" in build_args
+      platform_idx = Enum.find_index(build_args, &(&1 == "--platform"))
+      assert Enum.at(build_args, platform_idx + 1) == "linux/amd64"
+
       # push: one per tag, in order
       {"docker", push1, _} = Enum.at(invocations, 2)
       {"docker", push2, _} = Enum.at(invocations, 3)

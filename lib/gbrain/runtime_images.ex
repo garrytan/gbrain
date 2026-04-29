@@ -132,8 +132,11 @@ defmodule GBrain.RuntimeImages do
     legacy? = Keyword.get(opts, :legacy_dev_tag?, true)
     runner = opts[:runner] || (&default_runner/3)
 
+    platform = opts[:platform]
+
     args =
       ["build"]
+      |> maybe_append_platform(platform)
       |> append_tags(local_image(runtime), tags)
       |> append_tags(registry_image(runtime), registry_tags)
       |> maybe_append_legacy(legacy? and "dev" in tags)
@@ -174,12 +177,17 @@ defmodule GBrain.RuntimeImages do
     runner = opts[:runner] || (&default_runner/3)
     runtime = fetch!(id, cd)
 
+    # Force linux/amd64 because Fly Machines run amd64; building on
+    # an arm64 host (e.g. Apple Silicon) without this produces an
+    # image whose ELF entrypoint can't be exec'd on the target,
+    # surfacing as `Exec format error (os error 8)` at boot.
     with :ok <- login(runner, cd, fly_token),
          :ok <-
            build(id,
              tags: [],
              registry_tags: tags,
              legacy_dev_tag?: false,
+             platform: "linux/amd64",
              runner: runner,
              cd: cd
            ),
@@ -378,6 +386,11 @@ defmodule GBrain.RuntimeImages do
 
   defp maybe_append_legacy(args, false), do: args
   defp maybe_append_legacy(args, true), do: args ++ ["-t", @legacy_local_tag]
+
+  defp maybe_append_platform(args, nil), do: args
+
+  defp maybe_append_platform(args, platform) when is_binary(platform),
+    do: args ++ ["--platform", platform]
 
   # Default runner streams output line-by-line so dev `mix` invocations
   # show docker's progress in real time. Callers wanting silent capture
