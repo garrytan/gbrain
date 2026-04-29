@@ -41,6 +41,14 @@ chown -R gbrain:gbrain /data
 runuser -u gbrain -- bash <<'GBRAIN_PHASE'
 set -euo pipefail
 
+# runuser resets HOME to gbrain's /etc/passwd entry (/home/gbrain).
+# We want the per-tenant home on the persistent volume — match the
+# Dockerfile's `ENV HOME=/data` so configs land where the supervised
+# `openclaw gateway` (also HOME=/data via supervisord.conf) will
+# look for them. Without this override the gateway boots with
+# "Missing config" and crashes on every restart.
+export HOME=/data
+
 mkdir -p "$HOME/.gbrain"
 
 # Tenant-owned supervisord config directory. Hosted-mode recipes (at

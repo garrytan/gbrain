@@ -131,7 +131,7 @@ defmodule GBrain.BrainRuntimeContractTest do
       anthropic_key = System.get_env("ANTHROPIC_API_KEY")
 
       if is_nil(anthropic_key) or anthropic_key == "" do
-        ExUnit.Case.pending("ANTHROPIC_API_KEY not set — skipping chat round-trip")
+        IO.puts("\n[live_llm] ANTHROPIC_API_KEY not set — skipping chat round-trip")
       else
         # Push the API key into the running container so the agent
         # method can actually reach Anthropic. The entrypoint writes
@@ -193,7 +193,7 @@ defmodule GBrain.BrainRuntimeContractTest do
       anthropic_key = System.get_env("ANTHROPIC_API_KEY")
 
       if is_nil(anthropic_key) or anthropic_key == "" do
-        ExUnit.Case.pending("ANTHROPIC_API_KEY not set — skipping event delivery test")
+        IO.puts("\n[live_llm] ANTHROPIC_API_KEY not set — skipping event delivery test")
       else
         :ok = inject_anthropic_key!(ctx.container, anthropic_key)
 
