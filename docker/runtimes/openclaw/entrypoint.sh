@@ -71,6 +71,15 @@ openclaw config set gateway.auth.mode token \
 openclaw config set gateway.auth.token "$GATEWAY_AUTH_TOKEN" \
   || { echo "[entrypoint] FATAL: openclaw config set gateway.auth.token failed" >&2; exit 1; }
 
+# Local `openclaw gateway health` (and every other CLI invocation
+# that connects to the bound gateway) authenticates by reading
+# gateway.remote.token from the same openclaw config. Without this
+# the plugin's health probe gets `unauthorized: gateway token
+# missing` and reports gateway_ok=false on every heartbeat,
+# flipping the brain to :degraded on the mothership.
+openclaw config set gateway.remote.token "$GATEWAY_AUTH_TOKEN" \
+  || { echo "[entrypoint] FATAL: openclaw config set gateway.remote.token failed" >&2; exit 1; }
+
 # Disable mDNS broadcasting. Inside a Docker container the multicast
 # stack is restricted, and the gateway's bonjour watchdog has been
 # observed to crash the gateway in a tight loop ("service stuck in
