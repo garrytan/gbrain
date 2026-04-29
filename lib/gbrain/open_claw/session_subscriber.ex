@@ -218,7 +218,8 @@ defmodule GBrain.OpenClaw.SessionSubscriber do
 
   defp open_subscription(%Brain{} = brain) do
     with {:ok, %{endpoint_url: url}} when is_binary(url) <- Brains.endpoint(brain),
-         {:ok, token} <- Brains.auth_token(brain) do
+         {:ok, token} <- Brains.auth_token(brain),
+         :ok <- ensure_paired(brain) do
       subscribe_module().subscribe(
         url,
         token,
@@ -227,6 +228,21 @@ defmodule GBrain.OpenClaw.SessionSubscriber do
         self(),
         scopes: ["operator.read"]
       )
+    end
+  end
+
+  # Ensure the mothership is paired with this brain's gateway before
+  # subscribing. Idempotent — `ensure_paired/1` is a no-op when the
+  # current device key is already approved on the brain side. After a
+  # mothership redeploy the device key is fresh, so the previously-
+  # approved pairing is stale; without this call the subscriber would
+  # spin in NOT_PAIRED backoff forever (we hit this on staging
+  # 2026-04-28). Pairing failures bubble up so the caller's existing
+  # backoff/log path covers them.
+  defp ensure_paired(%Brain{} = brain) do
+    case GBrain.AgentControl.ensure_paired(brain, timeout_ms: 30_000) do
+      :ok -> :ok
+      {:error, _} = err -> err
     end
   end
 
