@@ -292,6 +292,54 @@ defmodule GBrain.Targets.CLI do
     end
   end
 
+  # ── deploy ────────────────────────────────────────────────────────
+
+  @doc """
+  Deploy a target's mothership Fly app via `flyctl deploy`.
+
+  Wraps `flyctl deploy --config targets/<target>/fly.toml`. Output
+  streams to the terminal so you watch the build + rolling restart in
+  real time. Exits non-zero on failure.
+
+  Per docs/fly.md: one human runs the deploy and is on the hook for
+  watching it boot. This task doesn't change that — it's a thin
+  ergonomic wrapper that picks the right `--config` for the target so
+  there's no chance of deploying staging's image into production by
+  pasting the wrong path.
+  """
+  def deploy(target) do
+    fly_toml_path = Path.join(["targets", target, "fly.toml"])
+
+    unless File.exists?(fly_toml_path) do
+      Mix.raise("Missing #{fly_toml_path} — can't deploy target=#{target}.")
+    end
+
+    unless System.find_executable("flyctl") || System.find_executable("fly") do
+      Mix.raise("""
+      flyctl is not on PATH. Install it from https://fly.io/docs/flyctl/install/
+      and re-run.
+      """)
+    end
+
+    Mix.shell().info("""
+    Deploying target=#{target} via flyctl…
+      config: #{fly_toml_path}
+    """)
+
+    fly = System.find_executable("flyctl") || System.find_executable("fly")
+
+    # Mix.shell().cmd streams stdout/stderr live so the user sees the
+    # build + rolling restart as it happens, not in one dump at the end.
+    status = Mix.shell().cmd(~s|#{fly} deploy --config #{fly_toml_path}|)
+
+    if status != 0 do
+      Mix.raise("`flyctl deploy` exited with status #{status}.")
+    end
+
+    Mix.shell().info("\nDeploy of target=#{target} succeeded.\n")
+    :ok
+  end
+
   defp read_fly_app_name!(fly_toml_path) do
     fly_toml_path
     |> File.read!()
