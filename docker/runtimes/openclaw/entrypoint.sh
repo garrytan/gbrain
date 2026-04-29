@@ -3,16 +3,28 @@
 # brain container must be a no-op.
 set -euo pipefail
 
-# Two-phase entry: when invoked as root (Fly's default for containers
-# without USER), fix ownership on /data and re-exec ourselves as
-# `gbrain`. Without this step, anything that runs in the container
-# before us (Fly's init or some openclaw-side initialization we
-# haven't pinned down — empirically /data/.openclaw lands as
-# root-owned on first boot) leaves /data partly root-owned and the
-# unprivileged gbrain user can't mkdir under .openclaw, wedging the
-# brain into a permission-denied crash loop.
+# Two-phase entry: when invoked as root (Fly's default for
+# containers without USER), set up everything that requires root
+# *and* fix permissions on resources we'll need as gbrain, then
+# re-exec as gbrain. The user split is real defense-in-depth — an
+# LLM jailbreak or a supply-chain compromise in openclaw/our plugin
+# can only mutate gbrain-owned files, not /etc, /usr/lib, /opt, or
+# the entrypoint itself.
+#
+# What we have to fix-up before the privilege drop:
+#
+#   - /data: Fly mounts the tenant volume with uid 0; gbrain can't
+#     mkdir under it without a chown.
+#   - /dev/stdout, /dev/stderr: Fly's init opens these as root with
+#     0600. Without chmod, supervisord (which runs as gbrain at the
+#     end of this script) crashes with PermissionError. Surfaced on
+#     staging 2026-04-29.
+#
+# Each new permission bug = another fix-up here. Don't be tempted
+# to "just run as root" — that gives up the defense.
 if [ "$(id -u)" = "0" ]; then
   chown -R gbrain:gbrain /data
+  chmod 666 /dev/stdout /dev/stderr 2>/dev/null || true
   exec su -s /bin/bash -p gbrain "$0" "$@"
 fi
 
@@ -65,72 +77,60 @@ else
   echo "[entrypoint] WARNING: ANTHROPIC_API_KEY not set — chat will fail until it is provided" >&2
 fi
 
-openclaw config set agents.defaults.model anthropic/claude-sonnet-4-5 \
-  || echo "[entrypoint] WARNING: openclaw config set agents.defaults.model failed" >&2
-openclaw config set gateway.mode local \
-  || echo "[entrypoint] WARNING: openclaw config set gateway.mode failed" >&2
+# Write openclaw.json directly via jq instead of running ~10
+# `openclaw config set` invocations. Each `openclaw config set`
+# cold-starts node (~70s in openclaw 2026.4.15 on a shared-cpu Fly
+# machine) — the chain took ~10 minutes and made supervisord wait
+# that long before starting. Writing the file once is microseconds.
+#
+# The keys we set:
+#   - agents.defaults.model: pin the chat model.
+#   - gateway.mode=local: the gateway runs inside the container.
+#   - gateway.bind=lan: bind to all interfaces (Phase 2 — Fly's
+#     6PN layer is what gates external reachability).
+#   - gateway.auth.{mode,token}: shared-secret token at WS connect.
+#   - gateway.remote.token: same token, used by the in-container
+#     CLI (e.g. `openclaw gateway health` from the plugin probe).
+#   - discovery.mdns.mode=off: mDNS doesn't work in a container.
+#   - plugins.allow: trim to agent runtime + our plugin.
+#   - plugins.load.paths: where to find our plugin.
+#   - skills.allowBundled: trim to skills that work in a Linux server.
+config_file="$HOME/.openclaw/openclaw.json"
+mkdir -p "$(dirname "$config_file")"
 
-# Phase 2 control channel: gateway binds on all interfaces inside the
-# container (the host-side port-map / Fly 6PN exposure layer is what
-# gates external reachability — see docs/plans/brain-control-channel.md
-# transport table) and requires a shared-secret token at WS connect.
-# In-container CLI authenticates with the same token via
-# gateway.auth.token, so chat (which still goes through `docker exec
-# ... openclaw agent ...`) keeps working.
-openclaw config set gateway.bind lan \
-  || { echo "[entrypoint] FATAL: openclaw config set gateway.bind lan failed" >&2; exit 1; }
-openclaw config set gateway.auth.mode token \
-  || { echo "[entrypoint] FATAL: openclaw config set gateway.auth.mode token failed" >&2; exit 1; }
-openclaw config set gateway.auth.token "$GATEWAY_AUTH_TOKEN" \
-  || { echo "[entrypoint] FATAL: openclaw config set gateway.auth.token failed" >&2; exit 1; }
+current_config=$(cat "$config_file" 2>/dev/null || echo '{}')
 
-# Local `openclaw gateway health` (and every other CLI invocation
-# that connects to the bound gateway) authenticates by reading
-# gateway.remote.token from the same openclaw config. Without this
-# the plugin's health probe gets `unauthorized: gateway token
-# missing` and reports gateway_ok=false on every heartbeat,
-# flipping the brain to :degraded on the mothership.
-openclaw config set gateway.remote.token "$GATEWAY_AUTH_TOKEN" \
-  || { echo "[entrypoint] FATAL: openclaw config set gateway.remote.token failed" >&2; exit 1; }
+echo "$current_config" | jq \
+  --arg token "$GATEWAY_AUTH_TOKEN" \
+  '. as $base | $base + {
+    "agents": (($base.agents // {}) + {
+      "defaults": ((($base.agents // {}).defaults // {}) + {
+        "model": "anthropic/claude-sonnet-4-5"
+      })
+    }),
+    "gateway": (($base.gateway // {}) + {
+      "mode": "local",
+      "bind": "lan",
+      "auth": {"mode": "token", "token": $token},
+      "remote": (($base.gateway // {}).remote // {} | . + {"token": $token})
+    }),
+    "discovery": (($base.discovery // {}) + {
+      "mdns": {"mode": "off"}
+    }),
+    "plugins": (($base.plugins // {}) + {
+      "allow": ["acpx", "openclaw-to-gbrain-host"],
+      "load": ((($base.plugins // {}).load // {}) + {
+        "paths": ["/opt/openclaw-plugins/openclaw-to-gbrain-host"]
+      })
+    }),
+    "skills": (($base.skills // {}) + {
+      "allowBundled": ["healthcheck", "node-connect", "skill-creator", "taskflow", "taskflow-inbox-triage", "weather"]
+    })
+  }' > "$config_file.tmp" && mv "$config_file.tmp" "$config_file"
 
-# Disable mDNS broadcasting. Inside a Docker container the multicast
-# stack is restricted, and the gateway's bonjour watchdog has been
-# observed to crash the gateway in a tight loop ("service stuck in
-# announcing/probing" → exit 1 → supervisord respawn → ~30s cold
-# start). Hosted brains have no need to advertise themselves on a LAN
-# in any case.
-openclaw config set discovery.mdns.mode off \
-  || echo "[entrypoint] WARNING: openclaw config set discovery.mdns.mode failed" >&2
-
-# Trim the plugin set to: (1) the agent runtime (`acpx`), and (2) our
-# in-image openclaw-to-gbrain-host plugin that connects this brain to
-# the GBrain Host's presence channel. The default load pulls browser /
-# device-pair / phone-control / talk-voice — none of which are used by
-# hosted chat. Skipping them shrinks cold-start from ~30s to ~5s and
-# removes a chunk of the gateway's crash surface. Add plugins back to
-# the allowlist when a feature actually needs one.
-openclaw config set plugins.allow '["acpx","openclaw-to-gbrain-host"]' --strict-json \
-  || echo "[entrypoint] WARNING: openclaw config set plugins.allow failed" >&2
-
-# Tell openclaw where to find the in-image plugin (vendored at build
-# time from packages/openclaw-to-gbrain-host/ — see
-# docker/runtimes/openclaw/Dockerfile and docs/packages.md).
-openclaw config set plugins.load.paths \
-  '["/opt/openclaw-plugins/openclaw-to-gbrain-host"]' --strict-json \
-  || echo "[entrypoint] WARNING: openclaw config set plugins.load.paths failed" >&2
-
-# Trim the bundled skill catalog to ones that work in a Linux server
-# runtime. Openclaw's bundled set is workstation-flavored — 1Password
-# CLI, Apple Notes, Bear, brew-installed tools, etc. — none of which
-# can run here. Without this allowlist they show up in `skills.status`
-# (and the mothership UI) as inert noise, falsely implying the brain
-# has those abilities. Extend this list as we install more bins (e.g.
-# `gh` would unlock the github skill).
-openclaw config set skills.allowBundled \
-  '["healthcheck","node-connect","skill-creator","taskflow","taskflow-inbox-triage","weather"]' \
-  --strict-json \
-  || echo "[entrypoint] WARNING: openclaw config set skills.allowBundled failed" >&2
-
+# `openclaw mcp set` registers the gbrain MCP server in a separate
+# config layer (~/.openclaw/mcp/), so the jq merge above doesn't
+# cover it. This call is fast (~3s) — keeping the CLI invocation.
 openclaw mcp set gbrain '{"command":"gbrain","args":["serve"]}' \
   || echo "[entrypoint] WARNING: openclaw mcp set gbrain failed" >&2
 
