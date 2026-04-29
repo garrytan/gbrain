@@ -57,12 +57,14 @@ RUN ln -sf /etc/supervisor/conf.d/services.conf /etc/supervisord.conf
 COPY docker/runtimes/openclaw/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-# NOTE: entrypoint runs as root and drops to gbrain via `su` after
-# chown'ing /data. Without this, on first boot something somewhere in
-# the openclaw runtime creates /data/.openclaw with root ownership
-# (we observed this empirically — root cause unknown), which leaves
-# the gbrain user unable to mkdir under it on subsequent boots and
-# wedges the brain into a permission-denied crash loop.
+# NOTE: entrypoint runs as root, chowns /data to gbrain, then writes
+# all the per-tenant config under $HOME=/data via runuser -u gbrain.
+# supervisord runs as root (so it can open /dev/stdout dispatchers
+# without permission gymnastics) but each [program:*] block uses
+# `user=gbrain` to setuid the workload. Without the chown,
+# /data/.openclaw lands as root on first boot and gbrain can't
+# mkdir under it on subsequent boots — the brain wedges into a
+# permission-denied crash loop.
 ENV HOME=/data
 WORKDIR /data
 

@@ -42,8 +42,8 @@ defmodule RuntimeImageSecurityTest do
   test "openclaw gateway is configured to bind on lan (not loopback)" do
     entry = read!("entrypoint.sh")
 
-    assert entry =~ "openclaw config set gateway.bind lan",
-           "Phase 2 requires `gateway.bind lan` so the mothership can reach the gateway over the private network. Don't regress to loopback — the mothership can't reach loopback inside a container."
+    assert entry =~ ~s|"bind": "lan"|,
+           "Phase 2 requires `gateway.bind: lan` so the mothership can reach the gateway over the private network. The entrypoint writes openclaw.json directly via jq — assert the lan binding survives that write. Don't regress to loopback — the mothership can't reach loopback inside a container."
   end
 
   test "supervisord does not pass --bind / --auth flags (config wins)" do
@@ -60,10 +60,10 @@ defmodule RuntimeImageSecurityTest do
     entry = read!("entrypoint.sh")
     conf = read!("supervisord.conf")
 
-    assert entry =~ "openclaw config set gateway.auth.mode token",
-           "Entrypoint must enable token-mode auth on the gateway. No fallback to `none`."
+    assert entry =~ ~s|"mode": "token"|,
+           "Entrypoint must enable token-mode auth on the gateway via the openclaw.json jq write. No fallback to `none`."
 
-    refute entry =~ ~r/gateway\.auth\.mode\s+none/,
+    refute entry =~ ~r/"mode"\s*:\s*"none"/,
            "Don't set gateway.auth.mode to none — Phase 2 invariant."
 
     refute conf =~ ~r/--auth\s+none/,
@@ -93,7 +93,7 @@ defmodule RuntimeImageSecurityTest do
   test "entrypoint disables mDNS broadcasting" do
     # Multicast DNS in a multi-tenant Docker environment leaks brain
     # presence to anything listening on the docker bridge.
-    assert read!("entrypoint.sh") =~ "discovery.mdns.mode off"
+    assert read!("entrypoint.sh") =~ ~s|"mdns": {"mode": "off"}|
   end
 
   test "entrypoint scopes the bundled skill catalog with skills.allowBundled" do
@@ -104,8 +104,7 @@ defmodule RuntimeImageSecurityTest do
     # explicitly; expanding it requires installing the matching bins
     # in the Dockerfile.
     entry = read!("entrypoint.sh")
-    assert entry =~ "openclaw config set skills.allowBundled"
-    assert entry =~ ~r/--strict-json/
+    assert entry =~ "allowBundled"
   end
 
   test "openclaw-to-gbrain-host plugin is vendored into the image" do
@@ -130,7 +129,7 @@ defmodule RuntimeImageSecurityTest do
     assert entry =~ "openclaw-to-gbrain-host",
            "plugins.allow must include openclaw-to-gbrain-host"
 
-    assert entry =~ "plugins.load.paths",
+    assert entry =~ ~s|"paths"|,
            "Must point plugins.load.paths at the in-image plugin install dir."
 
     assert entry =~ "/opt/openclaw-plugins/openclaw-to-gbrain-host",

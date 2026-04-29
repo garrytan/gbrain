@@ -3,30 +3,18 @@
 # brain container must be a no-op.
 set -euo pipefail
 
-# Two-phase entry: when invoked as root (Fly's default for
-# containers without USER), set up everything that requires root
-# *and* fix permissions on resources we'll need as gbrain, then
-# re-exec as gbrain. The user split is real defense-in-depth — an
-# LLM jailbreak or a supply-chain compromise in openclaw/our plugin
-# can only mutate gbrain-owned files, not /etc, /usr/lib, /opt, or
-# the entrypoint itself.
+# Architecture: stay root, write configs as gbrain via runuser, exec
+# supervisord as root. supervisord's per-program `user=gbrain` setuids
+# each program (openclaw gateway, autopilot, …) so the *workload*
+# stays sandboxed — defense-in-depth still holds against an LLM
+# jailbreak or a supply-chain compromise in openclaw / our plugin.
 #
-# What we have to fix-up before the privilege drop:
-#
-#   - /data: Fly mounts the tenant volume with uid 0; gbrain can't
-#     mkdir under it without a chown.
-#   - /dev/stdout, /dev/stderr: Fly's init opens these as root with
-#     0600. Without chmod, supervisord (which runs as gbrain at the
-#     end of this script) crashes with PermissionError. Surfaced on
-#     staging 2026-04-29.
-#
-# Each new permission bug = another fix-up here. Don't be tempted
-# to "just run as root" — that gives up the defense.
-if [ "$(id -u)" = "0" ]; then
-  chown -R gbrain:gbrain /data
-  chmod 666 /dev/stdout /dev/stderr 2>/dev/null || true
-  exec su -s /bin/bash -p gbrain "$0" "$@"
-fi
+# We tried running supervisord-as-gbrain to align parent + children,
+# but Fly's init opens fds 1/2 owned-by-root 0600. supervisord-as-gbrain
+# can `write` to its inherited stdout fine but fails to *open* the
+# logfile path /dev/stdout when making child-program dispatchers,
+# crashing with EACCES (staging 2026-04-29). Parent-as-root sidesteps
+# the whole class of "what perm does this fd need" bugs.
 
 command -v openclaw >/dev/null || { echo "[entrypoint] FATAL: openclaw missing from image" >&2; exit 1; }
 command -v gbrain >/dev/null || { echo "[entrypoint] FATAL: gbrain missing from image" >&2; exit 1; }
@@ -41,6 +29,17 @@ if [ -z "${GATEWAY_AUTH_TOKEN:-}" ]; then
   echo "[entrypoint]        For an existing brain, re-provision via \`mix gbrain.runtime.upgrade BRAIN=<id>\`." >&2
   exit 1
 fi
+
+# Fly mounts the tenant volume with uid 0; gbrain can't mkdir under
+# it without a chown. Idempotent across restarts.
+chown -R gbrain:gbrain /data
+
+# Run all the gbrain-owned config writes as the gbrain user via
+# runuser. HOME=/data is set in the Dockerfile and inherited; the
+# script-fragment runs with all the env vars we set above
+# (GATEWAY_AUTH_TOKEN, ANTHROPIC_API_KEY, …).
+runuser -u gbrain -- bash <<'GBRAIN_PHASE'
+set -euo pipefail
 
 mkdir -p "$HOME/.gbrain"
 
@@ -82,19 +81,6 @@ fi
 # cold-starts node (~70s in openclaw 2026.4.15 on a shared-cpu Fly
 # machine) — the chain took ~10 minutes and made supervisord wait
 # that long before starting. Writing the file once is microseconds.
-#
-# The keys we set:
-#   - agents.defaults.model: pin the chat model.
-#   - gateway.mode=local: the gateway runs inside the container.
-#   - gateway.bind=lan: bind to all interfaces (Phase 2 — Fly's
-#     6PN layer is what gates external reachability).
-#   - gateway.auth.{mode,token}: shared-secret token at WS connect.
-#   - gateway.remote.token: same token, used by the in-container
-#     CLI (e.g. `openclaw gateway health` from the plugin probe).
-#   - discovery.mdns.mode=off: mDNS doesn't work in a container.
-#   - plugins.allow: trim to agent runtime + our plugin.
-#   - plugins.load.paths: where to find our plugin.
-#   - skills.allowBundled: trim to skills that work in a Linux server.
 config_file="$HOME/.openclaw/openclaw.json"
 mkdir -p "$(dirname "$config_file")"
 
@@ -161,5 +147,6 @@ if [ ! -f "$HOME/AGENTS.md" ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then
   ) &
   echo "[entrypoint] spawned background AGENTS.md bootstrap (pid=$!) — logs at /data/bootstrap-agents-md.log"
 fi
+GBRAIN_PHASE
 
 exec /usr/bin/supervisord -n -c /etc/supervisor/conf.d/services.conf
