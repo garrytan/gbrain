@@ -252,7 +252,16 @@ defmodule GBrain.Infra.Adapters.Docker do
 
   @impl true
   def exec(machine_id, exec_cmd, _opts \\ []) when is_list(exec_cmd) do
-    case cmd(["exec", machine_id] ++ exec_cmd) do
+    # `--user gbrain` so anything invoked from the mothership runs
+    # under the same uid as the supervised workload. Without this,
+    # `docker exec` defaults to root and *writes* it leaves on the
+    # tenant volume (e.g. openclaw creating `/data/.openclaw/identity`
+    # during the readiness probe) end up root-owned, locking out
+    # subsequent gbrain writes. We hit this as a flake in the
+    # contract test suite — the readiness probe raced the
+    # entrypoint's `runuser` block and pre-created /data/.openclaw
+    # as root.
+    case cmd(["exec", "--user", "gbrain", machine_id] ++ exec_cmd) do
       {:ok, output} -> {:ok, output}
       err -> err
     end

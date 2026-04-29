@@ -175,9 +175,11 @@ defmodule GBrain.Infra.Adapters.DockerTest do
   end
 
   describe "exec/2" do
-    test "returns command stdout", %{agent: agent} do
+    test "passes --user gbrain so writes match the supervised workload's uid", %{agent: agent} do
       queue(agent, [
-        fn ["exec", "gbrain-alice", "gbrain", "doctor", "--json"] -> {:ok, ~s|{"ok":true}|} end
+        fn ["exec", "--user", "gbrain", "gbrain-alice", "gbrain", "doctor", "--json"] ->
+          {:ok, ~s|{"ok":true}|}
+        end
       ])
 
       assert {:ok, ~s|{"ok":true}|} = Docker.exec("gbrain-alice", ["gbrain", "doctor", "--json"])
