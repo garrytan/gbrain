@@ -184,6 +184,62 @@ defmodule GBrain.BrainRuntimeContractTest do
 
       OpenclawGateway.unsubscribe(sub_pid)
     end
+
+    # The end-to-end pipeline the mothership cares about: subscriber
+    # is up → agent runs → frames land in the listener mailbox.
+    # Skipped without an Anthropic key because no chat = no events.
+    @tag :live_llm
+    test "subscriber receives event frames when an agent run fires", ctx do
+      anthropic_key = System.get_env("ANTHROPIC_API_KEY")
+
+      if is_nil(anthropic_key) or anthropic_key == "" do
+        ExUnit.Case.pending("ANTHROPIC_API_KEY not set — skipping event delivery test")
+      else
+        :ok = inject_anthropic_key!(ctx.container, anthropic_key)
+
+        session_key = "contract-events-#{System.unique_integer([:positive])}"
+
+        {:ok, sub_pid} =
+          OpenclawGateway.subscribe(
+            ctx.endpoint_url,
+            ctx.auth_token,
+            "sessions.messages.subscribe",
+            %{"key" => session_key},
+            self(),
+            scopes: ["operator.read"]
+          )
+
+        try do
+          # Fire chat in a separate Task so we can wait on subscriber
+          # frames here in the test process.
+          chat_params = %{
+            "message" => "Reply with PONG.",
+            "idempotencyKey" => Base.encode16(:crypto.strong_rand_bytes(16), case: :lower),
+            "agentId" => "main",
+            "sessionId" => session_key,
+            "thinking" => "off",
+            "timeout" => 60
+          }
+
+          chat_task =
+            Task.async(fn ->
+              OpenclawGateway.call(ctx.endpoint_url, ctx.auth_token, "agent", chat_params,
+                scopes: ["operator.read", "operator.write"],
+                expect_final: true,
+                final_timeout_ms: 90_000
+              )
+            end)
+
+          # Wait for at least one event frame to arrive on this pid.
+          # 90s covers a slow cold-start agent run.
+          assert_receive {:gateway_event, %{} = _frame}, 90_000
+
+          assert {:ok, _} = Task.await(chat_task, 95_000)
+        after
+          OpenclawGateway.unsubscribe(sub_pid)
+        end
+      end
+    end
   end
 
   # ── helpers ─────────────────────────────────────────────────────
