@@ -571,6 +571,196 @@ defmodule GBrain.Brains do
     DateTime.diff(now, at, :millisecond) > @agent_staleness_threshold_ms
   end
 
+  # Crash-loop threshold: at least this many `exit` events from the
+  # adapter's recent history within the rolling window flip the
+  # diagnosis to `:crash_looping`. Fly's restart cap is 10; we trip
+  # well before that so the UI shows trouble while restarts are still
+  # happening rather than after Fly gives up.
+  @crash_loop_min_exits 3
+  @crash_loop_window_seconds 300
+
+  @typedoc """
+  Tagged result from `compute_health/1`. Each tag carries a small
+  detail map the UI + mix tasks render — `details` shape depends on
+  the tag.
+
+    * `:ok` — machine is started, no recent crashes
+    * `:crash_looping` — multiple recent exit events; container is
+      restart-looping. Fly stops restarting after 10; details.cap
+      tells you whether we've already hit that.
+    * `:stopped` — machine exists but isn't running and isn't
+      crash-looping (was deliberately stopped, or has been quiet
+      long enough that we're past the crash window).
+    * `:missing` — no machine row, or the provider says 404. Carries
+      a reason so the UI can pick the right copy.
+    * `:error` — couldn't reach the provider. UI shows a transient
+      "couldn't read brain status" rather than asserting health.
+  """
+  @type compute_health_tag :: :ok | :crash_looping | :stopped | :missing | :error
+  @type compute_health ::
+          {:ok, map()}
+          | {:crash_looping, map()}
+          | {:stopped, map()}
+          | {:missing, map()}
+          | {:error, term()}
+
+  @doc """
+  Read the compute-layer health of a brain — what the runtime
+  platform (Fly / Docker) thinks about its machine, separate from
+  whether the agent is checking in. See
+  `docs/plans/brain-diagnostics.md` for why this is its own signal.
+
+  One adapter call (a GET on Fly, a `docker inspect` in dev). Pure
+  read; never mutates state. Safe to call from a user-visible error
+  path because the cost is one HTTP request.
+
+  Returns a tagged tuple — see `t:compute_health/0`. Callers consume
+  the tag to pick UI copy; the detail map is for diagnostic surfaces
+  (mix task output, brain detail banner).
+
+  ## Auth + tenant isolation
+
+  This function takes a `Brain` struct, not an id. Web callers MUST
+  authorize the user against the brain *before* loading the struct
+  (see `GBrainWeb.Workspace.BrainAccess.authorize/2`); we trust the
+  struct as already-vouched-for here. The Fly adapter URL is
+  constructed from `Fly.Safety.tenant_app_name!(brain.id)`, so the
+  HTTP call can only ever ask about *this* brain's app — there's no
+  way to widen scope by passing a different brain id mid-flight.
+  """
+  @spec compute_health(Brain.t(), DateTime.t()) :: compute_health()
+  def compute_health(%Brain{} = brain, now \\ DateTime.utc_now()) do
+    case current_machine(brain) do
+      nil ->
+        {:missing, %{reason: :no_machine_row}}
+
+      %Machine{external_id: nil} ->
+        {:missing, %{reason: :no_external_id}}
+
+      %Machine{external_id: external_id} ->
+        adapter = MachineAdapter.adapter()
+
+        # Wrap the adapter call so a host-platform hiccup (Fly API
+        # down, rate-limited, network blip) never crashes the chat
+        # page. The user-facing fallback is "couldn't read the
+        # brain's host, try again." Diagnostic mix tasks see the
+        # same tagged tuple.
+        try do
+          case adapter.inspect_machine(external_id, tenant_opts(adapter, brain)) do
+            {:ok, snapshot} -> classify_compute_health(snapshot, now)
+            {:error, reason} -> {:error, reason}
+          end
+        rescue
+          error -> {:error, Exception.message(error)}
+        catch
+          :exit, reason -> {:error, {:exit, reason}}
+        end
+    end
+  end
+
+  @doc """
+  Pure classifier over an adapter snapshot. Exposed so tests can
+  exercise every branch without standing up a fake adapter.
+  """
+  @spec classify_compute_health(MachineAdapter.machine_snapshot(), DateTime.t()) ::
+          compute_health()
+  def classify_compute_health(%{state: :missing}, _now) do
+    {:missing, %{reason: :machine_not_in_provider}}
+  end
+
+  def classify_compute_health(%{state: state} = snap, now) do
+    recent_exits = recent_exit_events(snap.events, now)
+
+    cond do
+      length(recent_exits) >= @crash_loop_min_exits ->
+        last = List.first(recent_exits)
+
+        {:crash_looping,
+         %{
+           restart_count: snap.restart_count,
+           cap_reached: snap.restart_count >= 10,
+           last_event: last,
+           exit_code: Map.get(last, :exit_code),
+           oom_killed: snap.events |> Enum.any?(& &1.oom_killed),
+           image_ref: Map.get(snap, :image_ref),
+           events: Enum.take(snap.events, 8)
+         }}
+
+      state == :started ->
+        {:ok,
+         %{
+           restart_count: snap.restart_count,
+           image_ref: Map.get(snap, :image_ref),
+           events: Enum.take(snap.events, 8)
+         }}
+
+      state in [:stopped, :failed] ->
+        last = List.first(snap.events)
+
+        {:stopped,
+         %{
+           since: last && Map.get(last, :timestamp),
+           last_event: last,
+           events: Enum.take(snap.events, 8)
+         }}
+
+      true ->
+        {:error, {:unknown_state, state}}
+    end
+  end
+
+  defp recent_exit_events(events, now) do
+    cutoff = DateTime.add(now, -@crash_loop_window_seconds, :second)
+
+    events
+    |> Enum.filter(&(&1.type == "exit"))
+    |> Enum.filter(&(DateTime.compare(&1.timestamp, cutoff) != :lt))
+  end
+
+  @doc """
+  One-line diagnosis sentence keyed off the `compute_health` tag and
+  details. Renders the same in mix-task output and in the brain
+  detail banner so operators see the same plain English everywhere.
+  """
+  @spec diagnose_compute_health(compute_health()) :: String.t()
+  def diagnose_compute_health({:ok, _}), do: "Compute layer is healthy."
+
+  def diagnose_compute_health({:crash_looping, %{oom_killed: true}}) do
+    "Container ran out of memory and is restart-looping. Bump the plan's memory_mb or check the agent's footprint."
+  end
+
+  def diagnose_compute_health({:crash_looping, %{exit_code: 1}}) do
+    "Container is exiting with code 1. The image's entrypoint is failing — recent runtime image change is the usual cause."
+  end
+
+  def diagnose_compute_health({:crash_looping, %{cap_reached: true}}) do
+    "Container has hit the host platform's restart cap. Manual reprovision is required to clear it."
+  end
+
+  def diagnose_compute_health({:crash_looping, _}) do
+    "Container is restart-looping. Check `mix gbrain.brain.compute BRAIN=<id>` for the recent event stream."
+  end
+
+  def diagnose_compute_health({:stopped, _}) do
+    "Machine is stopped. Start it from the brain detail page to bring it back online."
+  end
+
+  def diagnose_compute_health({:missing, %{reason: :no_machine_row}}) do
+    "Brain has never been provisioned."
+  end
+
+  def diagnose_compute_health({:missing, %{reason: :no_external_id}}) do
+    "Provisioning is still in flight — no provider id stamped yet."
+  end
+
+  def diagnose_compute_health({:missing, _}) do
+    "Provider has no record of this brain's machine. It may have been destroyed out-of-band; reprovision from the brain detail page."
+  end
+
+  def diagnose_compute_health({:error, _}) do
+    "Couldn't read machine state from the host platform. Try again in a moment."
+  end
+
   @doc """
   Writes the cached agent-health columns for a brain. Called by
   `BrainAgentChannel` on join, on meta updates, and on leave so the

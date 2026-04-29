@@ -159,6 +159,83 @@ defmodule GBrain.Infra.Adapters.Docker do
   end
 
   @impl true
+  def inspect_machine(machine_id, _opts \\ []) do
+    case cmd(["inspect", machine_id]) do
+      {:ok, output} ->
+        case Jason.decode(output) do
+          {:ok, [container | _]} ->
+            {:ok, snapshot_from_container(container)}
+
+          {:ok, _} ->
+            {:error, "docker inspect returned no container"}
+
+          {:error, reason} ->
+            {:error, "docker inspect parse: #{inspect(reason)}"}
+        end
+
+      {:error, msg} ->
+        if missing?(msg) do
+          {:ok, %{state: :missing, restart_count: 0, events: [], image_ref: nil}}
+        else
+          {:error, msg}
+        end
+    end
+  end
+
+  # `docker inspect` returns a list with a single object. We pull the
+  # state + restart count straight off `State`. Docker doesn't keep a
+  # typed event log on the container record, so events is one
+  # synthetic entry per known transition (current state, last finish,
+  # last start) — enough to render in the diagnostic UI without
+  # pretending we have richer data than Docker exposes.
+  defp snapshot_from_container(container) do
+    state = container["State"] || %{}
+    state_atom = parse_status(to_string(state["Status"] || ""))
+    restart_count = state["RestartCount"] || 0
+    exit_code = state["ExitCode"]
+    oom = state["OOMKilled"] || false
+    image_ref = container["Config"]["Image"] || container["Image"]
+
+    events =
+      []
+      |> maybe_add_event("exit", state["FinishedAt"], exit_code, oom)
+      |> maybe_add_event("start", state["StartedAt"], nil, false)
+      |> Enum.reject(&is_nil/1)
+
+    %{
+      state: state_atom,
+      restart_count: restart_count,
+      events: events,
+      image_ref: image_ref,
+      exit_code: exit_code,
+      oom_killed: oom
+    }
+  end
+
+  defp maybe_add_event(events, type, ts, exit_code, oom) when is_binary(ts) do
+    case DateTime.from_iso8601(ts) do
+      {:ok, dt, _} ->
+        if zero_time?(dt) do
+          events
+        else
+          [%{type: type, status: type, timestamp: dt, exit_code: exit_code, oom_killed: oom}] ++
+            events
+        end
+
+      _ ->
+        events
+    end
+  end
+
+  defp maybe_add_event(events, _type, _ts, _exit_code, _oom), do: events
+
+  # Docker stamps "0001-01-01T00:00:00Z" on transitions that haven't
+  # happened yet (e.g. FinishedAt for a still-running container). We
+  # drop those rather than render misleading "exited at year 1" lines.
+  defp zero_time?(%DateTime{year: 1}), do: true
+  defp zero_time?(_), do: false
+
+  @impl true
   def exec(machine_id, exec_cmd, _opts \\ []) when is_list(exec_cmd) do
     case cmd(["exec", machine_id] ++ exec_cmd) do
       {:ok, output} -> {:ok, output}

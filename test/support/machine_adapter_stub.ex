@@ -118,6 +118,27 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
+  def inspect_machine(id, opts \\ []) do
+    record({:inspect_machine, id, opts})
+
+    case Agent.get(agent(), & &1.machines[id]) do
+      nil ->
+        {:ok, %{state: :missing, restart_count: 0, events: [], image_ref: nil}}
+
+      %{status: status} = m ->
+        {:ok,
+         %{
+           state: status,
+           restart_count: Map.get(m, :restart_count, 0),
+           events: Map.get(m, :events, []),
+           image_ref: Map.get(m, :image_ref, "stub-image"),
+           exit_code: Map.get(m, :exit_code),
+           oom_killed: Map.get(m, :oom_killed, false)
+         }}
+    end
+  end
+
+  @impl true
   def exec(id, cmd, opts \\ []) do
     record({:exec, id, cmd, opts})
 

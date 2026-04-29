@@ -357,6 +357,101 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @impl true
+  def inspect_machine(machine_id, opts \\ []) do
+    app = require_app!(opts)
+
+    case get("/apps/#{app}/machines/#{machine_id}") do
+      {:ok, body} when is_map(body) ->
+        {:ok, snapshot_from_machine(body)}
+
+      {:error, %{status: 404}} ->
+        {:ok, %{state: :missing, restart_count: 0, events: [], image_ref: nil}}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  @doc """
+  Normalize a Fly Machines API `GET /apps/<app>/machines/<id>`
+  response into the adapter-neutral snapshot the classifier consumes.
+  Public so tests can drive it with captured payloads without
+  stubbing the HTTP layer.
+  """
+  @spec snapshot_from_machine(map()) :: GBrain.Infra.MachineAdapter.machine_snapshot()
+  def snapshot_from_machine(body) do
+    events =
+      body
+      |> Map.get("events", [])
+      |> List.wrap()
+      |> Enum.map(&parse_event/1)
+      |> Enum.reject(&is_nil/1)
+
+    state = parse_state(Map.get(body, "state", ""))
+    image_ref = get_in(body, ["config", "image"]) || Map.get(body, "image_ref")
+
+    %{
+      state: state,
+      restart_count: count_restarts(events),
+      events: events,
+      image_ref: image_ref,
+      exit_code: latest_exit_code(events),
+      oom_killed: any_oom?(events)
+    }
+  end
+
+  # Fly events are shaped like:
+  #   %{"type" => "exit", "status" => "stopped",
+  #     "request" => %{"exit_event" => %{"exit_code" => 1, "oom_killed" => false}},
+  #     "timestamp" => 1714323727123, ...}
+  # Times are ms-since-epoch ints. Drop anything we can't parse.
+  defp parse_event(%{"timestamp" => ts} = event) when is_integer(ts) do
+    case DateTime.from_unix(ts, :millisecond) do
+      {:ok, dt} ->
+        %{
+          type: to_string(event["type"] || ""),
+          status: to_string(event["status"] || ""),
+          timestamp: dt,
+          exit_code: get_in(event, ["request", "exit_event", "exit_code"]),
+          oom_killed: get_in(event, ["request", "exit_event", "oom_killed"]) || false
+        }
+
+      _ ->
+        nil
+    end
+  end
+
+  defp parse_event(_), do: nil
+
+  # Restart count = number of `exit`-type events since the most recent
+  # `launch` (Fly's "this is a fresh deploy" event). If we don't see a
+  # launch in the window, count everything; conservative.
+  defp count_restarts(events) do
+    sorted = Enum.sort_by(events, & &1.timestamp, {:desc, DateTime})
+    {restarts, _} = count_until_launch(sorted, 0)
+    restarts
+  end
+
+  defp count_until_launch([], n), do: {n, :no_launch_in_window}
+
+  defp count_until_launch([%{type: "launch"} | _], n), do: {n, :found_launch}
+
+  defp count_until_launch([%{type: "exit"} | rest], n), do: count_until_launch(rest, n + 1)
+
+  defp count_until_launch([_ | rest], n), do: count_until_launch(rest, n)
+
+  defp latest_exit_code(events) do
+    events
+    |> Enum.find(&(&1.type == "exit"))
+    |> case do
+      %{exit_code: code} -> code
+      _ -> nil
+    end
+  end
+
+  defp any_oom?(events), do: Enum.any?(events, & &1.oom_killed)
+
+  @impl true
   def exec(machine_id, cmd, opts \\ []) when is_list(cmd) do
     app = require_app!(opts)
     body = %{"command" => cmd}

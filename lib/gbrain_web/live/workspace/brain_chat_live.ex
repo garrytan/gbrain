@@ -66,7 +66,10 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
          |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
          |> assign(:messages, messages)
          |> assign(:awaiting_reply?, Brains.thinking?(brain))
-         |> assign(:log, [])}
+         |> assign(:log, [])
+         |> assign(:compute_health, nil)
+         |> assign(:compute_health_at, nil)
+         |> maybe_refresh_compute_health()}
     end
   end
 
@@ -90,7 +93,8 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
          socket
          |> assign(:brain, brain)
          |> assign(:status, Brains.derive_status(brain))
-         |> assign(:provision_job, Brains.last_provision_job(brain))}
+         |> assign(:provision_job, Brains.last_provision_job(brain))
+         |> maybe_refresh_compute_health()}
     end
   end
 
@@ -113,7 +117,8 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
      socket
      |> assign(:agent_present?, agent_present?)
      |> assign(:brain, brain)
-     |> assign(:status, Brains.derive_status(brain))}
+     |> assign(:status, Brains.derive_status(brain))
+     |> maybe_refresh_compute_health()}
   end
 
   @impl true
@@ -132,7 +137,8 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
     {:noreply,
      socket
      |> assign(:brain, brain)
-     |> assign(:status, Brains.derive_status(brain))}
+     |> assign(:status, Brains.derive_status(brain))
+     |> maybe_refresh_compute_health()}
   end
 
   @impl true
@@ -150,6 +156,19 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
       |> then(fn s ->
         if msg.role == :assistant, do: assign(s, :awaiting_reply?, false), else: s
       end)
+
+    {:noreply, socket}
+  end
+
+  @impl true
+  def handle_event("recheck_compute", _params, socket) do
+    # Operator clicked "Re-check" in the silent pane. Bust the 30s
+    # cache and probe again. Useful right after a fix lands so the UI
+    # shows the new state without waiting on the cache window.
+    socket =
+      socket
+      |> assign(:compute_health_at, nil)
+      |> maybe_refresh_compute_health()
 
     {:noreply, socket}
   end
@@ -321,6 +340,113 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   @dev? Mix.env() == :dev
   defp dev?, do: @dev?
 
+  # ── Compute-layer health (lazy, cached) ─────────────────────────
+
+  # Cache compute_health for 30s while the brain is in a silent
+  # status. The probe is cheap (one Fly API GET) but we don't want to
+  # hammer it on every poll — silent brains poll the same as ready
+  # ones (every 2s). When the brain is ready or building, drop the
+  # cached value so we re-probe immediately if it flips silent.
+  @compute_health_ttl_seconds 30
+  defp maybe_refresh_compute_health(socket) do
+    case status_kind(socket.assigns.status) do
+      :silent ->
+        now = DateTime.utc_now()
+        last_at = socket.assigns[:compute_health_at]
+
+        if compute_health_stale?(last_at, now) do
+          health = Brains.compute_health(socket.assigns.brain, now)
+
+          socket
+          |> assign(:compute_health, health)
+          |> assign(:compute_health_at, now)
+        else
+          socket
+        end
+
+      _ ->
+        socket
+        |> assign(:compute_health, nil)
+        |> assign(:compute_health_at, nil)
+    end
+  end
+
+  defp compute_health_stale?(nil, _now), do: true
+
+  defp compute_health_stale?(%DateTime{} = last_at, now) do
+    DateTime.diff(now, last_at, :second) >= @compute_health_ttl_seconds
+  end
+
+  # Pick the headline + body shown in the silent pane. Compute-layer
+  # findings beat the generic presence-only copy, because they tell
+  # the user something they can act on ("brain crashed at boot,
+  # reprovision") instead of restating what they already see ("agent
+  # isn't responding"). Falls back to status-only copy when the probe
+  # hasn't run yet (cold mount inside the cache window) or returned
+  # `:ok` (compute is fine; the agent specifically is silent).
+  defp silent_pane_copy(_status, {:crash_looping, _details}) do
+    %{
+      headline: "Brain crashed at boot.",
+      body:
+        "Your brain's container failed to start. This is usually a runtime image problem; resetting the brain is the next step. If it keeps happening, get in touch.",
+      show_recheck?: true
+    }
+  end
+
+  defp silent_pane_copy(_status, {:stopped, _details}) do
+    %{
+      headline: "Brain is stopped.",
+      body: "Your brain isn't running right now. Reprovision it to bring it back online.",
+      show_recheck?: true
+    }
+  end
+
+  defp silent_pane_copy(_status, {:missing, %{reason: :no_external_id}}) do
+    %{
+      headline: "Brain is still being provisioned.",
+      body: "Hang tight — this usually takes under a minute.",
+      show_recheck?: true
+    }
+  end
+
+  defp silent_pane_copy(_status, {:missing, _details}) do
+    %{
+      headline: "Brain has no machine.",
+      body:
+        "We can't find a running container for this brain on the host platform. Reprovision to recreate it.",
+      show_recheck?: true
+    }
+  end
+
+  defp silent_pane_copy(_status, {:error, _reason}) do
+    %{
+      headline: "Couldn't read the brain's host.",
+      body:
+        "We couldn't reach the host platform to check on this brain. The brain itself may still be fine — try Re-check in a moment.",
+      show_recheck?: true
+    }
+  end
+
+  # No compute-health result yet, OR compute layer says :ok — fall
+  # back to the presence-driven copy keyed off the status atom.
+  defp silent_pane_copy(:degraded, _) do
+    %{
+      headline: "Brain is reporting trouble.",
+      body:
+        "Your brain is reachable but reporting trouble. History is below; new messages may not land cleanly until this clears.",
+      show_recheck?: false
+    }
+  end
+
+  defp silent_pane_copy(:unreachable, _) do
+    %{
+      headline: "Brain isn't responding right now.",
+      body:
+        "Your brain is online but hasn't reported in for a minute or two. It usually reconnects on its own — try refreshing in a moment.",
+      show_recheck?: false
+    }
+  end
+
   # ── Render ──────────────────────────────────────────────────────
 
   @impl true
@@ -339,7 +465,12 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
               chat_form={@chat_form}
             />
           <% :silent -> %>
-            <.agent_silent_pane status={@status} messages={@messages} log={@log} />
+            <.agent_silent_pane
+              status={@status}
+              messages={@messages}
+              log={@log}
+              compute_health={@compute_health}
+            />
           <% kind when kind in [:building, :terminal] -> %>
             <.not_ready_pane provision_job={@provision_job} log={@log} />
         <% end %>
@@ -622,35 +753,35 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   attr :status, :atom, required: true
   attr :messages, :list, required: true
   attr :log, :list, required: true
+  attr :compute_health, :any, default: nil
 
   # The brain has been provisioned — its container is up and the
   # gateway is healthy — but the agent presence channel hasn't reported
   # in within the freshness window (`:unreachable`) or is reporting a
   # degraded gateway (`:degraded`). Distinct from `not_ready_pane`,
   # which is for "the machine doesn't exist yet."
+  #
+  # When `compute_health` is set, we let the compute-layer probe drive
+  # the headline + body — "Brain crashed at boot" beats "Unreachable"
+  # whenever we can tell the two apart. The presence-only copy stays
+  # as the fallback for the case where compute is healthy but the
+  # agent specifically isn't checking in.
   defp agent_silent_pane(assigns) do
+    assigns = assign(assigns, :pane, silent_pane_copy(assigns.status, assigns.compute_health))
+
     ~H"""
     <div class="absolute inset-0 overflow-y-auto px-6 py-12">
       <div class="max-w-3xl mx-auto space-y-6">
         <div class={["rounded-lg border p-6", status_alert_class(@status)]}>
-          <p class="font-medium">
-            <%= case @status do %>
-              <% :unreachable -> %>
-                Brain isn't responding right now.
-              <% :degraded -> %>
-                Brain is reporting trouble.
-            <% end %>
-          </p>
-          <p class="mt-1 text-sm text-base-content/70">
-            <%= case @status do %>
-              <% :unreachable -> %>
-                Your brain is online but hasn't reported in for a minute or two.
-                It usually reconnects on its own — try refreshing in a moment.
-              <% :degraded -> %>
-                Your brain is reachable but reporting trouble.
-                History is below; new messages may not land cleanly until this clears.
-            <% end %>
-          </p>
+          <p class="font-medium">{@pane.headline}</p>
+          <p class="mt-1 text-sm text-base-content/70">{@pane.body}</p>
+          <button
+            :if={@pane.show_recheck?}
+            phx-click="recheck_compute"
+            class="mt-4 inline-block px-3 py-1.5 rounded-full bg-base-100 border border-base-content/20 text-xs font-medium hover:bg-base-200 transition-colors"
+          >
+            Re-check
+          </button>
         </div>
 
         <div :if={@messages != []} class="space-y-3">

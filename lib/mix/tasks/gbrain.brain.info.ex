@@ -45,6 +45,9 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
 
     print_section("Machine", machine_lines(machine))
 
+    health = GBrain.Brains.compute_health(brain)
+    print_section("Compute", compute_lines(health))
+
     print_section("Derived status", [
       {"status", inspect(GBrain.Brains.derive_status(brain))}
     ])
@@ -59,6 +62,28 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
       )
     end
   end
+
+  defp compute_lines({tag, details}) do
+    base = [
+      {"tag", inspect(tag)},
+      {"diagnosis", GBrain.Brains.diagnose_compute_health({tag, details})}
+    ]
+
+    case details do
+      %{restart_count: rc} -> base ++ [{"restart_count", rc}]
+      _ -> base
+    end ++ extra_compute_lines(tag, details)
+  end
+
+  defp extra_compute_lines(:crash_looping, %{cap_reached: cap, exit_code: code}) do
+    [
+      {"cap_reached", inspect(cap)},
+      {"exit_code", code || "—"}
+    ]
+  end
+
+  defp extra_compute_lines(:missing, %{reason: reason}), do: [{"reason", inspect(reason)}]
+  defp extra_compute_lines(_, _), do: []
 
   defp machine_lines(nil), do: [{"(no machine row)", "—"}]
 

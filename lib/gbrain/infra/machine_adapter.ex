@@ -59,6 +59,68 @@ defmodule GBrain.Infra.MachineAdapter do
   @callback get_status(machine_id(), opts :: keyword()) ::
               {:ok, :started | :stopped | :failed | :missing} | {:error, term()}
 
+  @typedoc """
+  Provider-shaped event from the machine's recent history.
+
+    * `type` — provider-native event tag (Fly: `"start"`, `"exit"`,
+      `"launch"`, …; Docker: `"start"`, `"die"`, `"oom"`, …).
+    * `status` — provider-native status string (may equal `type` on
+      adapters that don't separate them).
+    * `timestamp` — when the event happened, as `DateTime`.
+    * `exit_code` — set on exit-style events; nil otherwise.
+    * `oom_killed` — true if the runtime says the kernel killed it
+      for OOM. Surfaces a "your container ran out of memory" tag in
+      the diagnostic UI distinct from a plain crash.
+  """
+  @type machine_event :: %{
+          required(:type) => String.t(),
+          required(:status) => String.t(),
+          required(:timestamp) => DateTime.t(),
+          optional(:exit_code) => integer() | nil,
+          optional(:oom_killed) => boolean()
+        }
+
+  @typedoc """
+  Adapter-neutral snapshot of a single machine. Returned by
+  `inspect_machine/2`. The provider-specific shape is normalized into
+  a small set of keys the classifier consumes.
+
+  `restart_count` is the runtime-platform's view of how many times
+  the container has been restarted since last clean start. On Fly
+  this is computed from the events stream (count of `exit`-type
+  events since the most recent `launch`); on Docker it comes from
+  `State.RestartCount` directly.
+
+  `events` carries the most recent ~50 events newest-first so the
+  classifier can recognise crash-loop patterns even when the
+  platform's restart-count summary is stale.
+  """
+  @type machine_snapshot :: %{
+          required(:state) => :started | :stopped | :failed | :missing,
+          required(:restart_count) => non_neg_integer(),
+          required(:events) => [machine_event()],
+          optional(:image_ref) => String.t() | nil,
+          optional(:exit_code) => integer() | nil,
+          optional(:oom_killed) => boolean()
+        }
+
+  @doc """
+  Read-only deep-state probe of a machine. Returns a normalized
+  snapshot the classifier in `GBrain.Brains.compute_health/1`
+  consumes.
+
+  Distinct from `get_status/2`, which returns just a state atom and
+  is intended as a cheap liveness check; `inspect_machine/2` returns
+  the rich blob you need to tell "running fine" apart from "in a
+  crash loop" — same wire cost on Fly (one GET) but a different
+  caller contract.
+
+  Adapters MUST NOT mutate state in this callback. It exists for
+  diagnostics; callers will hammer it on user-visible error paths.
+  """
+  @callback inspect_machine(machine_id(), opts :: keyword()) ::
+              {:ok, machine_snapshot()} | {:error, term()}
+
   @callback exec(machine_id(), cmd :: [String.t()], opts :: keyword()) ::
               {:ok, String.t()} | {:error, term()}
 
