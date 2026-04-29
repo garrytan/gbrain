@@ -17,10 +17,10 @@ defmodule GBrain.Orgs do
 
   import Ecto.Query
   alias GBrain.Repo
-  alias GBrain.Orgs.{Org, Membership, JoinRequest}
+  alias GBrain.Orgs.{Org, Membership, JoinRequest, InviteLink}
   alias GBrain.Accounts.User
 
-  @invite_ttl_days 30
+  @invite_link_ttl_days 30
   @request_ttl_days 30
 
   # ── Orgs ────────────────────────────────────────────────────────
@@ -312,7 +312,7 @@ defmodule GBrain.Orgs do
     |> Repo.aggregate(:count, :id)
   end
 
-  # ── Invite tokens & join requests ───────────────────────────────
+  # ── Invite links & join requests ────────────────────────────────
   #
   # Authorization model — read this before adding new functions:
   #
@@ -323,44 +323,136 @@ defmodule GBrain.Orgs do
   # check, even if the call site swears they checked.
   #
   # Read functions intentionally do NOT take an acting user; the caller
-  # decides who's allowed to see what (e.g. invite link visibility is
-  # an admin concern handled in the LV).
+  # decides who's allowed to see what.
 
   @doc """
-  Generate (or replace) the org's invite token. The token is good for
-  #{@invite_ttl_days} days; rotating again is the only way to extend it.
+  Create a new invite link for an org. An admin can issue as many as
+  they want; old links can be disabled (`disable_invite_link/2`)
+  rather than deleted, so the audit trail stays intact.
 
-  Outstanding pending requests created via the previous token are kept —
-  rotation only stops *new* requests from coming in.
+  Optional `attrs`:
+    * `:label` — short human-readable name to help admins tell links
+      apart in a long list (e.g. "External agency Q2").
+
+  TTL defaults to #{@invite_link_ttl_days} days from creation.
 
   Authorization: `admin` must be an admin of `org`.
   """
-  @spec rotate_invite_token(Org.t(), User.t()) ::
-          {:ok, Org.t()} | {:error, :unauthorized | Ecto.Changeset.t()}
-  def rotate_invite_token(%Org{} = org, %User{} = admin) do
+  @spec create_invite_link(Org.t(), User.t(), map()) ::
+          {:ok, InviteLink.t()} | {:error, :unauthorized | Ecto.Changeset.t()}
+  def create_invite_link(%Org{} = org, %User{} = admin, attrs \\ %{}) do
     with :ok <- ensure_admin(org, admin) do
-      org
-      |> Org.invite_token_changeset(%{
-        invite_token: generate_invite_token(),
-        invite_token_expires_at: ttl_from_now(@invite_ttl_days)
+      attrs
+      |> normalize_attrs()
+      |> Map.merge(%{
+        "org_id" => org.id,
+        "token" => generate_invite_token(),
+        "created_by_user_id" => admin.id,
+        "expires_at" => ttl_from_now(@invite_link_ttl_days)
       })
+      |> InviteLink.create_changeset()
+      |> Repo.insert()
+    end
+  end
+
+  @doc """
+  Disable a previously-created invite link. The row stays in the
+  table for audit; lookups by token return nil once `disabled_at` is
+  set.
+
+  Authorization: `admin` must be an admin of the link's org.
+  """
+  @spec disable_invite_link(InviteLink.t(), User.t()) ::
+          {:ok, InviteLink.t()} | {:error, :unauthorized | :already_disabled | Ecto.Changeset.t()}
+  def disable_invite_link(%InviteLink{disabled_at: %DateTime{}}, %User{}),
+    do: {:error, :already_disabled}
+
+  def disable_invite_link(%InviteLink{} = link, %User{} = admin) do
+    org = Repo.get!(Org, link.org_id)
+
+    with :ok <- ensure_admin(org, admin) do
+      link
+      |> InviteLink.disable_changeset(admin.id, DateTime.utc_now())
       |> Repo.update()
     end
   end
 
-  @doc "Look up an org by an unexpired invite token. Returns nil otherwise."
+  @doc """
+  Re-enable a disabled invite link. Clears `disabled_at` so the token
+  starts admitting requests again. The previous `disabled_by_user_id`
+  is left in place — the audit trail records that someone disabled it,
+  even after a re-enable, so toggling on/off is fully traceable.
+
+  Authorization: `admin` must be an admin of the link's org.
+  """
+  @spec enable_invite_link(InviteLink.t(), User.t()) ::
+          {:ok, InviteLink.t()} | {:error, :unauthorized | :not_disabled | Ecto.Changeset.t()}
+  def enable_invite_link(%InviteLink{disabled_at: nil}, %User{}),
+    do: {:error, :not_disabled}
+
+  def enable_invite_link(%InviteLink{} = link, %User{} = admin) do
+    org = Repo.get!(Org, link.org_id)
+
+    with :ok <- ensure_admin(org, admin) do
+      link
+      |> Ecto.Changeset.change(%{disabled_at: nil})
+      |> Repo.update()
+    end
+  end
+
+  @doc "List every invite link for an org, newest first. Includes disabled rows."
+  @spec list_invite_links(Org.t()) :: [InviteLink.t()]
+  def list_invite_links(%Org{id: org_id}) do
+    from(l in InviteLink,
+      where: l.org_id == ^org_id,
+      order_by: [desc: l.inserted_at]
+    )
+    |> Repo.all()
+  end
+
+  @doc "List active (non-disabled, non-expired) invite links for an org, newest first."
+  @spec list_active_invite_links(Org.t()) :: [InviteLink.t()]
+  def list_active_invite_links(%Org{id: org_id}) do
+    now = DateTime.utc_now()
+
+    from(l in InviteLink,
+      where: l.org_id == ^org_id,
+      where: is_nil(l.disabled_at),
+      where: is_nil(l.expires_at) or l.expires_at > ^now,
+      order_by: [desc: l.inserted_at]
+    )
+    |> Repo.all()
+  end
+
+  @doc "Get an invite link by id, or nil."
+  @spec get_invite_link(integer()) :: InviteLink.t() | nil
+  def get_invite_link(id), do: Repo.get(InviteLink, id)
+
+  @doc """
+  Look up the org an invite token belongs to. Returns nil if the token
+  is unknown, disabled, or past expiry.
+  """
   @spec find_by_invite_token(String.t()) :: Org.t() | nil
   def find_by_invite_token(token) when is_binary(token) and token != "" do
     now = DateTime.utc_now()
 
-    from(o in Org,
-      where: o.invite_token == ^token,
-      where: is_nil(o.invite_token_expires_at) or o.invite_token_expires_at > ^now
+    from(l in InviteLink,
+      where: l.token == ^token,
+      where: is_nil(l.disabled_at),
+      where: is_nil(l.expires_at) or l.expires_at > ^now,
+      join: o in assoc(l, :org),
+      select: o
     )
     |> Repo.one()
   end
 
   def find_by_invite_token(_), do: nil
+
+  defp normalize_attrs(attrs) when is_map(attrs) do
+    attrs
+    |> Map.new(fn {k, v} -> {to_string(k), v} end)
+    |> Map.take(["label"])
+  end
 
   @doc """
   Record a user's request to join an org.
@@ -482,3 +574,11 @@ defmodule GBrain.Orgs do
     if admin?(org, user), do: :ok, else: {:error, :unauthorized}
   end
 end
+
+# Quick reference — for human readers landing here from a stack trace:
+#
+#   Orgs.create_invite_link/3       admin issues a new link (with optional label)
+#   Orgs.disable_invite_link/2      admin turns one off; the row stays for audit
+#   Orgs.list_invite_links/1        every link, newest first (active + disabled)
+#   Orgs.list_active_invite_links/1 only the live ones
+#   Orgs.find_by_invite_token/1     resolve a URL token to an org (active+unexpired only)

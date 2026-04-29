@@ -7,8 +7,8 @@ defmodule GBrainWeb.Workspace.JoinControllerTest do
   defp invited_org_fixture do
     org = org_fixture()
     payor = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
-    {:ok, org} = Orgs.rotate_invite_token(org, payor)
-    org
+    {:ok, link} = Orgs.create_invite_link(org, payor)
+    {org, link.token}
   end
 
   defp sign_in(conn, user) do
@@ -23,8 +23,8 @@ defmodule GBrainWeb.Workspace.JoinControllerTest do
     end
 
     test "redirects anonymous users into Google OAuth with return_to", %{conn: conn} do
-      org = invited_org_fixture()
-      conn = get(conn, ~p"/workspace/join/#{org.invite_token}")
+      {_org, token} = invited_org_fixture()
+      conn = get(conn, ~p"/workspace/join/#{token}")
 
       location = redirected_to(conn)
       assert location =~ "/auth/google"
@@ -32,29 +32,29 @@ defmodule GBrainWeb.Workspace.JoinControllerTest do
     end
 
     test "redirects an existing member to the org dashboard", %{conn: conn} do
-      org = invited_org_fixture()
+      {org, token} = invited_org_fixture()
       payor = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
 
-      conn = conn |> sign_in(payor) |> get(~p"/workspace/join/#{org.invite_token}")
+      conn = conn |> sign_in(payor) |> get(~p"/workspace/join/#{token}")
       assert redirected_to(conn) == ~p"/workspace/orgs/#{org.id}"
     end
 
     test "shows the join form to a non-member", %{conn: conn} do
-      org = invited_org_fixture()
+      {org, token} = invited_org_fixture()
       user = user_fixture()
 
-      conn = conn |> sign_in(user) |> get(~p"/workspace/join/#{org.invite_token}")
+      conn = conn |> sign_in(user) |> get(~p"/workspace/join/#{token}")
       response = html_response(conn, 200)
       assert response =~ "Request to join"
       assert response =~ org.name
     end
 
     test "shows pending status if the user already requested", %{conn: conn} do
-      org = invited_org_fixture()
+      {org, token} = invited_org_fixture()
       user = user_fixture()
       {:ok, _request} = Orgs.request_join(org, user)
 
-      conn = conn |> sign_in(user) |> get(~p"/workspace/join/#{org.invite_token}")
+      conn = conn |> sign_in(user) |> get(~p"/workspace/join/#{token}")
       response = html_response(conn, 200)
       assert response =~ "Request pending"
     end
@@ -62,11 +62,11 @@ defmodule GBrainWeb.Workspace.JoinControllerTest do
 
   describe "POST /workspace/join/:token" do
     test "creates a pending join request and shows confirmation flash", %{conn: conn} do
-      org = invited_org_fixture()
+      {org, token} = invited_org_fixture()
       user = user_fixture()
 
-      conn = conn |> sign_in(user) |> post(~p"/workspace/join/#{org.invite_token}")
-      assert redirected_to(conn) == ~p"/workspace/join/#{org.invite_token}"
+      conn = conn |> sign_in(user) |> post(~p"/workspace/join/#{token}")
+      assert redirected_to(conn) == ~p"/workspace/join/#{token}"
       assert Phoenix.Flash.get(conn.assigns.flash, :info) =~ "Request sent"
 
       assert [request] = Orgs.list_pending_requests(org)
@@ -74,11 +74,11 @@ defmodule GBrainWeb.Workspace.JoinControllerTest do
     end
 
     test "is idempotent — re-posting doesn't create a duplicate", %{conn: conn} do
-      org = invited_org_fixture()
+      {org, token} = invited_org_fixture()
       user = user_fixture()
 
-      conn |> sign_in(user) |> post(~p"/workspace/join/#{org.invite_token}")
-      conn |> sign_in(user) |> post(~p"/workspace/join/#{org.invite_token}")
+      conn |> sign_in(user) |> post(~p"/workspace/join/#{token}")
+      conn |> sign_in(user) |> post(~p"/workspace/join/#{token}")
 
       assert length(Orgs.list_pending_requests(org)) == 1
     end
@@ -90,8 +90,8 @@ defmodule GBrainWeb.Workspace.JoinControllerTest do
     end
 
     test "anonymous POST is bounced to OAuth and creates no request row", %{conn: conn} do
-      org = invited_org_fixture()
-      conn = post(conn, ~p"/workspace/join/#{org.invite_token}")
+      {org, token} = invited_org_fixture()
+      conn = post(conn, ~p"/workspace/join/#{token}")
 
       assert redirected_to(conn) =~ "/auth/google"
       assert Orgs.list_pending_requests(org) == []

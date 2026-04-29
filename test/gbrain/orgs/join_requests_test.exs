@@ -5,40 +5,128 @@ defmodule GBrain.Orgs.JoinRequestsTest do
   alias GBrain.Orgs.JoinRequest
   import GBrain.TestHelpers
 
-  describe "rotate_invite_token/1" do
-    test "generates a new token and 30-day expiry" do
+  describe "create_invite_link/3" do
+    test "creates a link with a sharable token and 30-day expiry" do
       org = org_fixture()
-      assert is_nil(org.invite_token)
-
       admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
-      assert {:ok, updated} = Orgs.rotate_invite_token(org, admin)
-      assert is_binary(updated.invite_token)
-      assert byte_size(updated.invite_token) >= 20
 
-      diff = DateTime.diff(updated.invite_token_expires_at, DateTime.utc_now(), :second)
+      assert {:ok, link} = Orgs.create_invite_link(org, admin)
+      assert is_binary(link.token)
+      assert byte_size(link.token) >= 20
+      assert link.org_id == org.id
+      assert link.created_by_user_id == admin.id
+
+      diff = DateTime.diff(link.expires_at, DateTime.utc_now(), :second)
       # ~30 days, allow drift for test scheduling
       assert_in_delta diff, 30 * 24 * 3600, 60
     end
 
-    test "rotating again replaces the previous token" do
+    test "each call creates a distinct link — old ones stay for audit" do
       org = org_fixture()
       admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
-      {:ok, first} = Orgs.rotate_invite_token(org, admin)
-      {:ok, second} = Orgs.rotate_invite_token(first, admin)
-      refute first.invite_token == second.invite_token
+      {:ok, first} = Orgs.create_invite_link(org, admin)
+      {:ok, second} = Orgs.create_invite_link(org, admin)
+
+      refute first.token == second.token
+      assert length(Orgs.list_invite_links(org)) == 2
+    end
+
+    test "accepts an optional label" do
+      org = org_fixture()
+      admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
+      assert {:ok, link} = Orgs.create_invite_link(org, admin, %{"label" => "Garry's team"})
+      assert link.label == "Garry's team"
     end
 
     test "rejects a non-admin actor" do
       org = org_fixture()
       stranger = user_fixture()
-      assert {:error, :unauthorized} = Orgs.rotate_invite_token(org, stranger)
+      assert {:error, :unauthorized} = Orgs.create_invite_link(org, stranger)
     end
 
     test "rejects an admin from a *different* org (cross-org)" do
       org_a = org_fixture()
       payor_b = user_fixture()
       _org_b = org_fixture(creator: payor_b)
-      assert {:error, :unauthorized} = Orgs.rotate_invite_token(org_a, payor_b)
+      assert {:error, :unauthorized} = Orgs.create_invite_link(org_a, payor_b)
+    end
+  end
+
+  describe "disable_invite_link/2" do
+    test "marks the link disabled with audit info" do
+      org = org_fixture()
+      admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+
+      assert {:ok, disabled} = Orgs.disable_invite_link(link, admin)
+      assert %DateTime{} = disabled.disabled_at
+      assert disabled.disabled_by_user_id == admin.id
+      refute GBrain.Orgs.InviteLink.active?(disabled)
+    end
+
+    test "rejects a non-admin actor" do
+      org = org_fixture()
+      admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+      stranger = user_fixture()
+
+      assert {:error, :unauthorized} = Orgs.disable_invite_link(link, stranger)
+      assert is_nil(Orgs.get_invite_link(link.id).disabled_at)
+    end
+  end
+
+  describe "enable_invite_link/2" do
+    test "re-enables a previously-disabled link without minting a new token" do
+      org = org_fixture()
+      admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+      {:ok, disabled} = Orgs.disable_invite_link(link, admin)
+
+      assert {:ok, re_enabled} = Orgs.enable_invite_link(disabled, admin)
+      assert is_nil(re_enabled.disabled_at)
+      assert re_enabled.token == link.token
+      assert GBrain.Orgs.InviteLink.active?(re_enabled)
+    end
+
+    test "leaves the audit trail of the most-recent disabler in place" do
+      org = org_fixture()
+      admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+      {:ok, disabled} = Orgs.disable_invite_link(link, admin)
+
+      assert {:ok, re_enabled} = Orgs.enable_invite_link(disabled, admin)
+      assert re_enabled.disabled_by_user_id == admin.id
+    end
+
+    test "is a no-op error on a link that's already active" do
+      org = org_fixture()
+      admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+
+      assert {:error, :not_disabled} = Orgs.enable_invite_link(link, admin)
+    end
+
+    test "rejects a non-admin actor" do
+      org = org_fixture()
+      admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+      {:ok, disabled} = Orgs.disable_invite_link(link, admin)
+      stranger = user_fixture()
+
+      assert {:error, :unauthorized} = Orgs.enable_invite_link(disabled, stranger)
+      assert Orgs.get_invite_link(link.id).disabled_at
+    end
+
+    test "re-enabled link's token finds the org again" do
+      org = org_fixture()
+      admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+      {:ok, disabled} = Orgs.disable_invite_link(link, admin)
+      assert Orgs.find_by_invite_token(link.token) == nil
+
+      {:ok, _} = Orgs.enable_invite_link(disabled, admin)
+      assert %{id: id} = Orgs.find_by_invite_token(link.token)
+      assert id == org.id
     end
   end
 
@@ -46,8 +134,8 @@ defmodule GBrain.Orgs.JoinRequestsTest do
     test "returns the org for a fresh token" do
       org = org_fixture()
       admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
-      {:ok, org} = Orgs.rotate_invite_token(org, admin)
-      assert %{id: id} = Orgs.find_by_invite_token(org.invite_token)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+      assert %{id: id} = Orgs.find_by_invite_token(link.token)
       assert id == org.id
     end
 
@@ -55,18 +143,27 @@ defmodule GBrain.Orgs.JoinRequestsTest do
       assert Orgs.find_by_invite_token("nope") == nil
     end
 
-    test "returns nil for an expired token" do
+    test "returns nil for an expired link" do
       org = org_fixture()
       admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
-      {:ok, org} = Orgs.rotate_invite_token(org, admin)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
 
       past = DateTime.utc_now() |> DateTime.add(-3600, :second)
 
-      org
-      |> Ecto.Changeset.change(invite_token_expires_at: past)
+      link
+      |> Ecto.Changeset.change(expires_at: past)
       |> GBrain.Repo.update!()
 
-      assert Orgs.find_by_invite_token(org.invite_token) == nil
+      assert Orgs.find_by_invite_token(link.token) == nil
+    end
+
+    test "returns nil for a disabled link" do
+      org = org_fixture()
+      admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+      {:ok, _} = Orgs.disable_invite_link(link, admin)
+
+      assert Orgs.find_by_invite_token(link.token) == nil
     end
   end
 
