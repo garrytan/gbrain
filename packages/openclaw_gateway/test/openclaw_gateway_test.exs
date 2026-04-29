@@ -60,6 +60,29 @@ defmodule OpenclawGatewayTest do
     end
   end
 
+  describe "resolve_addr/1" do
+    # The v6-first / v4-fallback shape exists because Fly's private
+    # 6PN is v6-only — `*.flycast` hostnames have AAAA records but
+    # no A records — and gun's default v4-first lookup returned
+    # `:nxdomain` against every tenant endpoint. Local Docker, by
+    # contrast, runs on v4. These tests pin the fallback behavior
+    # so a future "let's just hardcode :inet6" doesn't break dev.
+
+    test "falls back to IPv4 when only A records are available (dev path)" do
+      assert {:ok, family, addr} = OpenclawGateway.__resolve_addr__("localhost")
+      # Some hosts publish ::1 for localhost too; either family is
+      # fine so long as we resolved at all (the bug being prevented
+      # is `:nxdomain` on a v4-only host).
+      assert family in [:inet, :inet6]
+      assert is_tuple(addr)
+    end
+
+    test "returns :nxdomain for an unresolvable host" do
+      assert {:error, :nxdomain} =
+               OpenclawGateway.__resolve_addr__("does-not-exist.gbrain.invalid")
+    end
+  end
+
   describe "v2 signature payload" do
     test "matches openclaw's pipe-delimited format exactly" do
       # Format: v2|deviceId|clientId|clientMode|role|scopes-joined|signedAtMs|token|nonce

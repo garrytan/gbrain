@@ -188,9 +188,14 @@ defmodule OpenclawGateway do
     System.put_env("OPENCLAW_ALLOW_INSECURE_PRIVATE_WS", "1")
 
     with {:ok, %URI{host: host, port: port, scheme: "ws"}} <- URI.new(endpoint_url),
-         {:ok, host_charlist} <- {:ok, String.to_charlist(host)},
+         {:ok, family, addr} <- resolve_addr(host),
          {:ok, conn} <-
-           :gun.open(host_charlist, port, %{transport: :tcp, protocols: [:http], retry: 0}),
+           :gun.open(addr, port, %{
+             transport: :tcp,
+             protocols: [:http],
+             retry: 0,
+             tcp_opts: [family]
+           }),
          {:ok, _proto} <- :gun.await_up(conn, @connect_timeout_ms),
          stream_ref = :gun.ws_upgrade(conn, "/"),
          :ok <- await_ws_upgrade(conn, stream_ref) do
@@ -205,8 +210,36 @@ defmodule OpenclawGateway do
     end
   end
 
+  # IPv6-first hostname resolution. Fly's private 6PN is v6-only, so
+  # `*.flycast` hostnames have AAAA records but no A records — gun's
+  # default v4-first lookup fails with `:nxdomain` against any tenant
+  # endpoint. Local Docker, by contrast, runs on v4 (`127.0.0.1`).
+  # Try v6 then v4 so production reaches Fly tenants and dev still
+  # talks to the local container without per-environment config.
+  #
+  # We pre-resolve to the address rather than letting gun re-resolve
+  # so the family hint we pass to `:tcp_opts` is guaranteed to match
+  # the IP gun ends up dialing.
+  defp resolve_addr(host) do
+    charlist = String.to_charlist(host)
+
+    case :inet.getaddrs(charlist, :inet6) do
+      {:ok, [addr | _]} ->
+        {:ok, :inet6, addr}
+
+      _ ->
+        case :inet.getaddrs(charlist, :inet) do
+          {:ok, [addr | _]} -> {:ok, :inet, addr}
+          {:error, _} = err -> err
+        end
+    end
+  end
+
   @doc false
   def __open_ws__(endpoint_url), do: open_ws(endpoint_url)
+
+  @doc false
+  def __resolve_addr__(host), do: resolve_addr(host)
 
   # ── handshake + method dispatch ───────────────────────────────────
 
