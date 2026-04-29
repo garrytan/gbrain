@@ -89,6 +89,30 @@ defmodule GBrain.Billing.Stripe do
     get("/checkout/sessions/#{session_id}", %{})
   end
 
+  @doc """
+  Cancel a Stripe subscription immediately. Used when an org-admin
+  destroys the brain it pays for — billing must stop before we tear
+  down the compute it was paying for.
+
+  Returns `{:ok, sub}` (Stripe's deleted-subscription payload),
+  `{:ok, :already_canceled}` if the sub is already `canceled` (so
+  retries are safe), or `{:error, reason}` on a real API failure.
+  """
+  @spec cancel_subscription(String.t()) ::
+          {:ok, map()} | {:ok, :already_canceled} | {:error, term()}
+  def cancel_subscription(subscription_id) when is_binary(subscription_id) do
+    case delete("/subscriptions/#{subscription_id}") do
+      {:ok, sub} ->
+        {:ok, sub}
+
+      {:error, "Stripe 404:" <> _} ->
+        {:ok, :already_canceled}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
   # ── Internals ─────────────────────────────────────────────────────
 
   defp find_price_by_lookup_key(lookup_key) do
@@ -152,6 +176,11 @@ defmodule GBrain.Billing.Stripe do
       form: body,
       headers: headers()
     )
+    |> handle_response()
+  end
+
+  defp delete(path) do
+    Req.delete("#{@base_url}#{path}", headers: headers())
     |> handle_response()
   end
 

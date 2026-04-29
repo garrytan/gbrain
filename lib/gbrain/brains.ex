@@ -279,6 +279,23 @@ defmodule GBrain.Brains do
   end
 
   @doc """
+  Enqueue an Oban job to permanently destroy this brain — Stripe
+  cancel + machine teardown + DB row delete. Used by the brain
+  confirmation LiveView so the user's POST returns immediately.
+
+  `confirmed_by_user_id` is recorded on the Lifecycle event for audit.
+  """
+  @spec enqueue_delete(Brain.t(), keyword()) :: {:ok, Oban.Job.t()} | {:error, term()}
+  def enqueue_delete(%Brain{id: brain_id}, opts \\ []) do
+    %{
+      "brain_id" => brain_id,
+      "confirmed_by_user_id" => Keyword.get(opts, :confirmed_by_user_id)
+    }
+    |> GBrain.Workers.DeleteBrain.new()
+    |> Oban.insert()
+  end
+
+  @doc """
   Wipe the machine row + adapter resources and re-enqueue provisioning.
   Used for "this brain is stuck, try again from scratch." Always
   returns `:ok` on the destroy step (errors are logged, not raised) so
@@ -440,18 +457,64 @@ defmodule GBrain.Brains do
   end
 
   @doc """
-  Permanently delete a brain — destroys its machine + volume, then
-  deletes the brain row (cascades to entitlement and machine_fly_details
-  via FK on_delete: :delete_all).
+  Permanently delete a brain — cancels its Stripe subscription,
+  destroys its machine + volume, then deletes the brain row (cascades
+  to entitlement and machine_fly_details via FK on_delete: :delete_all).
+
+  Order matters: Stripe is canceled BEFORE the compute teardown so a
+  hung Fly destroy can't strand a paying customer with no resource.
+  Stripe failures are logged but non-fatal — the destroy still
+  proceeds. Operators should check the timeline event for any
+  `stripe_cancel_error` metadata after a delete.
+
+  Opts:
+    * `:cancel_subscription` — default `true`. Set `false` to skip
+      Stripe (used in tests, or when the sub is already canceled).
+    * `:confirmed_by_user_id` — recorded on the Lifecycle event for
+      audit. Required when called from the UI; optional for ops.
   """
-  @spec delete(Brain.t()) :: :ok | {:error, term()}
-  def delete(%Brain{} = brain) do
+  @spec delete(Brain.t(), keyword()) :: :ok | {:error, term()}
+  def delete(%Brain{} = brain, opts \\ []) do
+    cancel_sub? = Keyword.get(opts, :cancel_subscription, true)
+    confirmed_by = Keyword.get(opts, :confirmed_by_user_id)
+
+    stripe_outcome =
+      if cancel_sub?, do: maybe_cancel_subscription(brain), else: :skipped
+
+    _ =
+      GBrain.Brains.Lifecycle.log_event(brain, :operator,
+        reason: "brain destroy initiated",
+        metadata: %{
+          "confirmed_by_user_id" => confirmed_by,
+          "stripe_cancel_outcome" => inspect(stripe_outcome)
+        }
+      )
+
     log(brain, "[delete] destroying machine…")
     _ = destroy_machine(brain)
 
     case Repo.delete(brain) do
       {:ok, _} -> :ok
       {:error, _} = err -> err
+    end
+  end
+
+  defp maybe_cancel_subscription(%Brain{} = brain) do
+    brain = Repo.preload(brain, :entitlement)
+
+    case brain.entitlement do
+      %Entitlement{stripe_subscription_id: sub_id} when is_binary(sub_id) ->
+        case GBrain.Billing.Stripe.cancel_subscription(sub_id) do
+          {:ok, _} ->
+            :canceled
+
+          {:error, reason} ->
+            log(brain, "[delete] stripe cancel failed: #{inspect(reason)}")
+            {:error, reason}
+        end
+
+      _ ->
+        :no_subscription
     end
   end
 

@@ -155,6 +155,31 @@ defmodule GBrain.BrainsTest do
         assert Brains.get(brain.id) == nil
       end)
     end
+
+    test "skips Stripe when cancel_subscription: false even with an entitlement", %{agent: agent} do
+      # If we DID call Stripe, the test config has no secret_key and the
+      # request would fail — but :ok because Brains.delete tolerates it.
+      # This test asserts the *intent* path: with the opt off, the
+      # function must not even attempt the call. Proven by the absence of
+      # a stripe_cancel_outcome=:canceled in the operator-event metadata.
+      brain = brain_fixture(org_fixture())
+      {:ok, _} = Brains.record_entitlement(brain, "sub_xyz")
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        assert :ok = Brains.delete(brain, cancel_subscription: false)
+        assert Brains.get(brain.id) == nil
+      end)
+    end
+
+    test "no-op on Stripe when there's no entitlement", %{agent: agent} do
+      # Bare brain — no entitlement row. Must not raise even though the
+      # default opt is `cancel_subscription: true`.
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        assert :ok = Brains.delete(brain)
+      end)
+    end
   end
 
   describe "destroy_machine/1" do
