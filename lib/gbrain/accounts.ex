@@ -61,28 +61,38 @@ defmodule GBrain.Accounts do
     2. Match user by email — attach a new identity to that user.
     3. Otherwise create user + identity.
 
-  Returns `{:ok, user}` or `{:error, changeset}`.
+  Refuses any profile whose `email_verified` claim isn't `true` — we never
+  want to attach an unverified email to a user account because the rest of
+  the product trusts `users.email` as a routable, contactable address.
+  This is a belt-and-suspenders check; the OAuth controller also gates on
+  this, but enforcing here protects every entry point.
+
+  Returns `{:ok, user}` or `{:error, :email_not_verified | changeset}`.
   """
   @spec sign_in_with_oauth(atom(), profile(), map()) ::
-          {:ok, User.t()} | {:error, Ecto.Changeset.t()}
-  def sign_in_with_oauth(provider, %{sub: sub, email: email} = profile, tokens) do
-    Repo.transaction(fn ->
-      case get_identity_by_sub(provider, sub) do
-        nil ->
-          user =
-            case get_user_by_email(email) do
-              nil -> insert_user!(email, profile[:name], profile[:picture])
-              existing -> existing
-            end
+          {:ok, User.t()} | {:error, :email_not_verified | Ecto.Changeset.t()}
+  def sign_in_with_oauth(provider, profile, tokens) do
+    with :ok <- ensure_verified_email(profile) do
+      %{sub: sub, email: email} = profile
 
-          upsert_identity!(user, provider, profile, tokens)
-          user
+      Repo.transaction(fn ->
+        case get_identity_by_sub(provider, sub) do
+          nil ->
+            user =
+              case get_user_by_email(email) do
+                nil -> insert_user!(email, profile[:name], profile[:picture])
+                existing -> existing
+              end
 
-        identity ->
-          refresh_identity_tokens!(identity, profile, tokens)
-          Repo.get!(User, identity.user_id)
-      end
-    end)
+            upsert_identity!(user, provider, profile, tokens)
+            user
+
+          identity ->
+            refresh_identity_tokens!(identity, profile, tokens)
+            Repo.get!(User, identity.user_id)
+        end
+      end)
+    end
   end
 
   @doc """
@@ -91,35 +101,48 @@ defmodule GBrain.Accounts do
   Refuses to move identities between users: if the (provider, sub) pair is already
   linked to a different user, returns `{:error, :already_linked}`.
 
-  Returns `{:ok, identity}` or `{:error, :already_linked | changeset}`.
+  Also refuses unverified emails (see `sign_in_with_oauth/3` for the same
+  rationale).
+
+  Returns `{:ok, identity}` or `{:error, :already_linked | :email_not_verified | changeset}`.
   """
   @spec link_oauth_identity(User.t(), atom(), profile(), map()) ::
-          {:ok, OAuthIdentity.t()} | {:error, :already_linked | Ecto.Changeset.t()}
-  def link_oauth_identity(%User{id: user_id} = user, provider, %{sub: sub} = profile, tokens) do
-    # Race fix: concurrent links of the same (provider, sub) by two users
-    # would both see nil from get_identity_by_sub, both run upsert, and the
-    # loser would get back a row owned by the winner's user_id (because
-    # the ON CONFLICT replace list excludes :user_id). We close the window
-    # by verifying ownership post-upsert inside a transaction.
-    Repo.transaction(fn ->
-      case get_identity_by_sub(provider, sub) do
-        nil ->
-          identity = upsert_identity!(user, provider, profile, tokens)
+          {:ok, OAuthIdentity.t()}
+          | {:error, :already_linked | :email_not_verified | Ecto.Changeset.t()}
+  def link_oauth_identity(%User{id: user_id} = user, provider, profile, tokens) do
+    with :ok <- ensure_verified_email(profile) do
+      %{sub: sub} = profile
 
-          if identity.user_id == user_id do
-            identity
-          else
+      # Race fix: concurrent links of the same (provider, sub) by two users
+      # would both see nil from get_identity_by_sub, both run upsert, and the
+      # loser would get back a row owned by the winner's user_id (because
+      # the ON CONFLICT replace list excludes :user_id). We close the window
+      # by verifying ownership post-upsert inside a transaction.
+      Repo.transaction(fn ->
+        case get_identity_by_sub(provider, sub) do
+          nil ->
+            identity = upsert_identity!(user, provider, profile, tokens)
+
+            if identity.user_id == user_id do
+              identity
+            else
+              Repo.rollback(:already_linked)
+            end
+
+          %OAuthIdentity{user_id: ^user_id} = identity ->
+            refresh_identity_tokens!(identity, profile, tokens)
+
+          %OAuthIdentity{} ->
             Repo.rollback(:already_linked)
-          end
-
-        %OAuthIdentity{user_id: ^user_id} = identity ->
-          refresh_identity_tokens!(identity, profile, tokens)
-
-        %OAuthIdentity{} ->
-          Repo.rollback(:already_linked)
-      end
-    end)
+        end
+      end)
+    end
   end
+
+  defp ensure_verified_email(%{email_verified: true, email: e}) when is_binary(e) and e != "",
+    do: :ok
+
+  defp ensure_verified_email(_), do: {:error, :email_not_verified}
 
   # ── OAuth Identities ──────────────────────────────────────────
 

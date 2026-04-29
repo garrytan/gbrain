@@ -8,7 +8,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
   @tokens %{access_token: "t", refresh_token: "r", expires_in: 3600}
 
   defp profile(sub, email),
-    do: %{sub: sub, email: email, name: "Test", picture: nil}
+    do: %{sub: sub, email: email, email_verified: true, name: "Test", picture: nil}
 
   describe "GET /account" do
     test "redirects signed-out users to /", %{conn: conn} do

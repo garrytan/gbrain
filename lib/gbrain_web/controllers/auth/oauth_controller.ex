@@ -29,11 +29,13 @@ defmodule GBrainWeb.Auth.OAuthController do
     state = random_state()
     ability = params["ability"] || ""
     intent = oauth_intent(conn, params)
+    return_to = sanitize_return_to(params["return_to"])
 
     conn
     |> put_session(:oauth_state, state)
     |> put_session(:oauth_ability, ability)
     |> put_session(:oauth_intent, intent)
+    |> put_session(:oauth_return_to, return_to)
     |> redirect(
       external: google().authorize_url(state: state, redirect_uri: google_redirect_uri())
     )
@@ -44,19 +46,31 @@ defmodule GBrainWeb.Auth.OAuthController do
     saved_state = get_session(conn, :oauth_state)
     ability = get_session(conn, :oauth_ability) || ""
     intent = get_session(conn, :oauth_intent) || "sign_in"
+    return_to = get_session(conn, :oauth_return_to)
 
     cond do
       state != saved_state ->
         conn
         |> clear_oauth_session()
         |> put_flash(:error, "OAuth state mismatch — please try again.")
-        |> redirect(to: redirect_back(ability))
+        |> redirect(to: redirect_back(ability, return_to))
 
       true ->
         with {:ok, tokens} <- google().exchange_code(code, google_redirect_uri()),
-             {:ok, profile} <- google().fetch_profile(tokens.access_token) do
-          handle_callback(conn, intent, profile, tokens, ability)
+             {:ok, profile} <- google().fetch_profile(tokens.access_token),
+             :ok <- check_email_verified(profile) do
+          handle_callback(conn, intent, profile, tokens, ability, return_to)
         else
+          {:error, :email_not_verified} ->
+            conn
+            |> clear_oauth_session()
+            |> put_flash(
+              :error,
+              "Your Google account doesn't have a verified email. " <>
+                "Verify it with Google and try again."
+            )
+            |> redirect(to: redirect_back(ability, return_to))
+
           {:error, reason} ->
             require Logger
             Logger.warning("[oauth] google sign-in exchange/fetch failed: #{inspect(reason)}")
@@ -64,23 +78,24 @@ defmodule GBrainWeb.Auth.OAuthController do
             conn
             |> clear_oauth_session()
             |> put_flash(:error, "Couldn't sign you in with Google. Try again in a moment.")
-            |> redirect(to: redirect_back(ability))
+            |> redirect(to: redirect_back(ability, return_to))
         end
     end
   end
 
   def google_callback(conn, %{"error" => error}) do
     ability = get_session(conn, :oauth_ability) || ""
+    return_to = get_session(conn, :oauth_return_to)
 
     conn
     |> clear_oauth_session()
     |> put_flash(:error, "Google sign-in was cancelled: #{error}")
-    |> redirect(to: redirect_back(ability))
+    |> redirect(to: redirect_back(ability, return_to))
   end
 
   # ── Dispatch ──────────────────────────────────────────────────────
 
-  defp handle_callback(conn, "link", profile, tokens, ability) do
+  defp handle_callback(conn, "link", profile, tokens, ability, return_to) do
     case Accounts.get_user(get_session(conn, :user_id)) do
       nil ->
         # Session says link but we lost the user (cookie expired, user deleted).
@@ -93,7 +108,7 @@ defmodule GBrainWeb.Auth.OAuthController do
           :error,
           "Your session expired. Please sign in again, then add another account."
         )
-        |> redirect(to: redirect_back(ability))
+        |> redirect(to: redirect_back(ability, return_to))
 
       user ->
         case Accounts.link_oauth_identity(user, :google, profile, tokens) do
@@ -121,7 +136,7 @@ defmodule GBrainWeb.Auth.OAuthController do
     end
   end
 
-  defp handle_callback(conn, _sign_in, profile, tokens, ability) do
+  defp handle_callback(conn, _sign_in, profile, tokens, ability, return_to) do
     case Accounts.sign_in_with_oauth(:google, profile, tokens) do
       {:ok, user} ->
         # Sign the user in first so a hiccup creating the workspace doesn't
@@ -148,15 +163,20 @@ defmodule GBrainWeb.Auth.OAuthController do
         |> clear_oauth_session()
         |> maybe_create_setup_session(user, ability)
         |> put_flash(:info, "Connected to Google as #{profile.email}.")
-        |> redirect(to: redirect_back(ability))
+        |> redirect(to: redirect_back(ability, return_to))
 
       {:error, _changeset} ->
         conn
         |> clear_oauth_session()
         |> put_flash(:error, "Couldn't sign you in — try again?")
-        |> redirect(to: redirect_back(ability))
+        |> redirect(to: redirect_back(ability, return_to))
     end
   end
+
+  defp check_email_verified(%{email_verified: true, email: e}) when is_binary(e) and e != "",
+    do: :ok
+
+  defp check_email_verified(_), do: {:error, :email_not_verified}
 
   # ── Helpers ───────────────────────────────────────────────────────
 
@@ -172,14 +192,31 @@ defmodule GBrainWeb.Auth.OAuthController do
     |> delete_session(:oauth_state)
     |> delete_session(:oauth_ability)
     |> delete_session(:oauth_intent)
+    |> delete_session(:oauth_return_to)
   end
 
   defp google_redirect_uri do
     GBrainWeb.Endpoint.url() <> ~p"/auth/google/callback"
   end
 
-  defp redirect_back(""), do: ~p"/"
-  defp redirect_back(ability), do: ~p"/checkout/abilities/#{ability}"
+  # return_to wins if set (e.g. /workspace/join/:token); ability flow is
+  # the legacy default; root is the final fallback.
+  defp redirect_back(ability, return_to)
+  defp redirect_back(_ability, "/" <> _ = return_to), do: return_to
+  defp redirect_back("", _), do: ~p"/"
+  defp redirect_back(ability, _), do: ~p"/checkout/abilities/#{ability}"
+
+  # Only accept absolute internal paths to avoid open-redirect. Reject
+  # protocol-relative ("//evil.com") and any scheme-prefixed value.
+  defp sanitize_return_to(nil), do: nil
+  defp sanitize_return_to(""), do: nil
+  defp sanitize_return_to("//" <> _), do: nil
+
+  defp sanitize_return_to("/" <> _ = path) do
+    if String.contains?(path, ":"), do: nil, else: path
+  end
+
+  defp sanitize_return_to(_), do: nil
 
   # After a link, bring the user to /account so they can see the new Gmail
   # land in the list (unless they came from an ability flow, in which case

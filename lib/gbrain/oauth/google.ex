@@ -81,10 +81,13 @@ defmodule GBrain.OAuth.Google do
   @typedoc """
   Google profile returned from /userinfo. `sub` is Google's stable account ID —
   the identity key. `email` can change (user renames) so it's treated as display only.
+  `email_verified` reflects Google's claim that the user has proven control of
+  the mailbox; sign-in is gated on this in the controller.
   """
   @type profile :: %{
           sub: String.t(),
           email: String.t(),
+          email_verified: boolean(),
           name: String.t() | nil,
           picture: String.t() | nil
         }
@@ -103,6 +106,7 @@ defmodule GBrain.OAuth.Google do
          %{
            sub: sub,
            email: body["email"],
+           email_verified: body["email_verified"] == true,
            name: body["name"],
            picture: body["picture"]
          }}

@@ -30,7 +30,7 @@ defmodule GBrainWeb.Auth.OAuthControllerTest do
       {:ok, user} =
         Accounts.sign_in_with_oauth(
           :google,
-          %{sub: "s1", email: "a@example.com", name: nil, picture: nil},
+          %{sub: "s1", email: "a@example.com", email_verified: true, name: nil, picture: nil},
           %{access_token: "t", refresh_token: "r", expires_in: 60}
         )
 
@@ -46,7 +46,7 @@ defmodule GBrainWeb.Auth.OAuthControllerTest do
       {:ok, user} =
         Accounts.sign_in_with_oauth(
           :google,
-          %{sub: "s2", email: "b@example.com", name: nil, picture: nil},
+          %{sub: "s2", email: "b@example.com", email_verified: true, name: nil, picture: nil},
           %{access_token: "t", refresh_token: "r", expires_in: 60}
         )
 
@@ -108,8 +108,20 @@ defmodule GBrainWeb.Auth.OAuthControllerTest do
   end
 
   describe "GET /auth/google/callback — dispatch" do
-    @profile_one %{sub: "sub-one", email: "one@example.com", name: "One", picture: nil}
-    @profile_two %{sub: "sub-two", email: "two@example.com", name: "Two", picture: nil}
+    @profile_one %{
+      sub: "sub-one",
+      email: "one@example.com",
+      email_verified: true,
+      name: "One",
+      picture: nil
+    }
+    @profile_two %{
+      sub: "sub-two",
+      email: "two@example.com",
+      email_verified: true,
+      name: "Two",
+      picture: nil
+    }
 
     test "sign_in path creates a user and sets :user_id in session", %{conn: conn} do
       stub_google(@profile_one)
@@ -211,6 +223,87 @@ defmodule GBrainWeb.Auth.OAuthControllerTest do
 
       assert get_session(conn, :oauth_intent) == nil
       assert get_session(conn, :oauth_state) == nil
+    end
+
+    test "rejects sign-in when Google says the email is not verified", %{conn: conn} do
+      unverified = %{@profile_one | email_verified: false}
+      stub_google(unverified)
+
+      conn =
+        conn
+        |> Plug.Test.init_test_session(%{
+          oauth_state: "s1",
+          oauth_ability: "",
+          oauth_intent: "sign_in"
+        })
+        |> get(~p"/auth/google/callback?code=ok&state=s1")
+
+      assert redirected_to(conn) == "/"
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "verified email"
+      assert Accounts.get_user_by_email("one@example.com") == nil
+      assert get_session(conn, :user_id) == nil
+    end
+
+    test "rejects link when Google says the email is not verified", %{conn: conn} do
+      {_user, conn} = sign_in!(conn, @profile_one)
+      stub_google(%{@profile_two | email_verified: false})
+
+      conn =
+        conn
+        |> Plug.Conn.put_session(:oauth_state, "s1")
+        |> Plug.Conn.put_session(:oauth_ability, "")
+        |> Plug.Conn.put_session(:oauth_intent, "link")
+        |> get(~p"/auth/google/callback?code=ok&state=s1")
+
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "verified email"
+      # Did NOT attach unverified identity
+      assert Accounts.get_user_by_email("two@example.com") == nil
+    end
+
+    test "redirects to return_to after successful sign-in", %{conn: conn} do
+      stub_google(@profile_one)
+
+      conn =
+        conn
+        |> Plug.Test.init_test_session(%{
+          oauth_state: "s1",
+          oauth_ability: "",
+          oauth_intent: "sign_in",
+          oauth_return_to: "/workspace/join/abc123"
+        })
+        |> get(~p"/auth/google/callback?code=ok&state=s1")
+
+      assert redirected_to(conn) == "/workspace/join/abc123"
+      assert get_session(conn, :oauth_return_to) == nil
+    end
+  end
+
+  describe "GET /auth/google — return_to" do
+    test "stores a safe internal return_to in session", %{conn: conn} do
+      conn =
+        conn
+        |> Plug.Test.init_test_session(%{})
+        |> get(~p"/auth/google?return_to=/workspace/join/abc")
+
+      assert get_session(conn, :oauth_return_to) == "/workspace/join/abc"
+    end
+
+    test "rejects an external return_to as nil", %{conn: conn} do
+      conn =
+        conn
+        |> Plug.Test.init_test_session(%{})
+        |> get(~p"/auth/google?return_to=https://evil.com")
+
+      assert get_session(conn, :oauth_return_to) == nil
+    end
+
+    test "rejects a protocol-relative return_to as nil", %{conn: conn} do
+      conn =
+        conn
+        |> Plug.Test.init_test_session(%{})
+        |> get(~p"/auth/google?return_to=//evil.com/whatever")
+
+      assert get_session(conn, :oauth_return_to) == nil
     end
   end
 

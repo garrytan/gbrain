@@ -8,12 +8,29 @@ defmodule GBrain.AccountsTest do
   @profile %{
     sub: "google-sub-111",
     email: "brad@example.com",
+    email_verified: true,
     name: "Brad Gessler",
     picture: "https://example.com/pic.jpg"
   }
   @tokens %{access_token: "access-xyz", refresh_token: "refresh-xyz", expires_in: 3600}
 
   describe "sign_in_with_oauth/3" do
+    test "rejects an unverified email — never creates a user or identity" do
+      unverified = %{@profile | email_verified: false}
+
+      assert {:error, :email_not_verified} =
+               Accounts.sign_in_with_oauth(:google, unverified, @tokens)
+
+      assert Accounts.get_user_by_email(unverified.email) == nil
+    end
+
+    test "rejects a profile missing the email_verified key entirely" do
+      missing = Map.delete(@profile, :email_verified)
+
+      assert {:error, :email_not_verified} =
+               Accounts.sign_in_with_oauth(:google, missing, @tokens)
+    end
+
     test "creates a new user + identity on first OAuth" do
       assert {:ok, user} = Accounts.sign_in_with_oauth(:google, @profile, @tokens)
       assert user.email == "brad@example.com"
@@ -72,10 +89,29 @@ defmodule GBrain.AccountsTest do
       %{user: user}
     end
 
+    test "rejects an unverified email — never attaches an identity", %{user: user} do
+      unverified = %{
+        sub: "google-sub-unverified",
+        email: "shady@example.com",
+        email_verified: false,
+        name: nil,
+        picture: nil
+      }
+
+      assert {:error, :email_not_verified} =
+               Accounts.link_oauth_identity(user, :google, unverified, @tokens)
+
+      refute Enum.any?(
+               Accounts.list_oauth_identities(user.id, :google),
+               &(&1.sub == "google-sub-unverified")
+             )
+    end
+
     test "attaches a second Gmail to the current user", %{user: user} do
       profile2 = %{
         sub: "google-sub-222",
         email: "jamison@garryslist.org",
+        email_verified: true,
         name: "Jamison M",
         picture: nil
       }
@@ -90,7 +126,14 @@ defmodule GBrain.AccountsTest do
     end
 
     test "refuses when sub is already linked to a different user", %{user: user} do
-      profile2 = %{sub: "google-sub-333", email: "other@example.com", name: nil, picture: nil}
+      profile2 = %{
+        sub: "google-sub-333",
+        email: "other@example.com",
+        email_verified: true,
+        name: nil,
+        picture: nil
+      }
+
       {:ok, _other_user} = Accounts.sign_in_with_oauth(:google, profile2, @tokens)
 
       assert {:error, :already_linked} =
@@ -124,7 +167,15 @@ defmodule GBrain.AccountsTest do
 
     test "returns multiple identities ordered by insertion" do
       {:ok, user} = Accounts.sign_in_with_oauth(:google, @profile, @tokens)
-      profile2 = %{sub: "google-sub-222", email: "second@example.com", name: nil, picture: nil}
+
+      profile2 = %{
+        sub: "google-sub-222",
+        email: "second@example.com",
+        email_verified: true,
+        name: nil,
+        picture: nil
+      }
+
       {:ok, _} = Accounts.link_oauth_identity(user, :google, profile2, @tokens)
 
       emails = user.id |> Accounts.list_oauth_identities(:google) |> Enum.map(& &1.email)
@@ -135,7 +186,15 @@ defmodule GBrain.AccountsTest do
   describe "remove_oauth_identity/2" do
     test "disconnects one of many" do
       {:ok, user} = Accounts.sign_in_with_oauth(:google, @profile, @tokens)
-      profile2 = %{sub: "google-sub-222", email: "second@example.com", name: nil, picture: nil}
+
+      profile2 = %{
+        sub: "google-sub-222",
+        email: "second@example.com",
+        email_verified: true,
+        name: nil,
+        picture: nil
+      }
+
       {:ok, second} = Accounts.link_oauth_identity(user, :google, profile2, @tokens)
 
       assert {:ok, %OAuthIdentity{}} = Accounts.remove_oauth_identity(user.id, second.id)
@@ -159,7 +218,15 @@ defmodule GBrain.AccountsTest do
 
     test "returns provider atoms (deduped) across multiple identities" do
       {:ok, user} = Accounts.sign_in_with_oauth(:google, @profile, @tokens)
-      profile2 = %{sub: "google-sub-222", email: "two@example.com", name: nil, picture: nil}
+
+      profile2 = %{
+        sub: "google-sub-222",
+        email: "two@example.com",
+        email_verified: true,
+        name: nil,
+        picture: nil
+      }
+
       {:ok, _} = Accounts.link_oauth_identity(user, :google, profile2, @tokens)
 
       providers = Accounts.connected_providers(user.id)
