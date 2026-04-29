@@ -1,0 +1,173 @@
+# Runbook: brain runtime invariants
+
+Hard-won rules the brain runtime container has to satisfy. Each
+one was a multi-hour outage at some point. Skim before changing
+anything under `docker/runtimes/<id>/` or the mothership's
+container-exec code path.
+
+If you hit a symptom listed under [Common failure shapes](#common-failure-shapes),
+jump there first.
+
+## The invariants
+
+### 1. uid parity between supervised workload and remote-exec
+
+The mothership invokes commands inside the brain container constantly:
+readiness probes (`openclaw gateway health`), pairing approvals
+(`device.pair.approve`), hosted-mode recipe dispatch, debugging
+mix tasks. **Every one of those must run as the same uid as the
+supervised workload (`gbrain`, uid 1001).**
+
+If the mothership's `docker exec` / Fly `/exec` runs as the
+container's default user (root in our image — entrypoint stays
+root for the volume chown + supervisord), it leaves
+**root-owned writes on the persistent volume** that the gbrain
+workload can't touch on the next restart. Concretely: openclaw,
+on first run, mints its device identity at
+`/data/.openclaw/identity/`; if that runs as root, every
+subsequent gbrain attempt to write `/data/.openclaw/openclaw.json`
+fails with EACCES, the gateway crashloops on `Missing config`,
+and the brain wedges.
+
+**How we enforce it:**
+
+  * `Adapters.Docker.exec/3` always passes `--user gbrain`.
+  * `Adapters.Fly.exec/3` wraps the argv in `runuser -u gbrain --`
+    (Fly's Machines API has no native `user` field).
+  * `[program:openclaw-gateway]` and `[program:autopilot]` in
+    `supervisord.conf` set `user=gbrain`.
+  * `Adapters.Docker.exec` carries a unit-test assertion that
+    `--user gbrain` is present in the argv;
+    `Adapters.Fly.wrap_exec_as_gbrain/1` is exposed and tested.
+
+If you add another exec entry point (a new mix task, a recipe
+helper, a debug tool), thread it through `Brains.exec/2` so the
+adapter wrapper applies. Don't shell out to `docker exec` from
+arbitrary code — that's the kind of one-off that forgets the
+flag.
+
+### 2. supervisord runs as **root**; per-program user=gbrain
+
+We tried supervisord-as-gbrain to align the parent and children.
+That wedged on Fly's init: when supervisord-as-gbrain tries to
+make stdout/stderr dispatchers for `openclaw-gateway` it gets
+EACCES, even with `chmod 666 /dev/stdout` in the entrypoint.
+
+The Fly init opens fds 1/2 owned-by-root with mode 0600;
+supervisord-as-gbrain can `write` to its inherited stdout (an fd
+it owns) but can't `open` `/dev/stdout` by path when wrapping a
+child program's output dispatcher. Parent-as-root sidesteps the
+whole class of "what perm does this fd need" bugs.
+
+**Defense-in-depth still holds at the workload layer.** supervisord
+itself doesn't run agent code; it orchestrates. The actual workload
+(openclaw, gbrain, hosted-mode recipes) runs as gbrain via
+per-program `user=gbrain`. An LLM jailbreak or a supply-chain
+compromise in openclaw / our plugin can mutate gbrain-owned files
+but not /etc, /usr/lib, /opt, the entrypoint, or supervisord's
+config.
+
+### 3. `runuser -u gbrain` resets HOME — set it explicitly
+
+`runuser -u gbrain -- bash <<HEREDOC` resets HOME to gbrain's
+`/etc/passwd` entry (`/home/gbrain`), not the Dockerfile's
+`ENV HOME=/data`. If the runuser block writes configs without
+`export HOME=/data` first, they land in `/home/gbrain/.openclaw/`
+— off the persistent volume. The supervised gateway (HOME=/data
+via supervisord.conf `environment="HOME=/data"`) finds no config
+and crashloops on `Missing config`.
+
+The entrypoint's gbrain-phase block must:
+
+```bash
+runuser -u gbrain -- bash <<'GBRAIN_PHASE'
+set -euo pipefail
+export HOME=/data       # don't trust runuser's HOME default
+...
+GBRAIN_PHASE
+```
+
+### 4. The volume gets chowned to gbrain at every boot
+
+Fly mounts the tenant volume with uid 0; even on subsequent
+restarts the mountpoint can drift. The entrypoint's first
+non-validation step:
+
+```bash
+chown -R gbrain:gbrain /data
+```
+
+Idempotent. Cheap. **Don't skip it on "warm" boots** — sometimes
+a Fly volume rehydrates with stale perms and the container
+silently can't write its own home.
+
+### 5. Cross-platform builds use buildx with `--load`
+
+The legacy Docker builder fails partway through multi-stage
+cross-builds on Apple Silicon:
+
+```
+Step 11/22 : COPY ... /opt/...
+failed to get destination image "sha256:...": image with reference
+sha256:... was found but does not provide the specified platform (linux/amd64)
+```
+
+Cause: the legacy builder doesn't tag intermediate images with
+platform-aware manifest lists, so the next step's platform-aware
+lookup misses.
+
+**`mix gbrain.runtime.publish` switches to `docker buildx build
+--load` when a `--platform` flag is set.** `--load` puts the
+result in the local docker store so the subsequent `docker push`
+finds it. The dev `mix gbrain.runtime.build` (no platform) still
+uses plain `docker build` for arm64 native.
+
+Buildx must be installed and registered as a Docker plugin:
+
+```bash
+brew install docker-buildx
+mkdir -p ~/.docker/cli-plugins
+ln -sf /opt/homebrew/opt/docker-buildx/bin/docker-buildx \
+       ~/.docker/cli-plugins/docker-buildx
+```
+
+CI's runner has buildx out of the box.
+
+### 6. Pre-created Docker volumes don't auto-init from the image
+
+`docker volume create X` followed by `docker run -v X:/data ...`
+gives you an **empty, root-owned** /data inside the container.
+It does **not** copy the image's `/data` contents (which the
+Dockerfile chowned to gbrain). That's a Docker behavior we have
+to work around in the entrypoint (invariant 4 — chown on every
+boot).
+
+If you find yourself relying on "the volume came pre-populated
+with gbrain perms," double-check whether it's a fresh
+`docker volume create` (root-owned) or an auto-created volume
+(image-init'd, gbrain-owned). The Docker adapter pre-creates;
+the entrypoint chowns. Don't change either half without checking
+the other.
+
+## Common failure shapes
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| `bash: line N: /data/.openclaw/openclaw.json.tmp: Permission denied` in entrypoint logs | Some root-uid code created `/data/.openclaw` before the runuser block reached its `mkdir`. Usually the readiness probe via root `docker exec`. | Make sure all exec callers go through `Brains.exec/2` (adapter applies the gbrain wrap). Audit any direct `System.cmd("docker", ["exec", ...])`. |
+| Gateway crashes on `Missing config. Run openclaw setup or set gateway.mode=local` | Configs landed in `/home/gbrain/.openclaw/` instead of `/data/.openclaw/`. | Confirm `export HOME=/data` is at the top of the runuser heredoc in entrypoint.sh. |
+| `spawnerr: unknown error making dispatchers for 'openclaw-gateway': EACCES` from supervisord | supervisord is running as gbrain and can't open log fds. | `supervisord.conf`: remove `user=gbrain` from `[supervisord]`; keep `user=gbrain` on each `[program:*]`. |
+| `image with reference sha256:... was found but does not provide the specified platform` mid-build | Legacy Docker builder doing cross-platform multi-stage. | `docker buildx` must be installed; `mix gbrain.runtime.publish` will use `buildx build --load` automatically when `--platform` is set. |
+| Brains 1-N stuck in `:degraded` after recovery; chat works | `recover_runtime` → `recreate_machine` → `ensure_paired` retried with a stale `requestId`, marked degraded post-stamp even though the container is actually fine. | Cosmetic — call `Brains.Lifecycle.mark_running/2` to fix the row. Real fix is "skip ensure_paired on fresh-pair successes" in `do_recreate`. |
+| Brain stuck in `:provisioning` after a runtime image bump | The provisioned machine is using an old image digest (Fly resolves `:latest` once at provision time, then pins the digest). | `Brains.recover_runtime/1` — destroys + recreates with the current image. Volume is preserved. |
+
+## Related
+
+- [`docs/runbooks/runtime-image.md`](runtime-image.md) — build/publish/verify pipeline
+- [`docs/brain-debug.md`](../brain-debug.md) — when something's broken on a *specific* brain (info / ask / exec mix tasks)
+- [`docs/architecture.md`](../architecture.md) — adapter pattern, lifecycle states
+- [`docs/plans/staging-recovery-2026-04-28.md`](../plans/staging-recovery-2026-04-28.md) — the incident this runbook crystallized from
+- `lib/gbrain/brains/lifecycle.ex` — single-writer for `Machine.status`
+- `lib/gbrain/infra/adapters/docker.ex` + `adapters/fly.ex` — both wrap exec as gbrain
+- `docker/runtimes/openclaw/entrypoint.sh` — the runuser pattern
+- `docker/runtimes/openclaw/supervisord.conf` — parent-as-root, programs-as-gbrain
+- `test/integration/brain_runtime_contract_test.exs` — what the mothership relies on from a running brain

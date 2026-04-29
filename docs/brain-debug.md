@@ -82,6 +82,17 @@ Two reasons:
   function), which calls `MachineAdapter.exec/2`. That keeps the
   rule that web/CLI never reaches into `GBrain.Infra` directly.
 
+## When the gateway won't come up at all
+
+If `info` shows the gateway as missing/crashing on a brain that
+should be healthy, the symptom is usually one of a small set of
+recurring failure modes. See
+[`docs/runbooks/brain-runtime-invariants.md`](runbooks/brain-runtime-invariants.md)
+— it carries a symptom→cause table covering: `Permission denied`
+on `/data/.openclaw/openclaw.json.tmp`, `Missing config` on the
+gateway, supervisord `EACCES making dispatchers`, cross-platform
+build failures, and post-recovery `:degraded` rows.
+
 ## See also
 
 - `mix gbrain.runtime.upgrade BRAIN=<id>` — recreate the container
@@ -91,5 +102,7 @@ Two reasons:
   AgentPresence, LiveView pids).
 - `docs/architecture.md` — system design, adapter pattern, lifecycle
   states.
+- `docs/runbooks/brain-runtime-invariants.md` — load-bearing rules
+  the runtime container must satisfy.
 - `docs/plans/brain-health.md` — how presence + DB cache + staleness
   threshold compose into the sidebar pill.

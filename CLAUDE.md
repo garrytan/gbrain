@@ -108,6 +108,7 @@ docker/
 - **[docs/architecture.md](docs/architecture.md)** — System design, data model, brain lifecycle, adapter pattern, layer rules. Read this before non-trivial changes to the data plane or web sections.
 - **[docs/runbooks/target-setup.md](docs/runbooks/target-setup.md)** — Stand up a new deploy target (staging/production) end-to-end: `mix targets.generate` → fly app → secrets → deploy. **Start here when you've forgotten which `mix targets.*` task to run when.**
 - **[docs/runbooks/runtime-image.md](docs/runbooks/runtime-image.md)** — Build/publish/verify the per-agent Docker images tenants boot from. **Start here when a brain is stuck in `:provisioning` or you need to roll a runtime.**
+- **[docs/runbooks/brain-runtime-invariants.md](docs/runbooks/brain-runtime-invariants.md)** — Hard-won rules the brain runtime container must satisfy: uid parity for in-container exec, supervisord-as-root + per-program user=gbrain, runuser HOME, volume chown timing, buildx for cross-platform. **Read before changing anything under `docker/runtimes/<id>/` or the mothership's container-exec code path.** Includes a symptom→cause table for the common failure shapes.
 - **[docs/plans/](docs/plans/)** — Per-project scoping docs. One file per initiative, each describing what we're building, prerequisites, milestone breakdown with tests, open questions. Start here before building anything non-trivial — add a plan, get alignment, then execute.
 
 ## Quick start

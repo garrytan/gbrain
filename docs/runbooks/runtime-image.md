@@ -166,6 +166,7 @@ operator-driven.
 
 ## Related
 
+- [`brain-runtime-invariants.md`](brain-runtime-invariants.md) — load-bearing rules the runtime container must satisfy (uid parity, supervisord-as-root, runuser HOME, buildx). **Read before editing `docker/runtimes/<id>/`.**
 - [`docs/runbooks/target-setup.md`](target-setup.md) — full target stand-up
 - [`docs/architecture.md`](../architecture.md) — Targets vs runtime images
 - `lib/gbrain/runtime_images.ex` — the module
