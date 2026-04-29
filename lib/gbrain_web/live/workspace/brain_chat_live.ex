@@ -187,7 +187,18 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
          |> put_flash(:info, "Reprovisioning. Watch the details panel.")}
 
       {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Couldn't reprovision: #{inspect(reason)}")}
+        require Logger
+
+        Logger.warning(
+          "[brain_chat] reprovision failed for brain=#{socket.assigns.brain.id}: #{inspect(reason)}"
+        )
+
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "Couldn't reprovision the brain. Try again — and if it keeps happening, get in touch."
+         )}
     end
   end
 

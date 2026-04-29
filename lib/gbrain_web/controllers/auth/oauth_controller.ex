@@ -58,9 +58,12 @@ defmodule GBrainWeb.Auth.OAuthController do
           handle_callback(conn, intent, profile, tokens, ability)
         else
           {:error, reason} ->
+            require Logger
+            Logger.warning("[oauth] google sign-in exchange/fetch failed: #{inspect(reason)}")
+
             conn
             |> clear_oauth_session()
-            |> put_flash(:error, "Google sign-in failed: #{inspect(reason)}")
+            |> put_flash(:error, "Couldn't sign you in with Google. Try again in a moment.")
             |> redirect(to: redirect_back(ability))
         end
     end

@@ -144,8 +144,14 @@ defmodule GBrainWeb.Billing.CheckoutController do
       redirect(conn, external: url)
     else
       {:error, reason} ->
+        require Logger
+        Logger.warning("[checkout] couldn't create stripe session: #{inspect(reason)}")
+
         conn
-        |> put_flash(:error, "Couldn't start checkout: #{inspect(reason)}")
+        |> put_flash(
+          :error,
+          "Couldn't start checkout. Try again — and if it keeps happening, get in touch."
+        )
         |> redirect(to: ~p"/workspace")
     end
   end
