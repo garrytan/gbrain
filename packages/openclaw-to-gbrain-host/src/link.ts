@@ -28,6 +28,7 @@
  */
 
 import { Channel, Socket } from "phoenix";
+import WebSocket from "ws";
 import type { HealthResult } from "./health.js";
 import { runOpenclawGatewayHealth } from "./health.js";
 import { topic } from "./topic.js";
@@ -158,6 +159,16 @@ export function startLink(cfg: LinkConfig): Link {
     const socket = make(socketUrl, {
       params: { token: cfg.authToken, brain_id: cfg.brainId },
       reconnectAfterMs: () => PHOENIX_NEVER_RECONNECT_MS,
+      // Pin the `ws` package as the WebSocket transport. Without
+      // this Phoenix falls through to `globalThis.WebSocket`, whose
+      // implementation depends on the host runtime — under
+      // openclaw's jiti-based plugin loader it routes the upgrade
+      // over HTTP/2, which Fly's edge rejects with HTTP/2 400 (the
+      // same request over HTTP/1.1 returns 101 Switching Protocols).
+      // `ws` is HTTP/1.1-only and is the de-facto standard Node
+      // WebSocket client, so we always negotiate the upgrade Fly
+      // accepts.
+      transport: WebSocket as unknown as new (endpoint: string) => object,
     });
     currentSocket = socket;
 
