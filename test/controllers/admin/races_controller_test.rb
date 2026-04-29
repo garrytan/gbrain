@@ -153,38 +153,109 @@ class Admin::RacesControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Board of Supervisors District 8", @race.name
   end
 
-  # ── Create uses OCD-derived jurisdiction (not jurisdiction FK name) ──
+  # ── Create (preset-driven Add Race form) ──
 
-  test "create sets jurisdiction from office OCD ID, not jurisdiction FK name" do
-    office = offices(:sf_mayor)
-    post admin_election_races_path(@election), params: {
-      race: { office_id: office.id, race_type: "general", district_number: "" }
-    }
+  test "create with ca_assembly preset builds correct OCD ID and verified race" do
+    assert_difference "@election.races.count", 1 do
+      post admin_election_races_path(@election), params: {
+        race: { preset_key: "ca_assembly", district_number: "19", race_type: "general" }
+      }
+    end
 
-    created = @election.races.where(office: office).order(:id).last
-    assert_equal "San Francisco", created.jurisdiction, "jurisdiction should come from OCD ID derivation"
-  ensure
-    created&.destroy
+    race = @election.races.order(:id).last
+    assert_equal "ocd-division/country:us/state:ca/sldl:19", race.ocd_id
+    assert_equal "assembly", race.district_type
+    assert_equal 19, race.district_number
+    assert_equal "State Assembly District 19", race.name
+    assert race.verified?, "admin-created races skip the pending-review queue"
+    assert_redirected_to admin_election_path(@election)
   end
 
-  test "create falls back to 'Unknown' when office has no OCD ID and no derivable display" do
-    office = Office.create!(
-      title: "Orphan Office",
-      slug: "orphan-office-#{SecureRandom.hex(4)}",
-      jurisdiction: jurisdictions(:san_francisco),
-      level: "municipal"
-    )
-
+  test "create with county_supervisor preset nests OCD under county" do
     post admin_election_races_path(@election), params: {
-      race: { office_id: office.id, race_type: "general", district_number: "" }
+      race: { preset_key: "county_supervisor", county_slug: "san_francisco", district_number: "4", race_type: "general" }
     }
 
-    created = @election.races.where(office: office).order(:id).last
-    # With nil ocd_id, jurisdiction_display returns nil, and the controller's
-    # || "Unknown" fallback kicks in.
-    assert_equal "Unknown", created.jurisdiction
-  ensure
-    created&.destroy
-    office&.destroy
+    race = @election.races.order(:id).last
+    assert_equal "ocd-division/country:us/state:ca/county:san_francisco/council_district:4", race.ocd_id
+    assert_equal "supervisor", race.district_type
+  end
+
+  test "create with city_council preset uses council OCD but citywide office district_type" do
+    # Regression: Office::DISTRICT_TYPES doesn't include "council" — preset must map the
+    # office row to "citywide" while keeping the race side at "council".
+    assert_difference "@election.races.count", 1 do
+      post admin_election_races_path(@election), params: {
+        race: { preset_key: "city_council", place_slug: "oakland", district_number: "3", race_type: "general" }
+      }
+    end
+
+    race = @election.races.order(:id).last
+    assert_equal "ocd-division/country:us/state:ca/place:oakland/council_district:3", race.ocd_id
+    assert_equal "council", race.district_type
+    assert_equal "citywide", race.office.district_type, "Office row stays citywide (council not in Office::DISTRICT_TYPES)"
+  end
+
+  test "create with ca_statewide preset accepts free-text office title" do
+    post admin_election_races_path(@election), params: {
+      race: { preset_key: "ca_statewide", office_title: "Governor of California", race_type: "general" }
+    }
+
+    race = @election.races.order(:id).last
+    assert_equal "ocd-division/country:us/state:ca", race.ocd_id
+    assert_equal "Governor of California", race.name
+    assert_nil race.district_number
+  end
+
+  test "create with no preset_key shows alert and creates nothing" do
+    assert_no_difference "Race.count" do
+      post admin_election_races_path(@election), params: { race: { preset_key: "" } }
+    end
+    assert_match(/Pick a race kind/, flash[:alert])
+  end
+
+  test "create with districted preset and missing district_number shows alert" do
+    assert_no_difference "Race.count" do
+      post admin_election_races_path(@election), params: {
+        race: { preset_key: "ca_assembly", district_number: "" }
+      }
+    end
+    assert_match(/needs a district number/, flash[:alert])
+  end
+
+  test "create rejects district_number of 0 (regression — to_i lets 0 through)" do
+    assert_no_difference "Race.count" do
+      post admin_election_races_path(@election), params: {
+        race: { preset_key: "ca_assembly", district_number: "0" }
+      }
+    end
+    assert_match(/1 or higher/, flash[:alert])
+  end
+
+  test "create rejects negative district_number" do
+    assert_no_difference "Race.count" do
+      post admin_election_races_path(@election), params: {
+        race: { preset_key: "ca_assembly", district_number: "-1" }
+      }
+    end
+    assert_match(/1 or higher/, flash[:alert])
+  end
+
+  test "create with county-scoped preset and no county_slug shows alert" do
+    assert_no_difference "Race.count" do
+      post admin_election_races_path(@election), params: {
+        race: { preset_key: "county_supervisor", district_number: "4" }
+      }
+    end
+    assert_match(/Pick a county/, flash[:alert])
+  end
+
+  test "create with blank office_title for editable preset shows alert" do
+    assert_no_difference "Race.count" do
+      post admin_election_races_path(@election), params: {
+        race: { preset_key: "ca_statewide", office_title: "   " }
+      }
+    end
+    assert_match(/Office title is required/, flash[:alert])
   end
 end

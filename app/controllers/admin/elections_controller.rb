@@ -24,6 +24,16 @@ class Admin::ElectionsController < Admin::BaseController
       name = OcdIdBuilder.jurisdiction_name_from_ocd_id(id)
       [name, id] if name
     }.sort_by(&:first)
+
+    # Data for the "+ Add Race" form. Locations come from the authoritative OCD
+    # divisions CSV (not the DB), so admins always see the full list of CA
+    # counties and places they can scope a race to — even ones we've never had
+    # a race for before.
+    @add_race_counties = OcdIdBuilder::CA_COUNTIES.sort.map { |slug| [slug.tr("_", " ").titleize + " County", slug] }
+    @add_race_places = (OcdIdBuilder::CA_PLACES + OcdIdBuilder::EXTRA_CA_PLACES).uniq.sort.map { |slug| [slug.tr("_", " ").titleize, slug] }
+    # Office-title autocomplete suggestions, grouped by OCD base. Lets the
+    # free-text office title input suggest existing titles without forcing them.
+    @add_race_office_titles_by_base = Office.where.not(ocd_id: nil).pluck(:ocd_id, :title).group_by(&:first).transform_values { |rows| rows.map(&:last).uniq.sort }
     @pending_races = @election.races.pending_review.includes(candidacies: :person).order(:name)
     @pending_measures = @election.ballot_measures.pending_review.by_identifier
     @pending_change_alerts = @election.race_change_alerts.pending.includes(:race, :candidacy, :person)

@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.32.4.0] - 2026-04-28
+
+### Added
+- **Preset-driven Add Race form for admins.** Replaces the broken Office-dropdown + District-Number form on the admin election page with a clear "Race kind" picker. Ten presets cover every `district_type` currently in pending + verified races: CA State Assembly, CA State Senate, US House, CA Statewide office, County Board of Supervisors, County office (Assessor/Court/Clerk/etc.), City Council district, City office (Mayor/City Attorney/etc.), and BART Board. Presets live in code (`Race::RACE_PRESETS`) so admins always see the full list — independent of which `Office` rows happen to exist in the DB.
+- **Live OCD ID preview** above the submit button: a Stimulus controller mirrors `OcdIdBuilder.for_race` client-side and renders *"Will create: State Assembly District 19 — `ocd-division/country:us/state:ca/sldl:19`"* as the admin fills the form. Submit stays disabled until the preview is valid. Cross-reference comments at both sites (`OcdIdBuilder.for_race` ↔ `add_race_controller.js#computeOcdId`) flag the sync requirement so future edits don't drift.
+- **Server-side OCD ID minting via `OcdIdBuilder.for_race`** + `ElectionImportService.find_or_create_office!` at the right OCD base. New races land with `district_type` / `district_number` / `ocd_id` populated correctly so they match users' personalized ballots immediately — no backfill needed.
+- **Controller test coverage** for the new `create` action: 10 new tests covering success paths (Assembly with district, County Supervisor nested under county, City Council with the council/citywide office split, Statewide with free-text title) and every error branch (no preset, missing district number, district 0, negative district, missing county, blank office title).
+
+### Changed
+- **`Office.title` autocomplete suggestions** are now scoped to the chosen jurisdiction's OCD base, so picking "CA State Assembly" suggests existing assembly office titles only.
+- **City Council preset uses `office_district_type: "citywide"`** for the underlying `Office` row (race-side `district_type` stays `"council"` to drive the OCD ID). Required because `Office::DISTRICT_TYPES` doesn't include `"council"` — without this, the first creation of a council race in a previously-unseen city would 500 on validation.
+
+### Fixed
+- **District number validation moved server-side.** The form's `min: 1` was client-only; a crafted POST could create races with `district:0` or `council_district:-1` that match no real ballot. Server now rejects `district_number < 1` for districted presets.
+
 ## [1.32.3.0] - 2026-04-28
 
 ### Added

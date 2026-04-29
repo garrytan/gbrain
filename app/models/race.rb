@@ -49,6 +49,40 @@ class Race < ApplicationRecord
   RACE_TYPES = %w[general primary special runoff recall].freeze
   validates :race_type, inclusion: { in: RACE_TYPES }, allow_nil: true
 
+  # Presets used by the admin "+ Add Race" form. Each preset hardcodes the
+  # OCD scope (state / county / city) and district_type so admins never have
+  # to think about OCD IDs — they pick a kind, a location (if needed), and
+  # a district number (if needed). Covers every district_type currently in
+  # use across pending + verified races.
+  #
+  # Fields per preset:
+  #   key                   — stable form value
+  #   label                 — admin-facing dropdown label
+  #   group                 — dropdown optgroup
+  #   scope                 — :state | :county | :city
+  #   district_type         — passed to OcdIdBuilder.for_race
+  #   needs_district        — show district number input
+  #   default_office_title  — prefill for the office title field
+  #   office_title_editable — admin can override the default (statewide / county / city offices)
+  RACE_PRESETS = [
+    { key: "ca_assembly",    label: "CA State Assembly",                        group: "California (statewide)", scope: :state,  district_type: "assembly",     needs_district: true,  default_office_title: "State Assembly",            office_title_editable: false },
+    { key: "ca_senate",      label: "CA State Senate",                          group: "California (statewide)", scope: :state,  district_type: "senate",       needs_district: true,  default_office_title: "California State Senate",   office_title_editable: false },
+    { key: "us_house",       label: "US House of Representatives",              group: "California (statewide)", scope: :state,  district_type: "congressional", needs_district: true,  default_office_title: "US House of Representatives", office_title_editable: false },
+    { key: "ca_statewide",   label: "CA Statewide office (Governor, AG, …)",    group: "California (statewide)", scope: :state,  district_type: "citywide",     needs_district: false, default_office_title: "",                          office_title_editable: true  },
+    { key: "county_supervisor", label: "County Board of Supervisors",           group: "County",                 scope: :county, district_type: "supervisor",   needs_district: true,  default_office_title: "Board of Supervisors",      office_title_editable: false },
+    { key: "county_office",  label: "County office (Assessor, Court, Clerk, …)", group: "County",                 scope: :county, district_type: "citywide",     needs_district: false, default_office_title: "",                          office_title_editable: true  },
+    # City Council races: race-side district_type is "council" (drives OCD ID), but the
+    # Office row stays "citywide" because Office::DISTRICT_TYPES doesn't include "council".
+    { key: "city_council",   label: "City Council district",                    group: "City",                   scope: :city,   district_type: "council",      office_district_type: "citywide", needs_district: true,  default_office_title: "City Council",              office_title_editable: false },
+    { key: "city_office",    label: "City office (Mayor, City Attorney, …)",    group: "City",                   scope: :city,   district_type: "citywide",     needs_district: false, default_office_title: "",                          office_title_editable: true  },
+    # School Board preset removed — only SF Unified has a clean school_district OCD; for
+    # other districts use "City office" / "County office" with title "School Board" until
+    # full school-district selection is wired up.
+    { key: "bart",           label: "BART Board of Directors",                  group: "Regional",               scope: :state,  district_type: "bart",         needs_district: true,  default_office_title: "BART Board of Directors",   office_title_editable: false },
+  ].freeze
+
+  RACE_PRESETS_BY_KEY = RACE_PRESETS.index_by { |p| p[:key] }.freeze
+
   scope :verified, -> { where(verified: true) }
   scope :pending_review, -> { where(verified: false) }
   scope :for_district, ->(type, number) { where(district_type: type, district_number: number) }

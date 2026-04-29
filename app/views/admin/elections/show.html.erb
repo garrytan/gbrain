@@ -170,38 +170,82 @@
 
   <details class="mb-4" style="font-size: 13px;">
     <summary style="cursor: pointer; color: var(--bridge, #B04A32); font-weight: 500; padding: 6px 0;">+ Add Race</summary>
-    <div class="election-show-form card" style="padding: 16px; margin-top: 8px;">
+    <div class="election-show-form card" style="padding: 16px; margin-top: 8px;"
+         data-controller="add-race"
+         data-add-race-presets-value="<%= Race::RACE_PRESETS.to_json %>"
+         data-add-race-office-titles-value="<%= @add_race_office_titles_by_base.to_json %>">
       <%= form_with url: admin_election_races_path(@election), method: :post, scope: :race do |f| %>
-        <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 12px; margin-bottom: 12px;">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
           <div>
-            <%= f.label :office_id, "Office", class: "form-label" %>
-            <select name="race[office_id]" class="form-input" required>
-              <option value="">Select office...</option>
-              <% @offices.group_by { |o| o.jurisdiction_display || o.jurisdiction&.name || 'Other' }.sort_by { |name, _| name.to_s }.each do |jurisdiction_name, offices| %>
-                <optgroup label="<%= jurisdiction_name || 'Unknown' %>">
-                  <% offices.each do |office| %>
-                    <option value="<%= office.id %>"><%= office.title %></option>
+            <%= f.label :preset_key, "Race kind", class: "form-label" %>
+            <select name="race[preset_key]"
+                    class="form-input"
+                    required
+                    data-add-race-target="preset"
+                    data-action="change->add-race#presetChanged">
+              <option value="">Select a kind...</option>
+              <% Race::RACE_PRESETS.group_by { |p| p[:group] }.each do |group, presets| %>
+                <optgroup label="<%= group %>">
+                  <% presets.each do |preset| %>
+                    <option value="<%= preset[:key] %>"><%= preset[:label] %></option>
                   <% end %>
                 </optgroup>
               <% end %>
             </select>
           </div>
-          <div>
-            <%= f.label :district_number, "District Number", class: "form-label" %>
-            <%= f.number_field :district_number, class: "form-input", min: 1 %>
-            <p class="form-hint">For districted offices only</p>
+          <div data-add-race-target="districtField" hidden>
+            <%= f.label :district_number, "District number", class: "form-label" %>
+            <%= f.number_field :district_number, class: "form-input", min: 1, data: { "add-race-target": "district", action: "input->add-race#refreshPreview" } %>
           </div>
         </div>
-        <div style="margin-bottom: 12px; max-width: 50%;">
-          <%= f.label :race_type, "Race Type", class: "form-label" %>
-          <select name="race[race_type]" class="form-input">
-            <option value="">Select type...</option>
-            <% Race::RACE_TYPES.each do |type| %>
-              <option value="<%= type %>" <%= "selected" if type == "general" %>><%= type.titleize %></option>
+
+        <div data-add-race-target="countyField" hidden style="margin-bottom: 12px;">
+          <%= f.label :county_slug, "County", class: "form-label" %>
+          <select name="race[county_slug]" class="form-input" data-add-race-target="county" data-action="change->add-race#refreshPreview">
+            <option value="">Select county...</option>
+            <% @add_race_counties.each do |label, slug| %>
+              <option value="<%= slug %>"><%= label %></option>
             <% end %>
           </select>
         </div>
-        <%= f.submit "Create Race", class: "btn btn-primary", style: "font-size: 13px;" %>
+
+        <div data-add-race-target="placeField" hidden style="margin-bottom: 12px;">
+          <%= f.label :place_slug, "City / Place", class: "form-label" %>
+          <select name="race[place_slug]" class="form-input" data-add-race-target="place" data-action="change->add-race#refreshPreview">
+            <option value="">Select city...</option>
+            <% @add_race_places.each do |label, slug| %>
+              <option value="<%= slug %>"><%= label %></option>
+            <% end %>
+          </select>
+        </div>
+
+        <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 12px; margin-bottom: 12px;">
+          <div>
+            <%= f.label :office_title, "Office title", class: "form-label" %>
+            <input type="text" name="race[office_title]" class="form-input"
+                   list="add-race-office-titles"
+                   data-add-race-target="officeTitle"
+                   data-action="input->add-race#refreshPreview"
+                   placeholder="e.g. Governor, Mayor, Attorney General">
+            <datalist id="add-race-office-titles" data-add-race-target="officeTitleList"></datalist>
+            <p class="form-hint" data-add-race-target="officeTitleHint">Pick a kind above to see suggestions.</p>
+          </div>
+          <div>
+            <%= f.label :race_type, "Race type", class: "form-label" %>
+            <select name="race[race_type]" class="form-input">
+              <% Race::RACE_TYPES.each do |type| %>
+                <option value="<%= type %>" <%= "selected" if type == "general" %>><%= type.titleize %></option>
+              <% end %>
+            </select>
+          </div>
+        </div>
+
+        <div data-add-race-target="preview"
+             style="font-size: 12px; padding: 8px 10px; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 4px; margin-bottom: 12px; color: #374151;">
+          Pick a race kind to see a preview.
+        </div>
+
+        <%= f.submit "Create Race", class: "btn btn-primary", style: "font-size: 13px;", data: { "add-race-target": "submit" } %>
       <% end %>
     </div>
   </details>

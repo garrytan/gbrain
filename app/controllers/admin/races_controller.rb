@@ -1,21 +1,60 @@
 class Admin::RacesController < Admin::BaseController
   def create
     @election = Election.find(params[:election_id])
-    office = Office.find(params[:race][:office_id])
+    preset = Race::RACE_PRESETS_BY_KEY[params[:race][:preset_key].to_s]
+    return redirect_to admin_election_path(@election), alert: "Pick a race kind." unless preset
 
-    name = if params[:race][:district_number].present?
-      "#{office.title} District #{params[:race][:district_number]}"
-    else
-      office.title
+    district_number = params[:race][:district_number].presence&.to_i
+    if preset[:needs_district] && (district_number.nil? || district_number < 1)
+      return redirect_to admin_election_path(@election), alert: "#{preset[:label]} needs a district number (must be 1 or higher)."
     end
 
+    jurisdiction_code = case preset[:scope]
+    when :state  then "ca"
+    when :county then params[:race][:county_slug].presence
+    when :city   then params[:race][:place_slug].presence
+    end
+    if preset[:scope] != :state && jurisdiction_code.blank?
+      return redirect_to admin_election_path(@election), alert: "Pick a #{preset[:scope]}."
+    end
+    jurisdiction_code = "ca_#{jurisdiction_code}" unless preset[:scope] == :state
+
+    ocd_id = OcdIdBuilder.for_race(
+      jurisdiction_code: jurisdiction_code,
+      district_type: preset[:district_type],
+      district_number: district_number
+    )
+    if ocd_id.blank?
+      return redirect_to admin_election_path(@election), alert: "Could not build an OCD ID for that combination."
+    end
+
+    office_title = params[:race][:office_title].to_s.strip
+    office_title = preset[:default_office_title] if office_title.blank?
+    if office_title.blank?
+      return redirect_to admin_election_path(@election), alert: "Office title is required."
+    end
+
+    office_base = OcdIdBuilder.jurisdiction_base(jurisdiction_code)
+    # Race-side district_type drives OCD ID; Office row uses office_district_type when set
+    # (City Council: race "council" / office "citywide" because Office::DISTRICT_TYPES
+    # doesn't include "council").
+    office_district_type = preset[:office_district_type] || preset[:district_type]
+    office = ElectionImportService.find_or_create_office!(office_title, ocd_id: office_base, district_type: office_district_type)
+
+    name = district_number ? "#{office_title} District #{district_number}" : office_title
+    # Admin-created races skip the pending-review queue — the admin literally just typed
+    # them in, so they're verified by the author. Bulk-imported races still go through
+    # the verified=false → manual approval path.
     @race = @election.races.build(
       office: office,
       name: name,
-      jurisdiction: office.jurisdiction_display || "Unknown",
-      race_type: params[:race][:race_type],
+      jurisdiction: office.jurisdiction_display || OcdIdBuilder.jurisdiction_name_from_ocd_id(office_base) || "Unknown",
+      race_type: params[:race][:race_type].presence || "general",
       status: "upcoming",
-      district_number: params[:race][:district_number].presence&.to_i
+      district_type: preset[:district_type],
+      district_number: district_number,
+      ocd_id: ocd_id,
+      verified: true
     )
 
     if @race.save
@@ -23,8 +62,6 @@ class Admin::RacesController < Admin::BaseController
     else
       redirect_to admin_election_path(@election), alert: "Failed to create race: #{@race.errors.full_messages.join(', ')}"
     end
-  rescue ActiveRecord::RecordNotFound
-    redirect_to admin_election_path(@election), alert: "Office not found."
   end
 
   def update

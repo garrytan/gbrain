@@ -85,6 +85,11 @@ class OcdIdBuilder
 
   # Build OCD ID for a race.
   #
+  # KEEP IN SYNC with app/javascript/controllers/add_race_controller.js#computeOcdId
+  # — the admin "+ Add Race" form recomputes the OCD ID client-side for live preview.
+  # Adding a district_type case here without mirroring it in JS will silently show
+  # the wrong OCD ID in the preview.
+  #
   # @param jurisdiction_code [String] e.g. "ca_sf", "ca", "us", "ca_la"
   # @param district_type [String, nil] e.g. "supervisor", "assembly", "citywide"
   # @param district_number [Integer, nil] district number

@@ -47,47 +47,44 @@ class ElectionAdminCrudTest < ActionDispatch::IntegrationTest
 
   # ── Race Create ──
 
-  test "create race with valid office redirects with auto-generated name" do
-    office = offices(:sf_mayor)
-
+  test "create race with city_office preset and free-text title creates citywide race" do
     assert_difference "Race.count", 1 do
       post admin_election_races_path(@election), params: {
-        race: { office_id: office.id, race_type: "general" }
+        race: { preset_key: "city_office", place_slug: "san_francisco", office_title: "Mayor", race_type: "general" }
       }
     end
 
     race = Race.last
     assert_redirected_to admin_election_path(@election)
     assert_equal "Mayor", race.name
-    assert_equal office, race.office
+    assert_equal "ocd-division/country:us/state:ca/place:san_francisco", race.ocd_id
     assert_equal "San Francisco", race.jurisdiction
     assert_equal "general", race.race_type
     assert_equal "upcoming", race.status
   end
 
-  test "create race with district number generates correct name" do
-    office = offices(:sf_board_of_supervisors)
-
+  test "create race with county_supervisor preset generates correct name and OCD ID" do
     assert_difference "Race.count", 1 do
       post admin_election_races_path(@election), params: {
-        race: { office_id: office.id, district_number: "3", race_type: "general" }
+        race: { preset_key: "county_supervisor", county_slug: "san_francisco", district_number: "3", race_type: "general" }
       }
     end
 
     race = Race.last
     assert_equal "Board of Supervisors District 3", race.name
     assert_equal 3, race.district_number
+    assert_equal "ocd-division/country:us/state:ca/county:san_francisco/council_district:3", race.ocd_id
   end
 
-  test "create race with missing office shows flash alert" do
+  test "create race with missing preset_key shows flash alert" do
     assert_no_difference "Race.count" do
       post admin_election_races_path(@election), params: {
-        race: { office_id: 0 }
+        race: { preset_key: "" }
       }
     end
 
     assert_redirected_to admin_election_path(@election)
-    assert_match "Office not found", flash[:alert]
+    assert_match "Pick a race kind", flash[:alert]
   end
 
   # ── Candidacy Create ──
