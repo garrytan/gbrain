@@ -190,12 +190,27 @@ defmodule GBrain.OpenClaw do
         case create_user_message(brain, user, content) do
           {:ok, msg} ->
             broadcast_message(brain, msg)
+
+            GBrain.Brains.AdminBus.broadcast(brain.id, %{
+              kind: :chat_user_message,
+              source: :open_claw,
+              summary: "#{user.name || user.email}: #{preview(content)}",
+              detail: %{user_id: user.id, content: content}
+            })
+
             ask_assistant_async(brain, content)
             {:ok, msg}
 
           {:error, _} = err ->
             err
         end
+    end
+  end
+
+  defp preview(content) when is_binary(content) do
+    case String.length(content) do
+      n when n <= 80 -> content
+      _ -> String.slice(content, 0, 77) <> "…"
     end
   end
 
@@ -261,11 +276,25 @@ defmodule GBrain.OpenClaw do
               _ -> :ok
             end
 
+            GBrain.Brains.AdminBus.broadcast(brain.id, %{
+              kind: :chat_assistant_reply,
+              source: :open_claw,
+              summary: "brain replied (#{String.length(reply)} chars)",
+              detail: %{preview: preview(reply)}
+            })
+
           {:error, summary} ->
             # The agent failed — render this as a system message so it's
             # never confused for the brain talking. The UI shows it as
             # subtle inline metadata, like Slack's "X left the channel."
             _ = system_message(brain, summary)
+
+            GBrain.Brains.AdminBus.broadcast(brain.id, %{
+              kind: :chat_error,
+              source: :open_claw,
+              summary: summary,
+              detail: %{prompt_preview: preview(prompt)}
+            })
         end
       after
         PendingRegistry.mark_done(brain.id)
@@ -278,15 +307,115 @@ defmodule GBrain.OpenClaw do
   # never has to think about exceptions in the adapter layer.
   defp safe_chat(brain, prompt) do
     case chat(brain, prompt) do
-      {:ok, output} -> {:ok, output}
-      {:error, reason} -> {:error, "Brain didn't reply: #{format_error(reason)}"}
+      {:ok, output} ->
+        {:ok, output}
+
+      {:error, reason} ->
+        _ = maybe_mark_degraded(brain, reason)
+        {:error, humanize_chat_error(reason)}
     end
   rescue
-    e -> {:error, "Brain crashed: #{Exception.message(e)}"}
+    e ->
+      require Logger
+
+      Logger.warning("[open_claw] chat exception for brain=#{brain.id}: #{Exception.message(e)}")
+
+      {:error, "Something went wrong reaching this brain. Try again in a moment."}
   end
 
-  defp format_error(reason) when is_binary(reason), do: reason
-  defp format_error(reason), do: inspect(reason)
+  # When chat fails because the gateway itself can't be reached in time
+  # (readiness probe budget expired, pairing budget expired), flip a
+  # currently-running machine to `:degraded` so the sidebar stops
+  # claiming "Running." A later presence/health report from a recovered
+  # gateway will move it back to `:running` via the agent_channel
+  # writer — this is one-way, cosmetic, and safe to trigger here.
+  #
+  # Tightly scoped on purpose:
+  #
+  #   * Only on signals that mean "the gateway is wedged" — readiness
+  #     and pairing timeouts. NOT `:no_endpoint_url` / `:no_credential`,
+  #     which mean "provisioning hasn't finished," and `:rpc_error` /
+  #     agent-side errors, which are per-turn, not per-brain.
+  #   * Only if currently `:running`. If the machine is already
+  #     `:provisioning` / `:pending` / `:degraded` / `:upgrading`, the
+  #     existing status reflects reality — don't trample.
+  defp maybe_mark_degraded(brain, reason)
+       when reason in [:gateway_readiness_timeout, :pairing_timeout] do
+    case GBrain.Brains.current_machine(brain) do
+      %GBrain.Brains.Machine{status: :running} ->
+        GBrain.Brains.Lifecycle.mark_degraded(brain, reason: "chat: #{inspect(reason)}")
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp maybe_mark_degraded(_brain, _reason), do: :ok
+
+  @doc """
+  Map an internal chat error reason (atom, tuple, or string) to
+  user-facing prose. Strings from upstream pass through unchanged.
+
+  Public so it can be unit-tested directly — every clause renders to
+  the chat UI, so each one is a copy decision worth pinning down.
+  Adding an internal error reason that bubbles up through `safe_chat`
+  but doesn't have a clause here gets a `Logger.warning` and renders
+  as the generic fallback; if you see that warning, add a clause.
+  """
+  @spec humanize_chat_error(term()) :: String.t()
+  def humanize_chat_error(reason) when is_binary(reason), do: reason
+
+  def humanize_chat_error(:gateway_readiness_timeout) do
+    "The brain didn't answer in time. It may still be starting up — try again in a moment."
+  end
+
+  def humanize_chat_error(:pairing_timeout) do
+    "This brain hasn't finished pairing yet. Give it another minute, then try again."
+  end
+
+  def humanize_chat_error(:no_machine) do
+    "This brain hasn't been set up yet."
+  end
+
+  def humanize_chat_error(:no_endpoint_url) do
+    "This brain isn't reachable yet — its setup is still in progress."
+  end
+
+  def humanize_chat_error(:no_credential) do
+    "This brain hasn't been paired yet. Reload in a moment."
+  end
+
+  def humanize_chat_error(:empty_reply) do
+    "The brain replied with nothing. Try rephrasing the question."
+  end
+
+  def humanize_chat_error(:empty) do
+    "The brain replied with nothing. Try rephrasing the question."
+  end
+
+  def humanize_chat_error({:agent_error, summary}) when is_binary(summary), do: summary
+
+  def humanize_chat_error({:rpc_error, _}) do
+    "Couldn't reach this brain right now. Try again in a moment."
+  end
+
+  def humanize_chat_error({:approve_failed, _}) do
+    "Pairing this brain failed. Reload to retry."
+  end
+
+  def humanize_chat_error({:unexpected_agent_payload, _}) do
+    "The brain replied with something unexpected. Try again."
+  end
+
+  def humanize_chat_error(other) do
+    require Logger
+
+    Logger.warning(
+      "[open_claw] unmapped chat error reaching the UI: #{inspect(other)} — add a humanize_chat_error/1 clause"
+    )
+
+    "Something went wrong reaching this brain. Try again in a moment."
+  end
 
   @doc """
   Whether this brain currently has an outstanding assistant request.

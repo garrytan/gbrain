@@ -133,14 +133,24 @@ defmodule GBrain.Brains.Lifecycle do
         {:error, :no_machine}
 
       %Machine{status: current, id: machine_id} ->
-        log_transition_row(
-          machine_id,
-          current,
-          current,
-          source,
-          Keyword.get(opts, :reason),
-          Keyword.get(opts, :metadata)
-        )
+        result =
+          log_transition_row(
+            machine_id,
+            current,
+            current,
+            source,
+            Keyword.get(opts, :reason),
+            Keyword.get(opts, :metadata)
+          )
+
+        GBrain.Brains.AdminBus.broadcast(brain.id, %{
+          kind: :lifecycle,
+          source: source,
+          summary: Keyword.get(opts, :reason) || "event from #{source}",
+          detail: %{at_status: current, metadata: Keyword.get(opts, :metadata)}
+        })
+
+        result
     end
   end
 
@@ -190,6 +200,15 @@ defmodule GBrain.Brains.Lifecycle do
              {:ok, _row} <-
                log_transition_row(updated.id, current, target_status, source, reason, metadata) do
           Brains.broadcast_status(brain, target_status)
+
+          GBrain.Brains.AdminBus.broadcast(brain.id, %{
+            kind: :lifecycle,
+            source: source,
+            summary:
+              "#{current || "(none)"} → #{target_status}#{if(reason, do: " — " <> reason, else: "")}",
+            detail: %{from: current, to: target_status, metadata: metadata}
+          })
+
           {:ok, updated}
         end
     end

@@ -189,4 +189,65 @@ defmodule GBrain.OpenClawTest do
       assert {:error, :final_response_timeout} = OpenClaw.chat(brain, "msg")
     end
   end
+
+  describe "humanize_chat_error/1" do
+    # Every error reason that can reach the UI must map to plain prose.
+    # Implementation atoms (`:gateway_readiness_timeout`,
+    # `:pairing_timeout`, …) leaking into chat history is what kicked
+    # off this whole pass. A bug here is a CLAUDE.md "polish is the
+    # product" violation — keep this test set alongside the function.
+
+    test "strings pass through unchanged" do
+      assert OpenClaw.humanize_chat_error("Anthropic rate limit exceeded") ==
+               "Anthropic rate limit exceeded"
+    end
+
+    test "known atoms render as plain prose without leaking the atom" do
+      for reason <- [
+            :gateway_readiness_timeout,
+            :pairing_timeout,
+            :no_machine,
+            :no_endpoint_url,
+            :no_credential,
+            :empty_reply,
+            :empty
+          ] do
+        text = OpenClaw.humanize_chat_error(reason)
+        assert is_binary(text)
+        # No raw atom in the output.
+        refute text =~ ":#{reason}"
+        # Must end with a sentence terminator — no trailing fragments.
+        assert String.match?(text, ~r/[\.!?]$/)
+      end
+    end
+
+    test "agent_error tuples surface the upstream summary verbatim" do
+      assert OpenClaw.humanize_chat_error({:agent_error, "Tool call failed: read_file"}) ==
+               "Tool call failed: read_file"
+    end
+
+    test "rpc / approve / unexpected tuples render generic prose, never the inner reason" do
+      reason_a = OpenClaw.humanize_chat_error({:rpc_error, %{code: 503}})
+      reason_b = OpenClaw.humanize_chat_error({:approve_failed, :stale_request_id})
+      reason_c = OpenClaw.humanize_chat_error({:unexpected_agent_payload, %{}})
+
+      for text <- [reason_a, reason_b, reason_c] do
+        assert is_binary(text)
+        refute text =~ "rpc_error"
+        refute text =~ "approve_failed"
+        refute text =~ "unexpected_agent_payload"
+      end
+    end
+
+    test "unknown shapes get a generic message and log a warning so we add a clause" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert OpenClaw.humanize_chat_error(:never_seen_before_xyz) ==
+                   "Something went wrong reaching this brain. Try again in a moment."
+        end)
+
+      assert log =~ "unmapped chat error"
+      assert log =~ "humanize_chat_error/1 clause"
+    end
+  end
 end

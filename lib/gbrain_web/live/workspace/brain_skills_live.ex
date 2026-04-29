@@ -179,20 +179,39 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
     do: badges ++ [%{label: label, class: class}]
 
   defp error_message(:no_machine, _),
-    do: "This brain hasn't been provisioned yet."
+    do: "This brain hasn't been set up yet."
 
   defp error_message(:no_endpoint_url, :running),
-    do:
-      "Brain is running but has no recorded endpoint. Try reprovisioning so the address gets stored."
+    do: "This brain is running but isn't reachable. Try reprovisioning to repair it."
 
   defp error_message(:no_endpoint_url, _),
-    do: "Brain isn't reachable yet — wait for provisioning to finish, then refresh."
+    do: "This brain isn't reachable yet — wait for setup to finish, then refresh."
 
   defp error_message(:no_credentials, _),
-    do: "Brain has no auth credentials yet. Reprovision the brain to mint them."
+    do: "This brain hasn't been paired yet. Reprovision to fix it."
+
+  defp error_message(:gateway_readiness_timeout, _),
+    do: "This brain didn't answer in time. It may still be starting up — try again in a moment."
+
+  defp error_message(:pairing_timeout, _),
+    do: "This brain hasn't finished pairing yet. Wait another minute, then refresh."
+
+  defp error_message({:rpc_error, %{"message" => "pairing required"}}, _),
+    do: "This brain hasn't finished pairing yet. Wait a moment, then refresh."
 
   defp error_message({:rpc_error, %{"message" => msg}}, _) when is_binary(msg),
-    do: "Gateway returned an error: #{msg}"
+    do: msg
 
-  defp error_message(reason, _), do: "Couldn't reach the brain: #{inspect(reason)}"
+  defp error_message({:rpc_error, _}, _),
+    do: "Couldn't reach this brain right now. Try again in a moment."
+
+  defp error_message(reason, _) do
+    require Logger
+
+    Logger.warning(
+      "[brain_skills] unmapped skills error reaching the UI: #{inspect(reason)} — add an error_message/2 clause"
+    )
+
+    "Couldn't load skills right now. Try again in a moment."
+  end
 end

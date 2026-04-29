@@ -87,7 +87,7 @@ defmodule GBrainWeb.Workspace.BrainSkillsLiveTest do
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/skills")
 
       assert html =~ "Skills"
-      assert html =~ "hasn&#39;t been provisioned"
+      assert html =~ "hasn&#39;t been set up"
     end
 
     test "shows a friendly error when machine has no endpoint_url", %{conn: conn} do
@@ -99,7 +99,7 @@ defmodule GBrainWeb.Workspace.BrainSkillsLiveTest do
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/skills")
 
       assert html =~ "Skills"
-      assert html =~ "endpoint"
+      assert html =~ "isn&#39;t reachable"
     end
 
     test "renders the skill inventory for a running brain (eligible + ineligible)", %{conn: conn} do
