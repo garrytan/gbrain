@@ -159,6 +159,11 @@ defmodule GBrain.Infra.Adapters.Docker do
   end
 
   @impl true
+  def endpoint_for(name, _opts \\ []) do
+    {:ok, %{host: "127.0.0.1", port: host_port_for(name)}}
+  end
+
+  @impl true
   def inspect_machine(machine_id, _opts \\ []) do
     case cmd(["inspect", machine_id]) do
       {:ok, output} ->

@@ -113,6 +113,37 @@ defmodule GBrain.Brains.Lifecycle do
     transition(brain, :destroyed, source(opts, :brains), opts)
   end
 
+  @doc """
+  Log a non-status-change event onto the machine's timeline. Used
+  for things that *happened to* the machine but didn't change its
+  lifecycle status — endpoint URL repair, runtime image upgrade
+  in-place, manual operator inspection. The row's from_status and
+  to_status are both the current status; readers filter by
+  source/reason to surface them.
+
+  Distinct from `mark_*` because we don't run the transition
+  changeset (no validation needed — status isn't changing) and we
+  don't broadcast (subscribers care about status flips, not events).
+  """
+  @spec log_event(Brain.t(), source(), keyword()) ::
+          {:ok, MachineTransition.t()} | {:error, term()}
+  def log_event(%Brain{} = brain, source, opts \\ []) do
+    case Brains.current_machine(brain) do
+      nil ->
+        {:error, :no_machine}
+
+      %Machine{status: current, id: machine_id} ->
+        log_transition_row(
+          machine_id,
+          current,
+          current,
+          source,
+          Keyword.get(opts, :reason),
+          Keyword.get(opts, :metadata)
+        )
+    end
+  end
+
   # ── Reads ───────────────────────────────────────────────────────
 
   @doc """
@@ -157,14 +188,14 @@ defmodule GBrain.Brains.Lifecycle do
                |> Machine.transition_changeset(target_status, attrs)
                |> Repo.update(),
              {:ok, _row} <-
-               log_transition(updated, current, target_status, source, reason, metadata) do
+               log_transition_row(updated.id, current, target_status, source, reason, metadata) do
           Brains.broadcast_status(brain, target_status)
           {:ok, updated}
         end
     end
   end
 
-  defp log_transition(%Machine{id: machine_id}, from, to, source, reason, metadata) do
+  defp log_transition_row(machine_id, from, to, source, reason, metadata) do
     %{
       machine_id: machine_id,
       from_status: maybe_to_string(from),

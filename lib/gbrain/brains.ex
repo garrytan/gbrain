@@ -518,6 +518,49 @@ defmodule GBrain.Brains do
   end
 
   @doc """
+  In-place repair: re-stamp the brain's `endpoint_url` from the
+  adapter's *current* configuration, without destroying or
+  recreating the machine. Used when a config change in the
+  mothership (port, hostname format) has invalidated existing rows.
+
+  Cheaper than `recreate_machine/1` — no machine destruction, no
+  volume recreation, no agent re-bootstrap. The trade-off is that
+  the underlying machine still runs the *original* runtime image
+  it was provisioned with; this only fixes mothership-side rot.
+  Recreate when the brain itself needs a newer image.
+
+  Logs an event row on the brain's timeline (source: `:repair_worker`)
+  so the recovery is visible alongside lifecycle transitions.
+  """
+  @spec repair_endpoint(Brain.t()) :: {:ok, Machine.t()} | {:error, term()}
+  def repair_endpoint(%Brain{} = brain) do
+    adapter = MachineAdapter.adapter()
+    name = adapter_name(brain)
+
+    case current_machine(brain) do
+      nil ->
+        {:error, :no_machine}
+
+      %Machine{} = machine ->
+        with {:ok, %{host: _, port: _} = endpoint} <-
+               adapter.endpoint_for(name, tenant_opts(adapter, brain)),
+             {:ok, updated} <- store_endpoint_url(machine, endpoint),
+             {:ok, _row} <-
+               GBrain.Brains.Lifecycle.log_event(brain, :repair_worker,
+                 reason:
+                   "endpoint repaired: was #{machine.endpoint_url || "(nil)"}, now ws://#{endpoint.host}:#{endpoint.port}",
+                 metadata: %{
+                   "from_endpoint" => machine.endpoint_url,
+                   "to_endpoint" => "ws://#{endpoint.host}:#{endpoint.port}"
+                 }
+               ),
+             :ok <- GBrain.AgentControl.ensure_paired(brain, timeout_ms: 30_000) do
+          {:ok, updated}
+        end
+    end
+  end
+
+  @doc """
   Tear down a brain's machine + volume via the adapter and delete the
   machine row. Brain row stays — destruction at that level is a
   separate org-side decision.

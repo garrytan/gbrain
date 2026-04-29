@@ -105,6 +105,19 @@ defmodule GBrain.Infra.MachineAdapter do
         }
 
   @doc """
+  Reconstruct the canonical endpoint for a machine name *as the
+  adapter currently configures it*. Used by the mothership's
+  in-place repair flow when a stored `endpoint_url` is stale (port
+  changed, hostname format changed, etc.) and we want to re-stamp
+  without destroying + recreating the machine.
+
+  The shape matches `create_machine/2`'s `:endpoint` return value so
+  callers can feed it into the same `store_endpoint_url` path.
+  """
+  @callback endpoint_for(name :: name(), opts :: keyword()) ::
+              {:ok, endpoint()} | {:error, term()}
+
+  @doc """
   Read-only deep-state probe of a machine. Returns a normalized
   snapshot the classifier in `GBrain.Brains.compute_health/1`
   consumes.

@@ -357,6 +357,15 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @impl true
+  def endpoint_for(_name, opts \\ []) do
+    # The endpoint is fully determined by the app name + the gateway
+    # port we currently use. No round-trip to the platform — repair
+    # is an in-process restamp.
+    app = require_app!(opts)
+    {:ok, %{host: "#{app}.flycast", port: @gateway_port}}
+  end
+
+  @impl true
   def inspect_machine(machine_id, opts \\ []) do
     app = require_app!(opts)
 
