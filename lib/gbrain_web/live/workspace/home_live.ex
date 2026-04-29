@@ -62,19 +62,10 @@ defmodule GBrainWeb.Workspace.HomeLive do
   def render(assigns) do
     ~H"""
     <div class="min-h-dvh flex flex-col">
-      <Layout.header current_user={@user} />
+      <Layout.header current_user={@user} current_org={@current_org} />
 
       <main class="flex-1 max-w-6xl mx-auto w-full px-6 pt-12 pb-16">
-        <div class="flex items-baseline justify-between">
-          <h1 class="display text-3xl md:text-4xl tracking-tight">Your brains</h1>
-          <.link
-            :if={@all_brains != []}
-            href={~p"/checkout/brain"}
-            class="btn btn-primary btn-sm rounded-full px-4"
-          >
-            + New brain
-          </.link>
-        </div>
+        <h1 class="display text-3xl md:text-4xl tracking-tight">Your brains</h1>
 
         <.empty_state :if={@all_brains == []} />
 
@@ -89,12 +80,12 @@ defmodule GBrainWeb.Workspace.HomeLive do
             </.link>
           </div>
 
-          <ul
-            :if={brains != []}
-            class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
-          >
+          <ul class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <li :for={b <- brains}>
               <.brain_card brain={b} org={org} show_org={@multi_org?} />
+            </li>
+            <li :if={@all_brains != []}>
+              <.new_brain_tile />
             </li>
           </ul>
         </div>
@@ -127,6 +118,25 @@ defmodule GBrainWeb.Workspace.HomeLive do
         <.status_pill status={Brains.derive_status(@brain)} />
         <span :if={@show_org} class="opacity-50 truncate ml-3">{@org.name}</span>
       </div>
+    </.link>
+    """
+  end
+
+  defp new_brain_tile(assigns) do
+    ~H"""
+    <.link
+      href={~p"/checkout/brain"}
+      class="group flex flex-col items-center justify-center text-center h-56 p-6 rounded-2xl border border-dashed border-base-content/15 hover:border-base-content/40 hover:bg-base-200/30 transition-all"
+    >
+      <div class="w-12 h-12 rounded-full border border-base-content/20 group-hover:border-primary/60 text-base-content/50 group-hover:text-primary flex items-center justify-center text-2xl leading-none transition-colors">
+        +
+      </div>
+      <p class="display text-xl mt-4 text-base-content/65 group-hover:text-base-content transition-colors">
+        New brain
+      </p>
+      <p class="mt-1 text-xs text-base-content/45">
+        Pick a plan and spin one up.
+      </p>
     </.link>
     """
   end

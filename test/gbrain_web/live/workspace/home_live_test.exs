@@ -17,7 +17,9 @@ defmodule GBrainWeb.Workspace.HomeLiveTest do
     assert html =~ ~s|href="/checkout/brain"|
   end
 
-  test "lists brains and links each to its detail page; header has + New brain", %{conn: conn} do
+  test "lists brains and links each to its detail page; grid includes a New brain tile", %{
+    conn: conn
+  } do
     user = user_fixture()
     org = org_fixture(creator: user)
     brain = brain_fixture(org, name: "Brad's brain")
@@ -25,7 +27,7 @@ defmodule GBrainWeb.Workspace.HomeLiveTest do
     {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace")
     assert html =~ "Brad&#39;s brain"
     assert html =~ ~s|href="/workspace/brains/#{brain.id}/chat"|
-    assert html =~ "+ New brain"
+    assert html =~ "New brain"
     assert html =~ ~s|href="/checkout/brain"|
   end
 
