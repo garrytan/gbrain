@@ -17,7 +17,7 @@ class PostResearchService
     AppConstants.max_research_iterations || 5
   end
 
-  def initialize(bundle, llm: nil, post: nil, processing_run: nil, associated_bundles: [], thinking_mode: :standard, prior_insights: nil, synthesis_context: nil, skip_discovery: false, deadline: nil)
+  def initialize(bundle, llm: nil, post: nil, processing_run: nil, associated_bundles: [], thinking_mode: :standard, prior_insights: nil, synthesis_context: nil, skip_discovery: false, deadline: nil, newsroom: nil)
     @bundle = bundle
     @post = post
     @processing_run = processing_run
@@ -27,6 +27,9 @@ class PostResearchService
     @prior_insights = prior_insights
     @synthesis_context = synthesis_context
     @skip_discovery = skip_discovery
+    # bundle.newsroom is NOT NULL post-Schema C — drop the GL fallback that
+    # would silently route research-system-prompt copy through GL framing.
+    @newsroom = newsroom || bundle.newsroom
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_OPUS))
     @tool_log = []
     @tool_log_mutex = Mutex.new  # Thread-safe access for parallel execution
@@ -36,6 +39,10 @@ class PostResearchService
     @discovered_source_order = []  # Track first-seen order for tie-breaking
     @discovered_source_mutex = Mutex.new  # Thread-safe access for parallel tool calls
     @bundle_source_ids = Set.new  # Pre-loaded source IDs already in bundle
+  end
+
+  def site_name
+    @newsroom.outlet.respond_to?(:site_name) ? @newsroom.outlet.site_name : @newsroom.name
   end
 
   # Returns all bundles (primary + associated) for content gathering
@@ -361,10 +368,10 @@ class PostResearchService
 
       1. **Entity searches** — Named people, organizations, laws from the source content
          (see Entity-First Search Protocol below)
-      2. **Prior coverage** — Search with `source_type: "blog_post"` to find what Garry's List
+      2. **Prior coverage** — Search with `source_type: "blog_post"` to find what #{site_name}
          has already published on this topic. CRITICAL for avoiding contradictions and building
          on prior coverage.
-      3. **Garry's takes** — Use search_garry_takes for Garry's prior positions
+      3. **Author's prior takes** — Use search_garry_takes for the author's prior positions
 
       ### Strongly recommended searches:
 
@@ -1023,15 +1030,17 @@ class PostResearchService
   end
 
   def system_prompt
+    site = site_name
+    default_author_label = @newsroom.default_author&.name.presence || "the lead author"
     base_prompt = <<~PROMPT
-      You are a research assistant helping prepare background material for a Garry's List blog post.
+      You are a research assistant helping prepare background material for a #{site} blog post.
 
       Your job is to:
       1. Search the knowledge base for relevant prior takes and context
       2. Decide whether the content needs a structured outline
 
       Focus on:
-      - What has Garry said about this topic before?
+      - What has #{default_author_label} said about this topic before?
       - What's the broader context readers should know?
       - Are there specific facts, numbers, or quotes that add depth?
 
@@ -1043,14 +1052,13 @@ class PostResearchService
       ## What's in the Knowledge Base
 
       The knowledge base contains several types of content you can search:
-      - **Tweets** from Bay Area political accounts (@garrytan, supervisors, journalists, orgs)
-      - **News articles** from SF Chronicle, Mission Local, 48 Hills, SFist, Examiner, etc.
-      - **Garry's List blog posts** — our own published coverage (search with source_type: "blog_post")
+      - **Tweets** from accounts subscribed to this newsroom
+      - **News articles** ingested from publication sources tracked by this newsroom
+      - **#{site} blog posts** — our own published coverage (search with source_type: "blog_post")
       - **PDF documents** — policy papers, reports, studies
-      - **YouTube transcripts** — council meetings, interviews, debates
+      - **YouTube transcripts** — interviews, debates, meetings
 
-      Content is organized by **channels** (topic categories) like housing, crime, education,
-      homelessness, transit, budget, and specific politicians/races. Use the `channel` filter
+      Content is organized by **channels** (topic categories) — use the `channel` filter
       to search within a topic area when you want comprehensive coverage of one issue.
 
       **Tip:** Always search for our own blog posts on this topic (source_type: "blog_post").
@@ -1150,10 +1158,10 @@ class PostResearchService
   def search_knowledge_tool
     {
       name: "search_knowledge",
-      description: "Search the Garry's List knowledge base for articles, news, tweets, " \
+      description: "Search the #{site_name} knowledge base for articles, news, tweets, " \
                    "and background context. Use source_type to filter to specific content " \
                    "(e.g., 'blog_post' for our own prior coverage, 'article' for news). " \
-                   "Use channel to search within a topic area (e.g., 'housing', 'crime').",
+                   "Use channel to search within a topic area.",
       input_schema: {
         type: "object",
         properties: {
@@ -1736,7 +1744,7 @@ class PostResearchService
       source_scope = ContentSource.all
       source_scope = source_scope.where(source_type: source_type) if source_type.present?
       if channel_name.present?
-        channel = Channel.find_for_issue(channel_name)
+        channel = Channel.find_for_issue(channel_name, newsroom: @newsroom)
         if channel
           channel_source_ids = XPost.where(channel_id: channel.id)
             .where.not(content_source_id: nil)
@@ -1746,7 +1754,7 @@ class PostResearchService
       end
     end
 
-    chunks = ContentChunk.search(query, limit: limit, source_scope: source_scope, exclude_source_ids: excluded_source_ids)
+    chunks = ContentChunk.search(query, limit: limit, source_scope: source_scope, exclude_source_ids: excluded_source_ids, newsroom: @newsroom)
 
     if chunks.empty?
       filter_info = [
@@ -1775,7 +1783,7 @@ class PostResearchService
     garry_scope = ContentSource.where(source_type: "tweet")
       .where("metadata->>'author_username' = ?", "garrytan")
 
-    chunks = ContentChunk.search(query, limit: limit, source_scope: garry_scope, exclude_source_ids: excluded_source_ids)
+    chunks = ContentChunk.search(query, limit: limit, source_scope: garry_scope, exclude_source_ids: excluded_source_ids, newsroom: @newsroom)
 
     if chunks.empty?
       return "No prior Garry takes found for: \"#{query}\""

@@ -7,6 +7,8 @@ class PostWorthinessEvaluator
 
   def initialize(content_bundle)
     @bundle = content_bundle
+    # bundle.newsroom is NOT NULL post-Schema C — never fall back to GL silently.
+    @newsroom = content_bundle.newsroom
     @llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_HAIKU))
   end
 
@@ -65,36 +67,33 @@ class PostWorthinessEvaluator
   end
 
   def prompt
+    focus = @newsroom.editorial_focus || {}
+    site_name = @newsroom.outlet.respond_to?(:site_name) ? @newsroom.outlet.site_name : @newsroom.name
+
+    include_topics = (focus["include_topics"] || []).map { |t| "- #{t}" }.join("\n")
+    exclude_topics = (focus["exclude_topics"] || []).map { |t| "- #{t}" }.join("\n")
+    audience = focus["audience_description"].presence
+    threshold = focus["worthiness_threshold"].presence ||
+      "BE PERMISSIVE. When in doubt, include it. Human editors will filter later."
+
     <<~PROMPT
-      Evaluate whether this content should become a blog post on Garry's List.
+      Evaluate whether this content should become a blog post on #{site_name}.
 
       ## Content
 
       #{@bundle.formatted_context_for_ai}
 
+      ## Editorial Focus
+      #{audience ? "Audience: #{audience}\n" : ""}
       ## Criteria
 
-      BE PERMISSIVE. When in doubt, include it. Human editors will filter later.
+      #{threshold}
 
       INCLUDE (worthy: true):
-      - Politics at any level (local, state, national, international)
-      - Policy discussions (taxes, housing, crime, regulation, trade, etc.)
-      - Capitalism, economics, markets
-      - History, political history, American history
-      - Political philosophy, justice, liberty
-      - Biographies or commentary on political/historical figures
-      - Media criticism
-      - Civic engagement, calls to action
-      - Techno-optimism, technological progress, innovation, scientific breakthroughs
-      - Abundance mindset, exponential improvement, civilizational progress
-      - AI progress, energy abundance, space exploration, nuclear power
+      #{include_topics.presence || '- (no in-scope topics configured for this newsroom)'}
 
       EXCLUDE (worthy: false):
-      - Personal/lifestyle content (food, travel, family photos)
-      - Mundane startup/VC content (fundraising announcements, job posts, product launches with no broader angle)
-      - Simple retweets without meaningful commentary
-      - Minor replies or acknowledgments ("thanks!", "congrats!")
-      - Pure jokes or memes without substance
+      #{exclude_topics.presence || '- (no out-of-scope topics configured for this newsroom)'}
 
       Use the evaluate_worthiness tool to return your assessment.
     PROMPT

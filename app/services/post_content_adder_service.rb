@@ -16,6 +16,8 @@ class PostContentAdderService
     @post = post
     @bundle = post.content_bundle
     @verbose = verbose
+    # Per-post regeneration writes into the post's newsroom — never cross-newsroom.
+    @newsroom = post.newsroom
   end
 
   # Extract URLs from user_prompt and process them
@@ -98,7 +100,7 @@ class PostContentAdderService
 
     # Check if tweet already exists
     tweet_url_normalized = normalize_tweet_url(url, tweet_id)
-    existing_source = ContentSource.find_by_url(tweet_url_normalized)
+    existing_source = ContentSource.find_by_url(tweet_url_normalized, newsroom: @newsroom)
 
     if existing_source
       # Tweet already ingested - check if it has a bundle we can link
@@ -134,7 +136,7 @@ class PostContentAdderService
       return
     end
 
-    service = ThreadIngestionService.new(x_account, verbose: @verbose)
+    service = ThreadIngestionService.new(x_account, verbose: @verbose, newsroom: @newsroom)
 
     # Fetch tweet data
     tweet_data = XApiService.new.fetch_tweet(tweet_id)
@@ -170,8 +172,8 @@ class PostContentAdderService
   def crawl_social_media(url)
     log "Crawling social media: #{url.truncate(60)}"
 
-    # Check if already exists
-    existing = ContentSource.find_by_url(url)
+    # Check if already exists in this newsroom
+    existing = ContentSource.find_by_url(url, newsroom: @newsroom)
     if existing
       add_source_to_bundle(existing)
       log "  Added existing social media source ##{existing.id}"
@@ -179,7 +181,7 @@ class PostContentAdderService
     end
 
     # Crawl via UrlContentFetcher (handles oEmbed, transcripts, thumbnails)
-    source = UrlContentFetcher.fetch(url, verbose: @verbose)
+    source = UrlContentFetcher.fetch(url, verbose: @verbose, newsroom: @newsroom)
     if source
       add_source_to_bundle(source)
       log "  Created social media source ##{source.id}: #{source.title&.truncate(40)}"
@@ -187,8 +189,8 @@ class PostContentAdderService
   rescue ActiveRecord::RecordNotUnique
     # Race condition or short URL resolved to existing canonical URL
     canonical = resolve_social_media_canonical(url)
-    existing = canonical ? ContentSource.find_by_url(canonical) : nil
-    existing ||= ContentSource.find_by_url(url)
+    existing = canonical ? ContentSource.find_by_url(canonical, newsroom: @newsroom) : nil
+    existing ||= ContentSource.find_by_url(url, newsroom: @newsroom)
     add_source_to_bundle(existing) if existing
     log "  Social media source already exists (concurrent ingestion), linked source ##{existing&.id}"
   rescue => e
@@ -198,8 +200,8 @@ class PostContentAdderService
   def crawl_article(url)
     log "Crawling article: #{url.truncate(60)}"
 
-    # Check if already exists
-    existing = ContentSource.find_by_url(url)
+    # Check if already exists in this newsroom
+    existing = ContentSource.find_by_url(url, newsroom: @newsroom)
     if existing
       add_source_to_bundle(existing)
       log "  Added existing article source ##{existing.id}"
@@ -211,6 +213,7 @@ class PostContentAdderService
 
     # Create ContentSource
     source = ContentSource.create!(
+      newsroom: @newsroom,
       source_url: url,
       source_type: :article,
       title: result[:title],
@@ -229,7 +232,7 @@ class PostContentAdderService
     add_source_to_bundle(source)
   rescue ActiveRecord::RecordNotUnique
     # Race condition - source was created by another process
-    existing = ContentSource.find_by_url(url)
+    existing = ContentSource.find_by_url(url, newsroom: @newsroom)
     add_source_to_bundle(existing) if existing
     log "  Article already exists (concurrent ingestion), linked source ##{existing&.id}"
   rescue FirecrawlService::Error => e

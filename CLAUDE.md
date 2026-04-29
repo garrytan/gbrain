@@ -31,6 +31,8 @@ Garry's List is a 501(c)(4) civic engagement platform for the Bay Area and Calif
 
 Prompt changes that skip evals break production writing quality. This has happened before.
 
+**Prompts are newsroom-aware (2026-04-27).** `PostPromptBuilder` and `PostWorthinessEvaluator` interpolate per-newsroom voice (via `newsroom.default_author` → `WritingVoice`) and editorial focus (`newsroom.editorial_focus` JSONB: audience description, include/exclude topics, tone notes, worthiness threshold). When making prompt changes, check both newsrooms — running evals only against GL won't catch RA regressions. See [docs/CONTENT_PIPELINE.md](docs/CONTENT_PIPELINE.md#per-newsroom-independence-2026-04-27) and [docs/OUTLETS.md](docs/OUTLETS.md#per-newsroom-voice--editorial-focus-schema-e-2026-04-27).
+
 **After running evals — read the "MANDATORY: Eval Analysis Workflow" section in [docs/EVALS.md](docs/EVALS.md).** Every eval run requires a fulsome analysis: input/output diff, per-case score comparison, rating, and next steps. Never just report pass/fail counts.
 
 **NEVER upload images, screenshots, code, or any data to third-party services** (imgur, freeimage.host, pastebin, gist.github.com, etc.). This repo is private. Screenshots may contain user data, internal URLs, or proprietary UI. If images need to be shared in a PR, tell the user to drag-drop them via the GitHub web interface — that's the only approved method.

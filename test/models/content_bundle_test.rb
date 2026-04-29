@@ -383,4 +383,72 @@ class ContentBundleTest < ActiveSupport::TestCase
     assert_not result[:complete]
     assert_match(/still pending/, result[:issues].first)
   end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Per-newsroom merge isolation (Code B)
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "merge_target_same_newsroom blocks cross-newsroom merge" do
+    gl = Newsroom.find_by!(slug: "garrys-list")
+    ra = Newsroom.find_by!(slug: "root-access")
+
+    gl_root = ContentSource.create!(
+      newsroom: gl,
+      source_url: "https://x.com/gl/status/cross-merge-1",
+      source_type: :tweet
+    )
+    ra_root = ContentSource.create!(
+      newsroom: ra,
+      source_url: "https://x.com/ra/status/cross-merge-2",
+      source_type: :tweet
+    )
+
+    gl_bundle = ContentBundle.create!(newsroom: gl, root_content_source: gl_root, bundle_type: :single)
+    ra_bundle = ContentBundle.create!(newsroom: ra, root_content_source: ra_root, bundle_type: :single)
+
+    gl_bundle.merged_into = ra_bundle
+    assert_not gl_bundle.valid?
+    assert_match(/same newsroom/, gl_bundle.errors[:merged_into].join)
+  end
+
+  test "merge_candidate_same_newsroom blocks cross-newsroom flagging" do
+    gl = Newsroom.find_by!(slug: "garrys-list")
+    ra = Newsroom.find_by!(slug: "root-access")
+
+    gl_root = ContentSource.create!(
+      newsroom: gl,
+      source_url: "https://x.com/gl/status/cross-cand-1",
+      source_type: :tweet
+    )
+    ra_root = ContentSource.create!(
+      newsroom: ra,
+      source_url: "https://x.com/ra/status/cross-cand-2",
+      source_type: :tweet
+    )
+
+    gl_bundle = ContentBundle.create!(newsroom: gl, root_content_source: gl_root, bundle_type: :single)
+    ra_bundle = ContentBundle.create!(newsroom: ra, root_content_source: ra_root, bundle_type: :single)
+
+    gl_bundle.merge_candidate_bundle_id = ra_bundle.id
+    assert_not gl_bundle.valid?
+    assert_match(/same newsroom/, gl_bundle.errors[:merge_candidate_bundle_id].join)
+  end
+
+  test "for_source returns the bundle in the same newsroom" do
+    gl = Newsroom.find_by!(slug: "garrys-list")
+    ra = Newsroom.find_by!(slug: "root-access")
+
+    url = "https://x.com/dual/status/dual-newsroom-#{SecureRandom.hex(4)}"
+    gl_source = ContentSource.create!(newsroom: gl, source_url: url, source_type: :tweet)
+    ra_source = ContentSource.create!(newsroom: ra, source_url: url, source_type: :tweet)
+
+    gl_bundle = ContentBundle.create!(newsroom: gl, root_content_source: gl_source, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: gl_bundle, content_source: gl_source, role: :root, position: 0)
+
+    ra_bundle = ContentBundle.create!(newsroom: ra, root_content_source: ra_source, bundle_type: :single)
+    ContentBundleItem.create!(content_bundle: ra_bundle, content_source: ra_source, role: :root, position: 0)
+
+    assert_equal gl_bundle, ContentBundle.for_source(gl_source)
+    assert_equal ra_bundle, ContentBundle.for_source(ra_source)
+  end
 end

@@ -46,9 +46,11 @@ class ContentChunk < ApplicationRecord
   #     ├─ optional: re-rank by affinity_score
   #     └─ return first(limit)
   #
-  def self.search(query = nil, embedding: nil, limit: 5, weight_by_affinity: false, source_scope: nil, exclude_source_ids: nil)
+  def self.search(query = nil, embedding: nil, limit: 5, weight_by_affinity: false, source_scope: nil, exclude_source_ids: nil, newsroom: nil)
     query_embedding = embedding || EmbeddingService.embed(query)
     return none if query_embedding.nil?
+
+    source_scope = scope_to_newsroom(source_scope, newsroom) if newsroom
 
     threshold = AppConstants.rag_distance_threshold
 
@@ -131,7 +133,9 @@ class ContentChunk < ApplicationRecord
   #     │  Array[ContentChunk]
   #
   def self.hybrid_search(query, embedding: nil, limit: 5, source_scope: nil,
-                         exclude_source_ids: nil, user: nil)
+                         exclude_source_ids: nil, user: nil, newsroom: nil)
+    source_scope = scope_to_newsroom(source_scope, newsroom) if newsroom
+
     query_embedding = embedding || EmbeddingService.embed(query)
 
     ranked_lists = []
@@ -177,7 +181,9 @@ class ContentChunk < ApplicationRecord
   # Multi-query expansion: generate alternative queries, search each, RRF merge.
   # Drop-in replacement for hybrid_search when multi_query is enabled.
   def self.expanded_hybrid_search(query, embedding: nil, limit: 5, source_scope: nil,
-                                   exclude_source_ids: nil, user: nil)
+                                   exclude_source_ids: nil, user: nil, newsroom: nil)
+    source_scope = scope_to_newsroom(source_scope, newsroom) if newsroom
+
     queries = QueryExpansionService.expand(query)
 
     # Batch embed all queries in one API call
@@ -298,6 +304,24 @@ class ContentChunk < ApplicationRecord
 
   def to_s
     chunk_text.truncate(100)
+  end
+
+  # Intersect (or initialize) source_scope with a per-newsroom filter so RAG
+  # consumers can express "search this newsroom only" without rebuilding scopes.
+  # writing_sample sources are user-scoped (newsroom_id NULL by design) — they
+  # are intentionally excluded by the newsroom_id filter.
+  #
+  # Accepts a Newsroom instance or an integer/string id so callers don't need
+  # to reach for `.id` everywhere (SearchService stores @newsroom_id directly).
+  # Raises if newsroom is nil — callers should either pass a real newsroom or
+  # omit the kwarg entirely. A nil newsroom would translate to
+  # `where(newsroom_id: nil)`, which silently matches writing_sample rows
+  # only — a confusing failure mode this guard prevents.
+  def self.scope_to_newsroom(source_scope, newsroom)
+    raise ArgumentError, "scope_to_newsroom called with nil newsroom — pass a Newsroom instance or omit the kwarg entirely" if newsroom.nil?
+    base = source_scope || ContentSource.all
+    newsroom_id = newsroom.is_a?(Newsroom) ? newsroom.id : newsroom
+    base.where(newsroom_id: newsroom_id)
   end
 
   # ─────────────────────────────────────────────────────────

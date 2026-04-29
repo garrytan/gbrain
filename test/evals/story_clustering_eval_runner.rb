@@ -76,7 +76,7 @@ class StoryClusteringEvalRunner
     # Unstub AnthropicAdapter for real LLM call
     AnthropicAdapter.any_instance.unstub(:chat)
 
-    result = service.compute!(revision_instructions: revision_instructions)
+    result = service.compute!(newsroom: Newsroom.default, revision_instructions: revision_instructions)
 
     # Collect resulting stories
     resulting_stories = Story.where(status: "published").where.not(id: @pre_existing_story_ids || [])

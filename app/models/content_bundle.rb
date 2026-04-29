@@ -49,6 +49,7 @@ class ContentBundle < ApplicationRecord
 
   has_neighbors :embedding
 
+  belongs_to :newsroom
   belongs_to :root_content_source, class_name: "ContentSource", optional: true
   validates :root_content_source, presence: true, unless: :voice_extraction?
   belongs_to :promoted_by, class_name: "ContentBundle", optional: true
@@ -83,6 +84,9 @@ class ContentBundle < ApplicationRecord
 
   validates :bundle_type, presence: true
   validate :cannot_merge_into_published_post
+  validate :merge_target_same_newsroom
+  validate :merge_candidate_same_newsroom
+  before_validation :default_newsroom_from_current
 
   # Worthiness evaluation now happens in ProcessJob (v0.13)
   # Removed: after_create_commit :queue_worthiness_evaluation
@@ -116,24 +120,33 @@ class ContentBundle < ApplicationRecord
   scope :merged, -> { where.not(merged_into_id: nil) }
   scope :merge_candidates, -> { where.not(merge_candidate_bundle_id: nil) }
 
-  # Find or create a bundle for a tweet
-  def self.for_tweet(content_source)
-    for_source(content_source)
+  # Find or create a bundle for a tweet (in the source's newsroom).
+  def self.for_tweet(content_source, newsroom: nil)
+    for_source(content_source, newsroom: newsroom)
   end
 
-  # Find or create a bundle for any feedable content source
-  def self.for_source(content_source)
+  # Find or create a bundle for any feedable content source.
+  # Bundles are per-newsroom — a tweet ingested by both GL and RA gets two
+  # ContentSource rows and two bundles. We scope by newsroom_id so we never
+  # return a sibling newsroom's bundle for the same source URL.
+  def self.for_source(content_source, newsroom: nil)
     return nil unless content_source.source_type.in?(ContentBundleBuilder::FEEDABLE_SOURCE_TYPES)
 
-    # Check for existing bundle
+    effective_newsroom = newsroom || content_source.newsroom
+
+    # Check for existing bundle (newsroom-scoped — root_content_source_id
+    # already encodes the newsroom because ContentSource is per-newsroom,
+    # but the explicit predicate documents the contract and stays correct
+    # if a future migration breaks that invariant).
     existing = joins(:content_bundle_items)
+      .where(newsroom_id: effective_newsroom&.id)
       .where(content_bundle_items: { content_source_id: content_source.id, role: :root })
       .first
 
     return existing if existing
 
-    # Build a new bundle
-    ContentBundleBuilder.new(content_source).build
+    # Build a new bundle in the same newsroom as the source
+    ContentBundleBuilder.new(content_source, newsroom: effective_newsroom).build
   end
 
   # Generate or return cached formatted context for AI
@@ -211,6 +224,33 @@ class ContentBundle < ApplicationRecord
     return unless merged_into_id_changed? && merged_into_id.present?
     if merged_into&.post&.published?
       errors.add(:merged_into, "cannot merge into a published post")
+    end
+  end
+
+  # Per-newsroom independence: a GL bundle must never merge into an RA
+  # bundle (or vice versa). Defense-in-depth on top of BundleDedupService's
+  # newsroom-scoped candidate query.
+  def merge_target_same_newsroom
+    return unless merged_into_id_changed? && merged_into_id.present?
+    target = merged_into || ContentBundle.find_by(id: merged_into_id)
+    return unless target
+    if target.newsroom_id != newsroom_id
+      errors.add(
+        :merged_into,
+        "must be in the same newsroom (this bundle: #{newsroom_id.inspect}, target: #{target.newsroom_id.inspect})"
+      )
+    end
+  end
+
+  def merge_candidate_same_newsroom
+    return unless merge_candidate_bundle_id_changed? && merge_candidate_bundle_id.present?
+    candidate = merge_candidate_target || ContentBundle.find_by(id: merge_candidate_bundle_id)
+    return unless candidate
+    if candidate.newsroom_id != newsroom_id
+      errors.add(
+        :merge_candidate_bundle_id,
+        "must be in the same newsroom (this bundle: #{newsroom_id.inspect}, candidate: #{candidate.newsroom_id.inspect})"
+      )
     end
   end
 
@@ -306,5 +346,15 @@ class ContentBundle < ApplicationRecord
     content_sources.where(garrylist_worthy: [nil, false]).find_each do |source|
       source.update!(garrylist_worthy: true)
     end
+  end
+
+  # Auto-default newsroom from Current.newsroom (set by ApplicationController
+  # via outlet routing, or by OutletTestHelper in tests). Production paths that
+  # don't set Current (background jobs) MUST pass newsroom explicitly — they'll
+  # hard-fail validation if they don't, which is intentional. For voice_extraction
+  # bundles with no root_content_source, also fall back to the root's newsroom.
+  def default_newsroom_from_current
+    return unless new_record?
+    self.newsroom ||= Current.newsroom || root_content_source&.newsroom
   end
 end

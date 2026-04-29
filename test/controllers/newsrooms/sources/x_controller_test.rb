@@ -167,21 +167,21 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
 
   test "posts renders posts pulled from the tracked X account" do
     post = create_post_from_x_account(@x_account, title: "Tracked GrowSF Post")
-    get posts_newsrooms_sources_x_path(@newsroom, @join)
+    get newsrooms_sources_x_posts_path(@newsroom, @join)
     assert_response :success
     assert_select "h1", /@#{@x_account.username}/
     assert_match post.title, response.body
   end
 
   test "posts shows empty state when handle has no posts in this newsroom" do
-    get posts_newsrooms_sources_x_path(@newsroom, @join)
+    get newsrooms_sources_x_posts_path(@newsroom, @join)
     assert_response :success
     assert_select "td", text: "No posts found."
   end
 
   test "posts of another newsroom's join returns 404" do
     other_join = NewsroomXAccount.find_or_create_by!(newsroom: @other_newsroom, x_account: @x_account)
-    get posts_newsrooms_sources_x_path(@newsroom, other_join)
+    get newsrooms_sources_x_posts_path(@newsroom, other_join)
     assert_response :not_found
   end
 
@@ -189,13 +189,140 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
     author = users(:applicant_user)
     @newsroom.newsroom_memberships.create!(user: author, role: "author")
     sign_in_as author
-    get posts_newsrooms_sources_x_path(@newsroom, @join)
+    get newsrooms_sources_x_posts_path(@newsroom, @join)
     assert_response :redirect
   end
 
   test "unauthenticated redirected from posts" do
     sign_out
-    get posts_newsrooms_sources_x_path(@newsroom, @join)
+    get newsrooms_sources_x_posts_path(@newsroom, @join)
+    assert_response :redirect
+  end
+
+  # -- Sync (status + create) --
+
+  test "sync GET renders status page for the join's account" do
+    get newsrooms_sources_x_sync_path(@newsroom, @join)
+    assert_response :success
+    assert_select "h1", /@#{@x_account.username}/
+  end
+
+  test "sync GET surfaces stuck and failed ingestions in Needs Attention; hides healthy ones" do
+    # XPost has a `sync_legacy_columns_to_gl_ingestion` callback that auto-
+    # creates an XPostIngestion for the GL newsroom on save. Use the same
+    # find_or_initialize pattern the callback does, so we just update the
+    # state we want to assert on (avoids the uniqueness collision).
+    set_ingestion = ->(tweet_id:, step:, attempted_at: nil, error: nil) {
+      xp = XPost.create!(x_account: @x_account, tweet_id: tweet_id,
+        author_username: @x_account.username,
+        text: "#{tweet_id} body", tweeted_at: 1.day.ago)
+      ing = XPostIngestion.find_or_initialize_by(x_post: xp, newsroom: @newsroom)
+      ing.update!(processing_step: step,
+        processing_attempted_at: attempted_at,
+        processing_error: error)
+    }
+
+    set_ingestion.call(tweet_id: "needs_stuck",   step: "evaluating", attempted_at: 3.hours.ago)
+    set_ingestion.call(tweet_id: "needs_failed",  step: "failed",     error: "boom")
+    set_ingestion.call(tweet_id: "needs_healthy", step: "evaluating", attempted_at: 10.minutes.ago)
+    set_ingestion.call(tweet_id: "needs_done",    step: "complete")
+
+    get newsrooms_sources_x_sync_path(@newsroom, @join)
+    assert_response :success
+
+    body = response.body
+    assert_match(/needs_stuck/, body, "stuck ingestion (active step >2h) must surface")
+    assert_match(/needs_failed/, body, "failed ingestion must surface")
+    refute_match(/needs_healthy/, body, "in-flight ingestion <2h must NOT surface")
+    refute_match(/needs_done/, body, "complete ingestion must NOT surface")
+  end
+
+  test "sync POST enqueues XIngestionJob scoped to this newsroom" do
+    assert_enqueued_with(job: XIngestionJob, args: [@x_account.id, { newsroom_id: @newsroom.id }]) do
+      post newsrooms_sources_x_sync_path(@newsroom, @join)
+    end
+    assert_redirected_to newsrooms_sources_x_sync_path(@newsroom, @join)
+  end
+
+  test "sync of another newsroom's join returns 404" do
+    other_join = NewsroomXAccount.find_or_create_by!(newsroom: @other_newsroom, x_account: @x_account)
+    get newsrooms_sources_x_sync_path(@newsroom, other_join)
+    assert_response :not_found
+  end
+
+  test "non-admin denied on sync GET" do
+    author = users(:applicant_user)
+    @newsroom.newsroom_memberships.create!(user: author, role: "author")
+    sign_in_as author
+    get newsrooms_sources_x_sync_path(@newsroom, @join)
+    assert_response :redirect
+  end
+
+  test "non-admin denied on sync POST" do
+    author = users(:applicant_user)
+    @newsroom.newsroom_memberships.create!(user: author, role: "author")
+    sign_in_as author
+    assert_no_enqueued_jobs only: XIngestionJob do
+      post newsrooms_sources_x_sync_path(@newsroom, @join)
+    end
+    assert_response :redirect
+  end
+
+  # -- Sync retry --
+
+  test "retry POST enqueues a scoped ProcessJob for the ingestion's tweet" do
+    xpost = XPost.create!(x_account: @x_account, tweet_id: "999000111", author_username: @x_account.username,
+      text: "stuck tweet", tweeted_at: 3.hours.ago)
+    # XPost callback already created the GL ingestion; update its state.
+    ingestion = XPostIngestion.find_or_initialize_by(x_post: xpost, newsroom: @newsroom)
+    ingestion.update!(processing_step: "ingesting", processing_attempted_at: 3.hours.ago)
+    expected_key = "#{@newsroom.id}:#{xpost.tweet_id}"
+    assert_enqueued_with(
+      job: ProcessJob,
+      args: [xpost.id, expected_key, { newsroom_id: @newsroom.id }]
+    ) do
+      post retry_newsrooms_sources_x_sync_path(@newsroom, @join, ingestion_id: ingestion.id)
+    end
+    assert_redirected_to newsrooms_sources_x_sync_path(@newsroom, @join)
+  end
+
+  test "retry of a cross-newsroom ingestion returns 404" do
+    xpost = XPost.create!(x_account: @x_account, tweet_id: "999000222", author_username: @x_account.username,
+      text: "other newsroom", tweeted_at: 3.hours.ago)
+    # @other_newsroom (root_access) — separate from the GL ingestion the
+    # XPost callback creates, so this find_or_create lands a 2nd ingestion.
+    other_ingestion = XPostIngestion.find_or_initialize_by(x_post: xpost, newsroom: @other_newsroom)
+    other_ingestion.update!(processing_step: "failed")
+    assert_no_enqueued_jobs only: ProcessJob do
+      post retry_newsrooms_sources_x_sync_path(@newsroom, @join, ingestion_id: other_ingestion.id)
+    end
+    assert_response :not_found
+  end
+
+  test "retry of a cross-account ingestion returns 404" do
+    # XAccount.username caps at 15 chars (X handle rule).
+    other_account = XAccount.create!(username: "u_#{SecureRandom.hex(5)}", active: true)
+    xpost = XPost.create!(x_account: other_account, tweet_id: "999000333", author_username: other_account.username,
+      text: "wrong account", tweeted_at: 3.hours.ago)
+    ingestion = XPostIngestion.find_or_initialize_by(x_post: xpost, newsroom: @newsroom)
+    ingestion.update!(processing_step: "failed")
+    assert_no_enqueued_jobs only: ProcessJob do
+      post retry_newsrooms_sources_x_sync_path(@newsroom, @join, ingestion_id: ingestion.id)
+    end
+    assert_response :not_found
+  end
+
+  test "non-admin denied on retry" do
+    author = users(:applicant_user)
+    @newsroom.newsroom_memberships.create!(user: author, role: "author")
+    sign_in_as author
+    xpost = XPost.create!(x_account: @x_account, tweet_id: "999000444", author_username: @x_account.username,
+      text: "stuck", tweeted_at: 3.hours.ago)
+    ingestion = XPostIngestion.find_or_initialize_by(x_post: xpost, newsroom: @newsroom)
+    ingestion.update!(processing_step: "failed")
+    assert_no_enqueued_jobs only: ProcessJob do
+      post retry_newsrooms_sources_x_sync_path(@newsroom, @join, ingestion_id: ingestion.id)
+    end
     assert_response :redirect
   end
 

@@ -110,15 +110,20 @@ class GarryTweetSeedExporter
       # db/seeds/#{username}_tweets.rb
       # Auto-generated seed file for @#{username} tweets
       # Generated at: #{Time.current.iso8601}
+      # Garry tweet seeds load into the GL newsroom.
 
       seed_dir = Rails.root.join("db/seeds/#{username}_tweets")
+      newsroom = Newsroom.find_by!(slug: "garrys-list")
 
       puts "Loading @#{username} tweet seeds..."
 
       # Load ContentSources
       sources_data = JSON.parse(File.read(seed_dir.join("content_sources.json")))
       sources_data.each do |data|
-        source = ContentSource.find_or_initialize_by(source_url: data["source_url"])
+        source = ContentSource.find_or_initialize_by(
+          source_url: ContentSource.canonicalize_url(data["source_url"]),
+          newsroom_id: newsroom.id
+        )
         source.assign_attributes(
           source_type: data["source_type"],
           title: data["title"],
@@ -142,7 +147,10 @@ class GarryTweetSeedExporter
       if File.exist?(chunks_file)
         chunks_data = JSON.parse(File.read(chunks_file))
         chunks_data.each do |data|
-          source = ContentSource.find_by(source_url: data["source_url"])
+          source = ContentSource.find_by(
+            source_url: ContentSource.canonicalize_url(data["source_url"]),
+            newsroom_id: newsroom.id
+          )
           next unless source
 
           chunk = ContentChunk.find_or_initialize_by(
@@ -164,11 +172,15 @@ class GarryTweetSeedExporter
       # Load ContentBundles
       bundles_data = JSON.parse(File.read(seed_dir.join("content_bundles.json")))
       bundles_data.each do |data|
-        root_source = ContentSource.find_by(source_url: data["root_source_url"])
+        root_source = ContentSource.find_by(
+          source_url: ContentSource.canonicalize_url(data["root_source_url"]),
+          newsroom_id: newsroom.id
+        )
         next unless root_source
 
         bundle = ContentBundle.find_or_initialize_by(root_content_source: root_source)
         bundle.assign_attributes(
+          newsroom_id: newsroom.id,
           bundle_type: data["bundle_type"],
           published_at: data["published_at"],
           display_headline: data["display_headline"],
@@ -181,7 +193,10 @@ class GarryTweetSeedExporter
 
         # Create bundle items
         data["items"].each do |item_data|
-          item_source = ContentSource.find_by(source_url: item_data["source_url"])
+          item_source = ContentSource.find_by(
+            source_url: ContentSource.canonicalize_url(item_data["source_url"]),
+            newsroom_id: newsroom.id
+          )
           next unless item_source
 
           ContentBundleItem.find_or_create_by!(

@@ -183,7 +183,12 @@ class ProcessJobStressTest < ActiveSupport::TestCase
 
 
   def create_test_xpost(index)
+    # Pass newsroom explicitly: the chaos stubs spawn worker threads that
+    # don't inherit Current.newsroom, so the model auto-default would fail
+    # randomly under concurrent load.
+    newsroom = Newsroom.find_by!(slug: "garrys-list")
     source = ContentSource.create!(
+      newsroom: newsroom,
       source_url: "https://x.com/garrytan/status/stress_#{index}_#{SecureRandom.hex(4)}",
       source_type: :tweet,
       title: "Stress test tweet #{index}",
@@ -192,6 +197,7 @@ class ProcessJobStressTest < ActiveSupport::TestCase
     )
 
     bundle = ContentBundle.create!(
+      newsroom: newsroom,
       bundle_type: "thread",
       root_content_source: source,
       post_worthy: true,

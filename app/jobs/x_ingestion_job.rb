@@ -18,15 +18,22 @@ class XIngestionJob < ApplicationJob
   #   api_service    - Optional: inject API service for testing
   #   rate_limit_retries - Internal: tracks retry count for rate limit backoff
   #
+  # newsroom_id    - Optional: scope the per-newsroom fan-out to a single
+  #                  subscribing newsroom. Default (nil) fans out to every
+  #                  active subscribing newsroom (cron + admin behavior).
+  #                  Used by the per-newsroom Sync button so triggering
+  #                  Sync from GL's UI doesn't also rerun RA's pipeline.
   # Backwards compatible: old callers using (id, verbose:, sequential:, api_service:) still work
   def perform(x_account_id, since_date: nil, until_date: nil, skip_fetch: false,
-              verbose: false, sequential: false, api_service: nil, rate_limit_retries: 0)
+              verbose: false, sequential: false, api_service: nil, rate_limit_retries: 0,
+              newsroom_id: nil)
     @verbose = verbose
     @sequential = sequential
     @since_date = since_date.is_a?(String) ? Date.parse(since_date) : since_date
     @until_date = (until_date.is_a?(String) ? Date.parse(until_date) : until_date) || Date.current
     @skip_fetch = skip_fetch
     @rate_limit_retries = rate_limit_retries
+    @scoped_newsroom_id = newsroom_id
     setup_file_logging
 
     x_account = XAccount.find(x_account_id)
@@ -37,8 +44,13 @@ class XIngestionJob < ApplicationJob
       raise ArgumentError, "skip_fetch: true requires since_date to be specified"
     end
 
-    # Start tracking
-    start_processing_run!
+    # Start tracking. Stash x_account_id + scoped newsroom_id in metadata so
+    # per-newsroom UIs (e.g. /sources/x/:id/posts/sync) can filter recent
+    # ingestion runs without joining to SolidQueue's argument JSON.
+    start_processing_run!(metadata: {
+      "x_account_id" => x_account.id,
+      "scoped_newsroom_id" => @scoped_newsroom_id
+    }.compact)
 
     log "Starting sync for @#{x_account.username} (mode: #{sequential ? 'sequential' : 'concurrent'})..."
     if @since_date
@@ -110,10 +122,42 @@ class XIngestionJob < ApplicationJob
       return
     end
 
-    if @sequential
-      process_sequential(x_account, ingestion_tweets, tweets)
+    # Per-newsroom independence: fan out one pipeline run per
+    # (xpost, active subscribed newsroom) pair. No silent fallback — an
+    # account with zero active subscriptions is a configuration bug, not a
+    # legacy case (the create_newsroom_x_accounts migration backfilled GL
+    # for every active account that existed at cutover).
+    target_newsrooms = if @scoped_newsroom_id
+      # Manual sync from a single newsroom's UI: scope to that newsroom only.
+      # Validate the requested newsroom is actually subscribed; otherwise the
+      # ingestion would run against an orphaned row space.
+      scoped = x_account.active_newsrooms.where(id: @scoped_newsroom_id).to_a
+      if scoped.empty?
+        log_warn "Newsroom##{@scoped_newsroom_id} not actively subscribed to @#{x_account.username} — refusing scoped sync"
+        complete_processing_run!(final_step: "newsroom_not_subscribed")
+        return
+      end
+      scoped
     else
-      fan_out_concurrent(x_account, ingestion_tweets)
+      x_account.active_newsrooms.to_a
+    end
+
+    if target_newsrooms.empty?
+      log_warn "No active newsroom subscriptions for @#{x_account.username} — skipping fan-out"
+      Sentry.capture_message(
+        "XIngestionJob: x_account has no active newsroom subscriptions",
+        level: :warning,
+        extra: { x_account_id: x_account.id, username: x_account.username }
+      )
+      complete_processing_run!(final_step: "no_active_newsroom_subscriptions")
+      return
+    end
+    log "  Fan-out across #{target_newsrooms.count} newsroom(s): #{target_newsrooms.map(&:slug).join(', ')}#{@scoped_newsroom_id ? ' (scoped)' : ''}"
+
+    if @sequential
+      process_sequential(x_account, ingestion_tweets, tweets, target_newsrooms)
+    else
+      fan_out_concurrent(x_account, ingestion_tweets, target_newsrooms)
     end
 
     log "Completed sync for @#{x_account.username}"
@@ -171,7 +215,7 @@ class XIngestionJob < ApplicationJob
   # Sequential mode - runs ProcessJob inline with verbose logging
   # ═══════════════════════════════════════════════════════════════════════════
 
-  def process_sequential(_x_account, ingestion_tweets, all_tweets)
+  def process_sequential(_x_account, ingestion_tweets, all_tweets, target_newsrooms)
     tweet_data_map = all_tweets.index_by { |t| t["id"] }
 
     start_time = Time.current
@@ -195,13 +239,22 @@ class XIngestionJob < ApplicationJob
       log "  [#{tweet_date}] #{tweet_preview}"
       log "============================================================"
 
-      # Run ProcessJob inline with verbose logging
-      concurrency_key = xpost.conversation_id || xpost.tweet_id
-      ProcessJob.perform_now(xpost.id, concurrency_key, { verbose: @verbose })
+      # Run ProcessJob inline once per subscribed newsroom — each pass is
+      # an independent pipeline writing into its own row space.
+      target_newsrooms.each do |newsroom|
+        log "  → newsroom: #{newsroom.slug}"
+        # Concurrency key is per-newsroom too: GL and RA can process the
+        # same conversation in parallel without contention.
+        concurrency_key = "#{newsroom.id}:#{xpost.conversation_id || xpost.tweet_id}"
+        ProcessJob.perform_now(
+          xpost.id, concurrency_key,
+          { verbose: @verbose, newsroom_id: newsroom.id }
+        )
 
-      xpost.reload
-      log "  → #{xpost.processing_step}"
-      log "  → Post: #{xpost.post&.title&.truncate(40) || 'none'}" if xpost.post_id
+        ingestion = xpost.ingestions.find_by(newsroom_id: newsroom.id)
+        log "    → #{ingestion&.processing_step || 'unknown'}"
+        log "    → Post: #{ingestion&.post&.title&.truncate(40) || 'none'}" if ingestion&.post_id
+      end
     end
   end
 
@@ -210,25 +263,31 @@ class XIngestionJob < ApplicationJob
   # Uses conversation_id as concurrency key to prevent duplicate work
   # ═══════════════════════════════════════════════════════════════════════════
 
-  def fan_out_concurrent(_x_account, ingestion_tweets)
+  def fan_out_concurrent(_x_account, ingestion_tweets, target_newsrooms)
     job_count = 0
     is_backfill = @since_date.present?
 
     ingestion_tweets.find_each do |xpost|
-      concurrency_key = xpost.conversation_id || xpost.tweet_id
+      target_newsrooms.each do |newsroom|
+        # Per-newsroom concurrency key: ProcessJob.limits_concurrency keys on
+        # this string, so GL and RA can process the same conversation_id in
+        # parallel without colliding.
+        concurrency_key = "#{newsroom.id}:#{xpost.conversation_id || xpost.tweet_id}"
+        opts = { newsroom_id: newsroom.id }
 
-      if is_backfill
-        # Backfill: route through BulkJob to cap concurrent heavy work
-        BulkJob.perform_later("ProcessJob", xpost.id, concurrency_key)
-      else
-        # Cron: enqueue directly for faster processing
-        ProcessJob.perform_later(xpost.id, concurrency_key)
+        if is_backfill
+          # Backfill: route through BulkJob to cap concurrent heavy work
+          BulkJob.perform_later("ProcessJob", xpost.id, concurrency_key, opts)
+        else
+          # Cron: enqueue directly for faster processing
+          ProcessJob.perform_later(xpost.id, concurrency_key, opts)
+        end
+        job_count += 1
       end
-      job_count += 1
     end
 
     queue_name = is_backfill ? "default (via BulkJob, priority 40)" : "default (direct, priority 40)"
-    log "  Fan-out: #{job_count} ProcessJob(s) queued to #{queue_name}"
+    log "  Fan-out: #{job_count} ProcessJob(s) queued across #{target_newsrooms.count} newsroom(s) to #{queue_name}"
   end
 
   # ═══════════════════════════════════════════════════════════════════════════

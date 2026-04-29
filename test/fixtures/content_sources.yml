@@ -1,6 +1,7 @@
 # Content Sources fixtures
 
 garry_tweet:
+  newsroom: garrys_list
   source_url: "https://x.com/garrytan/status/123456789"
   source_type: tweet
   title: "Tweet by @garrytan"
@@ -14,6 +15,7 @@ garry_tweet:
   metadata: <%= { tweet_id: "123456789", author_username: "garrytan", tweet_type: "original" }.to_json %>
 
 garry_housing_thread:
+  newsroom: garrys_list
   source_url: "https://x.com/garrytan/status/987654321"
   source_type: tweet
   title: "Tweet by @garrytan"
@@ -27,6 +29,7 @@ garry_housing_thread:
   metadata: <%= { tweet_id: "987654321", author_username: "garrytan", tweet_type: "original", is_thread_root: true }.to_json %>
 
 garry_downtown_tweet:
+  newsroom: garrys_list
   source_url: "https://x.com/garrytan/status/555666777"
   source_type: tweet
   title: "Tweet by @garrytan"
@@ -40,6 +43,7 @@ garry_downtown_tweet:
   metadata: <%= { tweet_id: "555666777", author_username: "garrytan", tweet_type: "original" }.to_json %>
 
 growsf_article:
+  newsroom: garrys_list
   source_url: "https://growsf.org/news/housing-wins"
   source_type: article
   title: "Housing Wins in SF"
@@ -54,6 +58,7 @@ growsf_article:
   metadata: <%= {}.to_json %>
 
 growsf_article_2:
+  newsroom: garrys_list
   source_url: "https://growsf.org/news/transit-update"
   source_type: article
   title: "Transit Update"
@@ -68,6 +73,7 @@ growsf_article_2:
   metadata: <%= {}.to_json %>
 
 unscored_article:
+  newsroom: garrys_list
   source_url: "https://example.com/article"
   source_type: article
   title: "Some Article"
@@ -81,6 +87,7 @@ unscored_article:
   metadata: <%= {}.to_json %>
 
 news_article:
+  newsroom: garrys_list
   source_url: "https://sfstandard.com/politics/housing-debate"
   source_type: article
   title: "Housing Debate Continues"
@@ -94,6 +101,7 @@ news_article:
   metadata: <%= {}.to_json %>
 
 opposition_tweet:
+  newsroom: garrys_list
   source_url: "https://x.com/oppositionuser/status/999888777"
   source_type: tweet
   title: "Tweet by @oppositionuser"
@@ -110,6 +118,7 @@ opposition_tweet:
 # These have specific searchable content for eval testing
 
 la_fire_permits_tweet:
+  newsroom: garrys_list
   source_url: "https://x.com/RealWillONeill/status/1911772811082993842"
   source_type: tweet
   title: "Tweet by @RealWillONeill"
@@ -123,6 +132,7 @@ la_fire_permits_tweet:
   metadata: <%= { tweet_id: "1911772811082993842", author_username: "RealWillONeill", tweet_type: "original" }.to_json %>
 
 growsf_police_article:
+  newsroom: garrys_list
   source_url: "https://growsf.org/news/sfpd-staffing-crisis"
   source_type: article
   title: "SFPD Staffing Crisis: Why San Francisco Needs More Police Officers"
@@ -139,6 +149,7 @@ growsf_police_article:
 # Blockquote Attribution Test Fixtures
 
 paul_graham_great_work:
+  newsroom: garrys_list
   source_url: "https://paulgraham.com/greatwork.html"
   source_type: article
   title: "How to Do Great Work"
@@ -149,6 +160,7 @@ paul_graham_great_work:
   metadata: <%= { ogImage: "https://paulgraham.com/og-greatwork.png" }.to_json %>
 
 article_without_author:
+  newsroom: garrys_list
   source_url: "https://example.com/test-article-no-author"
   source_type: article
   title: "Test Article Without Author"
@@ -158,6 +170,7 @@ article_without_author:
   metadata: <%= {}.to_json %>
 
 article_without_title:
+  newsroom: garrys_list
   source_url: "https://example.com/test-article-no-title"
   source_type: article
   title: null
@@ -167,6 +180,7 @@ article_without_title:
   metadata: <%= {}.to_json %>
 
 article_minimal:
+  newsroom: garrys_list
   source_url: "https://example.com/minimal-article"
   source_type: article
   title: null
@@ -176,6 +190,7 @@ article_minimal:
   metadata: <%= {}.to_json %>
 
 rag_discovered_pdf:
+  newsroom: garrys_list
   source_url: "https://storage.courtlistener.com/recap/test-case.pdf"
   source_type: pdf_document
   title: null
@@ -190,6 +205,7 @@ rag_discovered_pdf:
 
 # PDF Document type
 housing_policy_pdf:
+  newsroom: garrys_list
   source_url: "https://sfplanning.org/reports/housing-element-2024.pdf"
   source_type: pdf_document
   title: "San Francisco Housing Element 2024"
@@ -202,6 +218,7 @@ housing_policy_pdf:
 
 # YouTube Video type
 housing_debate_video:
+  newsroom: garrys_list
   source_url: "https://www.youtube.com/watch?v=sf_housing_123"
   source_type: youtube_video
   title: "SF Board of Supervisors Housing Debate"
@@ -214,6 +231,7 @@ housing_debate_video:
 
 # Blog Post type (our own posts)
 garryslist_housing_post:
+  newsroom: garrys_list
   publication: garryslist_pub
   source_url: "https://garryslist.org/posts/why-housing-matters"
   source_type: blog_post
@@ -227,6 +245,7 @@ garryslist_housing_post:
 
 # Tweet type (for completeness in type testing)
 worthy_tweet_for_chunking:
+  newsroom: garrys_list
   source_url: "https://x.com/testuser/status/chunking_test_001"
   source_type: tweet
   title: "Tweet by @testuser"
@@ -239,6 +258,7 @@ worthy_tweet_for_chunking:
 
 # Article type (for completeness in type testing)
 worthy_article_for_chunking:
+  newsroom: garrys_list
   source_url: "https://sfchronicle.com/politics/housing-victory"
   source_type: article
   title: "SF Passes Landmark Housing Legislation"
@@ -251,6 +271,7 @@ worthy_article_for_chunking:
 
 # Long article for ContentSummarizer testing
 long_article:
+  newsroom: garrys_list
   source_url: "https://piratewires.com/wealth-tax-interview"
   source_type: article
   title: "The California Wealth Tax: A Founder's Perspective"
@@ -272,6 +293,7 @@ long_article:
 # PRIMARY BUNDLE (84): SFUSD student safety
 # Root tweet by @incitafusio about Lowell High School
 sfusd_root_tweet:
+  newsroom: garrys_list
   source_url: "https://x.com/incitafusio/status/sfusd_student_safety_001"
   source_type: tweet
   title: "Tweet by @incitafusio"
@@ -288,6 +310,7 @@ sfusd_root_tweet:
 
 # Linked article about bomb threats at SFUSD schools
 sfusd_bomb_threats_article:
+  newsroom: garrys_list
   source_url: "https://sfchronicle.com/education/sfusd-bomb-threats-lowell"
   source_type: article
   title: "SFUSD Schools Face Growing Wave of Bomb Threats and Intruders"
@@ -310,6 +333,7 @@ sfusd_bomb_threats_article:
 # ASSOCIATED BUNDLE (135): California Forever
 # Root tweet by @jansramek about the project
 california_forever_root_tweet:
+  newsroom: garrys_list
   source_url: "https://x.com/jansramek/status/california_forever_001"
   source_type: tweet
   title: "Tweet by @jansramek"
@@ -326,6 +350,7 @@ california_forever_root_tweet:
 
 # Linked article about California Forever
 california_forever_article:
+  newsroom: garrys_list
   source_url: "https://nytimes.com/california-forever-solano-county"
   source_type: article
   title: "Tech Billionaires' Plan for a New City in Solano County"
@@ -347,6 +372,7 @@ california_forever_article:
 
 # YouTube video with transcript about California Forever
 california_forever_video:
+  newsroom: garrys_list
   source_url: "https://youtube.com/watch?v=california_forever_vision"
   source_type: youtube_video
   title: "California Forever: Our Vision for Solano County"
@@ -634,6 +660,7 @@ long_content = generate_housing_policy_content(80000)
 
 # SHORT: ~5,000 words - Below 10k threshold, should NOT trigger summarization
 summarization_short_article:
+  newsroom: garrys_list
   source_url: "https://sfchronicle.com/housing/comprehensive-analysis-short"
   source_type: article
   title: "San Francisco Housing Crisis: A Brief Overview"
@@ -650,6 +677,7 @@ summarization_short_article:
 # MEDIUM: ~15,000 words - Above 10k threshold, should trigger summarization
 # YouTube type (like an interview transcript)
 summarization_medium_article:
+  newsroom: garrys_list
   source_url: "https://youtube.com/watch?v=housing_policy_interview"
   source_type: youtube_video
   title: "The California Housing Crisis: An Expert Panel Discussion"
@@ -665,6 +693,7 @@ summarization_medium_article:
 
 # LONG: ~80,000 words - Large document, should trigger multi-chunk summarization
 summarization_long_article:
+  newsroom: garrys_list
   source_url: "https://sfplanning.org/reports/housing-crisis-comprehensive-study.pdf"
   source_type: pdf_document
   title: "San Francisco Housing Crisis: Comprehensive Multi-Decade Analysis"
@@ -683,6 +712,7 @@ summarization_long_article:
 # ─────────────────────────────────────────────────────────
 
 writing_sample_text:
+  newsroom: garrys_list
   source_url: "garrylist://writing-sample/test-text-sample-001"
   source_type: writing_sample
   title: "Pasted text sample"
@@ -692,6 +722,7 @@ writing_sample_text:
   metadata: <%= { "voice_analysis" => { "sentence_patterns" => "Short declarative punches", "vocabulary_register" => "Conversational, direct", "emotional_tone" => "Urgent, passionate", "overall_energy" => "High-momentum operator voice" } }.to_json %>
 
 writing_sample_url:
+  newsroom: garrys_list
   source_url: "https://example.com/garry-blog-post"
   source_type: writing_sample
   title: "URL: example.com"
@@ -701,6 +732,7 @@ writing_sample_url:
   metadata: <%= { "voice_analysis" => { "sentence_patterns" => "Mixed short and long runs", "vocabulary_register" => "Direct, grounded in specifics", "emotional_tone" => "Confident, data-driven", "overall_energy" => "Builder mindset with urgency" } }.to_json %>
 
 writing_sample_pending:
+  newsroom: garrys_list
   source_url: "https://example.com/pending-article"
   source_type: writing_sample
   title: "URL: example.com"
@@ -712,6 +744,7 @@ writing_sample_pending:
 # ─────────────────────────────────────────────────────────
 
 e2e_analyzed_source_1:
+  newsroom: garrys_list
   source_url: "https://blog.example.com/how-postels-law-enabled-the-internet"
   source_type: writing_sample
   title: "blog.example.com/how-postels-law-enabled-the..."
@@ -721,6 +754,7 @@ e2e_analyzed_source_1:
   metadata: <%= { "voice_analysis" => { "sentence_patterns" => "Short declarative punches", "vocabulary_register" => "Conversational, direct", "emotional_tone" => "Confident, instructive", "signature_phrases" => ["Here's the deal", "Follow the incentives"], "overall_energy" => "Direct and punchy" } }.to_json %>
 
 e2e_analyzed_source_2:
+  newsroom: garrys_list
   source_url: "https://blog.example.com/why-san-francisco-needs-builders"
   source_type: writing_sample
   title: "blog.example.com/why-san-francisco-needs-buil..."
@@ -730,6 +764,7 @@ e2e_analyzed_source_2:
   metadata: <%= { "voice_analysis" => { "sentence_patterns" => "Mixed short and long runs", "vocabulary_register" => "Direct, data-grounded", "emotional_tone" => "Urgent, evidence-based", "signature_phrases" => ["The data is clear", "Not that complicated"], "overall_energy" => "Confident and grounded" } }.to_json %>
 
 sf_mayor_race_article:
+  newsroom: garrys_list
   source_url: "https://sfstandard.com/2025/11/15/sf-mayors-race-2025-candidates"
   source_type: article
   title: "SF Mayor's Race 2025: Mark Farrell, Daniel Lurie, and Aaron Peskin Battle for City Hall"

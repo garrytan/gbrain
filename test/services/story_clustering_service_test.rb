@@ -8,7 +8,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
   test "returns zero counts with fewer than 2 published posts" do
     # Delete all published posts except one
     Post.published.offset(1).destroy_all
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 0, result[:created]
     assert_equal 0, result[:updated]
     assert_equal 0, result[:archived]
@@ -30,7 +30,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
 
     assert_equal 1, result[:created]
     assert_equal 0, result[:updated]
@@ -61,7 +61,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
 
     assert_equal 0, result[:created]
     assert_equal 1, result[:updated]
@@ -98,7 +98,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
 
     assert_equal 1, result[:archived]
     mahan.reload
@@ -119,7 +119,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    @service.compute!
+    @service.compute!(newsroom: Newsroom.default)
 
     story = Story.find_by(title: "Test Story")
     assert_includes story.channels, channels(:housing)
@@ -150,7 +150,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 2, result[:created]
 
     post1.reload
@@ -167,7 +167,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 0, result[:created]
   end
 
@@ -183,7 +183,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }]
     })
 
-    @service.compute!(revision_instructions: "Focus on housing policy")
+    @service.compute!(newsroom: Newsroom.default, revision_instructions: "Focus on housing policy")
 
     assert captured_messages
     prompt_text = captured_messages.first[:content]
@@ -211,7 +211,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    @service.compute!
+    @service.compute!(newsroom: Newsroom.default)
     story.reload
 
     assert_equal "Admin's Custom Title", story.title
@@ -236,7 +236,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    @service.compute!
+    @service.compute!(newsroom: Newsroom.default)
     story.reload
 
     assert_not_equal "archived", story.status
@@ -258,7 +258,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }]
     })
 
-    @service.compute!
+    @service.compute!(newsroom: Newsroom.default)
 
     prompt_text = captured_messages.first[:content]
     assert_includes prompt_text, "[ADMIN EDITED - preserve title and TLDR]"
@@ -288,7 +288,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    @service.compute!
+    @service.compute!(newsroom: Newsroom.default)
     story.reload
 
     assert_includes story.post_ids, post1.id
@@ -317,7 +317,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    @service.compute!
+    @service.compute!(newsroom: Newsroom.default)
     story.reload
 
     # post3 should stay (union behavior for admin-edited stories)
@@ -347,7 +347,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    @service.compute!
+    @service.compute!(newsroom: Newsroom.default)
     story.reload
 
     assert_includes story.post_ids, post1.id
@@ -372,7 +372,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }]
     })
 
-    @service.compute!
+    @service.compute!(newsroom: Newsroom.default)
 
     prompt_text = captured_messages.first[:content]
     assert_includes prompt_text, "Editor notes: Separate Mahan campaign from housing"
@@ -403,7 +403,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       { story_id: big.id, title: big.title, tldr: "T", post_ids: [post1.id, post2.id, post3.id] }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 1, result[:consolidated]
 
     small.reload
@@ -431,7 +431,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       { story_id: s2.id, title: s2.title, tldr: "T", post_ids: [post3.id, post5.id, post1.id] }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 0, result[:consolidated]
   end
 
@@ -454,7 +454,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       { story_id: s2.id, title: s2.title, tldr: "T", post_ids: [post1.id, post2.id, post3.id] }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 0, result[:consolidated]
 
     s1.reload
@@ -481,7 +481,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       { story_id: big.id, title: big.title, tldr: "T", post_ids: [post1.id, post2.id, post3.id] }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 1, result[:consolidated]
 
     expired.reload
@@ -506,7 +506,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       { story_id: older.id, title: older.title, tldr: "T", post_ids: [post1.id, post2.id, post3.id] }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 1, result[:consolidated]
 
     older.reload
@@ -534,7 +534,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       { story_id: big.id, title: big.title, tldr: "T", post_ids: [post1.id, post2.id, post3.id] }
     ])
 
-    @service.compute!
+    @service.compute!(newsroom: Newsroom.default)
 
     # Big story's post1 gets commentary from small (since big had none)
     big.reload
@@ -559,7 +559,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       { story_id: nil, title: "Duplicate Title", tldr: "Dup TLDR", post_ids: [post1.id, post2.id, post3.id, post4.id] }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     # Should merge into wealth_tax instead of creating new
     assert_equal 0, result[:created]
     assert_equal 2, result[:updated]  # wealth_tax updated twice (once by ID, once by overlap)
@@ -586,7 +586,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       { story_id: nil, title: "New Story", tldr: "New TLDR", post_ids: [post3.id, post4.id, post5.id] }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 1, result[:created]
 
     new_story = Story.find_by(title: "New Story")
@@ -616,7 +616,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    @service.compute!
+    @service.compute!(newsroom: Newsroom.default)
     story.reload
 
     # After 14 days, admin_edited_at? returns false so LLM can overwrite
@@ -631,7 +631,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
   test "handles nil tool response gracefully" do
     AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "no tool", tool_use: nil })
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 0, result[:created]
     assert_equal 0, result[:updated]
     assert_equal 0, result[:archived]
@@ -657,7 +657,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 0, result[:created]
     assert_equal 1, result[:on_deck]
 
@@ -681,7 +681,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 0, result[:created]
     assert_equal 1, result[:on_deck]
 
@@ -707,7 +707,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       { story_id: nil, title: "New Big Story", tldr: "T", post_ids: [post3.id, post4.id, post5.id] }
     ])
 
-    @service.compute!
+    @service.compute!(newsroom: Newsroom.default)
     on_deck_story.reload
 
     # On_deck story should NOT be archived (Decision 2B)
@@ -729,7 +729,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       { story_id: on_deck_story.id, title: "Promoted Story", tldr: "Now has 3 posts.", post_ids: [post1.id, post2.id, post3.id] }
     ])
 
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     on_deck_story.reload
 
     assert_equal "published", on_deck_story.status
@@ -748,7 +748,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
     ])
 
     # Should log a warning but still create the story
-    result = @service.compute!
+    result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 1, result[:created]
 
     story = Story.find_by(title: "Oversized Story")

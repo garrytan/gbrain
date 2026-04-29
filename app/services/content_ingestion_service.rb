@@ -117,9 +117,17 @@ class ContentIngestionService
     results
   end
 
-  # Create source from URL and ingest
-  def self.ingest_url(url, source_type:, title: nil, author: nil)
-    source = ContentSource.find_or_initialize_by(source_url: url)
+  # Create source from URL and ingest. newsroom: required — the (source_url,
+  # newsroom_id) composite key means picking the wrong newsroom silently
+  # creates a duplicate row in the wrong newsroom's space. Falls back to
+  # Current.newsroom for HTTP callers that already have outlet routing live.
+  def self.ingest_url(url, source_type:, title: nil, author: nil, newsroom: nil)
+    effective_newsroom = newsroom || Current.newsroom
+    raise ArgumentError, "ContentIngestionService.ingest_url requires newsroom: (kwarg or Current.newsroom)" if effective_newsroom.nil?
+    source = ContentSource.find_or_initialize_by(
+      source_url: ContentSource.canonicalize_url(url),
+      newsroom_id: effective_newsroom.id
+    )
     source.source_type = source_type
     source.title = title if title
     source.author = author if author

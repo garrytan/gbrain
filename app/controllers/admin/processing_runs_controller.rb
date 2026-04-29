@@ -1,4 +1,13 @@
 class Admin::ProcessingRunsController < Admin::BaseController
+  # GL-scoped during the per-newsroom transition. Pipeline state surfaced here
+  # comes from XPostIngestion's GL row; per-newsroom UI is V2 work.
+  #
+  # No permit declaration on purpose — Authorizable's default-deny treats this
+  # as super-admin-only. The retry / retry_all_failed actions hardcode
+  # `newsroom = Newsroom.default` and would otherwise let an RA newsroom admin
+  # mutate GL pipeline state from the RA hostname. Only super-admins
+  # (current_user.admin?) operate these views.
+
   def index
     runs = ProcessingRun.includes(:user, :post, :content_bundle, x_post: :post)
                         .order(started_at: :desc)
@@ -68,7 +77,13 @@ class Admin::ProcessingRunsController < Admin::BaseController
     when "ProcessJob"
       if run.x_post
         xpost = run.x_post
-        bundle = xpost.content_bundle
+        # Admin is GL-scoped during the per-newsroom transition. Pipeline state
+        # lives on XPostIngestion, one row per (xpost, newsroom). The legacy
+        # XPost.processing_step / content_bundle_id columns are no longer
+        # written by ProcessJob — we operate on the GL ingestion row directly.
+        newsroom = Newsroom.default
+        ingestion = xpost.ingestions.find_or_create_by!(newsroom: newsroom)
+        bundle = ingestion.content_bundle
         reset_details = []
 
         # Reset failed ContentMedia so they can be re-processed
@@ -105,20 +120,22 @@ class Admin::ProcessingRunsController < Admin::BaseController
           bundle.update!(completeness_status: :completeness_pending) unless bundle.completeness_completeness_pending?
         end
 
-        # Reset XPost processing step to re-run from parallel I/O
-        # This handles any step that failed after ingestion
-        if xpost.processing_step.in?(%w[parallel_io checking_completeness bundle_ready evaluating worthy generating complete failed])
-          xpost.update!(
+        # Reset processing step to re-run from parallel I/O. Handles any step
+        # that failed after ingestion. The legacy XPost columns are dead;
+        # XPostIngestion is the canonical state.
+        if ingestion.processing_step.in?(%w[parallel_io checking_completeness bundle_ready evaluating worthy generating complete failed])
+          ingestion.update!(
             processing_step: :parallel_io,
             processing_error: nil,
             degraded_reason: nil,
             degraded_details: nil
           )
-          reset_details << "XPost reset to parallel_io"
+          reset_details << "ingestion reset to parallel_io"
         end
 
-        concurrency_key = xpost.conversation_id || xpost.tweet_id
-        ProcessJob.perform_later(xpost.id, concurrency_key, { verbose: true })
+        # Concurrency key is per-newsroom (matches XIngestionJob fan-out).
+        concurrency_key = "#{newsroom.id}:#{xpost.conversation_id || xpost.tweet_id}"
+        ProcessJob.perform_later(xpost.id, concurrency_key, { verbose: true, newsroom_id: newsroom.id })
 
         notice = "Re-queued ProcessJob for XPost ##{xpost.id}"
         notice += " (#{reset_details.join(', ')})" if reset_details.any?
@@ -159,7 +176,10 @@ class Admin::ProcessingRunsController < Admin::BaseController
       when "ProcessJob"
         next unless run.x_post
         xpost = run.x_post
-        bundle = xpost.content_bundle
+        # Admin GL-only: operate on the GL ingestion row (see #retry).
+        newsroom = Newsroom.default
+        ingestion = xpost.ingestions.find_or_create_by!(newsroom: newsroom)
+        bundle = ingestion.content_bundle
 
         if bundle
           all_source_ids = [bundle.root_content_source_id] + bundle.content_sources.pluck(:id)
@@ -174,12 +194,12 @@ class Admin::ProcessingRunsController < Admin::BaseController
           bundle.update!(completeness_status: :completeness_pending) unless bundle.completeness_completeness_pending?
         end
 
-        if xpost.processing_step.in?(%w[parallel_io checking_completeness bundle_ready evaluating worthy generating complete failed])
-          xpost.update!(processing_step: :parallel_io, processing_error: nil, degraded_reason: nil, degraded_details: nil)
+        if ingestion.processing_step.in?(%w[parallel_io checking_completeness bundle_ready evaluating worthy generating complete failed])
+          ingestion.update!(processing_step: :parallel_io, processing_error: nil, degraded_reason: nil, degraded_details: nil)
         end
 
-        concurrency_key = xpost.conversation_id || xpost.tweet_id
-        ProcessJob.perform_later(xpost.id, concurrency_key, { verbose: true })
+        concurrency_key = "#{newsroom.id}:#{xpost.conversation_id || xpost.tweet_id}"
+        ProcessJob.perform_later(xpost.id, concurrency_key, { verbose: true, newsroom_id: newsroom.id })
         count += 1
 
       when "PostReingestJob"

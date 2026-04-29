@@ -1445,4 +1445,34 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
     service = PostGenerationService.new(bundle)
     assert_equal "Kane Sutter", service.send(:derive_byline_override)
   end
+
+  # ─────────────────────────────────────────────────────────────────────────────
+  # Per-newsroom routing (Code E)
+  # ─────────────────────────────────────────────────────────────────────────────
+
+  test "uses bundle.newsroom when initializer passes no newsroom" do
+    ra = Newsroom.find_by!(slug: "root-access")
+
+    root_source = ContentSource.create!(
+      newsroom: ra,
+      source_url: "https://x.com/ra-route/status/#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      published_at: Time.current
+    )
+    bundle = ContentBundle.create!(
+      newsroom: ra,
+      root_content_source: root_source,
+      bundle_type: :single
+    )
+
+    service = PostGenerationService.new(bundle)
+    assert_equal ra, service.instance_variable_get(:@newsroom)
+  end
+
+  # NB: a "raises when newsroom is missing" test used to live here. Schema C
+  # makes content_bundles.newsroom_id NOT NULL at the DB level, so the
+  # scenario is unreachable from production *and* from the test (the
+  # update_column trick now hits a NotNullViolation before PostGenerationService
+  # even sees the bundle). The hard schema constraint is a stronger guarantee
+  # than the runtime ArgumentError, so the test was retired.
 end

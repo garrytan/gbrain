@@ -121,6 +121,7 @@ module PostWriterTools
       media_records = ActiveRecord::Base.transaction do
         concepts.map do |concept|
           source = ContentSource.create!(
+            newsroom: post.newsroom,
             source_type: :ai_generated_image,
             source_url: "ai-image://#{SecureRandom.uuid}",
             title: "AI generated: #{post.title.to_s.truncate(80)}",
@@ -235,12 +236,14 @@ module PostWriterTools
 
     def create_bundle
       placeholder_source = ContentSource.create!(
+        newsroom: post.newsroom,
         source_type: :uploaded_image,
         source_url: "upload://workshop-#{post.id}-#{SecureRandom.uuid}",
         title: post.title.presence || "Image workshop bundle",
         crawl_status: :crawl_complete
       )
       bundle = ContentBundle.create!(
+        newsroom: post.newsroom,
         root_content_source: placeholder_source,
         bundle_type: :single,
         completeness_status: :bundle_complete,

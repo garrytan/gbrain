@@ -255,8 +255,19 @@ Rails.application.routes.draw do
       # Sources (X accounts)
       resource :sources, only: :show, controller: "sources" do
         resources :x, only: [:index, :show, :new, :create, :destroy], controller: "sources/x" do
-          member do
-            get :posts
+          # Posts from this X account that landed in this newsroom.
+          # Sync is a real resource on the posts collection — GET shows status
+          # (last run, in-flight jobs, recent ingestions), POST kicks off a
+          # new ingestion scoped to this newsroom.
+          resources :posts, only: :index, controller: "sources/x/posts" do
+            collection do
+              resource :sync, only: [:show, :create], controller: "sources/x/syncs" do
+                # Per-row retry for stuck/failed ingestions surfaced on the
+                # status page. Scoped under :sync so the URL reads as
+                # "create a retry on this sync."
+                post "retries/:ingestion_id", action: :retry, as: :retry
+              end
+            end
           end
         end
       end

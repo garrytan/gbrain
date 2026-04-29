@@ -53,8 +53,9 @@ class PublicationSyncJob < ApplicationJob
       log.call "  Step 1: Discovered #{all_urls.count} URLs (#{discover_ms}ms)"
 
       # Step 2: Filter to only NEW URLs (saves credits!)
+      # Publications are GL-scoped (Bay Area civic news outlets); pin dedup to GL.
       @current_step = "filter"
-      new_urls = FirecrawlService.filter_new_urls(all_urls)
+      new_urls = FirecrawlService.filter_new_urls(all_urls, newsroom: Newsroom.default)
       skipped_count = all_urls.count - new_urls.count
 
       log.call "  Step 2: #{new_urls.count} new, #{skipped_count} already exist"
@@ -194,8 +195,12 @@ class PublicationSyncJob < ApplicationJob
       end
 
       # Create content source with markdown from Firecrawl
-      # Use find_or_create pattern for idempotent re-ingest
-      source = ContentSource.includes(:article_analysis).find_by(source_url: url)
+      # Use find_or_create pattern for idempotent re-ingest.
+      # Publications are GL-scoped; the dedup query and create both pin to GL.
+      newsroom = Newsroom.default
+      source = ContentSource
+        .includes(:article_analysis)
+        .find_by(source_url: ContentSource.canonicalize_url(url), newsroom_id: newsroom.id)
       if source
         # Update existing source with fresh content
         source.update!(
@@ -211,6 +216,7 @@ class PublicationSyncJob < ApplicationJob
       else
         begin
           source = ContentSource.create!(
+            newsroom: newsroom,
             publication: publication,
             organization: publication.organization,
             source_url: url,
@@ -224,7 +230,10 @@ class PublicationSyncJob < ApplicationJob
           )
         rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique
           # Race condition - another worker created it, find and use existing
-          source = ContentSource.find_by!(source_url: url)
+          source = ContentSource.find_by!(
+            source_url: ContentSource.canonicalize_url(url),
+            newsroom_id: newsroom.id
+          )
         end
       end
 

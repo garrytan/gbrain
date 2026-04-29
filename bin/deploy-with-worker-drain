@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Wraps any deploy command with worker drain/restore so heavy migrations
+# (CREATE INDEX CONCURRENTLY, validate_foreign_key, batched backfills) don't
+# get blocked by idle PG snapshots held by SolidQueue worker pools.
+#
+# Web stays up the whole time. Workers drain via SIGTERM, deploy runs,
+# workers restart on success or failure (trap-based).
+#
+# Usage:
+#   bin/deploy-with-worker-drain staging
+#   bin/deploy-with-worker-drain prod
+#   bin/deploy-with-worker-drain --app garryslist-staging
+#   bin/deploy-with-worker-drain --app garryslist-staging -- fly deploy --strategy=immediate
+#
+# Env shorthand:
+#   staging → garryslist-staging (runs bin/deploy-staging)
+#   prod    → garryslist         (runs bin/deploy-prod)
+#
+# Requires: fly CLI authenticated, jq.
+
+set -euo pipefail
+
+usage() {
+  sed -n '2,18p' "$0" | sed -e 's/^# //' -e 's/^#$//'
+  exit "${1:-2}"
+}
+
+APP=""
+DEPLOY_CMD=()
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --app)
+      [ -n "${2:-}" ] || { echo "ERROR: --app requires a value" >&2; exit 2; }
+      APP="$2"
+      shift 2
+      ;;
+    --app=*)
+      APP="${1#--app=}"
+      shift
+      ;;
+    -h|--help)
+      usage 0
+      ;;
+    --)
+      shift
+      DEPLOY_CMD=("$@")
+      break
+      ;;
+    staging|prod|production|garryslist|garryslist-staging)
+      # First positional = env shorthand or app name
+      case "$1" in
+        staging) APP="garryslist-staging" ;;
+        prod|production) APP="garryslist" ;;
+        *) APP="$1" ;;
+      esac
+      shift
+      DEPLOY_CMD=("$@")
+      break
+      ;;
+    *)
+      echo "ERROR: unknown argument '$1'" >&2
+      usage 2
+      ;;
+  esac
+done
+
+if [ -z "$APP" ]; then
+  echo "ERROR: must specify env (staging|prod) or --app <fly-app>" >&2
+  usage 2
+fi
+
+if [ ${#DEPLOY_CMD[@]} -eq 0 ]; then
+  case "$APP" in
+    garryslist-staging) DEPLOY_CMD=("bin/deploy-staging") ;;
+    garryslist) DEPLOY_CMD=("bin/deploy-prod") ;;
+    *) echo "ERROR: no default deploy command for app '$APP' — pass one after --" >&2; exit 2 ;;
+  esac
+fi
+
+echo "==> App: $APP"
+echo "==> Deploy command: ${DEPLOY_CMD[*]}"
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "ERROR: jq is required. brew install jq" >&2
+  exit 2
+fi
+
+echo "==> Snapshotting worker state"
+WORKER_IDS=$(fly machine list --app "$APP" --json | jq -r '.[] | select(.config.metadata.fly_process_group == "worker" and .state == "started") | .id')
+
+if [ -z "$WORKER_IDS" ]; then
+  echo "==> No started workers found — running deploy directly"
+  exec "${DEPLOY_CMD[@]}"
+fi
+
+WORKER_COUNT=$(echo "$WORKER_IDS" | wc -l | tr -d ' ')
+echo "==> Workers to drain ($WORKER_COUNT): $(echo $WORKER_IDS | tr '\n' ' ')"
+
+STATE_FILE="/tmp/deploy-${APP}-$(date +%s).state"
+echo "$WORKER_IDS" > "$STATE_FILE"
+echo "==> State file: $STATE_FILE"
+echo "    (recovery: cat \$STATE_FILE | xargs -I {} fly machine start {} --app $APP)"
+
+restored=false
+restore() {
+  if [ "$restored" = true ]; then return; fi
+  restored=true
+  echo ""
+  echo "==> Restoring workers"
+  local failed=""
+  for id in $WORKER_IDS; do
+    if fly machine start "$id" --app "$APP" 2>&1; then
+      echo "    started $id"
+    else
+      failed="$failed $id"
+    fi
+  done
+  if [ -n "$failed" ]; then
+    echo "WARN: failed to start:$failed"
+    echo "WARN: start manually: fly machine start <id> --app $APP"
+    echo "WARN: state file kept at $STATE_FILE"
+  else
+    rm -f "$STATE_FILE"
+    echo "==> All workers restored, state file cleaned up"
+  fi
+}
+trap restore EXIT INT TERM
+
+# Paranoid double-check: re-fetch the full machine list and verify each
+# target ID is still classified as a worker. Refuses to stop anything that
+# isn't. If this ever fires, something is very wrong — fail loud, do nothing.
+echo "==> Verifying worker classification (paranoid re-check)"
+ALL_MACHINES_JSON=$(fly machine list --app "$APP" --json)
+for id in $WORKER_IDS; do
+  pg=$(echo "$ALL_MACHINES_JSON" | jq -r --arg id "$id" '.[] | select(.id == $id) | .config.metadata.fly_process_group // "unknown"')
+  if [ "$pg" != "worker" ]; then
+    echo "ABORT: machine $id has process_group='$pg', NOT 'worker'. Refusing to stop." >&2
+    echo "       This should never happen. Inspect manually before retrying." >&2
+    exit 3
+  fi
+done
+
+echo "==> Stopping workers (SIGTERM, allows in-flight job drain)"
+for id in $WORKER_IDS; do
+  echo "    stopping worker $id"
+  fly machine stop "$id" --app "$APP" --signal SIGTERM
+done
+
+DRAIN_SECS="${DRAIN_SECS:-20}"
+echo "==> Waiting ${DRAIN_SECS}s for jobs + connections to drain"
+sleep "$DRAIN_SECS"
+
+echo "==> Running: ${DEPLOY_CMD[*]}"
+echo ""
+"${DEPLOY_CMD[@]}"
+echo ""
+echo "==> Deploy succeeded"
+# trap restores workers

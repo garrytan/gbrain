@@ -60,6 +60,11 @@ class ProcessingRun < ApplicationRecord
   # the source of mystery 202-second timeouts.
   before_save :log_timeout_transition, if: -> { status_changed? && status == "timeout" }
 
+  # Live-update the per-newsroom Sync status pages when an XIngestionJob
+  # run is created or transitions. Each subscribing newsroom's page (Recent
+  # ingestion runs panel + queue depth) morphs without a manual refresh.
+  after_save_commit :broadcast_sync_refresh, if: :sync_broadcastable?
+
   scope :recent, ->(since = 24.hours.ago) { where("started_at > ?", since).order(started_at: :desc) }
   scope :running, -> { where(status: "running") }
   scope :failed, -> { where(status: "failed") }
@@ -314,5 +319,18 @@ class ProcessingRun < ApplicationRecord
       level: :info, extra: { run_id: id, elapsed_seconds: elapsed,
         final_step: final_step, degraded_reason: degraded_reason,
         caller_trace: caller.first(10) }) if defined?(Sentry)
+  end
+
+  def sync_broadcastable?
+    job_type == "XIngestionJob" && metadata.present? && metadata["x_account_id"].present?
+  end
+
+  def broadcast_sync_refresh
+    account_id = metadata["x_account_id"]
+    NewsroomXAccount.where(x_account_id: account_id).find_each do |join|
+      Turbo::StreamsChannel.broadcast_refresh_later_to([join, :sync])
+    end
+  rescue => e
+    Rails.logger.warn "[ProcessingRun##{id}] sync broadcast failed: #{e.class}: #{e.message}"
   end
 end

@@ -156,7 +156,10 @@ class ApplicantChannelAssigner
       confidence = assignment[:confidence] || assignment["confidence"]
       reasoning = assignment[:reasoning] || assignment["reasoning"]
 
-      channel = Channel.find_for_issue(channel_name)
+      # Membership applications are GL-only by product domain. Pin channel
+      # resolution to Newsroom.default so RA-named channels aren't accidentally
+      # picked up if the applicant flow ever expands.
+      channel = Channel.find_for_issue(channel_name, newsroom: Newsroom.default)
       next unless channel
       next if channel.ignored?
 

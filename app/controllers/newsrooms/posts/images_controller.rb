@@ -15,6 +15,7 @@ module Newsrooms
         bundle = @post.content_bundle || create_bundle_for_post(@post)
 
         source = ContentSource.create!(
+          newsroom: @post.newsroom,
           source_type: :ai_generated_image,
           source_url: "ai-image://#{SecureRandom.uuid}",
           title: "AI generated: #{@post.title.to_s.truncate(80)}",

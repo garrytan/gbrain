@@ -11,7 +11,7 @@ class PostPromptBuilder
 
   attr_reader :source_index
 
-  def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil, fact_check_corrections: nil, research_briefing: nil, revise_context: nil)
+  def initialize(bundle, research: nil, outline: nil, user_prompt: nil, associated_bundles: [], processing_run: nil, fact_check_corrections: nil, research_briefing: nil, revise_context: nil, newsroom: nil)
     @bundle = bundle
     @research = research || {}
     @outline = outline
@@ -21,11 +21,25 @@ class PostPromptBuilder
     @fact_check_corrections = fact_check_corrections
     @research_briefing = research_briefing
     @revise_context = revise_context  # Prior draft context for revise tier
+    # bundle.newsroom is NOT NULL post-Schema C — drop the legacy
+    # Newsroom.default fallback that would silently misroute prompts.
+    @newsroom = newsroom || bundle.newsroom
     @source_stats = nil
     @excluded_raw_content_ids = Set.new  # Sources whose raw_content was removed for budget
     @source_index = []  # Populated by format_linked_articles_json as side effect
     @source_index_urls = Set.new  # Dedup by normalized URL across all source types
     @normalized_url_to_id = {}  # Built by format_linked_articles_json for O(1) source_id_for_url lookups
+  end
+
+  # Editorial guidance, parameterized by newsroom. Pulled from
+  # newsrooms.editorial_focus JSONB (Schema E) so the prompt reflects each
+  # newsroom's audience + tone instead of GL-hardcoded copy.
+  def editorial_focus
+    @editorial_focus ||= (@newsroom.editorial_focus || {})
+  end
+
+  def outlet
+    @outlet ||= @newsroom.outlet
   end
 
   # Get all bundles (primary + associated)
@@ -110,7 +124,9 @@ class PostPromptBuilder
   #
   def build_full_prompt
     <<~PROMPT
-      Generate a blog post from this political content for Garry's List, a civic engagement platform for the Bay Area.
+      Generate a blog post from this content for #{outlet.site_name}#{outlet_tagline_clause}.
+
+      #{newsroom_audience_clause}
 
       ## Source Content
 
@@ -158,7 +174,7 @@ class PostPromptBuilder
 
       1. **Title**: Provocative, attention-grabbing. 5-10 words ideal, 12 words HARD MAX. Think tabloid energy but smart.
          Headlines should contain a specific number or proper noun. Create conflict. Be clickable
-         outside your audience (someone who doesn't follow Bay Area politics should still want to read it).
+         outside your audience (someone who doesn't follow #{audience_short_name} should still want to read it).
          - BAD: "SF Supervisors Consider New Tax Policy" (boring, no conflict)
          - GOOD: "Backstabbing Supes Break Promise to SF Businesses" (names the betrayal)
          - BAD: "Why Housing Matters" (generic, no specifics)
@@ -499,7 +515,7 @@ class PostPromptBuilder
       **For article-based posts: USE 2-3 HEADERS (## Header) to organize by theme**
       Add context and depth FROM THE ARTICLES (with citations).
       Name names — but in Act 2-3, after evidence establishes the problem.
-      Explain why this matters to regular Bay Area residents.
+      Explain why this matters to #{audience_long_name}.
 
       ### Featured Image (REQUIRED)
 
@@ -1148,7 +1164,11 @@ class PostPromptBuilder
     quoted_id = refs.find { |r| r["type"] == "quoted" }&.dig("id")
     return tweet unless quoted_id
 
-    quoted_cs = ContentSource.where("metadata->>'tweet_id' = ?", quoted_id).first
+    # Newsroom-scoped: same tweet ingested by GL and RA has two ContentSource
+    # rows post-PR-942. Without the newsroom filter we'd grab whichever Postgres
+    # returns first, mixing the other newsroom's metadata (affinity, worthiness)
+    # into this prompt.
+    quoted_cs = ContentSource.where("metadata->>'tweet_id' = ?", quoted_id).where(newsroom_id: @newsroom.id).first
     quoted_cs || tweet
   end
 
@@ -1896,11 +1916,64 @@ class PostPromptBuilder
     voice
   end
 
+  # Voice resolution chain for the bundle being prompted:
+  #   1. Per-post author override (set on regenerate / manual edit)
+  #   2. Newsroom default_author (per-newsroom voice owner; nil for RA on V1)
+  #   3. User.garry_tan (final fallback so voice_dna lookup never gets nil)
+  #
+  # The Garry fallback is intentional for V1 of per-newsroom generation: RA's
+  # default_author is intentionally nil until RA's editorial author is wired up
+  # (see plan, "Voice fallback for RA"). The rest of PostPromptBuilder is
+  # structurally Garry-coded (voice_mandate_section, sounds_like_garry, etc.) —
+  # full author parameterization is V2 work and is gated on RA actually being
+  # subscribed to any X account. Until then, RA falls through to Garry voice
+  # by design.
   def resolve_author
-    @bundle.post&.author
+    @bundle.post&.author || @newsroom.default_author || User.garry_tan
   end
 
   def resolve_post
     @bundle.post
+  end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Newsroom-aware prompt fragments (Code F).
+  # ─────────────────────────────────────────────────────────────────────────
+
+  def outlet_tagline_clause
+    tagline = outlet.respond_to?(:tagline) ? outlet.tagline : nil
+    tagline.present? ? ", #{tagline}" : ""
+  end
+
+  # Audience description sentence pulled from editorial_focus. Falls back to
+  # a generic line so prompts stay coherent for newsrooms without a focus
+  # configured yet.
+  def newsroom_audience_clause
+    audience = editorial_focus["audience_description"]
+    return "" if audience.blank?
+
+    parts = ["Audience: #{audience}."]
+    if (include_topics = editorial_focus["include_topics"]).is_a?(Array) && include_topics.any?
+      parts << "In-scope topics: #{include_topics.join('; ')}."
+    end
+    if (exclude_topics = editorial_focus["exclude_topics"]).is_a?(Array) && exclude_topics.any?
+      parts << "Out-of-scope: #{exclude_topics.join('; ')}."
+    end
+    if (tone = editorial_focus["tone_notes"]).present?
+      parts << "Tone: #{tone}."
+    end
+    parts.join(" ")
+  end
+
+  # Short label used in the title-clickability instruction.
+  def audience_short_name
+    editorial_focus["audience_short_name"].presence ||
+      editorial_focus["audience_description"].to_s.split(/[;,]/).first.presence ||
+      "this beat"
+  end
+
+  # Long-form audience label used in the body-instruction "why this matters" line.
+  def audience_long_name
+    editorial_focus["audience_description"].presence || "your readers"
   end
 end

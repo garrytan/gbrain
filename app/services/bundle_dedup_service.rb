@@ -160,8 +160,12 @@ class BundleDedupService
     source_ids = @bundle.content_bundle_items.pluck(:content_source_id)
     return [] if source_ids.empty?
 
+    # Newsroom isolation: never propose a candidate from a sibling newsroom.
+    # GL and RA each run their own dedup; same news event in both newsrooms
+    # is intentionally two separate Posts.
     scope = ContentBundle
       .not_merged
+      .where(newsroom_id: @bundle.newsroom_id)
       .joins(:content_bundle_items)
       .where(content_bundle_items: { content_source_id: source_ids })
       .where.not(id: @bundle.id)
@@ -184,10 +188,13 @@ class BundleDedupService
   def find_by_embedding_similarity
     return [] unless @bundle.embedding.present?
 
-    # nearest_neighbors doesn't compose well with joins, so filter by author after
+    # nearest_neighbors doesn't compose well with joins, so filter by author after.
+    # Newsroom isolation: cosine search is also newsroom-scoped — RA and GL
+    # bundles have completely independent embedding spaces from a merge POV.
     results = ContentBundle
       .not_merged
       .with_embedding
+      .where(newsroom_id: @bundle.newsroom_id)
       .where.not(id: @bundle.id)
       .where("content_bundles.created_at > ?", @time_range.ago)
       .nearest_neighbors(:embedding, @bundle.embedding, distance: "cosine")
@@ -376,7 +383,10 @@ class BundleDedupService
     return Set.new if source_ids.empty?
 
     common_threshold = config[:common_source_threshold] || 3
+    # Same-newsroom commonality: a source that's "common" in GL has no bearing
+    # on RA's dedup decisions (separate row spaces, separate corpora).
     author_bundle_scope = ContentBundle.not_merged
+      .where(newsroom_id: @bundle.newsroom_id)
       .where("content_bundles.created_at > ?", @time_range.ago)
       .where.not(id: @bundle.id)
     author_bundle_scope = scope_by_pipeline_owner(author_bundle_scope)

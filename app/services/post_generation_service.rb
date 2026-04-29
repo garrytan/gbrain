@@ -3,7 +3,7 @@ class PostGenerationService
 
   def initialize(content_bundle, llm: nil, processing_run: nil, thinking_mode: :standard, newsroom: nil)
     @bundle = content_bundle
-    @newsroom = newsroom || Current.newsroom || derive_newsroom_from_bundle(content_bundle)
+    @newsroom = newsroom || derive_newsroom_from_bundle(content_bundle)
     @thinking_mode = thinking_mode
     model = thinking_mode == :max_thinking ? AnthropicAdapter::MODEL_OPUS : AnthropicAdapter::MODEL_SONNET
     @llm = llm || LlmClient.new(adapter: AnthropicAdapter.new(model: model))
@@ -56,29 +56,32 @@ class PostGenerationService
       # Run the 2-phase pipeline
       result = run_generation_pipeline
 
-      # Update post with generated content
-      post.update!(
-        title: result[:structured][:title],
-        subtitle: result[:structured][:subtitle],
-        structured_content: build_structured_content(result[:structured], outline: result[:outline]),
-        research_context: build_research_context(result[:research]),
-        outline: build_outline_data(result[:outline], research: result[:research]),
-        research_briefing: result[:research_briefing],
-        generation_prompt: result[:generation_prompt],
-        generation_response: result[:raw_response],
-        generation_status: :generated,
-        generated_at: Time.current,
-        async_job_type: nil,
-        async_job_started_at: nil
-      )
+      # Persist generated content + featured image + caption in one save under
+      # stale-tolerant retry. Concurrent paths (StaleRunCleanupService,
+      # PostReingestJob, admin edits) can bump lock_version while we're in
+      # the LLM phases above, so split-update! sequences race; one save with
+      # reload-on-stale is robust.
+      save_post_robustly!(post) do |p|
+        p.assign_attributes(
+          title: result[:structured][:title],
+          subtitle: result[:structured][:subtitle],
+          structured_content: build_structured_content(result[:structured], outline: result[:outline]),
+          research_context: build_research_context(result[:research]),
+          outline: build_outline_data(result[:outline], research: result[:research]),
+          research_briefing: result[:research_briefing],
+          generation_prompt: result[:generation_prompt],
+          generation_response: result[:raw_response],
+          generation_status: :generated,
+          generated_at: Time.current,
+          async_job_type: nil,
+          async_job_started_at: nil
+        )
 
-      # Attach featured image and caption from outline (Phase 1 decisions)
-      featured_media_id = result[:outline]&.dig(:featured_media_id)
-      attach_featured_image(post, featured_media_id)
+        featured_media_id = result[:outline]&.dig(:featured_media_id)
+        attach_featured_image(p, featured_media_id)
 
-      # Set image caption from outline
-      if result[:outline]&.dig(:featured_media_caption).present?
-        post.update!(image_caption: result[:outline][:featured_media_caption])
+        caption = result[:outline]&.dig(:featured_media_caption)
+        p.image_caption = caption if caption.present?
       end
 
       # Save channel classifications
@@ -91,8 +94,9 @@ class PostGenerationService
       AdminMailer.post_draft_ready(post).deliver_later
 
     rescue PostResearchService::ResearchFailedError => e
-      # Research phase incomplete
-      post.update!(generation_status: :failed, async_job_type: nil, async_job_started_at: nil)
+      # Research phase incomplete — robustly mark the post failed even if
+      # another path bumped lock_version while we were in research.
+      mark_post_failed_robustly!(post)
       Rails.logger.error("[PostGeneration] Research failed for bundle #{@bundle.id}: #{e.message}")
       Sentry.capture_exception(e, extra: { bundle_id: @bundle.id, post_id: post.id, phase: "research", outline_only: post.outline_only? }) if defined?(Sentry)
       raise
@@ -107,7 +111,7 @@ class PostGenerationService
         "unknown"
       end
 
-      post.update!(generation_status: :failed, async_job_type: nil, async_job_started_at: nil)
+      mark_post_failed_robustly!(post)
       Rails.logger.error("[PostGeneration] #{error_type.capitalize} error for bundle #{@bundle.id}: #{e.class} - #{e.message}")
 
       # Report non-transient errors to Sentry
@@ -174,7 +178,16 @@ class PostGenerationService
   end
 
   def derive_newsroom_from_bundle(bundle)
-    # Existing post on this bundle (regeneration case), otherwise default
-    bundle.post&.newsroom || Newsroom.default
+    # Per-newsroom independence (Schema C): bundle.newsroom is the canonical
+    # source. Regeneration callers can pass newsroom: explicitly; otherwise we
+    # require the bundle to know which newsroom owns it. The legacy
+    # Newsroom.default fallback was removed because it silently misrouted
+    # RA Posts into GL — now we fail loudly so the misroute can be caught
+    # at the call site (see CONTENT_PIPELINE.md "per-newsroom routing").
+    bundle.post&.newsroom || bundle.newsroom || raise(
+      ArgumentError,
+      "PostGenerationService cannot infer newsroom for ContentBundle##{bundle.id} " \
+      "— bundle.newsroom is nil and there's no existing post. Pass newsroom: explicitly."
+    )
   end
 end

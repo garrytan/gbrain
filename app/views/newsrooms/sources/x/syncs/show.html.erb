@@ -1,0 +1,124 @@
+<% turbo_refreshes_with method: :morph, scroll: :preserve %>
+<%= turbo_stream_from [@newsroom_x_account, :sync] %>
+
+<div class="p-4 md:p-6 max-w-3xl">
+  <div class="text-xs text-hills mb-1">
+    <%= link_to "Sources", newsrooms_sources_x_index_path(@newsroom), class: "hover:underline" %>
+    &nbsp;/&nbsp;
+    <%= link_to "@#{@x_account.username}", newsrooms_sources_x_path(@newsroom, @newsroom_x_account), class: "hover:underline" %>
+    &nbsp;/&nbsp; Sync
+  </div>
+
+  <div class="flex items-center justify-between mb-6 gap-4">
+    <div class="min-w-0">
+      <h1 class="text-2xl font-semibold font-display text-earth-dark mb-1">
+        Sync status — @<%= @x_account.username %>
+      </h1>
+      <p class="text-sm text-hills">
+        Pulls the latest tweets and runs them through <%= @newsroom.outlet.site_name %>'s pipeline. The hourly cron does this automatically across every subscribing newsroom; the button runs only for this newsroom.
+      </p>
+    </div>
+    <%= button_to "Sync now",
+        newsrooms_sources_x_sync_path(@newsroom, @newsroom_x_account),
+        method: :post,
+        class: "shrink-0 whitespace-nowrap px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90 cursor-pointer",
+        style: "background: var(--bridge);" %>
+  </div>
+
+  <table class="text-sm mb-8">
+    <tbody>
+      <tr>
+        <td class="text-hills pr-6 py-1 align-top">Last synced</td>
+        <td class="py-1"><%= @last_synced_at ? "#{time_ago_in_words(@last_synced_at)} ago (#{l(@last_synced_at, format: :short)})" : "Never" %></td>
+      </tr>
+      <tr>
+        <td class="text-hills pr-6 py-1 align-top">Queue depth (this newsroom)</td>
+        <td class="py-1"><%= pluralize(@queued_jobs, "job") %> waiting or running</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <% if @needs_attention.any? %>
+    <h2 class="text-base font-semibold text-earth-dark mb-2">
+      Needs attention
+      <span class="text-xs font-normal text-hills">(<%= @needs_attention.size %>)</span>
+    </h2>
+    <p class="text-sm text-hills mb-3">
+      These ingestions either crashed or have been running for over 2 hours without progress. Retrying re-enqueues a fresh ProcessJob for this newsroom only.
+    </p>
+    <table class="w-full text-sm mb-8">
+      <thead class="text-xs text-hills border-b border-fog">
+        <tr>
+          <th class="text-left py-1">Tweet</th>
+          <th class="text-left py-1">Step</th>
+          <th class="text-left py-1">Last attempt</th>
+          <th class="text-left py-1">Error</th>
+          <th class="text-right py-1"></th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @needs_attention.each do |ing| %>
+          <% step = ing.processing_step.to_s %>
+          <% step_class = step == "failed" ? "text-red-700" : "text-amber-700" %>
+          <tr class="border-b border-fog/50 align-top">
+            <td class="py-2">
+              <% if ing.x_post&.tweet_id %>
+                <a href="https://x.com/<%= @x_account.username %>/status/<%= ing.x_post.tweet_id %>" target="_blank" rel="noopener" class="text-bridge hover:underline">
+                  <%= ing.x_post.tweet_id.to_s.last(10) %>
+                </a>
+              <% else %>
+                —
+              <% end %>
+            </td>
+            <td class="py-2">
+              <span class="text-xs font-medium <%= step_class %>"><%= step.titleize %></span>
+            </td>
+            <td class="py-2 text-hills whitespace-nowrap">
+              <%= ing.processing_attempted_at ? "#{time_ago_in_words(ing.processing_attempted_at)} ago" : "—" %>
+            </td>
+            <td class="py-2 text-hills">
+              <%= ing.processing_error.to_s.truncate(80).presence || "—" %>
+            </td>
+            <td class="py-2 text-right">
+              <%= button_to "Retry",
+                  retry_newsrooms_sources_x_sync_path(@newsroom, @newsroom_x_account, ingestion_id: ing.id),
+                  method: :post,
+                  class: "text-xs px-2 py-1 rounded border border-fog-dark text-earth-dark hover:bg-fog-light cursor-pointer" %>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  <% else %>
+    <h2 class="text-base font-semibold text-earth-dark mb-2">Needs attention</h2>
+    <p class="text-sm text-hills mb-8">No stuck or failed ingestions. Pipeline is healthy.</p>
+  <% end %>
+
+  <h2 class="text-base font-semibold text-earth-dark mb-2">Recent ingestion runs</h2>
+  <% if @recent_runs.any? %>
+    <table class="w-full text-sm">
+      <thead class="text-xs text-hills border-b border-fog">
+        <tr>
+          <th class="text-left py-1">Started</th>
+          <th class="text-left py-1">Status</th>
+          <th class="text-left py-1">Final step</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @recent_runs.each do |run| %>
+          <tr class="border-b border-fog/50">
+            <td class="py-1.5"><%= l(run.started_at, format: :short) %></td>
+            <td class="py-1.5">
+              <span class="text-xs font-medium <%= run.status == 'complete' ? 'text-emerald-700' : run.status == 'failed' ? 'text-red-700' : 'text-hills' %>">
+                <%= run.status %>
+              </span>
+            </td>
+            <td class="py-1.5 text-hills"><%= run.final_step.presence || "—" %></td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  <% else %>
+    <p class="text-sm text-hills">No ingestion runs yet.</p>
+  <% end %>
+</div>

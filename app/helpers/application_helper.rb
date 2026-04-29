@@ -342,8 +342,8 @@ module ApplicationHelper
   def render_pdf_card(url, caption: nil)
     return "" if url.blank?
 
-    # Try to find ContentSource for this PDF
-    source = ContentSource.find_by(source_url: url)
+    # Try to find ContentSource for this PDF (scoped to Current.newsroom)
+    source = ContentSource.find_by_url(url)
     if source
       PdfCardRenderer.render(source)
     else

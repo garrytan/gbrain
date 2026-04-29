@@ -98,6 +98,7 @@ class ChatTools::NewsArticleToolTest < ActiveSupport::TestCase
 
     assert_enqueued_with(job: CaptainArticleIngestionJob, args: [{
       url: "https://www.washingtonpost.com/politics/policy-article",
+      newsroom_id: Newsroom.default.id,
       title: "Policy Article",
       author: "Reporter One",
       content: "Full article content for ingestion.",

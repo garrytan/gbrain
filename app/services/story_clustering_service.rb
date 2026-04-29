@@ -31,22 +31,28 @@ class StoryClusteringService
   #     └─ apply_on_deck_results ── Phase C (on-deck tracking)
   #          └─ Creates/updates stories with status: "on_deck"
   #
+  # newsroom: required. Stories are per-newsroom (each Story has newsroom_id NOT NULL).
+  # Without scoping, the LLM sees posts from all newsrooms and can cluster GL posts
+  # with RA posts; the resulting Story is then bound to whichever newsroom the
+  # `pick` query returns first, while its post members may belong to others.
   # Optional revision_instructions: editor guidance appended to the LLM prompt
-  def compute!(revision_instructions: nil)
-    posts = Post.published.includes(:channels).order(display_date: :desc)
+  def compute!(newsroom:, revision_instructions: nil)
+    raise ArgumentError, "newsroom: required" if newsroom.nil?
+
+    posts = Post.published.where(newsroom_id: newsroom.id).includes(:channels).order(display_date: :desc)
 
     if posts.count < 2
-      log "[StoryClusteringService].compute! - fewer than 2 posts, skipping"
+      log "[StoryClusteringService].compute!(#{newsroom.slug}) - fewer than 2 posts, skipping"
       return { created: 0, updated: 0, archived: 0, consolidated: 0, on_deck: 0 }
     end
 
     # Phase A: consolidate existing duplicates before LLM sees them
-    consolidated = consolidate_duplicates!
+    consolidated = consolidate_duplicates!(newsroom)
 
     # Reload after consolidation (some stories may have been archived)
-    existing_stories = Story.active.includes(:posts, :channels)
+    existing_stories = Story.active.where(newsroom_id: newsroom.id).includes(:posts, :channels)
 
-    log "[StoryClusteringService].compute! - #{posts.count} posts, #{existing_stories.count} existing stories (#{consolidated} consolidated)"
+    log "[StoryClusteringService].compute!(#{newsroom.slug}) - #{posts.count} posts, #{existing_stories.count} existing stories (#{consolidated} consolidated)"
 
     # Build context for LLM
     post_context = format_posts(posts)
@@ -60,7 +66,7 @@ class StoryClusteringService
     on_deck_data = result[:on_deck]
 
     # Apply clustering results (Phase B: post-clustering guard included)
-    counts = apply_results(stories_data, on_deck_data, existing_stories, posts)
+    counts = apply_results(stories_data, on_deck_data, existing_stories, posts, newsroom)
     counts.merge(consolidated: consolidated)
   end
 
@@ -123,7 +129,7 @@ class StoryClusteringService
   #        │                    │
   #       YES ──→ Preserve     YES ──→ Preserve
   # ─────────────────────────────────────────────────────────
-  def apply_results(story_data_list, on_deck_data_list, existing_stories, all_posts)
+  def apply_results(story_data_list, on_deck_data_list, existing_stories, all_posts, newsroom)
     post_lookup = all_posts.index_by(&:id)
     touched_story_ids = []
     created = 0
@@ -183,13 +189,16 @@ class StoryClusteringService
           updated += 1
           log "[StoryClusteringService].apply - merged into Story##{overlapping.id}: #{overlapping.title} (#{overlapping.post_ids.length} posts, overlap guard)"
         else
-          newsroom = Post.where(id: post_ids).pick(:newsroom_id)
+          # Defense-in-depth: scope new Story to the compute! caller's newsroom.
+          # post_ids were filtered through post_lookup which only contains posts
+          # from this newsroom, but pinning newsroom_id explicitly keeps the
+          # invariant clear.
           story = Story.create!(
             title: title,
             tldr: tldr,
             status: "published",
             generated_at: Time.current,
-            newsroom_id: newsroom
+            newsroom_id: newsroom.id
           )
           story.post_ids = post_ids
           finalize_story!(story, touched_story_ids)
@@ -201,7 +210,7 @@ class StoryClusteringService
 
     # Phase C: apply on_deck results (including auto-redirected sub-threshold stories)
     all_on_deck = (on_deck_data_list || []) + redirected_to_on_deck
-    on_deck_count = apply_on_deck_results(all_on_deck, existing_stories, post_lookup, touched_story_ids)
+    on_deck_count = apply_on_deck_results(all_on_deck, existing_stories, post_lookup, touched_story_ids, newsroom)
 
     # Archive stories that weren't in the LLM output
     # Preserve: admin-edited stories and on_deck stories (Decision 2B)
@@ -222,7 +231,7 @@ class StoryClusteringService
   end
 
   # Phase C: create/update on_deck stories from LLM on_deck array + auto-redirected
-  def apply_on_deck_results(on_deck_data_list, existing_stories, post_lookup, touched_story_ids)
+  def apply_on_deck_results(on_deck_data_list, existing_stories, post_lookup, touched_story_ids, newsroom)
     count = 0
 
     on_deck_data_list.each do |data|
@@ -242,13 +251,12 @@ class StoryClusteringService
         story.post_ids = post_ids
         finalize_story!(story, touched_story_ids)
       else
-        newsroom = Post.where(id: post_ids).pick(:newsroom_id)
         story = Story.create!(
           title: title,
           tldr: tldr,
           status: "on_deck",
           generated_at: Time.current,
-          newsroom_id: newsroom
+          newsroom_id: newsroom.id
         )
         story.post_ids = post_ids
         finalize_story!(story, touched_story_ids)
@@ -271,8 +279,8 @@ class StoryClusteringService
   # Single-pass: merges stories with >50% post overlap.
   # Bigger story absorbs smaller. Ties: lower ID wins.
   # Admin-edited stories (<14d) are never absorbed; both admin-edited = skip.
-  def consolidate_duplicates!
-    stories = Story.active.includes(:posts).order(id: :asc).to_a
+  def consolidate_duplicates!(newsroom)
+    stories = Story.active.where(newsroom_id: newsroom.id).includes(:posts).order(id: :asc).to_a
     merged_count = 0
     archived_ids = Set.new
 

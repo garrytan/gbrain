@@ -26,11 +26,19 @@ class StoryReingestJob < ApplicationJob
   end
 
   def perform_cron(revision_instructions: nil)
-    result = StoryClusteringService.new.compute!(revision_instructions: revision_instructions)
+    # Run clustering once per newsroom — Stories are per-newsroom, and the
+    # LLM should never see cross-newsroom posts in one clustering call.
+    all_touched_story_ids = []
+    Newsroom.find_each do |newsroom|
+      result = StoryClusteringService.new.compute!(
+        newsroom: newsroom,
+        revision_instructions: revision_instructions
+      )
+      all_touched_story_ids.concat(Array(result&.dig(:touched_story_ids)))
+    end
 
     # Auto-regenerate stories that have posts missing commentary
-    story_ids = Array(result&.dig(:touched_story_ids))
-    Story.where(id: story_ids).find_each do |story|
+    Story.where(id: all_touched_story_ids).find_each do |story|
       if story.story_posts.where(commentary: [nil, ""]).exists?
         StoryRegenerationJob.perform_later(story.id)
       end

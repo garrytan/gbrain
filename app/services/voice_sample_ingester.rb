@@ -44,16 +44,24 @@ class VoiceSampleIngester
     end
 
     # Create URL sources
+    # writing_sample is the per-user voice-content exception to per-newsroom
+    # scoping. The composite (source_url, newsroom_id) unique index excludes
+    # writing_samples; uniqueness is enforced by the writing_sample-only
+    # partial unique on source_url alone. We set newsroom: Newsroom.default
+    # by convention so the NOT NULL column constraint is satisfied — the
+    # value is meaningless for writing_samples.
+    default_newsroom = Newsroom.default
     urls.each do |url|
       canonical = ContentSource.canonicalize_url(url)
-      source = ContentSource.find_or_create_by!(source_url: canonical) do |s|
-        s.source_type = :writing_sample
-        uri = URI.parse(canonical) rescue nil
-        slug = uri ? "#{uri.host}#{uri.path}".truncate(80) : canonical.truncate(80)
-        s.title = slug
-        s.crawl_status = :crawl_pending
-        s.garrylist_worthy = true # Admin-curated content — always worthy for RAG
-      end
+      existing = ContentSource.find_writing_sample_by_url(canonical)
+      source = existing || ContentSource.create!(
+        source_url: canonical,
+        source_type: :writing_sample,
+        newsroom: default_newsroom,
+        title: (URI.parse(canonical) rescue nil)&.then { |u| "#{u.host}#{u.path}".truncate(80) } || canonical.truncate(80),
+        crawl_status: :crawl_pending,
+        garrylist_worthy: true # Admin-curated content — always worthy for RAG
+      )
       add_to_bundle!(source)
       sources << source
     end
@@ -134,7 +142,12 @@ class VoiceSampleIngester
   end
 
   def create_text_source(content, title)
+    # writing_sample ContentSources are user-scoped, not newsroom-scoped (the
+    # composite unique index excludes them). The newsroom_id column itself is
+    # still NOT NULL though, so we anchor them to GL by convention — same as
+    # voice_extraction bundles in #ensure_bundle!.
     ContentSource.create!(
+      newsroom: Newsroom.default,
       source_type: :writing_sample,
       source_url: "garrylist://writing-sample/#{SecureRandom.uuid}",
       raw_content: content,
@@ -148,7 +161,14 @@ class VoiceSampleIngester
   def ensure_bundle!
     return if @voice.extraction_bundle.present?
 
-    bundle = ContentBundle.create!(bundle_type: :voice_extraction)
+    # voice_extraction bundles aren't really newsroom-scoped (voices are
+    # per-user, not per-newsroom). They live under GL by convention so the
+    # NOT NULL newsroom_id constraint is satisfied. Search/RAG never reads
+    # voice_extraction bundles cross-newsroom anyway.
+    bundle = ContentBundle.create!(
+      newsroom: Newsroom.default,
+      bundle_type: :voice_extraction
+    )
     @voice.update!(extraction_bundle: bundle)
   end
 

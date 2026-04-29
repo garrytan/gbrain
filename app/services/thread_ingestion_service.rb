@@ -41,19 +41,57 @@ class ThreadIngestionService
     AppConstants.thread_ingestion[:api_delay]
   end
 
-  attr_reader :x_api_service, :verbose, :created_bundle, :processed_tweets, :processing_run
+  attr_reader :x_api_service, :verbose, :created_bundle, :processed_tweets, :processing_run, :newsroom
 
   # Use ID to avoid class reloading issues in long-running processes
   def x_account
     @x_account_id ? XAccount.find(@x_account_id) : nil
   end
 
-  def initialize(x_account, verbose: false, logger: nil, processing_run: nil)
+  # Run a block once per (x_account, active subscribed newsroom). Each
+  # invocation gets its own ThreadIngestionService instance scoped to that
+  # newsroom — every ContentSource/ContentBundle the inner block creates
+  # lands in that newsroom's row space, so GL and RA pipelines stay
+  # independent.
+  #
+  # No silent GL fallback. If the x_account has zero active subscriptions
+  # we yield nothing and emit a Sentry warning — silently routing tweets
+  # to GL would violate the "totally independent newsrooms" contract and
+  # cross-contaminate when a newsroom intentionally deactivates a feed.
+  def self.for_each_subscriber(x_account, verbose: false, logger: nil, processing_run: nil)
+    newsrooms = x_account.active_newsrooms.to_a
+    if newsrooms.empty?
+      Sentry.capture_message(
+        "ThreadIngestionService: x_account has no active newsroom subscriptions",
+        level: :warning,
+        extra: { x_account_id: x_account.id, username: x_account.username }
+      )
+      return
+    end
+    newsrooms.each do |newsroom|
+      service = new(
+        x_account,
+        verbose: verbose,
+        logger: logger,
+        processing_run: processing_run,
+        newsroom: newsroom
+      )
+      yield service, newsroom
+    end
+  end
+
+  # newsroom: required. Every ContentSource and ContentBundle this run
+  # creates is scoped to this newsroom. Per-newsroom independent ingestion
+  # means callers must explicitly thread the target newsroom — there is no
+  # silent fallback to GL.
+  def initialize(x_account, verbose: false, logger: nil, processing_run: nil, newsroom:)
+    raise ArgumentError, "ThreadIngestionService requires newsroom:" if newsroom.nil?
     @x_account_id = x_account.is_a?(XAccount) ? x_account.id : x_account
     @logger = logger
     @x_api_service = XApiService.new(logger: logger)
     @verbose = verbose
     @processing_run = processing_run
+    @newsroom = newsroom
 
     # State tracking (reset per ingestion)
     reset_state!
@@ -565,11 +603,11 @@ class ThreadIngestionService
     post = Post.find_by_slug(slug)
     return nil unless post
 
-    # Find the existing ContentSource for this post
-    # BlogPostRagService creates ContentSources with the PRIMARY slug URL
+    # Find the existing ContentSource for this post (in the post's newsroom).
+    # BlogPostRagService creates ContentSources with the PRIMARY slug URL.
     primary_slug = post.slug
     primary_url = "https://garryslist.org/posts/#{primary_slug}"
-    existing_source = ContentSource.find_by_url(primary_url)
+    existing_source = ContentSource.find_by_url(primary_url, newsroom: post.newsroom)
 
     if existing_source
       log "      [GARRYSLIST] Found existing ContentSource ##{existing_source.id} for Post ##{post.id}"
@@ -616,8 +654,8 @@ class ThreadIngestionService
         next
       end
 
-      # Check DB cache
-      existing = ContentSource.find_by_url(url)
+      # Check DB cache (newsroom-scoped)
+      existing = ContentSource.find_by_url(url, newsroom: @newsroom)
       if existing
         log "      [URL] CACHED: #{url.truncate(60)} (CS##{existing.id})"
         @processed_urls[url] = existing
@@ -629,10 +667,12 @@ class ThreadIngestionService
       # Detect type via string matching (no HTTP calls)
       source_type, extra_metadata = detect_url_type(url)
 
-      # YouTube dedup by video_id (different URL forms for same video)
+      # YouTube dedup by video_id (different URL forms for same video) — newsroom-scoped.
       if source_type == :youtube_video && extra_metadata["video_id"]
-        existing = ContentSource.where(source_type: :youtube_video)
-          .where("metadata->>'video_id' = ?", extra_metadata["video_id"]).first
+        existing = ContentSource
+          .where(source_type: :youtube_video, newsroom_id: @newsroom.id)
+          .where("metadata->>'video_id' = ?", extra_metadata["video_id"])
+          .first
         if existing
           log "      [URL] YOUTUBE DEDUP: #{url.truncate(60)} -> CS##{existing.id}"
           @processed_urls[url] = existing
@@ -669,6 +709,7 @@ class ThreadIngestionService
   def create_url_placeholder(url, source_type, extra_metadata, tweet_source)
     org = OrganizationMatcher.find_for_url(url)
     ContentSource.create!(
+      newsroom: @newsroom,
       source_url: url,
       source_type: source_type,
       organization: org,
@@ -679,7 +720,7 @@ class ThreadIngestionService
       }.merge(extra_metadata)
     )
   rescue ActiveRecord::RecordNotUnique
-    ContentSource.find_by_url(url)
+    ContentSource.find_by_url(url, newsroom: @newsroom)
   end
 
   # ═══════════════════════════════════════════════════════════════════════════
@@ -710,7 +751,7 @@ class ThreadIngestionService
     tweet_url = "https://x.com/#{author_username}/status/#{tweet_id}"
 
     # Check if already exists
-    existing = ContentSource.find_by_url(tweet_url)
+    existing = ContentSource.find_by_url(tweet_url, newsroom: @newsroom)
     if existing
       update_thread_info(existing, tweet_data, role, parent)
       return existing
@@ -731,6 +772,7 @@ class ThreadIngestionService
 
     # Create ContentSource
     tweet_source = ContentSource.create!(
+      newsroom: @newsroom,
       source_url: tweet_url,
       source_type: :tweet,
       title: tweet_data.dig("article", "title").presence || "Tweet by @#{author_username}",
@@ -787,7 +829,7 @@ class ThreadIngestionService
   rescue ActiveRecord::RecordNotUnique => e
     # Expected race condition: another job created the same ContentSource.
     # Find and return the existing record.
-    existing = ContentSource.find_by_url(tweet_url)
+    existing = ContentSource.find_by_url(tweet_url, newsroom: @newsroom)
     if existing
       log "    [ContentSource] Race: found existing #{existing.id} for tweet #{tweet_id}"
       @processed_tweets[tweet_id] = existing
@@ -810,8 +852,14 @@ class ThreadIngestionService
 
   def create_bundle(root_source, bundle_type:)
     # Check if this content source is already in ANY bundle (as root, quoted, thread_item, etc.)
-    # This prevents cross-account duplicates: if Garry already bundled Kane's tweet as a
-    # quoted item, Kane's pipeline shouldn't create a separate bundle for the same tweet.
+    # This prevents cross-account duplicates within the same newsroom: if Garry already
+    # bundled Kane's tweet as a quoted item, Kane's pipeline shouldn't create a separate
+    # bundle for the same tweet.
+    #
+    # Newsroom safety: this check is naturally newsroom-scoped because root_source.id
+    # is a per-newsroom row. The same tweet ingested by GL and RA produces TWO
+    # ContentSource rows with different ids, so each newsroom's pipeline sees only
+    # its own bundles here.
     existing_item = ContentBundleItem.find_by(content_source_id: root_source.id)
 
     if existing_item
@@ -823,6 +871,7 @@ class ThreadIngestionService
     end
 
     @created_bundle = ContentBundle.create!(
+      newsroom: @newsroom,
       root_content_source: root_source,
       bundle_type: bundle_type,
       feed_eligible: true,

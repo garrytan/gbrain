@@ -21,6 +21,7 @@ module Newsrooms
         bundle = @post.content_bundle || create_bundle_for_post(@post)
 
         source = ContentSource.create!(
+          newsroom: @post.newsroom,
           source_type: is_pdf ? :pdf_document : :uploaded_image,
           source_url: "upload://#{SecureRandom.uuid}",
           title: file.original_filename,

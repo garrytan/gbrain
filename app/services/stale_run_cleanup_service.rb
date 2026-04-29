@@ -72,6 +72,28 @@ class StaleRunCleanupService
 
   private
 
+  # Race-tolerant Post update. Cleanup fires on a 15-min cron and competes
+  # with PostGenerationService#save_post_robustly! retries on the same row;
+  # an unguarded post.update! raises StaleObjectError when generation
+  # bumped lock_version mid-cron and aborts the find_each loop. Reload +
+  # reapply on stale, retry up to 3 times. The attrs hash is the source of
+  # truth (independent of post column state), so reload-then-update is
+  # safe — no risk of computing stale values from the post itself.
+  def update_post_with_retry!(post, attrs, attempts: 3)
+    last_error = nil
+    attempts.times do
+      post.update!(attrs)
+      return true
+    rescue ActiveRecord::StaleObjectError => e
+      last_error = e
+      Rails.logger.warn(
+        "[StaleRunCleanupService] StaleObjectError on Post##{post.id} — reloading and retrying"
+      )
+      post.reload
+    end
+    raise last_error
+  end
+
   def recover_run!(run)
     run.timeout!(final_step: "stale_cleanup")
 
@@ -84,11 +106,11 @@ class StaleRunCleanupService
                   post.structured_content["body"].present?
     reset_to = has_content ? "generated" : "failed"
 
-    post.update!(
+    update_post_with_retry!(post, {
       generation_status: reset_to,
       async_job_type: nil,
       async_job_started_at: nil
-    )
+    })
 
     post.enqueue_featured_image_generation if has_content
 
@@ -105,48 +127,56 @@ class StaleRunCleanupService
     false
   end
 
-  # Phase 2: XPosts stuck at active processing steps for > 2 hours.
-  # These fell through all safety nets — the ProcessJob either crashed (OOM, deploy)
+  # Phase 2: per-newsroom pipeline rows stuck at active processing steps for > 2 hours.
+  # These fell through all safety nets — ProcessJob either crashed (OOM, deploy)
   # or the rescue block failed (DB connection lost during error handling).
   # Resetting to "failed" feeds into retry_failed_posts! on the next cycle.
   # Also repairs orphaned posts: if ProcessJob crashed after creating the post but
-  # before updating xpost.post_id, we find the post via the bundle and re-link it.
+  # before updating ingestion.post_id, we find the post via the bundle and re-link it.
   def recover_stuck_xposts!
-    stuck = XPost.where(processing_step: XPost::STUCK_PROCESSING_STEPS)
+    stuck_steps = XPost::STUCK_PROCESSING_STEPS
+    stuck = XPostIngestion
+      .where(processing_step: stuck_steps)
       .where("processing_attempted_at < ?", STUCK_GENERATING_THRESHOLD.ago)
+      .includes(:x_post)
 
     count = 0
-    stuck.find_each do |xpost|
-      # Find the linked Post — either via direct FK or via bundle (orphan repair)
-      post = if xpost.post_id.present?
-        Post.find_by(id: xpost.post_id)
-      elsif xpost.content_bundle_id.present?
-        ContentBundle.find_by(id: xpost.content_bundle_id)&.post
+    stuck.find_each do |ingestion|
+      xpost = ingestion.x_post
+      # Find the linked Post — direct FK or via bundle (orphan repair).
+      post = if ingestion.post_id.present?
+        Post.find_by(id: ingestion.post_id)
+      elsif ingestion.content_bundle_id.present?
+        ContentBundle.find_by(id: ingestion.content_bundle_id)&.post
       end
 
-      # Merge failure mark + linkage repair into single update
-      xpost_attrs = {
+      attrs = {
         processing_step: "failed",
-        processing_error: "Stuck in #{xpost.processing_step} — auto-recovered by StaleRunCleanupService"
+        processing_error: "Stuck in #{ingestion.processing_step} — auto-recovered by StaleRunCleanupService"
       }
-      xpost_attrs[:post_id] = post.id if post && xpost.post_id != post.id
-      xpost.update!(xpost_attrs)
+      attrs[:post_id] = post.id if post && ingestion.post_id != post.id
+      ingestion.update!(attrs)
 
-      # Handle the linked post's state
+      # Handle the linked post's state.
       if post
         if Post::STUCK_GENERATION_STATUSES.include?(post.generation_status) && post.async_job_started_at.nil?
-          post.update!(generation_status: "failed", async_job_type: nil)
+          update_post_with_retry!(post, { generation_status: "failed", async_job_type: nil })
         elsif %w[generated edited].include?(post.generation_status)
           post.enqueue_featured_image_generation
         end
       end
 
       Sentry.capture_message(
-        "StaleRunCleanupService recovered stuck XPost",
+        "StaleRunCleanupService recovered stuck XPostIngestion",
         level: :warning,
-        extra: { xpost_id: xpost.id, post_id: post&.id || xpost.post_id,
-                 repaired_linkage: post.present? && xpost.post_id_previously_was.nil?,
-                 processing_attempted_at: xpost.processing_attempted_at&.iso8601 }
+        extra: {
+          xpost_id: xpost.id,
+          newsroom_id: ingestion.newsroom_id,
+          ingestion_id: ingestion.id,
+          post_id: post&.id || ingestion.post_id,
+          repaired_linkage: post.present? && ingestion.post_id_previously_was.nil?,
+          processing_attempted_at: ingestion.processing_attempted_at&.iso8601
+        }
       )
       count += 1
     end
@@ -169,7 +199,7 @@ class StaleRunCleanupService
                     post.structured_content["body"].present?
       reset_to = has_content ? "generated" : "failed"
 
-      post.update!(generation_status: reset_to, async_job_type: nil, async_job_started_at: nil)
+      update_post_with_retry!(post, { generation_status: reset_to, async_job_type: nil, async_job_started_at: nil })
 
       Sentry.capture_message(
         "StaleRunCleanupService recovered orphaned stuck post",
@@ -200,7 +230,7 @@ class StaleRunCleanupService
                     post.structured_content["body"].present?
       reset_to = has_content ? "generated" : "failed"
 
-      post.update!(generation_status: reset_to, async_job_type: nil, async_job_started_at: nil)
+      update_post_with_retry!(post, { generation_status: reset_to, async_job_type: nil, async_job_started_at: nil })
 
       Sentry.capture_message(
         "StaleRunCleanupService recovered orphaned post (nil async_job_type)",
@@ -264,11 +294,11 @@ class StaleRunCleanupService
   end
 
   def retry_post!(post)
-    post.update!(
+    update_post_with_retry!(post, {
       generation_status: "reingesting",
       async_job_type: nil,
       async_job_started_at: nil
-    )
+    })
     PostReingestJob.perform_later(post.id, thinking_mode: PostReingestJob.thinking_mode_for(post))
 
     Sentry.capture_message(

@@ -80,9 +80,9 @@ module ChatTools
 
       # Use expanded search (multi-query) when enabled, otherwise standard hybrid
       chunks = if AppConstants.rag_multi_query_enabled
-        ContentChunk.expanded_hybrid_search(query, limit: limit, source_scope: source_scope, user: user)
+        ContentChunk.expanded_hybrid_search(query, limit: limit, source_scope: source_scope, user: user, newsroom: newsroom)
       else
-        ContentChunk.hybrid_search(query, limit: limit, source_scope: source_scope, user: user)
+        ContentChunk.hybrid_search(query, limit: limit, source_scope: source_scope, user: user, newsroom: newsroom)
       end
 
       # LLM reranking when enabled
@@ -196,7 +196,7 @@ module ChatTools
       scope = scope.where(source_type: source_type) if source_type.present?
 
       if channel_name.present?
-        channel = Channel.find_for_issue(channel_name)
+        channel = Channel.find_for_issue(channel_name, newsroom: newsroom)
         if channel
           channel_source_ids = XPost.where(channel_id: channel.id)
             .where.not(content_source_id: nil)

@@ -1287,4 +1287,60 @@ class PostPromptBuilderTest < ActiveSupport::TestCase
     assert_not_includes prompt, "PRIOR DRAFT"
     assert_not_includes prompt, "REVISE MODE"
   end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Per-newsroom prompt parameterization (Code F)
+  # ─────────────────────────────────────────────────────────────────────────
+
+  test "prompt names the GL outlet by default" do
+    prompt = @builder.build
+    assert_includes prompt, "Garry's List", "GL bundles should produce GL-flavored prompts"
+  end
+
+  test "prompt names the RA outlet when bundle is in the RA newsroom" do
+    ra = Newsroom.find_by!(slug: "root-access")
+    ra_root = ContentSource.create!(
+      newsroom: ra,
+      source_url: "https://x.com/ra/status/prompt-newsroom-#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      raw_content: "RA test tweet",
+      published_at: Time.current
+    )
+    ra_bundle = ContentBundle.create!(
+      newsroom: ra,
+      root_content_source: ra_root,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    ra_bundle.content_bundle_items.create!(content_source: ra_root, role: :root, position: 0)
+
+    prompt = PostPromptBuilder.new(ra_bundle).build
+    assert_includes prompt, "Root Access", "RA prompts should name Root Access"
+    assert_not_includes prompt, "for Garry's List, a civic engagement platform for the Bay Area",
+      "RA prompts must not carry GL-hardcoded copy"
+  end
+
+  test "prompt interpolates editorial_focus audience description" do
+    ra = Newsroom.find_by!(slug: "root-access")
+    audience = ra.editorial_focus["audience_description"]
+    assert audience.present?, "RA seed must include audience_description"
+
+    ra_root = ContentSource.create!(
+      newsroom: ra,
+      source_url: "https://x.com/ra/status/audience-#{SecureRandom.hex(4)}",
+      source_type: :tweet,
+      published_at: Time.current
+    )
+    ra_bundle = ContentBundle.create!(
+      newsroom: ra,
+      root_content_source: ra_root,
+      bundle_type: :single,
+      feed_eligible: true
+    )
+    ra_bundle.content_bundle_items.create!(content_source: ra_root, role: :root, position: 0)
+
+    prompt = PostPromptBuilder.new(ra_bundle).build
+    assert_includes prompt, audience.split(/[;,]/).first.strip,
+      "RA prompts should reference the seeded audience"
+  end
 end

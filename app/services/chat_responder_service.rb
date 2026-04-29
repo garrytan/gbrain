@@ -416,13 +416,26 @@ class ChatResponderService
     end
   end
 
-  # Override ToolCallingLoop: PostWriterTools need `post:` context
+  # Override ToolCallingLoop: PostWriterTools need `post:` context, ChatTools
+  # need `newsroom:` so RAG searches stay within the active tenant.
+  # Resolution order:
+  #   1. The conversation's post context (writer chat is per-post → per-newsroom)
+  #   2. Current.newsroom (HTTP path sets this in ApplicationController)
+  #   3. Newsroom.default (job context fallback — chat is GL-only today)
   def build_tool_instance(tool_class)
     if tool_class < PostWriterTools::BaseTool
       tool_class.new(user: loop_user, post: @conversation.context, conversation: @conversation)
+    elsif tool_class < ChatTools::BaseTool
+      tool_class.new(user: loop_user, conversation: @conversation, newsroom: chat_tool_newsroom)
     else
       super
     end
+  end
+
+  def chat_tool_newsroom
+    ctx = @conversation.context
+    return ctx.newsroom if ctx.respond_to?(:newsroom) && ctx.newsroom
+    Current.newsroom || Newsroom.default
   end
 
   def loop_max_tokens

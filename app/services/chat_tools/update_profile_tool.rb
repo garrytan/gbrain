@@ -154,7 +154,9 @@ module ChatTools
     private
 
     def sync_issue_to_channel_preference(issue:, stance:, reasoning:, confidence:)
-      channel = Channel.find_for_issue(issue)
+      # Newsroom-scoped: an RA user's profile issue maps to RA channels, never
+      # to GL's identically-named channel.
+      channel = Channel.find_for_issue(issue, newsroom: newsroom)
       return unless channel&.issue?
 
       # Map stance text to preference stance
@@ -174,7 +176,7 @@ module ChatTools
     end
 
     def sync_politician_to_channel_preference(name:, stance:, reasoning:, confidence:)
-      channel = Channel.find_for_issue(name)
+      channel = Channel.find_for_issue(name, newsroom: newsroom)
       return unless channel&.politician?
 
       UserChannelPreference.upsert_preference(

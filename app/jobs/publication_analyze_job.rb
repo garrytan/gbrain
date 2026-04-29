@@ -15,8 +15,10 @@ class PublicationAnalyzeJob < ApplicationJob
         url_filter: publication.url_filter_pattern
       )
 
-      # Check how many already exist
-      existing_count = ContentSource.where(source_url: all_urls).count
+      # Check how many already exist (Publications are GL-scoped)
+      existing_count = ContentSource
+        .where(source_url: all_urls, newsroom_id: Newsroom.default.id)
+        .count
       new_count = all_urls.count - existing_count
 
       publication.update!(

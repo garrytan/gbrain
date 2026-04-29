@@ -219,8 +219,11 @@ class MeetingStoryExtractionService
     queries = build_rag_queries
     return "" if queries.empty?
 
+    # Meeting story extraction is GL-only by domain (San Francisco meetings).
+    # Pin RAG context to the default newsroom so an RA tweet about an unrelated
+    # topic can't surface as background context for a GL meeting summary.
     results = queries.flat_map do |query|
-      chunks = ContentChunk.search(query, limit: RAG_RESULTS_PER_QUERY)
+      chunks = ContentChunk.search(query, limit: RAG_RESULTS_PER_QUERY, newsroom: Newsroom.default)
       chunks.map do |chunk|
         source = chunk.content_source
         "[Source: #{source&.title || 'untitled'} (#{source&.source_type})]\n#{chunk.chunk_text}"

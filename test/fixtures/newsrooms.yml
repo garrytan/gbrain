@@ -2,8 +2,26 @@ garrys_list:
   name: "Garry's List"
   slug: "garrys-list"
   outlet_module: "GarrysList"
+  editorial_focus: <%=
+    {
+      "audience_description" => "Bay Area civic engagement readers; political, policy, and techno-optimism community",
+      "include_topics" => ["Politics", "Policy", "Civic engagement"],
+      "exclude_topics" => ["Personal/lifestyle content", "Pure jokes or memes"],
+      "tone_notes" => "frustrated-but-constructive operator energy",
+      "worthiness_threshold" => "BE PERMISSIVE. When in doubt, include it."
+    }.to_json
+  %>
 
 root_access:
   name: "Root Access"
   slug: "root-access"
   outlet_module: "RootAccess"
+  editorial_focus: <%=
+    {
+      "audience_description" => "Founders, early-stage operators, and YC alumni",
+      "include_topics" => ["Startup operations", "Venture capital", "Founder advice"],
+      "exclude_topics" => ["Local civic or political content", "Personal/lifestyle content"],
+      "tone_notes" => "founder-direct; specific examples; respect the reader's time",
+      "worthiness_threshold" => "would a YC founder forward this to their cofounder"
+    }.to_json
+  %>

@@ -133,6 +133,7 @@ class GenerateFeaturedImageJob < HighMemoryJob
 
   def create_ai_media_record(concept)
     source = ContentSource.create!(
+      newsroom: @bundle.newsroom,
       source_type: :ai_generated_image,
       source_url: "ai-image://#{SecureRandom.uuid}",
       title: "AI generated: #{@post.title.to_s.truncate(80)}",

@@ -187,16 +187,18 @@ module ChatTools
     end
 
     def find_channel_for_memory(input)
-      # Try explicit channel_name first
+      # Try explicit channel_name first. Channel resolution is newsroom-scoped
+      # so a memory saved by an RA user about "housing" never matches a GL
+      # housing channel (channels are per-newsroom post-PR-942).
       if input["channel_name"].present?
-        channel = Channel.find_for_issue(input["channel_name"])
+        channel = Channel.find_for_issue(input["channel_name"], newsroom: newsroom)
         return channel if channel
       end
 
       # For issue/politician categories, try to find channel from content
       category = input["category"].to_s
       if %w[issue politician].include?(category)
-        return Channel.find_for_issue(input["content"])
+        return Channel.find_for_issue(input["content"], newsroom: newsroom)
       end
 
       nil

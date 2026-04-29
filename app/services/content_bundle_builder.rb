@@ -10,10 +10,15 @@ class ContentBundleBuilder
   # Content that can be a bundle root: tweets + all article types
   FEEDABLE_SOURCE_TYPES = (%w[tweet] + ContentSource::ARTICLE_TYPES).freeze
 
-  attr_reader :root_source
+  attr_reader :root_source, :newsroom
 
-  def initialize(root_source)
+  # newsroom: defaults to the root source's newsroom. Per-newsroom independent
+  # pipelines: every bundle belongs to exactly one newsroom, and the bundle's
+  # newsroom must match its root's newsroom (consistency invariant enforced
+  # by the BackfillContentBundlesNewsroom migration).
+  def initialize(root_source, newsroom: nil)
     @root_source = root_source
+    @newsroom = newsroom || root_source&.newsroom
   end
 
   # Build or find a ContentBundle for any feedable content
@@ -89,6 +94,7 @@ class ContentBundleBuilder
 
   def create_bundle(bundle_type)
     bundle = ContentBundle.create!(
+      newsroom: @newsroom,
       root_content_source: root_source,
       bundle_type: bundle_type,
       metadata: self.class.build_metadata([[root_source, :root]]),

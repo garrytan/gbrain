@@ -179,7 +179,15 @@ class TweetEmbedRenderer
       target_username = url&.match(%r{(?:twitter|x)\.com/(\w+)/status/})&.[](1)&.downcase
 
       return nil if preloaded_source == :not_found # EmbedRegistry already checked, skip redundant query
-      cs = preloaded_source || ContentSource.where("metadata->>'tweet_id' = ?", tweet_id).first
+      # Newsroom-scoped when a bundle is in scope: same tweet has separate
+      # ContentSource rows per newsroom post-PR-942, and we want this newsroom's
+      # row (with its own affinity/worthiness metadata). When bundle is nil the
+      # lookup stays global (back-compat for any caller without newsroom context).
+      cs = preloaded_source || begin
+        scope = ContentSource.where("metadata->>'tweet_id' = ?", tweet_id)
+        scope = scope.where(newsroom_id: bundle.newsroom_id) if bundle&.newsroom_id
+        scope.first
+      end
       if cs
         return {
           text: extract_tweet_text(cs),

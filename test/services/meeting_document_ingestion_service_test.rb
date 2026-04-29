@@ -48,7 +48,7 @@ class MeetingDocumentIngestionServiceTest < ActiveSupport::TestCase
 
     service = MeetingDocumentIngestionService.new(@meeting)
     # Only stub what will actually be called (minutes, transcript)
-    UrlContentFetcher.stubs(:fetch).with(@meeting.minutes_url, verbose: false).returns(
+    UrlContentFetcher.stubs(:fetch).with(@meeting.minutes_url, verbose: false, newsroom: Newsroom.default).returns(
       ContentSource.create!(source_url: @meeting.minutes_url, source_type: "pdf_document", crawl_status: "crawl_complete")
     )
     GranicusTranscriptService.any_instance.stubs(:fetch_transcript).returns({ text: "HELLO", clip_id: "1", char_count: 5, word_count: 1 })
@@ -198,7 +198,7 @@ class MeetingDocumentIngestionServiceTest < ActiveSupport::TestCase
       true
     }.returns(thin_source, pdf_source)
 
-    UrlContentFetcher.stubs(:fetch).with(@meeting.minutes_url, verbose: false).returns(
+    UrlContentFetcher.stubs(:fetch).with(@meeting.minutes_url, verbose: false, newsroom: Newsroom.default).returns(
       ContentSource.create!(source_url: @meeting.minutes_url, source_type: "pdf_document", crawl_status: "crawl_complete")
     )
     GranicusTranscriptService.any_instance.stubs(:fetch_transcript).returns({ text: "HELLO", clip_id: "1", char_count: 5, word_count: 1 })

@@ -41,8 +41,11 @@ class MeetingDocumentIngestionService
     return if @meeting.content_source.present? # already has agenda content source
     return unless @meeting.agenda_url.present?
 
+    # Government meeting documents are Bay Area civic content — GL territory.
+    newsroom = Newsroom.default
+
     log "[DocIngestion] Fetching agenda: #{@meeting.agenda_url}"
-    source = UrlContentFetcher.fetch(@meeting.agenda_url, verbose: @verbose)
+    source = UrlContentFetcher.fetch(@meeting.agenda_url, verbose: @verbose, newsroom: newsroom)
 
     # If the fetched content is thin (e.g., JS-rendered page shell), look for a PDF link
     # in the raw content. Common on SFMTA and other gov sites that post agendas as PDFs.
@@ -50,7 +53,7 @@ class MeetingDocumentIngestionService
       pdf_url = extract_agenda_pdf_url(source.raw_content, @meeting.agenda_url)
       if pdf_url
         log "[DocIngestion]   Content too thin (#{source.word_count} words), following PDF link: #{pdf_url}"
-        source = UrlContentFetcher.fetch(pdf_url, verbose: @verbose)
+        source = UrlContentFetcher.fetch(pdf_url, verbose: @verbose, newsroom: newsroom)
       end
     end
 
@@ -89,7 +92,7 @@ class MeetingDocumentIngestionService
     return unless @meeting.minutes_url.present?
 
     log "[DocIngestion] Fetching minutes: #{@meeting.minutes_url}"
-    source = UrlContentFetcher.fetch(@meeting.minutes_url, verbose: @verbose)
+    source = UrlContentFetcher.fetch(@meeting.minutes_url, verbose: @verbose, newsroom: Newsroom.default)
     @meeting.update!(minutes_content_source: source)
     log "[DocIngestion]   → #{source.source_type}, #{source.word_count || 0} words"
   rescue => e
@@ -103,6 +106,7 @@ class MeetingDocumentIngestionService
     return if text.blank?
 
     source = ContentSource.create!(
+      newsroom: Newsroom.default,
       source_url: @meeting.transcript_url || "transcript://#{@meeting.office&.slug}/#{@meeting.external_id}",
       source_type: :article,
       title: "Transcript: #{@meeting.title}",
@@ -133,7 +137,7 @@ class MeetingDocumentIngestionService
       end
 
       # Everything else: UrlContentFetcher handles PDF, YouTube, HTML, etc.
-      source = UrlContentFetcher.fetch(@meeting.transcript_url, verbose: @verbose)
+      source = UrlContentFetcher.fetch(@meeting.transcript_url, verbose: @verbose, newsroom: Newsroom.default)
       return source.ai_readable_content
     end
 

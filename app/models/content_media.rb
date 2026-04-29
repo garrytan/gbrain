@@ -74,7 +74,7 @@ class ContentMedia < ApplicationRecord
   # Create a ContentMedia from an uploaded file (shared by PostsController and HighlighterController).
   # Returns the created ContentMedia with file attached.
   # Does NOT handle dedup, bundle linking, or job enqueuing — callers handle those.
-  def self.create_from_upload!(file:, uploaded_by:, title: nil, metadata: {})
+  def self.create_from_upload!(file:, uploaded_by:, newsroom:, title: nil, metadata: {})
     # Validate magic bytes for images (videos are passed through — format is validated by ffmpeg downstream)
     io = file.respond_to?(:tempfile) ? file.tempfile : file
     header = io.read(12)
@@ -90,6 +90,7 @@ class ContentMedia < ApplicationRecord
     end
 
     source = ContentSource.create!(
+      newsroom: newsroom,
       source_type: :uploaded_image,
       source_url: "upload://#{SecureRandom.uuid}",
       title: title || file.original_filename,

@@ -2,9 +2,28 @@
 
 **Purpose:** X/Twitter ingestion, content processing, channels, bundles, and RAG architecture.
 **When to read:** Before ANY work on X/Twitter ingestion, content processing, channels, bundles, or RAG.
-**Last updated:** 2026-02-22
+**Last updated:** 2026-04-27
 
 > This is the authoritative source for content pipeline architecture. CLAUDE.md links here.
+
+## Per-newsroom independence (2026-04-27)
+
+Every layer of the pipeline belongs to exactly one newsroom — no shared state across newsrooms.
+
+| Layer | Scope | Notes |
+|---|---|---|
+| `ContentSource` | Per-newsroom (`newsroom_id NOT NULL`, except `writing_sample`) | Same source URL ingested by GL and RA = two rows. Composite unique on `(source_url, newsroom_id)`. Writing samples are user-scoped, not newsroom-scoped (separate partial unique on `source_url`). |
+| `ContentBundle` | Per-newsroom (`newsroom_id NOT NULL`) | Bundle's newsroom must match its root content source's newsroom (validated). Cross-newsroom merges are rejected by `merge_target_same_newsroom` validation + `BundleMergeService` defense-in-depth check. |
+| `XPostIngestion` | Per-newsroom join on `(x_post_id, newsroom_id)` | XPost remains a single row keyed on `tweet_id`; XPostIngestion holds per-newsroom pipeline state (`processing_step`, `content_bundle_id`, `post_id`). ProcessJob dual-writes XPost columns + XPostIngestion row during the transition. |
+| `Post` | Per-newsroom (`newsroom_id NOT NULL`, pre-existing) | One Post per (bundle, newsroom). |
+
+**Fan-out at ingestion (Stage 3).** `XIngestionJob` iterates `x_account.newsrooms` and enqueues one `ProcessJob` per `(xpost, newsroom)` pair. Concurrency keys are namespaced (`"#{newsroom_id}:#{conversation_id}"`) so GL and RA can process the same conversation in parallel. Accounts with no subscriptions fall back to a single GL run for legacy compatibility.
+
+**Newsroom resolution at generation (Stage 4).** `PostGenerationService` resolves the target newsroom in this order: explicit `newsroom:` kwarg → `bundle.post.newsroom` (regeneration) → `bundle.newsroom` (canonical) → `ArgumentError`. The old `Newsroom.default` fallback was removed because it silently misrouted RA bundles into GL.
+
+**Prompt + worthiness parameterization.** `PostPromptBuilder` and `PostWorthinessEvaluator` read `newsroom.outlet.site_name` and `newsroom.editorial_focus` (audience description, include/exclude topics, tone notes, worthiness threshold) instead of GL-hardcoded copy. Each newsroom's editorial rubric travels with its data — adding RA cases is a YAML/seed operation, no code changes.
+
+**Cost penalty:** ~$10/mo for duplicate Firecrawl crawls and embeddings when both newsrooms subscribe to the same X account. Accepted at N=2-3 newsrooms in exchange for total brand isolation. If the cost grows materially, dedup at the fetch layer (cache by URL with TTL) is the lever.
 
 ## X Sync Pipeline (v0.14)
 

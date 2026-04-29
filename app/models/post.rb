@@ -919,6 +919,14 @@ class Post < ApplicationRecord
   end
 
   def set_default_newsroom
-    self.newsroom ||= Current.newsroom || Newsroom.default
+    return if newsroom.present?
+    self.newsroom = Current.newsroom || begin
+      Sentry.capture_message(
+        "Post created without explicit newsroom — falling back to Newsroom.default",
+        level: :warning,
+        extra: { backtrace: caller(0, 8) }
+      ) if defined?(Sentry)
+      Newsroom.default
+    end
   end
 end

@@ -45,6 +45,11 @@ class XPost < ApplicationRecord
   belongs_to :in_reply_to, class_name: "XPost", optional: true
 
   has_many :ingest_logs, dependent: :destroy
+  # Per-newsroom pipeline state lives on XPostIngestion (one row per
+  # subscribing newsroom). Legacy columns (content_bundle_id, post_id,
+  # processing_step, etc.) remain populated for the GL pipeline for
+  # back-compat with admin views during the Code C ProcessJob refactor.
+  has_many :ingestions, class_name: "XPostIngestion", dependent: :destroy
 
   validates :tweet_id, presence: true, uniqueness: true
   validates :author_username, presence: true
@@ -79,6 +84,21 @@ class XPost < ApplicationRecord
   # Propagate worthiness to ContentSource when it changes
   after_commit :propagate_worthiness_to_content_source, on: [:create, :update],
                if: :saved_change_to_garrylist_worthy?
+
+  # Back-compat: any direct write to legacy XPost pipeline columns also
+  # syncs to the GL XPostIngestion row (creating one if missing). Lets
+  # callers that haven't migrated yet (admin tools, tests, recovery
+  # scripts) drive the per-newsroom pipeline state via XPost while the
+  # canonical state lives on XPostIngestion. Pair with the
+  # XPostIngestion#after_save callback that mirrors back to XPost.
+  after_save :sync_legacy_columns_to_gl_ingestion
+
+  XPOST_LEGACY_PIPELINE_COLUMNS = %w[
+    processing_step processing_error processing_attempted_at
+    bundle_created_at post_generated_at
+    can_retry degraded_reason degraded_details
+    content_source_id content_bundle_id post_id
+  ].freeze
 
   # Extract tweet ID from an x.com or twitter.com status URL.
   # @param url [String] URL like "https://x.com/user/status/12345"
@@ -326,6 +346,25 @@ class XPost < ApplicationRecord
   def propagate_worthiness_to_content_source
     return unless content_source
     content_source.update!(garrylist_worthy: garrylist_worthy)
+  end
+
+  def sync_legacy_columns_to_gl_ingestion
+    changed = saved_changes.keys & XPOST_LEGACY_PIPELINE_COLUMNS
+    return if changed.empty?
+
+    gl = Newsroom.default
+    return unless gl  # tests/specs that boot before the GL fixture loads
+
+    ingestion = XPostIngestion.find_or_initialize_by(x_post_id: id, newsroom_id: gl.id)
+    attrs = changed.each_with_object({}) { |col, h| h[col] = self[col] }
+
+    if ingestion.new_record?
+      ingestion.assign_attributes(attrs)
+      ingestion.save!
+    else
+      # update_columns skips callbacks → avoids the mirror callback writing back to us
+      ingestion.update_columns(attrs.merge(updated_at: Time.current))
+    end
   end
 
   def twitter_url?(url)

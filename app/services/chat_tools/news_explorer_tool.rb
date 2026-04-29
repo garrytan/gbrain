@@ -50,11 +50,14 @@ module ChatTools
       pub_slug = input["publication"] || input[:publication]
       min_affinity = (input["min_affinity"] || input[:min_affinity])&.to_i
 
-      # Eager load publication chain to avoid N+1 on affinity traversal
+      # Eager load publication chain to avoid N+1 on affinity traversal.
+      # Scope to the active newsroom so admins on RA chat don't see GL articles
+      # (and vice versa). After PR 942 every ContentSource has a newsroom_id.
       scope = ContentSource.articles
                            .where("content_sources.published_at >= ?", days.days.ago)
                            .where.not(title: nil)
                            .includes(publication: :organization)
+      scope = scope.where(newsroom: newsroom) if newsroom
 
       scope = scope.joins(:publication).where(publications: { slug: pub_slug }) if pub_slug.present?
 
@@ -97,8 +100,11 @@ module ChatTools
     private
 
     # Semantic fallback: search via RAG vector similarity, map chunks back to articles.
+    # newsroom: is passed explicitly (in addition to the pre-filtered scope) so a
+    # future refactor that unsets the scope can't open the search up to other
+    # newsrooms' corpus.
     def semantic_article_search(topic, scope, limit)
-      chunks = ContentChunk.search(topic, limit: limit, source_scope: scope)
+      chunks = ContentChunk.search(topic, limit: limit, source_scope: scope, newsroom: newsroom)
       return [] if chunks.empty?
 
       source_ids = chunks.map(&:content_source_id).uniq

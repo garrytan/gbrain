@@ -26,8 +26,12 @@ class BlogPostRagService
   def sync(force_rebuild: false)
     return :skipped unless @post.published?
 
+    newsroom_id = @post.newsroom_id
+
     # Find by post_id first (handles slug changes)
-    source = ContentSource.find_by("metadata->>'post_id' = ?", @post.id.to_s)
+    source = ContentSource
+      .where(newsroom_id: newsroom_id)
+      .find_by("metadata->>'post_id' = ?", @post.id.to_s)
 
     # If not found by post_id, look for any source with this URL
     # This handles:
@@ -35,15 +39,15 @@ class BlogPostRagService
     # 2. Legacy sources missing metadata (created before post_id was stored)
     # 3. Orphaned sources (post was deleted and slug reused)
     unless source
-      existing_by_url = ContentSource.find_by(source_url: post_url)
+      existing_by_url = ContentSource.find_by(source_url: post_url, newsroom_id: newsroom_id)
       if existing_by_url
         # Take ownership of existing source (update its metadata)
         source = existing_by_url
         Rails.logger.info("BlogPostRagService: Taking ownership of existing ContentSource##{source.id} for post #{@post.id}")
       else
         # Also check legacy URL format
-        existing_by_legacy = ContentSource.find_by(source_url: legacy_post_url)
-        source = existing_by_legacy || ContentSource.new(source_url: post_url)
+        existing_by_legacy = ContentSource.find_by(source_url: legacy_post_url, newsroom_id: newsroom_id)
+        source = existing_by_legacy || ContentSource.new(source_url: post_url, newsroom_id: newsroom_id)
       end
     end
 
@@ -108,8 +112,9 @@ class BlogPostRagService
   # Remove a post from RAG (when unpublished or deleted)
   def remove
     # Check both old internal URL format and new real URL format
-    source = ContentSource.find_by(source_url: post_url) ||
-             ContentSource.find_by(source_url: legacy_post_url)
+    newsroom_id = @post.newsroom_id
+    source = ContentSource.find_by(source_url: post_url, newsroom_id: newsroom_id) ||
+             ContentSource.find_by(source_url: legacy_post_url, newsroom_id: newsroom_id)
     if source
       # Destroy any bundles referencing this source (they're auto-generated for blog posts)
       ContentBundle.where(root_content_source_id: source.id).destroy_all

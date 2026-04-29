@@ -10,7 +10,7 @@
     <div class="flex gap-2">
       <%= link_to "Back to List", admin_x_posts_path, class: "btn btn-secondary" %>
       <%= button_to "Reprocess", reprocess_admin_x_post_path(@x_post), method: :post, class: "btn btn-primary" %>
-      <% if @x_post.post %>
+      <% if @post %>
         <%= button_to "Reingest", reingest_admin_x_post_path(@x_post), method: :post, class: "btn btn-primary", data: { turbo_confirm: "Reingest post for XPost ##{@x_post.id}?" } %>
       <% end %>
     </div>
@@ -42,20 +42,24 @@
         </div>
       </div>
 
-      <%# Processing status %>
+      <%# Processing status (per-newsroom — admin shows the GL ingestion row) %>
       <div class="card p-4">
-        <h2 class="text-lg font-semibold mb-3">Processing Status</h2>
+        <h2 class="text-lg font-semibold mb-3">
+          Processing Status
+          <span class="text-sm text-muted">(<%= @ingestion.newsroom.slug %>)</span>
+        </h2>
         <div class="grid grid-cols-2 gap-4 mb-4">
           <div>
             <div class="field-label">Processing Step</div>
-            <% step_badge = case @x_post.processing_step
+            <% current_step = @ingestion.processing_step || "pending" %>
+            <% step_badge = case current_step
                when "complete" then "badge-success"
                when "failed" then "badge-danger"
                when "pending" then "badge-neutral"
                when "corpus_only", "skipped", "not_worthy" then "badge-warning"
                else "badge-info"
                end %>
-            <span class="badge <%= step_badge %>"><%= @x_post.processing_step.titleize %></span>
+            <span class="badge <%= step_badge %>"><%= current_step.titleize %></span>
           </div>
           <div>
             <div class="field-label">Garrylist Worthy</div>
@@ -69,7 +73,7 @@
           </div>
           <div>
             <div class="field-label">Last Attempted</div>
-            <div class="field-value"><%= @x_post.processing_attempted_at&.strftime("%b %d %H:%M:%S") || '-' %></div>
+            <div class="field-value"><%= @ingestion.processing_attempted_at&.strftime("%b %d %H:%M:%S") || '-' %></div>
           </div>
           <div>
             <div class="field-label">Classified At</div>
@@ -77,10 +81,10 @@
           </div>
         </div>
 
-        <% if @x_post.processing_error.present? %>
+        <% if @ingestion.processing_error.present? %>
           <div class="mb-4">
             <div class="field-label">Error</div>
-            <div class="field-value text-red-600 font-mono text-xs whitespace-pre-wrap"><%= @x_post.processing_error %></div>
+            <div class="field-value text-red-600 font-mono text-xs whitespace-pre-wrap"><%= @ingestion.processing_error %></div>
           </div>
         <% end %>
       </div>

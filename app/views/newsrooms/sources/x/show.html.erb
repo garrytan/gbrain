@@ -18,13 +18,17 @@
         <td class="text-hills pr-6 py-1 align-top">Posts in this newsroom</td>
         <td class="py-1">
           <%= link_to pluralize(@newsroom_x_account.posts_count, "post"),
-              posts_newsrooms_sources_x_path(@newsroom, @newsroom_x_account),
+              newsrooms_sources_x_posts_path(@newsroom, @newsroom_x_account),
               class: "text-bridge hover:underline" %>
         </td>
       </tr>
       <tr>
         <td class="text-hills pr-6 py-1 align-top">Last synced</td>
-        <td class="py-1"><%= @x_account.last_synced_at ? "#{time_ago_in_words(@x_account.last_synced_at)} ago" : "Never" %></td>
+        <td class="py-1">
+          <%= @x_account.last_synced_at ? "#{time_ago_in_words(@x_account.last_synced_at)} ago" : "Never" %>
+          &middot;
+          <%= link_to "View sync status", newsrooms_sources_x_sync_path(@newsroom, @newsroom_x_account), class: "text-bridge hover:underline" %>
+        </td>
       </tr>
       <tr>
         <td class="text-hills pr-6 py-1 align-top">Tracking since</td>

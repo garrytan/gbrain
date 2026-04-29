@@ -15,6 +15,9 @@ class Newsroom < ApplicationRecord
   # name: string.
   # slug: string.
   # outlet_module: string.
+  # default_author_id: integer (nullable). FK to users — drives PostPromptBuilder voice resolution when no per-post author override is set.
+  # editorial_focus: jsonb. Per-newsroom editorial rubric consumed by PostPromptBuilder + PostWorthinessEvaluator.
+  #   Schema: {audience_description, include_topics[], exclude_topics[], tone_notes, worthiness_threshold}.
 
   has_many :newsroom_memberships, dependent: :destroy
   has_many :newsroom_invitations, dependent: :destroy
@@ -22,9 +25,16 @@ class Newsroom < ApplicationRecord
   has_many :posts
   has_many :channels
   has_many :content_bundles
+  has_many :content_sources
   has_many :stories
   has_many :newsroom_x_accounts, dependent: :destroy
   has_many :x_accounts, through: :newsroom_x_accounts
+
+  # The default author for posts generated in this newsroom. Voice resolution
+  # in PostPromptBuilder falls back to this user's primary WritingVoice when
+  # no per-post author override is set. Optional — when null, the existing
+  # User::GARRY_TAN_EMAIL fallback in VoicePromptConcern fires.
+  belongs_to :default_author, class_name: "User", optional: true
 
   validates :name, presence: true
   validates :slug, presence: true, uniqueness: true

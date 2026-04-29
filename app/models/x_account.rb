@@ -20,6 +20,11 @@ class XAccount < ApplicationRecord
   has_many :x_posts, dependent: :destroy
   has_many :newsroom_x_accounts, dependent: :destroy
   has_many :newsrooms, through: :newsroom_x_accounts
+  # Subscribed newsrooms whose join row is active. Pipeline fan-out (XIngestionJob,
+  # ThreadIngestionService) MUST use this — `newsrooms` returns deactivated joins
+  # too, which would route tweets to a newsroom that opted out.
+  has_many :active_newsroom_x_accounts, -> { active }, class_name: "NewsroomXAccount"
+  has_many :active_newsrooms, through: :active_newsroom_x_accounts, source: :newsroom
 
   # X (Twitter) handle spec: 1-15 chars, alphanumeric + underscore.
   validates :username, presence: true, uniqueness: true,

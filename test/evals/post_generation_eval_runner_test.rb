@@ -67,4 +67,37 @@ class PostGenerationEvalRunnerTest < ActiveSupport::TestCase
     assert_match(/Invalid EVAL_TIER=gpt4/, error.message)
     assert_match(/quick, lfg, mega, revise, agent/, error.message)
   end
+
+  # ─────────────────────────────────────────────────────────────────────────
+  # Per-newsroom case routing (Code G)
+  # ─────────────────────────────────────────────────────────────────────────
+
+  test "build_bundle_from_test_case defaults to GL when no newsroom set" do
+    runner = PostGenerationEvalRunner.new(
+      { "name" => "test_default",
+        "content" => {
+          "tweets" => [
+            { "raw_content" => "Sample content", "role" => "root", "author_username" => "garrytan" }
+          ]
+        } }
+    )
+    bundle = runner.send(:build_bundle_from_test_case)
+    assert_equal "garrys-list", bundle.newsroom.slug
+    assert_equal "garrys-list", bundle.root_content_source.newsroom.slug
+  end
+
+  test "build_bundle_from_test_case uses newsroom slug from YAML" do
+    runner = PostGenerationEvalRunner.new(
+      { "name" => "test_ra_routing",
+        "newsroom" => "root-access",
+        "content" => {
+          "tweets" => [
+            { "raw_content" => "Founder ops content", "role" => "root", "author_username" => "snowmaker" }
+          ]
+        } }
+    )
+    bundle = runner.send(:build_bundle_from_test_case)
+    assert_equal "root-access", bundle.newsroom.slug
+    assert_equal "root-access", bundle.root_content_source.newsroom.slug
+  end
 end

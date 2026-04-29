@@ -163,6 +163,7 @@ class Admin::XThreadsController < Admin::BaseController
     cm = ContentMedia.create_from_upload!(
       file: file,
       uploaded_by: current_user.id,
+      newsroom: Current.newsroom || Newsroom.default,
       title: file.original_filename,
       metadata: { "x_thread_id" => @x_thread.id }
     )

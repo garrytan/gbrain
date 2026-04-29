@@ -69,6 +69,15 @@ class ContentSource < ApplicationRecord
   # == Non-Standard FKs ==
   # writer_id → User (denormalized from X account → SocialConnection → User)
   # parent_content_source_id → ContentSource (self-ref, tweet thread parent)
+  # newsroom_id → Newsroom. Per-newsroom independent ingestion pipelines —
+  #   the same source URL ingested by GL and RA produces two rows, one per
+  #   newsroom. Composite unique index on (source_url, newsroom_id) replaces
+  #   the global source_url uniqueness in Schema C.
+  #   EXCEPTION: writing_sample source_type. Writing samples are per-user
+  #   voice training content (managed in Odo) and stay newsroom-agnostic.
+  #   They are backfilled to GL but the partial unique index excludes them
+  #   from composite uniqueness — the existing global index continues to
+  #   enforce source_url uniqueness for writing_samples after Schema C.
 
   include Chunkable
 
@@ -82,6 +91,7 @@ class ContentSource < ApplicationRecord
   # Media content types (YouTube videos, etc.)
   MEDIA_TYPES = %w[youtube_video tiktok_video].freeze
 
+  belongs_to :newsroom
   belongs_to :publication, optional: true
   belongs_to :writer, optional: true
   belongs_to :organization, optional: true
@@ -105,6 +115,7 @@ class ContentSource < ApplicationRecord
   belongs_to :pdf_hosted_file, optional: true
 
   before_validation :canonicalize_url
+  before_validation :default_newsroom_from_current
 
   # Trigger chunking/unchunking when worthiness changes
   after_commit :sync_chunks_on_worthiness_change, on: :update,
@@ -114,7 +125,14 @@ class ContentSource < ApplicationRecord
   after_commit :propagate_worthiness_to_bundle_items, on: :update,
                if: -> { saved_change_to_garrylist_worthy? && garrylist_worthy? }
 
-  validates :source_url, presence: true, uniqueness: true
+  validates :source_url, presence: true
+  # Per-newsroom uniqueness for non-writing_sample types: same URL is OK
+  # across newsrooms, not within a newsroom. Enforced at DB by
+  # idx_content_sources_url_newsroom (partial composite unique).
+  validates :source_url, uniqueness: { scope: :newsroom_id }, unless: :writing_sample?
+  # Writing samples keep global uniqueness (per-user voice content, not
+  # per-newsroom). Enforced at DB by idx_content_sources_writing_sample_url.
+  validates :source_url, uniqueness: true, if: :writing_sample?
   validates :source_type, presence: true
   validates :affinity_score, inclusion: { in: -100..100 }, allow_nil: true
 
@@ -437,15 +455,49 @@ class ContentSource < ApplicationRecord
     end
   end
 
-  # Find by URL, canonicalizing first
-  def self.find_by_url(url)
-    find_by(source_url: canonicalize_url(url))
+  # Find a ContentSource by URL within the given newsroom (canonicalizes first).
+  # Per-newsroom independent pipelines: same URL ingested by GL and RA gives
+  # two different rows, so every lookup must be newsroom-scoped.
+  #
+  # newsroom: defaults to Current.newsroom (set in HTTP requests). For
+  # background jobs and rake tasks, pass newsroom: explicitly. Raises
+  # ArgumentError when neither is resolvable (the per-newsroom contract
+  # requires every lookup to know which newsroom's row space to search).
+  #
+  # For writing_sample lookups (per-user voice content, newsroom-agnostic),
+  # use find_writing_sample_by_url instead.
+  def self.find_by_url(url, newsroom: nil)
+    effective_newsroom = resolve_newsroom_for_lookup(newsroom, called_from: "find_by_url")
+    find_by(source_url: canonicalize_url(url), newsroom_id: effective_newsroom.id)
   end
 
-  # Check if URL exists, canonicalizing first
-  def self.url_exists?(url)
-    exists?(source_url: canonicalize_url(url))
+  # Check if URL exists in the given newsroom (canonicalizes first).
+  # Same contract as find_by_url.
+  def self.url_exists?(url, newsroom: nil)
+    effective_newsroom = resolve_newsroom_for_lookup(newsroom, called_from: "url_exists?")
+    exists?(source_url: canonicalize_url(url), newsroom_id: effective_newsroom.id)
   end
+
+  # Writing samples are per-user voice training content, not per-newsroom.
+  # The composite unique index excludes them; uniqueness is enforced
+  # globally by idx_content_sources_writing_sample_url.
+  def self.find_writing_sample_by_url(url)
+    find_by(source_url: canonicalize_url(url), source_type: "writing_sample")
+  end
+
+  # Resolve newsroom for a per-newsroom lookup. Order: explicit kwarg →
+  # Current.newsroom → ArgumentError. The soft-fallback to GL was removed
+  # in Commit 10 once every audited caller threads newsroom explicitly
+  # (Code A-D). A missing newsroom is now a programmer error.
+  def self.resolve_newsroom_for_lookup(newsroom, called_from:)
+    return newsroom if newsroom
+    return Current.newsroom if Current.newsroom
+
+    raise ArgumentError,
+      "ContentSource.#{called_from} requires a newsroom (kwarg or Current.newsroom). " \
+      "Caller: #{caller_locations(2, 1)&.first}"
+  end
+  private_class_method :resolve_newsroom_for_lookup
 
   # Sanitize metadata from external API input.
   # Allows only flat key-value pairs (no nested objects/arrays), caps at 50 keys.
@@ -503,6 +555,14 @@ class ContentSource < ApplicationRecord
 
   def canonicalize_url
     self.source_url = self.class.canonicalize_url(source_url)
+  end
+
+  # Auto-default newsroom from Current.newsroom (set by ApplicationController
+  # via outlet routing, or by OutletTestHelper in tests). Production paths that
+  # don't set Current (background jobs) MUST pass newsroom explicitly — they'll
+  # hard-fail validation if they don't, which is intentional.
+  def default_newsroom_from_current
+    self.newsroom ||= Current.newsroom if new_record?
   end
 
   def sync_chunks_on_worthiness_change

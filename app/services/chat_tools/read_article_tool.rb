@@ -49,7 +49,13 @@ module ChatTools
       source = if cs_id > 0
         ContentSource.find_by(id: cs_id)
       else
-        ContentSource.find_by(source_url: ContentSource.canonicalize_url(url))
+        # Read-only lookup: scope to the tool's newsroom (web admin chat),
+        # else Current.newsroom (set by the controller), else fall back to
+        # GL. The PR #942 per-newsroom contract requires a newsroom on every
+        # find_by_url; without this fallback the tool 500s under MCP/CLI
+        # where neither @newsroom nor Current.newsroom is set.
+        lookup_newsroom = newsroom || Current.newsroom || Newsroom.default
+        ContentSource.find_by_url(url, newsroom: lookup_newsroom)
       end
 
       return "Article not found. Use `ingest_url` to fetch it first." unless source

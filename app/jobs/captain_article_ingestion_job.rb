@@ -8,8 +8,9 @@
 class CaptainArticleIngestionJob < ApplicationJob
   self.priority = Priority::Admin::Async
 
-  def perform(url:, title: nil, author: nil, content: nil, metadata: {})
-    source = ContentSource.find_by_url(url)
+  def perform(url:, newsroom_id: nil, title: nil, author: nil, content: nil, metadata: {})
+    newsroom = newsroom_id ? Newsroom.find(newsroom_id) : Newsroom.default
+    source = ContentSource.find_by_url(url, newsroom: newsroom)
 
     if source
       # Already has content — nothing to do
@@ -34,6 +35,7 @@ class CaptainArticleIngestionJob < ApplicationJob
 
       source = ContentSource.create!(
         source_url: url,
+        newsroom: newsroom,
         source_type: :article,
         title: title,
         author: author,

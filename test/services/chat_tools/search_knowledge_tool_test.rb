@@ -278,8 +278,13 @@ class ChatTools::SearchKnowledgeToolTest < ActiveSupport::TestCase
   end
 
   test "passes user to ContentChunk search" do
-    # When multi_query is enabled (default), expanded_hybrid_search is called
-    ContentChunk.expects(:expanded_hybrid_search).with("housing policy", limit: 5, source_scope: nil, user: @user).returns([])
+    # When multi_query is enabled (default), expanded_hybrid_search is called.
+    # `newsroom:` is forwarded so per-newsroom RAG isolation kicks in (defaults
+    # to nil here because @tool was constructed without a newsroom in setup;
+    # ChatResponderService threads the active newsroom in production).
+    ContentChunk.expects(:expanded_hybrid_search)
+      .with("housing policy", limit: 5, source_scope: nil, user: @user, newsroom: nil)
+      .returns([])
 
     result = @tool.call({ query: "housing policy" })
 

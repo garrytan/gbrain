@@ -80,6 +80,7 @@ class AccountMergeService
     { model: "VideoGen",     fk: :reviewed_by_id },
     { model: "VoiceLabRun",  fk: :target_user_id },
     { model: "BookmarkFolder", fk: :created_by_id },
+    { model: "Newsroom",     fk: :default_author_id },
     { model: "XThread",      fk: :created_by_id },
     { model: "XThread",      fk: :posted_by_id },
     { model: "User",         fk: :blocked_by_id },

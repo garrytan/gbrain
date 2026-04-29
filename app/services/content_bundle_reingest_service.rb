@@ -380,7 +380,9 @@ class ContentBundleReingestService
     x_account = XAccount.find_by(username: "garrytan") || XAccount.first
     return stats unless x_account
 
-    ingestion_service = ThreadIngestionService.new(x_account, verbose: @verbose)
+    # Re-ingest into the bundle's existing newsroom — never cross-write
+    # to another newsroom's row space.
+    ingestion_service = ThreadIngestionService.new(x_account, verbose: @verbose, newsroom: @bundle.newsroom)
 
     # IMPORTANT: Re-fetch the full thread to discover new replies
     conversation_id = tweet_data["conversation_id"]
