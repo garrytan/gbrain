@@ -1,0 +1,192 @@
+defmodule GBrain.Brains.Lifecycle do
+  @moduledoc """
+  Centralized writer for every Machine.status transition. One module,
+  one named function per logical transition, one history row per call.
+  Outside callers (LV, channels, workers, reapers) go through here
+  rather than touching `Machine.transition_changeset/3` directly so
+  the timeline is complete and the broadcast/log surface is uniform.
+
+  Three responsibilities per call:
+
+    1. Update the `machines` row via the existing transition
+       changeset (with its built-in transition guards).
+    2. Insert a `machine_transitions` row carrying the transition's
+       *source* and *reason* — answer "who fired this and why?"
+       weeks later from the timeline alone.
+    3. Broadcast the new status on the brain's pubsub topic so
+       LiveViews update without polling.
+
+  The Machine.transition_changeset is the single source of truth for
+  *which* transitions are legal — Lifecycle doesn't re-encode the
+  graph. If a caller asks for an illegal transition, the changeset
+  returns `{:error, _}` and we don't write the history row either:
+  no transition log entry without a real state change.
+
+  ## Why a single owner
+
+  Before this module, status writes lived inline in `Brains.provision`,
+  `Brains.recreate_machine`, the agent presence channel, and (planned)
+  reapers. Each one re-derived the broadcast call, the log message,
+  and the changeset. The transition history was nowhere — the only
+  way to reconstruct a brain's path was to read scattered Logger.info
+  output. Centralizing the writes here gives operators (and LLMs
+  looking at a brain) a single, structured timeline they can read.
+
+  ## Adding a new transition
+
+  Add a new public function here, e.g. `mark_unhealthy/2`. Call
+  `transition/4` with the target status, source name, and reason.
+  Validate the source name is one we expect (don't accept arbitrary
+  strings — this is the column we'll filter on in the timeline).
+  """
+
+  import Ecto.Query, only: [from: 2]
+
+  alias GBrain.Brains
+  alias GBrain.Brains.{Brain, Machine, MachineTransition}
+  alias GBrain.Repo
+
+  @typedoc "Identifies the writer module so we can filter the timeline by source."
+  @type source :: :provision_worker | :brains | :agent_channel | :compute_reaper | :operator
+
+  @typedoc "Optional context payload — Lifecycle stores it on the transition row only."
+  @type meta :: %{optional(atom() | String.t()) => any()}
+
+  @doc """
+  Mark the brain's machine as `:provisioning`. Called by
+  `Brains.provision/1` after the machine row is created and before
+  the adapter starts spinning up volumes/machines. Idempotent against
+  retries — `:provisioning → :provisioning` is a no-op.
+  """
+  @spec mark_provisioning(Brain.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
+  def mark_provisioning(%Brain{} = brain, opts \\ []) do
+    transition(brain, :provisioning, source(opts, :provision_worker), opts)
+  end
+
+  @doc """
+  Mark `:running`. Called after the adapter returns a started machine
+  *and* the agent has paired. Sets `last_healthy_at: now()`.
+  """
+  @spec mark_running(Brain.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
+  def mark_running(%Brain{} = brain, opts \\ []) do
+    attrs = Keyword.get(opts, :attrs, %{})
+    attrs = Map.put_new(attrs, :last_healthy_at, now())
+    opts = Keyword.put(opts, :attrs, attrs)
+
+    transition(brain, :running, source(opts, :provision_worker), opts)
+  end
+
+  @doc """
+  Mark `:degraded`. Called by the agent presence channel when the
+  brain reports `gateway_ok: false` despite the channel being up.
+  Reason should name what we observed, e.g. `"gateway_ok=false"`.
+  """
+  @spec mark_degraded(Brain.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
+  def mark_degraded(%Brain{} = brain, opts \\ []) do
+    transition(brain, :degraded, source(opts, :agent_channel), opts)
+  end
+
+  @doc """
+  Mark `:upgrading` — used during recreate_machine when we're
+  swapping the runtime image without destroying the volume.
+  """
+  @spec mark_upgrading(Brain.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
+  def mark_upgrading(%Brain{} = brain, opts \\ []) do
+    transition(brain, :upgrading, source(opts, :brains), opts)
+  end
+
+  @doc """
+  Mark `:stopped`. Called when an operator or the platform stops
+  the machine without destroying it (Fly auto-stop, manual halt).
+  """
+  @spec mark_stopped(Brain.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
+  def mark_stopped(%Brain{} = brain, opts \\ []) do
+    transition(brain, :stopped, source(opts, :operator), opts)
+  end
+
+  @doc """
+  Mark `:destroyed`. Terminal — no transitions out. Called after
+  the adapter has destroyed the machine + volume + (Fly) app.
+  """
+  @spec mark_destroyed(Brain.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
+  def mark_destroyed(%Brain{} = brain, opts \\ []) do
+    transition(brain, :destroyed, source(opts, :brains), opts)
+  end
+
+  # ── Reads ───────────────────────────────────────────────────────
+
+  @doc """
+  Recent transitions for a brain, newest first. Used by
+  `mix gbrain.brain.info` and the brain detail page. Default limit
+  is 50 — bumping it returns the full history but the typical
+  reader cares about the most recent few.
+  """
+  @spec timeline(Brain.t(), keyword()) :: [MachineTransition.t()]
+  def timeline(%Brain{id: brain_id}, opts \\ []) do
+    limit = Keyword.get(opts, :limit, 50)
+
+    from(t in MachineTransition,
+      join: m in Machine,
+      on: m.id == t.machine_id,
+      where: m.brain_id == ^brain_id,
+      order_by: [desc: t.occurred_at, desc: t.id],
+      limit: ^limit
+    )
+    |> Repo.all()
+  end
+
+  # ── Internals ───────────────────────────────────────────────────
+
+  # The single transition impl: load machine, run the changeset
+  # (validates the transition graph), insert the history row, and
+  # broadcast. Returns `{:error, :no_machine}` rather than raising
+  # so callers stay simple — every public fn here surfaces the same
+  # tagged tuple.
+  defp transition(%Brain{} = brain, target_status, source, opts) when is_atom(target_status) do
+    case Brains.current_machine(brain) do
+      nil ->
+        {:error, :no_machine}
+
+      %Machine{status: current} = machine ->
+        attrs = Keyword.get(opts, :attrs, %{})
+        reason = Keyword.get(opts, :reason)
+        metadata = Keyword.get(opts, :metadata)
+
+        with {:ok, updated} <-
+               machine
+               |> Machine.transition_changeset(target_status, attrs)
+               |> Repo.update(),
+             {:ok, _row} <-
+               log_transition(updated, current, target_status, source, reason, metadata) do
+          Brains.broadcast_status(brain, target_status)
+          {:ok, updated}
+        end
+    end
+  end
+
+  defp log_transition(%Machine{id: machine_id}, from, to, source, reason, metadata) do
+    %{
+      machine_id: machine_id,
+      from_status: maybe_to_string(from),
+      to_status: Atom.to_string(to),
+      source: Atom.to_string(source),
+      reason: reason,
+      metadata: metadata,
+      occurred_at: now()
+    }
+    |> MachineTransition.changeset()
+    |> Repo.insert()
+  end
+
+  defp maybe_to_string(nil), do: nil
+  defp maybe_to_string(atom) when is_atom(atom), do: Atom.to_string(atom)
+
+  defp source(opts, default) do
+    case Keyword.get(opts, :source, default) do
+      atom when is_atom(atom) -> atom
+      _ -> default
+    end
+  end
+
+  defp now, do: DateTime.utc_now() |> DateTime.truncate(:microsecond)
+end

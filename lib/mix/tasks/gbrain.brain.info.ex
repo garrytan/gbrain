@@ -48,6 +48,8 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
     health = GBrain.Brains.compute_health(brain)
     print_section("Compute", compute_lines(health))
 
+    print_section("Timeline", timeline_lines(brain))
+
     print_section("Derived status", [
       {"status", inspect(GBrain.Brains.derive_status(brain))}
     ])
@@ -84,6 +86,23 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
 
   defp extra_compute_lines(:missing, %{reason: reason}), do: [{"reason", inspect(reason)}]
   defp extra_compute_lines(_, _), do: []
+
+  defp timeline_lines(brain) do
+    case GBrain.Brains.Lifecycle.timeline(brain, limit: 8) do
+      [] ->
+        [{"(none)", "—"}]
+
+      transitions ->
+        transitions
+        |> Enum.map(fn t ->
+          arrow = "#{t.from_status || "∅"} → #{t.to_status}"
+          when_str = DateTime.to_iso8601(t.occurred_at)
+          who = "[" <> t.source <> "]"
+          why = if t.reason, do: " — " <> t.reason, else: ""
+          {when_str, who <> " " <> arrow <> why}
+        end)
+    end
+  end
 
   defp machine_lines(nil), do: [{"(no machine row)", "—"}]
 

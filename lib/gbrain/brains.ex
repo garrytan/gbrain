@@ -169,9 +169,12 @@ defmodule GBrain.Brains do
 
     labels = build_labels(brain)
 
-    with {:ok, machine} <- ensure_machine_record(brain, adapter_kind),
-         {:ok, machine} <- mark_status(machine, :provisioning),
-         _ <- broadcast_status(brain, :provisioning),
+    with {:ok, _machine} <- ensure_machine_record(brain, adapter_kind),
+         {:ok, machine} <-
+           GBrain.Brains.Lifecycle.mark_provisioning(brain,
+             source: :provision_worker,
+             reason: "provision worker started"
+           ),
          {:ok, auth_token} <- ensure_agent_credentials(brain),
          _ <- log(brain, "Ensuring tenant app…"),
          :ok <- adapter.ensure_app(brain.id),
@@ -204,7 +207,13 @@ defmodule GBrain.Brains do
     else
       {:error, reason} = err ->
         log(brain, "Provisioning failed: #{format_reason(reason)}")
-        broadcast_status(brain, :degraded)
+
+        _ =
+          GBrain.Brains.Lifecycle.mark_degraded(brain,
+            source: :provision_worker,
+            reason: "provisioning failed: #{format_reason(reason)}"
+          )
+
         err
 
       other ->
@@ -223,9 +232,12 @@ defmodule GBrain.Brains do
     volume_id = Keyword.fetch!(opts, :volume_id)
 
     with {:ok, machine} <- store_external_id(machine, external_id),
-         {:ok, machine} <- store_endpoint_url(machine, endpoint),
-         {:ok, machine} <- mark_status(machine, :running, %{last_healthy_at: now()}),
-         _ <- broadcast_status(brain, :running),
+         {:ok, _machine} <- store_endpoint_url(machine, endpoint),
+         {:ok, machine} <-
+           GBrain.Brains.Lifecycle.mark_running(brain,
+             source: :provision_worker,
+             reason: "machine started + endpoint stamped"
+           ),
          :ok <-
            upsert_adapter_details(machine, adapter_kind, brain, %{
              machine_external_id: external_id,
@@ -363,12 +375,36 @@ defmodule GBrain.Brains do
   # `UPDATE ... WHERE status = ?` is the compare-and-swap: the second
   # caller's update matches zero rows because the first caller already
   # changed status. No row-level lock needed; CAS handles the race.
-  defp claim_upgrade(%Machine{id: id, status: from_status}) do
+  defp claim_upgrade(%Machine{id: id, status: from_status, brain_id: brain_id}) do
     q = from(m in Machine, where: m.id == ^id and m.status == ^from_status)
 
     case Repo.update_all(q, set: [status: :upgrading, updated_at: DateTime.utc_now()]) do
-      {1, _} -> {:ok, Repo.get!(Machine, id)}
-      {0, _} -> {:error, :concurrent_upgrade}
+      {1, _} ->
+        # CAS succeeded — log the transition so the timeline carries
+        # it. We can't go through Lifecycle because the row update
+        # already happened atomically; just stamp the history row
+        # directly. Source is `:brains` (the recreate flow's owner);
+        # reason names the from→to so a reader can spot the upgrade.
+        machine = Repo.get!(Machine, id)
+
+        _ =
+          %{
+            machine_id: id,
+            from_status: Atom.to_string(from_status),
+            to_status: "upgrading",
+            source: "brains",
+            reason: "claim_upgrade CAS",
+            occurred_at: DateTime.utc_now() |> DateTime.truncate(:microsecond)
+          }
+          |> GBrain.Brains.MachineTransition.changeset()
+          |> Repo.insert()
+
+        _ = broadcast_status(%Brain{id: brain_id}, :upgrading)
+
+        {:ok, machine}
+
+      {0, _} ->
+        {:error, :concurrent_upgrade}
     end
   end
 
@@ -400,8 +436,8 @@ defmodule GBrain.Brains do
     )
 
     # Status is already :upgrading — claim_upgrade/1 set it atomically
-    # before we got here. Just announce it on the topic and proceed.
-    _ = broadcast_status(brain, :upgrading)
+    # and stamped the transition row before we got here. Nothing to
+    # log here; proceed.
 
     with {:ok, %{id: new_external_id, endpoint: endpoint}} <-
            adapter.create_machine(
@@ -422,7 +458,13 @@ defmodule GBrain.Brains do
     else
       {:error, reason} = err ->
         log(brain, "[upgrade] failed: #{format_reason(reason)}")
-        broadcast_status(brain, :degraded)
+
+        _ =
+          GBrain.Brains.Lifecycle.mark_degraded(brain,
+            source: :brains,
+            reason: "upgrade failed: #{format_reason(reason)}"
+          )
+
         err
 
       other ->
@@ -970,12 +1012,6 @@ defmodule GBrain.Brains do
     end
   end
 
-  defp mark_status(%Machine{} = machine, status, attrs \\ %{}) do
-    machine
-    |> Machine.transition_changeset(status, attrs)
-    |> Repo.update()
-  end
-
   defp store_external_id(%Machine{} = machine, external_id) when is_binary(external_id) do
     machine
     |> Machine.external_id_changeset(external_id)
@@ -1198,6 +1234,4 @@ defmodule GBrain.Brains do
       volume: [size_gb: plan.fly.volume_gb]
     }
   end
-
-  defp now, do: DateTime.utc_now() |> DateTime.truncate(:microsecond)
 end
