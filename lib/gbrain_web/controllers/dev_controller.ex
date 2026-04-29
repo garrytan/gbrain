@@ -103,6 +103,50 @@ defmodule GBrainWeb.DevController do
     |> redirect(to: "/dev")
   end
 
+  @doc """
+  Flip the signed-in user's role on their current org. Dev-only — the
+  toolbar's role dropdown posts here so we can flip between admin and
+  member without seeding fresh users.
+  """
+  def set_role(conn, %{"role" => role_str}) when role_str in ["admin", "member"] do
+    role = String.to_existing_atom(role_str)
+    user = conn.assigns[:current_user]
+    org = conn.assigns[:current_org]
+
+    cond do
+      is_nil(user) or is_nil(org) ->
+        conn
+        |> put_flash(:error, "set-role needs a signed-in user with an org")
+        |> redirect(to: redirect_target(conn))
+
+      true ->
+        case Orgs.set_role(org, user, role) do
+          {:ok, _} ->
+            conn
+            |> put_flash(:info, "#{user.email} is now #{role} of #{org.name}")
+            |> redirect(to: redirect_target(conn))
+
+          {:error, reason} ->
+            conn
+            |> put_flash(:error, "couldn't set role: #{inspect(reason)}")
+            |> redirect(to: redirect_target(conn))
+        end
+    end
+  end
+
+  def set_role(conn, _params) do
+    conn
+    |> put_flash(:error, "role param must be 'admin' or 'member'")
+    |> redirect(to: redirect_target(conn))
+  end
+
+  defp redirect_target(conn) do
+    case get_req_header(conn, "referer") do
+      [ref | _] -> URI.parse(ref).path || "/"
+      _ -> "/"
+    end
+  end
+
   defp git_branch do
     case System.cmd("git", ["rev-parse", "--abbrev-ref", "HEAD"], stderr_to_stdout: true) do
       {out, 0} -> String.trim(out)
