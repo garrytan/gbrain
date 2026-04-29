@@ -36,7 +36,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       assert html =~ "/auth/google?link=true"
     end
 
-    test "disconnect removes a non-last identity", %{conn: conn} do
+    test "Disconnect link points at the confirmation route for non-last identities", %{conn: conn} do
       {:ok, user} =
         Accounts.sign_in_with_oauth(:google, profile("s1", "one@example.com"), @tokens)
 
@@ -44,31 +44,23 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
         Accounts.link_oauth_identity(user, :google, profile("s2", "two@example.com"), @tokens)
 
       conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
-      {:ok, view, _html} = live(conn, ~p"/workspace/account")
+      {:ok, _view, html} = live(conn, ~p"/workspace/account")
 
-      html = view |> element("button[phx-value-id='#{second.id}']") |> render_click()
-      refute html =~ "two@example.com"
-      assert html =~ "one@example.com"
+      assert html =~ "/workspace/account/identities/#{second.id}/confirmation"
     end
 
-    test "refuses to disconnect the last identity", %{conn: conn} do
+    test "refuses the Disconnect link when only one identity is left", %{conn: conn} do
       {:ok, user} =
         Accounts.sign_in_with_oauth(:google, profile("s1", "only@example.com"), @tokens)
 
-      [identity] = Accounts.list_oauth_identities(user.id, :google)
-
       conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
-      {:ok, view, html} = live(conn, ~p"/workspace/account")
+      {:ok, _view, html} = live(conn, ~p"/workspace/account")
 
-      # Button is disabled when only one identity exists, but test the server
-      # side anyway — UI state alone isn't a security boundary.
       assert html =~ "Your last account can"
-      assert html =~ "disabled"
-
-      # Server-side refusal: event handler returns :last_identity error,
-      # identity remains in the DB.
-      render_hook(view, "disconnect", %{"id" => to_string(identity.id)})
-      assert length(Accounts.list_oauth_identities(user.id, :google)) == 1
+      # No active link to the confirmation route — the control is rendered
+      # as an aria-disabled span instead.
+      refute html =~ "/workspace/account/identities/"
+      assert html =~ ~s|aria-disabled="true"|
     end
   end
 end

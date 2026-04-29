@@ -60,17 +60,23 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
     end
   end
 
-  describe "remove member" do
-    test "admin can remove a regular member", %{conn: conn} do
+  describe "remove control" do
+    # The actual remove-a-member behavior is exercised in
+    # OrgMemberConfirmationLiveTest. The members page only renders the
+    # entry-point link to that confirmation resource — these tests
+    # verify the link is shown to the right people and points at the
+    # right URL.
+
+    test "admin sees a Remove link pointing at the confirmation route", %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin)
       target = user_fixture(email: "kicked@example.com")
       {:ok, _} = Orgs.add_member(org, target, :member)
 
-      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
-      render_click(view, "remove-member", %{"user_id" => to_string(target.id)})
+      {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
 
-      refute Orgs.member?(org, target)
+      assert html =~ "Remove"
+      assert html =~ "/workspace/orgs/#{org.id}/members/#{target.id}/confirmation"
     end
 
     test "Remove control is not rendered next to the payor", %{conn: conn} do
@@ -78,22 +84,11 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
       org = org_fixture(creator: admin)
 
       {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
-      # Single membership (the payor), so no Remove button anywhere.
+      # Single membership (the payor), so no Remove control anywhere.
       refute html =~ "Remove"
     end
 
-    test "server refuses to remove the payor even via raw event", %{conn: conn} do
-      admin = user_fixture()
-      org = org_fixture(creator: admin)
-      _other = user_fixture() |> tap(&Orgs.add_member(org, &1, :member))
-
-      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
-      render_click(view, "remove-member", %{"user_id" => to_string(admin.id)})
-
-      assert Orgs.member?(org, admin)
-    end
-
-    test "non-admin can't remove anyone via raw event", %{conn: conn} do
+    test "non-admin doesn't see Remove links", %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin)
       member = user_fixture()
@@ -101,24 +96,8 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
       target = user_fixture()
       {:ok, _} = Orgs.add_member(org, target, :member)
 
-      {:ok, view, _html} = live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}/members")
-      render_click(view, "remove-member", %{"user_id" => to_string(target.id)})
-
-      assert Orgs.member?(org, target)
-    end
-
-    test "garbage user_id doesn't crash", %{conn: conn} do
-      admin = user_fixture()
-      org = org_fixture(creator: admin)
-
-      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
-
-      for bogus <- ["", "not-an-int", "0", "-1", "999999"] do
-        render_click(view, "remove-member", %{"user_id" => bogus})
-      end
-
-      # Admin still in the org.
-      assert Orgs.member?(org, admin)
+      {:ok, _view, html} = live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}/members")
+      refute html =~ "Remove"
     end
   end
 end

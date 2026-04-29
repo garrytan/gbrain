@@ -12,7 +12,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Accounts, Orgs}
+  alias GBrain.Orgs
   alias GBrainWeb.Workspace.Layout
 
   @impl true
@@ -48,53 +48,6 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
         {:ok, assign_state(socket, org, user)}
     end
   end
-
-  @impl true
-  def handle_event("remove-member", %{"user_id" => user_id_str}, socket) do
-    %{org: org, user: actor} = socket.assigns
-
-    cond do
-      not Orgs.admin?(org, actor) ->
-        {:noreply, put_flash(socket, :error, "Admins only.")}
-
-      true ->
-        with {:ok, target_id} <- parse_id(user_id_str),
-             %Accounts.User{} = target <- Accounts.get_user(target_id) do
-          case Orgs.remove_member(org, target) do
-            :ok ->
-              {:noreply,
-               socket
-               |> assign_state(org, actor)
-               |> put_flash(:info, "Removed #{target.name || target.email}.")}
-
-            {:error, :cannot_remove_payor} ->
-              {:noreply,
-               put_flash(
-                 socket,
-                 :error,
-                 "Can't remove the workspace's payor. Reassign billing first."
-               )}
-
-            {:error, :cannot_remove_last_admin} ->
-              {:noreply, put_flash(socket, :error, "Can't remove the only admin.")}
-
-            {:error, :not_a_member} ->
-              {:noreply, put_flash(socket, :error, "That person isn't in this workspace.")}
-          end
-        else
-          _ -> {:noreply, put_flash(socket, :error, "Couldn't find that person.")}
-        end
-    end
-  end
-
-  defp parse_id(id) when is_binary(id) do
-    case Integer.parse(id) do
-      {n, ""} when n > 0 -> {:ok, n}
-      _ -> :error
-    end
-  end
-
-  defp parse_id(_), do: :error
 
   defp assign_state(socket, org, user) do
     socket
@@ -142,16 +95,13 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
             <span class="text-[10px] uppercase tracking-wider text-base-content/55">
               {m.role}
             </span>
-            <button
+            <.link
               :if={@is_admin and removable?(@org, m)}
-              type="button"
-              phx-click="remove-member"
-              phx-value-user_id={m.user.id}
-              data-confirm={"Remove #{m.user.name || m.user.email} from this workspace?"}
+              navigate={~p"/workspace/orgs/#{@org.id}/members/#{m.user.id}/confirmation"}
               class="text-xs text-base-content/45 hover:text-error transition-colors"
             >
               Remove
-            </button>
+            </.link>
           </li>
         </ul>
       </main>

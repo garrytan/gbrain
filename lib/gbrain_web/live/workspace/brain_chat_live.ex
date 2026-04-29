@@ -174,35 +174,6 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   end
 
   @impl true
-  def handle_event("reprovision", _params, socket) do
-    case Brains.reset(socket.assigns.brain) do
-      {:ok, _job} ->
-        brain = Brains.with_runtime(socket.assigns.brain)
-
-        {:noreply,
-         socket
-         |> assign(:brain, brain)
-         |> assign(:status, Brains.derive_status(brain))
-         |> assign(:provision_job, Brains.last_provision_job(brain))
-         |> put_flash(:info, "Reprovisioning. Watch the details panel.")}
-
-      {:error, reason} ->
-        require Logger
-
-        Logger.warning(
-          "[brain_chat] reprovision failed for brain=#{socket.assigns.brain.id}: #{inspect(reason)}"
-        )
-
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "Couldn't reprovision the brain. Try again — and if it keeps happening, get in touch."
-         )}
-    end
-  end
-
-  @impl true
   def handle_event("send", %{"chat" => %{"content" => content}}, socket) do
     user = socket.assigns.user
 
@@ -751,13 +722,12 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
         <% end %>
       </p>
 
-      <button
-        phx-click="reprovision"
-        data-confirm="Wipe the current machine and try provisioning again?"
+      <.link
+        navigate={~p"/workspace/brains/#{@brain.id}/confirmation?intent=reprovision"}
         class="mt-4 inline-block px-4 py-2 rounded-full bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
       >
         Try again
-      </button>
+      </.link>
     </section>
     """
   end

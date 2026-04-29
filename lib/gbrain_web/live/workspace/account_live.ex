@@ -24,28 +24,6 @@ defmodule GBrainWeb.Workspace.AccountLive do
     end
   end
 
-  @impl true
-  def handle_event("disconnect", %{"id" => id}, socket) do
-    user = socket.assigns.current_user
-    identity_id = String.to_integer(id)
-
-    case Accounts.remove_oauth_identity(user.id, identity_id) do
-      {:ok, identity} ->
-        {:noreply,
-         socket
-         |> put_flash(:info, "Disconnected #{identity.email}.")
-         |> assign_identities(user)}
-
-      {:error, :last_identity} ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "You can't disconnect your last Google account — you'd have no way to sign back in."
-         )}
-    end
-  end
-
   defp assign_identities(socket, user) do
     assign(socket, :identities, Accounts.list_oauth_identities(user.id, :google))
   end
@@ -87,15 +65,27 @@ defmodule GBrainWeb.Workspace.AccountLive do
                     Connected {time_ago(identity.inserted_at)}
                   </p>
                 </div>
-                <button
-                  phx-click="disconnect"
-                  phx-value-id={identity.id}
-                  data-confirm={"Disconnect " <> identity.email <> "?"}
-                  class="text-sm opacity-60 hover:opacity-100 hover:text-error"
-                  disabled={length(@identities) <= 1}
-                >
-                  Disconnect
-                </button>
+                <%!--
+                  When this is the user's last identity we keep the button visible but
+                  disabled — anchors don't have a `disabled` state, so we render a
+                  styled span that announces the constraint via aria-disabled.
+                --%>
+                <%= if length(@identities) <= 1 do %>
+                  <span
+                    role="button"
+                    aria-disabled="true"
+                    class="text-sm opacity-30 cursor-not-allowed"
+                  >
+                    Disconnect
+                  </span>
+                <% else %>
+                  <.link
+                    navigate={~p"/workspace/account/identities/#{identity.id}/confirmation"}
+                    class="text-sm opacity-60 hover:opacity-100 hover:text-error"
+                  >
+                    Disconnect
+                  </.link>
+                <% end %>
               </li>
             </ul>
 
