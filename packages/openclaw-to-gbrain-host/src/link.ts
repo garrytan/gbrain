@@ -264,7 +264,23 @@ function withJitter(value: number, jitter: number): number {
 }
 
 function stringify(err: unknown): string {
-  if (err instanceof Error) return err.message;
+  if (err instanceof Error) return `${err.constructor.name}: ${err.message}`;
+  if (err && typeof err === "object") {
+    const e = err as Record<string, unknown>;
+    const parts: string[] = [];
+    if (typeof e.type === "string") parts.push(`type=${e.type}`);
+    if (typeof e.message === "string") parts.push(`msg=${e.message}`);
+    if (typeof e.code !== "undefined") parts.push(`code=${e.code}`);
+    if (typeof e.reason === "string" && e.reason) parts.push(`reason=${e.reason}`);
+    const target = e.target as { url?: string; readyState?: number } | undefined;
+    if (target?.url) parts.push(`url=${target.url}`);
+    if (typeof target?.readyState === "number") parts.push(`readyState=${target.readyState}`);
+    const inner = e.error as Error | undefined;
+    if (inner instanceof Error) parts.push(`inner=${inner.constructor.name}:${inner.message}`);
+    const ctor = (err as object).constructor?.name;
+    if (ctor && ctor !== "Object") parts.push(`class=${ctor}`);
+    if (parts.length > 0) return parts.join(" ");
+  }
   try {
     return JSON.stringify(err);
   } catch {

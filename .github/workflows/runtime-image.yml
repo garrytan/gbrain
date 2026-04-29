@@ -21,6 +21,7 @@ on:
     branches: [main]
     paths:
       - 'docker/runtimes/**'
+      - 'packages/openclaw-to-gbrain-host/**'
       - 'lib/gbrain/runtime_images.ex'
       - 'lib/mix/tasks/gbrain.runtime.publish.ex'
       - '.github/workflows/runtime-image.yml'
