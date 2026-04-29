@@ -20,6 +20,6 @@ class AddNewsroomToContentSources < ActiveRecord::Migration[8.0]
   def change
     add_column :content_sources, :newsroom_id, :bigint
     add_index :content_sources, :newsroom_id, algorithm: :concurrently
-    add_foreign_key :content_sources, :newsroom, validate: false
+    add_foreign_key :content_sources, :newsrooms, validate: false
   end
 end
