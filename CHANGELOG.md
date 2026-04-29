@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.33.1.0] - 2026-04-29
+
+### Fixed
+- **`generation_complete?` no longer leaves runs stuck in `generating` when an admin clicks "Approve All" before generation finishes.** Reproduces the run 49 incident on 2026-04-28: with 1197 user_emails already approved + 7 failed = 1204 total recipients, the check counted only `%w[generated skipped failed]` and missed every approved row, so the run never transitioned to `ready_for_review` and the "Send All Queued" button stayed disabled. Widened the terminal-state set to include every status downstream of `generated` (`approved`, `sending`, `sent`, `cancelled`, `bounced`) since they all imply generation is done for that recipient. Strictly additive — can only unblock previously-stuck runs, never causes early transition. Five new unit tests cover the run-49 scenario plus guards. Live local repro confirmed before/after behavior on identical state.
+
 ## [1.33.0.0] - 2026-04-29
 
 ### Added

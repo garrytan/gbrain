@@ -13,6 +13,23 @@
 module BatchRunLifecycle
   extend ActiveSupport::Concern
 
+  # User_email statuses that mean "this email is no longer in the generation
+  # phase." The full lifecycle is:
+  #   pending → generating → generated → approved → sending → sent
+  # plus terminal off-ramps: skipped, failed, cancelled, bounced.
+  #
+  # Anything in this set has either reached the end of generation cleanly
+  # (generated, then optionally approved/sending/sent by downstream actions)
+  # or hit a terminal off-ramp. Used by `generation_complete?` so a run can
+  # transition `generating → ready_for_review` even when the admin clicks
+  # "Approve All" before all per-recipient generations finish — the
+  # already-approved emails are downstream of generation, not blocking it.
+  POST_GENERATION_USER_EMAIL_STATES = %w[
+    generated skipped failed
+    approved sending sent
+    cancelled bounced
+  ].freeze
+
   included do
     scope :recent, -> { order(created_at: :desc) }
     scope :by_status, ->(status) { where(status: status) }
@@ -50,7 +67,12 @@ module BatchRunLifecycle
       # totals. This is immune to double-increment from concurrent job executions
       # (e.g. when the watchdog reaper releases a stale job that later completes
       # alongside the re-run).
-      user_emails.where(status: %w[generated skipped failed]).count >= total_count
+      #
+      # Includes downstream states (approved/sending/sent) so a run isn't stuck
+      # in `generating` just because an admin clicked "Approve All" on the
+      # partial set before every recipient finished generating. Those emails
+      # are past generation, not still in it.
+      user_emails.where(status: POST_GENERATION_USER_EMAIL_STATES).count >= total_count
     else
       # Fallback for unsaved records and models without user_emails (e.g. EnrichmentRun)
       failed = respond_to?(:failed_count) ? failed_count : 0
