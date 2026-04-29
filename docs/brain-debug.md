@@ -90,6 +90,30 @@ When a chat is "thinking" forever:
 5. **`mix gbrain.brain.ask`** to confirm the brain itself is
    reachable — proves the bug isn't in the agent or model provider.
 
+## Reaching staging / production from your laptop
+
+The tasks above run against whatever brain id you give them — but
+they only help if your shell is on the same network as the brain.
+In dev that's always true (Docker on localhost). In staging/prod
+the brain is a Fly Machine on a private network, so you need to
+get inside Fly first:
+
+```
+mix gbrain.target.ssh staging          # shell on the mothership
+mix gbrain.target.ssh staging -- bin/gbrain remote
+                                       # one-shot IEx remsh on the live BEAM
+BRAIN=5 mix gbrain.brain.ssh staging   # shell on the brain container
+BRAIN=5 mix gbrain.brain.ssh staging -- runuser -u gbrain -- env HOME=/data openclaw gateway health
+mix gbrain.target.proxy staging        # 4302→4000 on localhost (mothership web)
+```
+
+Both `ssh` tasks accept `--` followed by a command for one-shot
+exec. The mothership shell is the most useful primitive — once
+you're inside it, every `*.internal` hostname resolves and you can
+run all the other `gbrain.brain.*` tasks against any tenant brain
+without leaving the network. `FLY_ACCESS_TOKEN` is auto-sourced
+from `.env`.
+
 ## Why it's wrapped in mix tasks (not just `docker exec`)
 
 Two reasons:

@@ -340,6 +340,101 @@ defmodule GBrain.Targets.CLI do
     :ok
   end
 
+  @doc """
+  Read the `app = "..."` line from a target's fly.toml.
+  """
+  @spec mothership_app_name!(String.t()) :: String.t()
+  def mothership_app_name!(target) do
+    fly_toml_path = Path.join(["targets", target, "fly.toml"])
+
+    unless File.exists?(fly_toml_path) do
+      Mix.raise("Missing #{fly_toml_path} — is target=#{target} set up?")
+    end
+
+    read_fly_app_name!(fly_toml_path)
+  end
+
+  @doc """
+  Tenant brain Fly app name for `(target, brain_id)`. Mirrors the
+  format `Adapters.Fly.Safety` enforces, but built without booting
+  the app — these task wrappers don't need a live config.
+  """
+  @spec tenant_app_name!(String.t(), pos_integer()) :: String.t()
+  def tenant_app_name!(target, brain_id)
+      when target in ~w(staging production) and is_integer(brain_id) and brain_id > 0 do
+    "gbrain-tenant-#{target}-#{brain_id}"
+  end
+
+  def tenant_app_name!(target, _brain_id) do
+    Mix.raise(
+      "tenant_app_name!: target must be \"staging\" or \"production\" (got #{inspect(target)})"
+    )
+  end
+
+  @doc """
+  Locate the `flyctl` (or `fly`) binary, or raise.
+  """
+  @spec flyctl_path!() :: String.t()
+  def flyctl_path! do
+    System.find_executable("flyctl") ||
+      System.find_executable("fly") ||
+      Mix.raise("""
+      flyctl is not on PATH. Install it from https://fly.io/docs/flyctl/install/
+      and re-run.
+      """)
+  end
+
+  @doc """
+  Make sure `FLY_ACCESS_TOKEN` is set in the process env (flyctl
+  reads it). Falls back to `FLY_API_TOKEN` and to the `.env` file
+  at the repo root before raising.
+  """
+  @spec ensure_fly_token!() :: :ok
+  def ensure_fly_token! do
+    cond do
+      System.get_env("FLY_ACCESS_TOKEN") not in [nil, ""] ->
+        :ok
+
+      token = System.get_env("FLY_API_TOKEN") ->
+        System.put_env("FLY_ACCESS_TOKEN", token)
+        :ok
+
+      token = read_dotenv_var("FLY_ACCESS_TOKEN") || read_dotenv_var("FLY_API_TOKEN") ->
+        System.put_env("FLY_ACCESS_TOKEN", token)
+        :ok
+
+      true ->
+        Mix.raise("""
+        No Fly token in the env. Set FLY_ACCESS_TOKEN (or FLY_API_TOKEN),
+        or put `FLY_ACCESS_TOKEN=...` in `.env` at the repo root.
+        """)
+    end
+  end
+
+  @doc """
+  Stream a `flyctl` invocation to the terminal. Returns the exit
+  status (raises on non-zero by default).
+  """
+  @spec flyctl!([String.t()], keyword()) :: :ok
+  def flyctl!(args, opts \\ []) when is_list(args) do
+    ensure_fly_token!()
+    fly = flyctl_path!()
+
+    cmd = Enum.join([shell_escape(fly) | Enum.map(args, &shell_escape/1)], " ")
+    status = Mix.shell().cmd(cmd)
+
+    cond do
+      status == 0 ->
+        :ok
+
+      Keyword.get(opts, :raise?, true) ->
+        Mix.raise("`flyctl #{Enum.join(args, " ")}` exited with status #{status}.")
+
+      true ->
+        :ok
+    end
+  end
+
   defp read_fly_app_name!(fly_toml_path) do
     fly_toml_path
     |> File.read!()
@@ -353,6 +448,45 @@ defmodule GBrain.Targets.CLI do
       Mix.raise("""
       Could not find an `app = "..."` line in #{fly_toml_path}.
       """)
+  end
+
+  # Lookup a single var in `.env` at the repo root without mutating
+  # the surrounding env. Mirrors the loader in `config/runtime.exs`.
+  defp read_dotenv_var(key) do
+    if File.exists?(".env") do
+      ".env"
+      |> File.stream!()
+      |> Enum.find_value(fn line ->
+        line = String.trim(line)
+
+        case line do
+          "" ->
+            nil
+
+          "#" <> _ ->
+            nil
+
+          _ ->
+            case String.split(line, "=", parts: 2) do
+              [k, v] ->
+                if String.trim(k) == key do
+                  v |> String.trim() |> String.trim("\"") |> String.trim("'")
+                end
+
+              _ ->
+                nil
+            end
+        end
+      end)
+    end
+  end
+
+  defp shell_escape(arg) do
+    if String.match?(arg, ~r/^[A-Za-z0-9_\-.\/=:@]+$/) do
+      arg
+    else
+      "'" <> String.replace(arg, "'", "'\\''") <> "'"
+    end
   end
 
   defp assert_no_placeholders!(body, path) do
