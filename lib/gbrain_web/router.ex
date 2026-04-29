@@ -55,6 +55,13 @@ defmodule GBrainWeb.Router do
   scope "/workspace", GBrainWeb.Workspace do
     pipe_through :browser
 
+    # Public join page — anonymous users land here from an org's invite
+    # link, get bounced through Google OAuth, and return to request
+    # membership. Sits *outside* the live_session because it must be
+    # reachable signed-out.
+    get "/join/:token", JoinController, :show
+    post "/join/:token", JoinController, :create
+
     live_session :workspace,
       on_mount: [{GBrainWeb.LiveHelpers, :assign_current_user}] do
       live "/", HomeLive, :index

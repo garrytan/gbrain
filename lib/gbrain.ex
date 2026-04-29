@@ -34,6 +34,7 @@ defmodule GBrain do
       Orgs,
       Orgs.Org,
       Orgs.Membership,
+      Orgs.JoinRequest,
       Plans,
       RateLimit,
       Repo,

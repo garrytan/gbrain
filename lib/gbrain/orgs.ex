@@ -17,8 +17,11 @@ defmodule GBrain.Orgs do
 
   import Ecto.Query
   alias GBrain.Repo
-  alias GBrain.Orgs.{Org, Membership}
+  alias GBrain.Orgs.{Org, Membership, JoinRequest}
   alias GBrain.Accounts.User
+
+  @invite_ttl_days 30
+  @request_ttl_days 30
 
   # ── Orgs ────────────────────────────────────────────────────────
 
@@ -307,5 +310,175 @@ defmodule GBrain.Orgs do
   defp admin_count(%Org{id: org_id}) do
     from(m in Membership, where: m.org_id == ^org_id and m.role == :admin)
     |> Repo.aggregate(:count, :id)
+  end
+
+  # ── Invite tokens & join requests ───────────────────────────────
+  #
+  # Authorization model — read this before adding new functions:
+  #
+  # Every mutating function in this section takes the *acting user* and
+  # verifies they're an admin of the relevant org BEFORE doing anything.
+  # The web layer (LV, controllers) also checks, but the enforcement
+  # that matters lives here. Defense in depth — never skip the context
+  # check, even if the call site swears they checked.
+  #
+  # Read functions intentionally do NOT take an acting user; the caller
+  # decides who's allowed to see what (e.g. invite link visibility is
+  # an admin concern handled in the LV).
+
+  @doc """
+  Generate (or replace) the org's invite token. The token is good for
+  #{@invite_ttl_days} days; rotating again is the only way to extend it.
+
+  Outstanding pending requests created via the previous token are kept —
+  rotation only stops *new* requests from coming in.
+
+  Authorization: `admin` must be an admin of `org`.
+  """
+  @spec rotate_invite_token(Org.t(), User.t()) ::
+          {:ok, Org.t()} | {:error, :unauthorized | Ecto.Changeset.t()}
+  def rotate_invite_token(%Org{} = org, %User{} = admin) do
+    with :ok <- ensure_admin(org, admin) do
+      org
+      |> Org.invite_token_changeset(%{
+        invite_token: generate_invite_token(),
+        invite_token_expires_at: ttl_from_now(@invite_ttl_days)
+      })
+      |> Repo.update()
+    end
+  end
+
+  @doc "Look up an org by an unexpired invite token. Returns nil otherwise."
+  @spec find_by_invite_token(String.t()) :: Org.t() | nil
+  def find_by_invite_token(token) when is_binary(token) and token != "" do
+    now = DateTime.utc_now()
+
+    from(o in Org,
+      where: o.invite_token == ^token,
+      where: is_nil(o.invite_token_expires_at) or o.invite_token_expires_at > ^now
+    )
+    |> Repo.one()
+  end
+
+  def find_by_invite_token(_), do: nil
+
+  @doc """
+  Record a user's request to join an org.
+
+    * `{:ok, request}` — fresh or renewed pending request
+    * `{:already_member, membership}` — caller is already in the org
+
+  Re-requesting after a previous denial creates a new row; the denied
+  row stays as audit. An expired-but-still-pending row is renewed in
+  place (we only enforce one *active* pending row per (org, user) pair).
+  """
+  @spec request_join(Org.t(), User.t()) ::
+          {:ok, JoinRequest.t()}
+          | {:already_member, Membership.t()}
+          | {:error, Ecto.Changeset.t()}
+  def request_join(%Org{} = org, %User{} = user) do
+    case membership(org, user) do
+      %Membership{} = m ->
+        {:already_member, m}
+
+      nil ->
+        case Repo.get_by(JoinRequest, org_id: org.id, user_id: user.id, status: :pending) do
+          %JoinRequest{} = pending ->
+            pending
+            |> JoinRequest.renew_changeset(ttl_from_now(@request_ttl_days))
+            |> Repo.update()
+
+          nil ->
+            %{org_id: org.id, user_id: user.id, expires_at: ttl_from_now(@request_ttl_days)}
+            |> JoinRequest.create_changeset()
+            |> Repo.insert()
+        end
+    end
+  end
+
+  @doc "List pending, unexpired join requests for an org with the user preloaded."
+  @spec list_pending_requests(Org.t()) :: [JoinRequest.t()]
+  def list_pending_requests(%Org{id: org_id}) do
+    now = DateTime.utc_now()
+
+    from(r in JoinRequest,
+      where: r.org_id == ^org_id and r.status == :pending,
+      where: is_nil(r.expires_at) or r.expires_at > ^now,
+      preload: [:user],
+      order_by: [asc: r.inserted_at]
+    )
+    |> Repo.all()
+  end
+
+  @doc """
+  Approve a pending request — atomically creates the membership and
+  marks the request approved with the deciding admin and timestamp.
+
+  Authorization: `admin` must be an admin of the request's org.
+  """
+  @spec approve_join_request(JoinRequest.t(), User.t()) ::
+          {:ok, JoinRequest.t()} | {:error, :unauthorized | :not_pending | Ecto.Changeset.t()}
+  def approve_join_request(%JoinRequest{status: :pending} = request, %User{} = admin) do
+    org = Repo.get!(Org, request.org_id)
+
+    with :ok <- ensure_admin(org, admin) do
+      Repo.transaction(fn ->
+        user = Repo.get!(User, request.user_id)
+
+        with {:ok, _membership} <- add_member(org, user, :member),
+             {:ok, decided} <-
+               request
+               |> JoinRequest.decide_changeset(:approved, admin.id, DateTime.utc_now())
+               |> Repo.update() do
+          decided
+        else
+          {:error, reason} -> Repo.rollback(reason)
+        end
+      end)
+    end
+  end
+
+  def approve_join_request(%JoinRequest{}, %User{}), do: {:error, :not_pending}
+
+  @doc """
+  Deny a pending request. Recorded for audit but creates no membership.
+
+  Authorization: `admin` must be an admin of the request's org.
+  """
+  @spec deny_join_request(JoinRequest.t(), User.t()) ::
+          {:ok, JoinRequest.t()} | {:error, :unauthorized | :not_pending | Ecto.Changeset.t()}
+  def deny_join_request(%JoinRequest{status: :pending} = request, %User{} = admin) do
+    org = Repo.get!(Org, request.org_id)
+
+    with :ok <- ensure_admin(org, admin) do
+      request
+      |> JoinRequest.decide_changeset(:denied, admin.id, DateTime.utc_now())
+      |> Repo.update()
+    end
+  end
+
+  def deny_join_request(%JoinRequest{}, %User{}), do: {:error, :not_pending}
+
+  @doc "Get a join request by id, or nil. Preloads :user."
+  @spec get_join_request(integer()) :: JoinRequest.t() | nil
+  def get_join_request(id) do
+    JoinRequest
+    |> Repo.get(id)
+    |> case do
+      nil -> nil
+      r -> Repo.preload(r, :user)
+    end
+  end
+
+  defp generate_invite_token do
+    :crypto.strong_rand_bytes(24) |> Base.url_encode64(padding: false)
+  end
+
+  defp ttl_from_now(days) do
+    DateTime.utc_now() |> DateTime.add(days * 24 * 3600, :second)
+  end
+
+  defp ensure_admin(%Org{} = org, %User{} = user) do
+    if admin?(org, user), do: :ok, else: {:error, :unauthorized}
   end
 end

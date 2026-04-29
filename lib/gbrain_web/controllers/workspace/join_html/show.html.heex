@@ -1,0 +1,55 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
+    <.link navigate={~p"/"} class="display text-2xl tracking-tight opacity-70 hover:opacity-100">
+      gbrain
+    </.link>
+    <div class="flex items-center gap-5 text-sm">
+      <.link navigate={~p"/workspace/account"} class="opacity-70 hover:opacity-100">
+        {@conn.assigns.current_user.name || @conn.assigns.current_user.email}
+      </.link>
+      <.link href={~p"/session"} method="delete" class="opacity-40 hover:opacity-100">
+        Sign out
+      </.link>
+    </div>
+  </header>
+
+  <main class="flex-1 max-w-xl mx-auto w-full px-6 pt-20 pb-16">
+    <p class="text-xs tracking-[0.2em] uppercase opacity-60">Join workspace</p>
+    <h1 class="display text-4xl tracking-tight mt-2">{@org.name}</h1>
+
+    <%= if @pending do %>
+      <div class="mt-10 rounded-lg border border-base-content/10 p-6 bg-base-200/40">
+        <p class="display text-lg">Request pending</p>
+        <p class="mt-2 text-sm text-base-content/70">
+          You requested to join on <span class="font-medium">{Calendar.strftime(@pending.inserted_at, "%b %-d, %Y")}</span>.
+          An admin will review it soon.
+        </p>
+      </div>
+
+      <p class="mt-6 text-sm text-base-content/60">
+        Signed in as <span class="font-medium">{@conn.assigns.current_user.email}</span>.
+        <.link href={~p"/session"} method="delete" class="underline opacity-70 hover:opacity-100">
+          Switch accounts
+        </.link>
+      </p>
+    <% else %>
+      <p class="mt-6 text-base-content/70">
+        You've been invited to join the <span class="font-medium">{@org.name}</span>
+        workspace on gbrain. After you request to join, an admin will review and approve.
+      </p>
+
+      <.form for={%{}} action={~p"/workspace/join/#{@token}"} method="post" class="mt-8">
+        <button type="submit" class="btn btn-primary rounded-full">
+          Request to join {@org.name}
+        </button>
+      </.form>
+
+      <p class="mt-6 text-sm text-base-content/60">
+        Requesting as <span class="font-medium">{@conn.assigns.current_user.email}</span>.
+        <.link href={~p"/session"} method="delete" class="underline opacity-70 hover:opacity-100">
+          Switch accounts
+        </.link>
+      </p>
+    <% end %>
+  </main>
+</div>
