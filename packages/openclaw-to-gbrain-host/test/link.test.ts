@@ -220,18 +220,17 @@ describe("startLink — initial wiring", () => {
     expect(reconnect(99)).toBeGreaterThan(1_000_000_000);
   });
 
-  test("pins ws as the WebSocket transport (HTTP/1.1)", () => {
-    // Phoenix's default transport is `globalThis.WebSocket`, whose
-    // implementation depends on the host runtime. Under openclaw's
-    // jiti loader it routes the upgrade over HTTP/2, which Fly's
-    // edge rejects with HTTP/2 400. Pin `ws` (HTTP/1.1-only) so we
-    // negotiate the upgrade Fly accepts regardless of runtime.
+  test("uses Phoenix's default transport (no explicit pin)", () => {
+    // We previously pinned the `ws` package because we suspected
+    // undici (Node 22's built-in WebSocket) failed Fly's edge upgrade.
+    // Once port + auth + IPv6-DNS were fixed the link established
+    // cleanly with the default transport, so the pin came out. If
+    // undici regresses against Fly we'll see it in the brain logs
+    // and re-pin with a captured reproduction.
     const h = harness();
     start(h.cfg);
     const transport = (h.current().opts as { transport?: unknown })?.transport;
-    expect(transport).toBeDefined();
-    // `ws` exports its WebSocket class as the default export.
-    expect(typeof transport).toBe("function");
+    expect(transport).toBeUndefined();
   });
 
   test("connects the socket and joins the canonical topic", () => {
