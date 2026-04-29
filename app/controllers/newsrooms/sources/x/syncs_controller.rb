@@ -48,26 +48,7 @@ module Newsrooms
             .includes(:x_post, :post)
             .limit(20)
 
-          # Queue depth = ProcessJobs + XIngestionJobs queued or running for
-          # this newsroom. Match the JSON-encoded `newsroom_id:` argument with
-          # a trailing delimiter so newsroom 1 doesn't pick up newsroom 10/12.
-          # NOTE: parens around the OR are required — AR ANDs each `.where`
-          # element, and SQL AND binds tighter than OR. Without them, the
-          # second LIKE escapes the class_name + finished_at scoping.
-          arg_match_comma = "%\"newsroom_id\":#{@newsroom.id},%"
-          arg_match_close = "%\"newsroom_id\":#{@newsroom.id}}%"
-          like_clause = "(solid_queue_jobs.arguments LIKE ? OR solid_queue_jobs.arguments LIKE ?)"
-          ready_count = ::SolidQueue::ReadyExecution
-            .joins(:job)
-            .where(solid_queue_jobs: { class_name: %w[ProcessJob XIngestionJob], finished_at: nil })
-            .where(like_clause, arg_match_comma, arg_match_close)
-            .count
-          claimed_count = ::SolidQueue::ClaimedExecution
-            .joins(:job)
-            .where(solid_queue_jobs: { class_name: %w[ProcessJob XIngestionJob], finished_at: nil })
-            .where(like_clause, arg_match_comma, arg_match_close)
-            .count
-          @queued_jobs = ready_count + claimed_count
+          @queued_jobs = solid_queue_depth_for_newsroom
 
           @recent_runs = ::ProcessingRun
             .where(job_type: "XIngestionJob")
@@ -111,6 +92,33 @@ module Newsrooms
         def load_x_account
           @newsroom_x_account = @newsroom.newsroom_x_accounts.find(params[:x_id])
           @x_account = @newsroom_x_account.x_account
+        end
+
+        # ProcessJobs + XIngestionJobs queued or running for this newsroom.
+        # Match the JSON-encoded `newsroom_id:` argument with a trailing
+        # delimiter so newsroom 1 doesn't pick up newsroom 10/12.
+        # NOTE: parens around the OR are required — AR ANDs each `.where`
+        # element, and SQL AND binds tighter than OR. Without them, the
+        # second LIKE escapes the class_name + finished_at scoping.
+        # Falls back to 0 if the SolidQueue tables don't exist (test env
+        # without the queue shard migrated). Page still renders.
+        def solid_queue_depth_for_newsroom
+          arg_match_comma = "%\"newsroom_id\":#{@newsroom.id},%"
+          arg_match_close = "%\"newsroom_id\":#{@newsroom.id}}%"
+          like_clause = "(solid_queue_jobs.arguments LIKE ? OR solid_queue_jobs.arguments LIKE ?)"
+          klasses = %w[ProcessJob XIngestionJob]
+          ready = ::SolidQueue::ReadyExecution
+            .joins(:job)
+            .where(solid_queue_jobs: { class_name: klasses, finished_at: nil })
+            .where(like_clause, arg_match_comma, arg_match_close).count
+          claimed = ::SolidQueue::ClaimedExecution
+            .joins(:job)
+            .where(solid_queue_jobs: { class_name: klasses, finished_at: nil })
+            .where(like_clause, arg_match_comma, arg_match_close).count
+          ready + claimed
+        rescue ActiveRecord::StatementInvalid => e
+          Rails.logger.warn "[SyncsController] queue depth unavailable: #{e.class}: #{e.message.truncate(120)}"
+          0
         end
       end
     end

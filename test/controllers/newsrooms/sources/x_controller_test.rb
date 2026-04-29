@@ -208,28 +208,24 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "sync GET surfaces stuck and failed ingestions in Needs Attention; hides healthy ones" do
-    stuck = XPost.create!(x_account: @x_account, tweet_id: "needs_stuck", author_username: @x_account.username,
-      text: "stuck tweet", tweeted_at: 3.hours.ago,
-      processing_step: "evaluating", processing_attempted_at: 3.hours.ago)
-    XPostIngestion.create!(x_post: stuck, newsroom: @newsroom,
-      processing_step: "evaluating", processing_attempted_at: 3.hours.ago)
+    # XPost has a `sync_legacy_columns_to_gl_ingestion` callback that auto-
+    # creates an XPostIngestion for the GL newsroom on save. Use the same
+    # find_or_initialize pattern the callback does, so we just update the
+    # state we want to assert on (avoids the uniqueness collision).
+    set_ingestion = ->(tweet_id:, step:, attempted_at: nil, error: nil) {
+      xp = XPost.create!(x_account: @x_account, tweet_id: tweet_id,
+        author_username: @x_account.username,
+        text: "#{tweet_id} body", tweeted_at: 1.day.ago)
+      ing = XPostIngestion.find_or_initialize_by(x_post: xp, newsroom: @newsroom)
+      ing.update!(processing_step: step,
+        processing_attempted_at: attempted_at,
+        processing_error: error)
+    }
 
-    failed = XPost.create!(x_account: @x_account, tweet_id: "needs_failed", author_username: @x_account.username,
-      text: "failed tweet", tweeted_at: 1.hour.ago,
-      processing_step: "failed")
-    XPostIngestion.create!(x_post: failed, newsroom: @newsroom,
-      processing_step: "failed", processing_error: "boom")
-
-    healthy = XPost.create!(x_account: @x_account, tweet_id: "needs_healthy", author_username: @x_account.username,
-      text: "in-flight tweet", tweeted_at: 10.minutes.ago,
-      processing_step: "evaluating", processing_attempted_at: 10.minutes.ago)
-    XPostIngestion.create!(x_post: healthy, newsroom: @newsroom,
-      processing_step: "evaluating", processing_attempted_at: 10.minutes.ago)
-
-    done = XPost.create!(x_account: @x_account, tweet_id: "needs_done", author_username: @x_account.username,
-      text: "complete tweet", tweeted_at: 1.day.ago,
-      processing_step: "complete")
-    XPostIngestion.create!(x_post: done, newsroom: @newsroom, processing_step: "complete")
+    set_ingestion.call(tweet_id: "needs_stuck",   step: "evaluating", attempted_at: 3.hours.ago)
+    set_ingestion.call(tweet_id: "needs_failed",  step: "failed",     error: "boom")
+    set_ingestion.call(tweet_id: "needs_healthy", step: "evaluating", attempted_at: 10.minutes.ago)
+    set_ingestion.call(tweet_id: "needs_done",    step: "complete")
 
     get newsrooms_sources_x_sync_path(@newsroom, @join)
     assert_response :success
@@ -276,9 +272,10 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
 
   test "retry POST enqueues a scoped ProcessJob for the ingestion's tweet" do
     xpost = XPost.create!(x_account: @x_account, tweet_id: "999000111", author_username: @x_account.username,
-      text: "stuck tweet", tweeted_at: 3.hours.ago, processing_step: "ingesting", processing_attempted_at: 3.hours.ago)
-    ingestion = XPostIngestion.create!(x_post: xpost, newsroom: @newsroom,
-      processing_step: "ingesting", processing_attempted_at: 3.hours.ago)
+      text: "stuck tweet", tweeted_at: 3.hours.ago)
+    # XPost callback already created the GL ingestion; update its state.
+    ingestion = XPostIngestion.find_or_initialize_by(x_post: xpost, newsroom: @newsroom)
+    ingestion.update!(processing_step: "ingesting", processing_attempted_at: 3.hours.ago)
     expected_key = "#{@newsroom.id}:#{xpost.tweet_id}"
     assert_enqueued_with(
       job: ProcessJob,
@@ -291,9 +288,11 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
 
   test "retry of a cross-newsroom ingestion returns 404" do
     xpost = XPost.create!(x_account: @x_account, tweet_id: "999000222", author_username: @x_account.username,
-      text: "other newsroom", tweeted_at: 3.hours.ago, processing_step: "failed")
-    other_ingestion = XPostIngestion.create!(x_post: xpost, newsroom: @other_newsroom,
-      processing_step: "failed")
+      text: "other newsroom", tweeted_at: 3.hours.ago)
+    # @other_newsroom (root_access) — separate from the GL ingestion the
+    # XPost callback creates, so this find_or_create lands a 2nd ingestion.
+    other_ingestion = XPostIngestion.find_or_initialize_by(x_post: xpost, newsroom: @other_newsroom)
+    other_ingestion.update!(processing_step: "failed")
     assert_no_enqueued_jobs only: ProcessJob do
       post retry_newsrooms_sources_x_sync_path(@newsroom, @join, ingestion_id: other_ingestion.id)
     end
@@ -301,10 +300,12 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "retry of a cross-account ingestion returns 404" do
-    other_account = XAccount.create!(username: "other_handle_#{SecureRandom.hex(4)}", active: true)
+    # XAccount.username caps at 15 chars (X handle rule).
+    other_account = XAccount.create!(username: "u_#{SecureRandom.hex(5)}", active: true)
     xpost = XPost.create!(x_account: other_account, tweet_id: "999000333", author_username: other_account.username,
-      text: "wrong account", tweeted_at: 3.hours.ago, processing_step: "failed")
-    ingestion = XPostIngestion.create!(x_post: xpost, newsroom: @newsroom, processing_step: "failed")
+      text: "wrong account", tweeted_at: 3.hours.ago)
+    ingestion = XPostIngestion.find_or_initialize_by(x_post: xpost, newsroom: @newsroom)
+    ingestion.update!(processing_step: "failed")
     assert_no_enqueued_jobs only: ProcessJob do
       post retry_newsrooms_sources_x_sync_path(@newsroom, @join, ingestion_id: ingestion.id)
     end
@@ -316,8 +317,9 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
     @newsroom.newsroom_memberships.create!(user: author, role: "author")
     sign_in_as author
     xpost = XPost.create!(x_account: @x_account, tweet_id: "999000444", author_username: @x_account.username,
-      text: "stuck", tweeted_at: 3.hours.ago, processing_step: "failed")
-    ingestion = XPostIngestion.create!(x_post: xpost, newsroom: @newsroom, processing_step: "failed")
+      text: "stuck", tweeted_at: 3.hours.ago)
+    ingestion = XPostIngestion.find_or_initialize_by(x_post: xpost, newsroom: @newsroom)
+    ingestion.update!(processing_step: "failed")
     assert_no_enqueued_jobs only: ProcessJob do
       post retry_newsrooms_sources_x_sync_path(@newsroom, @join, ingestion_id: ingestion.id)
     end
