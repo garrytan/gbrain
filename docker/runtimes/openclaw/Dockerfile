@@ -50,10 +50,6 @@ COPY packages/openclaw-to-gbrain-host /opt/openclaw-plugins/openclaw-to-gbrain-h
 RUN cd /opt/openclaw-plugins/openclaw-to-gbrain-host && bun install --production --frozen-lockfile
 
 COPY docker/runtimes/openclaw/supervisord.conf /etc/supervisor/conf.d/services.conf
-# Default supervisorctl config lookup points at /etc/supervisord.conf.
-# Symlink so hosted-mode recipes can run plain `supervisorctl update`
-# without needing to know our non-default config path.
-RUN ln -sf /etc/supervisor/conf.d/services.conf /etc/supervisord.conf
 COPY docker/runtimes/openclaw/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 

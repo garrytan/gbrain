@@ -51,12 +51,6 @@ export HOME=/data
 
 mkdir -p "$HOME/.gbrain"
 
-# Tenant-owned supervisord config directory. Hosted-mode recipes (at
-# /opt/gbrain-recipes/*.md) instruct the in-container agent to write
-# .conf files here for things like scheduled email ingestion. Base
-# supervisord.conf has an [include] directive pointing at this dir.
-mkdir -p "$HOME/supervisord.d"
-
 if [ ! -e "$HOME/.gbrain/brain.pglite" ]; then
   echo "[entrypoint] initializing brain (pglite) at $HOME/.gbrain/brain.pglite"
   gbrain init --pglite
