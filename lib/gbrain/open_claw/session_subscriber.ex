@@ -223,7 +223,7 @@ defmodule GBrain.OpenClaw.SessionSubscriber do
         url,
         token,
         @subscribe_method,
-        %{"sessionKey" => OpenClaw.session_id(brain)},
+        %{"key" => OpenClaw.session_id(brain)},
         self(),
         scopes: ["operator.read"]
       )
