@@ -4,6 +4,24 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.33.0.0] - 2026-04-29
+
+### Added
+- **Per-newsroom independent pipelines.** Every newsroom now owns its full ingestion → bundling → generation chain end-to-end (#942). The same tweet ingested by Garry's List and Root Access produces two `ContentSource` rows, two `ContentBundle` rows, two `XPostIngestion` rows (the new per-newsroom pipeline-state table), and two `Post` rows — one per newsroom. Brand isolation is structural: a GL prompt change can't leak into RA, RA worthiness criteria stay in RA. Replaces the prior global pipeline that defaulted everything to GL.
+- **`Newsroom.default_author_id`** plus **`editorial_focus` JSONB** for per-newsroom voice + worthiness rubric (audience description, include/exclude topics, tone notes, threshold). `PostPromptBuilder` and `PostWorthinessEvaluator` interpolate the author's primary `WritingVoice` (managed in Odo) and the editorial focus block — every newsroom's editorial direction travels with its data, no prompt-builder edits required to add a third newsroom.
+- **`XPostIngestion` model** (per-newsroom `(x_post_id, newsroom_id)` join). `ProcessJob` now reads/writes pipeline state from the matching ingestion row, so two newsrooms running on the same tweet don't trample each other's state machines.
+- **Sync status admin page** at `/newsrooms/:slug/sources/x/:x_id/posts/sync` with live Page Morphs via `turbo_refreshes_with` + `turbo_stream_from`. Shows last sync time, queue depth scoped to that newsroom, "Needs Attention" rows (stuck >2h or failed) with one-click Retry, and recent ingestion runs. Pattern is reusable for upcoming RSS / PDF source types.
+
+### Changed
+- **`ContentSource` and `ContentBundle` are per-newsroom (`newsroom_id NOT NULL`).** `writing_sample` `ContentSource`s remain user-scoped (per the existing voice-training story) — protected by a partial unique index. `BundleDedupService` and `BundleMergeService` are scoped by newsroom; cross-newsroom merges raise. `ContentSource.find_by_url` requires a newsroom kwarg — no more silent fallback to the default outlet.
+- **`PostGenerationService` raises on missing `bundle.newsroom`** instead of falling back to `Newsroom.default`. Loud failure beats silent mis-routing of a generated post into the wrong newsroom.
+- **`ThreadIngestionService`** runs once per `(x_account, newsroom)` pair via `for_each_subscriber(x_account)`. Cross-account dedup is newsroom-scoped (a tweet GL already bundled doesn't suppress RA from bundling its own copy).
+
+### Fixed
+- **Per-newsroom Sync page rendering on prod.** The needs-attention query was throwing `PG::AmbiguousColumn` because both `x_posts` and `x_post_ingestions` carry `processing_step` / `processing_attempted_at` (legacy dual-write). Raw SQL refs are now explicitly qualified to `x_post_ingestions`. The SolidQueue depth count pre-checks `data_source_exists?` for the queue tables, so the test env without the queue shard migrated returns `0` instead of crashing the whole controller.
+- **`AddNewsroomToContentSources` migration FK target.** Initial split-out form passed `:newsroom` (model singular) to `add_foreign_key`, which doesn't infer plurals the way `add_reference` does. Fixed to `:newsrooms` (#948).
+- **All `disable_ddl_transaction!` migrations in the per-newsroom set are now idempotent** — `if_not_exists`, `if_exists`, `foreign_key_exists?` guards on every column / index / FK operation (#949). A partial-apply (column landed but FK didn't, migration row not recorded) now resumes cleanly on retry instead of crashing on `PG::DuplicateColumn`. Backfill migrations gained a derive-from-root + orphan-rescue mop-up so concurrent inserts during the deploy window can't leave a NULL `newsroom_id` behind to trip the NOT NULL flip. The `141001` newsroom seed raises if Garry's user is missing and verifies post-UPDATE that GL's `default_author_id` is non-null and `editorial_focus` is non-empty — silent NULLs that would have surfaced hours later as runtime crashes are now loud migration failures.
+
 ## [1.32.4.0] - 2026-04-28
 
 ### Added
