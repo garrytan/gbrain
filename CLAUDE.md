@@ -55,6 +55,15 @@ If an agent can walk a team member through configuring a watched source (pick wh
 ### 5. Polish is the product
 Anything that looks like a developer built it is a failure mode. The competition is free DIY gbrain. The gap — and the entire reason to pay — is measured in UX quality. Generic SaaS aesthetics, technical language leaking into the UI (`status: provisioning`, `machine_id`, `slug`), or janky flows fail the premise.
 
+### 6. Great design is accessible design
+WCAG 2.1 AA is the floor, not a stretch goal. Keyboard navigation works everywhere; visible focus rings stay; semantic HTML over div soup; ARIA attributes when (and only when) HTML semantics aren't enough. Color isn't the only signal. Tap targets ≥44×44px. Forms have real `<label>`s. Buttons that toggle state expose `aria-expanded`/`aria-controls`/`aria-pressed` and reflect state changes. Modals and overlays are dismissable with Escape and return focus to the trigger.
+
+Two corollaries that follow from this:
+
+- **Don't reach for icon-only "hamburger" patterns.** A labeled `[ Menu ]` text button that flips to `[ Close ]` is more accessible (screen readers + low-vision users see the label), more testable (assertions match the literal string), and clearer for anyone unfamiliar with web idioms. Use icons only where the meaning is universal *and* the control still has a programmatic name.
+
+- **Don't do crazy shit to the browser/medium/HTTP.** Respect how the web works. No scroll-jacking, no preventing back-button, no rewriting the URL on every interaction, no client-side routers that break refresh, no polyfills for things that already work, no JS dependency for content reveal that `<details>` could do, no fixed-position headers that swallow tap targets on mobile keyboards. The median user is on a mid-range phone over flaky LTE — every byte and every blocked render is a feature regression. When you must alter browser behavior (modal scroll-lock, full-screen takeover), do the minimum and undo it on close.
+
 ## Catalog layout
 
 Abilities and plans are folder-based content, loaded at compile time. Same pattern for both: a single `.md` with YAML frontmatter for structured fields plus markdown prose, and sibling files for anything that isn't data.
