@@ -20,7 +20,7 @@
     <%!-- New-user create form. Posts to /dev/login; the controller
          creates the user if no row matches. --%>
     <form
-      action={~p"/dev/login"}
+      action="/dev/login"
       method="post"
       class="mt-8 flex flex-col sm:flex-row items-stretch gap-2"
     >
@@ -47,7 +47,7 @@
       <ul class="mt-4 divide-y divide-base-content/5 border-y border-base-content/5">
         <li :for={u <- @users} class="py-2">
           <form
-            action={~p"/dev/login"}
+            action="/dev/login"
             method="post"
             class="flex items-center justify-between gap-4"
           >
@@ -74,7 +74,7 @@
       <p :if={@current_org} class="text-sm text-base-content/65">
         Org: {@current_org.name}
       </p>
-      <form action={~p"/dev/logout"} method="post" class="mt-4">
+      <form action="/dev/logout" method="post" class="mt-4">
         <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
         <button
           type="submit"
@@ -96,7 +96,7 @@
       </dl>
       <p class="mt-6 text-sm">
         <.link
-          navigate={~p"/dev/dashboard"}
+          href="/dev/dashboard"
           class="opacity-70 hover:opacity-100 underline"
         >
           LiveDashboard →
