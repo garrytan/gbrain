@@ -888,7 +888,16 @@ defmodule GBrain.Brains do
         other -> other
       end
 
-    "#{scheme}://#{final_host}:#{port}"
+    # Omit the default port — `wss://host:443` is technically legal but
+    # confuses some HTTP/2 stacks (Fly's edge has been observed to flake
+    # on it for WS upgrades; standard form is just `wss://host`).
+    default_port? = (scheme == "wss" and port == 443) or (scheme == "ws" and port == 80)
+
+    if default_port? do
+      "#{scheme}://#{final_host}"
+    else
+      "#{scheme}://#{final_host}:#{port}"
+    end
   end
 
   # Mint or load the brain's openclaw gateway auth token. Idempotent: a
