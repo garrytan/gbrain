@@ -1,0 +1,106 @@
+defmodule GBrainWeb.Workspace.BrainSettingsLiveTest do
+  use GBrainWeb.ConnCase, async: true
+
+  import Phoenix.LiveViewTest
+  import GBrain.TestHelpers
+
+  alias GBrain.Accounts
+  alias GBrain.Brains
+  alias GBrain.Orgs.Membership
+  alias GBrain.Repo
+
+  defp session_as(conn, user) do
+    Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
+  end
+
+  defp admin_user(org), do: Accounts.get_user(org.payor_user_id)
+
+  defp member_user!(org) do
+    user = user_fixture()
+
+    %{org_id: org.id, user_id: user.id, role: :member}
+    |> Membership.changeset()
+    |> Repo.insert!()
+
+    user
+  end
+
+  describe "auth" do
+    test "anonymous visit redirects home", %{conn: conn} do
+      brain = brain_fixture(org_fixture())
+
+      assert {:error, {:redirect, %{to: "/"}}} =
+               live(conn, ~p"/workspace/brains/#{brain.id}/settings")
+    end
+
+    test "non-admin member is bounced to org dashboard with flash", %{conn: conn} do
+      org = org_fixture()
+      brain = brain_fixture(org)
+      member = member_user!(org)
+
+      assert {:error, {:redirect, %{to: path}}} =
+               live(session_as(conn, member), ~p"/workspace/brains/#{brain.id}/settings")
+
+      assert path == ~p"/workspace/orgs/#{org.id}"
+    end
+  end
+
+  describe "rename" do
+    setup %{conn: conn} do
+      org = org_fixture()
+      brain = brain_fixture(org, %{name: "First Brain"})
+      conn = session_as(conn, admin_user(org))
+      {:ok, conn: conn, org: org, brain: brain}
+    end
+
+    test "renders the current name pre-filled in the form", %{conn: conn, brain: brain} do
+      {:ok, _lv, html} = live(conn, ~p"/workspace/brains/#{brain.id}/settings")
+      assert html =~ ~s|value="First Brain"|
+    end
+
+    test "submitting a new name persists it and updates the page title", %{
+      conn: conn,
+      brain: brain
+    } do
+      {:ok, lv, _} = live(conn, ~p"/workspace/brains/#{brain.id}/settings")
+
+      html =
+        lv
+        |> form("form", brain: %{name: "Second Brain"})
+        |> render_submit()
+
+      assert html =~ "Second Brain"
+      assert Brains.get(brain.id).name == "Second Brain"
+    end
+
+    test "submitting an empty name surfaces a validation error and doesn't persist", %{
+      conn: conn,
+      brain: brain
+    } do
+      {:ok, lv, _} = live(conn, ~p"/workspace/brains/#{brain.id}/settings")
+
+      html =
+        lv
+        |> form("form", brain: %{name: ""})
+        |> render_submit()
+
+      assert html =~ "can&#39;t be blank"
+      assert Brains.get(brain.id).name == "First Brain"
+    end
+  end
+
+  describe "danger zone" do
+    test "links to the destroy confirmation route", %{conn: conn} do
+      org = org_fixture()
+      brain = brain_fixture(org)
+      conn = session_as(conn, admin_user(org))
+
+      {:ok, _lv, html} = live(conn, ~p"/workspace/brains/#{brain.id}/settings")
+
+      assert html =~
+               "/workspace/brains/#{brain.id}/confirmation?intent=destroy"
+
+      assert html =~ "Delete brain"
+    end
+  end
+end
