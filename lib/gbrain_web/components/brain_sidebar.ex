@@ -17,6 +17,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
 
   attr :user, :map, required: true
   attr :brain, :map, required: true
+  attr :org, :map, required: true
   attr :status, :atom, required: true
   attr :section, :atom, required: true, doc: "current page — :chat | :skills | :settings"
 
@@ -33,6 +34,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
       <.brain_sidebar_inner
         user={@user}
         brain={@brain}
+        org={@org}
         status={@status}
         section={@section}
         show_settings?={@show_settings?}
@@ -52,6 +54,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   """
   attr :user, :map, required: true
   attr :brain, :map, required: true
+  attr :org, :map, required: true
   attr :status, :atom, required: true
   attr :section, :atom, required: true
 
@@ -60,7 +63,15 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
 
     ~H"""
     <div class="md:hidden border-b border-base-content/10 px-5 py-3 flex items-center justify-between gap-3">
-      <p class="display text-base leading-tight truncate">{@brain.name}</p>
+      <div class="min-w-0">
+        <p class="text-[11px] text-base-content/55 truncate">
+          <.link navigate={~p"/workspace/orgs/#{@org.id}"} class="hover:underline">
+            {@org.name}
+          </.link>
+          <span class="opacity-50">· #{@brain.id}</span>
+        </p>
+        <p class="display text-base leading-tight truncate">{@brain.name}</p>
+      </div>
       <button
         id="brain-menu-toggle"
         type="button"
@@ -96,6 +107,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
         <.brain_sidebar_inner
           user={@user}
           brain={@brain}
+          org={@org}
           status={@status}
           section={@section}
           show_settings?={@show_settings?}
@@ -146,6 +158,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
 
   attr :user, :map, required: true
   attr :brain, :map, required: true
+  attr :org, :map, required: true
   attr :status, :atom, required: true
   attr :section, :atom, required: true
   attr :show_settings?, :boolean, default: false
@@ -162,7 +175,16 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
     </div>
 
     <div class="px-6">
-      <p class="display text-lg leading-tight break-words">{@brain.name}</p>
+      <p class="text-[11px] text-base-content/55 leading-tight">
+        <.link
+          navigate={~p"/workspace/orgs/#{@org.id}"}
+          class="hover:underline hover:text-base-content/80"
+        >
+          {@org.name}
+        </.link>
+        <span class="opacity-50">· #{@brain.id}</span>
+      </p>
+      <p class="display text-lg leading-tight break-words mt-1">{@brain.name}</p>
       <.status_pill status={@status} class="mt-2 text-[11px]" />
     </div>
 

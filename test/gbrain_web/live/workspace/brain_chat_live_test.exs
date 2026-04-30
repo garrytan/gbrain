@@ -293,8 +293,10 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       assert html =~ "Brad&#39;s brain"
       assert html =~ "Running"
       assert html =~ "Brad"
-      # No org name redundancy, no inline sign-out clutter
-      refute html =~ "Acme Inc"
+      # Org name + brain id render so identically-named brains/orgs
+      # (same-named "Brad's brain" in two orgs) are tellable apart.
+      assert html =~ "Acme Inc"
+      assert html =~ "##{brain.id}"
       refute html =~ "Sign out"
     end
 
