@@ -120,6 +120,13 @@ defmodule GBrainWeb.BrainAgentChannelTest do
       assert machine.consecutive_failures == 0
     end
 
+    test "join leaves a healthy :running row at :running (no spurious transition)",
+         %{brain: brain} do
+      Process.sleep(50)
+      machine = Repo.get_by(Machine, brain_id: brain.id)
+      assert machine.status == :running
+    end
+
     test "update_meta computes latency and updates the row", %{brain: brain, socket: socket} do
       sent_at = System.system_time(:millisecond) - 50
 
@@ -177,6 +184,30 @@ defmodule GBrainWeb.BrainAgentChannelTest do
       # Channel should still be alive; a follow-up valid push works.
       push(socket, "update_meta", %{"gateway_ok" => true})
       :timer.sleep(50)
+    end
+  end
+
+  describe "presence tracking — auto-recover from :degraded" do
+    test "join flips a :degraded machine row back to :running" do
+      brain = brain_fixture(org_fixture())
+
+      _machine =
+        %Machine{brain_id: brain.id, adapter: :docker, status: :degraded}
+        |> Repo.insert!()
+
+      token = insert_credential!(brain)
+      {:ok, socket} = connect_brain(brain, token)
+
+      # Pre-join the machine is :degraded — the chat UI bouncer would
+      # hide the composer here. The fix is that successful presence
+      # rejoin is proof the brain is alive, so the lifecycle row should
+      # auto-advance.
+      assert Repo.get_by(Machine, brain_id: brain.id).status == :degraded
+
+      {:ok, _, _joined} = subscribe_and_join(socket, AgentPresence.topic(brain.id), %{})
+      Process.sleep(50)
+
+      assert Repo.get_by(Machine, brain_id: brain.id).status == :running
     end
   end
 end

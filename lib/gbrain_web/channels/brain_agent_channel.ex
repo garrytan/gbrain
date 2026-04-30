@@ -36,7 +36,7 @@ defmodule GBrainWeb.BrainAgentChannel do
   use GBrainWeb, :channel
 
   alias GBrain.Brains
-  alias GBrain.Brains.AgentPresence
+  alias GBrain.Brains.{AgentPresence, Lifecycle}
 
   require Logger
 
@@ -73,7 +73,38 @@ defmodule GBrainWeb.BrainAgentChannel do
       consecutive_failures: 0
     })
 
+    # If the brain was marked :degraded by a transient failure (e.g.,
+    # a chat send that hit the gateway before pairing finished, or a
+    # short network blip), the agent successfully rejoining is proof
+    # the brain is alive again. Flip the row back to :running so the
+    # UI un-bouncers the chat composer without operator intervention.
+    # Idempotent against a healthy :running row — Lifecycle returns
+    # {:error, _} on the no-op transition and we ignore it.
+    maybe_recover_from_degraded(brain_id)
+
     {:noreply, socket}
+  end
+
+  defp maybe_recover_from_degraded(brain_id) do
+    case Brains.get(brain_id) do
+      nil ->
+        :ok
+
+      brain ->
+        case Brains.current_machine(brain) do
+          %{status: :degraded} ->
+            _ =
+              Lifecycle.mark_running(brain,
+                source: :agent_channel,
+                reason: "agent presence rejoined"
+              )
+
+            :ok
+
+          _ ->
+            :ok
+        end
+    end
   end
 
   @impl true
