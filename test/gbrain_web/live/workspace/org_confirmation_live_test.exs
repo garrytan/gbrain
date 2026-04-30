@@ -1,0 +1,147 @@
+defmodule GBrainWeb.Workspace.OrgConfirmationLiveTest do
+  use GBrainWeb.ConnCase, async: true
+
+  import Phoenix.LiveViewTest
+  import GBrain.TestHelpers
+  alias GBrain.Orgs
+
+  defp session_as(conn, user) do
+    Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
+  end
+
+  describe "access control" do
+    test "anonymous user is redirected to /", %{conn: conn} do
+      org = org_fixture(name: "Acme")
+
+      assert {:error, {:redirect, %{to: "/"}}} =
+               live(conn, ~p"/workspace/orgs/#{org.id}/confirmation")
+    end
+
+    test "non-member is bounced to /workspace", %{conn: conn} do
+      org = org_fixture(name: "Acme")
+      stranger = user_fixture()
+
+      assert {:error, {:redirect, %{to: "/workspace"}}} =
+               live(session_as(conn, stranger), ~p"/workspace/orgs/#{org.id}/confirmation")
+    end
+
+    test "non-admin member is redirected to the dashboard", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin, name: "Acme")
+      member = user_fixture()
+      {:ok, _} = Orgs.add_member(org, member, :member)
+
+      assert {:error, {:redirect, %{to: to}}} =
+               live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}/confirmation")
+
+      assert to == "/workspace/orgs/#{org.id}"
+    end
+
+    test "unknown intent is redirected to settings", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+
+      assert {:error, {:redirect, %{to: to}}} =
+               live(
+                 session_as(conn, admin),
+                 ~p"/workspace/orgs/#{org.id}/confirmation?intent=bogus"
+               )
+
+      assert to == "/workspace/orgs/#{org.id}/settings"
+    end
+  end
+
+  describe "render — awaiting" do
+    test "shows the confirmation form with type-the-name challenge", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin, name: "Acme Corp")
+
+      {:ok, _lv, html} =
+        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/confirmation?intent=destroy")
+
+      assert html =~ "Disband Acme Corp?"
+      # The component prompts the user to type the org name.
+      assert html =~ ~s|<span class="font-mono">Acme Corp</span>|
+      assert html =~ "What confirming will do"
+    end
+
+    test "consequences mention brain count + permanent destruction", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      _b1 = brain_fixture(org)
+      _b2 = brain_fixture(org)
+
+      {:ok, _lv, html} =
+        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/confirmation")
+
+      assert html =~ "2 brains"
+      assert html =~ "Cannot be undone"
+    end
+  end
+
+  describe "submit" do
+    setup %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin, name: "Acme Corp")
+      brain = brain_fixture(org, name: "Watch SF")
+      {:ok, conn: session_as(conn, admin), admin: admin, org: org, brain: brain}
+    end
+
+    test "answer=yes with matching name marks org deleting and switches to watch mode", %{
+      conn: conn,
+      org: org,
+      brain: _brain
+    } do
+      {:ok, lv, _} = live(conn, ~p"/workspace/orgs/#{org.id}/confirmation")
+
+      html =
+        lv
+        |> form("form", confirmation: %{confirmation_text: "Acme Corp", answer: "yes"})
+        |> render_submit()
+
+      # Watch mode UI.
+      assert html =~ "Disbanding Acme Corp"
+      assert html =~ "Tearing down"
+      refute html =~ "What confirming will do"
+
+      # Org row marked for deletion.
+      assert %{deleting_at: %DateTime{}} = Orgs.get(org.id)
+
+      # Per-brain delete jobs enqueued, plus the org-level worker.
+      jobs = GBrain.Repo.all(Oban.Job)
+      workers = Enum.map(jobs, & &1.worker)
+      assert "GBrain.Workers.DeleteBrain" in workers
+      assert "GBrain.Workers.DeleteOrg" in workers
+    end
+
+    test "answer=yes with mismatched name does NOT enqueue", %{conn: conn, org: org} do
+      {:ok, lv, _} = live(conn, ~p"/workspace/orgs/#{org.id}/confirmation")
+
+      _ =
+        lv
+        |> form("form", confirmation: %{confirmation_text: "wrong", answer: "yes"})
+        |> render_submit()
+
+      assert GBrain.Repo.all(Oban.Job) == []
+      assert is_nil(Orgs.get(org.id).deleting_at)
+    end
+
+    test "watcher redirects to /workspace once the org :deleted event arrives", %{
+      conn: conn,
+      org: org
+    } do
+      {:ok, lv, _} = live(conn, ~p"/workspace/orgs/#{org.id}/confirmation")
+
+      lv
+      |> form("form", confirmation: %{confirmation_text: "Acme Corp", answer: "yes"})
+      |> render_submit()
+
+      # Simulate the org-level broadcast that fires after Orgs.delete/1
+      # deletes the row.
+      send(lv.pid, {:org_event, :status, :deleted})
+
+      assert render(lv) =~ "Disbanded Acme Corp"
+      assert_redirect(lv, ~p"/workspace", 2_000)
+    end
+  end
+end

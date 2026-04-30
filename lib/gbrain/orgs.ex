@@ -49,6 +49,119 @@ defmodule GBrain.Orgs do
   @spec get(integer()) :: Org.t() | nil
   def get(id), do: Repo.get(Org, id)
 
+  @doc "Whether the org is being torn down — `deleting_at` is set."
+  @spec deleting?(Org.t()) :: boolean()
+  def deleting?(%Org{deleting_at: nil}), do: false
+  def deleting?(%Org{deleting_at: %DateTime{}}), do: true
+
+  # ── PubSub ──────────────────────────────────────────────────────
+
+  @pubsub GBrain.PubSub
+
+  @doc "Topic for an org's lifecycle events."
+  @spec topic(Org.t() | integer()) :: String.t()
+  def topic(%Org{id: id}), do: topic(id)
+  def topic(id) when is_integer(id), do: "org:#{id}"
+
+  @doc """
+  Subscribe to an org's lifecycle event stream. Receives messages of
+  shape `{:org_event, type, payload}` where:
+
+    * `{:org_event, :status, :deleting}` — delete cascade initiated
+    * `{:org_event, :status, :deleted}` — org row gone
+  """
+  @spec subscribe(Org.t() | integer()) :: :ok | {:error, term()}
+  def subscribe(org_or_id) do
+    Phoenix.PubSub.subscribe(@pubsub, topic(org_or_id))
+  end
+
+  @doc "Broadcast a status event on the org's topic."
+  def broadcast_status(%Org{} = org, status) when is_atom(status) do
+    Phoenix.PubSub.broadcast(@pubsub, topic(org), {:org_event, :status, status})
+    :ok
+  end
+
+  def broadcast_status(id, status) when is_integer(id) and is_atom(status) do
+    Phoenix.PubSub.broadcast(@pubsub, topic(id), {:org_event, :status, status})
+    :ok
+  end
+
+  # ── Deletion ────────────────────────────────────────────────────
+
+  @doc """
+  Initiate an org delete: mark the org as deleting, mark each brain
+  `:destroying`, enqueue per-brain delete jobs, then enqueue a
+  `Workers.DeleteOrg` job that snoozes until every brain row is gone
+  before deleting the org row itself.
+
+  Idempotent — calling on an already-deleting org returns
+  `{:ok, org}` without re-enqueuing. The Oban worker has a unique
+  constraint so duplicate enqueues are deduped at the queue level.
+
+  Returns the updated org with `deleting_at` set, plus the org-level
+  Oban job. Per-brain jobs are fire-and-forget (their ids aren't
+  surfaced — the LV watches PubSub, not Oban).
+  """
+  @spec enqueue_delete(Org.t(), keyword()) ::
+          {:ok, Org.t(), Oban.Job.t()} | {:error, term()}
+  def enqueue_delete(%Org{} = org, opts \\ []) do
+    confirmed_by = Keyword.get(opts, :confirmed_by_user_id)
+
+    org =
+      case org do
+        %Org{deleting_at: nil} = active ->
+          {:ok, marked} = active |> Org.deleting_changeset() |> Repo.update()
+          broadcast_status(marked, :deleting)
+          marked
+
+        already ->
+          already
+      end
+
+    # Enqueue brain deletes. Brains.enqueue_delete already flips each
+    # machine to :destroying + broadcasts; we don't need to mirror that
+    # state machine here.
+    for brain <- GBrain.Brains.list_for_org(org) do
+      _ = GBrain.Brains.enqueue_delete(brain, confirmed_by_user_id: confirmed_by)
+    end
+
+    args = %{
+      "org_id" => org.id,
+      "confirmed_by_user_id" => confirmed_by
+    }
+
+    case args |> GBrain.Workers.DeleteOrg.new() |> Oban.insert() do
+      {:ok, job} -> {:ok, org, job}
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc """
+  Delete an org row + everything that hangs off it (memberships,
+  invite links, join requests cascade via FK on_delete: :delete_all).
+
+  Refuses if any brains still belong to the org — the caller must
+  destroy those first. The Workers.DeleteOrg worker enforces this by
+  snoozing until brains are gone.
+  """
+  @spec delete(Org.t()) :: :ok | {:error, :brains_remaining | term()}
+  def delete(%Org{} = org) do
+    case GBrain.Brains.list_for_org(org) do
+      [] ->
+        case Repo.delete(org) do
+          {:ok, _} ->
+            broadcast_status(org, :deleted)
+            :ok
+
+          {:error, _} = err ->
+            err
+        end
+
+      _ ->
+        {:error, :brains_remaining}
+    end
+  end
+
   @doc """
   Update an org's editable fields (name, auto_join_domain, payor_user_id).
   Authorization is the caller's responsibility — this is a plain

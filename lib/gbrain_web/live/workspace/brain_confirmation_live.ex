@@ -46,6 +46,8 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
        |> assign(:intent, intent)
        |> assign(:confirm_ready?, false)
        |> assign(:confirm_form, build_form(""))
+       |> assign(:state, :awaiting)
+       |> assign(:progress_items, [])
        |> assign_intent(intent)}
     else
       {:redirect, path, msg} ->
@@ -105,6 +107,35 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
     end
   end
 
+  # ── PubSub (watch mode) ─────────────────────────────────────────
+
+  @impl true
+  def handle_info({:brain_event, :status, :destroyed}, socket) do
+    # The brain row is gone — done. Show "Done" briefly, then bail
+    # back to the org dashboard.
+    socket =
+      socket
+      |> assign(:state, :done)
+      |> assign(:heading, "Destroyed #{socket.assigns.brain.name}.")
+      |> assign(
+        :progress_items,
+        Enum.map(socket.assigns.progress_items, &Map.put(&1, :status, :done))
+      )
+
+    Process.send_after(self(), :redirect_after_destroy, 1500)
+    {:noreply, socket}
+  end
+
+  def handle_info({:brain_event, :status, _other}, socket), do: {:noreply, socket}
+  def handle_info({:brain_event, :log, _}, socket), do: {:noreply, socket}
+  def handle_info({:brain_event, :pending, _}, socket), do: {:noreply, socket}
+  def handle_info({:brain_event, :message, _}, socket), do: {:noreply, socket}
+
+  @impl true
+  def handle_info(:redirect_after_destroy, socket) do
+    {:noreply, redirect(socket, to: ~p"/workspace/orgs/#{socket.assigns.org.id}")}
+  end
+
   @impl true
   def render(assigns) do
     ~H"""
@@ -120,6 +151,10 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
       confirm_label={@confirm_label}
       cancel_label={@cancel_label}
       cancel_path={~p"/workspace/brains/#{@brain.id}/settings"}
+      state={@state}
+      progress_items={@progress_items}
+      progress_heading="Tearing down"
+      done_label={"Brain destroyed. Sending you back to #{@org.name}…"}
     >
       <:body>
         <p>{@body_text}</p>
@@ -177,17 +212,23 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
   end
 
   defp dispatch("destroy", socket) do
-    %{brain: brain, user: user, org: org} = socket.assigns
+    %{brain: brain, user: user} = socket.assigns
+
+    # Subscribe BEFORE enqueueing so we don't miss the final
+    # `:destroyed` broadcast that fires after the worker deletes the
+    # brain row. The watcher stays mounted; the LV redirects back to
+    # the org dashboard once the brain row is gone.
+    :ok = Brains.subscribe(brain.id)
 
     {:ok, _job} = Brains.enqueue_delete(brain, confirmed_by_user_id: user.id)
 
     {:noreply,
      socket
-     |> put_flash(
-       :info,
-       "Destroying #{brain.name}. The card will disappear when teardown finishes."
-     )
-     |> redirect(to: ~p"/workspace/orgs/#{org.id}")}
+     |> assign(:state, :watching)
+     |> assign(:heading, "Destroying #{brain.name}…")
+     |> assign(:progress_items, [
+       %{id: {:brain, brain.id}, label: ~s|Brain "#{brain.name}"|, status: :in_progress}
+     ])}
   end
 
   defp dispatch("reprovision", socket) do

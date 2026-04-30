@@ -531,8 +531,16 @@ defmodule GBrain.Brains do
     _ = destroy_machine(brain)
 
     case Repo.delete(brain) do
-      {:ok, _} -> :ok
-      {:error, _} = err -> err
+      {:ok, _} ->
+        # Final signal for watchers (org-deletion confirmation page,
+        # any LV subscribed to this brain). The brain row is gone, so
+        # we can't transition the lifecycle status to :destroyed via
+        # Lifecycle (it'd fail) — broadcast directly.
+        broadcast_status(brain, :destroyed)
+        :ok
+
+      {:error, _} = err ->
+        err
     end
   end
 

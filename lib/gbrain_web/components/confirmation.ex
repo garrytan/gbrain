@@ -85,6 +85,33 @@ defmodule GBrainWeb.ConfirmationComponent do
     doc:
       "live flag — true when the challenge is satisfied. Ignored for `:click` (always ready); required for `:type_subject_name`."
 
+  attr :state, :atom,
+    default: :awaiting,
+    values: [:awaiting, :watching, :done],
+    doc: ~s"""
+    Lifecycle of the confirmation page itself:
+      * `:awaiting` — render the form (default).
+      * `:watching` — user has confirmed; render a progress list of
+        `:progress_items` instead of the form. The parent LV updates
+        items as PubSub events arrive.
+      * `:done` — every progress item is finished; render the
+        completion line. The parent LV redirects (usually after a
+        beat) to `:done_path`.
+    """
+
+  attr :progress_items, :list,
+    default: [],
+    doc:
+      "rendered when `state == :watching` or `:done`. Each item: `%{label: String.t(), status: :pending | :in_progress | :done}`."
+
+  attr :progress_heading, :string,
+    default: "Tearing down",
+    doc: "section heading for the progress list in `:watching` / `:done` states"
+
+  attr :done_label, :string,
+    default: "Done.",
+    doc: "rendered at the top of the card in `:done` state"
+
   slot :body, doc: "optional preface prose rendered above the consequences list"
 
   def confirmation(assigns) do
@@ -103,7 +130,55 @@ defmodule GBrainWeb.ConfirmationComponent do
           {render_slot(@body)}
         </div>
 
-        <section aria-labelledby="confirmation-consequences" class="mt-6">
+        <%!-- Watching / done — replace the form + consequences with a live progress list. --%>
+        <section :if={@state in [:watching, :done]} class="mt-6">
+          <h2 class="text-sm font-medium uppercase tracking-wide text-base-content/60">
+            {@progress_heading}
+          </h2>
+          <ul class="mt-3 space-y-2 text-sm">
+            <li :for={item <- @progress_items} class="flex items-start gap-2.5 leading-snug">
+              <span
+                aria-hidden="true"
+                class={[
+                  "mt-[6px] inline-block w-1.5 h-1.5 rounded-full shrink-0",
+                  item.status == :pending && "bg-base-content/40",
+                  item.status == :in_progress && "bg-warning animate-pulse",
+                  item.status == :done && "bg-success"
+                ]}
+              />
+              <span class="flex-1">{item.label}</span>
+              <span
+                aria-hidden="true"
+                class={[
+                  "text-[10px] uppercase tracking-wider shrink-0",
+                  item.status == :pending && "text-base-content/45",
+                  item.status == :in_progress && "text-warning",
+                  item.status == :done && "text-success"
+                ]}
+              >
+                <%= case item.status do %>
+                  <% :pending -> %>
+                    Pending
+                  <% :in_progress -> %>
+                    In&nbsp;flight
+                  <% :done -> %>
+                    Done
+                <% end %>
+              </span>
+            </li>
+          </ul>
+
+          <p :if={@state == :done} class="mt-6 text-sm text-base-content/70">
+            {@done_label}
+          </p>
+        </section>
+
+        <%!-- Awaiting — render the consequences + form. --%>
+        <section
+          :if={@state == :awaiting}
+          aria-labelledby="confirmation-consequences"
+          class="mt-6"
+        >
           <h2
             id="confirmation-consequences"
             class="text-sm font-medium uppercase tracking-wide text-base-content/60"
@@ -126,6 +201,7 @@ defmodule GBrainWeb.ConfirmationComponent do
         </section>
 
         <.form
+          :if={@state == :awaiting}
           for={@confirm_form}
           phx-change="validate"
           phx-submit="confirm"

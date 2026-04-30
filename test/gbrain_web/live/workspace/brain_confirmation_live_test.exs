@@ -125,21 +125,25 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
       {:ok, conn: conn, org: org, brain: brain}
     end
 
-    test "answer=yes with matching name enqueues DeleteBrain and redirects", %{
+    test "answer=yes with matching name enqueues DeleteBrain and switches to watch mode", %{
       conn: conn,
-      org: org,
       brain: brain
     } do
       {:ok, lv, _} = live(conn, ~p"/workspace/brains/#{brain.id}/confirmation")
 
-      assert {:error, {:redirect, %{to: redirect_path}}} =
-               lv
-               |> form("form",
-                 confirmation: %{confirmation_text: "Watch SF", answer: "yes"}
-               )
-               |> render_submit()
+      # Submitting no longer redirects — the LV stays mounted, switches
+      # into watch mode, and waits for the brain row to disappear via
+      # PubSub before redirecting to the org dashboard. We assert on the
+      # watch-mode UI here; redirect-after-destroy is exercised by
+      # send-message tests that simulate the broadcast.
+      html =
+        lv
+        |> form("form", confirmation: %{confirmation_text: "Watch SF", answer: "yes"})
+        |> render_submit()
 
-      assert redirect_path == ~p"/workspace/orgs/#{org.id}"
+      assert html =~ "Destroying Watch SF"
+      assert html =~ "Tearing down"
+      refute html =~ "What confirming will do"
 
       # Worker enqueued (Oban testing-mode keeps it pending).
       assert [%Oban.Job{worker: "GBrain.Workers.DeleteBrain", args: args}] =
@@ -147,6 +151,29 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
 
       assert args["brain_id"] == brain.id
       assert is_integer(args["confirmed_by_user_id"])
+    end
+
+    test "watcher redirects to the org dashboard once the :destroyed event arrives", %{
+      conn: conn,
+      org: org,
+      brain: brain
+    } do
+      {:ok, lv, _} = live(conn, ~p"/workspace/brains/#{brain.id}/confirmation")
+
+      lv
+      |> form("form", confirmation: %{confirmation_text: "Watch SF", answer: "yes"})
+      |> render_submit()
+
+      # Simulate the broadcast that fires after Brains.delete/2 deletes
+      # the row. The LV is subscribed to the brain topic; receiving
+      # `:destroyed` flips it to :done and schedules a redirect.
+      send(lv.pid, {:brain_event, :status, :destroyed})
+
+      assert render(lv) =~ "Destroyed Watch SF"
+
+      # Redirect is scheduled with Process.send_after (1500ms). Give
+      # the LV time to fire it.
+      assert_redirect(lv, ~p"/workspace/orgs/#{org.id}", 2_000)
     end
 
     test "answer=yes with mismatched name does NOT enqueue and brain stays put", %{

@@ -149,4 +149,74 @@ defmodule GBrain.OrgsTest do
       assert length(orgs) == 1
     end
   end
+
+  describe "deletion" do
+    test "deleting?/1 reflects the deleting_at column" do
+      org = org_fixture()
+      refute Orgs.deleting?(org)
+
+      {:ok, marked} =
+        org
+        |> GBrain.Orgs.Org.deleting_changeset()
+        |> GBrain.Repo.update()
+
+      assert Orgs.deleting?(marked)
+    end
+
+    test "enqueue_delete/2 marks the org, enqueues per-brain deletes + the org worker" do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      _b1 = brain_fixture(org)
+      _b2 = brain_fixture(org)
+
+      assert {:ok, %GBrain.Orgs.Org{deleting_at: %DateTime{}}, %Oban.Job{}} =
+               Orgs.enqueue_delete(org, confirmed_by_user_id: user.id)
+
+      jobs = GBrain.Repo.all(Oban.Job)
+      workers = Enum.frequencies_by(jobs, & &1.worker)
+      assert workers["GBrain.Workers.DeleteBrain"] == 2
+      assert workers["GBrain.Workers.DeleteOrg"] == 1
+    end
+
+    test "enqueue_delete/2 broadcasts :deleting on the org topic" do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      :ok = Orgs.subscribe(org)
+
+      {:ok, _, _} = Orgs.enqueue_delete(org, confirmed_by_user_id: user.id)
+
+      assert_receive {:org_event, :status, :deleting}, 500
+    end
+
+    test "enqueue_delete/2 is idempotent — re-running on a deleting org doesn't re-mark it" do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+
+      {:ok, marked, _} = Orgs.enqueue_delete(org, confirmed_by_user_id: user.id)
+      first_at = marked.deleting_at
+
+      {:ok, second, _} = Orgs.enqueue_delete(marked, confirmed_by_user_id: user.id)
+      assert second.deleting_at == first_at
+    end
+
+    test "delete/1 refuses while brains still belong to the org" do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      _b = brain_fixture(org)
+
+      assert {:error, :brains_remaining} = Orgs.delete(org)
+      # Org row still there.
+      assert Orgs.get(org.id)
+    end
+
+    test "delete/1 deletes the org once no brains remain and broadcasts :deleted" do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      :ok = Orgs.subscribe(org)
+
+      assert :ok = Orgs.delete(org)
+      assert is_nil(Orgs.get(org.id))
+      assert_receive {:org_event, :status, :deleted}, 500
+    end
+  end
 end
