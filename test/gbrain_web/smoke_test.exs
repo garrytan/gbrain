@@ -47,8 +47,17 @@ defmodule GBrainWeb.SmokeTest do
       {:ok, conn: session_as(conn, user), user: user}
     end
 
-    test "GET / renders with the user's name in the header", %{conn: conn, user: user} do
+    test "GET / now redirects signed-in users to /workspace (not the marketing page)", %{
+      conn: conn
+    } do
       conn = get(conn, ~p"/")
+      assert redirected_to(conn) == "/workspace"
+    end
+
+    test "GET /home renders the marketing page with the user's name", %{conn: conn, user: user} do
+      # /home is how a signed-in user revisits the marketing surface;
+      # / sends them straight into the app instead.
+      conn = get(conn, ~p"/home")
       body = html_response(conn, 200)
       assert body =~ user.name
     end
@@ -70,22 +79,51 @@ defmodule GBrainWeb.SmokeTest do
     end
   end
 
-  describe "workspace LiveViews — signed in" do
+  describe "workspace LiveViews — signed in, single org" do
     setup %{conn: conn} do
       user = user_fixture(name: "Test Person", email: "test@example.com")
-      {:ok, conn: session_as(conn, user), user: user}
+      org = org_fixture(creator: user, name: "Acme")
+      {:ok, conn: session_as(conn, user), user: user, org: org}
     end
 
-    test "/workspace mounts and renders", %{conn: conn, user: user} do
-      {:ok, _view, html} = live(conn, ~p"/workspace")
+    test "/workspace redirects single-org users straight to their org dashboard", %{
+      conn: conn,
+      org: org
+    } do
+      assert {:error, {:redirect, %{to: to}}} = live(conn, ~p"/workspace")
+      assert to == "/workspace/orgs/#{org.id}"
+    end
+
+    test "/workspace/orgs/:id mounts and renders the brain grid", %{
+      conn: conn,
+      user: user,
+      org: org
+    } do
+      {:ok, _view, html} = live(conn, ~p"/workspace/orgs/#{org.id}")
       assert html =~ user.name
-      assert html =~ "Your brains"
+      assert html =~ org.name
     end
 
     test "/workspace/account mounts and renders", %{conn: conn, user: user} do
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
       assert html =~ user.name
       assert html =~ "Account"
+    end
+  end
+
+  describe "workspace LiveViews — signed in, multi-org" do
+    setup %{conn: conn} do
+      user = user_fixture(name: "Test Person", email: "test@example.com")
+      _org_a = org_fixture(creator: user, name: "Acme")
+      _org_b = org_fixture(creator: user, name: "Globex")
+      {:ok, conn: session_as(conn, user), user: user}
+    end
+
+    test "/workspace renders the org picker when the user has multiple orgs", %{conn: conn} do
+      {:ok, _view, html} = live(conn, ~p"/workspace")
+      assert html =~ "Pick a workspace"
+      assert html =~ "Acme"
+      assert html =~ "Globex"
     end
   end
 

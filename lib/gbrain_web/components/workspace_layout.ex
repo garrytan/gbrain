@@ -21,8 +21,14 @@ defmodule GBrainWeb.Workspace.Layout do
   def header(assigns) do
     ~H"""
     <header class="max-w-5xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
+      <%!--
+        Brand goes to /home (the marketing page for signed-in users).
+        Anonymous users get redirected /home → /, so the link works for
+        anyone who finds it but the canonical destination for a
+        signed-in user is the marketing surface.
+      --%>
       <.link
-        navigate={~p"/"}
+        navigate={~p"/home"}
         class="display text-2xl tracking-tight opacity-70 hover:opacity-100"
       >
         gbrain
@@ -32,10 +38,10 @@ defmodule GBrainWeb.Workspace.Layout do
       <div class="hidden md:flex items-center gap-5 text-sm">
         <.link
           :if={@current_org}
-          navigate={~p"/workspace/orgs/#{@current_org.id}"}
+          navigate={~p"/workspace/orgs/#{@current_org.id}/members"}
           class="opacity-70 hover:opacity-100"
         >
-          People
+          Team
         </.link>
         <.link
           navigate={~p"/workspace/account"}
@@ -82,7 +88,7 @@ defmodule GBrainWeb.Workspace.Layout do
     >
       <header class="max-w-5xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
         <.link
-          navigate={~p"/"}
+          navigate={~p"/home"}
           class="display text-2xl tracking-tight opacity-70 hover:opacity-100"
         >
           gbrain
@@ -106,13 +112,14 @@ defmodule GBrainWeb.Workspace.Layout do
           navigate={~p"/workspace/orgs/#{@current_org.id}"}
           class="display text-3xl tracking-tight opacity-80 hover:opacity-100"
         >
-          People
+          Brains
         </.link>
         <.link
-          navigate={~p"/workspace"}
+          :if={@current_org}
+          navigate={~p"/workspace/orgs/#{@current_org.id}/members"}
           class="display text-3xl tracking-tight opacity-80 hover:opacity-100"
         >
-          Brains
+          Team
         </.link>
         <.link
           navigate={~p"/workspace/account"}

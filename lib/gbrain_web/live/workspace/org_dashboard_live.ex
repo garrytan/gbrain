@@ -1,18 +1,22 @@
 defmodule GBrainWeb.Workspace.OrgDashboardLive do
   @moduledoc """
-  Org overview — the landing page for `/workspace/orgs/:org_id`.
+  Per-org dashboard at `/workspace/orgs/:org_id` — the user's primary
+  landing surface inside an org.
 
-  Three cards: Brains, Members, Invitations. Each card is a quiet
-  scan target with a count and a click-through to its detail. No
-  in-place actions live here — destructive and admin actions belong
-  on the detail pages (see Workspace.OrgMembersLive,
-  Workspace.OrgInvitationsLive).
+  Shows the org's brain card grid (formerly the body of `HomeLive`),
+  scoped to one org. The header's "Team" link goes to members + invites
+  for org admins. Brand link points back to `/home`.
+
+  Auth: signed-in user must be a member of the org. Anyone else gets
+  bounced. Same as the previous overview-card version of this page.
   """
 
   use GBrainWeb, :live_view
 
   alias GBrain.{Brains, Orgs}
   alias GBrainWeb.Workspace.Layout
+
+  import GBrainWeb.BrainComponents, only: [status_pill: 1]
 
   @impl true
   def mount(%{"org_id" => org_id}, _session, socket) do
@@ -35,31 +39,33 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
         {:ok,
          socket
          |> put_flash(:error, "Org not found.")
-         |> redirect(to: ~p"/")}
+         |> redirect(to: ~p"/workspace")}
 
       not Orgs.member?(org, user) ->
         {:ok,
          socket
          |> put_flash(:error, "You don't have access to that org.")
-         |> redirect(to: ~p"/")}
+         |> redirect(to: ~p"/workspace")}
 
       true ->
-        is_admin = Orgs.admin?(org, user)
+        # Preload :machine on every brain so the cards render derived
+        # status without a per-card query. Tens of brains per org is
+        # the expected ceiling; revisit if it grows past a screen.
+        brains =
+          org
+          |> Brains.list_for_org()
+          |> Enum.map(&Brains.with_runtime/1)
 
         {:ok,
          socket
          |> assign(:page_title, org.name)
          |> assign(:user, user)
          |> assign(:org, org)
-         |> assign(:is_admin, is_admin)
-         |> assign(:brain_count, length(Brains.list_for_org(org)))
-         |> assign(:member_count, length(Orgs.list_members(org)))
-         |> assign(
-           :pending_count,
-           if(is_admin, do: length(Orgs.list_pending_requests(org)), else: 0)
-         )}
+         |> assign(:brains, brains)}
     end
   end
+
+  # ── Render ──────────────────────────────────────────────────────
 
   @impl true
   def render(assigns) do
@@ -67,71 +73,93 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
     <div class="min-h-dvh flex flex-col">
       <Layout.header current_user={@user} current_org={@org} />
 
-      <main class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-16">
+      <main class="flex-1 max-w-6xl mx-auto w-full px-6 pt-12 pb-16">
         <p class="text-xs tracking-[0.2em] uppercase opacity-60">Workspace</p>
-        <h1 class="display text-4xl tracking-tight">{@org.name}</h1>
+        <h1 class="display text-3xl md:text-4xl tracking-tight">{@org.name}</h1>
 
-        <div class="mt-12 grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <.overview_card
-            title="Brains"
-            count={@brain_count}
-            href={~p"/workspace"}
-            description={brain_description(@brain_count)}
-          />
+        <.empty_state :if={@brains == []} />
 
-          <.overview_card
-            title="Members"
-            count={@member_count}
-            href={~p"/workspace/orgs/#{@org.id}/members"}
-            description={member_description(@member_count)}
-          />
-
-          <.overview_card
-            title="Invitations"
-            count={if @is_admin, do: @pending_count, else: nil}
-            href={~p"/workspace/orgs/#{@org.id}/invitations"}
-            description={invitations_description(@is_admin, @pending_count)}
-          />
+        <div :if={@brains != []} class="mt-10">
+          <h2 class="display text-xl tracking-tight">Brains</h2>
+          <ul class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <li :for={b <- @brains}>
+              <.brain_card brain={b} />
+            </li>
+            <li>
+              <.new_brain_tile />
+            </li>
+          </ul>
         </div>
       </main>
     </div>
     """
   end
 
-  attr :title, :string, required: true
-  attr :count, :any, required: true
-  attr :href, :string, required: true
-  attr :description, :string, required: true
+  # ── Function components ─────────────────────────────────────────
 
-  defp overview_card(assigns) do
+  attr :brain, :map, required: true
+
+  defp brain_card(assigns) do
     ~H"""
     <.link
-      navigate={@href}
-      class="group flex flex-col h-44 p-5 rounded-2xl border border-base-content/10 hover:border-base-content/30 hover:bg-base-200/40 transition-all"
+      navigate={~p"/workspace/brains/#{@brain.id}/chat"}
+      class="group flex flex-col h-56 p-6 rounded-2xl border border-base-content/10 hover:border-base-content/30 hover:bg-base-200/40 transition-all"
     >
-      <p class="text-xs uppercase tracking-wide text-base-content/55">{@title}</p>
+      <div class="flex-1">
+        <div class="w-12 h-12 rounded-full bg-primary/15 text-primary flex items-center justify-center display text-xl">
+          {String.first(@brain.name)}
+        </div>
+        <p class="display text-2xl mt-4 leading-tight group-hover:text-primary transition-colors break-words">
+          {@brain.name}
+        </p>
+      </div>
+      <div class="flex items-center justify-between text-xs">
+        <.status_pill status={Brains.derive_status(@brain)} />
+      </div>
+    </.link>
+    """
+  end
 
-      <p :if={is_integer(@count)} class="display text-5xl mt-2 leading-none">
-        {@count}
+  defp new_brain_tile(assigns) do
+    ~H"""
+    <.link
+      href={~p"/checkout/brain"}
+      class="group flex flex-col items-center justify-center text-center h-56 p-6 rounded-2xl border border-dashed border-base-content/15 hover:border-base-content/40 hover:bg-base-200/30 transition-all"
+    >
+      <div class="w-12 h-12 rounded-full border border-base-content/20 group-hover:border-primary/60 text-base-content/50 group-hover:text-primary flex items-center justify-center text-2xl leading-none transition-colors">
+        +
+      </div>
+      <p class="display text-xl mt-4 text-base-content/65 group-hover:text-base-content transition-colors">
+        New brain
       </p>
-      <p :if={is_nil(@count)} class="display text-5xl mt-2 leading-none opacity-30">—</p>
-
-      <p class="mt-auto text-sm text-base-content/55 group-hover:text-base-content/80 transition-colors">
-        {@description}
+      <p class="mt-1 text-xs text-base-content/45">
+        Pick a plan and spin one up.
       </p>
     </.link>
     """
   end
 
-  defp brain_description(0), do: "No brains yet."
-  defp brain_description(1), do: "Open your brain."
-  defp brain_description(_n), do: "Open the brains list."
-
-  defp member_description(1), do: "Just you. Add teammates."
-  defp member_description(n), do: "#{n} people in this workspace."
-
-  defp invitations_description(false, _), do: "Admins manage invitations."
-  defp invitations_description(true, 0), do: "Get a link to invite people."
-  defp invitations_description(true, 1), do: "1 person waiting to join."
-  defp invitations_description(true, n), do: "#{n} people waiting to join."
+  defp empty_state(assigns) do
+    ~H"""
+    <div class="mt-10 rounded-lg border border-base-content/10 p-10 text-center">
+      <p class="display text-xl">Spin up your first brain.</p>
+      <p class="mt-2 text-base-content/60">
+        A blank one to start; add abilities to it whenever.
+      </p>
+      <.link
+        href={~p"/checkout/brain"}
+        class="mt-6 btn btn-primary rounded-full h-12 px-7 inline-flex items-center"
+      >
+        + New brain
+      </.link>
+      <p class="mt-4 text-xs text-base-content/40">
+        or
+        <.link navigate={~p"/home"} class="underline hover:text-base-content/70">
+          browse abilities
+        </.link>
+        to start a brain pre-loaded with one
+      </p>
+    </div>
+    """
+  end
 end

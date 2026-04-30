@@ -1,46 +1,45 @@
 defmodule GBrainWeb.Workspace.OrgDashboardLiveTest do
   @moduledoc """
-  The org overview is now a 3-card landing page. Detail-page coverage
-  (members + invitations) lives in the matching `_test.exs` files for
-  those LVs.
+  The per-org dashboard at `/workspace/orgs/:org_id` shows the brain
+  card grid for that org. Team-management lives at `/orgs/:id/members`
+  (covered in `org_members_live_test.exs`).
   """
 
   use GBrainWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
-  alias GBrain.Orgs
 
   defp session_as(conn, user) do
     Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
   end
 
   describe "access control" do
+    test "anonymous user can't view any org dashboard", %{conn: conn} do
+      org = org_fixture()
+      assert {:error, {:redirect, %{to: "/"}}} = live(conn, ~p"/workspace/orgs/#{org.id}")
+    end
+
     test "non-member is redirected", %{conn: conn} do
       other_user = user_fixture()
       org = org_fixture(name: "Acme")
 
-      assert {:error, {:redirect, %{to: "/"}}} =
+      assert {:error, {:redirect, %{to: "/workspace"}}} =
                live(session_as(conn, other_user), ~p"/workspace/orgs/#{org.id}")
     end
 
     test "missing org redirects with a flash", %{conn: conn} do
       user = user_fixture()
 
-      assert {:error, {:redirect, %{to: "/"}}} =
+      assert {:error, {:redirect, %{to: "/workspace"}}} =
                live(session_as(conn, user), ~p"/workspace/orgs/999999")
     end
 
-    test "invalid org id redirects with a flash", %{conn: conn} do
+    test "invalid org id redirects", %{conn: conn} do
       user = user_fixture()
 
-      assert {:error, {:redirect, %{to: "/"}}} =
+      assert {:error, {:redirect, %{to: "/workspace"}}} =
                live(session_as(conn, user), ~p"/workspace/orgs/not-an-id")
-    end
-
-    test "anonymous user can't view any org dashboard", %{conn: conn} do
-      org = org_fixture()
-      assert {:error, {:redirect, %{to: "/"}}} = live(conn, ~p"/workspace/orgs/#{org.id}")
     end
 
     test "member of org A can't view org B", %{conn: conn} do
@@ -50,12 +49,12 @@ defmodule GBrainWeb.Workspace.OrgDashboardLiveTest do
       payor_b = user_fixture()
       org_b = org_fixture(creator: payor_b, name: "Other Co")
 
-      assert {:error, {:redirect, %{to: "/"}}} =
+      assert {:error, {:redirect, %{to: "/workspace"}}} =
                live(session_as(conn, member_a), ~p"/workspace/orgs/#{org_b.id}")
     end
   end
 
-  describe "overview cards" do
+  describe "brain list" do
     test "renders the org name as the page title", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user, name: "Acme Inc")
@@ -64,62 +63,35 @@ defmodule GBrainWeb.Workspace.OrgDashboardLiveTest do
       assert html =~ "Acme Inc"
     end
 
-    test "shows three cards: Brains, Members, Invitations", %{conn: conn} do
+    test "shows the empty state when the org has no brains", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
 
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/#{org.id}")
-
-      assert html =~ "Brains"
-      assert html =~ "Members"
-      assert html =~ "Invitations"
+      assert html =~ "Spin up your first brain"
+      assert html =~ ~s|href="/checkout/brain"|
     end
 
-    test "Brains card links to /workspace", %{conn: conn} do
+    test "lists brains and links each to its chat page", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org, name: "Brad's brain")
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/#{org.id}")
+
+      assert html =~ "Brad&#39;s brain"
+      assert html =~ ~s|href="/workspace/brains/#{brain.id}/chat"|
+      # Grid still exposes the "+ New brain" tile.
+      assert html =~ "New brain"
+    end
+
+    test "shows the Team link in the header (replaces 'People')", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
 
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/#{org.id}")
-      assert html =~ ~s|href="/workspace"|
-    end
-
-    test "Members card links to the members detail page", %{conn: conn} do
-      user = user_fixture()
-      org = org_fixture(creator: user)
-
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/#{org.id}")
-      assert html =~ "/workspace/orgs/#{org.id}/members"
-    end
-
-    test "Invitations card links to the invitations detail page", %{conn: conn} do
-      user = user_fixture()
-      org = org_fixture(creator: user)
-
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/#{org.id}")
-      assert html =~ "/workspace/orgs/#{org.id}/invitations"
-    end
-
-    test "shows pending request count to admins", %{conn: conn} do
-      admin = user_fixture()
-      org = org_fixture(creator: admin)
-      requester = user_fixture()
-      {:ok, _} = Orgs.request_join(org, requester)
-
-      {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}")
-      assert html =~ "1 person waiting to join"
-    end
-
-    test "non-admin members see no pending count", %{conn: conn} do
-      admin = user_fixture()
-      org = org_fixture(creator: admin)
-      member = user_fixture()
-      {:ok, _} = Orgs.add_member(org, member, :member)
-      requester = user_fixture()
-      {:ok, _} = Orgs.request_join(org, requester)
-
-      {:ok, _view, html} = live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}")
-      refute html =~ "1 person waiting to join"
-      assert html =~ "Admins manage invitations"
+      assert html =~ "Team"
+      refute html =~ ">People<"
     end
   end
 end

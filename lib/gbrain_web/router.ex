@@ -30,6 +30,7 @@ defmodule GBrainWeb.Router do
     pipe_through :browser
 
     get "/", HomeController, :index
+    get "/home", HomeController, :home
     get "/abilities/:id", AbilityController, :show
     get "/privacy", PrivacyController, :show
   end
