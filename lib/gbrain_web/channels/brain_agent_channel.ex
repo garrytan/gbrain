@@ -126,6 +126,16 @@ defmodule GBrainWeb.BrainAgentChannel do
       consecutive_failures: if(meta[:gateway_ok] == false, do: nil, else: 0)
     })
 
+    # The lifecycle row can get flipped to :degraded by other code
+    # paths *while the agent is connected and reporting healthy* —
+    # most notably the recover_runtime post-flow's stale ensure_paired
+    # marking degraded after a fresh recreate succeeded (see runbook
+    # invariant table, "stuck :degraded after recovery"). The
+    # after_join hook only fires once per connection, so heartbeats
+    # need to do the same self-heal: a healthy gateway_ok=true tick
+    # is itself proof the brain is alive.
+    if meta[:gateway_ok] == true, do: maybe_recover_from_degraded(brain_id)
+
     {:noreply, socket}
   end
 

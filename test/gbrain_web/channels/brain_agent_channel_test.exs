@@ -209,5 +209,83 @@ defmodule GBrainWeb.BrainAgentChannelTest do
 
       assert Repo.get_by(Machine, brain_id: brain.id).status == :running
     end
+
+    test "a healthy heartbeat (gateway_ok=true) flips :degraded → :running",
+         %{} = _ctx do
+      # Reproduces the staging scenario: recover_runtime's post-flow
+      # marked the row :degraded after the brain itself came back up
+      # cleanly. The agent stays connected and keeps heartbeating;
+      # after_join only fires once and is already past, so heartbeats
+      # need to self-heal too.
+      brain = brain_fixture(org_fixture())
+
+      # Start :running so the join doesn't do the recovery for us —
+      # we want to test the heartbeat path specifically.
+      _machine =
+        %Machine{brain_id: brain.id, adapter: :docker, status: :running}
+        |> Repo.insert!()
+
+      token = insert_credential!(brain)
+      {:ok, socket} = connect_brain(brain, token)
+      {:ok, _, joined} = subscribe_and_join(socket, AgentPresence.topic(brain.id), %{})
+
+      # Simulate the recover-runtime cosmetic regression: something
+      # else flips the row to :degraded WHILE the brain stays
+      # connected. (Production source: `do_recreate`'s ensure_paired
+      # retry timing out post-success.)
+      {:ok, _} =
+        GBrain.Brains.Lifecycle.mark_degraded(brain,
+          source: :brains,
+          reason: "simulated post-recovery cosmetic"
+        )
+
+      assert Repo.get_by(Machine, brain_id: brain.id).status == :degraded
+
+      push(joined, "update_meta", %{
+        "client_sent_at_ms" => System.system_time(:millisecond),
+        "gateway_ok" => true
+      })
+
+      Process.sleep(100)
+
+      assert Repo.get_by(Machine, brain_id: brain.id).status == :running
+    end
+
+    test "an unhealthy heartbeat (gateway_ok=false) does NOT lift :degraded" do
+      brain = brain_fixture(org_fixture())
+
+      _machine =
+        %Machine{brain_id: brain.id, adapter: :docker, status: :degraded}
+        |> Repo.insert!()
+
+      token = insert_credential!(brain)
+      {:ok, socket} = connect_brain(brain, token)
+
+      # Skip the after_join auto-recover by sending the meta push
+      # via a separate join (the topic is the same; we'll just push
+      # immediately after join). after_join WILL fire and recover
+      # first — so for this test we explicitly re-mark :degraded then
+      # push gateway_ok=false.
+      {:ok, _, joined} = subscribe_and_join(socket, AgentPresence.topic(brain.id), %{})
+      Process.sleep(50)
+      assert Repo.get_by(Machine, brain_id: brain.id).status == :running
+
+      {:ok, _} =
+        GBrain.Brains.Lifecycle.mark_degraded(brain,
+          source: :brains,
+          reason: "test: simulated brain-side trouble"
+        )
+
+      push(joined, "update_meta", %{
+        "client_sent_at_ms" => System.system_time(:millisecond),
+        "gateway_ok" => false
+      })
+
+      Process.sleep(100)
+
+      # A heartbeat that says "I'm not OK" must not auto-recover. The
+      # row stays :degraded until the brain reports healthy.
+      assert Repo.get_by(Machine, brain_id: brain.id).status == :degraded
+    end
   end
 end
