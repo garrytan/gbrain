@@ -134,7 +134,9 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   # known-categories-first then any unknown directories the agent
   # invented, then "other" (top-level files) last. Empty categories
   # are omitted — no "People (0)" row on a fresh brain.
-  defp build_categories(notes) do
+  @doc false
+  # Public for unit testing — pure function, no side effects.
+  def build_categories(notes) do
     by_cat = Enum.group_by(notes, &category_for/1)
 
     known =
@@ -197,7 +199,8 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   # segment when applicable. `meetings/<slug>/<file>.md` groups under
   # `<slug>`. Flat files (`people/garry-tan.md`) get a single
   # "_flat" sub-group rendered without a header.
-  defp subgroup_notes(notes, category) do
+  @doc false
+  def subgroup_notes(notes, category) do
     notes
     |> Enum.group_by(&subgroup_for(&1, category))
     |> Enum.sort_by(fn {key, _} -> {key == "_flat", key} end)
@@ -212,9 +215,10 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
     end
   end
 
-  defp filter_match?("", _note), do: true
+  @doc false
+  def filter_match?("", _note), do: true
 
-  defp filter_match?(q, %{path: path}) do
+  def filter_match?(q, %{path: path}) do
     String.contains?(String.downcase(path), String.downcase(q))
   end
 
