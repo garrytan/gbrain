@@ -149,13 +149,20 @@ defmodule GBrainWeb.Workspace.Layout do
     --%>
     <script>
       (function () {
-        if (window.toggleWsMenu) return; // idempotent across re-mounts
-        const overlay = document.getElementById('ws-menu-overlay');
-        const toggle  = document.getElementById('ws-menu-toggle');
-        if (!overlay || !toggle) return;
+        // Re-resolve elements on every call: LiveView replaces the
+        // header on navigations, so any captured-in-closure node
+        // ends up detached and silently no-ops when the user clicks.
+        function getEls() {
+          return {
+            overlay: document.getElementById('ws-menu-overlay'),
+            toggle:  document.getElementById('ws-menu-toggle')
+          };
+        }
         let lastFocused = null;
 
         function setOpen(open) {
+          const { overlay, toggle } = getEls();
+          if (!overlay || !toggle) return;
           if (open) {
             lastFocused = document.activeElement;
             overlay.hidden = false;
@@ -172,11 +179,16 @@ defmodule GBrainWeb.Workspace.Layout do
         }
 
         window.toggleWsMenu = function () {
+          const { overlay } = getEls();
+          if (!overlay) return;
           setOpen(overlay.hidden);
         };
 
+        if (window.__wsMenuKeyBound) return;
+        window.__wsMenuKeyBound = true;
         document.addEventListener('keydown', function (e) {
-          if (e.key === 'Escape' && !overlay.hidden) setOpen(false);
+          const { overlay } = getEls();
+          if (e.key === 'Escape' && overlay && !overlay.hidden) setOpen(false);
         });
       })();
     </script>

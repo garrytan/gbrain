@@ -124,13 +124,20 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
 
     <script>
       (function () {
-        if (window.toggleBrainMenu) return;
-        const overlay = document.getElementById('brain-menu-overlay');
-        const toggle  = document.getElementById('brain-menu-toggle');
-        if (!overlay || !toggle) return;
+        // Re-resolve on every call: LiveView replaces the brain header
+        // DOM on navigations, so any captured-in-closure element ends
+        // up detached and silently no-ops when the user clicks.
+        function getEls() {
+          return {
+            overlay: document.getElementById('brain-menu-overlay'),
+            toggle:  document.getElementById('brain-menu-toggle')
+          };
+        }
         let lastFocused = null;
 
         function setOpen(open) {
+          const { overlay, toggle } = getEls();
+          if (!overlay || !toggle) return;
           if (open) {
             lastFocused = document.activeElement;
             overlay.hidden = false;
@@ -146,10 +153,17 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
           }
         }
 
-        window.toggleBrainMenu = function () { setOpen(overlay.hidden); };
+        window.toggleBrainMenu = function () {
+          const { overlay } = getEls();
+          if (!overlay) return;
+          setOpen(overlay.hidden);
+        };
 
+        if (window.__brainMenuKeyBound) return;
+        window.__brainMenuKeyBound = true;
         document.addEventListener('keydown', function (e) {
-          if (e.key === 'Escape' && !overlay.hidden) setOpen(false);
+          const { overlay } = getEls();
+          if (e.key === 'Escape' && overlay && !overlay.hidden) setOpen(false);
         });
       })();
     </script>
