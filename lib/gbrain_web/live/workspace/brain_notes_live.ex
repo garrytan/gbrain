@@ -33,7 +33,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
       {:redirect, path, msg} ->
         {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
 
-      {:ok, brain, _org} ->
+      {:ok, brain, org} ->
         brain = Brains.with_runtime(brain)
 
         {:ok,
@@ -41,6 +41,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
          |> assign(:page_title, "#{brain.name} — Notes")
          |> assign(:user, user)
          |> assign(:brain, brain)
+         |> assign(:org, org)
          |> assign(:status, Brains.derive_status(brain))
          |> assign(:selected, nil)
          |> assign(:rendered, nil)
@@ -228,7 +229,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   def render(assigns) do
     ~H"""
     <div class="h-dvh flex bg-base-100 text-base-content">
-      <.sidebar user={@user} brain={@brain} status={@status} section={:notes} />
+      <.sidebar user={@user} brain={@brain} org={@org} status={@status} section={:notes} />
 
       <main class="flex-1 min-w-0 overflow-y-auto">
         <div class="max-w-7xl mx-auto px-8 py-10">
