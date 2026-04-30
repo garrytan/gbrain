@@ -58,6 +58,13 @@ defmodule GBrainWeb.DevCmdKLive do
           <span aria-hidden="true" class="text-base-content/40 text-sm">
             {if @scope == :root, do: "⌘K", else: "↑"}
           </span>
+          <%!--
+            value/keydown handling lives in the JS hook (DevCmdK):
+            arrow + enter + escape get pushed as discrete events
+            without phx-debounce in the way, and the input owns its
+            own text so user typing isn't racing a server round-trip.
+            Filter still goes phx-keyup → server.
+          --%>
           <input
             id="cmdk-input"
             type="text"
@@ -65,9 +72,7 @@ defmodule GBrainWeb.DevCmdKLive do
             autocomplete="off"
             spellcheck="false"
             phx-keyup="filter"
-            phx-keydown="key"
-            phx-debounce="40"
-            value={@query}
+            phx-update="ignore"
             aria-controls="cmdk-list"
             aria-autocomplete="list"
             class="flex-1 bg-transparent border-0 outline-none text-base placeholder:text-base-content/40"
@@ -89,12 +94,10 @@ defmodule GBrainWeb.DevCmdKLive do
             id={"cmdk-item-#{i}"}
             phx-click="run"
             phx-value-i={i}
-            phx-mouseover="hover"
-            phx-value-hover-i={i}
             aria-selected={if i == @active, do: "true", else: "false"}
             class={[
-              "flex items-center gap-3 px-4 py-2.5 cursor-pointer text-sm",
-              if(i == @active, do: "bg-base-content/8")
+              "flex items-center gap-3 px-4 py-2.5 cursor-pointer text-sm hover:bg-base-content/5",
+              if(i == @active, do: "bg-base-content/10 hover:bg-base-content/10")
             ]}
           >
             <span class="flex-1">{tool.label}</span>
@@ -118,31 +121,27 @@ defmodule GBrainWeb.DevCmdKLive do
   end
 
   @impl true
-  def handle_event("key", %{"key" => "ArrowDown"}, socket) do
+  def handle_event("nav", %{"dir" => "down"}, socket) do
     last = max(length(socket.assigns.matches) - 1, 0)
     {:noreply, assign(socket, :active, min(socket.assigns.active + 1, last))}
   end
 
-  def handle_event("key", %{"key" => "ArrowUp"}, socket) do
+  def handle_event("nav", %{"dir" => "up"}, socket) do
     {:noreply, assign(socket, :active, max(socket.assigns.active - 1, 0))}
   end
 
-  def handle_event("key", %{"key" => "Enter"}, socket) do
-    run_active(socket)
-  end
-
-  def handle_event("key", %{"key" => "Escape"}, socket) do
-    case socket.assigns.scope do
-      :root -> {:noreply, push_event(socket, "cmdk:close", %{})}
-      _ -> {:noreply, assign_root_scope(socket)}
-    end
-  end
-
-  def handle_event("key", _payload, socket), do: {:noreply, socket}
+  @impl true
+  def handle_event("select", _payload, socket), do: run_active(socket)
 
   @impl true
-  def handle_event("hover", %{"hover-i" => i}, socket) do
-    {:noreply, assign(socket, :active, String.to_integer(i))}
+  def handle_event("back", _payload, socket) do
+    case socket.assigns.scope do
+      :root ->
+        {:noreply, push_event(socket, "cmdk:close", %{})}
+
+      _ ->
+        {:noreply, socket |> assign_root_scope() |> push_event("cmdk:clear-input", %{})}
+    end
   end
 
   @impl true
@@ -156,7 +155,7 @@ defmodule GBrainWeb.DevCmdKLive do
   def handle_event("opened", _payload, socket) do
     # Reset the palette to its empty root scope every time the user
     # summons it — stale filters across sessions would be confusing.
-    {:noreply, socket |> assign_root_scope() |> assign(:active, 0)}
+    {:noreply, socket |> assign_root_scope()}
   end
 
   # ── Internals ───────────────────────────────────────────────────
@@ -191,7 +190,8 @@ defmodule GBrainWeb.DevCmdKLive do
      |> assign(:placeholder, "Filter…")
      |> assign(:query, "")
      |> assign(:active, 0)
-     |> recompute_matches()}
+     |> recompute_matches()
+     |> push_event("cmdk:clear-input", %{})}
   end
 
   defp dispatch({:flash, _kind, _msg}, socket) do

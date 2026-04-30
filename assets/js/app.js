@@ -57,19 +57,17 @@ const liveSocket = new LiveSocket("/live", Socket, {
 
     // Dev command palette (cmd+K).
     //
-    // The dialog itself, the action list, the filtering, the dispatch —
-    // all live in `GBrainWeb.DevCmdKLive`. This hook is the thin browser
-    // half: open/close on cmd+K, focus the input on open, post a form
-    // when the LV asks (sign-in / sign-out — anything that needs a
-    // session-cookie write the LV can't do over WS).
+    // Server owns: tool catalog, filtering, dispatch (see
+    // `GBrainWeb.DevCmdKLive` + `GBrainWeb.Dev.Tools`).
+    // Browser owns: open/close, instant arrow nav (no debounce
+    // round-trip), focus, posting forms when the LV asks.
     DevCmdK: {
       mounted() {
         const dialog = this.el
         const isMod  = (e) => e.metaKey || e.ctrlKey
+        const input  = () => document.getElementById("cmdk-input")
 
-        // cmd+K toggles. Only one key listener at the document level —
-        // each LV mount re-attaches, but `__cmdkKeyBound` keeps it from
-        // doubling up.
+        // cmd+K toggles. Document-level listener bound once.
         if (!window.__cmdkKeyBound) {
           window.__cmdkKeyBound = true
           document.addEventListener("keydown", (e) => {
@@ -83,38 +81,61 @@ const liveSocket = new LiveSocket("/live", Socket, {
           })
         }
 
-        // Tell the LV when the user opens the dialog so it can reset
-        // scope (back to root tool list) and clear the query.
+        // Tell the LV when the user opens; reset scope server-side.
         dialog.addEventListener("cmdk:opened", () => {
+          const i = input()
+          if (i) i.value = ""
           this.pushEventTo(this.el, "opened", {})
-          setTimeout(() => {
-            const input = document.getElementById("cmdk-input")
-            if (input) { input.focus(); input.select() }
-          }, 0)
+          setTimeout(() => { if (i) { i.focus(); i.select() } }, 0)
         })
 
-        // Backdrop click closes (the <dialog> receives clicks that land
-        // outside its inner panel).
+        // Backdrop click closes.
         dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close() })
 
-        // The LV asks us to POST a form (sign-in/sign-out). Build it
-        // with CSRF, submit it. Phoenix's CSRF check only validates
-        // the token shape, so any token from a real LV session works.
+        // Arrow / Enter / Escape go through the hook so they're
+        // instant — no phx-debounce, no LV round-trip lag.
+        dialog.addEventListener("keydown", (e) => {
+          if (e.target.id !== "cmdk-input") return
+          if (e.key === "ArrowDown") {
+            e.preventDefault()
+            this.pushEventTo(this.el, "nav", { dir: "down" })
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault()
+            this.pushEventTo(this.el, "nav", { dir: "up" })
+          } else if (e.key === "Enter") {
+            e.preventDefault()
+            this.pushEventTo(this.el, "select", {})
+          } else if (e.key === "Escape") {
+            e.preventDefault()
+            this.pushEventTo(this.el, "back", {})
+          }
+        })
+
+        // LV asks us to POST a form (sign-in/sign-out — needs a
+        // session-cookie write the LV can't do over WS).
         this.handleEvent("cmdk:post", ({ url, params }) => {
           const form = document.createElement("form")
           form.method = "post"
           form.action = url
           form.style.display = "none"
           for (const [k, v] of Object.entries(params || {})) {
-            const i = document.createElement("input")
-            i.type = "hidden"; i.name = k; i.value = v
-            form.appendChild(i)
+            const inp = document.createElement("input")
+            inp.type = "hidden"; inp.name = k; inp.value = v
+            form.appendChild(inp)
           }
           document.body.appendChild(form)
           form.submit()
         })
 
         this.handleEvent("cmdk:close", () => { if (dialog.open) dialog.close() })
+
+        // LV cleared the query (entered/exited a sub-picker) — sync
+        // the input element since `phx-update="ignore"` keeps the LV
+        // from touching it directly.
+        this.handleEvent("cmdk:clear-input", () => {
+          const i = input()
+          if (i) { i.value = ""; i.focus() }
+        })
       }
     },
 
