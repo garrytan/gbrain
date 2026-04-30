@@ -89,7 +89,15 @@ defmodule GBrain.Infra.Adapters.Docker do
   @impl true
   def create_machine(name, opts \\ []) do
     container = machine_name(name)
-    image = Keyword.get(opts, :image, @image)
+    # Plans declare a Fly registry image (e.g. `registry.fly.io/...`) for
+    # production; locally we don't have creds for that registry, so fall
+    # back to the built-on-this-machine `gbrain-runtime:dev` image.
+    image =
+      case Keyword.get(opts, :image, @image) do
+        "registry.fly.io/" <> _ -> @image
+        other -> other
+      end
+
     host_port = host_port_for(name)
     volume = volume_name(name)
     env = Keyword.get(opts, :env, [])
