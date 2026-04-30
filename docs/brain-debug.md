@@ -104,7 +104,6 @@ mix gbrain.target.ssh staging -- bin/gbrain remote
                                        # one-shot IEx remsh on the live BEAM
 BRAIN=5 mix gbrain.brain.ssh staging   # shell on the brain container
 BRAIN=5 mix gbrain.brain.ssh staging -- runuser -u gbrain -- env HOME=/data openclaw gateway health
-mix gbrain.target.proxy staging        # 4302→4000 on localhost (mothership web)
 ```
 
 Both `ssh` tasks accept `--` followed by a command for one-shot
@@ -113,6 +112,32 @@ you're inside it, every `*.internal` hostname resolves and you can
 run all the other `gbrain.brain.*` tasks against any tenant brain
 without leaving the network. `FLY_ACCESS_TOKEN` is auto-sourced
 from `.env`.
+
+### Production is read-only by default
+
+Anything that mutates a target — `targets.deploy`, `targets.fly_secrets`,
+`gbrain.target.ssh` (interactive shell), `gbrain.brain.ssh`,
+`gbrain.runtime.publish` — refuses to run against `production`
+unless you explicitly opt in. Two equivalent overrides:
+
+  * `--allow-prod` flag on the command line
+  * `GBRAIN_PROD_WRITE=1` in the env
+
+Read-only tasks (`gbrain.brain.info`, `.ask`, `.tail`, `.netcheck`,
+`targets.list` / `info`) run unconditionally, against any target.
+
+The asymmetry is deliberate: agents (Claude Code, ops bots) can
+freely poke at staging — break it, restart it, ssh in, redeploy —
+without footgun risk. Production needs a human-readable opt-in
+every time. Don't bury overrides in shell aliases.
+
+```
+$ mix targets.deploy production
+** (Mix) Refusing to run mix targets.deploy (rolls mothership code) against production. ...
+
+$ mix targets.deploy production --allow-prod
+Deploying target=production via flyctl…
+```
 
 ## Why it's wrapped in mix tasks (not just `docker exec`)
 
