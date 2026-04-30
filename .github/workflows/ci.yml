@@ -265,10 +265,20 @@ jobs:
       # as invalid JSON.
       - run: mix compile
       - run: mix sobelow --format sarif > sobelow.sarif || true
+      # Uploading SARIF to GitHub Code Scanning requires Advanced
+      # Security to be enabled on the repo. If it isn't, fail soft —
+      # the scan itself ran and findings are in the job log + artifact.
       - uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
         with:
           sarif_file: sobelow.sarif
           category: sobelow
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sobelow-sarif
+          path: sobelow.sarif
+          retention-days: 7
 
   credo:
     name: credo (linter)
