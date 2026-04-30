@@ -82,12 +82,28 @@ defmodule RuntimeImageSecurityTest do
            "Missing-token failure must mention GATEWAY_AUTH_TOKEN by name in its FATAL line."
   end
 
-  test "supervisord control socket is a unix socket, not TCP" do
+  test "supervisord exposes no control socket (unix or TCP)" do
+    # The unix_http_server / supervisorctl / [include] /data/supervisord.d
+    # blocks were removed when recipe-side scheduling moved to
+    # `openclaw cron`. Recipes no longer write supervisord configs at
+    # runtime, and the in-container CLI no longer talks to supervisord
+    # directly. Without a control socket there's no surface to attack
+    # via supervisorctl — closing it shrinks the runtime's blast radius.
     conf = read!("supervisord.conf")
-    assert conf =~ ~r{file=/tmp/supervisor\.sock}
+
+    refute conf =~ ~r/\[unix_http_server\]/,
+           "supervisord control socket must stay closed — recipe scheduling is on openclaw cron."
+
+    refute conf =~ ~r/\[supervisorctl\]/,
+           "supervisorctl block must stay removed — no remote control of supervisord from in-container."
 
     refute conf =~ ~r/inet_http_server/,
-           "Don't expose supervisord over TCP — keep it on the unix socket."
+           "Never expose supervisord over TCP."
+
+    # Anchor at line start so we match an actual config section header,
+    # not the comment block that explains why this is gone.
+    refute conf =~ ~r/^\[include\]/m,
+           "supervisord [include] section must stay removed — no per-tenant config injection."
   end
 
   test "entrypoint disables mDNS broadcasting" do

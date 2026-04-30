@@ -2,7 +2,7 @@
 id: email-to-brain-hosted
 name: Email-to-Brain (Hosted)
 version: 0.2.0
-description: Pull Gmail into the brain as person/company pages. One-time backfill followed by a recurring collector loop the agent schedules via supervisord.
+description: Pull Gmail into the brain as person/company pages. One-time backfill followed by a recurring collector run the agent schedules via openclaw cron.
 category: sense
 triggers:
   - "install email-to-brain"
@@ -114,63 +114,87 @@ After a few batches, **tell the user** how many person pages you've created so t
 
 ## Step 5 — schedule ongoing collection
 
-The user picked an interval in Step 2 (default 30 min). Write a supervisord config that keeps pulling new mail on that cadence. Supervisord owns `/data/supervisord.d/` — put a file there and run `supervisorctl update`.
+The user picked an interval in Step 2 (default 30 min). Use **`openclaw
+cron`** — built into the gateway's scheduler — to run the collector on
+that cadence. **Do NOT use supervisord.** The supervisord-based
+scheduling path was retired; new installs go through `openclaw cron`.
 
-First, write the loop into its own script file. **Don't put the loop logic directly in `command=` — supervisord interprets `%` as a format character and chokes on shell arithmetic.** A standalone `.sh` sidesteps that entirely and is easier to read later.
+**Write scripts with your file-writing tool, not shell heredocs.** The
+runtime sandbox refuses `cat > file << 'EOF' ... EOF`. Use the same
+file-writing tool you'd use for a markdown brief, then `chmod +x`
+separately.
+
+First, write the run script. Body to write at
+`/data/bin/email-ingest-run.sh`:
 
 ```bash
-mkdir -p /data/bin
-cat > /data/bin/email-ingest-loop.sh <<'EOF'
 #!/usr/bin/env bash
-# Written by the email-to-brain-hosted recipe. Invoked by
-# /data/supervisord.d/email-ingest.conf. Pulls new mail every
-# $INTERVAL_S seconds with ±2.5 min jitter.
-trap "exit 0" TERM INT
-: "${INTERVAL_S:=1800}"
-while true; do
-  gbrain-email-collector collect --since 3d && gbrain-email-collector digest
-  jitter=$((RANDOM % 300 - 150))
-  sleep $((INTERVAL_S + jitter))
-done
-EOF
-chmod +x /data/bin/email-ingest-loop.sh
+# Written by the email-to-brain-hosted recipe. Invoked by openclaw
+# cron on the user-chosen cadence. Pulls new mail since the last run,
+# digests it, and writes a one-line entry to the run log.
+set -euo pipefail
+LOG="/data/watches/email-to-brain/run.log"
+mkdir -p "$(dirname "$LOG")"
+echo "$(date -Iseconds) start" >> "$LOG"
+gbrain-email-collector collect --since 3d >> "$LOG" 2>&1
+gbrain-email-collector digest >> "$LOG" 2>&1
+echo "$(date -Iseconds) done" >> "$LOG"
 ```
 
-Then write the supervisord config that runs it:
+Then `chmod +x /data/bin/email-ingest-run.sh`.
+
+Register the cron job. The job name MUST be `email-ingest` so future
+recipe upgrades and the migrator can find it:
 
 ```bash
-cat > /data/supervisord.d/email-ingest.conf <<'EOF'
-; Written by the email-to-brain-hosted recipe. Edit cautiously — the
-; agent installer will rewrite it if the user asks to change cadence.
-[program:email-ingest-loop]
-command=/data/bin/email-ingest-loop.sh
-environment=INTERVAL_S="1800"
-directory=/data
-stdout_logfile=/dev/stdout
-stdout_logfile_maxbytes=0
-stderr_logfile=/dev/stderr
-stderr_logfile_maxbytes=0
-autostart=true
-autorestart=true
-startsecs=5
-priority=30
-stopsignal=TERM
-stopwaitsecs=15
-EOF
-
-supervisorctl reread
-supervisorctl update
-supervisorctl status email-ingest-loop
+openclaw cron add email-ingest \
+  --schedule "<expression>" \
+  --command "/data/bin/email-ingest-run.sh"
 ```
 
-If the user asked for a non-default interval, substitute the value into `INTERVAL_S=` in the `.conf` file before writing. `1800` = 30 min, `900` = 15 min, `3600` = 60 min.
+Cron expression mapping. **Note: container clock is UTC.** If the user
+asked for a clock-time cadence ("every 30 min" doesn't care; "every
+day at 9am" does), confirm whether they meant UTC or local and
+convert.
+
+| User asked for | Expression |
+|----------------|------------|
+| every 15 min | `*/15 * * * *` |
+| every 30 min | `*/30 * * * *` |
+| every hour | `0 * * * *` |
+| every 6 hours | `0 */6 * * *` |
+| daily at 09:00 UTC | `0 9 * * *` |
+| daily at 9am Pacific (PDT) | `0 16 * * *` |
+
+Verify the job registered:
+
+```bash
+openclaw cron list | grep email-ingest
+```
+
+If you don't see it, **stop**. Don't write the heartbeat marker in
+Step 7 and don't tell the user setup is complete. A cron the user
+thinks is running but isn't is the worst outcome — they won't notice
+until they wonder where their digests went.
+
+Test it once now so a broken script doesn't sleep until next interval
+before anyone notices:
+
+```bash
+openclaw cron run email-ingest
+sleep 5
+tail -20 /data/watches/email-to-brain/run.log
+```
+
+If the test run logs an error, fix the script and re-run before
+declaring success.
 
 ## Step 6 — ongoing enrichment (optional scheduled)
 
 Steady-state collection just keeps the digests fresh. Enrichment (Step 4) is an agent task, not a shell task, so it either:
 
 - **Runs on demand** — the user asks "process my new emails" in chat and you walk the unprocessed digests. Good enough for low-volume inboxes. Default to this.
-- **Runs on a schedule** — if the user specifically asks for hands-off operation, write a second supervisord entry that invokes `openclaw agent` every 3 hours with a prompt like "enrich any digest dates under /data/email-collector/digests/ that don't have a marker in .processed/." Only do this if asked.
+- **Runs on a schedule** — if the user specifically asks for hands-off operation, register a second openclaw cron job (`email-enrich`, scheduled `0 */3 * * *` for every 3 hours) that invokes `openclaw agent` with a prompt like "enrich any digest dates under /data/email-collector/digests/ that don't have a marker in .processed/." Only do this if asked.
 
 For the default path, just tell the user:
 > "I'll keep pulling your mail every 30 minutes. When you want the new messages turned into notes, say 'process my emails' and I'll walk through them."
@@ -207,7 +231,7 @@ Then a chat message in the shape of:
 ┌───────────────────────────────────────────────────────────────┼──────────┐
 │ THIS CONTAINER                                                │          │
 │                                                               ▼          │
-│   supervisord ──► email-ingest-loop ──► gbrain-email-collector (code)    │
+│   openclaw cron ──► email-ingest-run.sh ──► gbrain-email-collector (code)│
 │                                             │                            │
 │                                             ▼                            │
 │                   /data/email-collector/messages/YYYY-MM-DD/*.json       │
@@ -227,11 +251,12 @@ Then a chat message in the shape of:
 
 - **`{"error":"unauthorized"}` on the token endpoint** → wrong `GBRAIN_TENANT_TOKEN` or the tenant's mcp_token was nulled by a migration. Tell the user, stop.
 - **Collector runs but writes no files** → the Google account likely has no mail in the window OR the refresh token was revoked. Check `/data/email-collector/state/*.json` for `lastCollect`.
-- **gbrain MCP calls succeed but chat says "0 pages"** → this means your write and the chat's read are on different gbrain processes fighting over PGLite. Make sure you invoke `openclaw agent` (which uses the warm gateway) rather than `openclaw agent --local` (which spawns a throwaway gbrain). The recipe scheduler in Step 5 uses the collector directly and doesn't hit this.
-- **supervisorctl says "can't find config"** → double-check the file ended up at `/data/supervisord.d/email-ingest.conf` and that the base supervisord.conf has `[include] files = /data/supervisord.d/*.conf`.
+- **gbrain MCP calls succeed but chat says "0 pages"** → this means your write and the chat's read are on different gbrain processes fighting over PGLite. Make sure you invoke `openclaw agent` (which uses the warm gateway) rather than `openclaw agent --local` (which spawns a throwaway gbrain). The cron in Step 5 invokes the collector directly and doesn't hit this.
+- **`openclaw cron list` is empty after `cron add`** → registration failed silently. Re-run the add and watch the exit status. Check `openclaw cron runs email-ingest` after the next scheduled fire to confirm the gateway scheduler is actually running it.
+- **Cron registered but never fires** → `openclaw cron run email-ingest` triggers it manually. If THAT works but the schedule doesn't, the gateway scheduler may be down — `openclaw gateway health` will tell you.
 
 ## Why this recipe exists
 
-Upstream `gbrain` `email-to-brain` delegates scheduling to OS cron and asks the installing agent to author a Node collector from scratch. Both fail in a hosted container: no cron daemon, no browser for OAuth, no consistent-install guarantee across tenants. This recipe is the hosted-mode adaptation — agent-driven install (markdown recipe), deterministic collector shipped in the image, supervisord as the cron replacement, Phoenix as the OAuth custodian.
+Upstream `gbrain` `email-to-brain` delegates scheduling to OS cron and asks the installing agent to author a Node collector from scratch. Both fail in a hosted container: no cron daemon, no browser for OAuth, no consistent-install guarantee across tenants. This recipe is the hosted-mode adaptation — agent-driven install (markdown recipe), deterministic collector shipped in the image, openclaw's built-in cron as the scheduler, Phoenix as the OAuth custodian. (Earlier versions used supervisord for scheduling; that path was retired in favor of openclaw cron, which the gateway already runs.)
 
 Long-term plan: upstream the collector + a generalized recipe-scheduler to `garrytan/gbrain` so solo CLI users can also skip the 20-minute LLM-authored install.

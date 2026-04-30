@@ -487,4 +487,85 @@ defmodule GBrain.BrainsTest do
       assert {"gbrain.brain_id", Integer.to_string(brain.id)} in mach_labels
     end
   end
+
+  describe "notes — parse_notes_output/1" do
+    test "parses well-formed stat output and returns relative paths" do
+      raw = """
+      1714000000 1234 /data/brain/meetings/sf-rules-committee/2026-04-22--abc.md
+      1713900000 567 /data/brain/scratch.md
+      """
+
+      assert [
+               %{
+                 path: "meetings/sf-rules-committee/2026-04-22--abc.md",
+                 bytes: 1234,
+                 mtime: %DateTime{}
+               },
+               %{path: "scratch.md", bytes: 567, mtime: %DateTime{}}
+             ] = Brains.parse_notes_output(raw)
+    end
+
+    test "drops malformed rows instead of crashing" do
+      raw = """
+      not-a-stat-row
+      garbage size /data/brain/x.md
+      1714000000 1234
+      """
+
+      assert [] = Brains.parse_notes_output(raw)
+    end
+
+    test "drops paths outside /data/brain/" do
+      raw = "1714000000 1234 /etc/passwd\n"
+      assert [] = Brains.parse_notes_output(raw)
+    end
+
+    test "preserves space-containing filenames via parts:3" do
+      raw = "1714000000 1234 /data/brain/has space.md\n"
+
+      assert [%{path: "has space.md", bytes: 1234}] = Brains.parse_notes_output(raw)
+    end
+
+    test "empty input returns empty list" do
+      assert [] = Brains.parse_notes_output("")
+    end
+  end
+
+  describe "notes — read_note/2 path safety" do
+    setup do
+      # Brain with no machine — read_note's path check runs BEFORE any
+      # exec call, so unsafe paths return :unsafe_path without ever
+      # touching the adapter. Safe paths fall through to exec which
+      # returns :no_machine here. That's how we tell the two apart.
+      {:ok, brain: brain_fixture(org_fixture())}
+    end
+
+    test "rejects path traversal", %{brain: brain} do
+      assert {:error, :unsafe_path} = Brains.read_note(brain, "../etc/passwd")
+      assert {:error, :unsafe_path} = Brains.read_note(brain, "watches/../../etc/passwd.md")
+    end
+
+    test "rejects absolute paths", %{brain: brain} do
+      assert {:error, :unsafe_path} = Brains.read_note(brain, "/etc/passwd.md")
+    end
+
+    test "rejects non-.md suffixes", %{brain: brain} do
+      assert {:error, :unsafe_path} = Brains.read_note(brain, "watches/x.txt")
+      assert {:error, :unsafe_path} = Brains.read_note(brain, "watches/x")
+    end
+
+    test "rejects shell metacharacters", %{brain: brain} do
+      assert {:error, :unsafe_path} = Brains.read_note(brain, "watches/x;rm -rf.md")
+      assert {:error, :unsafe_path} = Brains.read_note(brain, "watches/x`whoami`.md")
+      assert {:error, :unsafe_path} = Brains.read_note(brain, "watches/x$(id).md")
+    end
+
+    test "accepts well-formed kebab-case paths (falls through to adapter)", %{brain: brain} do
+      # Safe path passes the check and reaches the adapter — for a
+      # brain with no machine, that returns :no_machine. Different
+      # error == different code path, which is what we're asserting.
+      assert {:error, :no_machine} =
+               Brains.read_note(brain, "meetings/sf-rules-committee/2026-04-22--abc.md")
+    end
+  end
 end

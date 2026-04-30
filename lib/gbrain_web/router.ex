@@ -81,6 +81,7 @@ defmodule GBrainWeb.Router do
 
       live "/brains/:brain_id/chat", BrainChatLive, :show
       live "/brains/:brain_id/skills", BrainSkillsLive, :show
+      live "/brains/:brain_id/notes", BrainNotesLive, :show
       live "/brains/:brain_id/settings", BrainSettingsLive, :show
       live "/brains/:brain_id/confirmation", BrainConfirmationLive, :show
       live "/orgs/:org_id", OrgDashboardLive, :show
@@ -122,6 +123,7 @@ defmodule GBrainWeb.Router do
       get "/", DevController, :index
       post "/login", DevController, :login
       post "/logout", DevController, :logout
+      post "/set-role", DevController, :set_role
       get "/docs/*path", DevController, :show_doc
       get "/users.json", DevController, :users_json
     end

@@ -174,4 +174,146 @@ defmodule GBrainWeb.Layouts do
     </div>
     """
   end
+
+  @doc """
+  Dev-only login toolbar. Pick an existing user from the dropdown to sign
+  in. The dev login controller runs the same `Orgs.ensure_default_for/1`
+  the prod sign-in path uses, so domain-based auto-join behaves identically.
+  """
+  attr :current_user, :any, default: nil
+  attr :current_org, :any, default: nil
+
+  def dev_toolbar(assigns) do
+    assigns =
+      assigns
+      |> Phoenix.Component.assign_new(:users, fn -> GBrain.Accounts.list_users() end)
+      |> Phoenix.Component.assign_new(:branch, fn -> GBrainWeb.DevToolbar.git_branch() end)
+      |> Phoenix.Component.assign_new(:workspace, fn -> GBrainWeb.DevToolbar.workspace_name() end)
+      |> Phoenix.Component.assign_new(:role, fn ->
+        case {assigns[:current_user], assigns[:current_org]} do
+          {%{} = u, %{} = o} ->
+            case GBrain.Orgs.membership(o, u) do
+              %{role: r} -> r
+              _ -> nil
+            end
+
+          _ ->
+            nil
+        end
+      end)
+
+    ~H"""
+    <%!--
+    Collapsible. The bar reads its initial visibility from
+    localStorage on first render so the choice persists across
+    navigation; the pill in the corner is the always-visible escape
+    hatch. JS lives inline (a few lines) so we don't need a Phoenix
+    hook just for show/hide. Same script handles both directions.
+    --%>
+    <script>
+      (function () {
+        var hidden = localStorage.getItem("gbrain.devToolbar.hidden") === "1";
+        document.documentElement.classList.toggle("dev-toolbar-hidden", hidden);
+        window.__toggleDevToolbar = function () {
+          var nowHidden = !document.documentElement.classList.contains("dev-toolbar-hidden");
+          document.documentElement.classList.toggle("dev-toolbar-hidden", nowHidden);
+          localStorage.setItem("gbrain.devToolbar.hidden", nowHidden ? "1" : "0");
+        };
+      })();
+    </script>
+    <style>
+      html.dev-toolbar-hidden [data-dev-toolbar-bar] { display: none; }
+      html:not(.dev-toolbar-hidden) [data-dev-toolbar-pill] { display: none; }
+    </style>
+
+    <button
+      type="button"
+      data-dev-toolbar-pill
+      onclick="window.__toggleDevToolbar()"
+      class="fixed bottom-3 right-3 z-[60] bg-green-600 text-white px-2 py-1 rounded shadow-lg text-[10px] font-bold tracking-wide hover:bg-green-500"
+      title="Show dev toolbar"
+    >
+      DEV
+    </button>
+
+    <div
+      data-dev-toolbar-bar
+      class="bg-neutral text-neutral-content px-3 py-1 flex items-center justify-between text-xs z-[60]"
+      data-testid="dev-toolbar"
+    >
+      <div class="flex items-center gap-3">
+        <span class="bg-green-600 text-white px-1.5 py-0.5 rounded text-[10px] font-bold tracking-wide">
+          DEV
+        </span>
+        <span class="font-mono text-[11px] opacity-80">{@branch}</span>
+        <span class="text-[11px] opacity-60">{@workspace}</span>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <span
+          :if={@current_org}
+          class="text-[11px] opacity-80 px-1.5 py-0.5 rounded bg-neutral-content/10"
+        >
+          org: {@current_org.name}
+        </span>
+
+        <form
+          :if={@role && @current_org}
+          action="/dev/set-role"
+          method="post"
+          class="inline-flex items-center"
+        >
+          <input type="hidden" name="_csrf_token" value={Plug.CSRFProtection.get_csrf_token()} />
+          <select
+            name="role"
+            onchange="this.form.submit()"
+            class="bg-neutral text-[11px] font-medium border border-neutral-content/40 rounded px-1 py-0.5 cursor-pointer"
+            title="Switch this user's role on the current org"
+          >
+            <option value="admin" selected={@role == :admin}>admin</option>
+            <option value="member" selected={@role == :member}>member</option>
+          </select>
+        </form>
+
+        <form action="/dev/login" method="post" class="inline-flex items-center">
+          <input type="hidden" name="_csrf_token" value={Plug.CSRFProtection.get_csrf_token()} />
+          <select
+            name="email"
+            onchange="this.form.submit()"
+            class="bg-neutral text-[11px] font-medium border border-neutral-content/40 rounded px-1 py-0.5 cursor-pointer"
+          >
+            <option value="" disabled selected={is_nil(@current_user)}>Sign in as…</option>
+            <option
+              :for={u <- @users}
+              value={u.email}
+              selected={@current_user && @current_user.id == u.id}
+            >
+              {u.email}
+            </option>
+          </select>
+        </form>
+
+        <form action="/dev/logout" method="post" class="inline-flex">
+          <input type="hidden" name="_csrf_token" value={Plug.CSRFProtection.get_csrf_token()} />
+          <button
+            type="submit"
+            disabled={is_nil(@current_user)}
+            class="px-2 py-0.5 rounded text-[11px] font-medium border border-neutral-content/40 hover:bg-neutral-content/10 disabled:opacity-40"
+          >
+            Log out
+          </button>
+        </form>
+
+        <button
+          type="button"
+          onclick="window.__toggleDevToolbar()"
+          class="ml-1 px-1.5 py-0.5 rounded text-[11px] opacity-60 hover:opacity-100 hover:bg-neutral-content/10"
+          title="Hide the dev toolbar (a small DEV pill in the corner brings it back)"
+        >
+          ×
+        </button>
+      </div>
+    </div>
+    """
+  end
 end
