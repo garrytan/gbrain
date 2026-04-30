@@ -90,8 +90,6 @@ defmodule GBrainWeb.Router do
       live "/orgs/:org_id/members/:user_id/confirmation",
            OrgMemberConfirmationLive,
            :show
-
-      live "/orgs/:org_id/invitations", OrgInvitationsLive, :index
     end
   end
 

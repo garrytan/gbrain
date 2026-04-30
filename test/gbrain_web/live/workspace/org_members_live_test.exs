@@ -39,25 +39,6 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
       assert html =~ "admin"
       assert html =~ "member"
     end
-
-    test "admin sees an Invite people CTA linking to invitations", %{conn: conn} do
-      admin = user_fixture()
-      org = org_fixture(creator: admin)
-
-      {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
-      assert html =~ "Invite people"
-      assert html =~ "/workspace/orgs/#{org.id}/invitations"
-    end
-
-    test "non-admin doesn't see the Invite people CTA", %{conn: conn} do
-      admin = user_fixture()
-      org = org_fixture(creator: admin)
-      member = user_fixture()
-      {:ok, _} = Orgs.add_member(org, member, :member)
-
-      {:ok, _view, html} = live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}/members")
-      refute html =~ "Invite people"
-    end
   end
 
   describe "remove control" do
@@ -98,6 +79,231 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
 
       {:ok, _view, html} = live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}/members")
       refute html =~ "Remove"
+    end
+  end
+
+  describe "invite links — admin" do
+    test "empty state shows the big create panel when there are no links", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+
+      {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      assert html =~ "Create your first invite link"
+      assert html =~ "Create link"
+    end
+
+    test "submitting the create form adds a link with a sharable URL", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+
+      {:ok, view, _html} =
+        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      html =
+        view
+        |> form("form[phx-submit=create-invite-link]", %{"label" => "Garry's team"})
+        |> render_submit()
+
+      assert html =~ "/workspace/join/"
+      assert html =~ "Garry&#39;s team"
+      assert [link] = Orgs.list_invite_links(org)
+      assert link.label == "Garry's team"
+    end
+
+    test "the page lists multiple links", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      {:ok, first} = Orgs.create_invite_link(org, admin, %{"label" => "first"})
+      {:ok, second} = Orgs.create_invite_link(org, admin, %{"label" => "second"})
+
+      {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      assert html =~ first.token
+      assert html =~ second.token
+      assert html =~ "first"
+      assert html =~ "second"
+    end
+
+    test "admin can disable a link; the row stays for audit", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+
+      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      html =
+        view
+        |> element(~s|button[phx-click=disable-invite-link][phx-value-id="#{link.id}"]|)
+        |> render_click()
+
+      assert html =~ link.token
+      assert html =~ "Disabled"
+      reloaded = Orgs.get_invite_link(link.id)
+      assert reloaded.disabled_at
+      assert reloaded.disabled_by_user_id == admin.id
+    end
+
+    test "admin can re-enable a previously disabled link", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+      {:ok, _} = Orgs.disable_invite_link(link, admin)
+
+      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      view
+      |> element(~s|button[phx-click=enable-invite-link][phx-value-id="#{link.id}"]|)
+      |> render_click()
+
+      reloaded = Orgs.get_invite_link(link.id)
+      assert is_nil(reloaded.disabled_at)
+    end
+
+    test "admin can't enable a link from a different org via raw event", %{conn: conn} do
+      admin_a = user_fixture()
+      org_a = org_fixture(creator: admin_a)
+      admin_b = user_fixture()
+      org_b = org_fixture(creator: admin_b)
+      {:ok, link_b} = Orgs.create_invite_link(org_b, admin_b)
+      {:ok, _} = Orgs.disable_invite_link(link_b, admin_b)
+
+      {:ok, view, _html} =
+        live(session_as(conn, admin_a), ~p"/workspace/orgs/#{org_a.id}/members")
+
+      render_click(view, "enable-invite-link", %{"id" => to_string(link_b.id)})
+
+      assert Orgs.get_invite_link(link_b.id).disabled_at
+    end
+
+    test "admin can't disable a link from a different org via raw event", %{conn: conn} do
+      admin_a = user_fixture()
+      org_a = org_fixture(creator: admin_a)
+      admin_b = user_fixture()
+      org_b = org_fixture(creator: admin_b)
+      {:ok, link_b} = Orgs.create_invite_link(org_b, admin_b)
+
+      {:ok, view, _html} =
+        live(session_as(conn, admin_a), ~p"/workspace/orgs/#{org_a.id}/members")
+
+      render_click(view, "disable-invite-link", %{"id" => to_string(link_b.id)})
+
+      assert Orgs.get_invite_link(link_b.id).disabled_at == nil
+    end
+  end
+
+  describe "invite links — non-admin" do
+    test "members don't see the invite-link section", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      member = user_fixture()
+      {:ok, _} = Orgs.add_member(org, member, :member)
+      {:ok, _link} = Orgs.create_invite_link(org, admin, %{"label" => "secret link"})
+
+      {:ok, _view, html} = live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}/members")
+      refute html =~ "Invite links"
+      refute html =~ "secret link"
+      refute html =~ "Create link"
+    end
+  end
+
+  describe "pending requests — admin" do
+    test "admin sees pending requests with name + email", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      requester = user_fixture(name: "Pat Pending", email: "pat@example.com")
+      {:ok, _req} = Orgs.request_join(org, requester)
+
+      {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      assert html =~ "Pending requests"
+      assert html =~ "Pat Pending"
+      assert html =~ "pat@example.com"
+      assert html =~ "Approve"
+      assert html =~ "Deny"
+    end
+
+    test "the pending-requests section is hidden when there are none", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+
+      {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+      refute html =~ "Pending requests"
+    end
+
+    test "approve creates membership and clears the row", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      requester = user_fixture(email: "newcomer@example.com")
+      {:ok, _req} = Orgs.request_join(org, requester)
+
+      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      view |> element("button[phx-click=approve-request]") |> render_click()
+
+      assert Orgs.member?(org, requester)
+      assert Orgs.list_pending_requests(org) == []
+    end
+
+    test "deny clears the row without creating membership", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      requester = user_fixture(email: "denied@example.com")
+      {:ok, _req} = Orgs.request_join(org, requester)
+
+      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      view |> element("button[phx-click=deny-request]") |> render_click()
+
+      refute Orgs.member?(org, requester)
+      assert Orgs.list_pending_requests(org) == []
+    end
+
+    test "admin can't approve a request from a different org via raw event", %{conn: conn} do
+      admin_a = user_fixture()
+      org_a = org_fixture(creator: admin_a)
+      admin_b = user_fixture()
+      org_b = org_fixture(creator: admin_b)
+      requester_b = user_fixture()
+      {:ok, req_b} = Orgs.request_join(org_b, requester_b)
+
+      {:ok, view, _html} =
+        live(session_as(conn, admin_a), ~p"/workspace/orgs/#{org_a.id}/members")
+
+      render_click(view, "approve-request", %{"id" => to_string(req_b.id)})
+
+      refute Orgs.member?(org_b, requester_b)
+      assert Orgs.get_join_request(req_b.id).status == :pending
+    end
+
+    test "garbage request id doesn't crash", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      requester = user_fixture()
+      {:ok, req} = Orgs.request_join(org, requester)
+
+      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      for bogus <- ["", "not-an-int", "0", "-1", "999999"] do
+        render_click(view, "approve-request", %{"id" => bogus})
+      end
+
+      assert Orgs.get_join_request(req.id).status == :pending
+    end
+  end
+
+  describe "pending requests — non-admin" do
+    test "members don't see pending requests", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      member = user_fixture()
+      {:ok, _} = Orgs.add_member(org, member, :member)
+      requester = user_fixture(email: "pending@example.com")
+      {:ok, _req} = Orgs.request_join(org, requester)
+
+      {:ok, _view, html} = live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}/members")
+      refute html =~ "Pending requests"
+      refute html =~ "pending@example.com"
     end
   end
 end
