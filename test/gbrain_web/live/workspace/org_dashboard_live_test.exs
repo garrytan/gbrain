@@ -93,5 +93,23 @@ defmodule GBrainWeb.Workspace.OrgDashboardLiveTest do
       assert html =~ "Team"
       refute html =~ ">People<"
     end
+
+    test "admin sees the Settings link in the header", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+
+      {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}")
+      assert html =~ ~s|href="/workspace/orgs/#{org.id}/settings"|
+    end
+
+    test "non-admin members don't see the Settings link", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      member = user_fixture()
+      {:ok, _} = GBrain.Orgs.add_member(org, member, :member)
+
+      {:ok, _view, html} = live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}")
+      refute html =~ ~s|href="/workspace/orgs/#{org.id}/settings"|
+    end
   end
 end

@@ -10,7 +10,7 @@ defmodule GBrainWeb.Workspace.AccountLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.Accounts
+  alias GBrain.{Accounts, Orgs}
   alias GBrainWeb.Workspace.Layout
 
   @impl true
@@ -20,7 +20,10 @@ defmodule GBrainWeb.Workspace.AccountLive do
         {:ok, redirect(socket, to: ~p"/")}
 
       user ->
-        {:ok, assign_identities(socket, user)}
+        {:ok,
+         socket
+         |> assign_identities(user)
+         |> assign(:current_user_is_admin?, admin_for_current_org?(socket, user))}
     end
   end
 
@@ -28,11 +31,22 @@ defmodule GBrainWeb.Workspace.AccountLive do
     assign(socket, :identities, Accounts.list_oauth_identities(user.id, :google))
   end
 
+  defp admin_for_current_org?(socket, user) do
+    case socket.assigns[:current_org] do
+      nil -> false
+      org -> Orgs.admin?(org, user)
+    end
+  end
+
   @impl true
   def render(assigns) do
     ~H"""
     <div class="min-h-dvh flex flex-col">
-      <Layout.header current_user={@current_user} current_org={@current_org} />
+      <Layout.header
+        current_user={@current_user}
+        current_org={@current_org}
+        current_user_is_admin?={@current_user_is_admin?}
+      />
 
       <main class="flex-1 px-6 pt-12 pb-16">
         <div class="max-w-3xl mx-auto">

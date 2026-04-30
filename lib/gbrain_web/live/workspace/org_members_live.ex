@@ -62,7 +62,11 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
   def render(assigns) do
     ~H"""
     <div class="min-h-dvh flex flex-col">
-      <Layout.header current_user={@user} current_org={@org} />
+      <Layout.header
+        current_user={@user}
+        current_org={@org}
+        current_user_is_admin?={@is_admin}
+      />
 
       <main class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-16">
         <p class="text-xs tracking-[0.2em] uppercase opacity-60">

@@ -11,12 +11,16 @@ defmodule GBrainWeb.Workspace.Layout do
 
   @doc """
   The standard header for any /workspace page. Logo links back to the
-  marketing landing; "People" links to the current org's admin page
-  (members + pending invites + invite link); user name links to
-  /workspace/account; sign-out is a delete to /session.
+  marketing landing; "Team" links to the current org's members page;
+  "Settings" (admins only) links to the org settings page; user name
+  links to /workspace/account; sign-out is a delete to /session.
+
+  `current_user_is_admin?` is computed by the parent LV (one DB hit
+  on mount) rather than recomputed on every header render.
   """
   attr :current_user, :map, required: true
   attr :current_org, :map, default: nil
+  attr :current_user_is_admin?, :boolean, default: false
 
   def header(assigns) do
     ~H"""
@@ -42,6 +46,13 @@ defmodule GBrainWeb.Workspace.Layout do
           class="opacity-70 hover:opacity-100"
         >
           Team
+        </.link>
+        <.link
+          :if={@current_org && @current_user_is_admin?}
+          navigate={~p"/workspace/orgs/#{@current_org.id}/settings"}
+          class="opacity-70 hover:opacity-100"
+        >
+          Settings
         </.link>
         <.link
           navigate={~p"/workspace/account"}
@@ -120,6 +131,13 @@ defmodule GBrainWeb.Workspace.Layout do
           class="display text-3xl tracking-tight opacity-80 hover:opacity-100"
         >
           Team
+        </.link>
+        <.link
+          :if={@current_org && @current_user_is_admin?}
+          navigate={~p"/workspace/orgs/#{@current_org.id}/settings"}
+          class="display text-3xl tracking-tight opacity-80 hover:opacity-100"
+        >
+          Settings
         </.link>
         <.link
           navigate={~p"/workspace/account"}

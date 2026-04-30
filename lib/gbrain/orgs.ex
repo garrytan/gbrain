@@ -50,6 +50,18 @@ defmodule GBrain.Orgs do
   def get(id), do: Repo.get(Org, id)
 
   @doc """
+  Update an org's editable fields (name, auto_join_domain, payor_user_id).
+  Authorization is the caller's responsibility — this is a plain
+  Ecto update. Settings UI gates on `admin?/2`.
+  """
+  @spec update(Org.t(), map()) :: {:ok, Org.t()} | {:error, Ecto.Changeset.t()}
+  def update(%Org{} = org, attrs) do
+    org
+    |> Org.update_changeset(attrs)
+    |> Repo.update()
+  end
+
+  @doc """
   Returns the user's first org, auto-creating one if they have none.
   Idempotent — safe to call lazily wherever an org is needed.
 

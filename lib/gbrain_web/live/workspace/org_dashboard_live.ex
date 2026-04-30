@@ -61,6 +61,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
          |> assign(:page_title, org.name)
          |> assign(:user, user)
          |> assign(:org, org)
+         |> assign(:is_admin, Orgs.admin?(org, user))
          |> assign(:brains, brains)}
     end
   end
@@ -71,7 +72,11 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
   def render(assigns) do
     ~H"""
     <div class="min-h-dvh flex flex-col">
-      <Layout.header current_user={@user} current_org={@org} />
+      <Layout.header
+        current_user={@user}
+        current_org={@org}
+        current_user_is_admin?={@is_admin}
+      />
 
       <main class="flex-1 max-w-6xl mx-auto w-full px-6 pt-12 pb-16">
         <p class="text-xs tracking-[0.2em] uppercase opacity-60">Workspace</p>
