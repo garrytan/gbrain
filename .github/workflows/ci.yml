@@ -47,11 +47,19 @@ jobs:
       - run: mix deps.unlock --check-unused
       - run: mix compile --warnings-as-errors
       # Ratchet on module cycles: gate against regression from the current
-      # count (16-long gbrain_web router/controller loop + oban worker loop
-      # + user/oauth_identity schema pair — all structural Phoenix/Ecto/Oban
-      # patterns, not worth an untangling sprint). Raise the threshold only
-      # after intentionally adding a cycle; lower it when one is removed.
-      - run: mix xref graph --format cycles --fail-above 3
+      # count. The four cycles we currently tolerate are all structural
+      # Phoenix/Ecto patterns, not real complexity problems:
+      #   1. 42-long gbrain_web web sea (router ↔ controllers ↔ LVs ↔
+      #      components ↔ workers — verified routes + shared imports
+      #      cross-reference everything)
+      #   2. orgs schema 4-cycle (Org ↔ Membership ↔ InviteLink ↔
+      #      JoinRequest — mutual has_many/belongs_to)
+      #   3. brains schema 4-cycle (Brain ↔ Entitlement ↔ Machine ↔
+      #      MachineFlyDetail — same)
+      #   4. accounts 2-cycle (User ↔ OAuthIdentity — same)
+      # Raise the threshold only after intentionally adding a cycle;
+      # lower it when one is removed.
+      - run: mix xref graph --format cycles --fail-above 4
 
   test:
     name: test
