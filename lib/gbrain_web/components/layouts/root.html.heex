@@ -21,5 +21,14 @@
   </head>
   <body class="min-h-dvh bg-base-100 text-base-content">
     {@inner_content}
+    <%= if GBrainWeb.Layouts.dev_routes?() do %>
+      <a
+        href="/dev"
+        title="Dev console"
+        class="fixed bottom-4 right-4 z-50 inline-flex items-center justify-center min-h-[44px] px-4 rounded-full border border-base-content/20 bg-base-100/85 backdrop-blur text-[11px] font-mono tracking-[0.18em] uppercase text-base-content/60 hover:text-base-content hover:bg-base-100 hover:border-base-content/40 shadow-sm transition-colors"
+      >
+        Dev
+      </a>
+    <% end %>
   </body>
 </html>

@@ -5,6 +5,15 @@ defmodule GBrainWeb.Layouts do
   """
   use GBrainWeb, :html
 
+  # Compile-time gate for the floating "DEV" pill in root.html.heex.
+  # Mirrors the router's `:dev_routes` gate — both flip together,
+  # so the pill only ships in builds where `/dev` actually exists.
+  # Runtime check (Application.compile_env) can't be called inside
+  # a HEEx-compiled function; baking the value into a module attr
+  # keeps the template a pure function of compile-time config.
+  @dev_routes? Application.compile_env(:gbrain, :dev_routes, false)
+  def dev_routes?, do: @dev_routes?
+
   # Embed all files in layouts/* within this module.
   # The default root.html.heex file contains the HTML
   # skeleton of your application, namely HTML headers
