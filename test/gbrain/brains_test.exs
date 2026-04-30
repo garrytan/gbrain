@@ -182,6 +182,41 @@ defmodule GBrain.BrainsTest do
     end
   end
 
+  describe "enqueue_delete/2" do
+    setup do
+      {:ok, agent} = GBrain.Infra.Adapters.Stub.start_link()
+      {:ok, agent: agent}
+    end
+
+    test "flips the machine to :destroying so the UI doesn't lie", %{agent: agent} do
+      # Without this, the org dashboard's brain card keeps reading
+      # `:running` (or whatever the lifecycle status was) until the
+      # worker finishes its Stripe + adapter calls.
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        {:ok, machine} = Brains.provision(brain)
+        assert machine.status == :running
+
+        {:ok, _job} = Brains.enqueue_delete(brain, confirmed_by_user_id: 0)
+
+        # Lifecycle status flips immediately, before the worker runs.
+        # derive_status surfaces it because lifecycle != :running.
+        assert :destroying = Brains.derive_status(Brains.with_runtime(brain))
+      end)
+    end
+
+    test "still enqueues when the brain has no machine yet", %{agent: agent} do
+      # Brain row exists but never provisioned — mark_destroying fails
+      # silently and we proceed with the worker, which no-ops cleanly.
+      brain = brain_fixture(org_fixture())
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        assert {:ok, _job} = Brains.enqueue_delete(brain, confirmed_by_user_id: 0)
+      end)
+    end
+  end
+
   describe "destroy_machine/1" do
     setup do
       {:ok, agent} = GBrain.Infra.Adapters.Stub.start_link()

@@ -185,7 +185,7 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
      socket
      |> put_flash(
        :info,
-       "Destroying #{brain.name}. This may take a minute — refresh to see it disappear."
+       "Destroying #{brain.name}. The card will disappear when teardown finishes."
      )
      |> redirect(to: ~p"/workspace/orgs/#{org.id}")}
   end

@@ -105,6 +105,17 @@ defmodule GBrain.Brains.Lifecycle do
   end
 
   @doc """
+  Mark `:destroying`. Set when the user has confirmed destroy and the
+  worker has been enqueued — flips the UI off "Running" before the
+  Stripe + adapter calls finish. Terminal-adjacent: only `:destroyed`
+  is reachable from here.
+  """
+  @spec mark_destroying(Brain.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
+  def mark_destroying(%Brain{} = brain, opts \\ []) do
+    transition(brain, :destroying, source(opts, :brains), opts)
+  end
+
+  @doc """
   Mark `:destroyed`. Terminal — no transitions out. Called after
   the adapter has destroyed the machine + volume + (Fly) app.
   """

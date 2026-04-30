@@ -45,6 +45,11 @@ defmodule GBrain.BrainsDeriveStatusTest do
       assert Brains.derive_status(brain) == :destroyed
     end
 
+    test ":destroying renders directly so the UI shows teardown in flight" do
+      {brain, _m} = brain_with_machine!(status: :destroying)
+      assert Brains.derive_status(brain) == :destroying
+    end
+
     test "lifecycle :degraded (set by adapter failure) renders directly" do
       {brain, _m} = brain_with_machine!(status: :degraded)
       assert Brains.derive_status(brain) == :degraded

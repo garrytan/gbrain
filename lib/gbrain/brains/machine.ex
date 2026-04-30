@@ -5,7 +5,7 @@ defmodule GBrain.Brains.Machine do
   @type t :: %__MODULE__{}
 
   @adapters ~w(docker fly)a
-  @statuses ~w(pending provisioning running degraded upgrading stopped destroyed)a
+  @statuses ~w(pending provisioning running degraded upgrading stopped destroying destroyed)a
   # Observed-reality axis (separate from `status`, which is operator
   # intent). `:ok` while the agent presence channel is healthy;
   # `:degraded` when meta says `gateway_ok: false` despite the channel
@@ -80,12 +80,13 @@ defmodule GBrain.Brains.Machine do
   end
 
   @allowed_transitions %{
-    pending: [:provisioning, :destroyed],
-    provisioning: [:running, :degraded, :destroyed],
-    running: [:degraded, :upgrading, :stopped, :destroyed],
-    degraded: [:running, :upgrading, :stopped, :destroyed],
-    upgrading: [:running, :degraded, :destroyed],
-    stopped: [:running, :upgrading, :destroyed],
+    pending: [:provisioning, :destroying, :destroyed],
+    provisioning: [:running, :degraded, :destroying, :destroyed],
+    running: [:degraded, :upgrading, :stopped, :destroying, :destroyed],
+    degraded: [:running, :upgrading, :stopped, :destroying, :destroyed],
+    upgrading: [:running, :degraded, :destroying, :destroyed],
+    stopped: [:running, :upgrading, :destroying, :destroyed],
+    destroying: [:destroyed],
     destroyed: []
   }
 

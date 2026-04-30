@@ -306,13 +306,27 @@ defmodule GBrain.Brains do
   cancel + machine teardown + DB row delete. Used by the brain
   confirmation LiveView so the user's POST returns immediately.
 
+  Flips the machine to `:destroying` first (best-effort) so the org
+  dashboard's brain card reflects the in-flight teardown instead of
+  showing "Running" while the worker churns. If the brain has no
+  machine row yet, or the transition fails, we still enqueue — the
+  worker no-ops cleanly on missing rows.
+
   `confirmed_by_user_id` is recorded on the Lifecycle event for audit.
   """
   @spec enqueue_delete(Brain.t(), keyword()) :: {:ok, Oban.Job.t()} | {:error, term()}
-  def enqueue_delete(%Brain{id: brain_id}, opts \\ []) do
+  def enqueue_delete(%Brain{id: brain_id} = brain, opts \\ []) do
+    confirmed_by = Keyword.get(opts, :confirmed_by_user_id)
+
+    _ =
+      GBrain.Brains.Lifecycle.mark_destroying(brain,
+        reason: "destroy confirmed by user",
+        metadata: %{"confirmed_by_user_id" => confirmed_by}
+      )
+
     %{
       "brain_id" => brain_id,
-      "confirmed_by_user_id" => Keyword.get(opts, :confirmed_by_user_id)
+      "confirmed_by_user_id" => confirmed_by
     }
     |> GBrain.Workers.DeleteBrain.new()
     |> Oban.insert()

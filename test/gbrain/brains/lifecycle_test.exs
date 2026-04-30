@@ -73,6 +73,35 @@ defmodule GBrain.Brains.LifecycleTest do
     end
   end
 
+  describe "mark_destroying/2" do
+    test "transitions running → destroying" do
+      brain = setup_brain_with_machine(:running)
+      assert {:ok, %Machine{status: :destroying}} = Lifecycle.mark_destroying(brain)
+    end
+
+    test "transitions provisioning → destroying (user destroys mid-provision)" do
+      brain = setup_brain_with_machine(:provisioning)
+      assert {:ok, %Machine{status: :destroying}} = Lifecycle.mark_destroying(brain)
+    end
+
+    test "writes a transition row with the brains source" do
+      brain = setup_brain_with_machine(:running)
+      {:ok, _} = Lifecycle.mark_destroying(brain, reason: "destroy confirmed")
+
+      [row | _] = Repo.all(MachineTransition)
+      assert row.from_status == "running"
+      assert row.to_status == "destroying"
+      assert row.source == "brains"
+      assert row.reason == "destroy confirmed"
+    end
+
+    test "from :destroying only :destroyed is reachable" do
+      brain = setup_brain_with_machine(:destroying)
+      assert {:error, %Ecto.Changeset{}} = Lifecycle.mark_running(brain)
+      assert {:ok, %Machine{status: :destroyed}} = Lifecycle.mark_destroyed(brain)
+    end
+  end
+
   describe "timeline/2" do
     test "returns transitions newest-first, capped at limit" do
       brain = setup_brain_with_machine(:pending)

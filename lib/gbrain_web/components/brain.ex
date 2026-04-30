@@ -51,6 +51,7 @@ defmodule GBrainWeb.BrainComponents do
   def status_kind(:pending), do: :building
   def status_kind(:provisioning), do: :building
   def status_kind(:upgrading), do: :building
+  def status_kind(:destroying), do: :building
   def status_kind(:unreachable), do: :silent
   def status_kind(:degraded), do: :silent
   def status_kind(:stopped), do: :terminal
@@ -66,6 +67,7 @@ defmodule GBrainWeb.BrainComponents do
   def status_label(:unreachable), do: "Unreachable"
   def status_label(:upgrading), do: "Upgrading"
   def status_label(:stopped), do: "Stopped"
+  def status_label(:destroying), do: "Destroying"
   def status_label(:destroyed), do: "Destroyed"
 
   @doc """
@@ -98,6 +100,7 @@ defmodule GBrainWeb.BrainComponents do
   def status_dot_class(:unreachable), do: "bg-error animate-pulse"
   def status_dot_class(:upgrading), do: "bg-warning animate-pulse"
   def status_dot_class(:stopped), do: "bg-base-content/40"
+  def status_dot_class(:destroying), do: "bg-warning animate-pulse"
   def status_dot_class(:destroyed), do: "bg-error"
   def status_dot_class(:no_machine), do: "bg-base-content/30"
 
