@@ -142,7 +142,7 @@ class XThreadPostingService
       media_ids = upload_tweet_media(tweet, token)
 
       # Post the tweet (quote_tweet_id omitted — X API blocks it for automated accounts)
-      text = shorten_urls(strip_mentions(tweet["text"]))
+      text = add_utm_params(strip_mentions(tweet["text"]))
 
       response = @api.create_tweet(
         text: text,
@@ -261,31 +261,25 @@ class XThreadPostingService
     match ? match[1] : nil
   end
 
-  # Replace garryslist.org URLs with gli.st short URLs.
-  # No attribution token for X posts — just the bare short URL.
-  # Gracefully falls back to the original URL on any error.
-  def shorten_urls(text)
-    return text if AppConstants.short_url_host.blank?
+  # Strip @mentions to avoid X API 403 errors.
+  # Replaces @username with just username.
+  def strip_mentions(text)
+    text.gsub(/@(\w+)/, '\1')
+  end
 
+  # Append utm_source=x&utm_medium=tweet to garryslist.org URLs so Ahoy can
+  # attribute X-driven traffic. Trailing punctuation is detached before the
+  # query string is added and re-attached after, so "...foo)." stays well-formed.
+  def add_utm_params(text)
     text.gsub(%r{https://garryslist\.org/\S+}) do |url|
-      # Strip trailing punctuation that isn't part of the URL
       trailing = ""
       while url.match?(/[.,);:!?]\z/)
         trailing = url[-1] + trailing
         url = url[0..-2]
       end
-      short_link = ShortLink.for_url(url, source: "x_post")
-      short_link.short_url + trailing
-    rescue => e
-      log "[XThreadPostingService:#{@x_thread.id}] URL shortening failed for #{url}: #{e.message}"
-      url + trailing
+      separator = url.include?("?") ? "&" : "?"
+      "#{url}#{separator}utm_source=x&utm_medium=tweet#{trailing}"
     end
-  end
-
-  # Strip @mentions to avoid X API 403 errors.
-  # Replaces @username with just username.
-  def strip_mentions(text)
-    text.gsub(/@(\w+)/, '\1')
   end
 
   def save_tweets!(tweets)

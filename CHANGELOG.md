@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.33.1.2] - 2026-04-30
+
+### Changed
+- **Tweets posted to X now use the original `garryslist.org` URL with `?utm_source=x&utm_medium=tweet` appended instead of a `gli.st` short link.** `XThreadPostingService` previously rewrote every garryslist.org URL through `ShortLink.for_url(..., source: "x_post")` before calling the X API; that whole pass is gone, replaced by `add_utm_params`. The new helper detaches trailing punctuation `[.,);:!?]` before appending the query string and re-attaches it after, so `https://garryslist.org/posts/foo).` becomes `https://garryslist.org/posts/foo?utm_source=x&utm_medium=tweet).` and X's link card still resolves cleanly. Existing query strings get an `&` separator. Click attribution moves from gli.st-driven `ShortLink.click_count` to Ahoy visit attribution under `utm_source=x` — same data, different store. The `gli.st` redirect controller and historic ShortLink rows with `source: "x_post"` are untouched, so old posts keep working. The four shortening tests are replaced by three: one regression test that the URL gets UTM params (no `ShortLink` row created), one that trailing punctuation is preserved, one that an existing query string flips the separator to `&`. ShortLink schema doc annotates `source` to call out that `x_post` is write-frozen since this version.
+
 ## [1.33.1.0] - 2026-04-29
 
 ### Fixed

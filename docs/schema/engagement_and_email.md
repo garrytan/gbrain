@@ -244,7 +244,7 @@ gli.st URL shortener entry. Tracks clicks via LinkClick.
 |--------|------|------------|
 | code | string | string. |
 | original_url | text | text. |
-| source | string | string (nullable). |
+| source | string | string (nullable). Values include `email`, `web`, `x_post` (write-frozen since v1.33.1.1; X tweets now use bare URLs with UTM params and attribute via Ahoy instead. Existing `x_post` rows kept for historic data). |
 | click_count | integer | integer. |
 
 ### Associations
