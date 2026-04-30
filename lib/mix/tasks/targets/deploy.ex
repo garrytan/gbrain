@@ -20,7 +20,14 @@ defmodule Mix.Tasks.Targets.Deploy do
 
   @impl Mix.Task
   def run(args) do
-    target = GBrain.Targets.CLI.resolve_target!(args)
+    {opts, rest} = OptionParser.parse!(args, strict: [allow_prod: :boolean])
+    target = GBrain.Targets.CLI.resolve_target!(rest)
+
+    GBrain.Targets.CLI.assert_writable!(target,
+      op: "mix targets.deploy (rolls mothership code)",
+      allow_prod: opts[:allow_prod]
+    )
+
     GBrain.Targets.CLI.deploy(target)
   end
 end

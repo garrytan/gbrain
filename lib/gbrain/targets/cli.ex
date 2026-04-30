@@ -372,6 +372,48 @@ defmodule GBrain.Targets.CLI do
   end
 
   @doc """
+  Refuse a destructive op against `target=production` unless the
+  caller has explicitly opted in via `--allow-prod` (the agent-facing
+  override) or the `GBRAIN_PROD_WRITE=1` env var (the human-facing
+  override). Read-only operations don't call this — staging stays
+  fully open, production stays read-only by default.
+
+  This is the single guardrail point for agent tools. Adding a new
+  destructive task? Call this near the top. Don't sprinkle inline
+  `target == "production"` checks — they get inconsistent fast.
+
+  Returns `:ok` so it composes with `with`. Raises via `Mix.raise/1`
+  on refusal so the task exits non-zero with a readable message.
+  """
+  @spec assert_writable!(String.t(), keyword()) :: :ok
+  def assert_writable!(target, opts \\ []) when is_binary(target) do
+    cond do
+      target != "production" ->
+        :ok
+
+      Keyword.get(opts, :allow_prod, false) ->
+        :ok
+
+      System.get_env("GBRAIN_PROD_WRITE") in ["1", "true", "yes"] ->
+        :ok
+
+      true ->
+        op = Keyword.get(opts, :op, "this operation")
+
+        Mix.raise("""
+        Refusing to run #{op} against production.
+
+        Production is read-only by default. To override:
+          * pass `--allow-prod` on the command line, OR
+          * export `GBRAIN_PROD_WRITE=1` in the env
+
+        Either override is logged in the agent's command history; only
+        flip it when you mean it.
+        """)
+    end
+  end
+
+  @doc """
   Locate the `flyctl` (or `fly`) binary, or raise.
   """
   @spec flyctl_path!() :: String.t()

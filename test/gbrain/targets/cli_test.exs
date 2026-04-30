@@ -36,6 +36,64 @@ defmodule GBrain.Targets.CLITest do
     end
   end
 
+  describe "assert_writable!/2" do
+    test "staging is always writable" do
+      with_env("GBRAIN_PROD_WRITE", nil, fn ->
+        assert :ok = CLI.assert_writable!("staging", op: "test")
+      end)
+    end
+
+    test "production refuses by default and the message names the op" do
+      with_env("GBRAIN_PROD_WRITE", nil, fn ->
+        err =
+          assert_raise Mix.Error, fn ->
+            CLI.assert_writable!("production", op: "mix targets.deploy")
+          end
+
+        assert err.message =~ "production"
+        assert err.message =~ "mix targets.deploy"
+        assert err.message =~ "--allow-prod"
+        assert err.message =~ "GBRAIN_PROD_WRITE"
+      end)
+    end
+
+    test "production allowed when --allow-prod opt passed" do
+      with_env("GBRAIN_PROD_WRITE", nil, fn ->
+        assert :ok = CLI.assert_writable!("production", op: "test", allow_prod: true)
+      end)
+    end
+
+    test "production allowed when GBRAIN_PROD_WRITE=1" do
+      with_env("GBRAIN_PROD_WRITE", "1", fn ->
+        assert :ok = CLI.assert_writable!("production", op: "test")
+      end)
+    end
+
+    test "GBRAIN_PROD_WRITE accepts true / yes too (forgiving casing)" do
+      with_env("GBRAIN_PROD_WRITE", "true", fn ->
+        assert :ok = CLI.assert_writable!("production", op: "test")
+      end)
+
+      with_env("GBRAIN_PROD_WRITE", "yes", fn ->
+        assert :ok = CLI.assert_writable!("production", op: "test")
+      end)
+    end
+
+    test "GBRAIN_PROD_WRITE=0 / arbitrary value still refuses (only the allowlisted strings open the gate)" do
+      with_env("GBRAIN_PROD_WRITE", "0", fn ->
+        assert_raise Mix.Error, fn ->
+          CLI.assert_writable!("production", op: "test")
+        end
+      end)
+
+      with_env("GBRAIN_PROD_WRITE", "lol", fn ->
+        assert_raise Mix.Error, fn ->
+          CLI.assert_writable!("production", op: "test")
+        end
+      end)
+    end
+  end
+
   defp with_env(key, value, fun) do
     original = System.get_env(key)
 
