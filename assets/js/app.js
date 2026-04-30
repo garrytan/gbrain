@@ -55,6 +55,69 @@ const liveSocket = new LiveSocket("/live", Socket, {
       }
     },
 
+    // Dev command palette (cmd+K).
+    //
+    // The dialog itself, the action list, the filtering, the dispatch —
+    // all live in `GBrainWeb.DevCmdKLive`. This hook is the thin browser
+    // half: open/close on cmd+K, focus the input on open, post a form
+    // when the LV asks (sign-in / sign-out — anything that needs a
+    // session-cookie write the LV can't do over WS).
+    DevCmdK: {
+      mounted() {
+        const dialog = this.el
+        const isMod  = (e) => e.metaKey || e.ctrlKey
+
+        // cmd+K toggles. Only one key listener at the document level —
+        // each LV mount re-attaches, but `__cmdkKeyBound` keeps it from
+        // doubling up.
+        if (!window.__cmdkKeyBound) {
+          window.__cmdkKeyBound = true
+          document.addEventListener("keydown", (e) => {
+            const dlg = document.getElementById("cmdk-dialog")
+            if (!dlg) return
+            if (isMod(e) && (e.key === "k" || e.key === "K")) {
+              e.preventDefault()
+              if (dlg.open) dlg.close()
+              else { dlg.showModal(); dlg.dispatchEvent(new CustomEvent("cmdk:opened")) }
+            }
+          })
+        }
+
+        // Tell the LV when the user opens the dialog so it can reset
+        // scope (back to root tool list) and clear the query.
+        dialog.addEventListener("cmdk:opened", () => {
+          this.pushEventTo(this.el, "opened", {})
+          setTimeout(() => {
+            const input = document.getElementById("cmdk-input")
+            if (input) { input.focus(); input.select() }
+          }, 0)
+        })
+
+        // Backdrop click closes (the <dialog> receives clicks that land
+        // outside its inner panel).
+        dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close() })
+
+        // The LV asks us to POST a form (sign-in/sign-out). Build it
+        // with CSRF, submit it. Phoenix's CSRF check only validates
+        // the token shape, so any token from a real LV session works.
+        this.handleEvent("cmdk:post", ({ url, params }) => {
+          const form = document.createElement("form")
+          form.method = "post"
+          form.action = url
+          form.style.display = "none"
+          for (const [k, v] of Object.entries(params || {})) {
+            const i = document.createElement("input")
+            i.type = "hidden"; i.name = k; i.value = v
+            form.appendChild(i)
+          }
+          document.body.appendChild(form)
+          form.submit()
+        })
+
+        this.handleEvent("cmdk:close", () => { if (dialog.open) dialog.close() })
+      }
+    },
+
     // Chat composer.
     //
     // - Auto-grows the textarea up to its max-height, then scrolls internally.

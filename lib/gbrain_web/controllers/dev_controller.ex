@@ -13,10 +13,26 @@ defmodule GBrainWeb.DevController do
   `use GBrainWeb, :controller` so the implementation doesn't pull
   `verified_routes` and join the existing web-module cycle.
   """
-  use Phoenix.Controller, formats: [:html]
+  use Phoenix.Controller, formats: [:html, :json]
   import Plug.Conn
 
   alias GBrain.{Accounts, Orgs}
+
+  @doc """
+  Lightweight user list for the cmd+K identity-switcher. Returned as
+  JSON so the palette JS can fetch it lazily — embedding the list
+  in every page render would make the cookie-attached payload bigger
+  for no reason.
+  """
+  def users_json(conn, _params) do
+    GBrainWeb.DevOnly.ensure!()
+
+    users =
+      Accounts.list_users()
+      |> Enum.map(fn u -> %{id: u.id, email: u.email, name: u.name} end)
+
+    json(conn, %{users: users})
+  end
 
   def index(conn, _params) do
     GBrainWeb.DevOnly.ensure!()

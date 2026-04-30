@@ -36,8 +36,15 @@
   </head>
   <body class="min-h-dvh bg-base-100 text-base-content">
     {@inner_content}
+    <%!--
+      Dev command palette (cmd+K). Embedded LiveView so the tool
+      catalog, filtering, and dispatch all live in Elixir — see
+      GBrainWeb.Dev.Tools and GBrainWeb.DevCmdKLive. Mounted only
+      in dev builds; the compile-time `:dev_routes` gate plus the
+      runtime DevOnly tripwire ensure nothing about it ships.
+    --%>
     <%= if GBrainWeb.Layouts.dev_routes?() do %>
-      <.dev_command_palette />
+      {live_render(@conn || @socket, GBrainWeb.DevCmdKLive)}
     <% end %>
   </body>
 </html>
