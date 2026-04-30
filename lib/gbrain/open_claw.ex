@@ -80,7 +80,8 @@ defmodule GBrain.OpenClaw do
   @spec ping(Brain.t()) :: {:ok, non_neg_integer()} | {:error, term()}
   def ping(%Brain{} = brain) do
     with {:ok, %{endpoint_url: url}} <- Brains.endpoint(brain),
-         {:ok, token} <- Brains.auth_token(brain) do
+         {:ok, token} <- Brains.auth_token(brain),
+         :ok <- GBrain.AgentControl.ensure_paired(brain, timeout_ms: 10_000) do
       t0 = System.monotonic_time(:microsecond)
 
       case GBrain.AgentControl.client_for(brain).call(url, token, "health", %{},
