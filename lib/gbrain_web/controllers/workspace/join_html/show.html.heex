@@ -35,17 +35,31 @@
     <% else %>
       <p class="mt-6 text-base-content/70">
         You've been invited to join the <span class="font-medium">{@org.name}</span>
-        workspace on gbrain. After you request to join, an admin will review and approve.
+        workspace on gbrain.
+        <%= if @org.auto_approve_invite_links do %>
+          You'll be in as soon as you click below.
+        <% else %>
+          After you request to join, an admin will review and approve.
+        <% end %>
       </p>
 
       <.form for={%{}} action={~p"/workspace/join/#{@token}"} method="post" class="mt-8">
         <button type="submit" class="btn btn-primary rounded-full">
-          Request to join {@org.name}
+          <%= if @org.auto_approve_invite_links do %>
+            Join {@org.name}
+          <% else %>
+            Request to join {@org.name}
+          <% end %>
         </button>
       </.form>
 
       <p class="mt-6 text-sm text-base-content/60">
-        Requesting as <span class="font-medium">{@conn.assigns.current_user.email}</span>.
+        <%= if @org.auto_approve_invite_links do %>
+          Joining as
+        <% else %>
+          Requesting as
+        <% end %>
+        <span class="font-medium">{@conn.assigns.current_user.email}</span>.
         <.link href={~p"/session"} method="delete" class="underline opacity-70 hover:opacity-100">
           Switch accounts
         </.link>

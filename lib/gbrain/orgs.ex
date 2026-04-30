@@ -467,6 +467,59 @@ defmodule GBrain.Orgs do
   end
 
   @doc """
+  Single entry point used by the invite-link flow. Branches on the
+  org's `auto_approve_invite_links` flag:
+
+    * flag on  → adds the user as a member directly
+                 (`{:ok, :approved, membership}`)
+    * flag off → records a pending request for an admin to review
+                 (`{:ok, :pending, request}`)
+
+  `{:already_member, _}` and `{:error, _}` come straight through from
+  the underlying call.
+  """
+  @spec join_via_invite(Org.t(), User.t()) ::
+          {:ok, :approved, Membership.t()}
+          | {:ok, :pending, JoinRequest.t()}
+          | {:already_member, Membership.t()}
+          | {:error, Ecto.Changeset.t()}
+  def join_via_invite(%Org{auto_approve_invite_links: true} = org, %User{} = user) do
+    case membership(org, user) do
+      %Membership{} = m ->
+        {:already_member, m}
+
+      nil ->
+        case add_member(org, user, :member) do
+          {:ok, m} -> {:ok, :approved, m}
+          {:error, _} = err -> err
+        end
+    end
+  end
+
+  def join_via_invite(%Org{} = org, %User{} = user) do
+    case request_join(org, user) do
+      {:ok, request} -> {:ok, :pending, request}
+      other -> other
+    end
+  end
+
+  @doc """
+  Admin-gated. Flip the org's "anyone with the invite link is auto-
+  approved" toggle. When on, hitting an invite link adds the visitor
+  as a member directly, skipping the join-request → approval gate.
+  """
+  @spec set_auto_approve_invite_links(Org.t(), User.t(), boolean()) ::
+          {:ok, Org.t()} | {:error, :unauthorized | Ecto.Changeset.t()}
+  def set_auto_approve_invite_links(%Org{} = org, %User{} = admin, value)
+      when is_boolean(value) do
+    with :ok <- ensure_admin(org, admin) do
+      org
+      |> Org.update_changeset(%{"auto_approve_invite_links" => value})
+      |> Repo.update()
+    end
+  end
+
+  @doc """
   Record a user's request to join an org.
 
     * `{:ok, request}` — fresh or renewed pending request

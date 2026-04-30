@@ -162,6 +162,31 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
     end
   end
 
+  def handle_event("toggle-auto-approve", _params, socket) do
+    %{org: org, user: user} = socket.assigns
+    new_value = not org.auto_approve_invite_links
+
+    case Orgs.set_auto_approve_invite_links(org, user, new_value) do
+      {:ok, updated} ->
+        {:noreply,
+         socket
+         |> assign_state(updated, user)
+         |> put_flash(
+           :info,
+           if(new_value,
+             do: "Anyone with the link is now auto-approved.",
+             else: "New requests will need admin approval again."
+           )
+         )}
+
+      {:error, :unauthorized} ->
+        {:noreply, put_flash(socket, :error, "Admins only.")}
+
+      {:error, _changeset} ->
+        {:noreply, put_flash(socket, :error, "Couldn't change that setting.")}
+    end
+  end
+
   def handle_event("deny-request", %{"id" => id}, socket) do
     %{org: org, user: user} = socket.assigns
 
@@ -303,6 +328,49 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
         --%>
         <section :if={@is_admin} class="mt-12">
           <p class="display text-lg">Invite links</p>
+
+          <%!--
+            Approval gate toggle. When on, anyone hitting any invite
+            link in this org is added immediately; when off, each
+            visitor lands as a pending request that an admin clears
+            below. Admin-only — already inside an :if={@is_admin}.
+          --%>
+          <div
+            aria-labelledby="auto-approve-heading"
+            class="mt-4 rounded-2xl border border-base-content/10 p-5 flex items-start gap-4"
+          >
+            <div class="flex-1 min-w-0">
+              <p id="auto-approve-heading" class="display text-base">
+                Auto-approve invite links
+              </p>
+              <p class="mt-1 text-sm text-base-content/60 max-w-prose">
+                <%= if @org.auto_approve_invite_links do %>
+                  Anyone with the link is added immediately, no approval step.
+                <% else %>
+                  Visitors must request to join — you approve each one below.
+                <% end %>
+              </p>
+            </div>
+            <button
+              type="button"
+              phx-click="toggle-auto-approve"
+              role="switch"
+              aria-checked={if @org.auto_approve_invite_links, do: "true", else: "false"}
+              aria-label="Toggle auto-approve invite links"
+              class={[
+                "shrink-0 mt-0.5 inline-flex h-6 w-11 items-center rounded-full transition-colors",
+                if(@org.auto_approve_invite_links,
+                  do: "bg-primary",
+                  else: "bg-base-content/15 hover:bg-base-content/25"
+                )
+              ]}
+            >
+              <span class={[
+                "inline-block h-5 w-5 transform rounded-full bg-base-100 shadow transition-transform",
+                if(@org.auto_approve_invite_links, do: "translate-x-5", else: "translate-x-0.5")
+              ]} />
+            </button>
+          </div>
 
           <div
             :if={@invite_links == []}

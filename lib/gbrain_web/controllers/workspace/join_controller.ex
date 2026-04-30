@@ -6,9 +6,13 @@ defmodule GBrainWeb.Workspace.JoinController do
     * Anonymous → kick to Google OAuth, return back here
     * Already a member → redirect to the org dashboard
     * Has a pending request → show "request pending" status
-    * Otherwise → show a "Request to join {OrgName}" button
+    * Otherwise → show a "Request to join {OrgName}" button (or
+      "Join {OrgName}" when the org has auto-approve invites turned on)
 
-  POST creates the request. Approval/denial happens on the org dashboard.
+  POST routes through `Orgs.join_via_invite/2`. With the auto-approve
+  flag on, the user becomes a member immediately and lands on the org
+  dashboard; otherwise a join request is recorded and an admin
+  approves it from the invitations page.
   """
 
   use GBrainWeb, :controller
@@ -60,8 +64,13 @@ defmodule GBrainWeb.Workspace.JoinController do
         redirect(conn, to: ~p"/auth/google?return_to=#{join_path(token)}")
 
       true ->
-        case Orgs.request_join(org, user) do
-          {:ok, _request} ->
+        case Orgs.join_via_invite(org, user) do
+          {:ok, :approved, _membership} ->
+            conn
+            |> put_flash(:info, "You're in — welcome to #{org.name}.")
+            |> redirect(to: ~p"/workspace/orgs/#{org.id}")
+
+          {:ok, :pending, _request} ->
             conn
             |> put_flash(:info, "Request sent — an admin will review it soon.")
             |> redirect(to: ~p"/workspace/join/#{token}")
@@ -71,7 +80,7 @@ defmodule GBrainWeb.Workspace.JoinController do
 
           {:error, _changeset} ->
             conn
-            |> put_flash(:error, "Couldn't send your request — try again?")
+            |> put_flash(:error, "Couldn't process your request — try again?")
             |> redirect(to: ~p"/workspace/join/#{token}")
         end
     end

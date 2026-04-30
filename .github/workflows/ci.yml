@@ -238,7 +238,12 @@ jobs:
     needs: compile
     continue-on-error: true
     permissions:
+      contents: read
       security-events: write
+      # codeql-action/upload-sarif calls the workflow-runs API to
+      # attach the result to the run; that endpoint requires
+      # actions: read on private repos.
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - uses: erlef/setup-beam@v1
@@ -254,11 +259,26 @@ jobs:
           restore-keys: |
             mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
       - run: mix deps.get
+      # Pre-compile so the subsequent `mix sobelow` run is silent.
+      # Without this, fresh-build chatter ("==> openclaw_gateway" etc.)
+      # gets captured into sobelow.sarif and the upload step rejects it
+      # as invalid JSON.
+      - run: mix compile
       - run: mix sobelow --format sarif > sobelow.sarif || true
+      # Uploading SARIF to GitHub Code Scanning requires Advanced
+      # Security to be enabled on the repo. If it isn't, fail soft —
+      # the scan itself ran and findings are in the job log + artifact.
       - uses: github/codeql-action/upload-sarif@v3
+        continue-on-error: true
         with:
           sarif_file: sobelow.sarif
           category: sobelow
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sobelow-sarif
+          path: sobelow.sarif
+          retention-days: 7
 
   credo:
     name: credo (linter)
@@ -266,6 +286,7 @@ jobs:
     needs: compile
     continue-on-error: true
     permissions:
+      contents: read
       pull-requests: write
       checks: write
     steps:
@@ -297,6 +318,7 @@ jobs:
     needs: compile
     continue-on-error: true
     permissions:
+      contents: read
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
@@ -349,6 +371,7 @@ jobs:
     needs: compile
     continue-on-error: true
     permissions:
+      contents: read
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
