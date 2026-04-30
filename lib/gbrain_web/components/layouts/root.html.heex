@@ -36,5 +36,8 @@
   </head>
   <body class="min-h-dvh bg-base-100 text-base-content">
     {@inner_content}
+    <%= if GBrainWeb.Layouts.dev_routes?() do %>
+      <.dev_command_palette />
+    <% end %>
   </body>
 </html>

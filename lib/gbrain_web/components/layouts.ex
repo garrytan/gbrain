@@ -134,6 +134,151 @@ defmodule GBrainWeb.Layouts do
   end
 
   @doc """
+  Out-of-band dev launcher. `cmd+k` (or `ctrl+k`) opens an overlay
+  with a fuzzy-filterable list of dev actions; arrow keys navigate,
+  Enter runs, Esc / click-outside closes.
+
+  Hidden by default — zero pixels in the rendered UI until summoned.
+  Mounted in `root.html.heex` and gated by `dev_routes?/0` so it
+  never ships in staging/prod builds.
+
+  Add a launcher by extending the `ACTIONS` array in the inline
+  script. Each entry is `{ label, href, hint }`.
+  """
+  def dev_command_palette(assigns) do
+    ~H"""
+    <dialog
+      id="cmdk-dialog"
+      aria-label="Dev command palette"
+      class="fixed inset-0 m-auto bg-transparent backdrop:bg-black/40 backdrop:backdrop-blur-sm w-[min(560px,calc(100vw-2rem))] max-h-[70vh] p-0 outline-none"
+    >
+      <div class="rounded-xl border border-base-content/15 bg-base-100 shadow-2xl overflow-hidden flex flex-col">
+        <div class="px-4 py-3 border-b border-base-content/10 flex items-center gap-3">
+          <span aria-hidden="true" class="text-base-content/40 text-sm">⌘K</span>
+          <input
+            id="cmdk-input"
+            type="text"
+            placeholder="Run a dev action…"
+            autocomplete="off"
+            spellcheck="false"
+            aria-controls="cmdk-list"
+            aria-autocomplete="list"
+            class="flex-1 bg-transparent border-0 outline-none text-base placeholder:text-base-content/40"
+          />
+          <kbd class="text-[10px] font-mono px-1.5 py-0.5 rounded border border-base-content/15 text-base-content/50">
+            esc
+          </kbd>
+        </div>
+        <ul
+          id="cmdk-list"
+          role="listbox"
+          aria-label="Dev actions"
+          class="overflow-y-auto py-1.5"
+        >
+        </ul>
+        <p
+          id="cmdk-empty"
+          hidden
+          class="px-4 py-6 text-center text-sm text-base-content/50"
+        >
+          No matches.
+        </p>
+      </div>
+    </dialog>
+
+    <script>
+      (function () {
+        if (window.__cmdkInit) return;
+        window.__cmdkInit = true;
+
+        var ACTIONS = [
+          { label: "Open dev console",    href: "/dev",           hint: "/dev" },
+          { label: "Open LiveDashboard",  href: "/dev/dashboard", hint: "/dev/dashboard" },
+        ];
+
+        var dialog = document.getElementById('cmdk-dialog');
+        var input  = document.getElementById('cmdk-input');
+        var list   = document.getElementById('cmdk-list');
+        var empty  = document.getElementById('cmdk-empty');
+        if (!dialog || !input || !list) return;
+
+        var active = 0;
+        var matches = ACTIONS.slice();
+
+        function render(query) {
+          var q = (query || '').trim().toLowerCase();
+          matches = q
+            ? ACTIONS.filter(function (a) {
+                return (a.label + ' ' + a.hint).toLowerCase().indexOf(q) !== -1;
+              })
+            : ACTIONS.slice();
+
+          empty.hidden = matches.length !== 0;
+          list.innerHTML = matches.map(function (a, i) {
+            return '<li role="option" data-href="' + a.href + '" data-i="' + i + '"' +
+              ' class="cmdk-item flex items-center gap-3 px-4 py-2.5 cursor-pointer text-sm">' +
+              '<span class="flex-1">' + escapeHtml(a.label) + '</span>' +
+              '<span class="text-xs font-mono text-base-content/45">' + escapeHtml(a.hint) + '</span>' +
+              '</li>';
+          }).join('');
+          active = 0;
+          paint();
+        }
+
+        function paint() {
+          var nodes = list.querySelectorAll('.cmdk-item');
+          for (var i = 0; i < nodes.length; i++) {
+            var on = i === active;
+            nodes[i].classList.toggle('bg-base-content/8', on);
+            nodes[i].setAttribute('aria-selected', on ? 'true' : 'false');
+          }
+        }
+
+        function escapeHtml(s) {
+          return String(s).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+          });
+        }
+
+        function open()  { if (!dialog.open) { input.value = ''; render(''); dialog.showModal(); setTimeout(function () { input.focus(); }, 0); } }
+        function close() { if (dialog.open) dialog.close(); }
+        function go(i)   { var a = matches[i]; if (a) window.location.href = a.href; }
+
+        document.addEventListener('keydown', function (e) {
+          var mod = e.metaKey || e.ctrlKey;
+          if (mod && (e.key === 'k' || e.key === 'K')) {
+            e.preventDefault();
+            dialog.open ? close() : open();
+          }
+        });
+
+        input.addEventListener('input', function (e) { render(e.target.value); });
+
+        input.addEventListener('keydown', function (e) {
+          if (e.key === 'ArrowDown') { e.preventDefault(); active = Math.min(active + 1, matches.length - 1); paint(); }
+          else if (e.key === 'ArrowUp')   { e.preventDefault(); active = Math.max(active - 1, 0); paint(); }
+          else if (e.key === 'Enter')     { e.preventDefault(); go(active); }
+        });
+
+        list.addEventListener('click', function (e) {
+          var li = e.target.closest('.cmdk-item');
+          if (li) go(parseInt(li.dataset.i, 10));
+        });
+
+        list.addEventListener('mousemove', function (e) {
+          var li = e.target.closest('.cmdk-item');
+          if (li) { active = parseInt(li.dataset.i, 10); paint(); }
+        });
+
+        // Backdrop click closes (the <dialog> itself receives the click
+        // when the user lands outside the inner panel).
+        dialog.addEventListener('click', function (e) { if (e.target === dialog) close(); });
+      })();
+    </script>
+    """
+  end
+
+  @doc """
   Provides dark vs light theme toggle based on themes defined in app.css.
 
   See <head> in root.html.heex which applies the theme before page load.
