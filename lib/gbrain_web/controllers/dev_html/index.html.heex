@@ -114,8 +114,11 @@
           <p class="text-xs tracking-[0.18em] uppercase opacity-55">{group}</p>
           <ul class="mt-2 divide-y divide-base-content/5 border-y border-base-content/5">
             <li :for={doc <- docs} class="py-2">
+              <%!-- Plain string (not ~p) — /dev/docs is dev-routes-gated
+                   so the route doesn't exist in test/prod compile,
+                   which makes ~p warn loud and unhelpfully. --%>
               <.link
-                href={~p"/dev/docs/#{doc.rel}"}
+                href={"/dev/docs/#{doc.rel}"}
                 class="flex items-baseline justify-between gap-4 text-sm hover:bg-base-content/5 -mx-2 px-2 py-1 rounded transition-colors"
               >
                 <span class="truncate">{doc.title}</span>

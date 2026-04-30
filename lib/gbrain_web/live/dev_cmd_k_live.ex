@@ -47,71 +47,68 @@ defmodule GBrainWeb.DevCmdKLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <dialog
-      id="cmdk-dialog"
+    <div
+      id="cmdk-panel"
       phx-hook="DevCmdK"
-      aria-label="Dev command palette"
-      class="fixed inset-0 m-auto bg-transparent backdrop:bg-black/40 backdrop:backdrop-blur-sm w-[min(560px,calc(100vw-2rem))] max-h-[70vh] p-0 outline-none"
+      class="rounded-xl border border-base-content/15 bg-base-100 shadow-2xl overflow-hidden flex flex-col"
     >
-      <div class="rounded-xl border border-base-content/15 bg-base-100 shadow-2xl overflow-hidden flex flex-col">
-        <div class="px-4 py-3 border-b border-base-content/10 flex items-center gap-3">
-          <span aria-hidden="true" class="text-base-content/40 text-sm">
-            {if @scope == :root, do: "⌘K", else: "↑"}
-          </span>
-          <%!--
+      <div class="px-4 py-3 border-b border-base-content/10 flex items-center gap-3">
+        <span aria-hidden="true" class="text-base-content/40 text-sm">
+          {if @scope == :root, do: "⌘K", else: "↑"}
+        </span>
+        <%!--
             value/keydown handling lives in the JS hook (DevCmdK):
             arrow + enter + escape get pushed as discrete events
             without phx-debounce in the way, and the input owns its
             own text so user typing isn't racing a server round-trip.
             Filter still goes phx-keyup → server.
           --%>
-          <input
-            id="cmdk-input"
-            type="text"
-            placeholder={@placeholder}
-            autocomplete="off"
-            spellcheck="false"
-            phx-keyup="filter"
-            phx-update="ignore"
-            aria-controls="cmdk-list"
-            aria-autocomplete="list"
-            class="flex-1 bg-transparent border-0 outline-none text-base placeholder:text-base-content/40"
-          />
-          <kbd class="text-[10px] font-mono px-1.5 py-0.5 rounded border border-base-content/15 text-base-content/50">
-            {if @scope == :root, do: "esc", else: "esc · back"}
-          </kbd>
-        </div>
-
-        <ul
-          id="cmdk-list"
-          role="listbox"
-          aria-label="Dev actions"
-          class="overflow-y-auto py-1.5"
-        >
-          <li
-            :for={{tool, i} <- Enum.with_index(@matches)}
-            role="option"
-            id={"cmdk-item-#{i}"}
-            phx-click="run"
-            phx-value-i={i}
-            aria-selected={if i == @active, do: "true", else: "false"}
-            class={[
-              "flex items-center gap-3 px-4 py-2.5 cursor-pointer text-sm hover:bg-base-content/5",
-              if(i == @active, do: "bg-base-content/10 hover:bg-base-content/10")
-            ]}
-          >
-            <span class="flex-1">{tool.label}</span>
-            <span :if={tool.hint} class="text-xs font-mono text-base-content/45">
-              {tool.hint}
-            </span>
-          </li>
-        </ul>
-
-        <p :if={@matches == []} class="px-4 py-6 text-center text-sm text-base-content/50">
-          No matches.
-        </p>
+        <input
+          id="cmdk-input"
+          type="text"
+          placeholder={@placeholder}
+          autocomplete="off"
+          spellcheck="false"
+          phx-keyup="filter"
+          phx-update="ignore"
+          aria-controls="cmdk-list"
+          aria-autocomplete="list"
+          class="flex-1 bg-transparent border-0 outline-none text-base placeholder:text-base-content/40"
+        />
+        <kbd class="text-[10px] font-mono px-1.5 py-0.5 rounded border border-base-content/15 text-base-content/50">
+          {if @scope == :root, do: "esc", else: "esc · back"}
+        </kbd>
       </div>
-    </dialog>
+
+      <ul
+        id="cmdk-list"
+        role="listbox"
+        aria-label="Dev actions"
+        class="overflow-y-auto py-1.5"
+      >
+        <li
+          :for={{tool, i} <- Enum.with_index(@matches)}
+          role="option"
+          id={"cmdk-item-#{i}"}
+          phx-click="run"
+          phx-value-i={i}
+          aria-selected={if i == @active, do: "true", else: "false"}
+          class={[
+            "flex items-center gap-3 px-4 py-2.5 cursor-pointer text-sm hover:bg-base-content/5",
+            if(i == @active, do: "bg-base-content/10 hover:bg-base-content/10")
+          ]}
+        >
+          <span class="flex-1">{tool.label}</span>
+          <span :if={tool.hint} class="text-xs font-mono text-base-content/45">
+            {tool.hint}
+          </span>
+        </li>
+      </ul>
+
+      <p :if={@matches == []} class="px-4 py-6 text-center text-sm text-base-content/50">
+        No matches.
+      </p>
+    </div>
     """
   end
 

@@ -59,15 +59,22 @@ const liveSocket = new LiveSocket("/live", Socket, {
     //
     // Server owns: tool catalog, filtering, dispatch (see
     // `GBrainWeb.DevCmdKLive` + `GBrainWeb.Dev.Tools`).
-    // Browser owns: open/close, instant arrow nav (no debounce
-    // round-trip), focus, posting forms when the LV asks.
+    // Browser owns: open/close, focus, instant keyboard nav.
+    //
+    // Layout note: the <dialog> shell lives in root.html.heex
+    // (outside the LV) so morphdom can't strip its `open`
+    // attribute — that bug closed the dialog every time the user
+    // hit an arrow key. The hook attaches to the LV's panel root
+    // (#cmdk-panel) but reaches up to #cmdk-dialog for show/close.
     DevCmdK: {
       mounted() {
-        const dialog = this.el
-        const isMod  = (e) => e.metaKey || e.ctrlKey
+        const dialog = document.getElementById("cmdk-dialog")
         const input  = () => document.getElementById("cmdk-input")
+        const isMod  = (e) => e.metaKey || e.ctrlKey
 
-        // cmd+K toggles. Document-level listener bound once.
+        // cmd+K toggles. Document-level listener bound once across
+        // the whole session — multiple LV navigations re-mount the
+        // hook, but the listener itself only attaches the first time.
         if (!window.__cmdkKeyBound) {
           window.__cmdkKeyBound = true
           document.addEventListener("keydown", (e) => {
@@ -76,38 +83,56 @@ const liveSocket = new LiveSocket("/live", Socket, {
             if (isMod(e) && (e.key === "k" || e.key === "K")) {
               e.preventDefault()
               if (dlg.open) dlg.close()
-              else { dlg.showModal(); dlg.dispatchEvent(new CustomEvent("cmdk:opened")) }
+              else openDialog()
             }
           })
         }
 
-        // Tell the LV when the user opens; reset scope server-side.
-        dialog.addEventListener("cmdk:opened", () => {
+        const openDialog = () => {
+          if (!dialog) return
+          if (!dialog.open) dialog.showModal()
+          // Reset scope server-side and clear the input box.
           const i = input()
           if (i) i.value = ""
           this.pushEventTo(this.el, "opened", {})
           setTimeout(() => { if (i) { i.focus(); i.select() } }, 0)
-        })
+        }
+        // Expose so the document-level listener can call it.
+        window.__cmdkOpen = openDialog
 
-        // Backdrop click closes.
-        dialog.addEventListener("click", (e) => { if (e.target === dialog) dialog.close() })
+        // Backdrop click closes (the <dialog> receives clicks that
+        // land outside its inner panel).
+        if (dialog && !dialog.__cmdkBackdropBound) {
+          dialog.__cmdkBackdropBound = true
+          dialog.addEventListener("click", (e) => {
+            if (e.target === dialog) dialog.close()
+          })
+        }
 
         // Arrow / Enter / Escape go through the hook so they're
-        // instant — no phx-debounce, no LV round-trip lag.
-        dialog.addEventListener("keydown", (e) => {
+        // instant — no phx-debounce, no LV round-trip lag — and
+        // discrete events match the LV's handlers exactly.
+        // Listener on the panel (this.el) so it only fires when the
+        // palette is the focus context.
+        this.el.addEventListener("keydown", (e) => {
           if (e.target.id !== "cmdk-input") return
-          if (e.key === "ArrowDown") {
-            e.preventDefault()
-            this.pushEventTo(this.el, "nav", { dir: "down" })
-          } else if (e.key === "ArrowUp") {
-            e.preventDefault()
-            this.pushEventTo(this.el, "nav", { dir: "up" })
-          } else if (e.key === "Enter") {
-            e.preventDefault()
-            this.pushEventTo(this.el, "select", {})
-          } else if (e.key === "Escape") {
-            e.preventDefault()
-            this.pushEventTo(this.el, "back", {})
+          switch (e.key) {
+            case "ArrowDown":
+              e.preventDefault()
+              this.pushEventTo(this.el, "nav", { dir: "down" })
+              break
+            case "ArrowUp":
+              e.preventDefault()
+              this.pushEventTo(this.el, "nav", { dir: "up" })
+              break
+            case "Enter":
+              e.preventDefault()
+              this.pushEventTo(this.el, "select", {})
+              break
+            case "Escape":
+              e.preventDefault()
+              this.pushEventTo(this.el, "back", {})
+              break
           }
         })
 
@@ -127,11 +152,11 @@ const liveSocket = new LiveSocket("/live", Socket, {
           form.submit()
         })
 
-        this.handleEvent("cmdk:close", () => { if (dialog.open) dialog.close() })
+        this.handleEvent("cmdk:close", () => { if (dialog && dialog.open) dialog.close() })
 
-        // LV cleared the query (entered/exited a sub-picker) — sync
-        // the input element since `phx-update="ignore"` keeps the LV
-        // from touching it directly.
+        // LV cleared the query (entered/exited a sub-picker). Sync
+        // the input element since `phx-update="ignore"` keeps the
+        // LV from touching it directly.
         this.handleEvent("cmdk:clear-input", () => {
           const i = input()
           if (i) { i.value = ""; i.focus() }

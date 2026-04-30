@@ -37,14 +37,23 @@
   <body class="min-h-dvh bg-base-100 text-base-content">
     {@inner_content}
     <%!--
-      Dev command palette (cmd+K). Embedded LiveView so the tool
-      catalog, filtering, and dispatch all live in Elixir — see
-      GBrainWeb.Dev.Tools and GBrainWeb.DevCmdKLive. Mounted only
-      in dev builds; the compile-time `:dev_routes` gate plus the
-      runtime DevOnly tripwire ensure nothing about it ships.
+      Dev command palette (cmd+K). The <dialog> shell lives here in
+      root.html.heex (outside the LV) so morphdom can't strip its
+      `open` attribute on a re-render — that was closing the dialog
+      every time the user pressed an arrow key. The inner content
+      and all state are owned by GBrainWeb.DevCmdKLive; see also
+      GBrainWeb.Dev.Tools for the catalog. Mounted only in dev
+      builds; the compile-time `:dev_routes` gate plus the runtime
+      DevOnly tripwire ensure nothing about it ships.
     --%>
     <%= if GBrainWeb.Layouts.dev_routes?() do %>
-      {live_render(@conn || @socket, GBrainWeb.DevCmdKLive)}
+      <dialog
+        id="cmdk-dialog"
+        aria-label="Dev command palette"
+        class="fixed inset-0 m-auto bg-transparent backdrop:bg-black/40 backdrop:backdrop-blur-sm w-[min(560px,calc(100vw-2rem))] max-h-[70vh] p-0 outline-none"
+      >
+        {live_render(@conn || @socket, GBrainWeb.DevCmdKLive, id: "dev-cmdk")}
+      </dialog>
     <% end %>
   </body>
 </html>
