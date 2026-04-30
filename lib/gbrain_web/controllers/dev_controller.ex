@@ -19,6 +19,8 @@ defmodule GBrainWeb.DevController do
   alias GBrain.{Accounts, Orgs}
 
   def index(conn, _params) do
+    GBrainWeb.DevOnly.ensure!()
+
     conn
     |> assign(:users, Accounts.list_users())
     |> assign(:branch, git_branch())
@@ -28,6 +30,8 @@ defmodule GBrainWeb.DevController do
   end
 
   def login(conn, %{"email" => email}) when is_binary(email) and email != "" do
+    GBrainWeb.DevOnly.ensure!()
+
     user = Accounts.find_or_create_user_by_email!(email)
     {:ok, _org} = Orgs.ensure_default_for(user)
 
@@ -38,12 +42,16 @@ defmodule GBrainWeb.DevController do
   end
 
   def login(conn, _params) do
+    GBrainWeb.DevOnly.ensure!()
+
     conn
     |> put_flash(:error, "Pick a user first.")
     |> redirect(to: "/dev")
   end
 
   def logout(conn, _params) do
+    GBrainWeb.DevOnly.ensure!()
+
     conn
     |> configure_session(drop: true)
     |> redirect(to: "/dev")

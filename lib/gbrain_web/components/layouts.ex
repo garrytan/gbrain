@@ -146,6 +146,8 @@ defmodule GBrainWeb.Layouts do
   script. Each entry is `{ label, href, hint }`.
   """
   def dev_command_palette(assigns) do
+    GBrainWeb.DevOnly.ensure!()
+
     ~H"""
     <dialog
       id="cmdk-dialog"
