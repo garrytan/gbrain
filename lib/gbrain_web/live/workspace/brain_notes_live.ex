@@ -229,7 +229,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   def render(assigns) do
     ~H"""
     <div class="h-dvh flex bg-base-100 text-base-content">
-      <.sidebar user={@user} brain={@brain} org={@org} status={@status} section={:notes} />
+      <.sidebar user={@user} brain={@brain} status={@status} section={:notes} />
 
       <main class="flex-1 min-w-0 overflow-y-auto">
         <div class="max-w-7xl mx-auto px-8 py-10">
