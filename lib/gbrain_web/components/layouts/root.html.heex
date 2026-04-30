@@ -4,8 +4,23 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="csrf-token" content={get_csrf_token()} />
-    <.live_title default="gbrain" suffix=" — a brain that remembers for you">
-      {assigns[:page_title]}
+    <%!--
+      Out-of-band dev signal: amber-dot favicon + [DEV] tab prefix.
+      Lives in the browser chrome so the rendered UI stays honest —
+      no in-page banner to desensitize on.
+    --%>
+    <%= if GBrainWeb.Layouts.dev_routes?() do %>
+      <link
+        rel="icon"
+        type="image/svg+xml"
+        href={"data:image/svg+xml;base64," <> Base.encode64(~s|<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="44" fill="#f59e0b"/></svg>|)}
+      />
+    <% end %>
+    <.live_title
+      default={if(GBrainWeb.Layouts.dev_routes?(), do: "[DEV] gbrain", else: "gbrain")}
+      suffix=" — a brain that remembers for you"
+    >
+      {if(assigns[:page_title], do: GBrainWeb.Layouts.title_prefix() <> assigns[:page_title])}
     </.live_title>
 
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -21,14 +36,5 @@
   </head>
   <body class="min-h-dvh bg-base-100 text-base-content">
     {@inner_content}
-    <%= if GBrainWeb.Layouts.dev_routes?() do %>
-      <a
-        href="/dev"
-        title="Dev console"
-        class="fixed bottom-4 right-4 z-50 inline-flex items-center justify-center min-h-[44px] px-4 rounded-full border border-base-content/20 bg-base-100/85 backdrop-blur text-[11px] font-mono tracking-[0.18em] uppercase text-base-content/60 hover:text-base-content hover:bg-base-100 hover:border-base-content/40 shadow-sm transition-colors"
-      >
-        Dev
-      </a>
-    <% end %>
   </body>
 </html>
