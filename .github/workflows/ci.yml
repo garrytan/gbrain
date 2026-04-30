@@ -240,6 +240,10 @@ jobs:
     permissions:
       contents: read
       security-events: write
+      # codeql-action/upload-sarif calls the workflow-runs API to
+      # attach the result to the run; that endpoint requires
+      # actions: read on private repos.
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - uses: erlef/setup-beam@v1
