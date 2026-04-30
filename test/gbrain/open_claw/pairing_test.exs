@@ -152,6 +152,91 @@ defmodule GBrain.OpenClaw.PairingTest do
 
       assert {:error, :no_endpoint_url} = Pairing.ensure_paired(brain)
     end
+
+    test "skips the readiness exec probe when agent presence is fresh",
+         %{brain: brain, machine: machine} do
+      # Heartbeat just landed; status :ok. The brain is provably alive
+      # — we don't need to spend ~3.5s on a Fly Machines exec to
+      # double-check.
+      :ok =
+        Brains.update_agent_health(brain.id, %{
+          last_agent_at: DateTime.utc_now(),
+          last_agent_status: :ok,
+          last_agent_latency_ms: 12,
+          consecutive_failures: 0
+        })
+
+      _ = machine
+      readiness = fn _, _ -> raise "readiness probe must not run when presence is fresh" end
+
+      assert :ok =
+               Pairing.ensure_paired(brain,
+                 ws_caller: fn _url, _token -> {:ok, %{"ok" => true}} end,
+                 approver: fn _, _, _, _ -> raise "should not approve" end,
+                 sleep: fn _ -> :ok end,
+                 readiness: readiness
+               )
+    end
+
+    test "still runs the readiness probe when presence is stale (no recent heartbeat)",
+         %{brain: brain} do
+      # Brand-new or long-silent brain: last_agent_at is nil. The fast
+      # path must NOT trigger here; we fall back to the exec probe.
+      :ok =
+        Brains.update_agent_health(brain.id, %{
+          last_agent_at: nil,
+          last_agent_status: nil,
+          last_agent_latency_ms: nil,
+          consecutive_failures: 0
+        })
+
+      probe_ran = :counters.new(1, [:atomics])
+
+      readiness = fn _, _ ->
+        :counters.add(probe_ran, 1, 1)
+        :ok
+      end
+
+      assert :ok =
+               Pairing.ensure_paired(brain,
+                 ws_caller: fn _url, _token -> {:ok, %{"ok" => true}} end,
+                 approver: fn _, _, _, _ -> raise "should not approve" end,
+                 sleep: fn _ -> :ok end,
+                 readiness: readiness
+               )
+
+      assert :counters.get(probe_ran, 1) == 1
+    end
+
+    test "presence with last_agent_status=:degraded does NOT trigger the fast path",
+         %{brain: brain} do
+      # gateway_ok=false from the brain side is exactly when we want
+      # the readiness probe to re-verify, not skip.
+      :ok =
+        Brains.update_agent_health(brain.id, %{
+          last_agent_at: DateTime.utc_now(),
+          last_agent_status: :degraded,
+          last_agent_latency_ms: 12,
+          consecutive_failures: 1
+        })
+
+      probe_ran = :counters.new(1, [:atomics])
+
+      readiness = fn _, _ ->
+        :counters.add(probe_ran, 1, 1)
+        :ok
+      end
+
+      assert :ok =
+               Pairing.ensure_paired(brain,
+                 ws_caller: fn _url, _token -> {:ok, %{"ok" => true}} end,
+                 approver: fn _, _, _, _ -> raise "should not approve" end,
+                 sleep: fn _ -> :ok end,
+                 readiness: readiness
+               )
+
+      assert :counters.get(probe_ran, 1) == 1
+    end
   end
 
   # ── recording helper ─────────────────────────────────────────────

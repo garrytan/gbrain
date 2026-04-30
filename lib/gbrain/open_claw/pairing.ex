@@ -89,6 +89,17 @@ defmodule GBrain.OpenClaw.Pairing do
 
   defp wait_for_gateway_ready(brain, machine, deadline, readiness, sleep) do
     cond do
+      # Fast path: a fresh presence heartbeat (last_agent_at within
+      # 2x the 30s heartbeat interval AND status :ok) is strictly
+      # stronger evidence than the exec-based health probe. Presence
+      # requires the WS handshake AND the channel join AND a healthy
+      # gateway_ok flag — exactly what the readiness probe was checking
+      # for, but already in our DB. Skipping the probe shaves ~3.5s
+      # off every chat call (Fly Machines exec opens a fresh SSH
+      # session per call, which itself costs that much).
+      agent_presence_fresh?(machine) ->
+        :ok
+
       monotonic_ms() > deadline ->
         {:error, :gateway_readiness_timeout}
 
@@ -101,6 +112,19 @@ defmodule GBrain.OpenClaw.Pairing do
         wait_for_gateway_ready(brain, machine, deadline, readiness, sleep)
     end
   end
+
+  # 60s window = 2x the heartbeat interval, so we accept one missed
+  # tick before falling back to the exec probe. last_agent_status
+  # must be :ok — :degraded means the brain reported gateway_ok=false,
+  # which is exactly the case where we DO want to re-probe.
+  defp agent_presence_fresh?(%Machine{
+         last_agent_at: %DateTime{} = at,
+         last_agent_status: :ok
+       }) do
+    DateTime.diff(DateTime.utc_now(), at, :millisecond) < 60_000
+  end
+
+  defp agent_presence_fresh?(_), do: false
 
   # `Brains.exec/2` is the single entry point this layer uses to talk
   # to a brain's container. Pairing is a gateway-protocol concern; it
