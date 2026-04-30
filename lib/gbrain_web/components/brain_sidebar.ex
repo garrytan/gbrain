@@ -32,7 +32,6 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
     --%>
     <aside class="hidden md:flex w-60 shrink-0 border-r border-base-content/10 flex-col">
       <.brain_sidebar_inner
-        user={@user}
         brain={@brain}
         org={@org}
         status={@status}
@@ -105,7 +104,6 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
       </div>
       <div class="flex flex-col">
         <.brain_sidebar_inner
-          user={@user}
           brain={@brain}
           org={@org}
           status={@status}
@@ -170,7 +168,6 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
     """
   end
 
-  attr :user, :map, required: true
   attr :brain, :map, required: true
   attr :org, :map, required: true
   attr :status, :atom, required: true
@@ -179,16 +176,15 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
 
   defp brain_sidebar_inner(assigns) do
     ~H"""
-    <div class="px-6 py-6">
-      <.link
-        navigate={~p"/workspace"}
-        class="display text-2xl tracking-tight opacity-80 hover:opacity-100 transition-opacity"
-      >
-        gbrain
-      </.link>
-    </div>
-
-    <div class="px-6">
+    <%!--
+      The rail leads with the brain itself: org · #id, then the
+      brain name (clickable — takes you back out to /workspace),
+      then the status pill. No "gbrain" wordmark up top, no user
+      name at the bottom — the cmd+K palette covers identity-
+      related actions, and the workspace dashboard is one click
+      away on the brain name.
+    --%>
+    <div class="px-6 pt-8">
       <p class="text-[11px] text-base-content/55 leading-tight">
         <.link
           navigate={~p"/workspace/orgs/#{@org.id}"}
@@ -198,7 +194,13 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
         </.link>
         <span class="opacity-50">· #{@brain.id}</span>
       </p>
-      <p class="display text-lg leading-tight break-words mt-1">{@brain.name}</p>
+      <.link
+        navigate={~p"/workspace"}
+        title="Back to all brains"
+        class="display text-2xl tracking-tight leading-tight break-words mt-1 block opacity-90 hover:opacity-100 transition-opacity"
+      >
+        {@brain.name}
+      </.link>
       <.status_pill status={@status} class="mt-2 text-[11px]" />
     </div>
 
@@ -223,15 +225,6 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
         Settings
       </.nav_link>
     </nav>
-
-    <div class="px-6 py-5">
-      <.link
-        navigate={~p"/workspace/account"}
-        class="block text-sm opacity-70 hover:opacity-100 transition-opacity"
-      >
-        {@user.name || @user.email}
-      </.link>
-    </div>
     """
   end
 

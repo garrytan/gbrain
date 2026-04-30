@@ -335,15 +335,19 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       refute html =~ ">Running<"
     end
 
-    test "sidebar links the user's name to /workspace/account", %{conn: conn} do
+    test "sidebar's brain name links to /workspace so the user can get out", %{conn: conn} do
       user = user_fixture(name: "Brad")
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
+      brain = brain_fixture(org, name: "Brad's brain")
       _machine = running_machine!(brain)
 
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
 
-      assert html =~ ~s(href="/workspace/account")
+      # Brain name is now the "exit" affordance: clicking it lands you
+      # back on /workspace (the brain list). The user-account link is
+      # gone — cmd+K covers identity-related actions out-of-band.
+      assert html =~ ~s(href="/workspace")
+      refute html =~ ~s(href="/workspace/account")
     end
 
     test "no rename input on the chat page", %{conn: conn} do
