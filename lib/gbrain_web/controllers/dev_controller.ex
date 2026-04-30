@@ -25,8 +25,38 @@ defmodule GBrainWeb.DevController do
     |> assign(:users, Accounts.list_users())
     |> assign(:branch, git_branch())
     |> assign(:workspace, workspace_name())
+    |> assign(:docs, list_docs())
     |> put_view(GBrainWeb.DevHTML)
     |> render(:index)
+  end
+
+  @doc """
+  Render a markdown file from the repo root (CLAUDE.md, PLAN.md,
+  docs/**/*.md) as HTML. The path comes from `*path` in the route,
+  so `:path` is a list of segments. We rebuild the relative path,
+  whitelist-validate it against `list_docs/0`, then read + render.
+
+  No path-traversal risk: anything outside the whitelisted set
+  404s before File.read/1 ever runs.
+  """
+  def show_doc(conn, %{"path" => segments}) when is_list(segments) do
+    GBrainWeb.DevOnly.ensure!()
+
+    rel = Path.join(segments)
+
+    if rel in Enum.map(list_docs(), & &1.rel) do
+      body = rel |> File.read!() |> render_markdown()
+
+      conn
+      |> assign(:doc_path, rel)
+      |> assign(:doc_html, body)
+      |> put_view(GBrainWeb.DevHTML)
+      |> render(:show_doc)
+    else
+      conn
+      |> put_flash(:error, "No such doc: #{rel}")
+      |> redirect(to: "/dev")
+    end
   end
 
   def login(conn, %{"email" => email}) when is_binary(email) and email != "" do
@@ -65,4 +95,75 @@ defmodule GBrainWeb.DevController do
   end
 
   defp workspace_name, do: File.cwd!() |> Path.basename()
+
+  # Whitelist of doc paths that /dev/docs/* can serve. Built fresh per
+  # request because the dev workflow is "edit a markdown file, refresh"
+  # — caching would mean a stale list until restart. Two roots:
+  #
+  #   * top-level guides we want above the fold (CLAUDE.md, PLAN.md)
+  #   * everything under docs/ (recursive — runbooks/, plans/, …)
+  #
+  # Each entry is %{rel, group, title} where:
+  #   - rel:   relative path from the repo root (whitelist key)
+  #   - group: section heading on /dev (so the template doesn't have
+  #            to redo the bucketing)
+  #   - title: display string — the heading line of the file's H1 if
+  #            present, else the basename
+  defp list_docs do
+    top = ["CLAUDE.md", "PLAN.md"] |> Enum.filter(&File.exists?/1)
+
+    nested =
+      case File.ls("docs") do
+        {:ok, _} -> walk_md("docs")
+        _ -> []
+      end
+
+    (top ++ Enum.sort(nested))
+    |> Enum.map(fn rel ->
+      %{rel: rel, group: group_for(rel), title: doc_title(rel)}
+    end)
+  end
+
+  defp walk_md(dir) do
+    case File.ls(dir) do
+      {:ok, entries} ->
+        Enum.flat_map(entries, fn entry ->
+          full = Path.join(dir, entry)
+
+          cond do
+            File.dir?(full) -> walk_md(full)
+            String.ends_with?(entry, ".md") -> [full]
+            true -> []
+          end
+        end)
+
+      _ ->
+        []
+    end
+  end
+
+  defp group_for("CLAUDE.md"), do: "Top"
+  defp group_for("PLAN.md"), do: "Top"
+  defp group_for("docs/runbooks/" <> _), do: "Runbooks"
+  defp group_for("docs/plans/" <> _), do: "Plans"
+  defp group_for("docs/" <> _), do: "Docs"
+  defp group_for(_), do: "Other"
+
+  defp doc_title(rel) do
+    rel
+    |> File.stream!(:line)
+    |> Enum.find_value(fn line ->
+      case Regex.run(~r/^#\s+(.+?)\s*$/, line) do
+        [_, title] -> String.trim(title)
+        _ -> nil
+      end
+    end) || Path.basename(rel)
+  end
+
+  defp render_markdown(md) do
+    case Earmark.as_html(md) do
+      {:ok, html, _warnings} -> html
+      {:error, html, _warnings} -> html
+    end
+  end
 end

@@ -122,6 +122,7 @@ defmodule GBrainWeb.Router do
       get "/", DevController, :index
       post "/login", DevController, :login
       post "/logout", DevController, :logout
+      get "/docs/*path", DevController, :show_doc
     end
 
     scope "/dev" do
