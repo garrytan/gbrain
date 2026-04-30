@@ -281,7 +281,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       refute html =~ "Delete brain"
     end
 
-    test "sidebar shows brain name, status, and the user's name", %{conn: conn} do
+    test "sidebar shows brain name, status, and the user's name in a footer", %{conn: conn} do
       user = user_fixture(name: "Brad")
       org = org_fixture(creator: user, name: "Acme Inc")
       brain = brain_fixture(org, name: "Brad's brain")
@@ -292,11 +292,17 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       assert html =~ "<aside"
       assert html =~ "Brad&#39;s brain"
       assert html =~ "Running"
+      # User name lives in the rail footer, linked to /workspace/account.
+      # The /workspace/account link only appears in the sidebar footer
+      # on brain pages — there's no workspace header here — so its
+      # presence is a reliable signal the footer rendered.
+      assert html =~ ~s|href="/workspace/account"|
       assert html =~ "Brad"
-      # Org name + brain id render so identically-named brains/orgs
-      # (same-named "Brad's brain" in two orgs) are tellable apart.
-      assert html =~ "Acme Inc"
-      assert html =~ "##{brain.id}"
+      # Org name + brain id no longer render in the rail. The default
+      # org is named after the user, so "Brad Gessler · #3" looked
+      # like the user's own name appeared next to a useless integer.
+      refute html =~ "Acme Inc"
+      refute html =~ "##{brain.id}"
       refute html =~ "Sign out"
     end
 
@@ -343,11 +349,10 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
 
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
 
-      # Brain name is now the "exit" affordance: clicking it lands you
-      # back on /workspace (the brain list). The user-account link is
-      # gone — cmd+K covers identity-related actions out-of-band.
+      # Brain name is the "exit" affordance: clicking it lands you back
+      # on /workspace (the brain list). The user footer at the bottom
+      # of the rail also links out — to /workspace/account.
       assert html =~ ~s(href="/workspace")
-      refute html =~ ~s(href="/workspace/account")
     end
 
     test "no rename input on the chat page", %{conn: conn} do

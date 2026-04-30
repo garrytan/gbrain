@@ -17,7 +17,6 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
 
   attr :user, :map, required: true
   attr :brain, :map, required: true
-  attr :org, :map, required: true
   attr :status, :atom, required: true
   attr :section, :atom, required: true, doc: "current page — :chat | :skills | :settings"
 
@@ -32,8 +31,8 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
     --%>
     <aside class="hidden md:flex w-60 shrink-0 border-r border-base-content/10 flex-col">
       <.brain_sidebar_inner
+        user={@user}
         brain={@brain}
-        org={@org}
         status={@status}
         section={@section}
         show_settings?={@show_settings?}
@@ -53,7 +52,6 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   """
   attr :user, :map, required: true
   attr :brain, :map, required: true
-  attr :org, :map, required: true
   attr :status, :atom, required: true
   attr :section, :atom, required: true
 
@@ -63,12 +61,6 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
     ~H"""
     <div class="md:hidden border-b border-base-content/10 px-5 py-3 flex items-center justify-between gap-3">
       <div class="min-w-0">
-        <p class="text-[11px] text-base-content/55 truncate">
-          <.link navigate={~p"/workspace/orgs/#{@org.id}"} class="hover:underline">
-            {@org.name}
-          </.link>
-          <span class="opacity-50">· #{@brain.id}</span>
-        </p>
         <p class="display text-base leading-tight truncate">{@brain.name}</p>
       </div>
       <button
@@ -90,9 +82,9 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
       aria-modal="true"
       aria-label="Brain navigation"
       hidden
-      class="md:hidden fixed inset-0 z-50 bg-base-100 overflow-y-auto"
+      class="md:hidden fixed inset-0 z-50 bg-base-100 flex flex-col"
     >
-      <div class="px-5 py-3 border-b border-base-content/10">
+      <div class="shrink-0 px-5 py-3 border-b border-base-content/10">
         <button
           type="button"
           aria-label="Close menu"
@@ -102,10 +94,10 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
           Close
         </button>
       </div>
-      <div class="flex flex-col">
+      <div class="flex-1 flex flex-col overflow-y-auto">
         <.brain_sidebar_inner
+          user={@user}
           brain={@brain}
-          org={@org}
           status={@status}
           section={@section}
           show_settings?={@show_settings?}
@@ -168,8 +160,8 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
     """
   end
 
+  attr :user, :map, required: true
   attr :brain, :map, required: true
-  attr :org, :map, required: true
   attr :status, :atom, required: true
   attr :section, :atom, required: true
   attr :show_settings?, :boolean, default: false
@@ -177,27 +169,16 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   defp brain_sidebar_inner(assigns) do
     ~H"""
     <%!--
-      The rail leads with the brain itself: org · #id, then the
-      brain name (clickable — takes you back out to /workspace),
-      then the status pill. No "gbrain" wordmark up top, no user
-      name at the bottom — the cmd+K palette covers identity-
-      related actions, and the workspace dashboard is one click
-      away on the brain name.
+      The rail leads with the brain itself: brain name (clickable —
+      takes you back out to /workspace) and a status pill. The user
+      footer at the bottom links to /workspace/account; safe-area
+      bottom padding keeps the link clear of iOS Home Indicator.
     --%>
     <div class="px-6 pt-8">
-      <p class="text-[11px] text-base-content/55 leading-tight">
-        <.link
-          navigate={~p"/workspace/orgs/#{@org.id}"}
-          class="hover:underline hover:text-base-content/80"
-        >
-          {@org.name}
-        </.link>
-        <span class="opacity-50">· #{@brain.id}</span>
-      </p>
       <.link
         navigate={~p"/workspace"}
         title="Back to all brains"
-        class="display text-2xl tracking-tight leading-tight break-words mt-1 block opacity-90 hover:opacity-100 transition-opacity"
+        class="display text-2xl tracking-tight leading-tight break-words block opacity-90 hover:opacity-100 transition-opacity"
       >
         {@brain.name}
       </.link>
@@ -225,6 +206,19 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
         Settings
       </.nav_link>
     </nav>
+
+    <.link
+      navigate={~p"/workspace/account"}
+      title="Account settings"
+      class="block px-6 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-base-content/10 hover:bg-base-content/5 transition-colors"
+    >
+      <p class="text-sm leading-tight truncate text-base-content/80">
+        {@user.name || @user.email}
+      </p>
+      <p :if={@user.name} class="text-[11px] text-base-content/50 truncate mt-0.5">
+        {@user.email}
+      </p>
+    </.link>
     """
   end
 

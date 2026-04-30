@@ -78,13 +78,12 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
   def render(assigns) do
     ~H"""
     <div class="h-dvh flex bg-base-100 text-base-content">
-      <.sidebar user={@user} brain={@brain} org={@org} status={@status} section={:settings} />
+      <.sidebar user={@user} brain={@brain} status={@status} section={:settings} />
 
       <main class="flex-1 min-w-0 overflow-y-auto">
         <.mobile_brain_topbar
           user={@user}
           brain={@brain}
-          org={@org}
           status={@status}
           section={:settings}
         />
