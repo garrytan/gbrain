@@ -977,6 +977,7 @@ defmodule GBrain.Brains do
   def list_skills(%Brain{} = brain) do
     with {:ok, %Machine{endpoint_url: url}} when is_binary(url) <- endpoint(brain),
          {:ok, token} <- auth_token(brain),
+         :ok <- GBrain.AgentControl.ensure_paired(brain, timeout_ms: 30_000),
          client = GBrain.AgentControl.client_for(brain),
          {:ok, payload} <- client.call(url, token, "skills.status", %{}) do
       {:ok, payload}

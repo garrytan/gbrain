@@ -190,6 +190,70 @@ defmodule GBrain.OpenClawTest do
     end
   end
 
+  describe "Brains.list_skills/1 (skills RPC preflight)" do
+    # Skills shares the chat preflight: pair first, then RPC. Without
+    # ensure_paired the gateway answers "pairing required" the moment
+    # it loses session state (restart, redeploy) — which is exactly
+    # when the user opens /skills expecting to see the inventory.
+
+    test "ensures pairing before issuing skills.status" do
+      brain = brain_fixture(org_fixture())
+      _ = running_machine!(brain)
+      _ = insert_credential!(brain)
+
+      defmodule FakeWS.SkillsOK do
+        def call(url, token, method, params), do: call(url, token, method, params, [])
+
+        def call(_url, _token, "skills.status", _params, _opts) do
+          send(:test_collector, :skills_called)
+          {:ok, %{"skills" => []}}
+        end
+      end
+
+      Process.register(self(), :test_collector)
+      with_fake_ws(FakeWS.SkillsOK)
+
+      {result, calls} =
+        GBrain.OpenClaw.Pairing.Stub.with_recording(fn ->
+          GBrain.Brains.list_skills(brain)
+        end)
+
+      assert {:ok, %{"skills" => []}} = result
+      assert [{:ensure_paired, brain_id, _opts}] = calls
+      assert brain_id == brain.id
+      assert_received :skills_called
+    end
+
+    test "surfaces a pairing failure without issuing skills.status" do
+      brain = brain_fixture(org_fixture())
+      _ = running_machine!(brain)
+      _ = insert_credential!(brain)
+
+      defmodule FakeWS.SkillsForbidden do
+        def call(url, token, method, params), do: call(url, token, method, params, [])
+
+        def call(_url, _token, "skills.status", _params, _opts) do
+          send(:test_collector, :skills_called)
+          {:ok, %{"skills" => []}}
+        end
+      end
+
+      defmodule PairingErr do
+        def ensure_paired(_brain, _opts), do: {:error, :pairing_timeout}
+      end
+
+      Process.register(self(), :test_collector)
+      with_fake_ws(FakeWS.SkillsForbidden)
+
+      prior = Application.get_env(:gbrain, :openclaw_pairing_module)
+      Application.put_env(:gbrain, :openclaw_pairing_module, PairingErr)
+      on_exit(fn -> Application.put_env(:gbrain, :openclaw_pairing_module, prior) end)
+
+      assert {:error, :pairing_timeout} = GBrain.Brains.list_skills(brain)
+      refute_received :skills_called
+    end
+  end
+
   describe "humanize_chat_error/1" do
     # Every error reason that can reach the UI must map to plain prose.
     # Implementation atoms (`:gateway_readiness_timeout`,
