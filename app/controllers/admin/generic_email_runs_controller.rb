@@ -6,7 +6,7 @@
 #   builder  → renders the shared email block builder (admin/email_blocks/_builder)
 #   show     → if status is pending, redirects to builder; otherwise renders show stub
 class Admin::GenericEmailRunsController < Admin::BaseController
-  before_action :set_run, only: [:show, :builder, :generate, :review, :generation_status, :send_queued, :retry_failed, :regenerate, :approve_all, :update_subject]
+  before_action :set_run, only: [:show, :builder, :generate, :review, :generation_status, :send_queued, :retry_failed, :regenerate, :approve_all, :update_subject, :archive, :restore]
 
   def create
     @run = GenericEmailRun.new(create_params)
@@ -133,6 +133,36 @@ class Admin::GenericEmailRunsController < Admin::BaseController
     respond_to do |format|
       format.json { render json: result }
       format.html { redirect_to review_admin_generic_email_run_path(@run), notice: "Approved #{result[:approved]} emails" }
+    end
+  end
+
+  # Block archive while a run is mid-flight. Soft-delete does not stop the
+  # generation or send jobs (they don't check deleted_at), so archiving an
+  # actively `generating` or `sending` run would be a false safety control:
+  # emails would keep going out from a "deleted" run.
+  ARCHIVE_BLOCKED_STATUSES = %w[generating sending].freeze
+
+  def archive
+    if ARCHIVE_BLOCKED_STATUSES.include?(@run.status)
+      message = "Cannot archive a run that is currently #{@run.status}. Wait for it to finish or fail."
+      return respond_to do |format|
+        format.json { render json: { error: message }, status: :unprocessable_entity }
+        format.html { redirect_back fallback_location: admin_email_runs_path(type: "generic_email"), alert: message }
+      end
+    end
+
+    @run.soft_delete!
+    respond_to do |format|
+      format.json { render json: { status: "archived", deleted_at: @run.deleted_at } }
+      format.html { redirect_back fallback_location: admin_email_runs_path(type: "generic_email"), notice: "Email run archived" }
+    end
+  end
+
+  def restore
+    @run.restore!
+    respond_to do |format|
+      format.json { render json: { status: "restored" } }
+      format.html { redirect_back fallback_location: admin_email_runs_path(type: "generic_email", filter: "archived"), notice: "Email run restored" }
     end
   end
 

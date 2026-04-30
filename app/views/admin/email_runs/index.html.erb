@@ -291,7 +291,6 @@
       <div style="margin-bottom: 12px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Frequency</label>
         <select name="frequency" id="digest-frequency-select" data-action="change->digest-form#frequencyChanged" style="width: 100%; padding: 8px; border: 1px solid var(--color-fog-dark); border-radius: 4px;">
-          <option value="daily" <%= "selected" if @default_frequency == "daily" %>>Daily</option>
           <option value="weekly" <%= "selected" if @default_frequency == "weekly" %>>Weekly</option>
         </select>
       </div>
@@ -313,7 +312,7 @@
       <div style="margin-bottom: 12px;">
         <label style="display: block; font-size: 14px; font-weight: 500; margin-bottom: 4px;">Subscribers</label>
         <p id="digest-subscriber-count" data-digest-form-target="subscriberCount" style="font-size: 14px; color: var(--color-earth); margin: 0;">
-          ~<%= number_with_delimiter(@subscriber_counts[:daily]) %> daily subscribers
+          ~<%= number_with_delimiter(@subscriber_counts[:weekly]) %> weekly subscribers (includes daily)
         </p>
         <p style="font-size: 12px; color: var(--color-hills); margin: 4px 0 0 0;">Active members with this digest frequency. Use "Generate the first N only" below to test with fewer.</p>
       </div>

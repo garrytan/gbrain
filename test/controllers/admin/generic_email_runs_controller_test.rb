@@ -184,6 +184,57 @@ class Admin::GenericEmailRunsControllerTest < ActionDispatch::IntegrationTest
     assert_nil run.reload.static_subject
   end
 
+  test "archive soft-deletes the run and redirects" do
+    run = GenericEmailRun.create!(name: "x", email_type: "initial_invite", status: "ready_for_review", audience_filter: {})
+
+    post archive_admin_generic_email_run_path(run)
+
+    assert_redirected_to admin_email_runs_path(type: "generic_email")
+    assert_not_nil run.reload.deleted_at
+  end
+
+  test "archive blocks runs in non-terminal status" do
+    run = GenericEmailRun.create!(name: "x", email_type: "initial_invite", status: "generating", audience_filter: {})
+
+    post archive_admin_generic_email_run_path(run)
+
+    assert_redirected_to admin_email_runs_path(type: "generic_email")
+    assert_match(/Cannot archive/, flash[:alert])
+    assert_nil run.reload.deleted_at
+  end
+
+  test "archive succeeds for event-typed run whose event was deleted" do
+    event = events(:launch_party)
+    run = GenericEmailRun.create!(name: "x", email_type: "save_the_date", status: "sent", event: event, audience_filter: {})
+    # Simulate the event being deleted out from under us. We update_columns to
+    # bypass the FK / belongs_to check on the run side.
+    run.update_columns(event_id: nil)
+
+    post archive_admin_generic_email_run_path(run)
+
+    assert_redirected_to admin_email_runs_path(type: "generic_email")
+    assert_not_nil run.reload.deleted_at
+  end
+
+  test "restore clears deleted_at" do
+    run = GenericEmailRun.create!(name: "x", email_type: "initial_invite", status: "sent", audience_filter: {}, deleted_at: 1.day.ago)
+
+    post restore_admin_generic_email_run_path(run)
+
+    assert_redirected_to admin_email_runs_path(type: "generic_email", filter: "archived")
+    assert_nil run.reload.deleted_at
+  end
+
+  test "archive requires admin auth" do
+    run = GenericEmailRun.create!(name: "x", email_type: "initial_invite", status: "sent", audience_filter: {})
+    delete session_path # log out
+
+    post archive_admin_generic_email_run_path(run)
+
+    assert_response :redirect
+    assert_nil run.reload.deleted_at
+  end
+
   private
 
   def sign_in_as(user)

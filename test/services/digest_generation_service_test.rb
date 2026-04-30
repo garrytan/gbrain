@@ -284,6 +284,26 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     assert_in_delta weekly_run.period_end.to_f, result.to_f, 1.0
   end
 
+  test "default_period_start for weekly never returns a window narrower than 7 days" do
+    # Regression: when only daily big runs exist and the admin requests a
+    # weekly default, cross-frequency fallback used to pick the daily run's
+    # period_end (~1 day ago), producing a "weekly" digest covering 1 day.
+    # The 7-day floor must always apply for weekly.
+    DigestRun.where("sent_count >= 100").destroy_all
+
+    DigestRun.create!(
+      frequency: "daily", status: "sent", triggered_by: "cron",
+      post_catalog: [], period_end: 1.day.ago, sent_count: 2000
+    )
+
+    period_end = Time.current
+    result = DigestGenerationService.default_period_start(period_end, frequency: "weekly")
+
+    expected_floor = period_end - 7.days
+    assert result <= expected_floor + 5.seconds,
+           "weekly default_period_start (#{result}) must be at or before 7 days ago (#{expected_floor})"
+  end
+
   test "default_period_start prefers same-frequency over cross-frequency" do
     DigestRun.where("sent_count >= 100").destroy_all
 

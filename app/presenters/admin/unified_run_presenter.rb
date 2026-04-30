@@ -49,14 +49,14 @@ class Admin::UnifiedRunPresenter
   def archive_path(helpers)
     for_type(
       -> { helpers.archive_admin_digest_path(record) },
-      nil
+      -> { helpers.archive_admin_generic_email_run_path(record) }
     )
   end
 
   def restore_path(helpers)
     for_type(
       -> { helpers.restore_admin_digest_path(record) },
-      nil
+      -> { helpers.restore_admin_generic_email_run_path(record) }
     )
   end
 

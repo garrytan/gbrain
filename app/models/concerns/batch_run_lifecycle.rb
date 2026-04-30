@@ -37,12 +37,16 @@ module BatchRunLifecycle
     scope :deleted, -> { where.not(deleted_at: nil) }
   end
 
+  # Use update_columns to bypass validations. Soft-delete should never fail
+  # because of unrelated model state (e.g. an event-typed GenericEmailRun whose
+  # event was deleted — the `validates :event, presence:` rule would otherwise
+  # raise RecordInvalid and make the run permanently unarchivable).
   def soft_delete!
-    update!(deleted_at: Time.current)
+    update_columns(deleted_at: Time.current, updated_at: Time.current)
   end
 
   def restore!
-    update!(deleted_at: nil)
+    update_columns(deleted_at: nil, updated_at: Time.current)
   end
 
   def deleted?

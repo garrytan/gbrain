@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.33.2.0] - 2026-04-30
+
+### Added
+- **Archive / restore for Generic Email runs** in `/admin/email_runs`. Previously only Digest runs had the trash icon — Generic Email rows had no way to be removed. New `archive` / `restore` actions on `Admin::GenericEmailRunsController`, member routes (POST), and `Admin::UnifiedRunPresenter` returns paths for both run types. Archive is blocked while a run is `generating` or `sending` because soft-delete doesn't stop in-flight jobs (the underlying `BatchRunLifecycle` only flips `deleted_at`, and the generation/send jobs don't honor it as a stop signal) — admin gets a clear flash error instead of a false safety control.
+- **Six new controller tests** covering archive happy path, archive blocked on `generating`, archive of an event-typed run whose event was nulled, restore, admin auth check, plus a regression test for the `default_period_start` weekly floor.
+
+### Changed
+- **Generate New Digest modal** now offers Weekly only — the Daily option is hidden from the dropdown. Backend support for daily is intact (cron, model enum, scopes still work); the form just doesn't surface it.
+- **`DigestsController#create`** server-side default frequency is now `"weekly"` to match the form. Stale callers (scripts, bookmarklets) that omit the `frequency` param no longer silently create daily digests.
+- **Subscriber count label** on the digest modal now reads "weekly subscribers (includes daily)" to match what `compute_subscriber_counts[:weekly]` actually returns (`email_frequency IN ('daily','weekly')`).
+
+### Fixed
+- **Weekly digest default period was 1 day, not 7.** `DigestGenerationService.default_period_start(_, frequency: "weekly")` cross-fell-back to the most recent daily run's `period_end` (~1 day ago) when no recent weekly big_run existed. Accepting the modal defaults silently produced a "weekly" digest covering one day. Now floored at `period_end - 7.days` for weekly, `period_end - 1.day` for daily.
+- **`BatchRunLifecycle#soft_delete!` / `restore!`** now use `update_columns` instead of `update!` so validations don't trap the lifecycle change. An event-typed `GenericEmailRun` whose event was deleted (`event_id` nulled) would otherwise raise `RecordInvalid` on archive forever — `validates :event, presence:` re-fires on every `update!`.
+
 ## [1.33.1.2] - 2026-04-30
 
 ### Changed

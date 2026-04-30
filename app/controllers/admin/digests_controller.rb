@@ -15,7 +15,10 @@ class Admin::DigestsController < Admin::BaseController
   end
 
   def create
-    frequency = params[:frequency] || "daily"
+    # Default matches the UI (which now offers Weekly only). Daily is still
+    # supported on the backend (cron, model enum) but the admin form no longer
+    # produces it, so the server default tracks the form.
+    frequency = params[:frequency].presence || "weekly"
     special_instructions = params[:special_instructions]
 
     # Parse optional period overrides

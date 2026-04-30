@@ -20,13 +20,18 @@ class DigestGenerationService
       .order(period_end: :desc)
 
     last_big_run = big_run_scope.where(frequency: frequency).first
-    last_big_run ||= big_run_scope.first  # cross-frequency fallback
+    last_big_run ||= big_run_scope.first  # cross-frequency fallback (still used when no same-freq history exists)
 
+    fallback = frequency == "daily" ? 1.day : 7.days
+    floor = period_end - fallback
+    # Cap by the frequency-appropriate floor: a weekly digest must always cover
+    # >= 7 days even if the cross-frequency fallback picked a more recent
+    # daily run's period_end. Otherwise accepting defaults silently produces a
+    # 1-day "weekly" digest.
     if last_big_run&.period_end
-      last_big_run.period_end
+      [last_big_run.period_end, floor].min
     else
-      fallback = frequency == "daily" ? 1.day : 7.days
-      period_end - fallback
+      floor
     end
   end
 

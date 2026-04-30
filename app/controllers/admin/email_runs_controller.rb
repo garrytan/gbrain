@@ -31,7 +31,7 @@ class Admin::EmailRunsController < Admin::BaseController
 
     # Data for create modals
     @default_period_end = Time.current
-    @default_frequency = "daily"
+    @default_frequency = "weekly"
     @default_period_start = DigestGenerationService.default_period_start(@default_period_end, frequency: @default_frequency)
     @subscriber_counts = compute_subscriber_counts
     @generic_audience_counts = compute_generic_audience_counts
