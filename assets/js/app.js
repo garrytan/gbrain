@@ -72,18 +72,40 @@ const liveSocket = new LiveSocket("/live", Socket, {
         const input  = () => document.getElementById("cmdk-input")
         const isMod  = (e) => e.metaKey || e.ctrlKey
 
-        // cmd+K toggles. Document-level listener bound once across
-        // the whole session — multiple LV navigations re-mount the
-        // hook, but the listener itself only attaches the first time.
+        // Document-level listener for openers. Bound once across the
+        // session; the per-mount hook code (input keydown etc.) is
+        // separate so re-mounts don't double-register here.
+        //
+        // - cmd+K from anywhere
+        // - "/" when the user isn't already typing into something
         if (!window.__cmdkKeyBound) {
           window.__cmdkKeyBound = true
           document.addEventListener("keydown", (e) => {
             const dlg = document.getElementById("cmdk-dialog")
             if (!dlg) return
+
             if (isMod(e) && (e.key === "k" || e.key === "K")) {
               e.preventDefault()
               if (dlg.open) dlg.close()
               else openDialog()
+              return
+            }
+
+            // "/" — only when nothing else is focused (GitHub style),
+            // so we don't hijack `/` inside form inputs, textareas,
+            // or contenteditables.
+            if (e.key === "/" && !dlg.open) {
+              const t = e.target
+              const tag = t && t.tagName
+              const typing =
+                tag === "INPUT" ||
+                tag === "TEXTAREA" ||
+                tag === "SELECT" ||
+                (t && t.isContentEditable)
+              if (!typing) {
+                e.preventDefault()
+                openDialog()
+              }
             }
           })
         }
@@ -109,7 +131,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
           })
         }
 
-        // Arrow / Enter / Escape go through the hook so they're
+        // Arrow / Enter / Escape / Tab go through the hook so they're
         // instant — no phx-debounce, no LV round-trip lag — and
         // discrete events match the LV's handlers exactly.
         // Listener on the panel (this.el) so it only fires when the
@@ -132,6 +154,13 @@ const liveSocket = new LiveSocket("/live", Socket, {
             case "Escape":
               e.preventDefault()
               this.pushEventTo(this.el, "back", {})
+              break
+            case "Tab":
+              // Autocomplete the input with the active item's label
+              // (no execution — that's still Enter only). Lets the
+              // user refine via more typing.
+              e.preventDefault()
+              this.autocompleteFromActive()
               break
           }
         })
@@ -161,6 +190,24 @@ const liveSocket = new LiveSocket("/live", Socket, {
           const i = input()
           if (i) { i.value = ""; i.focus() }
         })
+      },
+
+      // Read the active item's primary label (the first <span> inside
+      // the row) and replace the input's text with it, then nudge the
+      // LV to re-filter. The LV remains the source of truth for the
+      // match list — we just type into it.
+      autocompleteFromActive() {
+        const item = this.el.querySelector('[aria-selected="true"]')
+        if (!item) return
+        const label = item.querySelector("span")?.textContent?.trim()
+        if (!label) return
+        const i = document.getElementById("cmdk-input")
+        if (!i) return
+        i.value = label
+        // Move cursor to end so additional typing extends, doesn't
+        // overwrite. Then push a filter event so the LV catches up.
+        i.setSelectionRange(label.length, label.length)
+        this.pushEventTo(this.el, "filter", { value: label })
       }
     },
 
