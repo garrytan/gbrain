@@ -159,16 +159,16 @@ defmodule GBrain.Brains do
              reason: "provision worker started"
            ),
          {:ok, auth_token} <- ensure_agent_credentials(brain),
-         _ <- log(brain, "Ensuring tenant app…"),
+         _ <- log_persistent(brain, "Ensuring tenant app…"),
          :ok <- adapter.ensure_app(brain.id),
-         _ <- log(brain, "Creating volume…"),
+         _ <- log_persistent(brain, "Creating volume…"),
          {:ok, %{id: volume_id}} <-
            adapter.create_volume(
              name,
              [labels: labels] ++ tenant_opts ++ plan_opts.volume
            ),
-         _ <- log(brain, "Volume ready (#{volume_id})"),
-         _ <- log(brain, "Starting machine…"),
+         _ <- log_persistent(brain, "Volume ready (#{volume_id})"),
+         _ <- log_persistent(brain, "Starting machine…"),
          {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
            adapter.create_machine(
              name,
@@ -176,20 +176,20 @@ defmodule GBrain.Brains do
                tenant_opts ++
                plan_opts.machine
            ),
-         _ <- log(brain, "Machine started (#{machine_external_id})"),
+         _ <- log_persistent(brain, "Machine started (#{machine_external_id})"),
          {:ok, machine} <-
            persist_running_machine(brain, machine, adapter_kind, machine_external_id,
              endpoint: endpoint,
              volume_id: volume_id
            ),
-         _ <- log(brain, "Pairing mothership with agent…"),
+         _ <- log_persistent(brain, "Pairing mothership with agent…"),
          :ok <- GBrain.AgentControl.ensure_paired(brain) do
-      log(brain, "Brain is running")
+      log_persistent(brain, "Brain is running")
       _ = GBrain.Brains.LogStreamer.start(brain)
       {:ok, machine}
     else
       {:error, reason} = err ->
-        log(brain, "Provisioning failed: #{format_reason(reason)}")
+        log_persistent(brain, "Provisioning failed: #{format_reason(reason)}")
 
         _ =
           GBrain.Brains.Lifecycle.mark_degraded(brain,
@@ -257,6 +257,29 @@ defmodule GBrain.Brains do
   @doc "Broadcast a step-log message to the brain's topic."
   def log(%Brain{} = brain, message) when is_binary(message) do
     Phoenix.PubSub.broadcast(@pubsub, topic(brain), {:brain_event, :log, message})
+    :ok
+  end
+
+  @doc """
+  Broadcast a step-log message **and** persist it onto the machine's
+  timeline so it survives a page refresh. Use for milestone events in
+  the provision flow ("Volume ready", "Machine started", …) — anything
+  the operator should still see when re-opening the brain page hours
+  later. High-frequency streaming output (LogStreamer's docker tail,
+  per-line terminal output) keeps using `log/2` so we don't flood the
+  transitions table.
+
+  Falls back to broadcast-only when no machine row exists yet, since
+  Lifecycle.log_event has nothing to attach to. Callers don't need to
+  branch — early provision steps still get broadcast, just not stored
+  until the row lands.
+  """
+  def log_persistent(%Brain{} = brain, message) when is_binary(message) do
+    log(brain, message)
+
+    _ =
+      GBrain.Brains.Lifecycle.log_event(brain, :provision_worker, reason: message)
+
     :ok
   end
 

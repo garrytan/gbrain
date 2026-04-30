@@ -21,7 +21,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   use GBrainWeb, :live_view
 
   alias GBrain.{Brains, RateLimit}
-  alias GBrain.Brains.Brain
+  alias GBrain.Brains.{Brain, Lifecycle}
   alias GBrain.OpenClaw.Message, as: OpenClawMessage
   alias GBrainWeb.Workspace.BrainAccess
   import GBrainWeb.Workspace.BrainSidebar.Components
@@ -66,7 +66,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
          |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
          |> assign(:messages, messages)
          |> assign(:awaiting_reply?, Brains.thinking?(brain))
-         |> assign(:log, [])
+         |> assign(:log, persisted_log(brain))
          |> assign(:compute_health, nil)
          |> assign(:compute_health_at, nil)
          |> maybe_refresh_compute_health()}
@@ -219,6 +219,27 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
       |> Enum.take(@max_log_lines)
 
     assign(socket, :log, log)
+  end
+
+  # Cold-mount seed for the setup-details panel. Live PubSub events
+  # only land while the LV is connected, so a refresh used to wipe the
+  # panel — even though `Brains.log_persistent/2` already writes each
+  # provision-flow milestone to the machine_transitions timeline. We
+  # project those rows back into the same `{at, msg}` shape the
+  # in-memory log uses, so refreshes come up populated and live events
+  # continue to prepend over the seed.
+  defp persisted_log(brain) do
+    brain
+    |> Lifecycle.timeline(limit: @max_log_lines)
+    |> Enum.flat_map(fn t ->
+      case t.reason do
+        reason when is_binary(reason) and reason != "" ->
+          [{t.occurred_at, reason}]
+
+        _ ->
+          []
+      end
+    end)
   end
 
   defp ensure_user_loaded(

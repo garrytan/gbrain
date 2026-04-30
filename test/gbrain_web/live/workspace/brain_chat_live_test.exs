@@ -448,4 +448,43 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       assert conn.status == 404
     end
   end
+
+  describe "setup details persistence" do
+    test "seeds the setup-details panel from the persisted timeline on cold mount",
+         %{conn: conn} do
+      # The chat LV used to start with @log = [] and only fill it from
+      # PubSub, so a refresh hid every provision-flow event the user
+      # had just seen mid-boot. Persistence + cold-mount seeding fix
+      # that — `Brains.log_persistent/2` writes to the transitions
+      # timeline, and the LV reads the timeline back on mount.
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+
+      # Mid-provision shape: the brain isn't ready yet (`:silent` /
+      # not-ready pane), so the setup details panel actually renders.
+      # Setting last_agent_at to nil lands in `:unreachable`.
+      _machine =
+        running_machine!(brain,
+          status: :degraded,
+          last_agent_at: nil,
+          last_agent_status: nil
+        )
+
+      :ok = GBrain.Brains.log_persistent(brain, "Creating volume…")
+      :ok = GBrain.Brains.log_persistent(brain, "Volume ready (vol_xyz)")
+
+      # Sanity: the helper actually wrote to the transitions timeline.
+      timeline = GBrain.Brains.Lifecycle.timeline(brain)
+      assert Enum.any?(timeline, &(&1.reason == "Creating volume…"))
+      assert Enum.any?(timeline, &(&1.reason == "Volume ready (vol_xyz)"))
+
+      {:ok, _lv, html} =
+        live(session_as(conn, user), "/workspace/brains/#{brain.id}/chat")
+
+      assert html =~ "Setup details"
+      assert html =~ "Creating volume"
+      assert html =~ "Volume ready (vol_xyz)"
+    end
+  end
 end
