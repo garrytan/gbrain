@@ -15,13 +15,18 @@ defmodule GBrainWeb.Layouts do
   def dev_routes?, do: @dev_routes?
 
   @doc """
-  Tab-title prefix used by `root.html.heex`. `"[DEV] "` in dev,
-  empty in every other build. Concatenated onto the LiveView's
+  Tab-title prefix used by `root.html.heex`. `"🚧 "` in dev, empty
+  in every other build. Concatenated onto the LiveView's
   `page_title` assign so set-titles still get the prefix
   (`live_title`'s `prefix:` attribute is dropped when `page_title`
   is nil, which is why we don't use it).
+
+  Construction emoji is universally readable as "this is unfinished
+  / not the real thing" across browsers + screen readers, scans
+  faster than `[DEV]` in a tab list, and pairs visually with the
+  amber-dot favicon.
   """
-  def title_prefix, do: if(@dev_routes?, do: "[DEV] ", else: "")
+  def title_prefix, do: if(@dev_routes?, do: "🚧 ", else: "")
 
   # Embed all files in layouts/* within this module.
   # The default root.html.heex file contains the HTML

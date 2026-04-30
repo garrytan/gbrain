@@ -20,7 +20,7 @@ defmodule GBrainWeb.Workspace.Layout do
 
   def header(assigns) do
     ~H"""
-    <header class="max-w-3xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
+    <header class="max-w-5xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
       <.link
         navigate={~p"/"}
         class="display text-2xl tracking-tight opacity-70 hover:opacity-100"
@@ -80,7 +80,7 @@ defmodule GBrainWeb.Workspace.Layout do
       hidden
       class="md:hidden fixed inset-0 z-50 bg-base-100 overflow-y-auto"
     >
-      <header class="max-w-3xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
+      <header class="max-w-5xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
         <.link
           navigate={~p"/"}
           class="display text-2xl tracking-tight opacity-70 hover:opacity-100"
@@ -99,7 +99,7 @@ defmodule GBrainWeb.Workspace.Layout do
 
       <nav
         aria-label="Primary"
-        class="max-w-3xl mx-auto w-full px-6 pt-16 pb-16 flex flex-col gap-8"
+        class="max-w-5xl mx-auto w-full px-6 pt-16 pb-16 flex flex-col gap-8"
       >
         <.link
           :if={@current_org}

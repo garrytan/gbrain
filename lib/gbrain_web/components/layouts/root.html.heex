@@ -17,7 +17,7 @@
       />
     <% end %>
     <.live_title
-      default={if(GBrainWeb.Layouts.dev_routes?(), do: "[DEV] gbrain", else: "gbrain")}
+      default={if(GBrainWeb.Layouts.dev_routes?(), do: "🚧 gbrain", else: "gbrain")}
       suffix=" — a brain that remembers for you"
     >
       {if(assigns[:page_title], do: GBrainWeb.Layouts.title_prefix() <> assigns[:page_title])}
