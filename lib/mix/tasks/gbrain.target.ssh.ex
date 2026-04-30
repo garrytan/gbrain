@@ -27,13 +27,13 @@ defmodule Mix.Tasks.Gbrain.Target.Ssh do
 
   @impl Mix.Task
   def run(args) do
-    {opts, rest} = OptionParser.parse!(args, strict: [allow_prod: :boolean])
+    {opts, rest} = OptionParser.parse!(args, strict: [allow_write: :boolean])
     {target_args, command_args} = split_at_dashdash(rest)
     target = GBrain.Targets.CLI.resolve_target!(target_args)
 
     GBrain.Targets.CLI.assert_writable!(target,
       op: "mix gbrain.target.ssh (interactive shell)",
-      allow_prod: opts[:allow_prod]
+      allow_write: opts[:allow_write]
     )
 
     app = GBrain.Targets.CLI.mothership_app_name!(target)

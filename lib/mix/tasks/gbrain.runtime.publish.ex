@@ -25,7 +25,7 @@ defmodule Mix.Tasks.Gbrain.Runtime.Publish do
 
   @shortdoc "Build + push runtime image(s) to registry.fly.io"
 
-  @switches [tag: :keep, token: :string, allow_prod: :boolean]
+  @switches [tag: :keep, token: :string, allow_write: :boolean]
 
   @impl Mix.Task
   def run(args) do
@@ -41,7 +41,7 @@ defmodule Mix.Tasks.Gbrain.Runtime.Publish do
     # production-write override as targets.deploy.
     GBrain.Targets.CLI.assert_writable!("production",
       op: "mix gbrain.runtime.publish (registry push reaches production)",
-      allow_prod: opts[:allow_prod]
+      allow_write: opts[:allow_write]
     )
 
     if System.find_executable("docker") == nil do

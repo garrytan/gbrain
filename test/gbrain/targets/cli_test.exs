@@ -38,13 +38,13 @@ defmodule GBrain.Targets.CLITest do
 
   describe "assert_writable!/2" do
     test "staging is always writable" do
-      with_env("GBRAIN_PROD_WRITE", nil, fn ->
+      with_env("GBRAIN_ALLOW_WRITE", nil, fn ->
         assert :ok = CLI.assert_writable!("staging", op: "test")
       end)
     end
 
-    test "production refuses by default and the message names the op" do
-      with_env("GBRAIN_PROD_WRITE", nil, fn ->
+    test "production refuses by default and the message names the op + target" do
+      with_env("GBRAIN_ALLOW_WRITE", nil, fn ->
         err =
           assert_raise Mix.Error, fn ->
             CLI.assert_writable!("production", op: "mix targets.deploy")
@@ -52,41 +52,52 @@ defmodule GBrain.Targets.CLITest do
 
         assert err.message =~ "production"
         assert err.message =~ "mix targets.deploy"
-        assert err.message =~ "--allow-prod"
-        assert err.message =~ "GBRAIN_PROD_WRITE"
+        assert err.message =~ "--allow-write"
+        assert err.message =~ "GBRAIN_ALLOW_WRITE"
       end)
     end
 
-    test "production allowed when --allow-prod opt passed" do
-      with_env("GBRAIN_PROD_WRITE", nil, fn ->
-        assert :ok = CLI.assert_writable!("production", op: "test", allow_prod: true)
+    test "any non-staging target refuses by default (forward-compat for canary/eu-prod/etc)" do
+      with_env("GBRAIN_ALLOW_WRITE", nil, fn ->
+        err =
+          assert_raise Mix.Error, fn ->
+            CLI.assert_writable!("canary", op: "test")
+          end
+
+        assert err.message =~ "canary"
       end)
     end
 
-    test "production allowed when GBRAIN_PROD_WRITE=1" do
-      with_env("GBRAIN_PROD_WRITE", "1", fn ->
+    test "non-staging allowed when --allow-write opt passed" do
+      with_env("GBRAIN_ALLOW_WRITE", nil, fn ->
+        assert :ok = CLI.assert_writable!("production", op: "test", allow_write: true)
+      end)
+    end
+
+    test "non-staging allowed when GBRAIN_ALLOW_WRITE=1" do
+      with_env("GBRAIN_ALLOW_WRITE", "1", fn ->
         assert :ok = CLI.assert_writable!("production", op: "test")
       end)
     end
 
-    test "GBRAIN_PROD_WRITE accepts true / yes too (forgiving casing)" do
-      with_env("GBRAIN_PROD_WRITE", "true", fn ->
+    test "GBRAIN_ALLOW_WRITE accepts true / yes too (forgiving casing)" do
+      with_env("GBRAIN_ALLOW_WRITE", "true", fn ->
         assert :ok = CLI.assert_writable!("production", op: "test")
       end)
 
-      with_env("GBRAIN_PROD_WRITE", "yes", fn ->
+      with_env("GBRAIN_ALLOW_WRITE", "yes", fn ->
         assert :ok = CLI.assert_writable!("production", op: "test")
       end)
     end
 
-    test "GBRAIN_PROD_WRITE=0 / arbitrary value still refuses (only the allowlisted strings open the gate)" do
-      with_env("GBRAIN_PROD_WRITE", "0", fn ->
+    test "GBRAIN_ALLOW_WRITE=0 / arbitrary value still refuses (only the allowlisted strings open the gate)" do
+      with_env("GBRAIN_ALLOW_WRITE", "0", fn ->
         assert_raise Mix.Error, fn ->
           CLI.assert_writable!("production", op: "test")
         end
       end)
 
-      with_env("GBRAIN_PROD_WRITE", "lol", fn ->
+      with_env("GBRAIN_ALLOW_WRITE", "lol", fn ->
         assert_raise Mix.Error, fn ->
           CLI.assert_writable!("production", op: "test")
         end
