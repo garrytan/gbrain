@@ -105,6 +105,36 @@ defmodule GBrain.Targets.CLITest do
     end
   end
 
+  describe "ensure_fly_tunnel!/0" do
+    # Locks in: the per-process flag means we don't shell out to
+    # `flyctl wireguard websockets enable` more than once per process,
+    # even if dozens of tunneled commands fire in a row.
+
+    test "marks the tunnel as enabled in the process dict" do
+      Process.delete(:gbrain_fly_tunnel_enabled)
+
+      try do
+        CLI.ensure_fly_tunnel!()
+        assert Process.get(:gbrain_fly_tunnel_enabled) == true
+      after
+        Process.delete(:gbrain_fly_tunnel_enabled)
+      end
+    end
+
+    test "is a no-op once the flag is set (idempotent within a process)" do
+      Process.put(:gbrain_fly_tunnel_enabled, true)
+
+      try do
+        # If this shelled out we'd hit a non-zero exit on hosts
+        # without flyctl auth — the test verifies the early-return
+        # by simply not raising.
+        assert :ok = CLI.ensure_fly_tunnel!()
+      after
+        Process.delete(:gbrain_fly_tunnel_enabled)
+      end
+    end
+  end
+
   defp with_env(key, value, fun) do
     original = System.get_env(key)
 

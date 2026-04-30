@@ -52,7 +52,7 @@ defmodule Mix.Tasks.Gbrain.Target.Ssh do
         IO.ANSI.reset()
     )
 
-    GBrain.Targets.CLI.flyctl!(flyctl_args)
+    GBrain.Targets.CLI.flyctl!(flyctl_args, tunnel: true)
   end
 
   defp split_at_dashdash(args) do

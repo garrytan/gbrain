@@ -314,19 +314,13 @@ defmodule GBrain.Targets.CLI do
       Mix.raise("Missing #{fly_toml_path} — can't deploy target=#{target}.")
     end
 
-    unless System.find_executable("flyctl") || System.find_executable("fly") do
-      Mix.raise("""
-      flyctl is not on PATH. Install it from https://fly.io/docs/flyctl/install/
-      and re-run.
-      """)
-    end
+    fly = flyctl_path!()
+    ensure_fly_token!()
 
     Mix.shell().info("""
     Deploying target=#{target} via flyctl…
       config: #{fly_toml_path}
     """)
-
-    fly = System.find_executable("flyctl") || System.find_executable("fly")
 
     # Mix.shell().cmd streams stdout/stderr live so the user sees the
     # build + rolling restart as it happens, not in one dump at the end.
@@ -466,10 +460,17 @@ defmodule GBrain.Targets.CLI do
   @doc """
   Stream a `flyctl` invocation to the terminal. Returns the exit
   status (raises on non-zero by default).
+
+  Pass `tunnel: true` for commands that ride flyctl's WireGuard agent
+  (anything that talks over the private 6PN — `ssh`, `proxy`, `redis`
+  consoles, …). On first invocation per machine the tunnel is cold;
+  this preflight enables WS-fallback on the agent so the call works
+  without a manual `flyctl wireguard websockets enable`.
   """
   @spec flyctl!([String.t()], keyword()) :: :ok
   def flyctl!(args, opts \\ []) when is_list(args) do
     ensure_fly_token!()
+    if Keyword.get(opts, :tunnel, false), do: ensure_fly_tunnel!()
     fly = flyctl_path!()
 
     cmd = Enum.join([shell_escape(fly) | Enum.map(args, &shell_escape/1)], " ")
@@ -484,6 +485,32 @@ defmodule GBrain.Targets.CLI do
 
       true ->
         :ok
+    end
+  end
+
+  @doc """
+  Make sure flyctl's WireGuard agent will accept WebSocket tunnels.
+
+  Why we need this: flyctl `ssh console`, `proxy`, etc. dial 6PN
+  through a local agent that speaks WireGuard; on networks where raw
+  UDP is blocked (many corp/cafe wifis) the agent silently fails
+  with "tunnel unavailable" until you enable the WS fallback. Once
+  enabled it sticks across reboots, so this is idempotent — but
+  agents and fresh machines hit the cold-start version every time.
+
+  Idempotent. Errors are swallowed: if `flyctl wireguard websockets
+  enable` itself fails (e.g. flyctl isn't logged in), the next
+  flyctl call surfaces the real reason.
+  """
+  @spec ensure_fly_tunnel!() :: :ok
+  def ensure_fly_tunnel! do
+    if Process.get(:gbrain_fly_tunnel_enabled, false) do
+      :ok
+    else
+      fly = flyctl_path!()
+      _ = System.cmd(fly, ["wireguard", "websockets", "enable"], stderr_to_stdout: true)
+      Process.put(:gbrain_fly_tunnel_enabled, true)
+      :ok
     end
   end
 

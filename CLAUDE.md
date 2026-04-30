@@ -228,6 +228,78 @@ end
 
 This matters because rollback is the escape hatch when a deploy goes wrong. A migration that *silently* can't be reversed (broken `down/0`, forgotten `down/0`) hides that failure mode until you're at 3am trying to undo a bad deploy. Better to fail the build and surface it before merge.
 
+## Operating remote targets (Fly/Docker)
+
+When an agent (or a human) reaches across the network to a deployed
+target — staging, production, future canaries — three rules apply.
+They're enforced by the tooling, not policy: bypassing them is an
+extra step, not the default.
+
+### 1. Targets are read-only by default. Only `staging` is writable.
+
+Every `mix targets.*` and `mix gbrain.target.*` / `mix gbrain.brain.ssh`
+command that mutates remote state routes through
+`GBrain.Targets.CLI.assert_writable!/2`. The rule:
+
+- `target == "staging"` → always allowed.
+- Any other target (`production`, future `canary`, `eu-prod`, …) →
+  refused unless the caller explicitly opts in via `--allow-write`
+  on the command line, OR `GBRAIN_ALLOW_WRITE=1` in the env.
+
+The override leaves a trace in command history; that's the point.
+You read prod by default; you only write to it when you wrote
+"yes I mean to do that" once.
+
+Agents: assume staging when the goal is to "fix something" or
+"check something." If the only fix lives on production, ask the
+human before passing `--allow-write`. Don't wire the flag into
+your default invocation.
+
+### 2. Use the mix tasks. They handle Fly auth + WireGuard.
+
+Don't reach for raw `flyctl` from a script or a tool. The mix
+tasks (`mix targets.*`, `mix gbrain.target.ssh`,
+`mix gbrain.brain.ssh`, `mix gbrain.runtime.publish`) wrap flyctl
+through `GBrain.Targets.CLI.flyctl!/2`, which:
+
+- Loads `FLY_ACCESS_TOKEN` from `.env` or the env transparently
+  (`ensure_fly_token!/0`) — no `source .env` needed.
+- Enables the WireGuard WebSocket fallback once per process for
+  any tunnel-routed command (`ensure_fly_tunnel!/0`) so SSH/proxy
+  work on networks where raw UDP is blocked. Idempotent.
+
+Reaching for raw `flyctl` from the shell will trip on both: agents
+are likely to forget the env-var dance and hit "tunnel unavailable"
+on a fresh machine. The mix tasks have already paid those costs.
+
+When you add a new target-touching task, route through `flyctl!/2`
+with `tunnel: true` if it speaks to 6PN.
+
+### 3. Compute layer ≠ agent-protocol layer. Use the contexts.
+
+A brain is two orthogonal axes (also enforced by `:boundary`, see
+"Architecture boundaries" below):
+
+- **Compute** — Docker locally, Fly Machine on staging/prod. Hidden
+  behind `GBrain.Brains` + `GBrain.Infra.MachineAdapter`.
+- **Agent protocol** — OpenClaw today, Hermes tomorrow. Hidden
+  behind `GBrain.OpenClaw` / future `GBrain.Hermes`, dispatched
+  through `GBrain.AgentControl.client_for/1`.
+
+Tools that touch a brain go through `Brains.*` context functions
+(`Brains.exec/2`, `Brains.list_skills/1`, `Brains.chat/2`). Don't
+shell out to `docker exec` or `flyctl ssh -C 'openclaw …'` from a
+new mix task — the existing `Brains` API already routes the call
+to the right adapter, threads tenant safety opts, and logs to the
+activity bus. If the function you need doesn't exist on `Brains`,
+add it; don't bypass.
+
+The `:boundary` rule that backs this: `GBrain.OpenClaw` lists
+`deps: [GBrain]` but **not** `GBrain.Infra`, so any direct call
+from the protocol layer into a compute adapter fails
+`mix compile --warnings-as-errors`. Same rule will apply to
+`GBrain.Hermes` when it lands.
+
 ## Web layer: three sections
 
 The web side of the app is split into three named sections, reflected in routes, file paths, and module names. Adding a new feature? Decide which section it belongs in first.
