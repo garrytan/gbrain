@@ -64,38 +64,6 @@ defmodule GBrain.OpenClaw do
   @default_thinking "minimal"
   @default_timeout_seconds 120
 
-  # ── Transport ping (no LLM) ─────────────────────────────────────
-
-  @doc """
-  Single transport-only round-trip to the brain's openclaw gateway.
-  No LLM, no agent loop, no tool registration — just
-  `OpenclawGateway.call` with the JSONRPC `"health"` method. Returns
-  the round-trip latency in microseconds.
-
-  Used by `mix gbrain.brain.ping` and any health-check that wants to
-  isolate transport from agent overhead. If this is fast and a chat
-  call is slow, the cost is on the agent side (system prompt, tool
-  registration, model latency), not the network.
-  """
-  @spec ping(Brain.t()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def ping(%Brain{} = brain) do
-    with {:ok, %{endpoint_url: url}} <- Brains.endpoint(brain),
-         {:ok, token} <- Brains.auth_token(brain),
-         :ok <- GBrain.AgentControl.ensure_paired(brain, timeout_ms: 10_000) do
-      t0 = System.monotonic_time(:microsecond)
-
-      case GBrain.AgentControl.client_for(brain).call(url, token, "health", %{},
-             scopes: ["operator.read", "operator.write"]
-           ) do
-        {:ok, _} ->
-          {:ok, System.monotonic_time(:microsecond) - t0}
-
-        {:error, reason} ->
-          {:error, reason}
-      end
-    end
-  end
-
   # ── Chat ────────────────────────────────────────────────────────
 
   @doc """
