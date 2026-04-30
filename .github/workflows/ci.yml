@@ -238,6 +238,7 @@ jobs:
     needs: compile
     continue-on-error: true
     permissions:
+      contents: read
       security-events: write
     steps:
       - uses: actions/checkout@v4
@@ -266,6 +267,7 @@ jobs:
     needs: compile
     continue-on-error: true
     permissions:
+      contents: read
       pull-requests: write
       checks: write
     steps:
@@ -297,6 +299,7 @@ jobs:
     needs: compile
     continue-on-error: true
     permissions:
+      contents: read
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
@@ -349,6 +352,7 @@ jobs:
     needs: compile
     continue-on-error: true
     permissions:
+      contents: read
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
