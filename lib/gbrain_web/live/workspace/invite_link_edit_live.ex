@@ -253,6 +253,8 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLive do
       />
 
       <main class="flex-1 max-w-2xl mx-auto w-full px-6 pt-12 pb-16">
+        <GBrainWeb.Layouts.flash_group flash={@flash} />
+
         <p class="text-xs tracking-[0.2em] uppercase opacity-60">
           <.link
             navigate={~p"/workspace/orgs/#{@org.id}/members"}
