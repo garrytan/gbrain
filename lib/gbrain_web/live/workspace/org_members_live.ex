@@ -69,28 +69,11 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
   end
 
   # ── Invite link events ─────────────────────────────────────────
+  # Creation lives in InviteLinkNewLive (the wizard at
+  # /workspace/orgs/:org_id/members/invite). This LV only toggles
+  # disable/re-enable on existing links.
 
   @impl true
-  def handle_event("create-invite-link", params, socket) do
-    %{org: org, user: user} = socket.assigns
-    label = params["label"] |> to_string() |> String.trim()
-    attrs = if label == "", do: %{}, else: %{"label" => label}
-
-    case Orgs.create_invite_link(org, user, attrs) do
-      {:ok, _link} ->
-        {:noreply,
-         socket
-         |> assign_state(org, user)
-         |> put_flash(:info, "Created a new invite link.")}
-
-      {:error, :unauthorized} ->
-        {:noreply, put_flash(socket, :error, "Admins only.")}
-
-      {:error, _changeset} ->
-        {:noreply, put_flash(socket, :error, "Couldn't create that link.")}
-    end
-  end
-
   def handle_event("disable-invite-link", %{"id" => id}, socket) do
     %{org: org, user: user} = socket.assigns
 
@@ -159,42 +142,6 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
       end
     else
       _ -> {:noreply, put_flash(socket, :error, "Request not found.")}
-    end
-  end
-
-  def handle_event("set-auto-approve-domain", %{"id" => id} = params, socket) do
-    %{org: org, user: user} = socket.assigns
-    domain = params["auto_approve_domain"] || ""
-
-    with {:ok, link_id} <- parse_id(id),
-         %{org_id: oid} = link when oid == org.id <- Orgs.get_invite_link(link_id) do
-      case Orgs.set_invite_link_auto_approve_domain(link, user, domain) do
-        {:ok, _updated} ->
-          {:noreply,
-           socket
-           |> assign_state(org, user)
-           |> put_flash(
-             :info,
-             if(domain == "" or is_nil(domain),
-               do: "Auto-approve turned off for that link.",
-               else:
-                 "Visitors with @#{String.downcase(String.trim(domain))} emails are now auto-approved."
-             )
-           )}
-
-        {:error, :unauthorized} ->
-          {:noreply, put_flash(socket, :error, "Admins only.")}
-
-        {:error, %Ecto.Changeset{} = cs} ->
-          msg =
-            cs.errors
-            |> Keyword.get(:auto_approve_domain, {"is invalid", []})
-            |> elem(0)
-
-          {:noreply, put_flash(socket, :error, "Couldn't save: #{msg}")}
-      end
-    else
-      _ -> {:noreply, put_flash(socket, :error, "Link not found.")}
     end
   end
 
@@ -333,173 +280,116 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
         </section>
 
         <%!--
-          Invite-link management (admin-only). Empty state nudges a
-          first link; populated state lists them with toggle controls
-          and an inline "add another" affordance.
+          Invite-link management (admin-only). Single CTA at the top
+          drops the user into the new-link wizard, which is where
+          approval rules and labels are configured. The list below is
+          a flat audit view of existing links — copy URL, disable /
+          re-enable. New settings = new link.
         --%>
         <section :if={@is_admin} class="mt-12">
-          <p class="display text-lg">Invite links</p>
-          <p class="mt-1 text-sm text-base-content/60 max-w-prose">
-            Each link can auto-approve visitors whose email matches a
-            specific domain. Without a domain set, every visitor lands as
-            a pending request that you approve above.
+          <div class="flex items-baseline justify-between gap-4">
+            <p class="display text-lg">Invite links</p>
+            <.link
+              navigate={~p"/workspace/orgs/#{@org.id}/members/invite"}
+              class="btn btn-primary rounded-full px-5"
+            >
+              New invite link
+            </.link>
+          </div>
+
+          <p :if={@invite_links == []} class="mt-4 text-sm text-base-content/60">
+            No invite links yet. Click "New invite link" to walk through setup.
           </p>
 
-          <div
-            :if={@invite_links == []}
-            class="mt-4 rounded-2xl border border-base-content/10 p-8"
+          <ul
+            :if={@invite_links != []}
+            class="mt-4 divide-y divide-base-content/5 border-y border-base-content/5"
           >
-            <p class="display text-2xl">Create your first invite link</p>
-            <p class="mt-3 text-sm text-base-content/65 max-w-prose">
-              Share the link with anyone you want in this workspace. They sign
-              in with Google and ask to join — you approve from this page. Each
-              link is good for 30 days, and you can disable it any time.
-            </p>
-
-            <form phx-submit="create-invite-link" class="mt-6 flex items-stretch gap-2">
-              <input
-                type="text"
-                name="label"
-                placeholder="Label (e.g. Garry's team)"
-                maxlength="80"
-                class="flex-1 px-3 py-2 rounded-md bg-base-200/60 border border-base-content/10 text-sm placeholder:text-base-content/40"
-              />
-              <button type="submit" class="btn btn-primary rounded-full px-5">
-                Create link
-              </button>
-            </form>
-          </div>
-
-          <div :if={@invite_links != []} class="mt-4">
-            <ul class="divide-y divide-base-content/5 border-y border-base-content/5">
-              <li
-                :for={link <- @invite_links}
-                class={[
-                  "py-4",
-                  if(link_active?(link), do: "", else: "opacity-60")
-                ]}
-              >
-                <div class="flex items-baseline gap-3">
-                  <p class="display flex-1 truncate">
-                    {link.label || "Untitled link"}
-                  </p>
-
-                  <button
-                    :if={link_active?(link)}
-                    type="button"
-                    phx-click="disable-invite-link"
-                    phx-value-id={link.id}
-                    title="Click to disable this link"
-                    class="group inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-success/80 hover:text-base-content/55 transition-colors"
-                  >
-                    <span class="w-1.5 h-1.5 rounded-full bg-success/80 group-hover:bg-base-content/40 transition-colors">
-                    </span>
-                    <span>Active</span>
-                  </button>
-                  <button
-                    :if={not link_active?(link) and link.disabled_at}
-                    type="button"
-                    phx-click="enable-invite-link"
-                    phx-value-id={link.id}
-                    title="Click to re-enable this link"
-                    class="group inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-base-content/55 hover:text-success transition-colors"
-                  >
-                    <span class="w-1.5 h-1.5 rounded-full bg-base-content/40 group-hover:bg-success transition-colors">
-                    </span>
-                    <span>Disabled</span>
-                  </button>
-                  <span
-                    :if={not link_active?(link) and is_nil(link.disabled_at)}
-                    class="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-base-content/55"
-                  >
-                    <span class="w-1.5 h-1.5 rounded-full bg-base-content/40"></span>
-                    <span>Expired</span>
-                  </span>
-                </div>
-
-                <div class="mt-2 flex items-stretch gap-2">
-                  <input
-                    type="text"
-                    value={link_url(link)}
-                    readonly
-                    onfocus="this.select()"
-                    class="flex-1 px-3 py-1.5 rounded-md bg-base-200/60 border border-base-content/10 font-mono text-xs text-base-content/80"
-                  />
-                  <button
-                    type="button"
-                    onclick="const i=this.previousElementSibling;navigator.clipboard.writeText(i.value);const t=this;const o=t.textContent;t.textContent='Copied';setTimeout(()=>{t.textContent=o},1500)"
-                    class="text-xs text-base-content/70 hover:text-base-content border border-base-content/15 hover:border-base-content/40 rounded-md px-3 transition-colors"
-                  >
-                    Copy
-                  </button>
-                </div>
-
-                <%!--
-                  Per-link auto-approve domain. Empty input clears it
-                  (request-and-approve flow). A valid domain auto-approves
-                  matching emails on join.
-                --%>
-                <form
-                  phx-submit="set-auto-approve-domain"
-                  phx-value-id={link.id}
-                  class="mt-2 flex items-stretch gap-2"
-                >
-                  <div class="flex-1 flex items-center gap-1 px-3 py-1.5 rounded-md bg-base-200/60 border border-base-content/10 focus-within:border-base-content/40">
-                    <span class="text-xs text-base-content/55 select-none">
-                      Auto-approve&nbsp;@
-                    </span>
-                    <input
-                      type="text"
-                      name="auto_approve_domain"
-                      value={link.auto_approve_domain || ""}
-                      placeholder="acme.com"
-                      autocomplete="off"
-                      autocapitalize="off"
-                      spellcheck="false"
-                      class="flex-1 bg-transparent border-0 p-0 text-xs text-base-content/85 placeholder:text-base-content/40 focus:outline-none focus:ring-0"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    class="text-xs text-base-content/70 hover:text-base-content border border-base-content/15 hover:border-base-content/40 rounded-md px-3 transition-colors"
-                  >
-                    Save
-                  </button>
-                </form>
-
-                <p class="mt-2 text-[11px] text-base-content/45">
-                  Created {Calendar.strftime(link.inserted_at, "%b %-d, %Y")}
-                  <%= if link.expires_at do %>
-                    · expires {Calendar.strftime(link.expires_at, "%b %-d, %Y")}
-                  <% end %>
-                  <%= if link.disabled_at do %>
-                    · last disabled {Calendar.strftime(link.disabled_at, "%b %-d, %Y")}
-                  <% end %>
-                </p>
-              </li>
-            </ul>
-
-            <form
-              phx-submit="create-invite-link"
-              class="mt-3 flex items-stretch gap-2 px-3 py-3 rounded-lg border border-dashed border-base-content/15 hover:border-base-content/30 transition-colors"
+            <li
+              :for={link <- @invite_links}
+              class={[
+                "py-4",
+                if(link_active?(link), do: "", else: "opacity-60")
+              ]}
             >
-              <input
-                type="text"
-                name="label"
-                placeholder="Add another link — label (optional)"
-                maxlength="80"
-                class="flex-1 px-3 py-2 rounded-md bg-base-200/60 border border-base-content/10 text-sm placeholder:text-base-content/40"
-              />
-              <button type="submit" class="btn btn-primary btn-sm rounded-full px-4">
-                Create link
-              </button>
-            </form>
+              <div class="flex items-baseline gap-3">
+                <p class="display flex-1 truncate">
+                  {link.label || "Untitled link"}
+                </p>
 
-            <p class="mt-3 text-xs text-base-content/45">
-              Each link is good for 30 days. Disable a link to stop new
-              requests through it; the link's row stays for audit.
-            </p>
-          </div>
+                <button
+                  :if={link_active?(link)}
+                  type="button"
+                  phx-click="disable-invite-link"
+                  phx-value-id={link.id}
+                  title="Click to disable this link"
+                  class="group inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-success/80 hover:text-base-content/55 transition-colors"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full bg-success/80 group-hover:bg-base-content/40 transition-colors">
+                  </span>
+                  <span>Active</span>
+                </button>
+                <button
+                  :if={not link_active?(link) and link.disabled_at}
+                  type="button"
+                  phx-click="enable-invite-link"
+                  phx-value-id={link.id}
+                  title="Click to re-enable this link"
+                  class="group inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-base-content/55 hover:text-success transition-colors"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full bg-base-content/40 group-hover:bg-success transition-colors">
+                  </span>
+                  <span>Disabled</span>
+                </button>
+                <span
+                  :if={not link_active?(link) and is_nil(link.disabled_at)}
+                  class="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-base-content/55"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full bg-base-content/40"></span>
+                  <span>Expired</span>
+                </span>
+              </div>
+
+              <div class="mt-2 flex items-stretch gap-2">
+                <input
+                  type="text"
+                  value={link_url(link)}
+                  readonly
+                  onfocus="this.select()"
+                  class="flex-1 px-3 py-1.5 rounded-md bg-base-200/60 border border-base-content/10 font-mono text-xs text-base-content/80"
+                />
+                <button
+                  type="button"
+                  onclick="const i=this.previousElementSibling;navigator.clipboard.writeText(i.value);const t=this;const o=t.textContent;t.textContent='Copied';setTimeout(()=>{t.textContent=o},1500)"
+                  class="text-xs text-base-content/70 hover:text-base-content border border-base-content/15 hover:border-base-content/40 rounded-md px-3 transition-colors"
+                >
+                  Copy
+                </button>
+              </div>
+
+              <p class="mt-2 text-[11px] text-base-content/45">
+                <span :if={link.auto_approve_domain}>
+                  Auto-approves @{link.auto_approve_domain} ·
+                </span>
+                <span :if={is_nil(link.auto_approve_domain)}>
+                  Each request needs admin approval ·
+                </span>
+                Created {Calendar.strftime(link.inserted_at, "%b %-d, %Y")}
+                <%= if link.expires_at do %>
+                  · expires {Calendar.strftime(link.expires_at, "%b %-d, %Y")}
+                <% end %>
+                <%= if link.disabled_at do %>
+                  · last disabled {Calendar.strftime(link.disabled_at, "%b %-d, %Y")}
+                <% end %>
+              </p>
+            </li>
+          </ul>
+
+          <p :if={@invite_links != []} class="mt-4 text-xs text-base-content/45">
+            Each link is good for 30 days. Disable a link to stop new
+            requests through it; the row stays for audit. To change
+            approval settings, create a new link and disable the old one.
+          </p>
         </section>
       </main>
     </div>

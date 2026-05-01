@@ -97,46 +97,34 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
   end
 
   describe "invite links — admin" do
-    test "empty state shows the big create panel when there are no links", %{conn: conn} do
+    test "empty state nudges toward the wizard", %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin)
 
       {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
 
-      assert html =~ "Create your first invite link"
-      assert html =~ "Create link"
+      assert html =~ "No invite links yet"
+      assert html =~ ~s|href="/workspace/orgs/#{org.id}/members/invite"|
     end
 
-    test "submitting the create form adds a link with a sharable URL", %{conn: conn} do
+    test "lists every link with its URL + auto-approve summary", %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin)
 
-      {:ok, view, _html} =
-        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+      {:ok, first} =
+        Orgs.create_invite_link(org, admin, %{
+          "label" => "first",
+          "auto_approve_domain" => "acme.com"
+        })
 
-      html =
-        view
-        |> form("form[phx-submit=create-invite-link]", %{"label" => "Garry's team"})
-        |> render_submit()
-
-      assert html =~ "/workspace/join/"
-      assert html =~ "Garry&#39;s team"
-      assert [link] = Orgs.list_invite_links(org)
-      assert link.label == "Garry's team"
-    end
-
-    test "the page lists multiple links", %{conn: conn} do
-      admin = user_fixture()
-      org = org_fixture(creator: admin)
-      {:ok, first} = Orgs.create_invite_link(org, admin, %{"label" => "first"})
       {:ok, second} = Orgs.create_invite_link(org, admin, %{"label" => "second"})
 
       {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
 
       assert html =~ first.token
       assert html =~ second.token
-      assert html =~ "first"
-      assert html =~ "second"
+      assert html =~ "Auto-approves @acme.com"
+      assert html =~ "Each request needs admin approval"
     end
 
     test "admin can disable a link; the row stays for audit", %{conn: conn} do
@@ -156,54 +144,6 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
       reloaded = Orgs.get_invite_link(link.id)
       assert reloaded.disabled_at
       assert reloaded.disabled_by_user_id == admin.id
-    end
-
-    test "admin can set a link's auto-approve domain via the form", %{conn: conn} do
-      admin = user_fixture()
-      org = org_fixture(creator: admin)
-      {:ok, link} = Orgs.create_invite_link(org, admin, %{"label" => "marketing"})
-
-      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
-
-      view
-      |> element(~s|form[phx-submit=set-auto-approve-domain][phx-value-id="#{link.id}"]|)
-      |> render_submit(%{"auto_approve_domain" => "Acme.com"})
-
-      assert Orgs.get_invite_link(link.id).auto_approve_domain == "acme.com"
-    end
-
-    test "admin can clear a link's auto-approve domain by submitting blank", %{conn: conn} do
-      admin = user_fixture()
-      org = org_fixture(creator: admin)
-
-      {:ok, link} =
-        Orgs.create_invite_link(org, admin, %{"auto_approve_domain" => "acme.com"})
-
-      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
-
-      view
-      |> element(~s|form[phx-submit=set-auto-approve-domain][phx-value-id="#{link.id}"]|)
-      |> render_submit(%{"auto_approve_domain" => ""})
-
-      assert is_nil(Orgs.get_invite_link(link.id).auto_approve_domain)
-    end
-
-    test "garbage domain rejects the change without persisting", %{conn: conn} do
-      admin = user_fixture()
-      org = org_fixture(creator: admin)
-      {:ok, link} = Orgs.create_invite_link(org, admin)
-
-      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
-
-      view
-      |> element(~s|form[phx-submit=set-auto-approve-domain][phx-value-id="#{link.id}"]|)
-      |> render_submit(%{"auto_approve_domain" => "not a domain"})
-
-      # The validation message lives on the changeset; the LV maps it to
-      # a flash. We assert the persistence side here — the DB wasn't
-      # touched — and rely on the orgs_test changeset coverage to lock
-      # in the message contents.
-      assert is_nil(Orgs.get_invite_link(link.id).auto_approve_domain)
     end
 
     test "admin can re-enable a previously disabled link", %{conn: conn} do

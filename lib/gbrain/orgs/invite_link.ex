@@ -59,18 +59,6 @@ defmodule GBrain.Orgs.InviteLink do
     |> foreign_key_constraint(:created_by_user_id)
   end
 
-  @doc """
-  Update editable per-link settings — currently just
-  `auto_approve_domain`. Empty string normalizes to NULL (turns
-  auto-approve off).
-  """
-  def update_changeset(%__MODULE__{} = link, attrs) do
-    link
-    |> cast(attrs, [:auto_approve_domain])
-    |> normalize_domain()
-    |> validate_domain()
-  end
-
   # Empty / whitespace → NULL. Anything else → lowercased + trimmed.
   defp normalize_domain(changeset) do
     case get_change(changeset, :auto_approve_domain) do

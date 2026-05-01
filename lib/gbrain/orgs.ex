@@ -296,6 +296,17 @@ defmodule GBrain.Orgs do
 
   defp email_domain(_), do: nil
 
+  @doc """
+  Returns the user's email domain *if* it's a likely-work address —
+  not on the public-provider allowlist (gmail, outlook, etc.). Returns
+  nil for personal addresses. Used by the invite-link wizard to
+  pre-select an "auto-approve @{domain}" default.
+  """
+  @spec work_email_domain(User.t() | String.t() | nil) :: String.t() | nil
+  def work_email_domain(%User{email: email}), do: email_domain(email)
+  def work_email_domain(email) when is_binary(email), do: email_domain(email)
+  def work_email_domain(_), do: nil
+
   defp derive_org_name(%User{name: name}) when is_binary(name) do
     case String.trim(name) do
       "" -> derive_from_email(name) || "Workspace"
@@ -631,24 +642,6 @@ defmodule GBrain.Orgs do
   end
 
   defp domain_match?(_, _), do: false
-
-  @doc """
-  Admin-gated. Set or clear an invite link's `auto_approve_domain`.
-  Pass an empty string (or nil) to clear (visitors fall back to the
-  request-and-approve flow). Pass a domain like "acme.com" to flip
-  on auto-approval for matching emails.
-  """
-  @spec set_invite_link_auto_approve_domain(InviteLink.t(), User.t(), String.t() | nil) ::
-          {:ok, InviteLink.t()} | {:error, :unauthorized | Ecto.Changeset.t()}
-  def set_invite_link_auto_approve_domain(%InviteLink{} = link, %User{} = admin, domain) do
-    org = Repo.get!(Org, link.org_id)
-
-    with :ok <- ensure_admin(org, admin) do
-      link
-      |> InviteLink.update_changeset(%{"auto_approve_domain" => domain})
-      |> Repo.update()
-    end
-  end
 
   @doc """
   Record a user's request to join an org.
