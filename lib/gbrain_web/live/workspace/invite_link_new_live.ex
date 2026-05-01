@@ -75,7 +75,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLive do
          |> assign(:work_domain, work_domain)
          |> assign(:mode, default_mode)
          |> assign(:other_domain, "")
-         |> assign(:label, "")
+         |> assign(:label, Orgs.default_invite_link_label())
          |> assign(:errors, %{})}
     end
   end
@@ -94,7 +94,13 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLive do
   def handle_event("create", %{"invite" => params}, socket) do
     %{org: org, user: user, work_domain: work_domain} = socket.assigns
     mode = mode_atom(params["mode"], socket.assigns.mode)
-    label = params["label"] |> to_string() |> String.trim()
+
+    label =
+      case params["label"] |> to_string() |> String.trim() do
+        "" -> Orgs.default_invite_link_label()
+        other -> other
+      end
+
     other_domain = params["other_domain"] |> to_string() |> String.trim()
 
     auto_approve_domain =
@@ -105,8 +111,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLive do
       end
 
     attrs =
-      %{}
-      |> maybe_put("label", if(label == "", do: nil, else: label))
+      %{"label" => label}
       |> maybe_put("auto_approve_domain", auto_approve_domain)
 
     case Orgs.create_invite_link(org, user, attrs) do
@@ -245,10 +250,10 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLive do
 
           <div>
             <label for="invite_label" class="block text-sm font-medium">
-              Label <span class="text-base-content/50 font-normal">(optional)</span>
+              Name
             </label>
-            <p class="mt-1 text-xs text-base-content/55 max-w-prose">
-              Just for you — helps tell links apart later. Examples:
+            <p class="mt-1 text-sm text-base-content/65 max-w-prose">
+              Helps you tell links apart later. Examples:
               "Editorial team", "Garry's list contractors".
             </p>
             <input

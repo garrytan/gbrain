@@ -95,15 +95,16 @@ defmodule GBrain.Orgs.InviteLink do
   end
 
   @doc """
-  Edit the human-readable bits of an existing link. Only the label
-  is mutable here — `auto_approve_domain` is append-only by design
-  (changing approval rules = create a new link), and lifecycle
-  fields go through their own changesets (`disable_changeset/3`).
+  Edit an existing link's settings: label, approval-domain rule,
+  and expiry. Lifecycle toggling (disable/re-enable) goes through
+  `disable_changeset/3` instead, since it has its own audit fields.
   """
   def update_changeset(%__MODULE__{} = link, attrs) do
     link
-    |> cast(attrs, [:label])
+    |> cast(attrs, [:label, :auto_approve_domain, :expires_at])
+    |> normalize_domain()
     |> validate_length(:label, max: 80)
+    |> validate_domain()
   end
 
   def disable_changeset(%__MODULE__{} = link, disabled_by_user_id, disabled_at) do

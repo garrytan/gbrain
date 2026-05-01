@@ -22,7 +22,10 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLiveTest do
       org = org_fixture()
 
       assert {:error, {:redirect, %{to: "/workspace"}}} =
-               live(session_as(conn, other), ~p"/workspace/orgs/#{org.id}/members/invite-links/new")
+               live(
+                 session_as(conn, other),
+                 ~p"/workspace/orgs/#{org.id}/members/invite-links/new"
+               )
     end
 
     test "non-admin member is bounced back to the org dashboard", %{conn: conn} do
@@ -32,7 +35,10 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLiveTest do
       {:ok, _} = Orgs.add_member(org, member, :member)
 
       assert {:error, {:redirect, %{to: path}}} =
-               live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}/members/invite-links/new")
+               live(
+                 session_as(conn, member),
+                 ~p"/workspace/orgs/#{org.id}/members/invite-links/new"
+               )
 
       assert path == "/workspace/orgs/#{org.id}/members"
     end
@@ -109,7 +115,8 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLiveTest do
 
       [link] = Orgs.list_invite_links(org)
       assert link.auto_approve_domain == "partner.io"
-      assert is_nil(link.label)
+      # Empty label falls back to the sensible default name.
+      assert link.label == Orgs.default_invite_link_label()
     end
 
     test "manual mode creates a link with no auto-approval", %{conn: conn} do

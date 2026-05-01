@@ -120,7 +120,7 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLiveTest do
       assert Orgs.get_invite_link(link.id).label == "new label"
     end
 
-    test "blank label clears it (becomes nil)", %{conn: conn} do
+    test "blank label falls back to the sensible default", %{conn: conn} do
       %{admin: admin, org: org, link: link} = setup_link(label: "had a label")
 
       {:ok, view, _html} =
@@ -131,7 +131,122 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLiveTest do
 
       view |> form("form", invite: %{label: "  "}) |> render_submit()
 
-      assert is_nil(Orgs.get_invite_link(link.id).label)
+      assert Orgs.get_invite_link(link.id).label == Orgs.default_invite_link_label()
+    end
+  end
+
+  describe "save (approval mode)" do
+    test "switching to manual clears auto_approve_domain", %{conn: conn} do
+      admin = user_fixture(email: "admin@acme.com")
+      org = org_fixture(creator: admin)
+
+      {:ok, link} =
+        Orgs.create_invite_link(org, admin, %{"auto_approve_domain" => "acme.com"})
+
+      {:ok, view, _html} =
+        live(
+          session_as(conn, admin),
+          ~p"/workspace/orgs/#{org.id}/members/invite-links/#{link.id}/edit"
+        )
+
+      view |> form("form", invite: %{mode: "manual"}) |> render_submit()
+
+      assert is_nil(Orgs.get_invite_link(link.id).auto_approve_domain)
+    end
+
+    test "switching to other_domain saves the typed domain", %{conn: conn} do
+      admin = user_fixture(email: "admin@acme.com")
+      org = org_fixture(creator: admin)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+
+      {:ok, view, _html} =
+        live(
+          session_as(conn, admin),
+          ~p"/workspace/orgs/#{org.id}/members/invite-links/#{link.id}/edit"
+        )
+
+      # Flip into other_domain mode so the input renders.
+      view |> form("form", invite: %{mode: "other_domain"}) |> render_change()
+
+      view
+      |> form("form", invite: %{mode: "other_domain", other_domain: "Partner.IO "})
+      |> render_submit()
+
+      assert Orgs.get_invite_link(link.id).auto_approve_domain == "partner.io"
+    end
+
+    test "switching to work_domain uses the admin's email domain", %{conn: conn} do
+      admin = user_fixture(email: "admin@acme.com")
+      org = org_fixture(creator: admin)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+
+      {:ok, view, _html} =
+        live(
+          session_as(conn, admin),
+          ~p"/workspace/orgs/#{org.id}/members/invite-links/#{link.id}/edit"
+        )
+
+      view |> form("form", invite: %{mode: "work_domain"}) |> render_submit()
+
+      assert Orgs.get_invite_link(link.id).auto_approve_domain == "acme.com"
+    end
+
+    test "invalid other_domain surfaces an error and doesn't save", %{conn: conn} do
+      admin = user_fixture(email: "admin@acme.com")
+      org = org_fixture(creator: admin)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+      original = link.auto_approve_domain
+
+      {:ok, view, _html} =
+        live(
+          session_as(conn, admin),
+          ~p"/workspace/orgs/#{org.id}/members/invite-links/#{link.id}/edit"
+        )
+
+      view |> form("form", invite: %{mode: "other_domain"}) |> render_change()
+
+      view
+      |> form("form", invite: %{mode: "other_domain", other_domain: "not a domain"})
+      |> render_submit()
+
+      assert Orgs.get_invite_link(link.id).auto_approve_domain == original
+    end
+  end
+
+  describe "save (expires_on)" do
+    test "updates expires_at to the picked date", %{conn: conn} do
+      %{admin: admin, org: org, link: link} = setup_link()
+
+      {:ok, view, _html} =
+        live(
+          session_as(conn, admin),
+          ~p"/workspace/orgs/#{org.id}/members/invite-links/#{link.id}/edit"
+        )
+
+      view |> form("form", invite: %{expires_on: "2030-06-15"}) |> render_submit()
+
+      reloaded = Orgs.get_invite_link(link.id)
+      assert reloaded.expires_at
+      assert Date.to_iso8601(DateTime.to_date(reloaded.expires_at)) == "2030-06-15"
+    end
+
+    test "garbage date shows an error and leaves expires_at unchanged", %{conn: conn} do
+      %{admin: admin, org: org, link: link} = setup_link()
+      original = link.expires_at
+
+      {:ok, view, _html} =
+        live(
+          session_as(conn, admin),
+          ~p"/workspace/orgs/#{org.id}/members/invite-links/#{link.id}/edit"
+        )
+
+      html =
+        view
+        |> form("form", invite: %{expires_on: "not-a-date"})
+        |> render_submit()
+
+      assert html =~ "must be a date"
+      assert Orgs.get_invite_link(link.id).expires_at == original
     end
   end
 

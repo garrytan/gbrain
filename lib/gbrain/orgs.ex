@@ -21,6 +21,10 @@ defmodule GBrain.Orgs do
   alias GBrain.Accounts.User
 
   @invite_link_ttl_days 365
+  @default_invite_link_label "Team Invitation Link"
+
+  @doc "Suggested label for a new invite link when the admin doesn't pick one."
+  def default_invite_link_label, do: @default_invite_link_label
   @request_ttl_days 30
 
   # ── Orgs ────────────────────────────────────────────────────────
