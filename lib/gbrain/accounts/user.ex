@@ -18,4 +18,15 @@ defmodule GBrain.Accounts.User do
     |> validate_required([:email])
     |> unique_constraint(:email)
   end
+
+  @doc """
+  Changeset for the user editing their own profile. Locked to the
+  fields they're allowed to change about themselves — email and
+  picture come from the OAuth identity, not a self-edit form.
+  """
+  def profile_changeset(user, attrs) do
+    user
+    |> cast(attrs, [:name])
+    |> validate_length(:name, max: 80)
+  end
 end

@@ -42,6 +42,18 @@ defmodule GBrain.Accounts do
   def list_users, do: Repo.all(from u in User, order_by: [asc: u.id])
 
   @doc """
+  Update a user's editable profile fields (currently just :name).
+  The user themselves is the only one who can call this for their
+  own row — call sites pass `socket.assigns[:current_user]` directly.
+  """
+  @spec update_profile(User.t(), map()) :: {:ok, User.t()} | {:error, Ecto.Changeset.t()}
+  def update_profile(%User{} = user, attrs) do
+    user
+    |> User.profile_changeset(attrs)
+    |> Repo.update()
+  end
+
+  @doc """
   Dev-only: find a user by email or create one with that email + a name derived
   from the local-part. Never called in prod — the dev controller gates on
   `:dev_routes` (compile-time) plus `GBrainWeb.DevOnly.ensure!/0` (runtime).

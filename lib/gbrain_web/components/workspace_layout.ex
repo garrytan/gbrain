@@ -13,7 +13,7 @@ defmodule GBrainWeb.Workspace.Layout do
   The standard header for any /workspace page. Logo links to the
   current org's dashboard; "Team" links to the current org's members
   page; "Settings" (admins only) links to the org settings page; user
-  name links to /workspace/account; sign-out is a delete to /session.
+  name links to /workspace/account, where sign-out lives.
 
   Brand-link rule: from any workspace page **except** the org dashboard,
   the brand exits *into* the dashboard (the user's home base inside the
@@ -74,13 +74,6 @@ defmodule GBrainWeb.Workspace.Layout do
           class="opacity-70 hover:opacity-100"
         >
           {@current_user.name || @current_user.email}
-        </.link>
-        <.link
-          href={~p"/session"}
-          method="delete"
-          class="opacity-40 hover:opacity-100"
-        >
-          Sign out
         </.link>
       </div>
 
@@ -167,13 +160,6 @@ defmodule GBrainWeb.Workspace.Layout do
           class="display text-3xl tracking-tight opacity-80 hover:opacity-100"
         >
           {@current_user.name || @current_user.email}
-        </.link>
-        <.link
-          href={~p"/session"}
-          method="delete"
-          class="display text-3xl tracking-tight opacity-50 hover:opacity-100"
-        >
-          Sign out
         </.link>
       </nav>
     </div>

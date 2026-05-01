@@ -32,7 +32,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
 
       assert html =~ "one@example.com"
       assert html =~ "two@example.com"
-      assert html =~ "Add another"
+      assert html =~ "Add Google account"
       assert html =~ "/auth/google?link=true"
     end
 
@@ -56,7 +56,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
 
-      assert html =~ "Your last account can"
+      assert html =~ "Your last identity can"
       # No active link to the confirmation route — the control is rendered
       # as an aria-disabled span instead.
       refute html =~ "/workspace/account/identities/"

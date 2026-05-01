@@ -107,7 +107,7 @@ defmodule GBrainWeb.SmokeTest do
     test "/workspace/account mounts and renders", %{conn: conn, user: user} do
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
       assert html =~ user.name
-      assert html =~ "Account"
+      assert html =~ "Profile"
     end
   end
 
