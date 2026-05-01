@@ -207,18 +207,20 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
                 {String.first(m.user.name || m.user.email)}
               </div>
               <div class="flex-1 min-w-0">
-                <p class="display truncate">{m.user.name || m.user.email}</p>
+                <div class="flex items-baseline gap-2">
+                  <p class="display truncate">{m.user.name || m.user.email}</p>
+                  <span class="shrink-0 text-xs uppercase tracking-wider text-base-content/55">
+                    {m.role}
+                  </span>
+                </div>
                 <p :if={m.user.name} class="text-sm text-base-content/55 truncate">
                   {m.user.email}
                 </p>
               </div>
-              <span class="text-[10px] uppercase tracking-wider text-base-content/55">
-                {m.role}
-              </span>
               <.link
                 :if={@is_admin and removable?(@org, m)}
                 navigate={~p"/workspace/orgs/#{@org.id}/members/#{m.user.id}/confirmation"}
-                class="text-xs text-base-content/45 hover:text-error transition-colors"
+                class="text-sm text-base-content/55 hover:text-error transition-colors"
               >
                 Remove
               </.link>
