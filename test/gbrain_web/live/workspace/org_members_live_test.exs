@@ -97,17 +97,17 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
   end
 
   describe "invite links — admin" do
-    test "empty state nudges toward the wizard", %{conn: conn} do
+    test "empty state still surfaces the wizard CTA", %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin)
 
       {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
 
-      assert html =~ "No invite links yet"
       assert html =~ ~s|href="/workspace/orgs/#{org.id}/members/invite"|
+      assert html =~ "New invite link"
     end
 
-    test "lists every link with its URL + auto-approve summary", %{conn: conn} do
+    test "lists every active link with its URL + auto-approve summary", %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin)
 
@@ -127,26 +127,52 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
       assert html =~ "Each request needs admin approval"
     end
 
-    test "admin can disable a link; the row stays for audit", %{conn: conn} do
+    test "disabled links don't render on the listing", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      {:ok, link} = Orgs.create_invite_link(org, admin, %{"label" => "old"})
+      {:ok, _} = Orgs.disable_invite_link(link, admin)
+
+      {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      refute html =~ link.token
+      refute html =~ "old"
+    end
+
+    test "no Disable / Active controls on the listing", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      {:ok, _link} = Orgs.create_invite_link(org, admin)
+
+      {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      # Status badges and per-row controls live on the (future) per-link
+      # settings page, not on the listing.
+      refute html =~ ~s|phx-click="disable-invite-link"|
+      refute html =~ ~s|phx-click="enable-invite-link"|
+      refute html =~ ">Active<"
+      refute html =~ ">Disabled<"
+    end
+
+    test "disable-invite-link event still works (raw event, behind future settings page)", %{
+      conn: conn
+    } do
       admin = user_fixture()
       org = org_fixture(creator: admin)
       {:ok, link} = Orgs.create_invite_link(org, admin)
 
       {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
 
-      html =
-        view
-        |> element(~s|button[phx-click=disable-invite-link][phx-value-id="#{link.id}"]|)
-        |> render_click()
+      render_click(view, "disable-invite-link", %{"id" => to_string(link.id)})
 
-      assert html =~ link.token
-      assert html =~ "Disabled"
       reloaded = Orgs.get_invite_link(link.id)
       assert reloaded.disabled_at
       assert reloaded.disabled_by_user_id == admin.id
     end
 
-    test "admin can re-enable a previously disabled link", %{conn: conn} do
+    test "enable-invite-link event still works (raw event, behind future settings page)", %{
+      conn: conn
+    } do
       admin = user_fixture()
       org = org_fixture(creator: admin)
       {:ok, link} = Orgs.create_invite_link(org, admin)
@@ -154,12 +180,9 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
 
       {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
 
-      view
-      |> element(~s|button[phx-click=enable-invite-link][phx-value-id="#{link.id}"]|)
-      |> render_click()
+      render_click(view, "enable-invite-link", %{"id" => to_string(link.id)})
 
-      reloaded = Orgs.get_invite_link(link.id)
-      assert is_nil(reloaded.disabled_at)
+      assert is_nil(Orgs.get_invite_link(link.id).disabled_at)
     end
 
     test "admin can't enable a link from a different org via raw event", %{conn: conn} do

@@ -4,9 +4,9 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
 
     * **Members** (everyone sees) — current roster, with admins seeing
       per-row Remove buttons (page-based confirmation).
-    * **Invite links** (admin-only) — create as many as wanted, label
-      them, disable/re-enable individual ones. Disabled links keep
-      their row for the audit trail.
+    * **Invite links** (admin-only) — only active links render here, as
+      a flat list of URLs to copy. Creation goes through the wizard;
+      disabled/expired links live on a per-link settings page (TK).
     * **Pending requests** (admin-only) — the inbox of people who
       followed a link, signed in, and asked to join. Approve creates
       the membership; deny is recorded.
@@ -64,7 +64,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
     |> assign(:org, org)
     |> assign(:is_admin, is_admin)
     |> assign(:members, Orgs.list_members(org))
-    |> assign(:invite_links, if(is_admin, do: Orgs.list_invite_links(org), else: []))
+    |> assign(:invite_links, if(is_admin, do: Orgs.list_active_invite_links(org), else: []))
     |> assign(:pending_requests, if(is_admin, do: Orgs.list_pending_requests(org), else: []))
   end
 
@@ -179,8 +179,6 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
 
   defp link_url(%{token: token}), do: GBrainWeb.Endpoint.url() <> "/workspace/join/#{token}"
 
-  defp link_active?(link), do: GBrain.Orgs.InviteLink.active?(link)
-
   # The payor user can't be removed without reassigning billing first;
   # don't render the Remove button in that case rather than letting the
   # user click and get an error. The "last admin" rule is harder to
@@ -280,77 +278,20 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
         </section>
 
         <%!--
-          Invite-link management (admin-only). Single CTA at the top
-          drops the user into the new-link wizard, which is where
-          approval rules and labels are configured. The list below is
-          a flat audit view of existing links — copy URL, disable /
-          re-enable. New settings = new link.
+          Invite-link listing (admin-only). Only active links render —
+          disabled/expired ones are out of sight on this page; their
+          row lives on a per-link settings page. The default state for
+          most teams is one link, copied to teammates and forgotten.
         --%>
         <section :if={@is_admin} class="mt-12">
-          <div class="flex items-baseline justify-between gap-4">
-            <p class="display text-lg">Invite links</p>
-            <.link
-              navigate={~p"/workspace/orgs/#{@org.id}/members/invite"}
-              class="btn btn-primary rounded-full px-5"
-            >
-              New invite link
-            </.link>
-          </div>
-
-          <p :if={@invite_links == []} class="mt-4 text-sm text-base-content/60">
-            No invite links yet. Click "New invite link" to walk through setup.
-          </p>
+          <p class="display text-lg">Invite links</p>
 
           <ul
             :if={@invite_links != []}
             class="mt-4 divide-y divide-base-content/5 border-y border-base-content/5"
           >
-            <li
-              :for={link <- @invite_links}
-              class={[
-                "py-4",
-                if(link_active?(link), do: "", else: "opacity-60")
-              ]}
-            >
-              <div class="flex items-baseline gap-3">
-                <p class="display flex-1 truncate">
-                  {link.label || "Untitled link"}
-                </p>
-
-                <button
-                  :if={link_active?(link)}
-                  type="button"
-                  phx-click="disable-invite-link"
-                  phx-value-id={link.id}
-                  title="Click to disable this link"
-                  class="group inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-success/80 hover:text-base-content/55 transition-colors"
-                >
-                  <span class="w-1.5 h-1.5 rounded-full bg-success/80 group-hover:bg-base-content/40 transition-colors">
-                  </span>
-                  <span>Active</span>
-                </button>
-                <button
-                  :if={not link_active?(link) and link.disabled_at}
-                  type="button"
-                  phx-click="enable-invite-link"
-                  phx-value-id={link.id}
-                  title="Click to re-enable this link"
-                  class="group inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-base-content/55 hover:text-success transition-colors"
-                >
-                  <span class="w-1.5 h-1.5 rounded-full bg-base-content/40 group-hover:bg-success transition-colors">
-                  </span>
-                  <span>Disabled</span>
-                </button>
-                <span
-                  :if={not link_active?(link) and is_nil(link.disabled_at)}
-                  class="inline-flex items-center gap-1.5 text-[10px] uppercase tracking-wider text-base-content/55"
-                >
-                  <span class="w-1.5 h-1.5 rounded-full bg-base-content/40"></span>
-                  <span>Expired</span>
-                </span>
-              </div>
-
-              <div class="mt-2 flex items-stretch gap-2">
+            <li :for={link <- @invite_links} class="py-4">
+              <div class="flex items-stretch gap-2">
                 <input
                   type="text"
                   value={link_url(link)}
@@ -378,17 +319,17 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
                 <%= if link.expires_at do %>
                   · expires {Calendar.strftime(link.expires_at, "%b %-d, %Y")}
                 <% end %>
-                <%= if link.disabled_at do %>
-                  · last disabled {Calendar.strftime(link.disabled_at, "%b %-d, %Y")}
-                <% end %>
               </p>
             </li>
           </ul>
 
-          <p :if={@invite_links != []} class="mt-4 text-xs text-base-content/45">
-            Each link is good for 30 days. Disable a link to stop new
-            requests through it; the row stays for audit. To change
-            approval settings, create a new link and disable the old one.
+          <p class="mt-4 text-sm">
+            <.link
+              navigate={~p"/workspace/orgs/#{@org.id}/members/invite"}
+              class="text-base-content/55 hover:text-base-content underline underline-offset-4 decoration-base-content/20 hover:decoration-base-content/60"
+            >
+              + New invite link
+            </.link>
           </p>
         </section>
       </main>
