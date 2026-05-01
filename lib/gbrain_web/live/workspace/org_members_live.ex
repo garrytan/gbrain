@@ -209,8 +209,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
               <div class="flex-1 min-w-0">
                 <p class="display truncate">{m.user.name || m.user.email}</p>
                 <p class="text-sm text-base-content/55 truncate">
-                  <span class="uppercase tracking-wider">{m.role}</span>
-                  <span :if={m.user.name}>· {m.user.email}</span>
+                  {m.role}<span :if={m.user.name}> · {m.user.email}</span>
                 </p>
               </div>
               <.link
