@@ -6,7 +6,7 @@ defmodule GBrain.Orgs.JoinRequestsTest do
   import GBrain.TestHelpers
 
   describe "create_invite_link/3" do
-    test "creates a link with a sharable token and 30-day expiry" do
+    test "creates a link with a sharable token and 1-year expiry" do
       org = org_fixture()
       admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
 
@@ -17,8 +17,8 @@ defmodule GBrain.Orgs.JoinRequestsTest do
       assert link.created_by_user_id == admin.id
 
       diff = DateTime.diff(link.expires_at, DateTime.utc_now(), :second)
-      # ~30 days, allow drift for test scheduling
-      assert_in_delta diff, 30 * 24 * 3600, 60
+      # ~365 days, allow drift for test scheduling
+      assert_in_delta diff, 365 * 24 * 3600, 60
     end
 
     test "each call creates a distinct link — old ones stay for audit" do

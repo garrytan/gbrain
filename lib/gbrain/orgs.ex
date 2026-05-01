@@ -20,7 +20,7 @@ defmodule GBrain.Orgs do
   alias GBrain.Orgs.{Org, Membership, JoinRequest, InviteLink}
   alias GBrain.Accounts.User
 
-  @invite_link_ttl_days 30
+  @invite_link_ttl_days 365
   @request_ttl_days 30
 
   # ── Orgs ────────────────────────────────────────────────────────
