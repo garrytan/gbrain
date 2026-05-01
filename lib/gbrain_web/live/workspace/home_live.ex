@@ -57,7 +57,7 @@ defmodule GBrainWeb.Workspace.HomeLive do
     <div class="min-h-dvh flex flex-col">
       <Layout.header current_user={@user} />
 
-      <main class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-16">
+      <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <p class="text-xs tracking-[0.2em] uppercase opacity-60">Workspace</p>
         <h1 class="display text-3xl md:text-4xl tracking-tight">Pick a workspace</h1>
         <p class="mt-2 text-sm text-base-content/65 max-w-prose">

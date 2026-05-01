@@ -48,8 +48,8 @@ defmodule GBrainWeb.Workspace.AccountLive do
         current_user_is_admin?={@current_user_is_admin?}
       />
 
-      <main class="flex-1 px-6 pt-12 pb-16">
-        <div class="max-w-3xl mx-auto">
+      <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
+        <div>
           <h1 class="display text-3xl md:text-4xl tracking-tight">
             Account
           </h1>

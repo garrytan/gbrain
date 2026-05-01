@@ -79,7 +79,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
         on_dashboard?={true}
       />
 
-      <main class="flex-1 max-w-6xl mx-auto w-full px-6 pt-12 pb-16">
+      <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <p class="text-xs tracking-[0.2em] uppercase opacity-60">Workspace</p>
         <h1 class="display text-3xl md:text-4xl tracking-tight">{@org.name}</h1>
 

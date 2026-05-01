@@ -159,7 +159,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
         current_user_is_admin?={@is_admin}
       />
 
-      <main class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-16">
+      <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <p class="text-xs tracking-[0.2em] uppercase opacity-60">
           <.link navigate={~p"/workspace/orgs/#{@org.id}"} class="hover:text-base-content/80">
             {@org.name}
