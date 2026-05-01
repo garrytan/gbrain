@@ -207,14 +207,10 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
                 {String.first(m.user.name || m.user.email)}
               </div>
               <div class="flex-1 min-w-0">
-                <div class="flex items-baseline gap-2">
-                  <p class="display truncate">{m.user.name || m.user.email}</p>
-                  <span class="shrink-0 text-xs uppercase tracking-wider text-base-content/55">
-                    {m.role}
-                  </span>
-                </div>
-                <p :if={m.user.name} class="text-sm text-base-content/55 truncate">
-                  {m.user.email}
+                <p class="display truncate">{m.user.name || m.user.email}</p>
+                <p class="text-sm text-base-content/55 truncate">
+                  <span class="uppercase tracking-wider">{m.role}</span>
+                  <span :if={m.user.name}>· {m.user.email}</span>
                 </p>
               </div>
               <.link
