@@ -181,15 +181,9 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
       <.link
         navigate={~p"/workspace"}
         title="Back to all brains"
-        class="group display text-2xl tracking-tight leading-tight break-words flex items-start gap-2 opacity-90 hover:opacity-100 transition-opacity"
+        class="display text-2xl tracking-tight leading-tight break-words block opacity-90 hover:opacity-100 transition-opacity"
       >
-        <span
-          aria-hidden="true"
-          class="text-base-content/40 group-hover:text-base-content/80 group-hover:-translate-x-0.5 transition-all leading-tight"
-        >
-          ←
-        </span>
-        <span class="min-w-0">{@brain.name}</span>
+        {@brain.name}
       </.link>
       <.status_pill status={@status} class="mt-2 text-[11px]" />
     </div>
