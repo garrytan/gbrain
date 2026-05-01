@@ -117,7 +117,7 @@ defmodule GBrainWeb.Workspace.OrgMemberConfirmationLive do
       consequences={[
         "#{display_name(@target)} loses access to all brains in #{@org.name}.",
         "Their chats and history stay in each brain — only their access is revoked.",
-        "They can be re-invited or rejoin via an invite link later."
+        "They can be re-invited or rejoin via an invitation link later."
       ]}
       tone={:destructive}
       challenge={:click}

@@ -1,6 +1,6 @@
 defmodule GBrainWeb.Workspace.InviteLinkEditLive do
   @moduledoc """
-  Edit screen for a single invite link at
+  Edit screen for a single invitation link at
   `/workspace/orgs/:org_id/members/invite-links/:id/edit`.
 
   All settings are editable: name, approval rule, expiry. Same
@@ -39,7 +39,7 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLive do
       is_nil(user) ->
         {:ok,
          socket
-         |> put_flash(:error, "Sign in to manage invite links.")
+         |> put_flash(:error, "Sign in to manage invitation links.")
          |> redirect(to: ~p"/")}
 
       is_nil(org) ->
@@ -57,13 +57,13 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLive do
       not Orgs.admin?(org, user) ->
         {:ok,
          socket
-         |> put_flash(:error, "Only admins can manage invite links.")
+         |> put_flash(:error, "Only admins can manage invitation links.")
          |> redirect(to: ~p"/workspace/orgs/#{org.id}/members")}
 
       is_nil(link) or link.org_id != org.id ->
         {:ok,
          socket
-         |> put_flash(:error, "Invite link not found.")
+         |> put_flash(:error, "Invitation link not found.")
          |> redirect(to: ~p"/workspace/orgs/#{org.id}/members")}
 
       true ->
@@ -76,7 +76,7 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLive do
     {mode, other_domain} = derive_mode(link, work_domain)
 
     socket
-    |> assign(:page_title, "Invite link — #{org.name}")
+    |> assign(:page_title, "Invitation link — #{org.name}")
     |> assign(:user, user)
     |> assign(:org, org)
     |> assign(:link, link)
@@ -261,7 +261,7 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLive do
             {@org.name} · Team
           </.link>
         </p>
-        <h1 class="display text-4xl tracking-tight mt-1">Invite link</h1>
+        <h1 class="display text-4xl tracking-tight mt-1">Invitation link</h1>
 
         <section class="mt-10">
           <p class="text-sm text-base-content/70">URL</p>

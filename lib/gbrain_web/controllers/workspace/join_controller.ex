@@ -28,7 +28,7 @@ defmodule GBrainWeb.Workspace.JoinController do
     cond do
       is_nil(link) ->
         conn
-        |> put_flash(:error, "That invite link is invalid or has expired.")
+        |> put_flash(:error, "That invitation link is invalid or has expired.")
         |> redirect(to: ~p"/")
 
       is_nil(user) ->
@@ -61,7 +61,7 @@ defmodule GBrainWeb.Workspace.JoinController do
     cond do
       is_nil(link) ->
         conn
-        |> put_flash(:error, "That invite link is invalid or has expired.")
+        |> put_flash(:error, "That invitation link is invalid or has expired.")
         |> redirect(to: ~p"/")
 
       is_nil(user) ->

@@ -9,7 +9,7 @@ defmodule GBrainWeb.ConfirmationComponent do
       focus-trapped overlay.
     * It works without JavaScript — the form is a real form.
 
-  The pattern: a resource (brain, org member, invite link, …) gets a
+  The pattern: a resource (brain, org member, invitation link, …) gets a
   `…/confirmation` sub-route. `GET` renders this component; `POST`
   with `answer=yes` performs the action, `answer=no` redirects back.
 
@@ -27,7 +27,7 @@ defmodule GBrainWeb.ConfirmationComponent do
   picks the gating mechanism:
 
     * `:click` (default) — Confirm + Cancel buttons. Use for routine
-      reversible-ish actions (revoke an invite link, leave an org).
+      reversible-ish actions (revoke an invitation link, leave an org).
     * `:type_subject_name` — user must type `:subject_name` exactly to
       enable Confirm. Use for irreversible high-consequence actions
       (destroying a brain, disbanding an org, removing the last admin).

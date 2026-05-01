@@ -96,7 +96,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
     end
   end
 
-  describe "invite links — admin" do
+  describe "invitation links — admin" do
     test "empty state still surfaces the wizard CTA", %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin)
@@ -104,7 +104,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
       {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
 
       assert html =~ ~s|href="/workspace/orgs/#{org.id}/members/invite-links/new"|
-      assert html =~ "New invite link"
+      assert html =~ "New invitation link"
     end
 
     test "lists every active link with its URL + auto-approve summary", %{conn: conn} do
@@ -166,7 +166,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
     # InviteLinkEditLiveTest — that's the page that owns the action.
   end
 
-  describe "invite links — non-admin" do
+  describe "invitation links — non-admin" do
     test "members don't see the invite-link section", %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin)
@@ -175,7 +175,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
       {:ok, _link} = Orgs.create_invite_link(org, admin, %{"label" => "secret link"})
 
       {:ok, _view, html} = live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}/members")
-      refute html =~ "Invite links"
+      refute html =~ "Invitation links"
       refute html =~ "secret link"
       refute html =~ "Create link"
     end

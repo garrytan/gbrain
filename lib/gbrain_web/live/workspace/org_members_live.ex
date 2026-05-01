@@ -4,7 +4,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
 
     * **Members** (everyone sees) — current roster, with admins seeing
       per-row Remove buttons (page-based confirmation).
-    * **Invite links** (admin-only) — only active links render here, as
+    * **Invitation links** (admin-only) — only active links render here, as
       a flat list of URLs to copy. Creation goes through the wizard;
       disabled/expired links live on a per-link settings page (TK).
     * **Pending requests** (admin-only) — the inbox of people who
@@ -233,7 +233,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
           most teams is one link, copied to teammates and forgotten.
         --%>
         <section :if={@is_admin} class="mt-12">
-          <p class="display text-lg">Invite links</p>
+          <p class="display text-lg">Invitation links</p>
 
           <ul
             :if={@invite_links != []}
@@ -287,7 +287,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
               navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/new"}
               class="text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
             >
-              + New invite link
+              + New invitation link
             </.link>
           </p>
         </section>

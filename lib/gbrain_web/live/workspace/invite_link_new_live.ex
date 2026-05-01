@@ -1,6 +1,6 @@
 defmodule GBrainWeb.Workspace.InviteLinkNewLive do
   @moduledoc """
-  The "create an invite link" wizard at
+  The "create an invitation link" wizard at
   `/workspace/orgs/:org_id/members/invite-links/new`.
 
   Why a wizard, not an inline form: most admins make exactly one link
@@ -60,7 +60,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLive do
       not Orgs.admin?(org, user) ->
         {:ok,
          socket
-         |> put_flash(:error, "Only admins can issue invite links.")
+         |> put_flash(:error, "Only admins can issue invitation links.")
          |> redirect(to: ~p"/workspace/orgs/#{org.id}/members")}
 
       true ->
@@ -69,7 +69,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLive do
 
         {:ok,
          socket
-         |> assign(:page_title, "New invite link — #{org.name}")
+         |> assign(:page_title, "New invitation link — #{org.name}")
          |> assign(:user, user)
          |> assign(:org, org)
          |> assign(:work_domain, work_domain)
@@ -118,7 +118,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLive do
       {:ok, _link} ->
         {:noreply,
          socket
-         |> put_flash(:info, "Invite link created — copy it from the team page.")
+         |> put_flash(:info, "Invitation link created — copy it from the team page.")
          |> redirect(to: ~p"/workspace/orgs/#{org.id}/members")}
 
       {:error, :unauthorized} ->
@@ -165,7 +165,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLive do
             {@org.name} · Team
           </.link>
         </p>
-        <h1 class="display text-4xl tracking-tight mt-1">New invite link</h1>
+        <h1 class="display text-4xl tracking-tight mt-1">New invitation link</h1>
         <p class="mt-3 text-base-content/65 max-w-prose">
           Generate a link that anyone you share it with can use to join {@org.name}. You decide whether their request needs your approval.
         </p>

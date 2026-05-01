@@ -6,7 +6,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
   Currently supports a single intent — `destroy` — which tears the
   workspace down: cancels Stripe + destroys the machine + deletes the
   DB row for every brain in the org, then deletes the org row itself
-  (cascading memberships, invite links, join requests).
+  (cascading memberships, invitation links, join requests).
 
   This LV stays mounted across the full destroy: on confirm it
   switches into watch mode, subscribes to each brain's PubSub topic +
@@ -207,7 +207,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
     [
       "All #{brains_phrase} in this workspace are permanently destroyed — chat history, agent memory, and Stripe subscriptions go with them.",
       "Every member loses access immediately.",
-      "Invite links and pending join requests are deleted.",
+      "Invitation links and pending join requests are deleted.",
       "Cannot be undone — even by support."
     ]
   end
