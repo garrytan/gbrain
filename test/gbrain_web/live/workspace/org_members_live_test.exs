@@ -97,14 +97,15 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
   end
 
   describe "invitation links — admin" do
-    test "empty state still surfaces the wizard CTA", %{conn: conn} do
+    test "empty state pitches setting up a link, with a CTA to the wizard", %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin)
 
       {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
 
+      assert html =~ "Invite teammates"
+      assert html =~ "Set up an invitation link"
       assert html =~ ~s|href="/workspace/orgs/#{org.id}/members/invite-links/new"|
-      assert html =~ "New invitation link"
     end
 
     test "lists every active link with its URL + auto-approve summary", %{conn: conn} do

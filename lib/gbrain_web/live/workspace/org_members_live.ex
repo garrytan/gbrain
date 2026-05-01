@@ -230,58 +230,80 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
           Invitation links — admin-only. Each link is its own block
           headed by its name; no group wrapper, since most teams have
           one link and a section header on top of one item is noise.
+          The empty state has its own pitch — "set up a link to invite
+          your team" — so first-time admins know what this is for.
         --%>
         <section :if={@is_admin} class="mt-12 space-y-10">
-          <article :for={link <- @invite_links}>
-            <h2 class="display text-lg">
-              {link.label || Orgs.default_invite_link_label()}
-            </h2>
-            <div class="mt-3 flex items-stretch gap-2">
-              <input
-                type="text"
-                value={link_url(link)}
-                readonly
-                onfocus="this.select()"
-                class="flex-1 px-3 py-1.5 rounded-md bg-base-200/60 border border-base-content/10 font-mono text-xs text-base-content/80"
-              />
-              <button
-                type="button"
-                onclick="const i=this.previousElementSibling;navigator.clipboard.writeText(i.value);const t=this;const o=t.textContent;t.textContent='Copied';setTimeout(()=>{t.textContent=o},1500)"
-                class="text-sm text-base-content/70 hover:text-base-content border border-base-content/15 hover:border-base-content/40 rounded-md px-3 transition-colors"
-              >
-                Copy
-              </button>
+          <%= if @invite_links == [] do %>
+            <div>
+              <h2 class="display text-lg">Invite teammates</h2>
+              <p class="mt-2 text-sm text-base-content/70 max-w-prose">
+                Create an invitation link to share with your team.
+                Anyone with the link can sign in and ask to join —
+                or skip the wait if their email matches a domain
+                you choose.
+              </p>
+              <p class="mt-4">
+                <.link
+                  navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/new"}
+                  class="text-base-content hover:text-base-content underline underline-offset-4 decoration-base-content/40 hover:decoration-base-content"
+                >
+                  Set up an invitation link →
+                </.link>
+              </p>
             </div>
+          <% else %>
+            <article :for={link <- @invite_links}>
+              <h2 class="display text-lg">
+                {link.label || Orgs.default_invite_link_label()}
+              </h2>
+              <div class="mt-3 flex items-stretch gap-2">
+                <input
+                  type="text"
+                  value={link_url(link)}
+                  readonly
+                  onfocus="this.select()"
+                  class="flex-1 px-3 py-1.5 rounded-md bg-base-200/60 border border-base-content/10 font-mono text-xs text-base-content/80"
+                />
+                <button
+                  type="button"
+                  onclick="const i=this.previousElementSibling;navigator.clipboard.writeText(i.value);const t=this;const o=t.textContent;t.textContent='Copied';setTimeout(()=>{t.textContent=o},1500)"
+                  class="text-sm text-base-content/70 hover:text-base-content border border-base-content/15 hover:border-base-content/40 rounded-md px-3 transition-colors"
+                >
+                  Copy
+                </button>
+              </div>
 
-            <p class="mt-2 text-sm text-base-content/65">
-              <span :if={link.auto_approve_domain}>
-                Auto-approves @{link.auto_approve_domain} ·
-              </span>
-              <span :if={is_nil(link.auto_approve_domain)}>
-                Each request needs admin approval ·
-              </span>
-              Created {Calendar.strftime(link.inserted_at, "%b %-d, %Y")}
-              <%= if link.expires_at do %>
-                · expires {Calendar.strftime(link.expires_at, "%b %-d, %Y")}
-              <% end %>
-              ·
+              <p class="mt-2 text-sm text-base-content/65">
+                <span :if={link.auto_approve_domain}>
+                  Auto-approves @{link.auto_approve_domain} ·
+                </span>
+                <span :if={is_nil(link.auto_approve_domain)}>
+                  Each request needs admin approval ·
+                </span>
+                Created {Calendar.strftime(link.inserted_at, "%b %-d, %Y")}
+                <%= if link.expires_at do %>
+                  · expires {Calendar.strftime(link.expires_at, "%b %-d, %Y")}
+                <% end %>
+                ·
+                <.link
+                  navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/#{link.id}/edit"}
+                  class="text-base-content/80 hover:text-base-content underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
+                >
+                  Edit
+                </.link>
+              </p>
+            </article>
+
+            <p>
               <.link
-                navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/#{link.id}/edit"}
-                class="text-base-content/80 hover:text-base-content underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
+                navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/new"}
+                class="text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
               >
-                Edit
+                + New invitation link
               </.link>
             </p>
-          </article>
-
-          <p>
-            <.link
-              navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/new"}
-              class="text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
-            >
-              + New invitation link
-            </.link>
-          </p>
+          <% end %>
         </section>
       </main>
     </div>
