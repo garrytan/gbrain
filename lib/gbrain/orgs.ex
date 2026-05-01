@@ -554,10 +554,11 @@ defmodule GBrain.Orgs do
   def get_invite_link(id), do: Repo.get(InviteLink, id)
 
   @doc """
-  Look up the org an invite token belongs to. Returns nil if the token
-  is unknown, disabled, or past expiry.
+  Look up the invite link a token belongs to (org preloaded). Returns
+  nil if the token is unknown, disabled, or past expiry. Callers that
+  only want the org should pull `link.org` from the result.
   """
-  @spec find_by_invite_token(String.t()) :: Org.t() | nil
+  @spec find_by_invite_token(String.t()) :: InviteLink.t() | nil
   def find_by_invite_token(token) when is_binary(token) and token != "" do
     now = DateTime.utc_now()
 
@@ -565,8 +566,7 @@ defmodule GBrain.Orgs do
       where: l.token == ^token,
       where: is_nil(l.disabled_at),
       where: is_nil(l.expires_at) or l.expires_at > ^now,
-      join: o in assoc(l, :org),
-      select: o
+      preload: [:org]
     )
     |> Repo.one()
   end
@@ -576,58 +576,76 @@ defmodule GBrain.Orgs do
   defp normalize_attrs(attrs) when is_map(attrs) do
     attrs
     |> Map.new(fn {k, v} -> {to_string(k), v} end)
-    |> Map.take(["label"])
+    |> Map.take(["label", "auto_approve_domain"])
   end
 
   @doc """
   Single entry point used by the invite-link flow. Branches on the
-  org's `auto_approve_invite_links` flag:
+  link's `auto_approve_domain`:
 
-    * flag on  → adds the user as a member directly
-                 (`{:ok, :approved, membership}`)
-    * flag off → records a pending request for an admin to review
-                 (`{:ok, :pending, request}`)
+    * link has a domain set AND the user's email matches it → adds the
+      user as a member directly (`{:ok, :approved, membership}`)
+    * otherwise → records a pending request for an admin to review
+      (`{:ok, :pending, request}`)
 
   `{:already_member, _}` and `{:error, _}` come straight through from
   the underlying call.
+
+  The link is required (not the org) so per-link settings stay close
+  to the join decision. The link's `:org` association must be preloaded.
   """
-  @spec join_via_invite(Org.t(), User.t()) ::
+  @spec join_via_invite(InviteLink.t(), User.t()) ::
           {:ok, :approved, Membership.t()}
           | {:ok, :pending, JoinRequest.t()}
           | {:already_member, Membership.t()}
           | {:error, Ecto.Changeset.t()}
-  def join_via_invite(%Org{auto_approve_invite_links: true} = org, %User{} = user) do
-    case membership(org, user) do
-      %Membership{} = m ->
-        {:already_member, m}
+  def join_via_invite(%InviteLink{} = link, %User{} = user) do
+    %Org{} = org = link.org
 
-      nil ->
+    cond do
+      not is_nil(membership(org, user)) ->
+        {:already_member, membership(org, user)}
+
+      domain_match?(link.auto_approve_domain, user.email) ->
         case add_member(org, user, :member) do
           {:ok, m} -> {:ok, :approved, m}
           {:error, _} = err -> err
         end
+
+      true ->
+        case request_join(org, user) do
+          {:ok, request} -> {:ok, :pending, request}
+          other -> other
+        end
     end
   end
 
-  def join_via_invite(%Org{} = org, %User{} = user) do
-    case request_join(org, user) do
-      {:ok, request} -> {:ok, :pending, request}
-      other -> other
+  defp domain_match?(nil, _email), do: false
+  defp domain_match?(_domain, nil), do: false
+
+  defp domain_match?(domain, email) when is_binary(domain) and is_binary(email) do
+    case String.split(email, "@", parts: 2) do
+      [_, user_domain] -> String.downcase(user_domain) == String.downcase(domain)
+      _ -> false
     end
   end
+
+  defp domain_match?(_, _), do: false
 
   @doc """
-  Admin-gated. Flip the org's "anyone with the invite link is auto-
-  approved" toggle. When on, hitting an invite link adds the visitor
-  as a member directly, skipping the join-request → approval gate.
+  Admin-gated. Set or clear an invite link's `auto_approve_domain`.
+  Pass an empty string (or nil) to clear (visitors fall back to the
+  request-and-approve flow). Pass a domain like "acme.com" to flip
+  on auto-approval for matching emails.
   """
-  @spec set_auto_approve_invite_links(Org.t(), User.t(), boolean()) ::
-          {:ok, Org.t()} | {:error, :unauthorized | Ecto.Changeset.t()}
-  def set_auto_approve_invite_links(%Org{} = org, %User{} = admin, value)
-      when is_boolean(value) do
+  @spec set_invite_link_auto_approve_domain(InviteLink.t(), User.t(), String.t() | nil) ::
+          {:ok, InviteLink.t()} | {:error, :unauthorized | Ecto.Changeset.t()}
+  def set_invite_link_auto_approve_domain(%InviteLink{} = link, %User{} = admin, domain) do
+    org = Repo.get!(Org, link.org_id)
+
     with :ok <- ensure_admin(org, admin) do
-      org
-      |> Org.update_changeset(%{"auto_approve_invite_links" => value})
+      link
+      |> InviteLink.update_changeset(%{"auto_approve_domain" => domain})
       |> Repo.update()
     end
   end

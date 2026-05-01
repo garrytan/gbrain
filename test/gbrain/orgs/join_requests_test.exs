@@ -125,17 +125,24 @@ defmodule GBrain.Orgs.JoinRequestsTest do
       assert Orgs.find_by_invite_token(link.token) == nil
 
       {:ok, _} = Orgs.enable_invite_link(disabled, admin)
-      assert %{id: id} = Orgs.find_by_invite_token(link.token)
+
+      assert %GBrain.Orgs.InviteLink{org: %GBrain.Orgs.Org{id: id}} =
+               Orgs.find_by_invite_token(link.token)
+
       assert id == org.id
     end
   end
 
   describe "find_by_invite_token/1" do
-    test "returns the org for a fresh token" do
+    test "returns the link (with org preloaded) for a fresh token" do
       org = org_fixture()
       admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
       {:ok, link} = Orgs.create_invite_link(org, admin)
-      assert %{id: id} = Orgs.find_by_invite_token(link.token)
+
+      assert %GBrain.Orgs.InviteLink{token: t, org: %GBrain.Orgs.Org{id: id}} =
+               Orgs.find_by_invite_token(link.token)
+
+      assert t == link.token
       assert id == org.id
     end
 
@@ -164,6 +171,58 @@ defmodule GBrain.Orgs.JoinRequestsTest do
       {:ok, _} = Orgs.disable_invite_link(link, admin)
 
       assert Orgs.find_by_invite_token(link.token) == nil
+    end
+  end
+
+  describe "set_invite_link_auto_approve_domain/3" do
+    test "stores a normalized domain (trimmed + lowercased)" do
+      org = org_fixture()
+      admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+
+      assert {:ok, updated} =
+               Orgs.set_invite_link_auto_approve_domain(link, admin, "  ACME.COM ")
+
+      assert updated.auto_approve_domain == "acme.com"
+    end
+
+    test "empty string clears the domain" do
+      org = org_fixture()
+      admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
+
+      {:ok, link} =
+        Orgs.create_invite_link(org, admin, %{"auto_approve_domain" => "acme.com"})
+
+      assert link.auto_approve_domain == "acme.com"
+
+      assert {:ok, cleared} = Orgs.set_invite_link_auto_approve_domain(link, admin, "")
+      assert is_nil(cleared.auto_approve_domain)
+    end
+
+    test "rejects garbage that doesn't look like a domain" do
+      org = org_fixture()
+      admin = GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+
+      assert {:error, %Ecto.Changeset{} = cs} =
+               Orgs.set_invite_link_auto_approve_domain(link, admin, "not a domain")
+
+      assert {"must look like a domain — e.g. acme.com", _} =
+               cs.errors[:auto_approve_domain]
+    end
+
+    test "non-admins are refused" do
+      org = org_fixture()
+      stranger = user_fixture()
+
+      {:ok, link} =
+        Orgs.create_invite_link(
+          org,
+          GBrain.Repo.get!(GBrain.Accounts.User, org.payor_user_id)
+        )
+
+      assert {:error, :unauthorized} =
+               Orgs.set_invite_link_auto_approve_domain(link, stranger, "acme.com")
     end
   end
 

@@ -162,28 +162,39 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
     end
   end
 
-  def handle_event("toggle-auto-approve", _params, socket) do
+  def handle_event("set-auto-approve-domain", %{"id" => id} = params, socket) do
     %{org: org, user: user} = socket.assigns
-    new_value = not org.auto_approve_invite_links
+    domain = params["auto_approve_domain"] || ""
 
-    case Orgs.set_auto_approve_invite_links(org, user, new_value) do
-      {:ok, updated} ->
-        {:noreply,
-         socket
-         |> assign_state(updated, user)
-         |> put_flash(
-           :info,
-           if(new_value,
-             do: "Anyone with the link is now auto-approved.",
-             else: "New requests will need admin approval again."
-           )
-         )}
+    with {:ok, link_id} <- parse_id(id),
+         %{org_id: oid} = link when oid == org.id <- Orgs.get_invite_link(link_id) do
+      case Orgs.set_invite_link_auto_approve_domain(link, user, domain) do
+        {:ok, _updated} ->
+          {:noreply,
+           socket
+           |> assign_state(org, user)
+           |> put_flash(
+             :info,
+             if(domain == "" or is_nil(domain),
+               do: "Auto-approve turned off for that link.",
+               else:
+                 "Visitors with @#{String.downcase(String.trim(domain))} emails are now auto-approved."
+             )
+           )}
 
-      {:error, :unauthorized} ->
-        {:noreply, put_flash(socket, :error, "Admins only.")}
+        {:error, :unauthorized} ->
+          {:noreply, put_flash(socket, :error, "Admins only.")}
 
-      {:error, _changeset} ->
-        {:noreply, put_flash(socket, :error, "Couldn't change that setting.")}
+        {:error, %Ecto.Changeset{} = cs} ->
+          msg =
+            cs.errors
+            |> Keyword.get(:auto_approve_domain, {"is invalid", []})
+            |> elem(0)
+
+          {:noreply, put_flash(socket, :error, "Couldn't save: #{msg}")}
+      end
+    else
+      _ -> {:noreply, put_flash(socket, :error, "Link not found.")}
     end
   end
 
@@ -328,49 +339,11 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
         --%>
         <section :if={@is_admin} class="mt-12">
           <p class="display text-lg">Invite links</p>
-
-          <%!--
-            Approval gate toggle. When on, anyone hitting any invite
-            link in this org is added immediately; when off, each
-            visitor lands as a pending request that an admin clears
-            below. Admin-only — already inside an :if={@is_admin}.
-          --%>
-          <div
-            aria-labelledby="auto-approve-heading"
-            class="mt-4 rounded-2xl border border-base-content/10 p-5 flex items-start gap-4"
-          >
-            <div class="flex-1 min-w-0">
-              <p id="auto-approve-heading" class="display text-base">
-                Auto-approve invite links
-              </p>
-              <p class="mt-1 text-sm text-base-content/60 max-w-prose">
-                <%= if @org.auto_approve_invite_links do %>
-                  Anyone with the link is added immediately, no approval step.
-                <% else %>
-                  Visitors must request to join — you approve each one below.
-                <% end %>
-              </p>
-            </div>
-            <button
-              type="button"
-              phx-click="toggle-auto-approve"
-              role="switch"
-              aria-checked={if @org.auto_approve_invite_links, do: "true", else: "false"}
-              aria-label="Toggle auto-approve invite links"
-              class={[
-                "shrink-0 mt-0.5 inline-flex h-6 w-11 items-center rounded-full transition-colors",
-                if(@org.auto_approve_invite_links,
-                  do: "bg-primary",
-                  else: "bg-base-content/15 hover:bg-base-content/25"
-                )
-              ]}
-            >
-              <span class={[
-                "inline-block h-5 w-5 transform rounded-full bg-base-100 shadow transition-transform",
-                if(@org.auto_approve_invite_links, do: "translate-x-5", else: "translate-x-0.5")
-              ]} />
-            </button>
-          </div>
+          <p class="mt-1 text-sm text-base-content/60 max-w-prose">
+            Each link can auto-approve visitors whose email matches a
+            specific domain. Without a domain set, every visitor lands as
+            a pending request that you approve above.
+          </p>
 
           <div
             :if={@invite_links == []}
@@ -460,6 +433,39 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
                     Copy
                   </button>
                 </div>
+
+                <%!--
+                  Per-link auto-approve domain. Empty input clears it
+                  (request-and-approve flow). A valid domain auto-approves
+                  matching emails on join.
+                --%>
+                <form
+                  phx-submit="set-auto-approve-domain"
+                  phx-value-id={link.id}
+                  class="mt-2 flex items-stretch gap-2"
+                >
+                  <div class="flex-1 flex items-center gap-1 px-3 py-1.5 rounded-md bg-base-200/60 border border-base-content/10 focus-within:border-base-content/40">
+                    <span class="text-xs text-base-content/55 select-none">
+                      Auto-approve&nbsp;@
+                    </span>
+                    <input
+                      type="text"
+                      name="auto_approve_domain"
+                      value={link.auto_approve_domain || ""}
+                      placeholder="acme.com"
+                      autocomplete="off"
+                      autocapitalize="off"
+                      spellcheck="false"
+                      class="flex-1 bg-transparent border-0 p-0 text-xs text-base-content/85 placeholder:text-base-content/40 focus:outline-none focus:ring-0"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    class="text-xs text-base-content/70 hover:text-base-content border border-base-content/15 hover:border-base-content/40 rounded-md px-3 transition-colors"
+                  >
+                    Save
+                  </button>
+                </form>
 
                 <p class="mt-2 text-[11px] text-base-content/45">
                   Created {Calendar.strftime(link.inserted_at, "%b %-d, %Y")}

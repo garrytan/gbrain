@@ -158,6 +158,54 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
       assert reloaded.disabled_by_user_id == admin.id
     end
 
+    test "admin can set a link's auto-approve domain via the form", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      {:ok, link} = Orgs.create_invite_link(org, admin, %{"label" => "marketing"})
+
+      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      view
+      |> element(~s|form[phx-submit=set-auto-approve-domain][phx-value-id="#{link.id}"]|)
+      |> render_submit(%{"auto_approve_domain" => "Acme.com"})
+
+      assert Orgs.get_invite_link(link.id).auto_approve_domain == "acme.com"
+    end
+
+    test "admin can clear a link's auto-approve domain by submitting blank", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+
+      {:ok, link} =
+        Orgs.create_invite_link(org, admin, %{"auto_approve_domain" => "acme.com"})
+
+      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      view
+      |> element(~s|form[phx-submit=set-auto-approve-domain][phx-value-id="#{link.id}"]|)
+      |> render_submit(%{"auto_approve_domain" => ""})
+
+      assert is_nil(Orgs.get_invite_link(link.id).auto_approve_domain)
+    end
+
+    test "garbage domain rejects the change without persisting", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      {:ok, link} = Orgs.create_invite_link(org, admin)
+
+      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+
+      view
+      |> element(~s|form[phx-submit=set-auto-approve-domain][phx-value-id="#{link.id}"]|)
+      |> render_submit(%{"auto_approve_domain" => "not a domain"})
+
+      # The validation message lives on the changeset; the LV maps it to
+      # a flash. We assert the persistence side here — the DB wasn't
+      # touched — and rely on the orgs_test changeset coverage to lock
+      # in the message contents.
+      assert is_nil(Orgs.get_invite_link(link.id).auto_approve_domain)
+    end
+
     test "admin can re-enable a previously disabled link", %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin)

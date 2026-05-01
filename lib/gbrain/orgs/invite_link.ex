@@ -26,6 +26,10 @@ defmodule GBrain.Orgs.InviteLink do
     field :label, :string
     field :expires_at, :utc_datetime_usec
     field :disabled_at, :utc_datetime_usec
+    # When set, visitors whose email's domain matches this string are
+    # auto-approved on join (no admin review). NULL means standard
+    # request-and-approve flow. Stored lowercase; comparison is exact.
+    field :auto_approve_domain, :string
 
     belongs_to :org, GBrain.Orgs.Org
     belongs_to :created_by, GBrain.Accounts.User, foreign_key: :created_by_user_id
@@ -34,14 +38,72 @@ defmodule GBrain.Orgs.InviteLink do
     timestamps(type: :utc_datetime_usec)
   end
 
+  @domain_regex ~r/\A[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+\z/
+
   def create_changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:org_id, :token, :label, :expires_at, :created_by_user_id])
+    |> cast(attrs, [
+      :org_id,
+      :token,
+      :label,
+      :expires_at,
+      :created_by_user_id,
+      :auto_approve_domain
+    ])
+    |> normalize_domain()
     |> validate_required([:org_id, :token, :created_by_user_id])
     |> validate_length(:label, max: 80)
+    |> validate_domain()
     |> unique_constraint(:token)
     |> foreign_key_constraint(:org_id)
     |> foreign_key_constraint(:created_by_user_id)
+  end
+
+  @doc """
+  Update editable per-link settings — currently just
+  `auto_approve_domain`. Empty string normalizes to NULL (turns
+  auto-approve off).
+  """
+  def update_changeset(%__MODULE__{} = link, attrs) do
+    link
+    |> cast(attrs, [:auto_approve_domain])
+    |> normalize_domain()
+    |> validate_domain()
+  end
+
+  # Empty / whitespace → NULL. Anything else → lowercased + trimmed.
+  defp normalize_domain(changeset) do
+    case get_change(changeset, :auto_approve_domain) do
+      nil ->
+        changeset
+
+      value when is_binary(value) ->
+        case value |> String.trim() |> String.downcase() do
+          "" -> put_change(changeset, :auto_approve_domain, nil)
+          normalized -> put_change(changeset, :auto_approve_domain, normalized)
+        end
+
+      _ ->
+        changeset
+    end
+  end
+
+  defp validate_domain(changeset) do
+    case get_field(changeset, :auto_approve_domain) do
+      nil ->
+        changeset
+
+      domain ->
+        if Regex.match?(@domain_regex, domain) do
+          changeset
+        else
+          add_error(
+            changeset,
+            :auto_approve_domain,
+            "must look like a domain — e.g. acme.com"
+          )
+        end
+    end
   end
 
   def disable_changeset(%__MODULE__{} = link, disabled_by_user_id, disabled_at) do
