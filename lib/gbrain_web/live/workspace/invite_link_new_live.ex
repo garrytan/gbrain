@@ -1,7 +1,7 @@
 defmodule GBrainWeb.Workspace.InviteLinkNewLive do
   @moduledoc """
   The "create an invite link" wizard at
-  `/workspace/orgs/:org_id/members/invite`.
+  `/workspace/orgs/:org_id/members/invite-links/new`.
 
   Why a wizard, not an inline form: most admins make exactly one link
   and copy it to their team. The /members page should look uncluttered

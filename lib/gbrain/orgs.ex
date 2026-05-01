@@ -492,6 +492,25 @@ defmodule GBrain.Orgs do
   end
 
   @doc """
+  Update the label on an existing invite link. Approval-mode changes
+  (auto_approve_domain) are append-only — admins create a new link
+  for those.
+
+  Authorization: `admin` must be an admin of the link's org.
+  """
+  @spec update_invite_link(InviteLink.t(), User.t(), map()) ::
+          {:ok, InviteLink.t()} | {:error, :unauthorized | Ecto.Changeset.t()}
+  def update_invite_link(%InviteLink{} = link, %User{} = admin, attrs) do
+    org = Repo.get!(Org, link.org_id)
+
+    with :ok <- ensure_admin(org, admin) do
+      link
+      |> InviteLink.update_changeset(attrs)
+      |> Repo.update()
+    end
+  end
+
+  @doc """
   Disable a previously-created invite link. The row stays in the
   table for audit; lookups by token return nil once `disabled_at` is
   set.

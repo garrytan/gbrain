@@ -14,7 +14,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLiveTest do
       org = org_fixture()
 
       assert {:error, {:redirect, %{to: "/"}}} =
-               live(conn, ~p"/workspace/orgs/#{org.id}/members/invite")
+               live(conn, ~p"/workspace/orgs/#{org.id}/members/invite-links/new")
     end
 
     test "non-member is redirected to /workspace", %{conn: conn} do
@@ -22,7 +22,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLiveTest do
       org = org_fixture()
 
       assert {:error, {:redirect, %{to: "/workspace"}}} =
-               live(session_as(conn, other), ~p"/workspace/orgs/#{org.id}/members/invite")
+               live(session_as(conn, other), ~p"/workspace/orgs/#{org.id}/members/invite-links/new")
     end
 
     test "non-admin member is bounced back to the org dashboard", %{conn: conn} do
@@ -32,7 +32,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLiveTest do
       {:ok, _} = Orgs.add_member(org, member, :member)
 
       assert {:error, {:redirect, %{to: path}}} =
-               live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}/members/invite")
+               live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}/members/invite-links/new")
 
       assert path == "/workspace/orgs/#{org.id}/members"
     end
@@ -44,7 +44,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLiveTest do
       org = org_fixture(creator: admin)
 
       {:ok, _view, html} =
-        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite")
+        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite-links/new")
 
       assert html =~ "Auto-approve anyone with @acme.com"
       # work_domain radio is checked
@@ -57,7 +57,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLiveTest do
       org = org_fixture(creator: admin)
 
       {:ok, _view, html} =
-        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite")
+        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite-links/new")
 
       assert html =~ "public provider"
       # manual radio is checked
@@ -76,7 +76,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLiveTest do
       org = org_fixture(creator: admin)
 
       {:ok, view, _html} =
-        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite")
+        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite-links/new")
 
       assert {:error, {:redirect, %{to: path}}} =
                view
@@ -95,7 +95,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLiveTest do
       org = org_fixture(creator: admin)
 
       {:ok, view, _html} =
-        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite")
+        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite-links/new")
 
       # First flip mode so the other_domain input renders.
       view |> form("form", invite: %{mode: "other_domain"}) |> render_change()
@@ -117,7 +117,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLiveTest do
       org = org_fixture(creator: admin)
 
       {:ok, view, _html} =
-        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite")
+        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite-links/new")
 
       assert {:error, {:redirect, _}} =
                view
@@ -133,7 +133,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLiveTest do
       org = org_fixture(creator: admin)
 
       {:ok, view, _html} =
-        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite")
+        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite-links/new")
 
       # Flip mode so the other_domain input renders.
       view |> form("form", invite: %{mode: "other_domain"}) |> render_change()
@@ -154,7 +154,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLiveTest do
       org = org_fixture(creator: admin)
 
       {:ok, view, _html} =
-        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite")
+        live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members/invite-links/new")
 
       html =
         view

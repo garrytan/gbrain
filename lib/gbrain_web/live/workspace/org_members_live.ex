@@ -68,60 +68,9 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
     |> assign(:pending_requests, if(is_admin, do: Orgs.list_pending_requests(org), else: []))
   end
 
-  # ── Invite link events ─────────────────────────────────────────
-  # Creation lives in InviteLinkNewLive (the wizard at
-  # /workspace/orgs/:org_id/members/invite). This LV only toggles
-  # disable/re-enable on existing links.
-
-  @impl true
-  def handle_event("disable-invite-link", %{"id" => id}, socket) do
-    %{org: org, user: user} = socket.assigns
-
-    with {:ok, link_id} <- parse_id(id),
-         %{org_id: oid} = link when oid == org.id <- Orgs.get_invite_link(link_id) do
-      case Orgs.disable_invite_link(link, user) do
-        {:ok, _} ->
-          {:noreply, assign_state(socket, org, user)}
-
-        {:error, :unauthorized} ->
-          {:noreply, put_flash(socket, :error, "Admins only.")}
-
-        {:error, :already_disabled} ->
-          {:noreply, assign_state(socket, org, user)}
-
-        {:error, _} ->
-          {:noreply, put_flash(socket, :error, "Couldn't disable that link.")}
-      end
-    else
-      _ -> {:noreply, put_flash(socket, :error, "Link not found.")}
-    end
-  end
-
-  def handle_event("enable-invite-link", %{"id" => id}, socket) do
-    %{org: org, user: user} = socket.assigns
-
-    with {:ok, link_id} <- parse_id(id),
-         %{org_id: oid} = link when oid == org.id <- Orgs.get_invite_link(link_id) do
-      case Orgs.enable_invite_link(link, user) do
-        {:ok, _} ->
-          {:noreply, assign_state(socket, org, user)}
-
-        {:error, :unauthorized} ->
-          {:noreply, put_flash(socket, :error, "Admins only.")}
-
-        {:error, :not_disabled} ->
-          {:noreply, assign_state(socket, org, user)}
-
-        {:error, _} ->
-          {:noreply, put_flash(socket, :error, "Couldn't re-enable that link.")}
-      end
-    else
-      _ -> {:noreply, put_flash(socket, :error, "Link not found.")}
-    end
-  end
-
   # ── Join-request events ────────────────────────────────────────
 
+  @impl true
   def handle_event("approve-request", %{"id" => id}, socket) do
     %{org: org, user: user} = socket.assigns
 
@@ -308,7 +257,10 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
                 </button>
               </div>
 
-              <p class="mt-2 text-[11px] text-base-content/45">
+              <p class="mt-2 text-sm text-base-content/65">
+                <span :if={link.label}>
+                  {link.label} ·
+                </span>
                 <span :if={link.auto_approve_domain}>
                   Auto-approves @{link.auto_approve_domain} ·
                 </span>
@@ -319,14 +271,21 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
                 <%= if link.expires_at do %>
                   · expires {Calendar.strftime(link.expires_at, "%b %-d, %Y")}
                 <% end %>
+                ·
+                <.link
+                  navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/#{link.id}/edit"}
+                  class="text-base-content/80 hover:text-base-content underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
+                >
+                  Edit
+                </.link>
               </p>
             </li>
           </ul>
 
-          <p class="mt-4 text-sm">
+          <p class="mt-4">
             <.link
-              navigate={~p"/workspace/orgs/#{@org.id}/members/invite"}
-              class="text-base-content/55 hover:text-base-content underline underline-offset-4 decoration-base-content/20 hover:decoration-base-content/60"
+              navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/new"}
+              class="text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
             >
               + New invite link
             </.link>

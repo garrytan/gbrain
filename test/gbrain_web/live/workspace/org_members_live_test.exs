@@ -103,7 +103,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
 
       {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
 
-      assert html =~ ~s|href="/workspace/orgs/#{org.id}/members/invite"|
+      assert html =~ ~s|href="/workspace/orgs/#{org.id}/members/invite-links/new"|
       assert html =~ "New invite link"
     end
 
@@ -146,75 +146,24 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
 
       {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
 
-      # Status badges and per-row controls live on the (future) per-link
-      # settings page, not on the listing.
-      refute html =~ ~s|phx-click="disable-invite-link"|
-      refute html =~ ~s|phx-click="enable-invite-link"|
+      # Status badges and per-row controls live on the per-link edit
+      # page (InviteLinkEditLive), not on the listing.
       refute html =~ ">Active<"
       refute html =~ ">Disabled<"
     end
 
-    test "disable-invite-link event still works (raw event, behind future settings page)", %{
-      conn: conn
-    } do
+    test "each link row has an Edit affordance to its edit page", %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin)
       {:ok, link} = Orgs.create_invite_link(org, admin)
 
-      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
+      {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
 
-      render_click(view, "disable-invite-link", %{"id" => to_string(link.id)})
-
-      reloaded = Orgs.get_invite_link(link.id)
-      assert reloaded.disabled_at
-      assert reloaded.disabled_by_user_id == admin.id
+      assert html =~ "/workspace/orgs/#{org.id}/members/invite-links/#{link.id}/edit"
     end
 
-    test "enable-invite-link event still works (raw event, behind future settings page)", %{
-      conn: conn
-    } do
-      admin = user_fixture()
-      org = org_fixture(creator: admin)
-      {:ok, link} = Orgs.create_invite_link(org, admin)
-      {:ok, _} = Orgs.disable_invite_link(link, admin)
-
-      {:ok, view, _html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/members")
-
-      render_click(view, "enable-invite-link", %{"id" => to_string(link.id)})
-
-      assert is_nil(Orgs.get_invite_link(link.id).disabled_at)
-    end
-
-    test "admin can't enable a link from a different org via raw event", %{conn: conn} do
-      admin_a = user_fixture()
-      org_a = org_fixture(creator: admin_a)
-      admin_b = user_fixture()
-      org_b = org_fixture(creator: admin_b)
-      {:ok, link_b} = Orgs.create_invite_link(org_b, admin_b)
-      {:ok, _} = Orgs.disable_invite_link(link_b, admin_b)
-
-      {:ok, view, _html} =
-        live(session_as(conn, admin_a), ~p"/workspace/orgs/#{org_a.id}/members")
-
-      render_click(view, "enable-invite-link", %{"id" => to_string(link_b.id)})
-
-      assert Orgs.get_invite_link(link_b.id).disabled_at
-    end
-
-    test "admin can't disable a link from a different org via raw event", %{conn: conn} do
-      admin_a = user_fixture()
-      org_a = org_fixture(creator: admin_a)
-      admin_b = user_fixture()
-      org_b = org_fixture(creator: admin_b)
-      {:ok, link_b} = Orgs.create_invite_link(org_b, admin_b)
-
-      {:ok, view, _html} =
-        live(session_as(conn, admin_a), ~p"/workspace/orgs/#{org_a.id}/members")
-
-      render_click(view, "disable-invite-link", %{"id" => to_string(link_b.id)})
-
-      assert Orgs.get_invite_link(link_b.id).disabled_at == nil
-    end
+    # Cross-org safety on disable/enable is exercised in
+    # InviteLinkEditLiveTest — that's the page that owns the action.
   end
 
   describe "invite links — non-admin" do
