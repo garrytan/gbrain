@@ -50,8 +50,9 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
       assert html =~ "admin@example.com"
       assert html =~ "Member Mike"
       assert html =~ "mike@example.com"
-      assert html =~ "admin"
-      assert html =~ "member"
+      # Role renders capitalized — "Admin" / "Member", not :admin / admin.
+      assert html =~ "Admin · admin@example.com"
+      assert html =~ "Member · mike@example.com"
     end
   end
 

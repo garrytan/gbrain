@@ -128,6 +128,16 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
 
   defp link_url(%{token: token}), do: GBrainWeb.Endpoint.url() <> "/workspace/join/#{token}"
 
+  # The secondary line under each member's name. If they have a name,
+  # we get "Admin · brad@example.com"; without a name the email is
+  # already the primary identifier on the line above, so just the
+  # role here. Capitalize for prose, not all-caps.
+  defp member_meta(%{user: %{name: nil}, role: role}),
+    do: role |> to_string() |> String.capitalize()
+
+  defp member_meta(%{user: %{email: email}, role: role}),
+    do: "#{role |> to_string() |> String.capitalize()} · #{email}"
+
   # The payor user can't be removed without reassigning billing first;
   # don't render the Remove button in that case rather than letting the
   # user click and get an error. The "last admin" rule is harder to
@@ -208,9 +218,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
               </div>
               <div class="flex-1 min-w-0">
                 <p class="display truncate">{m.user.name || m.user.email}</p>
-                <p class="text-sm text-base-content/55 truncate">
-                  {m.role}<span :if={m.user.name}> · {m.user.email}</span>
-                </p>
+                <p class="text-sm text-base-content/55 truncate">{member_meta(m)}</p>
               </div>
               <.link
                 :if={@is_admin and removable?(@org, m)}
