@@ -38,13 +38,13 @@ defmodule GBrain.Accounts do
   @doc "Find a user by email."
   def get_user_by_email(email), do: Repo.get_by(User, email: email)
 
-  @doc "All users, oldest first. Used by the dev toolbar."
+  @doc "All users, oldest first. Used by the dev console + cmd+K user-switcher."
   def list_users, do: Repo.all(from u in User, order_by: [asc: u.id])
 
   @doc """
   Dev-only: find a user by email or create one with that email + a name derived
   from the local-part. Never called in prod — the dev controller gates on
-  `DevToolbar.enabled?`.
+  `:dev_routes` (compile-time) plus `GBrainWeb.DevOnly.ensure!/0` (runtime).
   """
   def find_or_create_user_by_email!(email) when is_binary(email) and email != "" do
     get_user_by_email(email) ||

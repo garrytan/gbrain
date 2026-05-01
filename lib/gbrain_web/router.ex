@@ -126,6 +126,7 @@ defmodule GBrainWeb.Router do
       post "/login", DevController, :login
       post "/logout", DevController, :logout
       post "/set-role", DevController, :set_role
+      post "/toolbar/toggle", DevController, :toggle_toolbar
       get "/docs/*path", DevController, :show_doc
       get "/users.json", DevController, :users_json
     end

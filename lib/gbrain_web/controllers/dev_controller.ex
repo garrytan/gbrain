@@ -39,8 +39,8 @@ defmodule GBrainWeb.DevController do
 
     conn
     |> assign(:users, Accounts.list_users())
-    |> assign(:branch, git_branch())
-    |> assign(:workspace, workspace_name())
+    |> assign(:branch, GBrainWeb.DevInfo.git_branch())
+    |> assign(:workspace, GBrainWeb.DevInfo.workspace_name())
     |> assign(:docs, list_docs())
     |> put_view(GBrainWeb.DevHTML)
     |> render(:index)
@@ -140,21 +140,28 @@ defmodule GBrainWeb.DevController do
     |> redirect(to: redirect_target(conn))
   end
 
+  @doc """
+  Flip the session flag that controls whether the dev status bar is
+  rendered at the top of every page. Off by default; the cmd+K
+  palette ("Toggle dev toolbar") is the only way to flip it. Lives
+  in the session — server-side, no flicker, no localStorage.
+  """
+  def toggle_toolbar(conn, _params) do
+    GBrainWeb.DevOnly.ensure!()
+
+    new_value = !(get_session(conn, :dev_toolbar_shown) == true)
+
+    conn
+    |> put_session(:dev_toolbar_shown, new_value)
+    |> redirect(to: redirect_target(conn))
+  end
+
   defp redirect_target(conn) do
     case get_req_header(conn, "referer") do
       [ref | _] -> URI.parse(ref).path || "/"
       _ -> "/"
     end
   end
-
-  defp git_branch do
-    case System.cmd("git", ["rev-parse", "--abbrev-ref", "HEAD"], stderr_to_stdout: true) do
-      {out, 0} -> String.trim(out)
-      _ -> "unknown"
-    end
-  end
-
-  defp workspace_name, do: File.cwd!() |> Path.basename()
 
   # Whitelist of doc paths that /dev/docs/* can serve. Built fresh per
   # request because the dev workflow is "edit a markdown file, refresh"

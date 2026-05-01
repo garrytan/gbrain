@@ -73,10 +73,22 @@ defmodule GBrainWeb.Dev.Tools do
         run: fn -> {:navigate, "/dev/dashboard"} end
       },
       %Tool{
+        key: :toggle_dev_toolbar,
+        label: "Toggle dev toolbar",
+        hint: "show/hide the bar",
+        run: fn -> {:post, "/dev/toolbar/toggle", %{}} end
+      },
+      %Tool{
         key: :switch_user,
         label: "Switch user…",
         hint: "sign in as",
         run: fn -> {:sub, users()} end
+      },
+      %Tool{
+        key: :switch_role,
+        label: "Switch role…",
+        hint: "admin / member",
+        run: fn -> {:sub, roles()} end
       },
       %Tool{
         key: :sign_out,
@@ -102,6 +114,31 @@ defmodule GBrainWeb.Dev.Tools do
         run: fn -> {:post, "/dev/login", %{"email" => u.email}} end
       }
     end)
+  end
+
+  @doc """
+  Sub-tools for the role-picker. POSTs to `/dev/set-role`, which
+  resolves the current user + org from the conn (the browser
+  pipeline's `FetchCurrentUser` + `CurrentOrg` plugs) and flips the
+  membership row. No org context plumbed through the palette — the
+  controller flashes an error if there's no org to act on.
+  """
+  @spec roles() :: [Tool.t()]
+  def roles do
+    [
+      %Tool{
+        key: {:set_role, :admin},
+        label: "Make me admin",
+        hint: "/dev/set-role",
+        run: fn -> {:post, "/dev/set-role", %{"role" => "admin"}} end
+      },
+      %Tool{
+        key: {:set_role, :member},
+        label: "Make me member",
+        hint: "/dev/set-role",
+        run: fn -> {:post, "/dev/set-role", %{"role" => "member"}} end
+      }
+    ]
   end
 
   @doc """

@@ -35,11 +35,12 @@
     </script>
   </head>
   <body class="min-h-dvh bg-base-100 text-base-content">
-    <Layouts.dev_toolbar
-      :if={GBrainWeb.DevToolbar.enabled?()}
-      current_user={assigns[:current_user]}
-      current_org={assigns[:current_org]}
-    />
+    <%= if GBrainWeb.Layouts.dev_toolbar_shown?(@conn) do %>
+      <Layouts.dev_toolbar
+        current_user={assigns[:current_user]}
+        current_org={assigns[:current_org]}
+      />
+    <% end %>
     {@inner_content}
     <%!--
       Dev command palette (cmd+K). The <dialog> shell lives here in

@@ -25,6 +25,14 @@ defmodule GBrainWeb.DevCmdKLiveTest do
     view
   end
 
+  # Move the keyboard cursor to a tool by key, regardless of where it
+  # sits in the catalog. Keeps tests stable as we add/remove root tools.
+  defp arrow_to(view, key) do
+    idx = Tools.list() |> Enum.find_index(&(&1.key == key))
+    for _ <- 1..idx, do: render_hook(view, "nav", %{"dir" => "down"})
+    view
+  end
+
   describe "mount/3" do
     test "lists all root tools and starts at active=0", %{conn: conn} do
       view = open(conn)
@@ -114,10 +122,7 @@ defmodule GBrainWeb.DevCmdKLiveTest do
     end
 
     test "running a :sub tool swaps the catalog without redirecting", %{conn: conn} do
-      view = open(conn)
-      # "Switch user…" is at index 2 (third item).
-      render_hook(view, "nav", %{"dir" => "down"})
-      render_hook(view, "nav", %{"dir" => "down"})
+      view = open(conn) |> arrow_to(:switch_user)
 
       html = render_hook(view, "select", %{})
 
@@ -152,11 +157,9 @@ defmodule GBrainWeb.DevCmdKLiveTest do
     end
 
     test "at sub, returns to the root catalog", %{conn: conn} do
-      view = open(conn)
+      view = open(conn) |> arrow_to(:switch_user)
 
       # Enter the user-switch sub-picker.
-      render_hook(view, "nav", %{"dir" => "down"})
-      render_hook(view, "nav", %{"dir" => "down"})
       render_hook(view, "select", %{})
       refute render(view) =~ "Open dev console"
 
@@ -179,11 +182,9 @@ defmodule GBrainWeb.DevCmdKLiveTest do
 
   describe "opened event (palette summoned)" do
     test "resets to root scope and clears any sub-picker state", %{conn: conn} do
-      view = open(conn)
+      view = open(conn) |> arrow_to(:switch_user)
 
       # Drop into the user-switch sub-picker.
-      render_hook(view, "nav", %{"dir" => "down"})
-      render_hook(view, "nav", %{"dir" => "down"})
       render_hook(view, "select", %{})
       refute render(view) =~ "Open dev console"
 

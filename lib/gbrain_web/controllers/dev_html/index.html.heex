@@ -130,37 +130,6 @@
       </div>
     </section>
 
-    <%!-- Floating dev toolbar toggle — same flag the × button on the
-         toolbar itself flips, persisted in localStorage. Reads its
-         initial state on script load so the checkbox always reflects
-         reality on first paint. --%>
-    <section class="mt-12">
-      <p class="display text-lg">Floating dev toolbar</p>
-      <p class="mt-2 text-sm text-base-content/65 max-w-prose">
-        The bar across the top of the app. Hide it for screenshots or
-        screencasts; the small DEV pill in the corner brings it back.
-        The × button on the toolbar itself flips the same setting.
-      </p>
-      <label class="mt-4 inline-flex items-center gap-3 cursor-pointer">
-        <input
-          id="dev-toolbar-visibility"
-          type="checkbox"
-          class="toggle"
-          checked
-          onchange="window.__toggleDevToolbar && window.__toggleDevToolbar()"
-        />
-        <span class="text-sm">Show toolbar across the top of every page</span>
-      </label>
-      <script>
-        (function () {
-          var cb = document.getElementById("dev-toolbar-visibility");
-          if (!cb) return;
-          var hidden = localStorage.getItem("gbrain.devToolbar.hidden") === "1";
-          cb.checked = !hidden;
-        })();
-      </script>
-    </section>
-
     <%!-- Build context — what branch + worktree am I looking at? --%>
     <section class="mt-16">
       <p class="display text-lg">Build</p>

@@ -8,12 +8,19 @@ defmodule GBrainWeb.Dev.ToolsTest do
   alias GBrainWeb.Dev.Tools.Tool
 
   describe "list/0" do
-    test "exposes the four root tools an agent + cmd+K both rely on" do
+    test "exposes the root tools an agent + cmd+K both rely on" do
       keys = Tools.list() |> Enum.map(& &1.key)
 
       # Locking the catalog: humans, AI, and the LV all read this
       # same list. A change here is a UI/API change.
-      assert keys == [:open_dev_console, :open_live_dashboard, :switch_user, :sign_out]
+      assert keys == [
+               :open_dev_console,
+               :open_live_dashboard,
+               :toggle_dev_toolbar,
+               :switch_user,
+               :switch_role,
+               :sign_out
+             ]
     end
 
     test "every tool has a label + a 0-arity run thunk" do
