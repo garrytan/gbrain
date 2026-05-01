@@ -172,12 +172,13 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
       org = org_fixture(creator: admin)
       member = user_fixture()
       {:ok, _} = Orgs.add_member(org, member, :member)
-      {:ok, _link} = Orgs.create_invite_link(org, admin, %{"label" => "secret link"})
+      {:ok, link} = Orgs.create_invite_link(org, admin, %{"label" => "secret link"})
 
       {:ok, _view, html} = live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}/members")
-      refute html =~ "Invitation links"
+      # Neither the link heading, the URL, nor the New CTA show up.
       refute html =~ "secret link"
-      refute html =~ "Create link"
+      refute html =~ link.token
+      refute html =~ "New invitation link"
     end
   end
 

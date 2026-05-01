@@ -227,62 +227,54 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
         </section>
 
         <%!--
-          Invite-link listing (admin-only). Only active links render —
-          disabled/expired ones are out of sight on this page; their
-          row lives on a per-link settings page. The default state for
-          most teams is one link, copied to teammates and forgotten.
+          Invitation links — admin-only. Each link is its own block
+          headed by its name; no group wrapper, since most teams have
+          one link and a section header on top of one item is noise.
         --%>
-        <section :if={@is_admin} class="mt-12">
-          <p class="display text-lg">Invitation links</p>
+        <section :if={@is_admin} class="mt-12 space-y-10">
+          <article :for={link <- @invite_links}>
+            <h2 class="display text-lg">
+              {link.label || Orgs.default_invite_link_label()}
+            </h2>
+            <div class="mt-3 flex items-stretch gap-2">
+              <input
+                type="text"
+                value={link_url(link)}
+                readonly
+                onfocus="this.select()"
+                class="flex-1 px-3 py-1.5 rounded-md bg-base-200/60 border border-base-content/10 font-mono text-xs text-base-content/80"
+              />
+              <button
+                type="button"
+                onclick="const i=this.previousElementSibling;navigator.clipboard.writeText(i.value);const t=this;const o=t.textContent;t.textContent='Copied';setTimeout(()=>{t.textContent=o},1500)"
+                class="text-sm text-base-content/70 hover:text-base-content border border-base-content/15 hover:border-base-content/40 rounded-md px-3 transition-colors"
+              >
+                Copy
+              </button>
+            </div>
 
-          <ul
-            :if={@invite_links != []}
-            class="mt-4 divide-y divide-base-content/5 border-y border-base-content/5"
-          >
-            <li :for={link <- @invite_links} class="py-4">
-              <div class="flex items-stretch gap-2">
-                <input
-                  type="text"
-                  value={link_url(link)}
-                  readonly
-                  onfocus="this.select()"
-                  class="flex-1 px-3 py-1.5 rounded-md bg-base-200/60 border border-base-content/10 font-mono text-xs text-base-content/80"
-                />
-                <button
-                  type="button"
-                  onclick="const i=this.previousElementSibling;navigator.clipboard.writeText(i.value);const t=this;const o=t.textContent;t.textContent='Copied';setTimeout(()=>{t.textContent=o},1500)"
-                  class="text-xs text-base-content/70 hover:text-base-content border border-base-content/15 hover:border-base-content/40 rounded-md px-3 transition-colors"
-                >
-                  Copy
-                </button>
-              </div>
+            <p class="mt-2 text-sm text-base-content/65">
+              <span :if={link.auto_approve_domain}>
+                Auto-approves @{link.auto_approve_domain} ·
+              </span>
+              <span :if={is_nil(link.auto_approve_domain)}>
+                Each request needs admin approval ·
+              </span>
+              Created {Calendar.strftime(link.inserted_at, "%b %-d, %Y")}
+              <%= if link.expires_at do %>
+                · expires {Calendar.strftime(link.expires_at, "%b %-d, %Y")}
+              <% end %>
+              ·
+              <.link
+                navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/#{link.id}/edit"}
+                class="text-base-content/80 hover:text-base-content underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
+              >
+                Edit
+              </.link>
+            </p>
+          </article>
 
-              <p class="mt-2 text-sm text-base-content/65">
-                <span :if={link.label}>
-                  {link.label} ·
-                </span>
-                <span :if={link.auto_approve_domain}>
-                  Auto-approves @{link.auto_approve_domain} ·
-                </span>
-                <span :if={is_nil(link.auto_approve_domain)}>
-                  Each request needs admin approval ·
-                </span>
-                Created {Calendar.strftime(link.inserted_at, "%b %-d, %Y")}
-                <%= if link.expires_at do %>
-                  · expires {Calendar.strftime(link.expires_at, "%b %-d, %Y")}
-                <% end %>
-                ·
-                <.link
-                  navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/#{link.id}/edit"}
-                  class="text-base-content/80 hover:text-base-content underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
-                >
-                  Edit
-                </.link>
-              </p>
-            </li>
-          </ul>
-
-          <p class="mt-4">
+          <p>
             <.link
               navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/new"}
               class="text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
