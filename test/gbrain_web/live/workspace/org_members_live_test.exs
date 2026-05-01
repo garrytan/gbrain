@@ -24,6 +24,20 @@ defmodule GBrainWeb.Workspace.OrgMembersLiveTest do
     end
   end
 
+  describe "header brand link" do
+    test "from /members the brand routes back to the org dashboard", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/#{org.id}/members")
+
+      # Off the dashboard, the brand wordmark exits *into* the
+      # dashboard — the user's home base inside the org.
+      assert html =~ ~r|<a[^>]+href="/workspace/orgs/#{org.id}"[^>]*>\s*\n?\s*gbrain|
+      refute html =~ ~r|<a[^>]+href="/home"[^>]*>\s*\n?\s*gbrain|
+    end
+  end
+
   describe "members list" do
     test "lists every member with role + email", %{conn: conn} do
       admin = user_fixture(name: "Admin Alice", email: "admin@example.com")

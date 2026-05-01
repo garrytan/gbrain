@@ -110,7 +110,18 @@ defmodule GBrainWeb.ConfirmationComponent do
 
   attr :done_label, :string,
     default: "Done.",
-    doc: "rendered at the top of the card in `:done` state"
+    doc: "status line rendered above the done-state action button"
+
+  attr :done_path, :string,
+    default: nil,
+    doc: ~s"""
+    where the done-state action button links to. When `state == :done`
+    the user clicks this button explicitly — we never auto-redirect,
+    because surprise navigation breaks screen-reader focus, browser
+    back-button intent, and "let me read this for a second" patience.
+    """
+
+  attr :done_button_label, :string, default: "Continue"
 
   slot :body, doc: "optional preface prose rendered above the consequences list"
 
@@ -160,7 +171,7 @@ defmodule GBrainWeb.ConfirmationComponent do
                   <% :pending -> %>
                     Pending
                   <% :in_progress -> %>
-                    In&nbsp;flight
+                    Destroying
                   <% :done -> %>
                     Done
                 <% end %>
@@ -168,9 +179,21 @@ defmodule GBrainWeb.ConfirmationComponent do
             </li>
           </ul>
 
-          <p :if={@state == :done} class="mt-6 text-sm text-base-content/70">
-            {@done_label}
-          </p>
+          <div
+            :if={@state == :done}
+            class="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <p class="text-sm text-base-content/70">
+              {@done_label}
+            </p>
+            <.link
+              :if={@done_path}
+              navigate={@done_path}
+              class="inline-flex items-center justify-center min-h-[44px] px-5 rounded border border-base-content/25 hover:border-base-content/55 hover:bg-base-content/5 text-sm font-medium tracking-tight transition-colors"
+            >
+              {@done_button_label}
+            </.link>
+          </div>
         </section>
 
         <%!-- Awaiting — render the consequences + form. --%>

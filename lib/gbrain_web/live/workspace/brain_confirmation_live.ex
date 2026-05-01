@@ -111,30 +111,23 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
 
   @impl true
   def handle_info({:brain_event, :status, :destroyed}, socket) do
-    # The brain row is gone — done. Show "Done" briefly, then bail
-    # back to the org dashboard.
-    socket =
-      socket
-      |> assign(:state, :done)
-      |> assign(:heading, "Destroyed #{socket.assigns.brain.name}.")
-      |> assign(
-        :progress_items,
-        Enum.map(socket.assigns.progress_items, &Map.put(&1, :status, :done))
-      )
-
-    Process.send_after(self(), :redirect_after_destroy, 1500)
-    {:noreply, socket}
+    # Brain row is gone — switch to :done. The user picks when to
+    # leave (auto-redirects break screen-reader focus + back-button
+    # intent); the component renders a "Back to {org}" button.
+    {:noreply,
+     socket
+     |> assign(:state, :done)
+     |> assign(:heading, "#{socket.assigns.brain.name} destroyed.")
+     |> assign(
+       :progress_items,
+       Enum.map(socket.assigns.progress_items, &Map.put(&1, :status, :done))
+     )}
   end
 
   def handle_info({:brain_event, :status, _other}, socket), do: {:noreply, socket}
   def handle_info({:brain_event, :log, _}, socket), do: {:noreply, socket}
   def handle_info({:brain_event, :pending, _}, socket), do: {:noreply, socket}
   def handle_info({:brain_event, :message, _}, socket), do: {:noreply, socket}
-
-  @impl true
-  def handle_info(:redirect_after_destroy, socket) do
-    {:noreply, redirect(socket, to: ~p"/workspace/orgs/#{socket.assigns.org.id}")}
-  end
 
   @impl true
   def render(assigns) do
@@ -154,7 +147,9 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
       state={@state}
       progress_items={@progress_items}
       progress_heading="Tearing down"
-      done_label={"Brain destroyed. Sending you back to #{@org.name}…"}
+      done_label={"#{@brain.name} has been destroyed."}
+      done_path={~p"/workspace/orgs/#{@org.id}"}
+      done_button_label={"Back to #{@org.name}"}
     >
       <:body>
         <p>{@body_text}</p>

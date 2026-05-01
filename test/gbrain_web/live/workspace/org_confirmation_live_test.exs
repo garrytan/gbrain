@@ -59,7 +59,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLiveTest do
       {:ok, _lv, html} =
         live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/confirmation?intent=destroy")
 
-      assert html =~ "Disband Acme Corp?"
+      assert html =~ "Delete Acme Corp?"
       # The component prompts the user to type the org name.
       assert html =~ ~s|<span class="font-mono">Acme Corp</span>|
       assert html =~ "What confirming will do"
@@ -100,7 +100,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLiveTest do
         |> render_submit()
 
       # Watch mode UI.
-      assert html =~ "Disbanding Acme Corp"
+      assert html =~ "Deleting Acme Corp"
       assert html =~ "Tearing down"
       refute html =~ "What confirming will do"
 
@@ -126,7 +126,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLiveTest do
       assert is_nil(Orgs.get(org.id).deleting_at)
     end
 
-    test "watcher redirects to /workspace once the org :deleted event arrives", %{
+    test "watcher renders the done state with a 'Back to workspaces' button", %{
       conn: conn,
       org: org
     } do
@@ -137,11 +137,15 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLiveTest do
       |> render_submit()
 
       # Simulate the org-level broadcast that fires after Orgs.delete/1
-      # deletes the row.
+      # deletes the row. We do NOT auto-redirect — accessibility — so
+      # the LV stays mounted and renders a button the user clicks.
       send(lv.pid, {:org_event, :status, :deleted})
 
-      assert render(lv) =~ "Disbanded Acme Corp"
-      assert_redirect(lv, ~p"/workspace", 2_000)
+      html = render(lv)
+      assert html =~ "Acme Corp deleted"
+      assert html =~ "has been deleted"
+      assert html =~ "Back to your workspaces"
+      assert html =~ ~s|href="/workspace"|
     end
   end
 end

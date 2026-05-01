@@ -70,7 +70,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
 
         {:ok,
          socket
-         |> assign(:page_title, "Disband #{org.name}?")
+         |> assign(:page_title, "Delete #{org.name}?")
          |> assign(:user, user)
          |> assign(:org, org)
          |> assign(:brains, brains)
@@ -141,24 +141,18 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
 
   @impl true
   def handle_info({:org_event, :status, :deleted}, socket) do
-    socket =
-      socket
-      |> assign(:state, :done)
-      |> assign(:progress_items, mark_all_done(socket.assigns.progress_items))
-
-    # Tiny dwell so the user sees the "Done" state before we yank the page.
-    Process.send_after(self(), :redirect_home, 1500)
-    {:noreply, socket}
+    # Switch to :done. We do NOT auto-redirect — that breaks
+    # screen-reader focus, "let me re-read this" patience, and
+    # back-button intent. The user clicks the home button when ready.
+    {:noreply,
+     socket
+     |> assign(:state, :done)
+     |> assign(:progress_items, mark_all_done(socket.assigns.progress_items))}
   end
 
   def handle_info({:org_event, :status, _other}, socket) do
     %{org: org, brains: brains} = socket.assigns
     {:noreply, refresh_progress(socket, brains, Orgs.get(org.id) || org)}
-  end
-
-  @impl true
-  def handle_info(:redirect_home, socket) do
-    {:noreply, redirect(socket, to: ~p"/workspace")}
   end
 
   # ── Render ──────────────────────────────────────────────────────
@@ -175,22 +169,24 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
       challenge={:type_subject_name}
       confirm_form={@confirm_form}
       confirm_ready?={@confirm_ready?}
-      confirm_label={"Disband #{@org.name}"}
+      confirm_label={"Delete #{@org.name}"}
       cancel_label="Keep this workspace"
       cancel_path={~p"/workspace/orgs/#{@org.id}/settings"}
       state={@state}
       progress_items={@progress_items}
       progress_heading="Tearing down"
-      done_label="Workspace deleted. Sending you home…"
+      done_label={"#{@org.name} has been deleted."}
+      done_path={~p"/workspace"}
+      done_button_label="Back to your workspaces"
     >
       <:body>
         <p :if={@state == :awaiting}>
-          You're about to disband <strong>{@org.name}</strong>. This wipes every
+          You're about to delete <strong>{@org.name}</strong>. This wipes every
           brain in it — chat history, agent memory, and active subscriptions —
           and removes everyone's access. Cannot be undone.
         </p>
         <p :if={@state == :watching}>
-          Disbanding <strong>{@org.name}</strong>. This stays open until every
+          Deleting <strong>{@org.name}</strong>. This stays open until every
           brain is gone and the workspace itself is deleted.
         </p>
       </:body>
@@ -200,9 +196,9 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
 
   # ── Helpers ─────────────────────────────────────────────────────
 
-  defp heading(:awaiting, name), do: "Disband #{name}?"
-  defp heading(:watching, name), do: "Disbanding #{name}…"
-  defp heading(:done, name), do: "Disbanded #{name}."
+  defp heading(:awaiting, name), do: "Delete #{name}?"
+  defp heading(:watching, name), do: "Deleting #{name}…"
+  defp heading(:done, name), do: "#{name} deleted."
 
   defp consequences(_org, brains) do
     brain_count = length(brains)

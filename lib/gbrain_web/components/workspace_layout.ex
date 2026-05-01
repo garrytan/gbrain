@@ -10,28 +10,43 @@ defmodule GBrainWeb.Workspace.Layout do
   use GBrainWeb, :verified_routes
 
   @doc """
-  The standard header for any /workspace page. Logo links back to the
-  marketing landing; "Team" links to the current org's members page;
-  "Settings" (admins only) links to the org settings page; user name
-  links to /workspace/account; sign-out is a delete to /session.
+  The standard header for any /workspace page. Logo links to the
+  current org's dashboard; "Team" links to the current org's members
+  page; "Settings" (admins only) links to the org settings page; user
+  name links to /workspace/account; sign-out is a delete to /session.
 
-  `current_user_is_admin?` is computed by the parent LV (one DB hit
-  on mount) rather than recomputed on every header render.
+  Brand-link rule: from any workspace page **except** the org dashboard,
+  the brand exits *into* the dashboard (the user's home base inside the
+  org). When the user is already on the dashboard, the same click is a
+  no-op visually — so the brand link there points outward to `/home`
+  (the signed-in marketing surface). Pass `on_dashboard?={true}` from
+  `OrgDashboardLive` to flip this. Pages without a `current_org` (like
+  the org picker) always link to `/home`.
+
+  `current_user_is_admin?` is computed by the parent LV (one DB hit on
+  mount) rather than recomputed on every header render.
   """
   attr :current_user, :map, required: true
   attr :current_org, :map, default: nil
   attr :current_user_is_admin?, :boolean, default: false
 
+  attr :on_dashboard?, :boolean,
+    default: false,
+    doc:
+      "set by `OrgDashboardLive` to flip the brand link from the dashboard inward (default) to `/home`"
+
   def header(assigns) do
     ~H"""
     <header class="max-w-5xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
-      <%!--
-        Brand goes to /home (the marketing page for signed-in users).
-        Anonymous users get redirected /home → /, so the link works for
-        anyone who finds it but the canonical destination for a
-        signed-in user is the marketing surface.
-      --%>
       <.link
+        :if={@current_org && not @on_dashboard?}
+        navigate={~p"/workspace/orgs/#{@current_org.id}"}
+        class="display text-2xl tracking-tight opacity-70 hover:opacity-100"
+      >
+        gbrain
+      </.link>
+      <.link
+        :if={is_nil(@current_org) || @on_dashboard?}
         navigate={~p"/home"}
         class="display text-2xl tracking-tight opacity-70 hover:opacity-100"
       >
@@ -99,6 +114,14 @@ defmodule GBrainWeb.Workspace.Layout do
     >
       <header class="max-w-5xl mx-auto w-full px-6 pt-8 flex items-center justify-between">
         <.link
+          :if={@current_org && not @on_dashboard?}
+          navigate={~p"/workspace/orgs/#{@current_org.id}"}
+          class="display text-2xl tracking-tight opacity-70 hover:opacity-100"
+        >
+          gbrain
+        </.link>
+        <.link
+          :if={is_nil(@current_org) || @on_dashboard?}
           navigate={~p"/home"}
           class="display text-2xl tracking-tight opacity-70 hover:opacity-100"
         >

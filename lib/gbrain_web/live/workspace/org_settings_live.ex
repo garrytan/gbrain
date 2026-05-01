@@ -183,7 +183,7 @@ defmodule GBrainWeb.Workspace.OrgSettingsLive do
             Danger zone
           </h2>
           <p class="text-sm text-base-content/80 mt-2 leading-relaxed max-w-prose">
-            Disbanding this workspace permanently destroys every brain in it
+            Deleting this workspace permanently destroys every brain in it
             (chat history, agent memory, Stripe subscriptions), removes every
             member's access, and deletes the workspace itself. There is no
             recovery — even support can't undo it.
@@ -192,7 +192,7 @@ defmodule GBrainWeb.Workspace.OrgSettingsLive do
             navigate={~p"/workspace/orgs/#{@org.id}/confirmation?intent=destroy"}
             class="mt-5 inline-flex items-center justify-center min-h-[44px] px-5 rounded-md border border-error/40 text-error hover:bg-error/10 text-sm font-medium tracking-tight transition-colors"
           >
-            Disband workspace
+            Delete workspace
           </.link>
         </section>
       </main>

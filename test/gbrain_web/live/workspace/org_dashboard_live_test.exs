@@ -111,5 +111,18 @@ defmodule GBrainWeb.Workspace.OrgDashboardLiveTest do
       {:ok, _view, html} = live(session_as(conn, member), ~p"/workspace/orgs/#{org.id}")
       refute html =~ ~s|href="/workspace/orgs/#{org.id}/settings"|
     end
+
+    test "brand link points to /home (the user IS on the dashboard)", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/#{org.id}")
+
+      # Brand wordmark anchors to /home. Off the dashboard the brand
+      # link points back to /workspace/orgs/:id (covered in the
+      # workspace_layout test below); on the dashboard it points
+      # outward instead.
+      assert html =~ ~r|<a[^>]+href="/home"[^>]*>\s*\n?\s*gbrain|
+    end
   end
 end
