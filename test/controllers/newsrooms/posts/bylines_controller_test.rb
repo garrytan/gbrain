@@ -86,4 +86,43 @@ class Newsrooms::Posts::BylinesControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to newsrooms_post_byline_path(@newsroom, @post)
     assert_equal 0, @post.reload.post_authors.count
   end
+
+  # Regression: bug shipped where the hidden sentinel was `name="author_ids"`
+  # while checkboxes were `name="author_ids[]"`. Rack rejects that mix as
+  # ParameterTypeError, so Save silently 400'd from the browser even though
+  # controller-level tests (which post a bracketed Array) passed.
+  #
+  # This test renders the form and submits the body the browser would actually
+  # send, with two checkboxes "checked".
+  test "submitting the rendered byline form (with checkboxes ticked) updates authors" do
+    other_member = users(:regular_user)
+    @post.post_authors.destroy_all
+
+    get newsrooms_post_byline_path(@newsroom, @post)
+    assert_response :success
+
+    form = css_select("form").find { |f| f["action"]&.include?("/byline") }
+    assert form, "expected a form posting to the byline path"
+
+    checked_ids = [@admin.id.to_s, other_member.id.to_s]
+    body_pairs = form.css("input").filter_map do |input|
+      name = input["name"]
+      next if name.blank? || name == "authenticity_token" || name == "_method"
+
+      case input["type"]
+      when "checkbox"
+        [name, input["value"]] if checked_ids.include?(input["value"])
+      else
+        [name, input["value"] || ""]
+      end
+    end
+
+    patch form["action"],
+      params: URI.encode_www_form(body_pairs),
+      headers: { "Content-Type" => "application/x-www-form-urlencoded" }
+
+    assert_redirected_to newsrooms_post_byline_path(@newsroom, @post)
+    assert_equal checked_ids.map(&:to_i).sort,
+      @post.reload.post_authors.ordered.map(&:user_id).sort
+  end
 end

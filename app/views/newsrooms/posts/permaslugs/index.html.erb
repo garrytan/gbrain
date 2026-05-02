@@ -1,0 +1,41 @@
+<div class="p-4 md:p-6 max-w-4xl">
+  <div class="flex items-center justify-between mb-6">
+    <div>
+      <h1 class="text-xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+        URL Slugs
+      </h1>
+      <p class="text-sm mt-1" style="color: var(--hills);">
+        <%= @post.title.presence || "Untitled" %>
+      </p>
+    </div>
+    <%= link_to "+ New Slug", new_newsrooms_post_permaslug_path(@newsroom, @post),
+          class: "inline-flex items-center px-3 py-1.5 text-sm font-medium text-white rounded hover:opacity-90 transition-opacity",
+          style: "background: var(--bridge);" %>
+  </div>
+
+  <% if @permaslugs.any? %>
+    <div class="space-y-px rounded border overflow-hidden" style="border-color: var(--fog-dark);">
+      <% @permaslugs.each do |permaslug| %>
+        <div class="flex items-center justify-between px-3 py-2.5" style="background: white;">
+          <div class="flex items-center gap-2 min-w-0">
+            <%= link_to permaslug.slug, newsrooms_post_permaslug_path(@newsroom, @post, permaslug),
+                  class: "text-sm font-mono truncate hover:underline",
+                  style: "color: var(--earth-dark);" %>
+            <% if permaslug.primary? %>
+              <span class="text-xs px-2 py-0.5 rounded font-medium" style="background: var(--bridge); color: white;">Primary</span>
+            <% end %>
+          </div>
+          <span class="text-xs shrink-0" style="color: var(--water);">
+            <% if permaslug.primary? %>
+              live URL
+            <% else %>
+              added <%= time_ago_in_words(permaslug.created_at) %> ago
+            <% end %>
+          </span>
+        </div>
+      <% end %>
+    </div>
+  <% else %>
+    <p class="text-sm" style="color: var(--hills);">No URL slugs yet.</p>
+  <% end %>
+</div>

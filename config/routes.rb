@@ -298,7 +298,7 @@ Rails.application.routes.draw do
       end
 
       # Permalinks
-      resources :permaslugs, only: [:create, :destroy], controller: "posts/permaslugs" do
+      resources :permaslugs, only: [:index, :new, :create, :show, :destroy], controller: "posts/permaslugs" do
         patch :promote, on: :member
       end
 

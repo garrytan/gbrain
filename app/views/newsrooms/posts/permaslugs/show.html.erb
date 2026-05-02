@@ -1,0 +1,66 @@
+<div class="p-4 md:p-6 max-w-2xl">
+  <div class="mb-6">
+    <%= link_to "← URL Slugs", newsrooms_post_permaslugs_path(@newsroom, @post),
+          class: "text-sm hover:underline", style: "color: var(--hills);" %>
+    <div class="flex items-center gap-2 mt-2">
+      <h1 class="text-xl font-semibold font-mono" style="color: var(--earth-dark);">
+        <%= @permaslug.slug %>
+      </h1>
+      <% if @permaslug.primary? %>
+        <span class="text-xs px-2 py-0.5 rounded font-medium" style="background: var(--bridge); color: white;">Primary</span>
+      <% end %>
+    </div>
+    <p class="text-sm mt-1" style="color: var(--hills);">
+      <%= @post.title.presence || "Untitled" %>
+    </p>
+  </div>
+
+  <div class="space-y-4 mb-8 text-sm" style="color: var(--earth-dark);">
+    <div>
+      <span style="color: var(--water);">Live URL:</span>
+      <%= link_to post_url(@permaslug.slug), post_url(@permaslug.slug),
+            target: "_blank", rel: "noopener",
+            class: "ml-2 hover:underline", style: "color: var(--bridge);" %>
+    </div>
+    <div>
+      <span style="color: var(--water);">Added:</span>
+      <span class="ml-2"><%= time_ago_in_words(@permaslug.created_at) %> ago</span>
+    </div>
+  </div>
+
+  <% unless @permaslug.primary? %>
+    <div class="rounded border p-4 space-y-4" style="border-color: var(--fog-dark);">
+      <div>
+        <h2 class="text-sm font-medium mb-1" style="color: var(--earth-dark);">Make Primary</h2>
+        <p class="text-xs mb-2" style="color: var(--hills);">
+          Promotes this slug to the post's canonical URL. The current primary stays as a redirect-compatible alias.
+        </p>
+        <%= button_to "Make Primary", promote_newsrooms_post_permaslug_path(@newsroom, @post, @permaslug),
+              method: :patch,
+              class: "px-3 py-1.5 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90",
+              form: { style: "display: inline" },
+              data: { turbo_confirm: "Make '#{@permaslug.slug}' the primary URL? The current primary will remain a working redirect." },
+              style: "background: var(--bridge);" %>
+      </div>
+
+      <hr style="border: 0; border-top: 1px solid var(--fog-dark);">
+
+      <div>
+        <h2 class="text-sm font-medium mb-1" style="color: var(--earth-dark);">Remove</h2>
+        <p class="text-xs mb-2" style="color: var(--hills);">
+          Deletes this slug. Anyone with a link using this URL will get a 404.
+        </p>
+        <%= button_to "Remove Slug", newsrooms_post_permaslug_path(@newsroom, @post, @permaslug),
+              method: :delete,
+              class: "px-3 py-1.5 text-sm font-medium border rounded cursor-pointer transition-colors",
+              form: { style: "display: inline" },
+              data: { turbo_confirm: "Remove slug '#{@permaslug.slug}'? This will break any link using this URL." },
+              style: "border-color: #fca5a5; color: #b91c1c; background: white;" %>
+      </div>
+    </div>
+  <% else %>
+    <p class="text-sm" style="color: var(--hills);">
+      This is the primary slug. Promote a different slug to remove this one.
+    </p>
+  <% end %>
+</div>

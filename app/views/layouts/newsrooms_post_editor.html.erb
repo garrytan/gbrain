@@ -37,7 +37,10 @@
               </h1>
               <div class="flex items-center gap-2 mt-1.5 text-xs" style="color: var(--hills);">
                 <%= render "shared/posts/status_pill", post: @post %>
-                <span>· <%= @post.byline_text %></span>
+                <span>·</span>
+                <%= link_to @post.byline_text, newsrooms_post_byline_path(@newsroom, @post),
+                      class: "hover:underline",
+                      style: "color: var(--hills);" %>
               </div>
             </div>
 
@@ -45,16 +48,16 @@
               <% case @post.status
                  when "draft" %>
                 <%= link_to "Publish…", new_newsrooms_post_approval_path(@newsroom, @post),
-                      class: "text-sm underline hover:no-underline",
-                      style: "color: var(--hills);" %>
+                      class: "inline-flex items-center justify-center px-3 py-1.5 text-sm font-medium text-white rounded hover:opacity-90 transition-opacity",
+                      style: "background: var(--bridge);" %>
               <% when "published" %>
                 <%= link_to "Unpublish…", edit_newsrooms_post_approval_path(@newsroom, @post),
-                      class: "text-sm underline hover:no-underline",
-                      style: "color: var(--hills);" %>
+                      class: "inline-flex items-center justify-center px-3 py-1.5 text-sm font-medium border rounded hover:bg-gray-50 transition-colors",
+                      style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
               <% when "hidden" %>
                 <%= link_to "Republish…", new_newsrooms_post_approval_path(@newsroom, @post),
-                      class: "text-sm underline hover:no-underline",
-                      style: "color: var(--hills);" %>
+                      class: "inline-flex items-center justify-center px-3 py-1.5 text-sm font-medium text-white rounded hover:opacity-90 transition-opacity",
+                      style: "background: var(--bridge);" %>
               <% end %>
 
               <%= yield :editor_actions %>

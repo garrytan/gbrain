@@ -17,24 +17,66 @@
     </div>
   <% end %>
 
-  <%= form_with model: @post, url: newsrooms_post_path(@newsroom, @post), method: :patch, class: "space-y-4" do |form| %>
-    <%= form.hidden_field :lock_version %>
+  <%= form_with url: newsrooms_post_featured_media_path(@newsroom, @post), method: :patch, class: "space-y-6" do |form| %>
+    <%# Optimistic locking — Post#lock_version. Without this, concurrent edits
+        from two tabs would silently overwrite each other instead of raising
+        ActiveRecord::StaleObjectError (which the controller now rescues). %>
+    <%= hidden_field_tag "post[lock_version]", @post.lock_version %>
 
+    <% if @available_media.any? %>
+      <div>
+        <h2 class="text-sm font-medium mb-1" style="color: var(--hills);">Choose Image</h2>
+        <p class="text-xs mb-3" style="color: var(--water);">Click an image, then hit Save below to apply it as the featured image.</p>
+        <div class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-3">
+          <% @available_media.each do |media| %>
+            <% is_current = media.id == @post.featured_content_media_id %>
+            <% img_url = media.display_image_url %>
+            <label class="block cursor-pointer">
+              <input type="radio" name="media_id" value="<%= media.id %>" class="peer sr-only" <%= "checked" if is_current %>>
+              <span class="block rounded overflow-hidden border-2 border-transparent peer-checked:border-bridge peer-hover:border-fog-dark peer-focus-visible:ring-2 peer-focus-visible:ring-bridge transition-colors" style="background: white; box-sizing: border-box;">
+                <% if img_url.present? %>
+                  <img src="<%= img_url %>" alt="" class="w-full h-24 object-cover block">
+                <% else %>
+                  <div class="w-full h-24 flex items-center justify-center" style="background: var(--fog); color: var(--water); font-size: 11px;">No preview</div>
+                <% end %>
+              </span>
+            </label>
+          <% end %>
+        </div>
+      </div>
+    <% elsif @post.content_bundle.blank? %>
+      <p class="text-sm" style="color: var(--water);">No source images available — this post has no content bundle.</p>
+    <% else %>
+      <p class="text-sm" style="color: var(--water);">No images found in this post's sources.</p>
+    <% end %>
+
+    <%# Caption %>
     <div>
-      <%= form.label :image_caption, "Caption", class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
-      <%= form.text_area :image_caption, rows: 3, placeholder: "Caption below featured image. Include photo credit.", class: "w-full px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark); color: var(--earth-dark);", data: { controller: "autoresize" } %>
+      <label for="post_image_caption" class="block text-sm font-medium mb-1" style="color: var(--hills);">Caption</label>
+      <%= text_area_tag "post[image_caption]", @post.image_caption, rows: 3, id: "post_image_caption",
+            placeholder: "Caption below featured image. Include photo credit.",
+            class: "w-full px-3 py-2 text-sm rounded border bg-white",
+            style: "border-color: var(--fog-dark); color: var(--earth-dark);",
+            data: { controller: "autoresize" } %>
     </div>
 
+    <%# Source URL %>
     <div>
-      <%= form.label :featured_image_source_url, "Source URL", class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
-      <%= form.text_field :featured_image_source_url, placeholder: "https://...", class: "w-full px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
+      <label for="post_featured_image_source_url" class="block text-sm font-medium mb-1" style="color: var(--hills);">Source URL</label>
+      <%= text_field_tag "post[featured_image_source_url]", @post.featured_image_source_url, id: "post_featured_image_source_url",
+            placeholder: "https://...",
+            class: "w-full px-3 py-2 text-sm rounded border bg-white",
+            style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
       <p class="mt-1 text-xs" style="color: var(--water);">Linked under "Source:" below image</p>
     </div>
 
     <div class="flex items-center gap-3 pt-2">
-      <%= form.submit "Save", class: "px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90", style: "background: var(--bridge);", data: { disable_with: "Saving..." } %>
+      <%= submit_tag "Save", class: "px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90",
+            style: "background: var(--bridge);", data: { disable_with: "Saving..." } %>
       <% if @post.featured_content_media.present? %>
-        <%= button_to "Remove Image", newsrooms_post_featured_media_path(@newsroom, @post), method: :delete, class: "text-sm text-red-600 hover:underline cursor-pointer", data: { turbo_confirm: "Remove featured image?" } %>
+        <%= button_to "Remove Image", newsrooms_post_featured_media_path(@newsroom, @post), method: :delete,
+              class: "text-sm text-red-600 hover:underline cursor-pointer",
+              data: { turbo_confirm: "Remove featured image?" } %>
       <% end %>
     </div>
   <% end %>

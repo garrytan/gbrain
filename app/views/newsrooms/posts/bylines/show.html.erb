@@ -16,7 +16,7 @@
     <div>
       <label class="block text-sm font-medium mb-2" style="color: var(--hills);">Authors</label>
       <p class="text-xs mb-3" style="color: var(--water);">Select one or more team members. Order determines byline display.</p>
-      <input type="hidden" name="author_ids" value="">
+      <input type="hidden" name="author_ids[]" value="">
       <div class="space-y-2">
         <% @members.each do |member| %>
           <label class="flex items-center gap-2 text-sm cursor-pointer" style="color: var(--earth-dark);">

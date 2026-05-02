@@ -4,6 +4,28 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.33.3.0] - 2026-05-02
+
+### Fixed
+- **Byline editor saves again.** Selecting authors and hitting Save in `/newsrooms/<n>/posts/<p>/byline` silently 400'd because the form's hidden sentinel was `name="author_ids"` while the visible checkboxes were `name="author_ids[]"`. Rack rejects mixed-shape param bodies with `ParameterTypeError`; controller-level tests passed because they post a clean bracketed Array directly. Sentinel now uses brackets to match the checkboxes. Regression test renders the form, walks the actual `<input>` elements, and posts the body the browser would send.
+- **Featured image is choosable from the newsroom UI.** `/newsrooms/<n>/posts/<p>/featured_media` previously had no picker — only caption + source URL were editable. The page now renders a 5-column tile grid of every displayable image in the post's content bundle, with click-to-select (no auto-save), bridge-bordered selection state, transparent borders on unselected tiles, and a single Save button that persists media + caption + source URL together.
+- **URL Slugs page no longer 404s.** The post edit screen linked to `newsrooms_post_permaslugs_path`, but the route was `only: [:create, :destroy]` (no GET). Routes now expose `:index`, `:new`, and `:show`. The new structure follows resource-oriented UI: index = quiet list with one View link per row + a "+ New Slug" CTA top-right; `/new` = standalone add form with caveats (slug normalization, primary-stays-primary note, typed slug repopulated on validation failure); `/show` = detail page with Make Primary + Remove sections behind `data-turbo-confirm`. Primary slug shows no destructive actions.
+- **Make Primary now redirects to the new primary's URL.** `permaslugs#promote` was redirecting using the cached old primary slug because `@post.to_param` reads through `primary_permaslug` which wasn't reloaded after `update_slug!`. Now reloads the post before building the redirect URL.
+- **Slug create race no longer 500s.** `Permaslug.exists?(slug:)` followed by `create!` is racy — two browser tabs adding the same slug simultaneously could pass the existence check and one would hit the DB unique index. The `RecordNotUnique` was uncaught; second tab got a 500 instead of a friendly "already taken" alert. Now rescued.
+- **Featured-media caption save no longer silently overwrites concurrent edits.** Post uses optimistic locking (`lock_version` column). The featured_media form was missing a hidden `lock_version` field, so two editors saving captions concurrently silently overwrote each other instead of raising `StaleObjectError`. Form now passes `lock_version`, controller permits it, `StaleObjectError` is rescued with a friendly "Someone else updated this post while you were editing" alert.
+- **Featured-media `update` no longer 500s on caption-only saves.** `params.fetch(:post, {}).permit(...).any?` raised `NoMethodError` because `.permit` doesn't exist on a plain Hash (the `{}` default). Guarded with `params[:post].is_a?(ActionController::Parameters)`.
+- **Permaslug picker UI refreshes after add / remove / promote.** Controller had `format.turbo_stream` branches with no matching `.turbo_stream.erb` templates, so Turbo intercepted the form submit, got an empty 200, and the list never updated — users saw "already taken" because the slug WAS created but the page didn't refresh. Replaced with plain HTML redirects to the index using `status: :see_other`.
+
+### Changed
+- **Writer Chat sidebar appears on every post-editor sub-resource.** Byline, channels, featured_media, permaslugs, and the rest of the editor sub-resources all now render with the sidebar present (was only on the main `/edit` screen). Achieved by switching the four newly-touched controllers to the existing `PostEditorShell` concern. The earlier fix introduced a duplicate `Newsrooms::PostEditorLayout` concern that had subtly diverged from `PostEditorShell` (dropped the `.visible` scope on `ChatConversation`); that fork is deleted.
+- **Byline name in the topbar is now a link** to the byline editor (was plain text).
+- **"Publish…" / "Republish…" is a button again** in the post-editor topbar (was a small text link). Uses the bridge palette color, not the off-brand emerald that an earlier polish commit had introduced.
+
+### Added
+- **`/permaslugs/new`** with the dedicated add-slug form (separate from the index, per the project's "split screens, don't cram" rule).
+- **`/permaslugs/:id`** with the detail view (Make Primary, Remove, live URL link, slug metadata).
+- **Regression tests** across all three changed controllers covering: every `rescue ActiveRecord::RecordNotFound` branch, the optimistic-lock contract (form re-emits `lock_version`, stale submission triggers the rescue), the no-displayable-media empty state, the no-op `update` path (no caption job, no DB churn), and the byline form's actual on-the-wire body shape.
+
 ## [1.33.2.0] - 2026-04-30
 
 ### Added

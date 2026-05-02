@@ -3,9 +3,9 @@
 module Newsrooms
   module Posts
     class BylinesController < Newsrooms::BaseController
-      permit roles: [:editor, :admin]
+      include PostEditorShell
 
-      before_action :set_post
+      permit roles: [:editor, :admin]
 
       def show
         @members = @newsroom.members.order(:name)

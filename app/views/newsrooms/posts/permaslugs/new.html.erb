@@ -1,0 +1,33 @@
+<div class="p-4 md:p-6 max-w-2xl">
+  <div class="mb-6">
+    <%= link_to "← URL Slugs", newsrooms_post_permaslugs_path(@newsroom, @post),
+          class: "text-sm hover:underline", style: "color: var(--hills);" %>
+    <h1 class="text-xl font-semibold mt-2" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
+      Add URL Slug
+    </h1>
+    <p class="text-sm mt-1" style="color: var(--hills);">
+      <%= @post.title.presence || "Untitled" %>
+    </p>
+  </div>
+
+  <%= form_with url: newsrooms_post_permaslugs_path(@newsroom, @post), method: :post, class: "space-y-4" do |f| %>
+    <div>
+      <%= f.label :slug, "Slug", class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
+      <%= f.text_field :slug, value: flash[:slug], placeholder: "e.g., my-post-slug", autofocus: true,
+            class: "w-full text-sm rounded border px-3 py-2 bg-white font-mono",
+            style: "border-color: var(--fog-dark); color: var(--earth-dark);" %>
+      <p class="mt-1 text-xs" style="color: var(--water);">Lowercase letters, numbers, and hyphens. Other characters are normalized.</p>
+    </div>
+
+    <div class="rounded border p-3 text-xs" style="border-color: var(--fog-dark); background: var(--fog); color: var(--hills);">
+      Adding a new slug doesn't change the primary URL. Visit the new slug's page to make it primary.
+    </div>
+
+    <div class="flex items-center gap-3 pt-2">
+      <%= f.submit "Add Slug", class: "px-4 py-2 text-sm font-medium rounded text-white cursor-pointer transition-opacity hover:opacity-90",
+            style: "background: var(--bridge);", data: { disable_with: "Adding..." } %>
+      <%= link_to "Cancel", newsrooms_post_permaslugs_path(@newsroom, @post),
+            class: "text-sm hover:underline", style: "color: var(--hills);" %>
+    </div>
+  <% end %>
+</div>
