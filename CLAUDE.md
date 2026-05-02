@@ -105,6 +105,8 @@ docker/
 - **[docs/http.md](docs/http.md)** — URL slugs, resource naming, folder-name = id = slug pattern
 - **[docs/fly.md](docs/fly.md)** — Fly.io deploy flow, regions, secrets, sizing rule
 - **[docs/packages.md](docs/packages.md)** — `packages/` convention: locally-authored npm-style packages (e.g. OpenClaw plugins). Naming, descriptions, layout, and the no-internal-jargon rule that makes a package readable by humans + LLMs in production logs.
+- **[docs/ui.md](docs/ui.md)** — Workspace UI primitives (`GBrainWeb.Workspace.UI`) + the accessibility patterns baked into them: skip link, page-based confirmations, focus-visible, real labels, no icon-only nav. **Read before adding any user-facing surface to the workspace section.**
+- **[docs/confirmation.md](docs/confirmation.md)** — The page-based confirmation pattern for destructive actions. `data-confirm` is banned; this is the replacement.
 - **[docs/brain-debug.md](docs/brain-debug.md)** — Mix tasks for jacking into a running brain by id (`gbrain.brain.info` / `.ask` / `.exec` / `.tail`). **Start here when a chat hangs, sidebar lies, or you need to see what the gateway thinks.** `mix gbrain.brain.tail BRAIN=<id>` is the agent/CLI face of the same activity feed the `/admin/brains/:id/activity` page shows.
 - **[docs/openclaw-protocol.md](docs/openclaw-protocol.md)** — Which OpenClaw protocol version we speak, every JSONRPC method we call (with the wrapper that owns it), and the upgrade procedure. **Read before bumping the OpenClaw runtime image.**
 - **[docs/architecture.md](docs/architecture.md)** — System design, data model, brain lifecycle, adapter pattern, layer rules. Read this before non-trivial changes to the data plane or web sections.
@@ -312,8 +314,10 @@ The web side of the app is split into three named sections, reflected in routes,
 | **Admin** | `/admin/*` | `lib/gbrain_web/live/admin/` | `GBrainWeb.Admin.*` | gbrain operators on the email allow-list (`:admin_emails` config; default `brad@overton.xyz`, `jamison@overton.xyz`). Anyone else gets 404. |
 
 **Shared UI** lives in `lib/gbrain_web/components/`:
-- `core_components.ex` — Phoenix-generated primitives (buttons, inputs, modals)
-- `workspace_layout.ex` (`GBrainWeb.Workspace.Layout`) — the `/workspace` header used by every Workspace.* LiveView
+- `core_components.ex` — Phoenix-generated primitives (flash, generic input, modal). Avoid extending; reach for `Workspace.UI` first for anything user-facing in `/workspace/*`.
+- `workspace_layout.ex` (`GBrainWeb.Workspace.Layout`) — the `/workspace` header used by every Workspace.* LiveView.
+- `workspace_ui.ex` (`GBrainWeb.Workspace.UI`) — workspace-flavored primitives: `<.page_header>`, `<.primary_button>`, `<.tertiary_link>`, `<.copy_url>`, `<.divided_list>`, `<.mode_radio>`, `<.danger_zone>`. Bake in the accessibility rules (44px tap targets, real labels, no JS-modal destructive actions). See [docs/ui.md](docs/ui.md).
+- `confirmation.ex` (`GBrainWeb.ConfirmationComponent`) — the page-based confirmation pattern for destructive actions. `data-confirm` is banned; see [docs/confirmation.md](docs/confirmation.md).
 - (Add a `marketing_layout.ex` when marketing has shared chrome to factor out — currently each marketing template has its own minimal header.)
 
 ### Style with Tailwind, structure with Phoenix function components
