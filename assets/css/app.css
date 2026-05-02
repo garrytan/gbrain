@@ -184,7 +184,11 @@ body::before {
   mix-blend-mode: screen;
 }
 
-body > * { position: relative; z-index: 2; }
+/* Hoist body's children above the paper-grain `::before` overlay.
+   `:not(.sr-only)` keeps off-screen-only utilities (skip-to-main link)
+   correctly clipped — without the exclusion, our `position: relative`
+   wins (unlayered > `@layer utilities`) and the link renders inline. */
+body > *:not(.sr-only) { position: relative; z-index: 2; }
 
 /* ------------------------------------------------------------------
    Component styles — refined, not generic
