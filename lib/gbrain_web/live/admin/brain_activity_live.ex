@@ -15,8 +15,9 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.Brains
+  alias GBrain.{Brains, Orgs}
   alias GBrain.Brains.AdminBus
+  alias GBrain.Brains.Lifecycle
 
   @buffer_cap 500
 
@@ -39,6 +40,7 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
              socket
              |> assign(:page_title, "admin · #{brain.name}")
              |> assign(:brain, brain)
+             |> assign_diagnostics(brain)
              |> assign(:events, [])}
         end
 
@@ -48,6 +50,23 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
          |> put_flash(:error, "Brain not found.")
          |> redirect(to: ~p"/admin/brains")}
     end
+  end
+
+  # Pulls together the static diagnostics fields the same way
+  # `mix gbrain.brain.info` does — derived status, compute health,
+  # last few lifecycle transitions, owning org. Cheap to recompute,
+  # so we re-run it on each render rather than caching across events.
+  defp assign_diagnostics(socket, brain) do
+    org = brain.org_id && Orgs.get(brain.org_id)
+    {tag, details} = Brains.compute_health(brain)
+
+    socket
+    |> assign(:org, org)
+    |> assign(:derived_status, Brains.derive_status(brain))
+    |> assign(:compute_tag, tag)
+    |> assign(:compute_details, details)
+    |> assign(:compute_diagnosis, Brains.diagnose_compute_health({tag, details}))
+    |> assign(:timeline, Lifecycle.timeline(brain, limit: 6))
   end
 
   @impl true
@@ -88,36 +107,182 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
         </p>
       </header>
 
-      <main class="flex-1 overflow-y-auto px-6 py-4">
-        <p :if={@events == []} class="text-sm opacity-55">
-          Waiting for events. Anything that happens to brain ##{@brain.id} appears here in real time.
-        </p>
+      <main class="flex-1 overflow-y-auto px-6 py-4 space-y-6">
+        <%!-- Diagnostics — the static "what is this thing" facts an
+              operator wants when a user reports a problem. Mirrors the
+              sections `mix gbrain.brain.info` prints, plus the exact
+              CLI commands to run for live introspection. --%>
+        <details open class="border border-base-content/15 rounded">
+          <summary class="cursor-pointer px-3 py-2 text-xs uppercase tracking-wider opacity-70 hover:opacity-100">
+            Diagnostics
+          </summary>
 
-        <ul class="text-xs leading-relaxed">
-          <li
-            :for={event <- @events}
-            class={[
-              "border-l-2 pl-3 py-1 mb-1 break-words",
-              kind_border(event.kind)
-            ]}
-          >
-            <span class="opacity-50">{format_at(event.at)}</span>
-            <span class={["ml-2 uppercase tracking-wider text-[10px]", kind_text(event.kind)]}>
-              {event.kind}
-            </span>
-            <span class="ml-2 opacity-65">[{event.source}]</span>
-            <span class="ml-2">{event.summary}</span>
+          <div class="grid md:grid-cols-2 gap-x-8 gap-y-6 px-4 py-4 text-xs">
+            <section>
+              <p class="uppercase tracking-wider opacity-55 mb-2">Brain</p>
+              <.kv label="id" value={@brain.id} />
+              <.kv label="name" value={@brain.name} />
+              <.kv label="agent" value={@brain.agent} />
+              <.kv
+                label="org"
+                value={if @org, do: "#{@org.name} (##{@org.id})", else: "#{@brain.org_id}"}
+              />
+              <.kv label="created" value={format_at_full(@brain.inserted_at)} />
+            </section>
 
-            <details :if={event.detail not in [nil, %{}]} class="mt-1 ml-1">
-              <summary class="text-[10px] opacity-55 cursor-pointer">detail</summary>
-              <pre class="mt-1 text-[11px] opacity-75 whitespace-pre-wrap">{inspect(event.detail, pretty: true, limit: :infinity)}</pre>
-            </details>
-          </li>
-        </ul>
+            <section>
+              <p class="uppercase tracking-wider opacity-55 mb-2">Status</p>
+              <.kv label="derived" value={@derived_status} />
+              <.kv label="compute" value={@compute_tag} />
+              <p class="mt-2 opacity-75 leading-relaxed">{@compute_diagnosis}</p>
+            </section>
+
+            <section>
+              <p class="uppercase tracking-wider opacity-55 mb-2">Machine</p>
+              <%= if @brain.machine do %>
+                <.kv label="adapter" value={@brain.machine.adapter} />
+                <.kv label="status" value={@brain.machine.status} />
+                <.kv label="external_id" value={@brain.machine.external_id || "(unset)"} />
+                <.kv label="endpoint" value={@brain.machine.endpoint_url || "(unset)"} />
+                <.kv label="last_agent" value={format_at_full(@brain.machine.last_agent_at)} />
+                <.kv label="agent_status" value={@brain.machine.last_agent_status || "never"} />
+                <.kv
+                  label="latency_ms"
+                  value={@brain.machine.last_agent_latency_ms || "—"}
+                />
+                <.kv
+                  label="failures"
+                  value={@brain.machine.consecutive_failures}
+                />
+              <% else %>
+                <p class="opacity-55">No machine row — brain hasn't been provisioned.</p>
+              <% end %>
+            </section>
+
+            <section>
+              <p class="uppercase tracking-wider opacity-55 mb-2">Fly</p>
+              <%= if @brain.machine && @brain.machine.fly_detail do %>
+                <% fd = @brain.machine.fly_detail %>
+                <.kv label="app" value={fd.app_name} />
+                <.kv label="machine" value={fd.fly_machine_id || "(unset)"} />
+                <.kv label="region" value={fd.fly_region || "(unset)"} />
+                <.kv label="volume" value={fd.volume_id || "(unset)"} />
+                <.kv label="private_host" value={fd.private_host || "(unset)"} />
+                <p :if={fd.fly_machine_id} class="mt-2">
+                  <a
+                    href={"https://fly.io/apps/#{fd.app_name}/machines/#{fd.fly_machine_id}"}
+                    target="_blank"
+                    rel="noopener"
+                    class="underline opacity-70 hover:opacity-100"
+                  >
+                    Open in Fly dashboard ↗
+                  </a>
+                </p>
+              <% else %>
+                <p class="opacity-55">No Fly detail row (Docker adapter or unprovisioned).</p>
+              <% end %>
+            </section>
+
+            <section class="md:col-span-2">
+              <p class="uppercase tracking-wider opacity-55 mb-2">Recent transitions</p>
+              <ul :if={@timeline != []} class="space-y-0.5">
+                <li :for={t <- @timeline} class="opacity-80">
+                  <span class="opacity-55">{format_at_full(t.occurred_at)}</span>
+                  <span class="ml-2">[{t.source}]</span>
+                  <span class="ml-2">{t.from_status || "∅"} → {t.to_status}</span>
+                  <span :if={t.reason} class="ml-2 opacity-65">— {t.reason}</span>
+                </li>
+              </ul>
+              <p :if={@timeline == []} class="opacity-55">No transitions yet.</p>
+            </section>
+
+            <section class="md:col-span-2">
+              <p class="uppercase tracking-wider opacity-55 mb-2">How to debug</p>
+              <p class="opacity-65 mb-2 leading-relaxed">
+                Live activity below; for richer one-shot introspection,
+                run these locally against the same brain id:
+              </p>
+              <ul class="space-y-1">
+                <.cmd command={"BRAIN=#{@brain.id} mix gbrain.brain.info"}>
+                  Print host + gateway state, recent timeline, active sessions
+                </.cmd>
+                <.cmd command={"BRAIN=#{@brain.id} mix gbrain.brain.tail"}>
+                  Stream this same activity bus to your terminal
+                </.cmd>
+                <.cmd command={"BRAIN=#{@brain.id} mix gbrain.brain.ssh"}>
+                  Open a shell inside the runtime container
+                </.cmd>
+                <.cmd command={"BRAIN=#{@brain.id} mix gbrain.brain.exec -- openclaw gateway health"}>
+                  Ask the gateway whether it's healthy
+                </.cmd>
+                <.cmd command={"BRAIN=#{@brain.id} mix gbrain.brain.netcheck"}>
+                  Probe the network path to the gateway
+                </.cmd>
+              </ul>
+            </section>
+          </div>
+        </details>
+
+        <div>
+          <p :if={@events == []} class="text-sm opacity-55">
+            Waiting for events. Anything that happens to brain #{@brain.id} appears here in real time.
+          </p>
+
+          <ul class="text-xs leading-relaxed">
+            <li
+              :for={event <- @events}
+              class={[
+                "border-l-2 pl-3 py-1 mb-1 break-words",
+                kind_border(event.kind)
+              ]}
+            >
+              <span class="opacity-50">{format_at(event.at)}</span>
+              <span class={["ml-2 uppercase tracking-wider text-[10px]", kind_text(event.kind)]}>
+                {event.kind}
+              </span>
+              <span class="ml-2 opacity-65">[{event.source}]</span>
+              <span class="ml-2">{event.summary}</span>
+
+              <details :if={event.detail not in [nil, %{}]} class="mt-1 ml-1">
+                <summary class="text-[10px] opacity-55 cursor-pointer">detail</summary>
+                <pre class="mt-1 text-[11px] opacity-75 whitespace-pre-wrap">{inspect(event.detail, pretty: true, limit: :infinity)}</pre>
+              </details>
+            </li>
+          </ul>
+        </div>
       </main>
     </div>
     """
   end
+
+  attr :label, :string, required: true
+  attr :value, :any, required: true
+
+  defp kv(assigns) do
+    ~H"""
+    <div class="flex gap-3">
+      <span class="opacity-55 w-28 shrink-0">{@label}</span>
+      <span class="break-all">{@value}</span>
+    </div>
+    """
+  end
+
+  attr :command, :string, required: true
+  slot :inner_block, required: true
+
+  defp cmd(assigns) do
+    ~H"""
+    <li>
+      <code class="bg-base-200/60 border border-base-content/10 rounded px-2 py-0.5 text-[11px] break-all select-all">
+        {@command}
+      </code>
+      <span class="ml-2 opacity-65">— {render_slot(@inner_block)}</span>
+    </li>
+    """
+  end
+
+  defp format_at_full(nil), do: "(never)"
+  defp format_at_full(%DateTime{} = dt), do: Calendar.strftime(dt, "%Y-%m-%d %H:%M:%S UTC")
 
   defp kind_border(:chat_user_message), do: "border-info"
   defp kind_border(:chat_assistant_reply), do: "border-success"
