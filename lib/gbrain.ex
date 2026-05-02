@@ -39,6 +39,7 @@ defmodule GBrain do
       Plans,
       RateLimit,
       Repo,
+      Sources,
       RuntimeImages,
       Targets.CLI,
       Vault,

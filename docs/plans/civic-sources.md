@@ -276,7 +276,7 @@ These are the parts where the right shape isn't obvious yet.
 
 ## Bay Area starter set
 
-Twelve sources get committed as folders alongside the adapters.
+Twelve sources get committed as folders alongside the M1+M2 adapters.
 Concrete enough to demo end-to-end:
 
 ```
@@ -297,6 +297,16 @@ marin-county-supervisors            → Granicus
 The `region: bay-area` tag lets the picker offer "Add all Bay Area"
 as one click — matches the demo motion of "click click click, you've
 got the whole region."
+
+Smaller Bay Area cities — Orinda, Lafayette's neighbors, etc. — land
+in M2.5 once the third adapter (CivicClerk) is in. Verified portals
+so far:
+
+```
+orinda                              → CivicClerk  (orindaca.portal.civicclerk.com)
+lafayette                           → Granicus    (lafayette.granicus.com — picked up in M2)
+moraga                              → TBD
+```
 
 ## Open questions
 
@@ -345,6 +355,21 @@ adapters.
 - `GBrain.Sources.Adapters.Granicus`.
 - The remaining 11 source folders.
 - Fixture tests for Granicus.
+
+### M2.5 — CivicClerk adapter + Lamorinda
+
+End state: Orinda + any other small Bay Area cities on CivicClerk
+fetch successfully. Lamorinda (Lafayette/Moraga/Orinda) is a clean
+demo unit since they meet jointly sometimes.
+
+- `GBrain.Sources.Adapters.CivicClerk`.
+- Source folders for Orinda + (TBD list once we audit the rest).
+- Fixture tests for CivicClerk.
+
+This milestone is small because the adapter behaviour, catalog
+shape, and tests are settled by M1+M2 — only the per-portal HTTP
+work is new. Folded ahead of M3 because shipping Orinda as a "your
+own city is in there" early demo carries weight.
 
 ### M3 — persistence + scheduler
 

@@ -7,6 +7,12 @@
 # General application configuration
 import Config
 
+# Time zone database — required for DateTime.from_naive/2 with named
+# zones (e.g. "America/Los_Angeles"). Source adapters localize
+# portal-native timestamps using this; without it Elixir silently
+# shifts everything to UTC.
+config :elixir, :time_zone_database, Tzdata.TimeZoneDatabase
+
 config :gbrain,
   namespace: GBrain,
   ecto_repos: [GBrain.Repo],

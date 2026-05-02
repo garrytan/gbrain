@@ -129,6 +129,11 @@ defmodule GBrain.MixProject do
       {:cloak_ecto, "~> 1.3"},
       {:earmark, "~> 1.4"},
       {:yaml_elixir, "~> 2.11"},
+      # Time zone database for DateTime.from_naive/2 with named zones —
+      # required by GBrain.Sources.Adapters.* to localize portal-native
+      # timestamps (Legistar's "America/Los_Angeles" etc.) instead of
+      # silently UTC-shifting them.
+      {:tzdata, "~> 1.1"},
       {:excoveralls, "~> 0.18", only: :test},
       {:stream_data, "~> 1.0", only: :test},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
