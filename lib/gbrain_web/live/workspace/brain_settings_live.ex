@@ -11,6 +11,7 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
   alias GBrain.{Brains, Orgs}
   alias GBrainWeb.Workspace.BrainAccess
   import GBrainWeb.Workspace.BrainSidebar.Components
+  import GBrainWeb.Workspace.UI
 
   @impl true
   def mount(%{"brain_id" => brain_id}, _session, socket) do
@@ -89,10 +90,9 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
         />
 
         <div class="max-w-2xl mx-auto px-6 sm:px-8 py-12 md:py-16">
-          <header>
-            <h1 class="display text-4xl tracking-tight">Settings</h1>
-            <p class="text-base-content/60 mt-2">Manage this brain.</p>
-          </header>
+          <.page_header title="Settings">
+            <:subtitle>Manage this brain.</:subtitle>
+          </.page_header>
 
           <section class="mt-12" aria-labelledby="settings-name">
             <h2 id="settings-name" class="display text-xl tracking-tight">Name</h2>
@@ -127,12 +127,7 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
                   {msg}
                 </p>
               </div>
-              <button
-                type="submit"
-                class="inline-flex items-center justify-center min-h-[44px] px-5 rounded-md bg-base-content text-base-100 hover:bg-base-content/90 text-sm font-medium tracking-tight transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                Save
-              </button>
+              <.primary_button>Save</.primary_button>
             </.form>
           </section>
 

@@ -27,6 +27,7 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLive do
 
   alias GBrain.Orgs
   alias GBrainWeb.Workspace.Layout
+  import GBrainWeb.Workspace.UI
 
   @impl true
   def mount(%{"org_id" => org_id}, _session, socket) do
@@ -159,18 +160,16 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLive do
       <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <GBrainWeb.Layouts.flash_group flash={@flash} />
 
-        <p class="text-xs tracking-[0.2em] uppercase opacity-60">
-          <.link
-            navigate={~p"/workspace/orgs/#{@org.id}/members"}
-            class="hover:text-base-content/80"
-          >
-            {@org.name} · Team
-          </.link>
-        </p>
-        <h1 class="display text-4xl tracking-tight mt-1">New invitation link</h1>
-        <p class="mt-3 text-base-content/65 max-w-prose">
-          Generate a link that anyone you share it with can use to join {@org.name}. You decide whether their request needs your approval.
-        </p>
+        <.page_header
+          eyebrow={"#{@org.name} · Team"}
+          eyebrow_navigate={~p"/workspace/orgs/#{@org.id}/members"}
+          title="New invitation link"
+        >
+          <:subtitle>
+            Generate a link that anyone you share it with can use to join {@org.name}.
+            You decide whether their request needs your approval.
+          </:subtitle>
+        </.page_header>
 
         <.form
           for={%{}}
@@ -276,48 +275,11 @@ defmodule GBrainWeb.Workspace.InviteLinkNewLive do
             >
               Cancel
             </.link>
-            <button
-              type="submit"
-              class="inline-flex items-center justify-center min-h-[44px] px-5 rounded bg-base-content text-base-100 hover:bg-base-content/90 text-sm font-medium tracking-tight transition-colors"
-            >
-              Create link
-            </button>
+            <.primary_button>Create link</.primary_button>
           </div>
         </.form>
       </main>
     </div>
-    """
-  end
-
-  attr :value, :string, required: true
-  attr :checked, :boolean, required: true
-  attr :title, :string, required: true
-  attr :disabled, :boolean, default: false
-  slot :inner_block, required: true
-
-  defp mode_radio(assigns) do
-    ~H"""
-    <label class={[
-      "block rounded-lg border p-4 cursor-pointer transition-colors",
-      @checked && "border-base-content/40 bg-base-200/40",
-      not @checked && "border-base-content/15 hover:border-base-content/30",
-      @disabled && "opacity-50 cursor-not-allowed"
-    ]}>
-      <div class="flex items-start gap-3">
-        <input
-          type="radio"
-          name="invite[mode]"
-          value={@value}
-          checked={@checked}
-          disabled={@disabled}
-          class="mt-0.5 accent-base-content"
-        />
-        <div class="flex-1 min-w-0">
-          <p class="font-medium tracking-tight">{@title}</p>
-          {render_slot(@inner_block)}
-        </div>
-      </div>
-    </label>
     """
   end
 end

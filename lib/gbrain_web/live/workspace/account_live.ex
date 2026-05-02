@@ -14,6 +14,7 @@ defmodule GBrainWeb.Workspace.AccountLive do
 
   alias GBrain.{Accounts, Orgs}
   alias GBrainWeb.Workspace.Layout
+  import GBrainWeb.Workspace.UI
 
   @impl true
   def mount(_params, _session, socket) do
@@ -121,12 +122,7 @@ defmodule GBrainWeb.Workspace.AccountLive do
           </p>
 
           <div class="mt-4 flex justify-end">
-            <button
-              type="submit"
-              class="inline-flex items-center justify-center min-h-[44px] px-5 rounded bg-base-content text-base-100 hover:bg-base-content/90 text-sm font-medium tracking-tight transition-colors"
-            >
-              Save
-            </button>
+            <.primary_button>Save</.primary_button>
           </div>
         </.form>
 
@@ -137,10 +133,7 @@ defmodule GBrainWeb.Workspace.AccountLive do
             You're not a member of any workspaces yet.
           </p>
 
-          <ul
-            :if={@memberships != []}
-            class="mt-4 divide-y divide-base-content/5 border-y border-base-content/5"
-          >
+          <.divided_list :if={@memberships != []}>
             <li :for={m <- @memberships} class="flex items-center gap-4 py-4">
               <div class="flex-1 min-w-0">
                 <.link
@@ -158,25 +151,22 @@ defmodule GBrainWeb.Workspace.AccountLive do
                 Open →
               </.link>
             </li>
-          </ul>
+          </.divided_list>
         </section>
 
         <%!-- Connected Google accounts ------------------------------- --%>
         <section class="mt-16 pt-8 border-t border-base-content/10">
           <div class="flex items-baseline justify-between gap-4">
             <h2 class="display text-lg">Sign-in identities</h2>
-            <.link
-              href={~p"/auth/google?link=true"}
-              class="text-sm text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
-            >
+            <.tertiary_link href={~p"/auth/google?link=true"} class="text-sm">
               + Add Google account
-            </.link>
+            </.tertiary_link>
           </div>
           <p class="mt-2 text-sm text-base-content/65 max-w-prose">
             Add more Google accounts so any of them can sign you in.
           </p>
 
-          <ul class="mt-4 divide-y divide-base-content/5 border-y border-base-content/5">
+          <.divided_list>
             <li :for={identity <- @identities} class="flex items-center justify-between gap-4 py-4">
               <div class="min-w-0">
                 <p class="display truncate">{identity.email}</p>
@@ -202,7 +192,7 @@ defmodule GBrainWeb.Workspace.AccountLive do
                 </.link>
               <% end %>
             </li>
-          </ul>
+          </.divided_list>
 
           <p :if={length(@identities) <= 1} class="mt-3 text-sm text-base-content/55">
             Your last identity can't be disconnected — you'd lose sign-in. Add another first.

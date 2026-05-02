@@ -18,6 +18,7 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLive do
 
   alias GBrain.Orgs
   alias GBrainWeb.Workspace.Layout
+  import GBrainWeb.Workspace.UI
 
   @impl true
   def mount(%{"org_id" => org_id, "id" => link_id}, _session, socket) do
@@ -255,34 +256,15 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLive do
       <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <GBrainWeb.Layouts.flash_group flash={@flash} />
 
-        <p class="text-xs tracking-[0.2em] uppercase opacity-60">
-          <.link
-            navigate={~p"/workspace/orgs/#{@org.id}/members"}
-            class="hover:text-base-content/80"
-          >
-            {@org.name} · Team
-          </.link>
-        </p>
-        <h1 class="display text-4xl tracking-tight mt-1">Invitation link</h1>
+        <.page_header
+          eyebrow={"#{@org.name} · Team"}
+          eyebrow_navigate={~p"/workspace/orgs/#{@org.id}/members"}
+          title="Invitation link"
+        />
 
         <section class="mt-10">
           <p class="text-sm text-base-content/70">URL</p>
-          <div class="mt-2 flex items-stretch gap-2">
-            <input
-              type="text"
-              value={link_url(@link)}
-              readonly
-              onfocus="this.select()"
-              class="flex-1 px-3 py-2 rounded-md bg-base-200/60 border border-base-content/10 font-mono text-xs text-base-content/80"
-            />
-            <button
-              type="button"
-              onclick="const i=this.previousElementSibling;navigator.clipboard.writeText(i.value);const t=this;const o=t.textContent;t.textContent='Copied';setTimeout(()=>{t.textContent=o},1500)"
-              class="text-sm text-base-content/70 hover:text-base-content border border-base-content/15 hover:border-base-content/40 rounded-md px-3 transition-colors"
-            >
-              Copy
-            </button>
-          </div>
+          <.copy_url value={link_url(@link)} class="mt-2" />
         </section>
 
         <.form
@@ -407,12 +389,7 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLive do
             >
               Back to Team
             </.link>
-            <button
-              type="submit"
-              class="inline-flex items-center justify-center min-h-[44px] px-5 rounded bg-base-content text-base-100 hover:bg-base-content/90 text-sm font-medium tracking-tight transition-colors"
-            >
-              Save
-            </button>
+            <.primary_button>Save</.primary_button>
           </div>
         </.form>
 
@@ -452,38 +429,6 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLive do
         </section>
       </main>
     </div>
-    """
-  end
-
-  attr :value, :string, required: true
-  attr :checked, :boolean, required: true
-  attr :title, :string, required: true
-  attr :disabled, :boolean, default: false
-  slot :inner_block, required: true
-
-  defp mode_radio(assigns) do
-    ~H"""
-    <label class={[
-      "block rounded-lg border p-4 cursor-pointer transition-colors",
-      @checked && "border-base-content/40 bg-base-200/40",
-      not @checked && "border-base-content/15 hover:border-base-content/30",
-      @disabled && "opacity-50 cursor-not-allowed"
-    ]}>
-      <div class="flex items-start gap-3">
-        <input
-          type="radio"
-          name="invite[mode]"
-          value={@value}
-          checked={@checked}
-          disabled={@disabled}
-          class="mt-0.5 accent-base-content"
-        />
-        <div class="flex-1 min-w-0">
-          <p class="font-medium tracking-tight">{@title}</p>
-          {render_slot(@inner_block)}
-        </div>
-      </div>
-    </label>
     """
   end
 end

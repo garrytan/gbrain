@@ -18,6 +18,7 @@ defmodule GBrainWeb.Workspace.HomeLive do
 
   alias GBrain.{Brains, Orgs}
   alias GBrainWeb.Workspace.Layout
+  import GBrainWeb.Workspace.UI
 
   @impl true
   def mount(_params, _session, socket) do
@@ -58,12 +59,12 @@ defmodule GBrainWeb.Workspace.HomeLive do
       <Layout.header current_user={@user} />
 
       <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
-        <p class="text-xs tracking-[0.2em] uppercase opacity-60">Workspace</p>
-        <h1 class="display text-3xl md:text-4xl tracking-tight">Pick a workspace</h1>
-        <p class="mt-2 text-sm text-base-content/65 max-w-prose">
-          You're a member of more than one. Open the one you want to work in;
-          you can always switch back here from any brain page.
-        </p>
+        <.page_header eyebrow="Workspace" title="Pick a workspace">
+          <:subtitle>
+            You're a member of more than one. Open the one you want to work in;
+            you can always switch back here from any brain page.
+          </:subtitle>
+        </.page_header>
 
         <.empty_state :if={@org_summaries == []} />
 

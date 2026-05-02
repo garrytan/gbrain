@@ -11,6 +11,7 @@ defmodule GBrainWeb.Workspace.OrgSettingsLive do
   alias GBrain.Orgs
   alias GBrain.Orgs.Org
   alias GBrainWeb.Workspace.Layout
+  import GBrainWeb.Workspace.UI
 
   @impl true
   def mount(%{"org_id" => org_id}, _session, socket) do
@@ -106,15 +107,13 @@ defmodule GBrainWeb.Workspace.OrgSettingsLive do
       />
 
       <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
-        <p class="text-xs tracking-[0.2em] uppercase opacity-60">
-          <.link navigate={~p"/workspace/orgs/#{@org.id}"} class="hover:text-base-content/80">
-            {@org.name}
-          </.link>
-        </p>
-        <header class="mt-1">
-          <h1 class="display text-4xl tracking-tight">Settings</h1>
-          <p class="text-base-content/60 mt-2">Manage this workspace.</p>
-        </header>
+        <.page_header
+          eyebrow={@org.name}
+          eyebrow_navigate={~p"/workspace/orgs/#{@org.id}"}
+          title="Settings"
+        >
+          <:subtitle>Manage this workspace.</:subtitle>
+        </.page_header>
 
         <section class="mt-12" aria-labelledby="settings-name">
           <h2 id="settings-name" class="display text-xl tracking-tight">Name</h2>
@@ -149,12 +148,7 @@ defmodule GBrainWeb.Workspace.OrgSettingsLive do
                 {msg}
               </p>
             </div>
-            <button
-              type="submit"
-              class="inline-flex items-center justify-center min-h-[44px] px-5 rounded-md bg-base-content text-base-100 hover:bg-base-content/90 text-sm font-medium tracking-tight transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              Save
-            </button>
+            <.primary_button>Save</.primary_button>
           </.form>
         </section>
 

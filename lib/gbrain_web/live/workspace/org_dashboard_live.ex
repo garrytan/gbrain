@@ -17,6 +17,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
   alias GBrainWeb.Workspace.Layout
 
   import GBrainWeb.BrainComponents, only: [status_pill: 1]
+  import GBrainWeb.Workspace.UI
 
   @impl true
   def mount(%{"org_id" => org_id}, _session, socket) do
@@ -80,8 +81,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
       />
 
       <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
-        <p class="text-xs tracking-[0.2em] uppercase opacity-60">Workspace</p>
-        <h1 class="display text-3xl md:text-4xl tracking-tight">{@org.name}</h1>
+        <.page_header eyebrow="Workspace" title={@org.name} />
 
         <.empty_state :if={@brains == []} />
 

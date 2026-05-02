@@ -20,6 +20,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
 
   alias GBrain.Orgs
   alias GBrainWeb.Workspace.Layout
+  import GBrainWeb.Workspace.UI
 
   @impl true
   def mount(%{"org_id" => org_id}, _session, socket) do
@@ -160,12 +161,11 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
       />
 
       <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
-        <p class="text-xs tracking-[0.2em] uppercase opacity-60">
-          <.link navigate={~p"/workspace/orgs/#{@org.id}"} class="hover:text-base-content/80">
-            {@org.name}
-          </.link>
-        </p>
-        <h1 class="display text-4xl tracking-tight mt-1">Team</h1>
+        <.page_header
+          eyebrow={@org.name}
+          eyebrow_navigate={~p"/workspace/orgs/#{@org.id}"}
+          title="Team"
+        />
 
         <%!--
           Pending requests sit above the member list so admins notice
@@ -173,7 +173,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
         --%>
         <section :if={@is_admin and @pending_requests != []} class="mt-10">
           <p class="display text-lg">Pending requests</p>
-          <ul class="mt-4 divide-y divide-base-content/5 border-y border-base-content/5">
+          <.divided_list>
             <li :for={req <- @pending_requests} class="flex items-center gap-4 py-4">
               <div class="shrink-0 w-9 h-9 rounded-full bg-base-200 text-base-content/70 flex items-center justify-center text-sm">
                 {String.first(req.user.name || req.user.email)}
@@ -206,12 +206,12 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
                 </button>
               </div>
             </li>
-          </ul>
+          </.divided_list>
         </section>
 
         <section class="mt-10">
           <p class="display text-lg">Members</p>
-          <ul class="mt-4 divide-y divide-base-content/5 border-y border-base-content/5">
+          <.divided_list>
             <li :for={m <- @members} class="flex items-center gap-4 py-4">
               <div class="shrink-0 w-9 h-9 rounded-full bg-base-200 text-base-content/70 flex items-center justify-center text-sm">
                 {String.first(m.user.name || m.user.email)}
@@ -228,7 +228,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
                 Remove
               </.link>
             </li>
-          </ul>
+          </.divided_list>
         </section>
 
         <%!--
@@ -249,12 +249,9 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
                 you choose.
               </p>
               <p class="mt-4">
-                <.link
-                  navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/new"}
-                  class="text-base-content hover:text-base-content underline underline-offset-4 decoration-base-content/40 hover:decoration-base-content"
-                >
+                <.tertiary_link navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/new"}>
                   Set up an invitation link →
-                </.link>
+                </.tertiary_link>
               </p>
             </div>
           <% else %>
@@ -262,22 +259,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
               <h2 class="display text-lg">
                 {link.label || Orgs.default_invite_link_label()}
               </h2>
-              <div class="mt-3 flex items-stretch gap-2">
-                <input
-                  type="text"
-                  value={link_url(link)}
-                  readonly
-                  onfocus="this.select()"
-                  class="flex-1 px-3 py-1.5 rounded-md bg-base-200/60 border border-base-content/10 font-mono text-xs text-base-content/80"
-                />
-                <button
-                  type="button"
-                  onclick="const i=this.previousElementSibling;navigator.clipboard.writeText(i.value);const t=this;const o=t.textContent;t.textContent='Copied';setTimeout(()=>{t.textContent=o},1500)"
-                  class="text-sm text-base-content/70 hover:text-base-content border border-base-content/15 hover:border-base-content/40 rounded-md px-3 transition-colors"
-                >
-                  Copy
-                </button>
-              </div>
+              <.copy_url value={link_url(link)} class="mt-3" />
 
               <p class="mt-2 text-sm text-base-content/65">
                 <span :if={link.auto_approve_domain}>
@@ -291,22 +273,18 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
                   · expires {Calendar.strftime(link.expires_at, "%b %-d, %Y")}
                 <% end %>
                 ·
-                <.link
-                  navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/#{link.id}/edit"}
-                  class="text-base-content/80 hover:text-base-content underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
-                >
+                <.tertiary_link navigate={
+                  ~p"/workspace/orgs/#{@org.id}/members/invite-links/#{link.id}/edit"
+                }>
                   Edit
-                </.link>
+                </.tertiary_link>
               </p>
             </article>
 
             <p>
-              <.link
-                navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/new"}
-                class="text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
-              >
+              <.tertiary_link navigate={~p"/workspace/orgs/#{@org.id}/members/invite-links/new"}>
                 + New invitation link
-              </.link>
+              </.tertiary_link>
             </p>
           <% end %>
         </section>
