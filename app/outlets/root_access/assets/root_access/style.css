@@ -1,10 +1,696 @@
-/* Root Access outlet theme overrides. Loaded by app/views/layouts/minimal.html.erb
- * (and application.html.erb) via stylesheet_link_tag(Current.outlet.stylesheet)
- * when Current.outlet == Outlets::RootAccess. Sets :root vars that the gate
- * (and any other outlet-themed surface) consumes. */
+/* Root Access — 8-bit / CRT / NES-zine theme.
+ * Loaded by the RA layout via stylesheet_link_tag(Current.outlet.stylesheet).
+ * Light cream-paper default; dark phosphor variant via prefers-color-scheme.
+ * No JS — palette is OS-driven, motion is CSS transitions only. */
+
+/* Self-hosted fonts — SIL Open Font License (OFL).
+   Skips the Google Fonts CDN (~750ms render-blocking saved).
+   Press Start 2P: https://github.com/codeman38/press-start-2p
+   VT323:          https://github.com/phoikoi/VT323
+   JetBrains Mono: https://github.com/JetBrains/JetBrainsMono */
+
+@font-face {
+  font-family: 'Press Start 2P';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/press-start-2p-400.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'VT323';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/vt323-400.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('/fonts/jetbrains-mono-normal.woff2') format('woff2');
+}
+
 :root {
+  --bg: #f0e8d6;
+  --paper: #fff8e8;
+  --text: #1a1a1a;
+  --text-muted: #5a5752;
+  --rule: #1a1a1a;
+  --accent: #ff6600;
+  --accent-strong: #ff6600;
+  /* Text color used on top of --accent backgrounds. Locked to ink in both
+     palettes — cream-on-orange fails WCAG AA (~2.4:1). Dark mode keeps the
+     same ink because orange stays bright in both modes. */
+  --highlight-text: #14110d;
+  --shadow: var(--accent-strong);
+
+  --shell-max: 1400px;
+  --shell-pad-x: 40px;
+
+  --display: 'Press Start 2P', 'VT323', monospace;
+  --pixel: 'VT323', monospace;
+  --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Monaco, Consolas, monospace;
+
+  /* Gate (legacy) — pre-launch wall, locked dark regardless of theme. */
   --gate-bg: #0a0a0a;
-  --gate-accent: #fb651e;
-  /* --gate-text, --gate-card-bg, --gate-border inherit from the defaults
-   * in app/assets/tailwind/application.css. */
+  --gate-accent: #ff6600;
+
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14110d;
+    --paper: #1a1611;
+    --text: #f0e8d6;
+    --text-muted: #b3ac9c;
+    --rule: #f0e8d6;
+    --accent: #ff7a3a;
+    --accent-strong: #ff6600;
+    --highlight-text: #14110d;
+  }
+}
+
+/* ============================================================
+   Outlet body shell (every RA page)
+   ============================================================ */
+
+body.ra {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+  min-height: 100svh;
+  /* Halftone dot screen — pre-rasterized SVG tile (skips per-scroll repaint). */
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8' viewBox='0 0 8 8'><circle cx='1' cy='1' r='0.7' fill='%23000' fill-opacity='0.05'/><circle cx='5' cy='4' r='0.5' fill='%23000' fill-opacity='0.04'/></svg>");
+  background-size: 8px 8px;
+}
+
+@media (prefers-color-scheme: dark) {
+  body.ra {
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8' viewBox='0 0 8 8'><circle cx='1' cy='1' r='0.7' fill='%23fff' fill-opacity='0.05'/><circle cx='5' cy='4' r='0.5' fill='%23fff' fill-opacity='0.04'/></svg>");
+  }
+}
+
+a { color: inherit; text-decoration: none; }
+ul { list-style: none; margin: 0; padding: 0; }
+h1, h2, h3 { margin: 0; font-weight: 500; }
+
+/* Keyboard focus ring across all RA links. .ra-site-nav overrides this with
+   the inverted-accent block (same specificity, defined later → wins there). */
+body.ra a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ============================================================
+   Page shell
+   ============================================================ */
+
+.ra-page {
+  min-height: 100vh;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+}
+
+.ra-container {
+  max-width: var(--shell-max);
+  margin: 0 auto;
+  padding: 12px var(--shell-pad-x) 64px;
+  width: 100%;
+  flex: 1;
+}
+
+/* ============================================================
+   Header
+   ============================================================ */
+
+.ra-site-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px var(--shell-pad-x) 14px;
+  max-width: var(--shell-max);
+  margin: 0 auto;
+  width: 100%;
+}
+
+.ra-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--text);
+}
+
+.ra-brand-logo {
+  width: 32px;
+  height: 32px;
+  display: block;
+}
+
+.ra-brand-name {
+  font-family: var(--pixel);
+  font-size: 26px;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ra-header-right {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.ra-site-nav {
+  display: flex;
+  gap: 24px;
+  font-family: var(--pixel);
+  font-size: 18px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.ra-site-nav a {
+  color: var(--text);
+  padding: 2px 4px;
+  transition: background 0.1s, color 0.1s;
+}
+
+.ra-site-nav a:hover,
+.ra-site-nav a:focus-visible {
+  background: var(--accent);
+  color: var(--highlight-text);
+  outline: none;
+}
+
+.ra-auth {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-family: var(--pixel);
+  font-size: 16px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.ra-auth a:hover { color: var(--accent); }
+
+.ra-auth .ra-cta {
+  background: var(--accent);
+  color: var(--highlight-text);
+  border: 2px solid var(--text);
+  box-shadow: 3px 3px 0 var(--text);
+  padding: 10px 16px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  transition: transform 0.05s, box-shadow 0.05s;
+}
+
+.ra-auth .ra-cta:hover {
+  transform: translate(1px, 1px);
+  box-shadow: 2px 2px 0 var(--text);
+  color: var(--highlight-text);
+}
+
+.ra-auth .ra-cta:active {
+  transform: translate(3px, 3px);
+  box-shadow: 0 0 0 var(--text);
+}
+
+/* ============================================================
+   Three-column layout
+   ============================================================ */
+
+.ra-layout {
+  display: grid;
+  grid-template-columns: 220px 1fr 260px;
+  gap: 0;
+  align-items: start;
+  padding: 12px 0 32px;
+}
+
+.ra-col-left,
+.ra-col-right {
+  display: flex;
+  flex-direction: column;
+  gap: 36px;
+}
+
+.ra-col-left {
+  padding-right: 28px;
+  border-right: 1px dashed var(--text);
+}
+
+.ra-col-center {
+  padding: 0 32px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ra-col-right {
+  padding-left: 28px;
+  border-left: 1px dashed var(--text);
+}
+
+/* ============================================================
+   Sidebar lists (Launches, Essays, News)
+   ============================================================ */
+
+.ra-sidebar-section { display: flex; flex-direction: column; gap: 18px; }
+
+.ra-sidebar-title {
+  font-family: var(--pixel);
+  font-size: 24px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  text-align: center;
+  margin-bottom: 4px;
+}
+
+.ra-sidebar-title-mark {
+  display: inline-block;
+  background: var(--accent);
+  color: var(--highlight-text);
+  padding: 0 14px 6px;
+  line-height: 1;
+  border: 2px solid var(--text);
+  box-shadow: 3px 3px 0 var(--text);
+  margin-left: 3px;
+}
+
+.ra-sidebar-list { display: flex; flex-direction: column; }
+.ra-sidebar-list li { border-top: 1px dotted var(--text); }
+.ra-sidebar-list li:last-child { border-bottom: 1px dotted var(--text); }
+
+.ra-sidebar-list a {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 0 12px 22px;
+  position: relative;
+  font-family: var(--mono);
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--text);
+  transition: color 0.1s;
+}
+
+.ra-sidebar-list a::before {
+  content: '\25A0'; /* filled square — NES bullet */
+  position: absolute;
+  left: 0;
+  top: 12px;
+  color: var(--accent);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.ra-sidebar-list a:hover { color: var(--accent); }
+
+.ra-sidebar-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ra-sidebar-item-title { font-weight: 500; }
+
+.ra-sidebar-item-byline {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-style: italic;
+  color: var(--text);
+  opacity: 0.7;
+}
+
+.ra-sidebar-item-meta {
+  font-family: var(--pixel);
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.ra-arrow {
+  font-family: var(--pixel);
+  color: var(--text);
+  font-size: 18px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  transition: color 0.1s;
+}
+
+.ra-sidebar-list a:hover .ra-arrow { color: var(--accent); }
+
+/* ============================================================
+   Featured video
+   ============================================================ */
+
+.ra-featured-link {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  color: var(--text);
+}
+
+.ra-featured .ra-thumb {
+  border-radius: 0;
+  border: 3px solid var(--text);
+  box-shadow: 6px 6px 0 var(--accent);
+  position: relative;
+}
+
+.ra-featured .ra-thumb::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.22) 0.5px, transparent 0.6px);
+  background-size: 4px 4px;
+  pointer-events: none;
+}
+
+.ra-featured-meta {
+  background: var(--accent);
+  color: var(--highlight-text);
+  padding: 18px 22px 22px;
+  border: 3px solid var(--text);
+  border-top: 0;
+  margin-top: -3px;
+  box-shadow: 6px 6px 0 var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ra-series-tag {
+  font-family: var(--pixel);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  background: var(--highlight-text);
+  color: var(--accent);
+  padding: 2px 8px;
+  align-self: flex-start;
+  border: 1px solid var(--highlight-text);
+}
+
+.ra-featured-title {
+  font-family: var(--display);
+  font-size: 22px;
+  font-weight: 400;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  color: var(--highlight-text);
+}
+
+.ra-featured-link:hover .ra-featured-title { color: var(--text); }
+
+.ra-featured-desc {
+  font-family: var(--mono);
+  font-size: 14px;
+  font-style: italic;
+  color: var(--highlight-text);
+  margin: 0;
+  line-height: 1.55;
+}
+
+/* ============================================================
+   Smaller video grid
+   ============================================================ */
+
+.ra-video-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 24px;
+  padding-top: 32px;
+  margin-top: 24px;
+  position: relative;
+}
+
+.ra-video-grid::before {
+  content: '';
+  position: absolute;
+  top: 16px;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--accent);
+}
+
+.ra-video-card a {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: var(--text);
+}
+
+.ra-video-card a:hover .ra-video-card-title { color: var(--accent); }
+
+.ra-video-card .ra-thumb {
+  border-radius: 0;
+  border: 2px solid var(--text);
+  box-shadow: 4px 4px 0 var(--accent);
+  filter: grayscale(1) contrast(1.4) brightness(0.85);
+  position: relative;
+}
+
+.ra-video-card .ra-thumb::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.22) 0.5px, transparent 0.6px);
+  background-size: 3px 3px;
+  pointer-events: none;
+}
+
+.ra-video-card-title {
+  font-family: var(--mono);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.3;
+  transition: color 0.1s;
+}
+
+/* ============================================================
+   Thumbnails — NES gradient placeholders
+   ============================================================ */
+
+.ra-thumb {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 24px;
+  box-sizing: border-box;
+}
+
+.ra-thumb-sm { padding: 16px; }
+
+.ra-thumb-label {
+  font-family: var(--display);
+  font-weight: 600;
+  color: #fff;
+  text-shadow: 3px 3px 0 #000;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  position: relative;
+  z-index: 1;
+}
+
+/* Light placeholder gradients need ink-on-cream for legible contrast. */
+.ra-thumb-orange .ra-thumb-label,
+.ra-thumb-amber  .ra-thumb-label {
+  color: #14110d;
+  text-shadow: 2px 2px 0 rgba(255, 255, 255, 0.85);
+}
+
+.ra-thumb-lg .ra-thumb-label { font-size: 28px; }
+.ra-thumb-sm .ra-thumb-label { font-size: 11px; }
+
+.ra-thumb-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ra-thumb-image .ra-thumb-label { display: none; }
+
+.ra-thumb-crimson {
+  background:
+    radial-gradient(120% 80% at 50% 70%, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0) 60%),
+    linear-gradient(135deg, #6b1d12 0%, #c2381a 55%, #ff7a3a 100%);
+}
+
+.ra-thumb-orange {
+  background:
+    radial-gradient(120% 80% at 30% 30%, rgba(255, 255, 255, 0.18), rgba(0, 0, 0, 0) 50%),
+    linear-gradient(135deg, #ff5a00 0%, #ff8a3a 100%);
+}
+
+.ra-thumb-dark {
+  background:
+    radial-gradient(120% 80% at 60% 30%, rgba(255, 120, 60, 0.4), rgba(0, 0, 0, 0) 55%),
+    linear-gradient(135deg, #1a1a1a 0%, #3a2218 100%);
+}
+
+.ra-thumb-amber {
+  background:
+    radial-gradient(120% 80% at 50% 50%, rgba(0, 0, 0, 0.45), rgba(0, 0, 0, 0) 60%),
+    linear-gradient(135deg, #b97a18 0%, #f0a93a 100%);
+}
+
+/* ============================================================
+   Footer
+   ============================================================ */
+
+.ra-site-footer {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 24px var(--shell-pad-x);
+  max-width: var(--shell-max);
+  margin: 0 auto;
+  width: 100%;
+  border-top: 3px double var(--text);
+  font-family: var(--pixel);
+  font-size: 18px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--text);
+}
+
+.ra-site-footer .ra-footer-links {
+  display: flex;
+  gap: 24px;
+  margin-left: auto;
+  font-size: 14px;
+}
+
+.ra-site-footer .ra-footer-links a:hover { color: var(--accent); }
+
+/* Footer nav: shown only on mobile (the header nav is hidden <640px). */
+.ra-footer-nav { display: none; }
+.ra-footer-nav a:hover { color: var(--accent); }
+
+/* Visually-hidden but still announced by screen readers (sr-only). */
+.ra-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ============================================================
+   Empty state
+   ============================================================ */
+
+.ra-empty {
+  font-family: var(--pixel);
+  font-size: 22px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  text-align: center;
+  padding: 80px 20px;
+  color: var(--text-muted);
+}
+
+/* ============================================================
+   Responsive
+   ============================================================ */
+
+@media (max-width: 1100px) {
+  .ra-layout {
+    grid-template-columns: 1fr;
+    gap: 56px;
+    padding: 24px 0;
+  }
+  .ra-col-left,
+  .ra-col-right {
+    padding: 0;
+    border: 0;
+    border-top: 1px dashed var(--text);
+    padding-top: 32px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 40px;
+  }
+  .ra-col-center { padding: 0 0 32px; }
+  .ra-video-grid { grid-template-columns: repeat(2, 1fr); }
+}
+
+@media (max-width: 640px) {
+  .ra-site-header,
+  .ra-container,
+  .ra-site-footer { padding-left: 20px; padding-right: 20px; }
+  .ra-col-left,
+  .ra-col-right { grid-template-columns: 1fr; }
+  .ra-video-grid { grid-template-columns: 1fr; }
+  .ra-featured-title { font-size: 18px; }
+  .ra-thumb-lg .ra-thumb-label { font-size: 18px; }
+  .ra-site-nav { display: none; }
+  .ra-site-footer { flex-direction: column; gap: 14px; font-size: 14px; align-items: center; }
+  .ra-site-footer .ra-footer-links { margin-left: 0; }
+  .ra-footer-nav {
+    display: flex;
+    gap: 18px;
+    font-family: var(--pixel);
+    font-size: 18px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+}
+
+/* ============================================================
+   Tailwind fallback overrides — only kicks in when the OS
+   prefers dark, so RA's fall-through pages (post show, terms,
+   admin) stay readable. In light mode GL's Tailwind defaults
+   (cream + dark text) are already close enough — no override
+   needed. RA's accent (orange) replaces GL's bridge red either
+   way.
+   ============================================================ */
+
+body.ra .text-bridge { color: var(--accent) !important; }
+body.ra .hover\:text-bridge-dark:hover { color: var(--accent-strong) !important; }
+
+@media (prefers-color-scheme: dark) {
+  body.ra .bg-white { background: var(--paper) !important; }
+  body.ra .bg-fog { background: var(--bg) !important; }
+  body.ra .bg-earth-dark { background: #2a2720 !important; }
+  body.ra .border-fog-dark { border-color: var(--text) !important; }
+  body.ra .border-fog { border-color: rgba(240, 232, 214, 0.25) !important; }
+  body.ra .text-earth-dark { color: var(--text) !important; }
+  body.ra .text-earth { color: var(--text-muted) !important; }
+  body.ra .text-hills { color: var(--text-muted) !important; }
+  body.ra .hover\:text-earth-dark:hover { color: var(--text) !important; }
+  body.ra .hover\:text-earth:hover { color: var(--text-muted) !important; }
+  body.ra input,
+  body.ra textarea,
+  body.ra select {
+    background: var(--paper);
+    color: var(--text);
+    border-color: var(--text);
+  }
+  body.ra .bg-fog\/50 { background: rgba(20, 17, 13, 0.5) !important; }
 }

@@ -97,6 +97,13 @@ class Outlet::PagesController < Outlet::BaseController
   end
 
   def load_homepage_content
+    case Current.outlet&.outlet_key
+    when "RootAccess" then load_root_access_homepage_content
+    else                   load_garrys_list_homepage_content
+    end
+  end
+
+  def load_garrys_list_homepage_content
     base = Post.for_outlet.published.with_homepage_preloads
 
     # ── Step 1: FEATURED (pinned items from PagePosition) ────
@@ -209,6 +216,86 @@ class Outlet::PagesController < Outlet::BaseController
       .group(:id)
       .order("COUNT(posts.id) DESC")
       .limit(6)
+  end
+
+  # Slimmer loader for the RA homepage. Skips @latest_lead, @more_posts,
+  # @featured_headline (legacy), balance_latest_column, and the @nav_channels
+  # Channel JOIN+GROUP+COUNT — none of which the RA home view reads.
+  def load_root_access_homepage_content
+    base = Post.for_outlet.published.with_homepage_preloads
+
+    pinned_page_positions = PagePosition.where(page: "homepage").to_a
+    pinned_post_ids = pinned_page_positions.select { |pp| pp.positionable_type == "Post" }.map(&:positionable_id)
+    pinned_story_ids = pinned_page_positions.select { |pp| pp.positionable_type == "Story" }.map(&:positionable_id)
+
+    pinned_posts_by_id = pinned_post_ids.any? ? Post.for_outlet.published.where(id: pinned_post_ids).with_homepage_preloads.index_by(&:id) : {}
+    pinned_stories_by_id = pinned_story_ids.any? ? Story.for_outlet.published.where(id: pinned_story_ids).with_homepage_preloads.index_by(&:id) : {}
+
+    pinned = {}
+    pinned_page_positions.each do |pp|
+      item = pp.positionable_type == "Post" ? pinned_posts_by_id[pp.positionable_id] : pinned_stories_by_id[pp.positionable_id]
+      pinned[pp.position] = item if item
+    end
+    pinned_ids = pinned_posts_by_id.keys
+
+    has_view_data = Post.for_outlet.where("view_count_7d > 0").exists?
+
+    @hero_post = pinned[1]
+    unless @hero_post
+      @hero_post = if has_view_data
+        base.except_ids(pinned_ids).with_featured_image.most_viewed_7d.first ||
+          base.except_ids(pinned_ids).most_viewed_7d.first
+      else
+        base.except_ids(pinned_ids).newest_first.first
+      end
+    end
+
+    @featured_headlines = [2, 3].filter_map { |pos| pinned[pos] }
+    @featured_pair = [4, 5].filter_map { |pos| pinned[pos] }
+
+    featured_ids = (pinned_ids + [@hero_post&.id]).compact.uniq
+
+    @preview_posts = if has_view_data
+      base.with_featured_image.except_ids(featured_ids).most_viewed_7d.limit(8).to_a
+    else
+      base.with_featured_image.except_ids(featured_ids).newest_first.limit(8).to_a
+    end
+
+    reserved_ids = (featured_ids + @preview_posts.map(&:id)).uniq
+    all_latest = base.except_ids(reserved_ids).newest_first.limit(20).to_a
+
+    [2, 3].each do |pos|
+      next if pinned[pos]
+      break unless all_latest.any?
+      @featured_headlines << all_latest.shift
+    end
+
+    [4, 5].each do |pos|
+      next if pinned[pos]
+      break unless all_latest.any?
+      @featured_pair << all_latest.shift
+    end
+
+    @latest_posts = all_latest.first(8)
+
+    top_story_candidates = Story.for_outlet.published.by_latest
+      .where.not(id: pinned_story_ids)
+      .with_homepage_preloads
+      .limit(10).to_a
+
+    seen_rep_ids = Set.new
+    pinned_page_positions.each do |pp|
+      if pp.positionable_type == "Post"
+        seen_rep_ids << pp.positionable_id
+      elsif pp.positionable_type == "Story"
+        rep_id = pinned_stories_by_id[pp.positionable_id]&.representative_post_id
+        seen_rep_ids << rep_id if rep_id
+      end
+    end
+    @top_stories = top_story_candidates.select { |s|
+      rep_id = s.representative_post_id
+      rep_id.nil? || seen_rep_ids.add?(rep_id)
+    }.first(6)
   end
 
   # Estimate pixel heights to balance the 3-column desktop layout.

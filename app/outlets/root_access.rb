@@ -5,14 +5,15 @@ module Outlets::RootAccess
 
   def host           = Rails.env.production? ? "root.ycombinator.com" : "root.ycstage.com"
   def site_name      = "Root Access"
-  def tagline        = "TBD"
+  def tagline        = "A publication of Y Combinator."
   def twitter_handle = "@rootaccess"
   def og_image       = "root_access/images/og.png"
   def logo           = "root_access/images/logo.png"
   def logo_dark      = "root_access/images/logo-dark.png"
+  def yc_logo        = "root_access/images/yc-logo.svg"
   def favicon        = "root_access/images/logo.png"
   def features       = %w[posts x_threads voice]
-  def accent_color   = "#fb651e"
+  def accent_color   = "#ff6600"
   def sidebar_bg     = "#0a0a0a"
   def content_bg     = "#ffffff"
   def card_bg        = "#ffffff"

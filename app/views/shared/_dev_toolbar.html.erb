@@ -5,7 +5,7 @@
     <span class="text-hills text-[11px]"><%= dev_workspace_name %></span>
     <form action="<%= dev_set_outlet_path %>" method="post" style="display:inline-flex; align-items:center;">
       <%= hidden_field_tag :authenticity_token, form_authenticity_token %>
-      <select name="outlet" data-auto-submit-form class="bg-earth-dark text-[11px] font-medium border border-hills/40 rounded px-1 py-0.5 cursor-pointer text-water-light">
+      <select name="outlet" aria-label="Switch outlet" data-controller="auto-submit" data-action="change->auto-submit#submit" class="bg-earth-dark text-[11px] font-medium border border-hills/40 rounded px-1 py-0.5 cursor-pointer text-water-light">
         <% Outlets::Hosted.all.each do |o| %>
           <option value="<%= o.host %>" <%= site == o ? 'selected' : '' %>><%= o.site_name %></option>
         <% end %>
@@ -22,7 +22,7 @@
     <form action="<%= dev_login_path %>" method="post" style="display:inline-flex; align-items:center;">
       <%= hidden_field_tag :authenticity_token, form_authenticity_token %>
       <input type="hidden" name="role" value="admin">
-      <select name="email" data-dev-toolbar-select class="bg-earth-dark text-[11px] font-medium border border-hills/40 rounded px-1 py-0.5 cursor-pointer <%= current_user&.admin? ? 'text-white' : 'text-water-light' %>">
+      <select name="email" aria-label="Switch admin user" data-dev-toolbar-select class="bg-earth-dark text-[11px] font-medium border border-hills/40 rounded px-1 py-0.5 cursor-pointer <%= current_user&.admin? ? 'text-white' : 'text-water-light' %>">
         <option value="" disabled <%= current_user&.admin? ? '' : 'selected' %>>Admin...</option>
         <% admin_users.each do |u| %>
           <option value="<%= u.email_address %>" <%= current_user&.email_address == u.email_address ? 'selected' : '' %>><%= u.name.presence || u.email_address.split('@').first.capitalize %></option>

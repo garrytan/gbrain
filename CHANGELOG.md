@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.33.4.0] - 2026-05-02
+
+### Added
+- **Root Access homepage gets the 8-bit zine treatment.** Ported the React/Vite prototype at evebouf/root-access-site into the existing Rails outlet system as pure ERB + CSS — no React, no Stimulus, no application JS on the page. Three-column NES-era layout: Most Read (left), hero + featured cards (center), Latest + Stories (right). Real DB data via `@hero_post`, `@preview_posts`, `@featured_headlines`, `@featured_pair`, `@latest_posts`, `@top_stories` — no fake links. Light cream-paper and dark phosphor palettes via `prefers-color-scheme` (no JS toggle). Display font is Press Start 2P, body is VT323, mono is JetBrains Mono. Halftone background is an SVG data URI tile keyed per palette, not a radial-gradient (paint perf). Hero placeholder labels darkened to `#14110d` ink with cream text-shadow so they stay legible on bright orange/amber thumbs in light mode. `body.ra a:focus-visible { outline: 2px solid var(--accent) }` everywhere. Renders insanely fast: no render-blocking JS, fonts are local woff2.
+- **Self-hosted RA display fonts.** `public/fonts/press-start-2p-400.woff2` (4.7KB), `vt323-400.woff2` (7.2KB), `jetbrains-mono-normal.woff2` (31KB). Removes the Google Fonts CDN dependency on the RA homepage (saves the render-blocking Fonts CSS roundtrip + the woff2 fetch from `fonts.gstatic.com`). All three are SIL OFL licensed.
+
+### Changed
+- **`Outlet::PagesController#load_homepage_content` is now per-outlet.** Was a single 100-line method that ran every Garry's List query for both newsrooms. Split into `load_garrys_list_homepage_content` (byte-identical to the prior logic) and `load_root_access_homepage_content` (slim — drops `@nav_channels` Channel JOIN+GROUP+COUNT, `@more_posts`, `@latest_lead`, `@featured_headline`, and the `balance_latest_column` rebalancing pass that the RA layout doesn't use). Dispatcher switches on `Current.outlet&.outlet_key`. RA's homepage drops ~40% of homepage queries.
+- **Dev toolbar grew aria-labels.** The outlet `<select>` and admin-user `<select>` both have `aria-label="Switch outlet"` / `aria-label="Switch admin user"` so axe stops flagging them as unnamed form controls (they were keyboard-operable but unannotated for screen readers).
+
+### Fixed
+- **Outlet switcher in the dev toolbar actually switches outlets now.** The `<select>` had a `data-auto-submit-form` attribute that no Stimulus controller bound to, so changing the value did nothing. Replaced with the standard `data-controller="auto-submit" data-action="change->auto-submit#submit"` pair already used elsewhere in the app. Confirmed live by switching from Garry's List → Root Access → Garry's List in the toolbar.
+
 ## [1.33.3.0] - 2026-05-02
 
 ### Fixed

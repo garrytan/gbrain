@@ -75,7 +75,7 @@ class NewsroomThemeTest < ActiveSupport::TestCase
     theme = Newsroom::Theme.new(Outlets::RootAccess)
     assert_equal "root_access/images/logo-dark.png", theme.logo_dark
     assert_equal "Root Access", theme.site_name
-    assert_equal "#fb651e", theme.accent_color
+    assert_equal "#ff6600", theme.accent_color
   end
 
   test "to_admin_css outputs CSS custom properties" do

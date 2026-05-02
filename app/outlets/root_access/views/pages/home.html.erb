@@ -15,193 +15,132 @@
   <meta name="twitter:image" content="<%= image_url(site.og_image) %>">
 <% end %>
 
-<div class="max-w-6xl mx-auto px-5 pt-10 pb-8">
-  <%# Page header — italic serif like YC %>
-  <h1 class="ra-serif text-center text-3xl sm:text-4xl italic mb-10" style="color: var(--ra-text); font-weight: 400;">
-    News &amp; Analysis
-  </h1>
+<%
+  preview_posts  = (@preview_posts || []).first(8)
+  featured_cards = ((@featured_headlines || []) + (@featured_pair || [])).select { |i| i.is_a?(Post) }.first(3)
+  latest_posts   = (@latest_posts || []).first(8)
+  top_stories    = (@top_stories || []).first(6)
+  hero_url       = @hero_post && post_featured_image_url(@hero_post, variant: :hero)
+  thumb_styles   = %w[orange dark amber]
+%>
 
-  <% if @hero_post.nil? && (@preview_posts || []).empty? && (@latest_posts || []).empty? %>
-    <div class="text-center py-16">
-      <p class="ra-serif text-xl italic" style="color: var(--ra-text-secondary);">No stories yet. Check back soon.</p>
-    </div>
+<div class="ra-page">
+  <h1 class="ra-sr-only"><%= site.site_name %></h1>
+  <% if @hero_post.nil? && preview_posts.empty? && latest_posts.empty? && featured_cards.empty? && top_stories.empty? %>
+    <p class="ra-empty">No stories yet. Check back soon.</p>
   <% else %>
-    <%# Desktop: 3-column YC-style layout %>
-    <div class="hidden lg:grid lg:grid-cols-[260px_1fr_260px] gap-10">
-
-      <%# Left: Most Read (thumbnail + title list) %>
-      <div>
-        <div class="ra-section-label">Most Read</div>
-        <% @preview_posts.first(8).each do |post| %>
-          <article class="ra-card group relative flex gap-3 items-start py-3" style="border-bottom: 1px solid var(--ra-border-subtle);">
-            <%= with_post_card_image(post) do |image_url| %>
-              <div class="flex-shrink-0 w-[80px] h-[56px] overflow-hidden rounded">
-                <%= link_to post_path(post), data: { turbo_frame: "_top" }, tabindex: "-1" do %>
-                  <%= image_tag image_url, class: "ra-img w-full h-full object-cover", alt: "" %>
-                <% end %>
-              </div>
-            <% end %>
-            <div class="flex-1 min-w-0">
-              <% if post.channels.any? %>
-                <div class="relative z-20">
-                  <%= post_category_link(post, class_name: "ra-category") %>
-                </div>
+    <div class="ra-layout">
+      <%# ── Most Read (left) ─────────────────────────────────── %>
+      <aside class="ra-col-left">
+        <% if preview_posts.any? %>
+          <section class="ra-sidebar-section">
+            <h2 class="ra-sidebar-title"><span class="ra-sidebar-title-mark">Most Read</span></h2>
+            <ul class="ra-sidebar-list">
+              <% preview_posts.each do |post| %>
+                <li>
+                  <%= link_to post_path(post), data: { turbo_frame: "_top" } do %>
+                    <span class="ra-sidebar-item-text">
+                      <span class="ra-sidebar-item-title"><%= post.title %></span>
+                      <% if post.channels.any? %>
+                        <span class="ra-sidebar-item-meta"><%= post.channels.first.display_name %></span>
+                      <% end %>
+                    </span>
+                    <span class="ra-arrow">&rsaquo;</span>
+                  <% end %>
+                </li>
               <% end %>
-              <h3 class="ra-headline-sm mt-0.5 group-hover:opacity-80 transition-opacity">
-                <%= link_to post.title, post_path(post), class: "after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
-              </h3>
-            </div>
-          </article>
+            </ul>
+          </section>
         <% end %>
-      </div>
+      </aside>
 
-      <%# Center: Hero + featured cards %>
-      <div>
+      <%# ── Featured + cards (center) ────────────────────────── %>
+      <section class="ra-col-center">
         <% if @hero_post %>
-          <article class="ra-card group relative mb-8">
-            <%= with_post_hero_image(@hero_post) do |image_url| %>
-              <div class="overflow-hidden rounded-lg mb-4">
-                <%= link_to post_path(@hero_post), data: { turbo_frame: "_top" }, tabindex: "-1" do %>
-                  <%= image_tag image_url,
-                      class: "ra-img w-full aspect-[16/9] object-cover",
-                      alt: @hero_post.title,
-                      fetchpriority: "high" %>
+          <article class="ra-featured">
+            <%= link_to post_path(@hero_post), class: "ra-featured-link", data: { turbo_frame: "_top" } do %>
+              <div class="ra-thumb ra-thumb-lg ra-thumb-crimson<%= ' ra-thumb-image' if hero_url.present? %>">
+                <% if hero_url.present? %>
+                  <%= image_tag hero_url, alt: @hero_post.title, fetchpriority: "high", class: "ra-thumb-img" %>
+                <% end %>
+                <span class="ra-thumb-label"><%= @hero_post.title.to_s[0, 40].upcase %></span>
+              </div>
+              <div class="ra-featured-meta">
+                <% if @hero_post.channels.any? %>
+                  <span class="ra-series-tag"><%= @hero_post.channels.first.display_name %></span>
+                <% end %>
+                <h2 class="ra-featured-title"><%= @hero_post.title %></h2>
+                <% if @hero_post.tldr.present? %>
+                  <p class="ra-featured-desc"><%= truncate(strip_tags(@hero_post.tldr), length: 240) %></p>
                 <% end %>
               </div>
             <% end %>
-
-            <% if @hero_post.channels.any? %>
-              <div class="mb-2 relative z-20">
-                <%= post_category_link(@hero_post, class_name: "ra-category") %>
-              </div>
-            <% end %>
-
-            <h2 class="ra-headline-hero mb-3">
-              <%= link_to @hero_post.title, post_path(@hero_post), class: "hover:opacity-80 transition-opacity after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
-            </h2>
-
-            <% if @hero_post.tldr.present? %>
-              <p class="text-base leading-relaxed mb-3 line-clamp-3" style="color: var(--ra-text-secondary);"><%= strip_tags(markdown(@hero_post.tldr)) %></p>
-            <% end %>
-
-            <div class="ra-byline">
-              <%= (@hero_post.display_date || @hero_post.published_at)&.strftime("%B %d, %Y") %>
-              <% if @hero_post.read_time_minutes %>
-                &middot; <%= @hero_post.read_time_minutes %> min read
-              <% end %>
-            </div>
           </article>
         <% end %>
 
-        <%# Featured pair — two cards side by side %>
-        <% featured_all = (@featured_headlines || []) + (@featured_pair || []) %>
-        <% if featured_all.any? %>
-          <div class="grid grid-cols-2 gap-6">
-            <% featured_all.first(4).each do |post| %>
-              <article class="ra-card group relative p-3 -m-3 rounded-lg">
-                <%= with_post_card_image(post) do |image_url| %>
-                  <div class="overflow-hidden rounded-md mb-3">
-                    <%= link_to post_path(post), data: { turbo_frame: "_top" }, tabindex: "-1" do %>
-                      <%= image_tag image_url, class: "ra-img w-full aspect-[3/2] object-cover", alt: "" %>
+        <% if featured_cards.any? %>
+          <div class="ra-video-grid">
+            <% featured_cards.each_with_index do |post, i| %>
+              <% card_url = post_featured_image_url(post, variant: :card) %>
+              <% style = thumb_styles[i % thumb_styles.size] %>
+              <article class="ra-video-card">
+                <%= link_to post_path(post), data: { turbo_frame: "_top" } do %>
+                  <div class="ra-thumb ra-thumb-sm ra-thumb-<%= style %><%= ' ra-thumb-image' if card_url.present? %>">
+                    <% if card_url.present? %>
+                      <%= image_tag card_url, alt: post.title, loading: "lazy", class: "ra-thumb-img" %>
                     <% end %>
+                    <span class="ra-thumb-label"><%= post.title.to_s[0, 30].upcase %></span>
                   </div>
+                  <h3 class="ra-video-card-title"><%= post.title %></h3>
                 <% end %>
-
-                <% if post.channels.any? %>
-                  <div class="mb-1 relative z-20">
-                    <%= post_category_link(post, class_name: "ra-category") %>
-                  </div>
-                <% end %>
-
-                <h3 class="ra-headline-lg mb-2">
-                  <%= link_to post.title, post_path(post), class: "hover:opacity-80 transition-opacity after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
-                </h3>
-
-                <div class="ra-byline"><%= post.byline_text %></div>
               </article>
             <% end %>
           </div>
         <% end %>
-      </div>
+      </section>
 
-      <%# Right: Latest (link list with arrows, YC-style) %>
-      <div>
-        <div class="ra-section-label">Latest</div>
-
-        <% if @latest_lead %>
-          <article class="ra-card group relative mb-4">
-            <%= with_post_card_image(@latest_lead) do |image_url| %>
-              <div class="overflow-hidden rounded-md mb-2">
-                <%= link_to post_path(@latest_lead), data: { turbo_frame: "_top" }, tabindex: "-1" do %>
-                  <%= image_tag image_url, class: "ra-img w-full aspect-[3/2] object-cover", alt: "" %>
-                <% end %>
-              </div>
-            <% end %>
-            <h3 class="ra-headline-sm">
-              <%= link_to @latest_lead.title, post_path(@latest_lead), class: "hover:opacity-80 transition-opacity after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
-            </h3>
-            <div class="ra-byline mt-1"><%= @latest_lead.byline_text %></div>
-          </article>
-        <% end %>
-
-        <% @latest_posts.first(10).each do |post| %>
-          <%= link_to post.title, post_path(post), class: "ra-link-item", data: { turbo_frame: "_top" } %>
-        <% end %>
-
-        <%# Top Stories section %>
-        <% if @top_stories&.any? %>
-          <div class="mt-6">
-            <div class="ra-section-header mb-3">Top Stories</div>
-            <% @top_stories.each do |story| %>
-              <%= link_to story.title, story_path(story), class: "ra-link-item" %>
-            <% end %>
-          </div>
-        <% end %>
-      </div>
-    </div>
-
-    <%# Mobile: stacked layout %>
-    <div class="lg:hidden space-y-8">
-      <% if @hero_post %>
-        <article class="ra-card group relative">
-          <%= with_post_hero_image(@hero_post) do |image_url| %>
-            <div class="overflow-hidden rounded-lg mb-3">
-              <%= link_to post_path(@hero_post), data: { turbo_frame: "_top" }, tabindex: "-1" do %>
-                <%= image_tag image_url, class: "w-full aspect-[16/9] object-cover", alt: @hero_post.title, fetchpriority: "high" %>
+      <%# ── Latest + Stories (right) ─────────────────────────── %>
+      <aside class="ra-col-right">
+        <% if latest_posts.any? %>
+          <section class="ra-sidebar-section">
+            <h2 class="ra-sidebar-title"><span class="ra-sidebar-title-mark">Latest</span></h2>
+            <ul class="ra-sidebar-list">
+              <% latest_posts.each do |post| %>
+                <li>
+                  <%= link_to post_path(post), data: { turbo_frame: "_top" } do %>
+                    <span class="ra-sidebar-item-text">
+                      <span class="ra-sidebar-item-title"><%= post.title %></span>
+                      <% if post.byline_text.present? %>
+                        <span class="ra-sidebar-item-byline"><%= post.byline_text %></span>
+                      <% end %>
+                    </span>
+                    <span class="ra-arrow">&rsaquo;</span>
+                  <% end %>
+                </li>
               <% end %>
-            </div>
-          <% end %>
-          <% if @hero_post.channels.any? %>
-            <div class="mb-1 relative z-20"><%= post_category_link(@hero_post, class_name: "ra-category") %></div>
-          <% end %>
-          <h2 class="ra-headline-hero mb-2">
-            <%= link_to @hero_post.title, post_path(@hero_post), class: "after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
-          </h2>
-          <% if @hero_post.tldr.present? %>
-            <p class="text-sm leading-relaxed line-clamp-3" style="color: var(--ra-text-secondary);"><%= strip_tags(markdown(@hero_post.tldr)) %></p>
-          <% end %>
-        </article>
-      <% end %>
-
-      <% featured_all = (@featured_headlines || []) + (@featured_pair || []) %>
-      <% featured_all.first(4).each do |post| %>
-        <article class="ra-card group relative" style="border-bottom: 1px solid var(--ra-border-subtle); padding-bottom: 16px;">
-          <% if post.channels.any? %>
-            <div class="mb-1 relative z-20"><%= post_category_link(post, class_name: "ra-category") %></div>
-          <% end %>
-          <h3 class="ra-headline-lg">
-            <%= link_to post.title, post_path(post), class: "after:absolute after:inset-0 after:z-10", data: { turbo_frame: "_top" } %>
-          </h3>
-          <div class="ra-byline mt-1"><%= post.byline_text %></div>
-        </article>
-      <% end %>
-
-      <div>
-        <div class="ra-section-label">Latest</div>
-        <% (@latest_posts || []).first(10).each do |post| %>
-          <%= link_to post.title, post_path(post), class: "ra-link-item", data: { turbo_frame: "_top" } %>
+            </ul>
+          </section>
         <% end %>
-      </div>
+
+        <% top_stories_with_titles = top_stories.select { |s| s.title.present? } %>
+        <% if top_stories_with_titles.any? %>
+          <section class="ra-sidebar-section">
+            <h2 class="ra-sidebar-title"><span class="ra-sidebar-title-mark">Stories</span></h2>
+            <ul class="ra-sidebar-list">
+              <% top_stories_with_titles.each do |story| %>
+                <li>
+                  <%= link_to story_path(story), data: { turbo_frame: "_top" } do %>
+                    <span class="ra-sidebar-item-text">
+                      <span class="ra-sidebar-item-title"><%= story.title %></span>
+                    </span>
+                    <span class="ra-arrow">&rsaquo;</span>
+                  <% end %>
+                </li>
+              <% end %>
+            </ul>
+          </section>
+        <% end %>
+      </aside>
     </div>
   <% end %>
 </div>

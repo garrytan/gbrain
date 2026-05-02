@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
   <head>
     <title><%= content_for(:title) || site.site_name %></title>
     <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -30,201 +30,49 @@
     <% if site.theme_color %>
       <meta name="theme-color" content="<%= site.theme_color %>">
     <% end %>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-
     <%= stylesheet_link_tag "tailwind", "application", "data-turbo-track": "reload" %>
+    <%= stylesheet_link_tag Current.outlet.stylesheet, "data-turbo-track": "reload" if Current.outlet&.stylesheet %>
     <%= javascript_importmap_tags %>
-
-    <style>
-      /* Root Access — YC-inspired warm editorial */
-      .ra {
-        --ra-bg: #1a1814;
-        --ra-surface: #232019;
-        --ra-surface-hover: #2a2720;
-        --ra-border: #3d3830;
-        --ra-border-subtle: #2e2a23;
-        --ra-text: #f5f0e8;
-        --ra-text-secondary: #b8b0a0;
-        --ra-text-muted: #8a8070;
-        --ra-orange: #fb651e;
-        --ra-orange-hover: #ff7a3d;
-
-        /* Override GL Tailwind theme colors for dark context.
-           GL views that fall through (post show, channels, etc.)
-           use these classes — remap them so contrast works. */
-        --color-bridge: #fb651e;
-        --color-bridge-dark: #e05518;
-        --color-fog: #1e1b16;
-        --color-fog-dark: #2a2720;
-        --color-water: #b8b0a0;
-        --color-water-light: #8a8070;
-        --color-earth-dark: #f5f0e8;
-        --color-earth: #d4cfc5;
-        --color-earth-light: #b8b0a0;
-        --color-hills: #8a8070;
-        --font-sans: 'Inter', system-ui, sans-serif;
-        --font-display: 'Newsreader', Georgia, serif;
-
-        background: var(--ra-bg);
-        color: var(--ra-text);
-        font-family: 'Inter', system-ui, sans-serif;
-        -webkit-font-smoothing: antialiased;
-      }
-
-      /* Fix GL classes that hardcode light backgrounds */
-      .ra .bg-white { background: var(--ra-surface) !important; }
-      .ra .bg-fog { background: var(--ra-bg) !important; }
-      .ra .bg-earth-dark { background: #2a2720 !important; }
-      .ra .border-fog-dark { border-color: var(--ra-border) !important; }
-      .ra .border-fog { border-color: var(--ra-border-subtle) !important; }
-      .ra .text-earth-dark { color: var(--ra-text) !important; }
-      .ra .text-earth { color: var(--ra-text-secondary) !important; }
-      .ra .text-hills { color: var(--ra-text-muted) !important; }
-      .ra .text-bridge { color: var(--ra-orange) !important; }
-      .ra .hover\:text-bridge-dark:hover { color: var(--ra-orange-hover) !important; }
-      .ra .hover\:text-earth-dark:hover { color: var(--ra-text) !important; }
-      .ra .hover\:text-earth:hover { color: var(--ra-text-secondary) !important; }
-      .ra input, .ra textarea, .ra select { background: var(--ra-surface); color: var(--ra-text); border-color: var(--ra-border); }
-      .ra .bg-fog\/50 { background: rgba(30, 27, 22, 0.5) !important; }
-
-      .ra-serif {
-        font-family: 'Newsreader', Georgia, serif;
-      }
-
-      /* Category pill */
-      .ra-category {
-        font-size: 11px;
-        font-weight: 600;
-        letter-spacing: 0.05em;
-        text-transform: uppercase;
-        color: var(--ra-orange);
-      }
-      .ra-category:hover { color: var(--ra-orange-hover); }
-
-      /* Headlines */
-      .ra-headline-hero {
-        font-family: 'Newsreader', Georgia, serif;
-        font-size: clamp(1.75rem, 3.5vw, 2.75rem);
-        line-height: 1.15;
-        letter-spacing: -0.015em;
-        font-weight: 400;
-      }
-      .ra-headline-lg {
-        font-family: 'Newsreader', Georgia, serif;
-        font-size: 1.35rem;
-        line-height: 1.25;
-        font-weight: 400;
-      }
-      .ra-headline-sm {
-        font-family: 'Newsreader', Georgia, serif;
-        font-size: 1.05rem;
-        line-height: 1.3;
-        font-weight: 400;
-      }
-
-      /* Section header — italic serif like YC's "Knowledge & News" */
-      .ra-section-header {
-        font-family: 'Newsreader', Georgia, serif;
-        font-style: italic;
-        font-weight: 500;
-        font-size: 1.1rem;
-        color: var(--ra-text);
-      }
-
-      /* Section label — small caps */
-      .ra-section-label {
-        font-size: 12px;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: var(--ra-text);
-        border-bottom: 2px solid var(--ra-orange);
-        padding-bottom: 8px;
-        display: inline-block;
-        margin-bottom: 16px;
-      }
-
-      /* Byline */
-      .ra-byline {
-        font-size: 12px;
-        color: var(--ra-text-muted);
-      }
-
-      /* Card hover */
-      .ra-card { transition: background 0.15s ease; border-radius: 8px; }
-      .ra-card:hover { background: var(--ra-surface-hover); }
-
-      /* Image */
-      .ra-img { border-radius: 6px; transition: transform 0.3s ease; }
-      .ra-card:hover .ra-img { transform: scale(1.02); }
-
-      /* Arrow link (YC uses › arrows) */
-      .ra-arrow::after { content: ' ›'; }
-
-      /* Subtle link list items */
-      .ra-link-item {
-        display: block;
-        padding: 10px 0;
-        border-bottom: 1px solid var(--ra-border-subtle);
-        color: var(--ra-text-secondary);
-        font-size: 14px;
-        line-height: 1.4;
-        transition: color 0.15s ease;
-      }
-      .ra-link-item:hover { color: var(--ra-text); }
-      .ra-link-item::after { content: ' ›'; color: var(--ra-text-muted); }
-    </style>
   </head>
 
-  <body class="ra min-h-screen">
+  <body class="ra">
     <%= render "shared/dev_toolbar" if dev_toolbar? %>
 
-    <%# Nav %>
-    <nav style="border-bottom: 1px solid var(--ra-border);">
-      <div class="max-w-6xl mx-auto px-5 flex items-center justify-between h-14">
-        <%= link_to root_path, class: "flex items-center gap-2" do %>
-          <span style="background: var(--ra-orange); color: white; font-weight: 700; font-size: 15px; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px;">R</span>
-          <span class="text-base font-semibold" style="color: var(--ra-text);"><%= site.site_name %></span>
-        <% end %>
+    <header class="ra-site-header">
+      <%= link_to root_path, class: "ra-brand", aria: { label: "#{site.site_name} home" } do %>
+        <%= image_tag site.yc_logo, alt: "", class: "ra-brand-logo", width: 32, height: 32, fetchpriority: "high" %>
+        <span class="ra-brand-name"><%= site.site_name %></span>
+      <% end %>
 
-        <div class="flex items-center gap-6 text-[13px]" style="color: var(--ra-text-secondary);">
-          <% if authenticated? && current_user %>
-            <% if current_user.admin? %>
-              <%= link_to "Admin", admin_root_path, class: "hover:text-white transition-colors" %>
-            <% end %>
-            <%= link_to "Log out", session_path, data: { turbo_method: :delete }, class: "hover:text-white transition-colors" %>
-          <% else %>
-            <%= link_to "Log in", new_session_path, class: "hover:text-white transition-colors" %>
-            <%= link_to "Apply", apply_path, style: "background: var(--ra-orange); color: white; padding: 6px 16px; border-radius: 20px; font-weight: 600; font-size: 13px;" %>
+      <div class="ra-header-right">
+        <nav class="ra-site-nav">
+          <%= link_to "Posts",    posts_path %>
+          <%= link_to "Stories",  stories_path %>
+          <%= link_to "Channels", channels_path %>
+        </nav>
+        <div class="ra-auth">
+          <% if authenticated? && current_user&.admin? %>
+            <%= link_to "Admin", admin_root_path %>
           <% end %>
+          <%= link_to "Apply", "https://www.ycombinator.com/apply", class: "ra-cta" %>
         </div>
       </div>
-    </nav>
+    </header>
 
-    <%# Channel sub-nav %>
-    <% if @nav_channels&.any? %>
-      <nav class="overflow-x-auto" style="border-bottom: 1px solid var(--ra-border-subtle);">
-        <div class="max-w-6xl mx-auto px-5 flex items-center gap-6 h-10 text-[11px] font-semibold tracking-[0.06em] uppercase whitespace-nowrap" style="color: var(--ra-text-muted);">
-          <% @nav_channels.each do |channel| %>
-            <%= link_to channel.display_name, posts_path(channel: channel.name), class: "hover:text-white transition-colors" %>
-          <% end %>
-        </div>
-      </nav>
-    <% end %>
-
-    <main>
+    <main class="ra-container">
       <%= yield %>
     </main>
 
-    <footer style="border-top: 1px solid var(--ra-border); margin-top: 60px; padding: 32px 20px;">
-      <div class="max-w-6xl mx-auto flex items-center justify-between text-xs" style="color: var(--ra-text-muted);">
-        <p>&copy; <%= Time.current.year %> <%= site.site_name %></p>
-        <div class="flex gap-5">
-          <%= link_to "Terms", terms_path, class: "hover:text-white transition-colors" %>
-          <%= link_to "Privacy", privacy_path, class: "hover:text-white transition-colors" %>
-        </div>
+    <footer class="ra-site-footer">
+      <span><%= site.tagline %></span>
+      <nav class="ra-footer-nav" aria-label="Sections">
+        <%= link_to "Posts",    posts_path %>
+        <%= link_to "Stories",  stories_path %>
+        <%= link_to "Channels", channels_path %>
+      </nav>
+      <div class="ra-footer-links">
+        <%= link_to "Terms", terms_path %>
+        <%= link_to "Privacy", privacy_path %>
       </div>
     </footer>
   </body>
