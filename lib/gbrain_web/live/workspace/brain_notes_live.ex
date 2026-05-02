@@ -235,7 +235,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
     <div class="h-dvh flex bg-base-100 text-base-content">
       <.sidebar user={@user} brain={@brain} status={@status} section={:notes} />
 
-      <main class="flex-1 min-w-0 overflow-y-auto">
+      <main id="main-content" class="flex-1 min-w-0 overflow-y-auto">
         <div class="max-w-7xl mx-auto px-8 py-10">
           <div class="flex items-baseline justify-between mb-6">
             <div>
@@ -334,7 +334,8 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
           name="q"
           value={@filter}
           placeholder="Filter…"
-          class="w-full text-sm px-3 py-1.5 rounded border border-base-content/15 bg-transparent placeholder:opacity-40 focus:outline-none focus:border-base-content/40"
+          aria-label="Filter notes"
+          class="w-full text-sm px-3 py-1.5 rounded border border-base-content/15 bg-transparent placeholder:opacity-40 focus:outline-none focus:border-base-content/40 focus:ring-2 focus:ring-base-content/30"
           autocomplete="off"
         />
       </form>

@@ -35,6 +35,12 @@
     </script>
   </head>
   <body class="min-h-dvh bg-base-100 text-base-content">
+    <a
+      href="#main-content"
+      class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:px-4 focus:py-2 focus:rounded focus:bg-base-content focus:text-base-100 focus:text-sm focus:font-medium focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-base-content/30"
+    >
+      Skip to main content
+    </a>
     <%= if GBrainWeb.Layouts.dev_toolbar_shown?(@conn) do %>
       <Layouts.dev_toolbar
         current_user={assigns[:current_user]}

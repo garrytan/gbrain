@@ -459,7 +459,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
     <div class="h-dvh flex bg-base-100 text-base-content">
       <.sidebar user={@user} brain={@brain} status={@status} section={:chat} />
 
-      <main class="flex-1 min-w-0 relative flex flex-col">
+      <main id="main-content" class="flex-1 min-w-0 relative flex flex-col">
         <.mobile_brain_topbar
           user={@user}
           brain={@brain}

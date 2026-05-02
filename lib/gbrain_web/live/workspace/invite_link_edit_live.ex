@@ -253,7 +253,7 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLive do
         current_user_is_admin?={true}
       />
 
-      <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
+      <main id="main-content" class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <GBrainWeb.Layouts.flash_group flash={@flash} />
 
         <.page_header
@@ -357,7 +357,7 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLive do
               value={@label}
               maxlength="80"
               autocomplete="off"
-              class="mt-2 block w-full px-3 py-2 rounded-md bg-base-200/60 border border-base-content/10 text-sm focus:border-base-content/40 focus:outline-none"
+              class="mt-2 block w-full px-3 py-2 rounded-md bg-base-200/60 border border-base-content/10 text-sm focus:border-base-content/40 focus:outline-none focus:ring-2 focus:ring-base-content/30"
             />
             <p :if={@errors[:label]} class="mt-1 text-sm text-error">
               {@errors[:label]}
@@ -375,7 +375,7 @@ defmodule GBrainWeb.Workspace.InviteLinkEditLive do
               id="invite_expires_on"
               name="invite[expires_on]"
               value={@expires_on}
-              class="mt-2 block w-full px-3 py-2 rounded-md bg-base-200/60 border border-base-content/10 text-sm focus:border-base-content/40 focus:outline-none"
+              class="mt-2 block w-full px-3 py-2 rounded-md bg-base-200/60 border border-base-content/10 text-sm focus:border-base-content/40 focus:outline-none focus:ring-2 focus:ring-base-content/30"
             />
             <p :if={@errors[:expires_at]} class="mt-1 text-sm text-error">
               {@errors[:expires_at]}

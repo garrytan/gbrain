@@ -106,7 +106,7 @@ defmodule GBrainWeb.Workspace.OrgSettingsLive do
         current_user_is_admin?={true}
       />
 
-      <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
+      <main id="main-content" class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <.page_header
           eyebrow={@org.name}
           eyebrow_navigate={~p"/workspace/orgs/#{@org.id}"}
@@ -169,26 +169,15 @@ defmodule GBrainWeb.Workspace.OrgSettingsLive do
           </dl>
         </section>
 
-        <section
-          class="mt-16 rounded-lg border border-error/25 bg-error/5 p-6 md:p-7"
-          aria-labelledby="settings-danger"
+        <.danger_zone
+          label="Delete workspace"
+          navigate={~p"/workspace/orgs/#{@org.id}/confirmation?intent=destroy"}
         >
-          <h2 id="settings-danger" class="display text-xl tracking-tight text-error">
-            Danger zone
-          </h2>
-          <p class="text-sm text-base-content/80 mt-2 leading-relaxed max-w-prose">
-            Deleting this workspace permanently destroys every brain in it
-            (chat history, agent memory, Stripe subscriptions), removes every
-            member's access, and deletes the workspace itself. There is no
-            recovery — even support can't undo it.
-          </p>
-          <.link
-            navigate={~p"/workspace/orgs/#{@org.id}/confirmation?intent=destroy"}
-            class="mt-5 inline-flex items-center justify-center min-h-[44px] px-5 rounded-md border border-error/40 text-error hover:bg-error/10 text-sm font-medium tracking-tight transition-colors"
-          >
-            Delete workspace
-          </.link>
-        </section>
+          Deleting this workspace permanently destroys every brain in it
+          (chat history, agent memory, Stripe subscriptions), removes every
+          member's access, and deletes the workspace itself. There is no
+          recovery — even support can't undo it.
+        </.danger_zone>
       </main>
     </div>
     """

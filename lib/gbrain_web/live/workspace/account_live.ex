@@ -81,7 +81,7 @@ defmodule GBrainWeb.Workspace.AccountLive do
         current_user_is_admin?={@current_user_is_admin?}
       />
 
-      <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
+      <main id="main-content" class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <GBrainWeb.Layouts.flash_group flash={@flash} />
 
         <p class="text-xs tracking-[0.2em] uppercase opacity-60">Profile</p>
@@ -174,23 +174,13 @@ defmodule GBrainWeb.Workspace.AccountLive do
                   Connected {time_ago(identity.inserted_at)}
                 </p>
               </div>
-              <%= if length(@identities) <= 1 do %>
-                <span
-                  role="button"
-                  aria-disabled="true"
-                  class="text-sm text-base-content/30 cursor-not-allowed shrink-0"
-                  title="Your last sign-in identity can't be disconnected"
-                >
-                  Disconnect
-                </span>
-              <% else %>
-                <.link
-                  navigate={~p"/workspace/account/identities/#{identity.id}/confirmation"}
-                  class="text-sm text-base-content/55 hover:text-error transition-colors shrink-0"
-                >
-                  Disconnect
-                </.link>
-              <% end %>
+              <.link
+                :if={length(@identities) > 1}
+                navigate={~p"/workspace/account/identities/#{identity.id}/confirmation"}
+                class="text-sm text-base-content/55 hover:text-error transition-colors shrink-0"
+              >
+                Disconnect
+              </.link>
             </li>
           </.divided_list>
 

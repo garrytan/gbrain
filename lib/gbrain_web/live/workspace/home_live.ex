@@ -58,7 +58,7 @@ defmodule GBrainWeb.Workspace.HomeLive do
     <div class="min-h-dvh flex flex-col">
       <Layout.header current_user={@user} />
 
-      <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
+      <main id="main-content" class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <.page_header eyebrow="Workspace" title="Pick a workspace">
           <:subtitle>
             You're a member of more than one. Open the one you want to work in;

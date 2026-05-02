@@ -107,7 +107,7 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
         </p>
       </header>
 
-      <main class="flex-1 overflow-y-auto px-6 py-4 space-y-6">
+      <main id="main-content" class="flex-1 overflow-y-auto px-6 py-4 space-y-6">
         <%!-- Diagnostics — the static "what is this thing" facts an
               operator wants when a user reports a problem. Mirrors the
               sections `mix gbrain.brain.info` prints, plus the exact

@@ -244,4 +244,47 @@ defmodule GBrainWeb.Workspace.UI do
     </label>
     """
   end
+
+  @doc """
+  Destructive-action panel — the red-bordered "Danger zone" section
+  where irreversible actions like "Delete workspace" or "Delete
+  brain" live. A heading, a paragraph of consequences in the inner
+  block, and a single navigate-link to the confirmation page.
+
+  All destructive flows route through the `/<resource>/confirmation`
+  page pattern (see `docs/confirmation.md`), so this component only
+  exposes a `:navigate` target — never a JS confirm or POST shortcut.
+
+      <.danger_zone
+        label="Delete workspace"
+        navigate={~p"/workspace/orgs/\#{@org.id}/confirmation?intent=destroy"}
+      >
+        Deleting this workspace permanently destroys every brain in it…
+      </.danger_zone>
+  """
+  attr :label, :string, required: true
+  attr :navigate, :any, required: true
+  slot :inner_block, required: true
+
+  def danger_zone(assigns) do
+    ~H"""
+    <section
+      class="mt-16 rounded-lg border border-error/25 bg-error/5 p-6 md:p-7"
+      aria-labelledby="settings-danger"
+    >
+      <h2 id="settings-danger" class="display text-xl tracking-tight text-error">
+        Danger zone
+      </h2>
+      <p class="text-sm text-base-content/80 mt-2 leading-relaxed max-w-prose">
+        {render_slot(@inner_block)}
+      </p>
+      <.link
+        navigate={@navigate}
+        class="mt-5 inline-flex items-center justify-center min-h-[44px] px-5 rounded border border-error/40 text-error hover:bg-error/10 text-sm font-medium tracking-tight transition-colors"
+      >
+        {@label}
+      </.link>
+    </section>
+    """
+  end
 end

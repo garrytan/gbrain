@@ -57,10 +57,11 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
 
       assert html =~ "Your last identity can"
-      # No active link to the confirmation route — the control is rendered
-      # as an aria-disabled span instead.
+      # No control rendered at all — the helper paragraph below the
+      # list explains why. Faking a disabled span (role=button +
+      # aria-disabled) was an accessibility anti-pattern.
       refute html =~ "/workspace/account/identities/"
-      assert html =~ ~s|aria-disabled="true"|
+      refute html =~ "Disconnect"
     end
   end
 end

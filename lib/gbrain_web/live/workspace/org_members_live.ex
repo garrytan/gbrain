@@ -160,7 +160,7 @@ defmodule GBrainWeb.Workspace.OrgMembersLive do
         current_user_is_admin?={@is_admin}
       />
 
-      <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
+      <main id="main-content" class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <.page_header
           eyebrow={@org.name}
           eyebrow_navigate={~p"/workspace/orgs/#{@org.id}"}

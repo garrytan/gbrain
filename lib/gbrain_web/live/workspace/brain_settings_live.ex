@@ -81,7 +81,7 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
     <div class="h-dvh flex bg-base-100 text-base-content">
       <.sidebar user={@user} brain={@brain} status={@status} section={:settings} />
 
-      <main class="flex-1 min-w-0 overflow-y-auto">
+      <main id="main-content" class="flex-1 min-w-0 overflow-y-auto">
         <.mobile_brain_topbar
           user={@user}
           brain={@brain}
@@ -139,25 +139,14 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
             </dl>
           </section>
 
-          <section
-            class="mt-16 rounded-lg border border-error/25 bg-error/5 p-6 md:p-7"
-            aria-labelledby="settings-danger"
+          <.danger_zone
+            label="Delete brain"
+            navigate={~p"/workspace/brains/#{@brain.id}/confirmation?intent=destroy"}
           >
-            <h2 id="settings-danger" class="display text-xl tracking-tight text-error">
-              Danger zone
-            </h2>
-            <p class="text-sm text-base-content/80 mt-2 leading-relaxed max-w-prose">
-              Destroying this brain permanently erases its chat history and
-              memory, cancels its Stripe subscription, and removes its
-              compute. Other brains in this org are unaffected.
-            </p>
-            <.link
-              navigate={~p"/workspace/brains/#{@brain.id}/confirmation?intent=destroy"}
-              class="mt-5 inline-flex items-center justify-center min-h-[44px] px-5 rounded-md border border-error/40 text-error hover:bg-error/10 text-sm font-medium tracking-tight transition-colors"
-            >
-              Delete brain
-            </.link>
-          </section>
+            Destroying this brain permanently erases its chat history and
+            memory, cancels its Stripe subscription, and removes its
+            compute. Other brains in this org are unaffected.
+          </.danger_zone>
         </div>
       </main>
     </div>

@@ -41,7 +41,7 @@ defmodule GBrainWeb.Admin.BrainsLive do
         <p class="text-xs opacity-55 mt-1">{length(@brains)} brains across all orgs</p>
       </header>
 
-      <main class="p-6">
+      <main id="main-content" class="p-6">
         <p :if={@brains == []} class="text-sm opacity-55">No brains in the system.</p>
 
         <table :if={@brains != []} class="text-xs w-full border-separate border-spacing-y-1">

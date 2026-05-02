@@ -129,7 +129,7 @@ defmodule GBrainWeb.ConfirmationComponent do
     assigns = assign_new(assigns, :submit_disabled?, fn -> submit_disabled?(assigns) end)
 
     ~H"""
-    <main class="max-w-xl mx-auto px-6 py-12 md:py-20">
+    <main id="main-content" class="max-w-xl mx-auto px-6 py-12 md:py-20">
       <div class={[
         "rounded-lg border p-6 md:p-8",
         @tone == :destructive && "border-error/40 bg-error/5",
@@ -246,7 +246,12 @@ defmodule GBrainWeb.ConfirmationComponent do
               autocapitalize="off"
               spellcheck="false"
               aria-describedby="confirmation-name-help"
-              class="mt-1 block w-full rounded border border-base-content/25 bg-base-100 px-3 py-2 text-sm focus:border-base-content/55 focus:outline-none"
+              aria-invalid={
+                if to_string(Phoenix.HTML.Form.input_value(@confirm_form, :confirmation_text)) != "" and
+                     not @confirm_ready?,
+                   do: "true"
+              }
+              class="mt-1 block w-full rounded border border-base-content/25 bg-base-100 px-3 py-2 text-sm focus:border-base-content/55 focus:outline-none focus:ring-2 focus:ring-base-content/30"
             />
             <p id="confirmation-name-help" class="mt-1 text-xs text-base-content/55">
               Case-sensitive. This is the {@subject_label}'s name as shown above.

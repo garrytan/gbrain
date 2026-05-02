@@ -80,7 +80,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
         on_dashboard?={true}
       />
 
-      <main class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
+      <main id="main-content" class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <.page_header eyebrow="Workspace" title={@org.name} />
 
         <.empty_state :if={@brains == []} />
