@@ -94,6 +94,8 @@ const defaultProps: DigestReviewerProps = {
   retryFailedUrl: '/admin/digests/1/retry_failed',
   regenerateUrl: '/admin/digests/1/regenerate',
   approveAllUrl: '/admin/digests/1/approve_all',
+  togglePauseUrl: '/admin/digests/1/toggle_pause',
+  forceReadyUrl: '/admin/digests/1/force_ready',
   embeddablePosts: [
     { id: 1, title: 'Housing Bill', url: 'https://garryslist.org/posts/housing' },
   ],
@@ -179,6 +181,15 @@ function applyDefaultApiFetchMock() {
     }
     if (url.includes('/send_queued')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'sending' }) });
+    }
+    if (url.includes('/force_ready')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'ready_for_review', stranded_count: 2, generated_count: 1, total_count: 3 }) });
+    }
+    if (url.includes('/toggle_pause')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'paused', paused: true }) });
+    }
+    if (url.includes('/generation_status')) {
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ status: 'generating', total_count: 3, generated_count: 1, skipped_count: 0, failed_count: 0, approved_count: 0, sent_count: 0, last_email_completed_at: new Date(Date.now() - 10 * 60 * 1000).toISOString() }) });
     }
     if (url.includes('/user_notes.json')) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve([]) });
@@ -1250,6 +1261,57 @@ describe('DigestReviewer', () => {
 
     await waitFor(() => {
       expect(screen.getByText('Team Notes')).toBeInTheDocument();
+    });
+  });
+
+  describe('Force Ready for Review', () => {
+    const stuckRun: DigestRun = {
+      ...mockRun,
+      status: 'generating',
+      total_count: 5,
+      generated_count: 3,
+      generation_started_at: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+      generation_completed_at: null,
+    };
+
+    it('shows the Force Ready button when generation appears stuck', async () => {
+      render(<DigestReviewer {...defaultProps} digestRun={stuckRun} />);
+      await waitFor(() => {
+        expect(screen.getByTestId('force-ready-button')).toBeInTheDocument();
+      });
+    });
+
+    it('POSTs to forceReadyUrl and transitions the run when confirmed', async () => {
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      render(<DigestReviewer {...defaultProps} digestRun={stuckRun} />);
+
+      const button = await screen.findByTestId('force-ready-button');
+      fireEvent.click(button);
+
+      await waitFor(() => {
+        expect(apiFetchMock).toHaveBeenCalledWith(
+          '/admin/digests/1/force_ready',
+          'test-csrf-token',
+          expect.objectContaining({ method: 'POST' })
+        );
+      });
+
+      confirmSpy.mockRestore();
+    });
+
+    it('does nothing if the admin cancels the confirm dialog', async () => {
+      const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+      render(<DigestReviewer {...defaultProps} digestRun={stuckRun} />);
+
+      const button = await screen.findByTestId('force-ready-button');
+      fireEvent.click(button);
+
+      // Give async paths a tick to settle, then assert no call.
+      await new Promise((r) => setTimeout(r, 0));
+      const forceReadyCalls = apiFetchMock.mock.calls.filter((c) => String(c[0]).includes('/force_ready'));
+      expect(forceReadyCalls.length).toBe(0);
+
+      confirmSpy.mockRestore();
     });
   });
 });

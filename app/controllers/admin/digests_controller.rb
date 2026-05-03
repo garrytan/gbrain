@@ -1,5 +1,5 @@
 class Admin::DigestsController < Admin::BaseController
-  before_action :set_digest_run, only: [:show, :generation_status, :send_queued, :regenerate, :retry_failed, :approve_all, :archive, :restore, :toggle_pause]
+  before_action :set_digest_run, only: [:show, :generation_status, :send_queued, :regenerate, :retry_failed, :approve_all, :archive, :restore, :toggle_pause, :force_ready]
 
   def index
     redirect_to admin_email_runs_path(type: "digest"), status: :moved_permanently
@@ -167,6 +167,20 @@ class Admin::DigestsController < Admin::BaseController
     else
       render json: { error: "Cannot pause/resume a run in #{@digest_run.status} status" }, status: :unprocessable_entity
     end
+  end
+
+  def force_ready
+    unless @digest_run.force_ready_for_review!
+      return render json: { error: "Run is not in generating/paused status (status: #{@digest_run.status})" }, status: :unprocessable_entity
+    end
+
+    stranded = @digest_run.user_emails.where(status: %w[pending generating]).count
+    render json: {
+      status: @digest_run.status,
+      stranded_count: stranded,
+      generated_count: @digest_run.generated_count,
+      total_count: @digest_run.total_count
+    }
   end
 
   def archive

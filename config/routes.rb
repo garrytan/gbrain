@@ -885,6 +885,7 @@ Rails.application.routes.draw do
         post :regenerate
         post :approve_all
         post :toggle_pause
+        post :force_ready
         post :archive
         post :restore
       end

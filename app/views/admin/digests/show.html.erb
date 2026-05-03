@@ -28,6 +28,7 @@
      data-regenerate-url="<%= regenerate_admin_digest_path(@digest_run, format: :json) %>"
      data-approve-all-url="<%= approve_all_admin_digest_path(@digest_run, format: :json) %>"
      data-toggle-pause-url="<%= toggle_pause_admin_digest_path(@digest_run, format: :json) %>"
+     data-force-ready-url="<%= force_ready_admin_digest_path(@digest_run, format: :json) %>"
      data-embeddable-posts="<%= @embeddable_posts.to_json %>"
      data-embeddable-media="<%= @embeddable_media.to_json %>"
      data-csrf-token="<%= form_authenticity_token %>"

@@ -107,6 +107,7 @@ interface DigestReviewerProps {
   regenerateUrl: string;
   approveAllUrl: string;
   togglePauseUrl: string;
+  forceReadyUrl: string;
   embeddablePosts: EmbeddablePost[];
   embeddableMedia: EmbeddableMedia[];
   csrfToken: string;
@@ -522,10 +523,11 @@ function formatElapsed(seconds: number): string {
 
 const STUCK_THRESHOLD_MS = 3 * 60 * 1000; // 3 minutes with no email completions
 
-function GenerationProgress({ run, statusUrl, togglePauseUrl, csrfToken, onComplete }: {
+function GenerationProgress({ run, statusUrl, togglePauseUrl, forceReadyUrl, csrfToken, onComplete }: {
   run: DigestRun;
   statusUrl: string;
   togglePauseUrl: string;
+  forceReadyUrl: string;
   csrfToken: string;
   onComplete: (run: DigestRun) => void;
 }) {
@@ -537,6 +539,7 @@ function GenerationProgress({ run, statusUrl, togglePauseUrl, csrfToken, onCompl
   const prevCompletedRef = useRef(run.generated_count + run.skipped_count + (run.failed_count ?? 0));
 
   const [pausing, setPausing] = useState(false);
+  const [forcingReady, setForcingReady] = useState(false);
 
   // Elapsed time ticker — uses server-provided generation_started_at so it survives page reloads
   const startedAt = useMemo(
@@ -629,6 +632,29 @@ function GenerationProgress({ run, statusUrl, togglePauseUrl, csrfToken, onCompl
     }
   };
 
+  const handleForceReady = async () => {
+    const stranded = status.total_count - completed;
+    const msg = stranded > 0
+      ? `Force run to Ready for Review? ${stranded} email${stranded === 1 ? '' : 's'} still pending/generating will stay frozen and won't be sent.`
+      : 'Force run to Ready for Review?';
+    if (!window.confirm(msg)) return;
+    setForcingReady(true);
+    try {
+      const res = await apiFetch(forceReadyUrl, csrfToken, { method: 'POST' });
+      if (res.ok) {
+        const data = await res.json();
+        const updated = { ...status, ...data };
+        setStatus(updated);
+        if (intervalRef.current) clearInterval(intervalRef.current);
+        onComplete(updated);
+      }
+    } catch (e) {
+      // ignore — next poll/reload will catch up
+    } finally {
+      setForcingReady(false);
+    }
+  };
+
   const isPaused = status.status === 'paused';
 
   return (
@@ -656,8 +682,17 @@ function GenerationProgress({ run, statusUrl, togglePauseUrl, csrfToken, onCompl
         {isPaused && <span className="text-blue-600">Paused — jobs will resume when you click Resume</span>}
       </div>
       {mayBeStuck && (
-        <div className="text-[13px] text-amber-800 bg-amber-100 rounded px-2 py-1 mt-2">
-          No emails have completed in the last 3 minutes. Generation may be stuck — try regenerating failed emails.
+        <div className="text-[13px] text-amber-800 bg-amber-100 rounded px-2 py-1 mt-2 flex items-center justify-between gap-2">
+          <span>Run is stuck — move generated emails into ready-for-review state.</span>
+          <button
+            onClick={handleForceReady}
+            disabled={forcingReady}
+            data-testid="force-ready-button"
+            className={`shrink-0 text-[12px] px-2 py-0.5 rounded border border-amber-700 text-amber-900 hover:bg-amber-200 ${forcingReady ? 'opacity-50' : ''}`}
+            title="Skip stuck emails and move the run to Ready for Review"
+          >
+            {forcingReady ? 'Forcing...' : 'Force Ready for Review'}
+          </button>
         </div>
       )}
       {errorCount >= 3 && (
@@ -680,6 +715,7 @@ function DigestReviewer({
   regenerateUrl,
   approveAllUrl,
   togglePauseUrl,
+  forceReadyUrl,
   embeddablePosts,
   embeddableMedia,
   csrfToken,
@@ -1422,7 +1458,7 @@ function DigestReviewer({
           {/* Generation progress */}
           {(run.status === 'generating' || run.status === 'paused') && (
             <div className="p-4">
-              <GenerationProgress run={run} statusUrl={statusUrl} togglePauseUrl={togglePauseUrl} csrfToken={csrfToken} onComplete={setRun} />
+              <GenerationProgress run={run} statusUrl={statusUrl} togglePauseUrl={togglePauseUrl} forceReadyUrl={forceReadyUrl} csrfToken={csrfToken} onComplete={setRun} />
             </div>
           )}
 
@@ -1741,6 +1777,7 @@ function mountDigestReviewer(elementId: string) {
     regenerateUrl: el.dataset.regenerateUrl || '',
     approveAllUrl: el.dataset.approveAllUrl || '',
     togglePauseUrl: el.dataset.togglePauseUrl || '',
+    forceReadyUrl: el.dataset.forceReadyUrl || '',
     embeddablePosts: JSON.parse(el.dataset.embeddablePosts || '[]'),
     embeddableMedia: JSON.parse(el.dataset.embeddableMedia || '[]'),
     csrfToken: el.dataset.csrfToken || '',

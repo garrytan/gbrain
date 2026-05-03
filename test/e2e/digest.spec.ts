@@ -311,7 +311,7 @@ test.describe('Digest Admin - Generation progress', () => {
     await navigateToGeneratingRun(page);
     const rv = reviewer(page);
 
-    await expect(rv.getByText(/may be stuck/)).toBeVisible({ timeout: 10000 });
+    await expect(rv.getByText(/Run is stuck/)).toBeVisible({ timeout: 10000 });
   });
 
 });

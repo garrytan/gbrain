@@ -93,6 +93,17 @@ module BatchRunLifecycle
     update!(status: "ready_for_review", generation_completed_at: Time.current)
   end
 
+  # Admin escape hatch: force a run out of `generating`/`paused` into
+  # `ready_for_review` regardless of per-recipient status. Used when a deploy
+  # or worker death strands a small number of `pending`/`generating`
+  # user_emails — those rows stay frozen, but the run can still be approved
+  # and sent for everyone whose email did finish.
+  def force_ready_for_review!
+    return false unless status.in?(%w[generating paused])
+    update!(status: "ready_for_review", generation_completed_at: generation_completed_at || Time.current)
+    true
+  end
+
   # Atomically transition ready_for_review -> sending.
   # Returns true if THIS caller won the race, false otherwise.
   # Uses UPDATE...WHERE so only one concurrent caller succeeds —

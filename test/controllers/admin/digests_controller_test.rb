@@ -446,6 +446,58 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 0, data["approved"]
   end
 
+  # ============================================
+  # Force Ready
+  # ============================================
+
+  test "force_ready transitions a generating run to ready_for_review" do
+    run = digest_runs(:generating_run)
+    assert_equal "generating", run.status
+
+    post force_ready_admin_digest_path(run), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert_equal "ready_for_review", data["status"]
+    assert_equal "ready_for_review", run.reload.status
+    assert_not_nil run.generation_completed_at
+  end
+
+  test "force_ready transitions a paused run to ready_for_review" do
+    run = digest_runs(:generating_run)
+    run.update!(status: "paused")
+
+    post force_ready_admin_digest_path(run), as: :json
+    assert_response :success
+    assert_equal "ready_for_review", run.reload.status
+  end
+
+  test "force_ready reports the count of stranded emails" do
+    run = digest_runs(:generating_run)
+    user_emails(:pending_email).update!(digest_run_id: run.id, status: "pending")
+
+    post force_ready_admin_digest_path(run), as: :json
+    assert_response :success
+    data = JSON.parse(response.body)
+    assert data["stranded_count"] >= 1, "Expected stranded_count to include the pending email"
+  end
+
+  test "force_ready returns 422 when run is not generating or paused" do
+    run = digest_runs(:ready_for_review_run)
+
+    post force_ready_admin_digest_path(run), as: :json
+    assert_response :unprocessable_entity
+  end
+
+  test "force_ready leaves stranded user_emails untouched" do
+    run = digest_runs(:generating_run)
+    pending = user_emails(:pending_email)
+    pending.update!(digest_run_id: run.id, status: "pending")
+
+    post force_ready_admin_digest_path(run), as: :json
+    assert_response :success
+    assert_equal "pending", pending.reload.status
+  end
+
   private
 
   def sign_in_as(user)
