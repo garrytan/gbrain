@@ -23,11 +23,29 @@
       {if(assigns[:page_title], do: GBrainWeb.Layouts.title_prefix() <> assigns[:page_title])}
     </.live_title>
 
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
+    <%!--
+      Self-hosted fonts. The @font-face declarations live in
+      assets/css/_fonts.css and ship inside the bundled app.css;
+      these preloads warm the cache for the two faces used in the
+      first paint (Fraunces regular for headings + the wordmark,
+      Instrument Sans regular for body) so the browser fetches them
+      in parallel with the stylesheet rather than waiting on its
+      `url(...)` discovery. Regenerate the .woff2s with
+      `python3 scripts/fonts/fetch.py`.
+    --%>
     <link
-      href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght,SOFT,WONK@0,9..144,300..900,0..100,0..1;1,9..144,300..900,0..100,0..1&family=Instrument+Sans:ital,wght@0,400..700;1,400..700&display=swap"
-      rel="stylesheet"
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      href={~p"/fonts/fraunces-normal-latin.woff2"}
+      crossorigin="anonymous"
+    />
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      href={~p"/fonts/instrument-sans-normal-latin.woff2"}
+      crossorigin="anonymous"
     />
 
     <link phx-track-static rel="stylesheet" href={~p"/assets/css/app.css"} />

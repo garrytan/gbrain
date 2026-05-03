@@ -1,6 +1,13 @@
 /* GBrain — warm editorial design system.
    Inspired by thoughtful book design rather than generic SaaS. */
 
+/* Self-hosted fonts (Fraunces + Instrument Sans). Regenerate with
+   `python3 scripts/fonts/fetch.py` after changing the font request.
+   Lightning CSS inlines this @import at build time, so the
+   @font-face blocks ship in the bundled stylesheet — no extra
+   request, no Google Fonts dependency at runtime. */
+@import "./_fonts.css";
+
 @import "tailwindcss" source(none);
 @source "../css";
 @source "../js";
