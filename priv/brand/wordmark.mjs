@@ -1,12 +1,15 @@
-// Regenerate the gbrain wordmark assets from the Fraunces variable font.
+// Render the gbrain wordmark to SVG (paths) + PNG. Driven by the
+// Mix task — invoke it that way, not directly:
 //
-//   bun scripts/branding/generate.mjs
+//     mix gbrain.brand.wordmark
 //
-// Outputs go to priv/static/branding/. The TTF lives under tmp/branding/
-// (gitignored) — re-download from
-// https://github.com/google/fonts/tree/main/ofl/fraunces if missing.
+// The Mix task ensures Fraunces.ttf is in the cache and bun deps are
+// installed, then `bun run` invokes this file. Path conventions:
+//
+//   priv/brand/cache/Fraunces.ttf      source font (gitignored)
+//   priv/static/branding/<files>       output assets (committed)
 
-import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
@@ -15,12 +18,14 @@ import * as fontkit from "fontkit";
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..", "..");
 const outDir = join(repoRoot, "priv", "static", "branding");
+const cacheDir = join(here, "cache");
 mkdirSync(outDir, { recursive: true });
+mkdirSync(cacheDir, { recursive: true });
 
-const fontPath = join(repoRoot, "tmp", "branding", "Fraunces.ttf");
+const fontPath = join(cacheDir, "Fraunces.ttf");
 const font = fontkit.openSync(fontPath);
 
-// Match the .display CSS variant from assets/css/app.css:138 —
+// Match the .display CSS variant from assets/css/app.css —
 // opsz 144, SOFT 30, WONK 0, regular weight.
 const instance = font.getVariation({ opsz: 144, SOFT: 30, WONK: 0, wght: 400 });
 
@@ -33,7 +38,8 @@ const scale = FONT_SIZE / instance.unitsPerEm;
 const letterSpacing = -0.02 * FONT_SIZE;
 
 let cursor = 0;
-let pathParts = [];
+const pathParts = [];
+const allCommands = [];
 for (let i = 0; i < run.glyphs.length; i++) {
   const glyph = run.glyphs[i];
   const pos = run.positions[i];
@@ -41,50 +47,30 @@ for (let i = 0; i < run.glyphs.length; i++) {
     .scale(scale, -scale)
     .translate(cursor + pos.xOffset * scale, -pos.yOffset * scale);
   if (path.commands.length > 0) pathParts.push(path.toSVG());
+  allCommands.push(...path.commands);
   cursor += pos.xAdvance * scale + letterSpacing;
 }
 
-// Bounding box: tight around the rendered glyphs so the SVG has no
-// dead space. Compute by walking the path commands.
-function bboxOf(commands) {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const c of commands) {
-    const args = c.args;
-    for (let i = 0; i < args.length; i += 2) {
-      const x = args[i], y = args[i + 1];
-      if (x < minX) minX = x; if (x > maxX) maxX = x;
-      if (y < minY) minY = y; if (y > maxY) maxY = y;
-    }
+// Tight bounding box around the rendered glyphs.
+let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+for (const c of allCommands) {
+  for (let i = 0; i < c.args.length; i += 2) {
+    const x = c.args[i], y = c.args[i + 1];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
   }
-  return { minX, minY, maxX, maxY };
 }
-
-let cursor2 = 0;
-let allCommands = [];
-for (let i = 0; i < run.glyphs.length; i++) {
-  const glyph = run.glyphs[i];
-  const pos = run.positions[i];
-  const path = glyph.path
-    .scale(scale, -scale)
-    .translate(cursor2 + pos.xOffset * scale, -pos.yOffset * scale);
-  allCommands.push(...path.commands);
-  cursor2 += pos.xAdvance * scale + letterSpacing;
-}
-
-const bbox = bboxOf(allCommands);
-const padX = 4;
-const padY = 4;
-const vbX = Math.floor(bbox.minX - padX);
-const vbY = Math.floor(bbox.minY - padY);
-const vbW = Math.ceil(bbox.maxX - bbox.minX + padX * 2);
-const vbH = Math.ceil(bbox.maxY - bbox.minY + padY * 2);
+const pad = 4;
+const vbX = Math.floor(minX - pad);
+const vbY = Math.floor(minY - pad);
+const vbW = Math.ceil(maxX - minX + pad * 2);
+const vbH = Math.ceil(maxY - minY + pad * 2);
 
 function svg({ fill }) {
-  const path = pathParts.join(" ");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="${vbX} ${vbY} ${vbW} ${vbH}" role="img" aria-label="gbrain">
   <title>gbrain</title>
-  <path d="${path}" fill="${fill}"/>
+  <path d="${pathParts.join(" ")}" fill="${fill}"/>
 </svg>
 `;
 }
@@ -95,10 +81,10 @@ const lightSvg = svg({ fill: "#f7f1e3" }); // matches --text-cream (oklch 96.5% 
 writeFileSync(join(outDir, "gbrain-wordmark.svg"), darkSvg);
 writeFileSync(join(outDir, "gbrain-wordmark-light.svg"), lightSvg);
 
-// Rasterize via rsvg-convert. 2400px wide is plenty for retina decks +
-// social headers; 800px is a sensible web-friendly default.
+// Rasterize via rsvg-convert. 2400px wide covers retina decks + social
+// headers; 800px is a web-friendly default.
 function rasterize(srcSvg, outName, width) {
-  const tmp = join(repoRoot, "tmp", "branding", outName + ".svg.tmp");
+  const tmp = join(cacheDir, outName + ".svg.tmp");
   writeFileSync(tmp, srcSvg);
   execFileSync("rsvg-convert", [
     "-w", String(width),

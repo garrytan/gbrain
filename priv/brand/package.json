@@ -1,0 +1,13 @@
+{
+  "name": "gbrain-brand",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Wordmark generator. Run via `mix gbrain.brand.wordmark`.",
+  "type": "module",
+  "scripts": {
+    "wordmark": "bun wordmark.mjs"
+  },
+  "dependencies": {
+    "fontkit": "^2.0.4"
+  }
+}

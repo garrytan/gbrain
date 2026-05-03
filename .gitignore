@@ -65,8 +65,10 @@ npm-debug.log
 # `bun install --frozen-lockfile`) but exclude node_modules.
 /packages/*/node_modules/
 
-# One-off generation scripts under /scripts (e.g. brand asset generator).
-/scripts/*/node_modules/
+# Brand asset generator (priv/brand) — bun deps + cached source fonts.
+# The generated outputs under priv/static/branding/ ARE committed.
+/priv/brand/node_modules/
+/priv/brand/cache/
 
 .gbrain/
 .gstack/
