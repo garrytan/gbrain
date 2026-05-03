@@ -65,6 +65,9 @@ npm-debug.log
 # `bun install --frozen-lockfile`) but exclude node_modules.
 /packages/*/node_modules/
 
+# One-off generation scripts under /scripts (e.g. brand asset generator).
+/scripts/*/node_modules/
+
 .gbrain/
 .gstack/
 .claude/

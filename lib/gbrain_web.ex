@@ -24,7 +24,7 @@ defmodule GBrainWeb do
   # start them in its supervision tree.
   use Boundary, deps: [GBrain], exports: [Endpoint, Telemetry]
 
-  def static_paths, do: ~w(assets fonts images favicon.ico robots.txt)
+  def static_paths, do: ~w(assets branding fonts images favicon.ico robots.txt)
 
   def router do
     quote do

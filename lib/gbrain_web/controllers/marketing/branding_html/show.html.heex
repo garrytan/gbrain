@@ -1,0 +1,297 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <.link
+      navigate={~p"/"}
+      class="text-sm opacity-60 hover:opacity-100 transition-opacity"
+    >
+      ← Home
+    </.link>
+  </header>
+
+  <main id="main-content" class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-24">
+    <div class="rise rise-1">
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60">Brand</p>
+      <h1 class="display text-4xl md:text-5xl mt-3 leading-[1.08] tracking-tight">
+        gbrain<span class="display-italic">.</span>
+      </h1>
+      <p class="mt-6 text-lg md:text-xl text-base-content/70 leading-relaxed">
+        Press kit, basically. Take the wordmark, mind the clear space,
+        keep the typography honest.
+      </p>
+    </div>
+
+    <section class="mt-16 rise rise-2" aria-labelledby="wordmark-heading">
+      <h2 id="wordmark-heading" class="display text-2xl leading-tight">
+        Wordmark
+      </h2>
+      <p class="mt-3 text-base text-base-content/70 leading-relaxed">
+        The wordmark is the only mark right now. It is "gbrain" set in
+        Fraunces, lowercase, with the wonk dialed back. No padding
+        inside the SVG beyond a hair of bounding-box safety; respect
+        the clear-space rule below when you place it.
+      </p>
+
+      <figure class="mt-8 rounded-lg border border-base-300/60 bg-base-100 px-8 py-12 flex items-center justify-center">
+        <img
+          src={~p"/branding/gbrain-wordmark.svg"}
+          alt="gbrain wordmark on cream"
+          class="block w-full max-w-md h-auto"
+        />
+      </figure>
+      <figcaption class="mt-3 text-sm text-base-content/60">
+        On paper (the default). Use this version on any cream or near-white surface.
+      </figcaption>
+
+      <figure
+        class="mt-6 rounded-lg px-8 py-12 flex items-center justify-center"
+        style="background-color: oklch(22% 0.018 50);"
+      >
+        <img
+          src={~p"/branding/gbrain-wordmark-light.svg"}
+          alt="gbrain wordmark on ink"
+          class="block w-full max-w-md h-auto"
+        />
+      </figure>
+      <figcaption class="mt-3 text-sm text-base-content/60">
+        On ink. Use this version on dark backgrounds — never invert the dark mark with CSS.
+      </figcaption>
+    </section>
+
+    <section class="mt-16 rise rise-3" aria-labelledby="downloads-heading">
+      <h2 id="downloads-heading" class="display text-2xl leading-tight">
+        Downloads
+      </h2>
+      <p class="mt-3 text-base text-base-content/70 leading-relaxed">
+        SVG is the wordmark with the font outlines flattened to paths
+        — no font dependency, opens cleanly in any vector tool. PNG is
+        rasterized at 2400px wide on a transparent background.
+      </p>
+
+      <ul class="mt-6 grid sm:grid-cols-2 gap-3">
+        <li>
+          <a
+            href={~p"/branding/gbrain-wordmark.svg"}
+            download
+            class="flex items-baseline justify-between gap-3 px-4 py-3 rounded-md border border-base-300/60 hover:border-base-content/40 transition-colors min-h-[44px]"
+          >
+            <span class="text-sm">
+              <span class="display text-base">Wordmark</span>
+              <span class="opacity-60"> — SVG, on paper</span>
+            </span>
+            <span class="text-xs uppercase tracking-wider opacity-60">.svg</span>
+          </a>
+        </li>
+        <li>
+          <a
+            href={~p"/branding/gbrain-wordmark-light.svg"}
+            download
+            class="flex items-baseline justify-between gap-3 px-4 py-3 rounded-md border border-base-300/60 hover:border-base-content/40 transition-colors min-h-[44px]"
+          >
+            <span class="text-sm">
+              <span class="display text-base">Wordmark</span>
+              <span class="opacity-60"> — SVG, on ink</span>
+            </span>
+            <span class="text-xs uppercase tracking-wider opacity-60">.svg</span>
+          </a>
+        </li>
+        <li>
+          <a
+            href={~p"/branding/gbrain-wordmark.png"}
+            download
+            class="flex items-baseline justify-between gap-3 px-4 py-3 rounded-md border border-base-300/60 hover:border-base-content/40 transition-colors min-h-[44px]"
+          >
+            <span class="text-sm">
+              <span class="display text-base">Wordmark</span>
+              <span class="opacity-60"> — PNG 2400px, on paper</span>
+            </span>
+            <span class="text-xs uppercase tracking-wider opacity-60">.png</span>
+          </a>
+        </li>
+        <li>
+          <a
+            href={~p"/branding/gbrain-wordmark-light.png"}
+            download
+            class="flex items-baseline justify-between gap-3 px-4 py-3 rounded-md border border-base-300/60 hover:border-base-content/40 transition-colors min-h-[44px]"
+          >
+            <span class="text-sm">
+              <span class="display text-base">Wordmark</span>
+              <span class="opacity-60"> — PNG 2400px, on ink</span>
+            </span>
+            <span class="text-xs uppercase tracking-wider opacity-60">.png</span>
+          </a>
+        </li>
+      </ul>
+    </section>
+
+    <section class="mt-16 rise rise-4" aria-labelledby="typography-heading">
+      <h2 id="typography-heading" class="display text-2xl leading-tight">
+        Typography
+      </h2>
+      <p class="mt-3 text-base text-base-content/70 leading-relaxed">
+        Two families do all the work. Don't reach for a third.
+      </p>
+
+      <div class="mt-8 rounded-lg border border-base-300/60 bg-base-100 p-8">
+        <p class="text-xs tracking-[0.2em] uppercase opacity-60">Display</p>
+        <p class="display text-5xl md:text-6xl mt-3 leading-tight">
+          Fraunces<span class="display-italic"> — soft, wonky, warm.</span>
+        </p>
+        <dl class="mt-6 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 text-sm">
+          <dt class="opacity-60">Family</dt>
+          <dd>Fraunces (variable)</dd>
+          <dt class="opacity-60">Source</dt>
+          <dd>
+            <a
+              href="https://fonts.google.com/specimen/Fraunces"
+              class="underline decoration-base-content/30 hover:decoration-base-content/80 transition-colors"
+            >
+              Google Fonts
+            </a>
+            <span class="opacity-60"> — SIL Open Font License</span>
+          </dd>
+          <dt class="opacity-60">Axes</dt>
+          <dd><code class="text-xs">opsz 144 · SOFT 30 · WONK 0</code></dd>
+          <dt class="opacity-60">Letter-spacing</dt>
+          <dd><code class="text-xs">-0.02em</code></dd>
+          <dt class="opacity-60">Used for</dt>
+          <dd>The wordmark, headings, accent italic phrases.</dd>
+        </dl>
+      </div>
+
+      <div class="mt-6 rounded-lg border border-base-300/60 bg-base-100 p-8">
+        <p class="text-xs tracking-[0.2em] uppercase opacity-60">Body</p>
+        <p class="text-3xl md:text-4xl mt-3 leading-snug">
+          Instrument Sans does the talking.
+        </p>
+        <dl class="mt-6 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1 text-sm">
+          <dt class="opacity-60">Family</dt>
+          <dd>Instrument Sans</dd>
+          <dt class="opacity-60">Source</dt>
+          <dd>
+            <a
+              href="https://fonts.google.com/specimen/Instrument+Sans"
+              class="underline decoration-base-content/30 hover:decoration-base-content/80 transition-colors"
+            >
+              Google Fonts
+            </a>
+            <span class="opacity-60"> — SIL Open Font License</span>
+          </dd>
+          <dt class="opacity-60">Features</dt>
+          <dd><code class="text-xs">ss01, cv11</code></dd>
+          <dt class="opacity-60">Used for</dt>
+          <dd>Everything that isn't a heading or a wordmark.</dd>
+        </dl>
+      </div>
+    </section>
+
+    <section class="mt-16 rise rise-4" aria-labelledby="color-heading">
+      <h2 id="color-heading" class="display text-2xl leading-tight">
+        Color
+      </h2>
+      <p class="mt-3 text-base text-base-content/70 leading-relaxed">
+        Two surfaces, two accents. Use OKLCH where the tooling supports
+        it; the hex fallbacks below render identically on sRGB displays.
+      </p>
+
+      <ul class="mt-8 grid sm:grid-cols-2 gap-4">
+        <li class="rounded-lg border border-base-300/60 overflow-hidden">
+          <div class="h-24" style="background-color: oklch(96.5% 0.018 80);"></div>
+          <div class="p-4">
+            <p class="display text-lg">Paper</p>
+            <p class="text-xs opacity-60 mt-1"><code>oklch(96.5% 0.018 80)</code></p>
+          </div>
+        </li>
+        <li class="rounded-lg border border-base-300/60 overflow-hidden">
+          <div class="h-24" style="background-color: oklch(22% 0.018 50);"></div>
+          <div class="p-4">
+            <p class="display text-lg">Ink</p>
+            <p class="text-xs opacity-60 mt-1"><code>oklch(22% 0.018 50)</code></p>
+          </div>
+        </li>
+        <li class="rounded-lg border border-base-300/60 overflow-hidden">
+          <div class="h-24" style="background-color: oklch(58% 0.155 38);"></div>
+          <div class="p-4">
+            <p class="display text-lg">Terracotta</p>
+            <p class="text-xs opacity-60 mt-1"><code>oklch(58% 0.155 38)</code></p>
+          </div>
+        </li>
+        <li class="rounded-lg border border-base-300/60 overflow-hidden">
+          <div class="h-24" style="background-color: oklch(58% 0.072 155);"></div>
+          <div class="p-4">
+            <p class="display text-lg">Sage</p>
+            <p class="text-xs opacity-60 mt-1"><code>oklch(58% 0.072 155)</code></p>
+          </div>
+        </li>
+      </ul>
+    </section>
+
+    <section class="mt-16 rise rise-4" aria-labelledby="rules-heading">
+      <h2 id="rules-heading" class="display text-2xl leading-tight">
+        Guidelines
+      </h2>
+
+      <ul class="mt-6 space-y-4 text-base leading-relaxed">
+        <li class="flex gap-3">
+          <span class="display text-base-content/40 select-none">·</span>
+          <p>
+            <span class="display">Clear space.</span>
+            <span class="text-base-content/70">
+              Keep at least the height of the lowercase "g" empty on
+              every side. The mark is editorial, not a sticker — let it
+              breathe.
+            </span>
+          </p>
+        </li>
+        <li class="flex gap-3">
+          <span class="display text-base-content/40 select-none">·</span>
+          <p>
+            <span class="display">Minimum size.</span>
+            <span class="text-base-content/70">
+              24px tall on screen, 8mm in print. Smaller and the wonk
+              starts to mush.
+            </span>
+          </p>
+        </li>
+        <li class="flex gap-3">
+          <span class="display text-base-content/40 select-none">·</span>
+          <p>
+            <span class="display">Lowercase, always.</span>
+            <span class="text-base-content/70">
+              "gbrain" — never "GBrain", "Gbrain", or "GBRAIN" outside
+              of code identifiers (the Elixir module is
+              <code class="text-xs">GBrain</code>; the brand is not).
+            </span>
+          </p>
+        </li>
+        <li class="flex gap-3">
+          <span class="display text-base-content/40 select-none">·</span>
+          <p>
+            <span class="display">Don't redraw it.</span>
+            <span class="text-base-content/70">
+              Don't kern it by hand, don't outline it with a stroke,
+              don't slap a gradient on it, don't put it inside a circle
+              or pill, don't animate the letters individually.
+              Use the file.
+            </span>
+          </p>
+        </li>
+        <li class="flex gap-3">
+          <span class="display text-base-content/40 select-none">·</span>
+          <p>
+            <span class="display">Use the right surface.</span>
+            <span class="text-base-content/70">
+              The dark mark goes on paper or anything ≥ 80% lightness;
+              the light mark goes on ink or anything ≤ 30% lightness.
+              In between, fall back to whichever has more contrast and
+              add a backing if you must.
+            </span>
+          </p>
+        </li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 border-t border-base-300/60 text-sm text-base-content/50">
+    Need something else? Reply to any email from us.
+  </footer>
+</div>

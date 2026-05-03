@@ -32,6 +32,7 @@ defmodule GBrainWeb.Router do
     get "/", HomeController, :index
     get "/home", HomeController, :home
     get "/abilities/:id", AbilityController, :show
+    get "/branding", BrandingController, :show
     get "/privacy", PrivacyController, :show
   end
 
