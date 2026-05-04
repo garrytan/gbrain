@@ -91,6 +91,65 @@ defmodule GBrain.Waitlist do
   end
 
   @doc """
+  Ensure the user has a waitlist entry, applying any auto-approve
+  policy. Used by:
+
+    * the OAuth callback on every sign-in
+    * `/waitlist/status` self-heal when the entry is missing
+
+  Behavior:
+
+    * Entry missing → created as `:post_signin`
+    * Entry already `:approved` → returned as-is
+    * Email matches `:waitlist_auto_approve` patterns → entry approved
+      with `approved_by_id: nil` (system-approved sentinel)
+    * Otherwise → returned `:pending`
+
+  Idempotent across calls.
+  """
+  @spec ensure_entry(User.t()) :: {:ok, Entry.t()} | {:error, Ecto.Changeset.t()}
+  def ensure_entry(%User{} = user) do
+    with {:ok, entry} <- create_entry(user, source: :post_signin) do
+      cond do
+        entry.status == :approved ->
+          {:ok, entry}
+
+        auto_approve_match?(user.email) ->
+          approve(entry, by_id: nil)
+
+        true ->
+          {:ok, entry}
+      end
+    end
+  end
+
+  @doc """
+  Whether an email matches one of the configured auto-approve
+  patterns for the current target. Patterns:
+
+    * `*@<domain>` — any address at that domain
+    * `<exact@email>` — exact match
+
+  Comparison is case-insensitive.
+  """
+  @spec auto_approve_match?(String.t() | nil) :: boolean()
+  def auto_approve_match?(nil), do: false
+
+  def auto_approve_match?(email) when is_binary(email) do
+    patterns = Application.get_env(:gbrain, :waitlist_auto_approve, [])
+    email_lower = String.downcase(email)
+    Enum.any?(patterns, &pattern_match?(&1, email_lower))
+  end
+
+  defp pattern_match?("*@" <> domain, email) do
+    String.ends_with?(email, "@" <> String.downcase(domain))
+  end
+
+  defp pattern_match?(exact, email) when is_binary(exact) do
+    String.downcase(exact) == email
+  end
+
+  @doc """
   Approve an invitee — they're vouched for by virtue of being invited
   by an existing org admin/member, so they bypass the waitlist queue.
 

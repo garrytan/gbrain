@@ -144,16 +144,16 @@ defmodule GBrainWeb.Auth.OAuthController do
         # the org on the next page load via Plugs.CurrentOrg + ensure_default_for.
         conn = put_session(conn, :user_id, user.id)
 
-        # Idempotently ensure a waitlist entry exists for this user.
-        # The waitlist gate (when active) consults this on every gated
-        # request; off-launch this is a cheap insert/lookup that has no
-        # observable effect because the gate is a no-op. Approvals
-        # happen at /admin/waitlist, not here.
+        # Idempotently ensure a waitlist entry exists for this user
+        # and apply any auto-approve policy (e.g. *@overton.xyz).
+        # The waitlist gate (when active) consults the resulting
+        # status on every gated request; off-launch this is a cheap
+        # insert/lookup with no observable effect.
         #
         # Best-effort: a transient {:error, _} (e.g., concurrent insert
         # losing the unique-index race) shouldn't 500 a successful auth.
         # The /waitlist/status page self-heals on next visit if needed.
-        case GBrain.Waitlist.create_entry(user, source: :post_signin) do
+        case GBrain.Waitlist.ensure_entry(user) do
           {:ok, _} -> :ok
           {:error, _} -> :ok
         end

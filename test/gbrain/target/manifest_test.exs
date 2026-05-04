@@ -11,8 +11,6 @@ defmodule GBrain.Target.ManifestTest do
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
 
-    # Default opts: scoped tmp dir, env_fetcher returns nil unless a
-    # test overrides it. Keeps tests hermetic against real env state.
     {:ok, dir: dir, opts: [base_dir: dir, env_fetcher: fn _ -> nil end]}
   end
 
@@ -22,35 +20,60 @@ defmodule GBrain.Target.ManifestTest do
     File.write!(Path.join(target_dir, "manifest.exs"), content)
   end
 
-  describe "load!/2 with file source" do
-    test "returns [] when target is nil", %{opts: opts} do
-      assert Manifest.load!(nil, opts) == []
+  describe "load!/2 with file source — gates list" do
+    test "returns empty defaults when target is nil", %{opts: opts} do
+      assert Manifest.load!(nil, opts) == %{gates: [], waitlist_auto_approve: []}
     end
 
-    test "returns [] when manifest file doesn't exist", %{opts: opts} do
-      assert Manifest.load!("nonexistent", opts) == []
+    test "returns empty defaults when manifest file doesn't exist", %{opts: opts} do
+      assert Manifest.load!("nonexistent", opts) == %{gates: [], waitlist_auto_approve: []}
     end
 
-    test "returns [] when manifest declares an empty gates list", %{dir: dir, opts: opts} do
+    test "returns the gates list when manifest declares one", %{dir: dir, opts: opts} do
       write_manifest(dir, "staging", "%{gates: []}")
-      assert Manifest.load!("staging", opts) == []
+      assert Manifest.load!("staging", opts).gates == []
     end
 
     test "returns gate atoms from a populated manifest", %{dir: dir, opts: opts} do
       write_manifest(dir, "staging", "%{gates: [:waitlist]}")
       opts = Keyword.put(opts, :known_gates, [:waitlist])
-      assert Manifest.load!("staging", opts) == [:waitlist]
+      assert Manifest.load!("staging", opts).gates == [:waitlist]
     end
 
     test "preserves declared order across multiple gates", %{dir: dir, opts: opts} do
       write_manifest(dir, "staging", "%{gates: [:wireguard_only, :waitlist]}")
       opts = Keyword.put(opts, :known_gates, [:waitlist, :wireguard_only])
-      assert Manifest.load!("staging", opts) == [:wireguard_only, :waitlist]
+      assert Manifest.load!("staging", opts).gates == [:wireguard_only, :waitlist]
     end
 
     test "accepts atom target", %{dir: dir, opts: opts} do
       write_manifest(dir, "staging", "%{gates: []}")
-      assert Manifest.load!(:staging, opts) == []
+      assert Manifest.load!(:staging, opts).gates == []
+    end
+  end
+
+  describe "load!/2 with file source — waitlist_auto_approve" do
+    test "missing key defaults to []", %{dir: dir, opts: opts} do
+      write_manifest(dir, "staging", "%{gates: []}")
+      assert Manifest.load!("staging", opts).waitlist_auto_approve == []
+    end
+
+    test "returns the patterns list", %{dir: dir, opts: opts} do
+      write_manifest(
+        dir,
+        "staging",
+        ~s|%{gates: [], waitlist_auto_approve: ["*@overton.xyz", "foo@hotmail.co.uk"]}|
+      )
+
+      assert Manifest.load!("staging", opts).waitlist_auto_approve == [
+               "*@overton.xyz",
+               "foo@hotmail.co.uk"
+             ]
+    end
+
+    test "preserves declared order", %{dir: dir, opts: opts} do
+      write_manifest(dir, "staging", ~s|%{gates: [], waitlist_auto_approve: ["b@x", "a@y"]}|)
+      assert Manifest.load!("staging", opts).waitlist_auto_approve == ["b@x", "a@y"]
     end
   end
 
@@ -70,14 +93,6 @@ defmodule GBrain.Target.ManifestTest do
       assert err.message =~ ":waitlist"
     end
 
-    test "raises when the top-level term has no :gates key", %{dir: dir, opts: opts} do
-      write_manifest(dir, "staging", "%{}")
-
-      assert_raise RuntimeError, ~r/missing or malformed `:gates` key/s, fn ->
-        Manifest.load!("staging", opts)
-      end
-    end
-
     test "raises when the top-level term isn't a map", %{dir: dir, opts: opts} do
       write_manifest(dir, "staging", "[:waitlist]")
 
@@ -89,7 +104,7 @@ defmodule GBrain.Target.ManifestTest do
     test "raises when :gates value isn't a list", %{dir: dir, opts: opts} do
       write_manifest(dir, "staging", "%{gates: :waitlist}")
 
-      assert_raise RuntimeError, ~r/missing or malformed `:gates` key/s, fn ->
+      assert_raise RuntimeError, ~r/`:gates` must be a list/, fn ->
         Manifest.load!("staging", opts)
       end
     end
@@ -98,6 +113,30 @@ defmodule GBrain.Target.ManifestTest do
       write_manifest(dir, "staging", "%{gates: [\"waitlist\"]}")
 
       assert_raise RuntimeError, ~r/every gate entry must be an atom/, fn ->
+        Manifest.load!("staging", opts)
+      end
+    end
+
+    test "raises when :waitlist_auto_approve isn't a list", %{dir: dir, opts: opts} do
+      write_manifest(dir, "staging", ~s|%{gates: [], waitlist_auto_approve: "*@x"}|)
+
+      assert_raise RuntimeError, ~r/`:waitlist_auto_approve` must be a list/, fn ->
+        Manifest.load!("staging", opts)
+      end
+    end
+
+    test "raises when :waitlist_auto_approve has a non-string entry", %{dir: dir, opts: opts} do
+      write_manifest(dir, "staging", ~s|%{gates: [], waitlist_auto_approve: [:atom_oops]}|)
+
+      assert_raise RuntimeError, ~r/`:waitlist_auto_approve` entries must be strings/, fn ->
+        Manifest.load!("staging", opts)
+      end
+    end
+
+    test "raises on unknown top-level key (catches typos)", %{dir: dir, opts: opts} do
+      write_manifest(dir, "staging", "%{gates: [], waitlst_auto_approve: []}")
+
+      assert_raise RuntimeError, ~r/Unknown key/, fn ->
         Manifest.load!("staging", opts)
       end
     end
@@ -116,7 +155,7 @@ defmodule GBrain.Target.ManifestTest do
   end
 
   describe "GBRAIN_GATES env override" do
-    test "wins over an on-disk manifest", %{dir: dir, opts: opts} do
+    test "wins over the on-disk gates list", %{dir: dir, opts: opts} do
       write_manifest(dir, "staging", "%{gates: []}")
 
       opts =
@@ -124,7 +163,7 @@ defmodule GBrain.Target.ManifestTest do
         |> Keyword.put(:env_fetcher, fn "GBRAIN_GATES" -> "waitlist" end)
         |> Keyword.put(:known_gates, [:waitlist])
 
-      assert Manifest.load!("staging", opts) == [:waitlist]
+      assert Manifest.load!("staging", opts).gates == [:waitlist]
     end
 
     test "applies even when no target is set", %{opts: opts} do
@@ -133,7 +172,7 @@ defmodule GBrain.Target.ManifestTest do
         |> Keyword.put(:env_fetcher, fn "GBRAIN_GATES" -> "waitlist" end)
         |> Keyword.put(:known_gates, [:waitlist])
 
-      assert Manifest.load!(nil, opts) == [:waitlist]
+      assert Manifest.load!(nil, opts).gates == [:waitlist]
     end
 
     test "empty string explicitly clears any on-disk gates", %{dir: dir, opts: opts} do
@@ -144,7 +183,24 @@ defmodule GBrain.Target.ManifestTest do
         |> Keyword.put(:env_fetcher, fn "GBRAIN_GATES" -> "" end)
         |> Keyword.put(:known_gates, [:waitlist])
 
-      assert Manifest.load!("staging", opts) == []
+      assert Manifest.load!("staging", opts).gates == []
+    end
+
+    test "does NOT affect other manifest keys (auto-approve)", %{dir: dir, opts: opts} do
+      write_manifest(
+        dir,
+        "staging",
+        ~s|%{gates: [:waitlist], waitlist_auto_approve: ["*@overton.xyz"]}|
+      )
+
+      opts =
+        opts
+        |> Keyword.put(:env_fetcher, fn "GBRAIN_GATES" -> "" end)
+        |> Keyword.put(:known_gates, [:waitlist])
+
+      result = Manifest.load!("staging", opts)
+      assert result.gates == []
+      assert result.waitlist_auto_approve == ["*@overton.xyz"]
     end
 
     test "comma-separated list yields multiple gates in order", %{opts: opts} do
@@ -153,7 +209,7 @@ defmodule GBrain.Target.ManifestTest do
         |> Keyword.put(:env_fetcher, fn "GBRAIN_GATES" -> "wireguard_only,waitlist" end)
         |> Keyword.put(:known_gates, [:waitlist, :wireguard_only])
 
-      assert Manifest.load!(nil, opts) == [:wireguard_only, :waitlist]
+      assert Manifest.load!(nil, opts).gates == [:wireguard_only, :waitlist]
     end
 
     test "trims whitespace around csv items", %{opts: opts} do
@@ -162,7 +218,7 @@ defmodule GBrain.Target.ManifestTest do
         |> Keyword.put(:env_fetcher, fn "GBRAIN_GATES" -> " waitlist , wireguard_only " end)
         |> Keyword.put(:known_gates, [:waitlist, :wireguard_only])
 
-      assert Manifest.load!(nil, opts) == [:waitlist, :wireguard_only]
+      assert Manifest.load!(nil, opts).gates == [:waitlist, :wireguard_only]
     end
 
     test "validates atoms from env var the same as from a file", %{opts: opts} do

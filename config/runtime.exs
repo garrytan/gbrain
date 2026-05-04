@@ -82,15 +82,17 @@ if is_binary(target) and target != "" do
   config :gbrain, :target, target
 end
 
-# Active gates for this target. Loaded from
-# `targets/<target>/manifest.exs` if present; overridden by
-# `GBRAIN_GATES` env var (comma-separated atoms) for local testing.
-# Defaults to `[]` (no gates active). See GBrain.Target.Manifest.
+# Active gates + per-gate parameters for this target. Loaded from
+# `targets/<target>/manifest.exs` if present; the gate list is
+# overridable via `GBRAIN_GATES` env var (comma-separated atoms) for
+# local testing. See `GBrain.Target.Manifest`.
 #
-# `mix test` skips this so tests can manage their own gate state via
+# `mix test` skips this so tests can manage their own state via
 # Application.put_env without the file loader fighting them.
 if config_env() != :test do
-  config :gbrain, :gates, GBrain.Target.Manifest.load!(target)
+  manifest = GBrain.Target.Manifest.load!(target)
+  config :gbrain, :gates, manifest.gates
+  config :gbrain, :waitlist_auto_approve, manifest.waitlist_auto_approve
 end
 
 # Optional override for the /admin allow-list. Comma-separated emails;

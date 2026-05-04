@@ -27,11 +27,12 @@ defmodule Mix.Tasks.Gbrain.Target.Gates do
   def run(args) do
     target = GBrain.Targets.CLI.resolve_target!(args)
     warn_if_target_dir_missing(target)
-    gates = GBrain.Target.Manifest.load!(target)
+    manifest = GBrain.Target.Manifest.load!(target)
 
     Mix.shell().info("""
     target: #{target}
-    gates:  #{format_gates(gates)}
+    gates:  #{format_gates(manifest.gates)}
+    waitlist auto-approve: #{format_patterns(manifest.waitlist_auto_approve)}
     """)
   end
 
@@ -49,4 +50,7 @@ defmodule Mix.Tasks.Gbrain.Target.Gates do
 
   defp format_gates([]), do: "(none)"
   defp format_gates(gates), do: Enum.map_join(gates, ", ", &inspect/1)
+
+  defp format_patterns([]), do: "(none)"
+  defp format_patterns(patterns), do: Enum.join(patterns, ", ")
 end

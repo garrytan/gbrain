@@ -104,4 +104,103 @@ defmodule GBrain.WaitlistTest do
       assert Waitlist.get_entry(user) == nil
     end
   end
+
+  describe "auto_approve_match?/1" do
+    setup do
+      prior = Application.get_env(:gbrain, :waitlist_auto_approve)
+
+      on_exit(fn ->
+        if prior == nil,
+          do: Application.delete_env(:gbrain, :waitlist_auto_approve),
+          else: Application.put_env(:gbrain, :waitlist_auto_approve, prior)
+      end)
+
+      :ok
+    end
+
+    test "false when no patterns configured" do
+      Application.put_env(:gbrain, :waitlist_auto_approve, [])
+      refute Waitlist.auto_approve_match?("anyone@anywhere.com")
+    end
+
+    test "false for nil email" do
+      Application.put_env(:gbrain, :waitlist_auto_approve, ["*@example.com"])
+      refute Waitlist.auto_approve_match?(nil)
+    end
+
+    test "matches *@domain pattern" do
+      Application.put_env(:gbrain, :waitlist_auto_approve, ["*@overton.xyz"])
+      assert Waitlist.auto_approve_match?("brad@overton.xyz")
+      assert Waitlist.auto_approve_match?("anyone@overton.xyz")
+      refute Waitlist.auto_approve_match?("brad@overton.com")
+    end
+
+    test "matches exact email" do
+      Application.put_env(:gbrain, :waitlist_auto_approve, ["foo@hotmail.co.uk"])
+      assert Waitlist.auto_approve_match?("foo@hotmail.co.uk")
+      refute Waitlist.auto_approve_match?("bar@hotmail.co.uk")
+      refute Waitlist.auto_approve_match?("foo@gmail.com")
+    end
+
+    test "comparison is case-insensitive" do
+      Application.put_env(:gbrain, :waitlist_auto_approve, ["*@Overton.XYZ", "Foo@Bar.Com"])
+      assert Waitlist.auto_approve_match?("Brad@OVERTON.xyz")
+      assert Waitlist.auto_approve_match?("foo@bar.com")
+    end
+
+    test "multiple patterns — any match wins" do
+      Application.put_env(:gbrain, :waitlist_auto_approve, [
+        "*@overton.xyz",
+        "*@garryslist.org",
+        "vip@gmail.com"
+      ])
+
+      assert Waitlist.auto_approve_match?("brad@overton.xyz")
+      assert Waitlist.auto_approve_match?("garry@garryslist.org")
+      assert Waitlist.auto_approve_match?("vip@gmail.com")
+      refute Waitlist.auto_approve_match?("nobody@somewhere.com")
+    end
+  end
+
+  describe "ensure_entry/1" do
+    setup do
+      prior = Application.get_env(:gbrain, :waitlist_auto_approve)
+      Application.put_env(:gbrain, :waitlist_auto_approve, ["*@auto-approve.test"])
+
+      on_exit(fn ->
+        if prior == nil,
+          do: Application.delete_env(:gbrain, :waitlist_auto_approve),
+          else: Application.put_env(:gbrain, :waitlist_auto_approve, prior)
+      end)
+
+      :ok
+    end
+
+    test "creates a :pending entry for a non-matching email" do
+      user = user_fixture("nobody@somewhere.com")
+      assert {:ok, %Entry{status: :pending}} = Waitlist.ensure_entry(user)
+    end
+
+    test "creates and auto-approves an entry for a matching email" do
+      user = user_fixture("brad@auto-approve.test")
+      assert {:ok, %Entry{status: :approved, approved_by_id: nil}} = Waitlist.ensure_entry(user)
+    end
+
+    test "approves an existing :pending entry on subsequent call if pattern now matches" do
+      user = user_fixture("brad@auto-approve.test")
+      # Simulate: user signed in before the pattern was added
+      Application.put_env(:gbrain, :waitlist_auto_approve, [])
+      {:ok, %Entry{status: :pending}} = Waitlist.ensure_entry(user)
+
+      # Pattern added later
+      Application.put_env(:gbrain, :waitlist_auto_approve, ["*@auto-approve.test"])
+      assert {:ok, %Entry{status: :approved}} = Waitlist.ensure_entry(user)
+    end
+
+    test "is idempotent for already-approved entries" do
+      user = user_fixture("brad@auto-approve.test")
+      {:ok, %Entry{id: id, status: :approved}} = Waitlist.ensure_entry(user)
+      {:ok, %Entry{id: ^id, status: :approved}} = Waitlist.ensure_entry(user)
+    end
+  end
 end

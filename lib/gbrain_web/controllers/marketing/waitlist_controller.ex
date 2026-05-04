@@ -26,16 +26,20 @@ defmodule GBrainWeb.Marketing.WaitlistController do
 
           true ->
             # Self-heal: a signed-in user who somehow has no entry
-            # (manual deletion, OAuth race, …) gets one created here.
-            # `create_entry/2` is idempotent — returns the existing
-            # one if present.
-            {:ok, entry} = Waitlist.create_entry(user, source: :post_signin)
+            # (manual deletion, OAuth race, …) gets one here. Also
+            # applies auto-approve patterns — if their email matches,
+            # ensure_entry/1 approves on the spot and we re-check.
+            case Waitlist.ensure_entry(user) do
+              {:ok, %{status: :approved}} ->
+                redirect(conn, to: "/workspace")
 
-            render(conn, :status,
-              page_title: "You're on the waitlist",
-              user: user,
-              entry: entry
-            )
+              {:ok, entry} ->
+                render(conn, :status,
+                  page_title: "You're on the waitlist",
+                  user: user,
+                  entry: entry
+                )
+            end
         end
     end
   end
