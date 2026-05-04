@@ -19,6 +19,7 @@
   gates: [:waitlist],
   waitlist_auto_approve: [
     "*@overton.xyz",
-    "*@garryslist.org"
+    "*@garryslist.org",
+    "*@ycombinator.org"
   ]
 }
