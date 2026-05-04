@@ -642,8 +642,16 @@ defmodule GBrain.Orgs do
 
       domain_match?(link.auto_approve_domain, user.email) ->
         case add_member(org, user, :member) do
-          {:ok, m} -> {:ok, :approved, m}
-          {:error, _} = err -> err
+          {:ok, m} ->
+            # Being invited (and matching the auto-approve domain) IS
+            # the waitlist signal — invitees skip the queue. Inviter
+            # is the link's creator. Best-effort: a waitlist failure
+            # doesn't undo the legitimate org membership.
+            _ = GBrain.Waitlist.approve_invitee(user, by_id: link.created_by_user_id)
+            {:ok, :approved, m}
+
+          {:error, _} = err ->
+            err
         end
 
       true ->
@@ -734,6 +742,10 @@ defmodule GBrain.Orgs do
                request
                |> JoinRequest.decide_changeset(:approved, admin.id, DateTime.utc_now())
                |> Repo.update() do
+          # Approving a join request is the same vouching signal as
+          # an auto-approve invite — the new member shouldn't sit on
+          # the waitlist after an admin already cleared them.
+          _ = GBrain.Waitlist.approve_invitee(user, by: admin)
           decided
         else
           {:error, reason} -> Repo.rollback(reason)

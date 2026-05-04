@@ -207,18 +207,18 @@ defmodule GBrainWeb.Billing.CheckoutController do
              %{} = pending <- pending,
              org_id <- Map.get(pending, "org_id"),
              org when not is_nil(org) <- org_id && GBrain.Repo.get(GBrain.Orgs.Org, org_id),
-             {:ok, brain} <- create_brain(org, pending),
+             {:ok, brain} <- create_brain(org, pending, acting_user: user),
              {:ok, entitlement} <- Brains.record_entitlement(brain, subscription_id) do
           {:ok, brain, entitlement, org}
         end
     end
   end
 
-  defp create_brain(org, %{"name" => name}) do
-    Brains.create(org, %{"name" => name})
+  defp create_brain(org, %{"name" => name}, opts) do
+    Brains.create(org, %{"name" => name}, opts)
   end
 
-  defp create_brain(_, _), do: {:error, :missing_brain_attrs}
+  defp create_brain(_, _, _), do: {:error, :missing_brain_attrs}
 
   defp parse_client_ref(ref) when is_binary(ref) do
     case String.split(ref, ":", parts: 3) do

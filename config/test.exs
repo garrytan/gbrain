@@ -53,3 +53,9 @@ config :phoenix_live_view,
 # Sort query params output of verified routes for robust url comparisons
 config :phoenix,
   sort_verified_routes_query_params: true
+
+# Per-IP rate limiter is off by default in tests — every test request
+# is 127.0.0.1 and realistic bursts inside one test would trip the
+# bucket. Tests that exercise the limiter explicitly can flip this
+# back on with `Application.put_env/3`.
+config :gbrain, :rate_limit_enabled, false

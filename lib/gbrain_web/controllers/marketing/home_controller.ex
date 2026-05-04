@@ -1,50 +1,94 @@
 defmodule GBrainWeb.Marketing.HomeController do
   @moduledoc """
-  The public landing page.
+  The public landing page. Two routes feed it (`/` and `/home`) and
+  the controller branches based on:
 
-  Two routes feed the same template, with auth-aware redirects so each
-  audience lands somewhere useful by default:
+    * Whether a user is signed in
+    * Whether the waitlist gate is active for this target
 
-    * `GET /`     — anonymous: render the landing.
-                    Signed-in: redirect to `/workspace` (their app).
-                    A signed-in user typing the bare domain wants
-                    "take me in," not "show me marketing."
+  ## When the waitlist gate is OFF (post-launch / dev)
 
+    * `GET /`     — anonymous: render the marketing landing.
+                    Signed-in: redirect to `/workspace`.
     * `GET /home` — anonymous: redirect to `/` (canonical landing URL).
-                    Signed-in: render the landing. This is how a
-                    signed-in user revisits the marketing page; if
-                    they share that URL with someone signed-out, the
-                    redirect normalizes to `/` for them.
+                    Signed-in: render the marketing landing.
 
-  All "home" links in signed-in surfaces point to `/home` so the
-  signed-in user sees marketing; anonymous links keep using `/`.
+  ## When the waitlist gate is ON (pre-launch / production today)
+
+    * `GET /`     — anonymous: render the bare waitlist landing
+                    (one CTA: "Sign in with Google to join"). The
+                    full marketing detail is hidden.
+                    Signed-in unapproved: redirect to `/waitlist/status`.
+                    Signed-in approved (or admin): redirect to `/workspace`.
+    * `GET /home` — same as `/` for the signed-in cases. Anonymous
+                    visitors get redirected to `/` (we don't want
+                    `/home` to be a back-door past the waitlist
+                    landing).
   """
 
   use GBrainWeb, :controller
 
-  alias GBrain.Abilities
+  alias GBrain.{Abilities, Target, Waitlist}
+  alias GBrainWeb.Admin.Auth
 
   def index(conn, _params) do
-    if conn.assigns[:current_user] do
-      redirect(conn, to: "/workspace")
-    else
-      render_landing(conn)
+    user = conn.assigns[:current_user]
+
+    cond do
+      (Target.gate?(:waitlist) and user) && passes_waitlist?(user) ->
+        redirect(conn, to: "/workspace")
+
+      Target.gate?(:waitlist) and user ->
+        redirect(conn, to: "/waitlist/status")
+
+      Target.gate?(:waitlist) ->
+        render_waitlist_landing(conn)
+
+      user ->
+        redirect(conn, to: "/workspace")
+
+      true ->
+        render_landing(conn)
     end
   end
 
   def home(conn, _params) do
-    if conn.assigns[:current_user] do
-      render_landing(conn)
-    else
-      redirect(conn, to: "/")
+    user = conn.assigns[:current_user]
+
+    cond do
+      (Target.gate?(:waitlist) and user) && passes_waitlist?(user) ->
+        redirect(conn, to: "/workspace")
+
+      Target.gate?(:waitlist) and user ->
+        redirect(conn, to: "/waitlist/status")
+
+      Target.gate?(:waitlist) ->
+        # When the gate is up, /home is not a back-door past the bare
+        # waitlist landing. Normalize to /.
+        redirect(conn, to: "/")
+
+      user ->
+        render_landing(conn)
+
+      true ->
+        redirect(conn, to: "/")
     end
   end
+
+  defp passes_waitlist?(user), do: Auth.admin?(user) or Waitlist.approved?(user)
 
   defp render_landing(conn) do
     render(conn, :index,
       ability_groups: Abilities.team_by_category(),
       current_user: conn.assigns[:current_user],
       page_title: "gbrain"
+    )
+  end
+
+  defp render_waitlist_landing(conn) do
+    render(conn, :waitlist_landing,
+      current_user: conn.assigns[:current_user],
+      page_title: "gbrain — join the waitlist"
     )
   end
 end

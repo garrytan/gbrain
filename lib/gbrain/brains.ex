@@ -23,14 +23,39 @@ defmodule GBrain.Brains do
 
   # ── Brains ──────────────────────────────────────────────────────
 
-  @spec create(Org.t(), map()) :: {:ok, Brain.t()} | {:error, Ecto.Changeset.t()}
-  def create(%Org{} = org, attrs) do
-    attrs = Map.put(attrs, "org_id", org.id)
+  @spec create(Org.t(), map(), keyword()) ::
+          {:ok, Brain.t()}
+          | {:error, Ecto.Changeset.t()}
+          | {:error, :waitlist_pending}
+  def create(%Org{} = org, attrs, opts \\ []) do
+    acting_user = Keyword.get(opts, :acting_user)
 
-    attrs
-    |> Brain.create_changeset()
-    |> Repo.insert()
+    cond do
+      GBrain.Target.gate?(:waitlist) and not waitlist_passes?(acting_user) ->
+        {:error, :waitlist_pending}
+
+      true ->
+        attrs
+        |> Map.put("org_id", org.id)
+        |> Brain.create_changeset()
+        |> Repo.insert()
+    end
   end
+
+  # Defense-in-depth check that mirrors `GBrainWeb.Gates.Waitlist`. The
+  # HTTP plug already redirects unapproved users off the +New brain
+  # surface; this guard catches the "what if the plug was bypassed?"
+  # case so no brain is ever inserted for an unapproved user.
+  #
+  # No admin bypass here on purpose — keep this check pure ("is this
+  # user approved?"). Admins flipping the gate on for the first time
+  # approve their own entry once via console:
+  #
+  #     iex> alias GBrain.{Accounts, Waitlist}
+  #     iex> me = Accounts.get_user_by_email("brad@overton.xyz")
+  #     iex> Waitlist.approve(Waitlist.get_entry(me), by: me)
+  defp waitlist_passes?(nil), do: false
+  defp waitlist_passes?(user), do: GBrain.Waitlist.approved?(user)
 
   @spec get(integer()) :: Brain.t() | nil
   def get(id), do: Repo.get(Brain, id)

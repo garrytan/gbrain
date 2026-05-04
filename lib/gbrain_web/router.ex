@@ -12,8 +12,36 @@ defmodule GBrainWeb.Router do
     plug GBrainWeb.Plugs.CurrentOrg
   end
 
+  # NOTE: no scope currently routes through `:api`. If/when we add a
+  # JSON API that handles user data, decide explicitly whether it
+  # belongs behind `:gated` (almost always yes for anything tied to a
+  # user/org). The waitlist gate's coverage shouldn't end at HTML.
   pipeline :api do
     plug :accepts, ["json"]
+  end
+
+  # Gated pipeline: scopes pipe through this when they need protection
+  # from active gates (e.g., the waitlist gate pre-launch). Public
+  # scopes (marketing landing, /branding, /trust/*, OAuth, webhooks)
+  # don't include this — gates never see them. See
+  # GBrainWeb.Plugs.Gates and `docs/plans/waitlist.md`.
+  pipeline :gated do
+    plug GBrainWeb.Plugs.Gates
+  end
+
+  # Per-IP rate limit for the public surface that survives when the
+  # waitlist gate is up — `/`, `/home`, `/branding`, `/privacy`,
+  # `/waitlist/status`, `/workspace/join/:token`. 60 req/min per IP
+  # is well above any human's pace and well below scrape/probe
+  # cadence.
+  pipeline :public_throttle do
+    plug GBrainWeb.Plugs.RateLimit, bucket: :public, limit: 60, window: 60
+  end
+
+  # Tighter limit on the OAuth flow — a real user signs in once or
+  # twice per session; brute attempts get capped fast.
+  pipeline :auth_throttle do
+    plug GBrainWeb.Plugs.RateLimit, bucket: :auth, limit: 15, window: 60
   end
 
   # Admin pipeline: 404s anyone whose email isn't in :gbrain,
@@ -27,13 +55,24 @@ defmodule GBrainWeb.Router do
   # Public, anonymous-friendly. Lives at the root.
 
   scope "/", GBrainWeb.Marketing do
-    pipe_through :browser
+    pipe_through [:browser, :public_throttle]
 
     get "/", HomeController, :index
     get "/home", HomeController, :home
-    get "/abilities/:id", AbilityController, :show
     get "/branding", BrandingController, :show
     get "/privacy", PrivacyController, :show
+    get "/waitlist/status", WaitlistController, :status
+  end
+
+  # Marketing pages we don't want adversaries / press seeing
+  # pre-launch. The gated pipeline returns the gate's response
+  # (redirect to "/" or "/waitlist/status") for non-approved users
+  # when a gate is active; otherwise this is identical to the public
+  # scope above.
+  scope "/", GBrainWeb.Marketing do
+    pipe_through [:browser, :gated]
+
+    get "/abilities/:id", AbilityController, :show
   end
 
   # ── Auth + billing flows ───────────────────────────────────────
@@ -42,7 +81,7 @@ defmodule GBrainWeb.Router do
   # and Stripe webhooks.
 
   scope "/", GBrainWeb.Auth do
-    pipe_through :browser
+    pipe_through [:browser, :auth_throttle]
 
     get "/auth/google", OAuthController, :google
     get "/auth/google/callback", OAuthController, :google_callback
@@ -61,18 +100,28 @@ defmodule GBrainWeb.Router do
   # Everything a signed-in user sees. Namespaced under /workspace so
   # the URL bar makes the section obvious.
 
+  # Public join routes — anonymous users land here from an org's invite
+  # link, get kicked to Google OAuth, and return to request membership.
+  # Lives OUTSIDE :gated so the invite-link flow works pre-launch
+  # (anon visitors hitting an invite would otherwise be bounced to "/"
+  # by the waitlist gate). Successful join lands them in
+  # /workspace/orgs/:org_id which IS gated — unapproved users still
+  # bounce to /waitlist/status from there.
   scope "/workspace", GBrainWeb.Workspace do
-    pipe_through :browser
+    pipe_through [:browser, :public_throttle]
 
-    # Public join page — anonymous users land here from an org's invite
-    # link, get bounced through Google OAuth, and return to request
-    # membership. Sits *outside* the live_session because it must be
-    # reachable signed-out.
     get "/join/:token", JoinController, :show
     post "/join/:token", JoinController, :create
+  end
+
+  scope "/workspace", GBrainWeb.Workspace do
+    pipe_through [:browser, :gated]
 
     live_session :workspace,
-      on_mount: [{GBrainWeb.LiveHelpers, :assign_current_user}] do
+      on_mount: [
+        {GBrainWeb.LiveHelpers, :assign_current_user},
+        {GBrainWeb.Workspace.WaitlistMount, :enforce_waitlist}
+      ] do
       live "/", HomeLive, :index
       live "/account", AccountLive, :show
 
@@ -112,6 +161,7 @@ defmodule GBrainWeb.Router do
       live "/", BrainsLive, :index
       live "/brains", BrainsLive, :index
       live "/brains/:brain_id/activity", BrainActivityLive, :show
+      live "/waitlist", WaitlistLive, :index
     end
   end
 

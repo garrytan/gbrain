@@ -1,0 +1,43 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <span class="display text-2xl tracking-tight">gbrain</span>
+  </header>
+
+  <main id="main-content" class="flex-1 flex items-center">
+    <div class="max-w-2xl mx-auto w-full px-6 py-16 text-center">
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60 rise rise-1">
+        Coming soon
+      </p>
+
+      <h1 class="display text-5xl md:text-6xl mt-4 leading-[1.05] tracking-tight rise rise-1">
+        A shared brain<br />
+        <span class="display-italic">for your whole team.</span>
+      </h1>
+
+      <p class="mt-8 text-lg text-base-content/70 leading-relaxed rise rise-2">
+        We're letting teams in as we have capacity to onboard each one
+        properly. Sign in with Google to put your name on the list — we'll
+        email you the moment it's your turn.
+      </p>
+
+      <div class="mt-10 rise rise-3">
+        <.link
+          href={~p"/auth/google"}
+          class="btn btn-primary btn-lg rounded-full px-8"
+        >
+          Sign in with Google to join
+        </.link>
+      </div>
+
+      <p class="mt-6 text-sm text-base-content/50 rise rise-4">
+        We use Google sign-in so your spot is tied to a real account —
+        no email-confirmation step, no spam.
+      </p>
+    </div>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 text-xs text-base-content/40 flex items-center justify-between border-t border-base-300/40">
+    <span>© gbrain</span>
+    <.link href={~p"/privacy"} class="hover:opacity-100">Privacy</.link>
+  </footer>
+</div>

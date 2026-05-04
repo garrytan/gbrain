@@ -1,0 +1,75 @@
+defmodule GBrainWeb.Marketing.HomeControllerChameleonTest do
+  use GBrainWeb.ConnCase, async: false
+
+  alias GBrain.{Accounts, Waitlist}
+
+  setup do
+    prior = Application.get_env(:gbrain, :gates)
+    on_exit(fn -> restore(prior) end)
+    :ok
+  end
+
+  defp restore(nil), do: Application.delete_env(:gbrain, :gates)
+  defp restore(prior), do: Application.put_env(:gbrain, :gates, prior)
+
+  defp activate_waitlist do
+    Application.put_env(:gbrain, :gates, [:waitlist])
+  end
+
+  defp deactivate_waitlist do
+    Application.put_env(:gbrain, :gates, [])
+  end
+
+  defp signed_in(conn, user) do
+    conn
+    |> Phoenix.ConnTest.init_test_session(%{})
+    |> Plug.Conn.put_session(:user_id, user.id)
+  end
+
+  defp user_fixture do
+    email = "u-#{System.unique_integer([:positive])}@example.com"
+    Accounts.find_or_create_user_by_email!(email)
+  end
+
+  describe "GET / with the waitlist gate active" do
+    test "anonymous visitor sees the bare waitlist landing", %{conn: conn} do
+      activate_waitlist()
+      response = get(conn, "/")
+      body = html_response(response, 200)
+      assert body =~ "Sign in with Google to join"
+      # The bare landing must NOT leak full marketing detail
+      refute body =~ "Three things"
+    end
+
+    test "signed-in unapproved user is bounced to /waitlist/status", %{conn: conn} do
+      activate_waitlist()
+      user = user_fixture()
+      {:ok, _} = Waitlist.create_entry(user, source: :post_signin)
+
+      conn = conn |> signed_in(user) |> get("/")
+      assert redirected_to(conn) == "/waitlist/status"
+    end
+
+    test "signed-in approved user is sent to /workspace", %{conn: conn} do
+      activate_waitlist()
+      user = user_fixture()
+      admin = user_fixture()
+      {:ok, entry} = Waitlist.create_entry(user, source: :post_signin)
+      {:ok, _} = Waitlist.approve(entry, by: admin)
+
+      conn = conn |> signed_in(user) |> get("/")
+      assert redirected_to(conn) == "/workspace"
+    end
+  end
+
+  describe "GET / with the waitlist gate inactive" do
+    test "anonymous visitor sees the full marketing landing", %{conn: conn} do
+      deactivate_waitlist()
+      response = get(conn, "/")
+      body = html_response(response, 200)
+      # Full marketing landing copy
+      assert body =~ "Three things"
+      refute body =~ "Sign in with Google to join"
+    end
+  end
+end

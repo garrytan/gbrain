@@ -41,8 +41,12 @@ defmodule GBrain do
       Repo,
       Sources,
       RuntimeImages,
+      Target,
+      Target.Manifest,
       Targets.CLI,
       Vault,
+      Waitlist,
+      Waitlist.Entry,
       Billing.Stripe,
       OAuth.Google
     ]
