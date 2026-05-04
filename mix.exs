@@ -50,14 +50,18 @@ defmodule GBrain.MixProject do
     if File.dir?(src_dir) do
       File.mkdir_p!(dest_dir)
 
-      src_dir
-      |> Path.join("*/credentials.yml.enc")
-      |> Path.wildcard()
+      # Per-target files we ship with the release:
+      #   * credentials.yml.enc — encrypted secrets, decrypted at boot
+      #   * manifest.exs        — non-secret deploy posture (active
+      #                           gates + per-gate config). See
+      #                           GBrain.Target.Manifest.
+      ["*/credentials.yml.enc", "*/manifest.exs"]
+      |> Enum.flat_map(&Path.wildcard(Path.join(src_dir, &1)))
       |> Enum.each(fn src ->
         target_name = src |> Path.dirname() |> Path.basename()
         target_dest = Path.join(dest_dir, target_name)
         File.mkdir_p!(target_dest)
-        File.cp!(src, Path.join(target_dest, "credentials.yml.enc"))
+        File.cp!(src, Path.join(target_dest, Path.basename(src)))
       end)
     end
 
