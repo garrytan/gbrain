@@ -7,15 +7,15 @@ updated_at: 2026-04-16
 # The short version
 
 When you connect Gmail, Slack, or any other service to your brain, the
-data that flows in lives on **a computer that runs only your brain** —
-not a shared database, not a machine with other customers on it. That
+data that flows in lives on **a computer that runs only your brain**.
+Not a shared database, not a machine with other customers on it. That
 computer is yours until you delete it.
 
 We don't read your emails. We don't train AI on your data. We don't
 store your messages in our own databases. The AI that powers your brain
 runs through an API key (Anthropic's, by default) that talks directly
-from your machine to the model provider — your data is not an input to
-anyone else's training.
+from your machine to the model provider, so your data is not an input
+to anyone else's training.
 
 That said, we're not going to oversell this. We're a small company with
 access, like every hosting provider, to the computers we operate. Here's
@@ -25,14 +25,14 @@ the whole picture.
 
 ## Where your data lives
 
-Your brain runs inside a **Fly Machine** — a Firecracker microVM, which
+Your brain runs inside a **Fly Machine**, a Firecracker microVM, which
 is the same isolation technology AWS Lambda uses. It boots when you use
 it and goes to sleep when you don't. No other customer runs on the same
 microVM. You get your own kernel, your own memory, your own process
 space.
 
-Your data — the notes your brain takes, the cache of messages it's
-read — lives on a **Fly Volume** attached only to that microVM. Volumes
+Your data, the notes your brain takes and the cache of messages it's
+read, lives on a **Fly Volume** attached only to that microVM. Volumes
 are NVMe drives encrypted at rest. No other customer's Volume is mounted
 inside your machine, and your Volume is not mounted in anyone else's.
 
@@ -43,14 +43,14 @@ brain, the Volume is destroyed.
 
 We ask for the **narrowest scope** that makes each channel work:
 
-- **Gmail**: `gmail.readonly` — we can read your mail; we can't send,
+- **Gmail**: `gmail.readonly`. We can read your mail; we can't send,
   delete, or modify anything.
-- **Google Calendar**: `calendar.readonly` — we can see your events; we
+- **Google Calendar**: `calendar.readonly`. We can see your events; we
   can't create or change them.
 - **Slack**: depends on the ability. Most abilities only need
   `channels:history` for channels you've added the app to. We tell you
   on the connect screen what scopes you're granting, and why.
-- **Your files**: whatever folders you choose to sync — nothing more.
+- **Your files**: whatever folders you choose to sync, nothing more.
 - **Claude Desktop**: read-only access to the MCP endpoint your brain
   exposes. Claude Desktop never sees your OAuth tokens.
 
@@ -60,7 +60,7 @@ We ask for the **narrowest scope** that makes each channel work:
   to your brain so it can learn what's relevant to you and answer
   questions you ask it later.
 - **Your brain stores summaries and notes on your Volume.** Not the raw
-  messages — distilled notes the brain wrote about what it read.
+  messages, just distilled notes the brain wrote about what it read.
 - **When your brain answers a question, it calls an AI model.** By
   default this is Anthropic's Claude via our API key. You can bring your
   own key and bypass ours; in either case the model provider's policy on
@@ -83,7 +83,7 @@ We ask for the **narrowest scope** that makes each channel work:
 
 Honesty about the limits:
 
-- **You can access it**, through the web UI and — if you want — by
+- **You can access it**, through the web UI and, if you want, by
   connecting Claude Desktop to the MCP endpoint the brain exposes.
 - **We can access it**, in the sense that anyone who operates hosted
   infrastructure can access the machines they operate. If you open a
@@ -91,8 +91,8 @@ Honesty about the limits:
   we connect to your machine. We don't browse around otherwise.
 - **Fly.io can access it**, in the sense that any cloud provider can
   access the hardware customer workloads run on. Fly publishes
-  [their own security documentation](https://fly.io/docs/reference/security/)
-  — we rely on it and don't try to out-promise it.
+  [their own security documentation](https://fly.io/docs/reference/security/).
+  We rely on it and don't try to out-promise it.
 - **Your OAuth providers can see what you've granted**, because those
   are their APIs. Disconnecting a channel revokes the token on our side;
   you can also revoke it from the provider (Google, Slack) at any time.
@@ -122,7 +122,7 @@ plane.
 You can delete your brain from the dashboard. When you do:
 
 - The Fly Machine is destroyed.
-- The Fly Volume is destroyed — every note your brain took, every
+- The Fly Volume is destroyed. Every note your brain took, every
   cached message, gone.
 - OAuth tokens in the control plane are revoked with the provider and
   removed from our database.
@@ -144,7 +144,7 @@ If we receive a subpoena or court order for your data:
 
 - We will tell you, unless we are legally prohibited from doing so.
 - We will push back on requests that look overbroad.
-- We will only produce what we actually have. See the list above —
+- We will only produce what we actually have. See the list above:
   we don't have your email inbox; we have your account record and your
   connected-channel metadata.
 
@@ -161,6 +161,6 @@ This page lives in our git repository. Any revision is a public commit.
 If we ever change how we handle your data, this page changes with it
 and the `updated_at` date moves.
 
-If the changes are material — for example, if we ever started doing
-something new with your data — we would tell you by email before the
+If the changes are material (for example, if we ever started doing
+something new with your data), we would tell you by email before the
 change takes effect.

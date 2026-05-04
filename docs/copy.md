@@ -1,0 +1,57 @@
+# Copy & voice
+
+The marketing surface (everything anyone-can-load: `/`, `/home`,
+`/abilities/<id>`, `/branding`, `/trust/*`, `/articles`, `/privacy`,
+`/waitlist/*`) carries the brand voice. Workspace UI is functional
+copy and follows the same rules but with less prose. These rules
+apply to anything a user reads.
+
+## Voice
+
+- **Plain words over clever words.** "Reads the documents you don't
+  have time for" beats "ingests longform corpus material."
+- **Concrete over abstract.** Name the thing (a 90-page staff report,
+  the SEC, City Hall) instead of describing the category (long
+  documents, regulatory bodies, government).
+- **Never dumb it down.** A technical reader should not roll their
+  eyes. A non-technical reader should not get lost. Both are reading
+  the same sentence.
+- **Don't apologize, don't hype.** Skip "we're excited," "blazing
+  fast," "AI-powered" boilerplate. State what it does.
+
+## Punctuation
+
+### No em dashes (`—`) in user-facing copy
+
+Replace every `—` with one of:
+- a period (two ideas, both worth their own beat)
+- a comma (an aside, a list separator)
+- a colon (a label introducing a phrase: like this)
+- parentheses (genuinely parenthetical)
+- a restructured sentence
+
+Why: em dashes pile up fast in machine-generated and
+quickly-edited prose. They read as "I didn't decide what this
+break was for." Picking the right punctuation forces a small,
+useful editorial decision every time. The rule is enforceable
+with `grep -rn "—"`; it should return zero hits in marketing
+copy.
+
+**Exempt:** code comments, `@moduledoc`s, `priv/plans/*` and
+`priv/abilities/*` frontmatter that's only read by other code,
+and anything inside `<code>` / fenced code blocks. The rule is
+about prose the user reads, not symbols in a regex.
+
+### Other small things
+
+- **Apostrophes are real apostrophes** (`'`), not straight quotes,
+  in prose. Code identifiers stay ASCII.
+- **Smart quotes** (`"…"`) in prose; ASCII (`"…"`) inside code.
+- **Middle dot** (`·`) is the safe separator when a line genuinely
+  needs one (e.g. browser titles: `gbrain · join the waitlist`).
+
+## Where this applies
+
+The `marketing/` controllers and templates, plus
+`priv/content/*.md`. If you add a new marketing surface, the
+rule travels with it.

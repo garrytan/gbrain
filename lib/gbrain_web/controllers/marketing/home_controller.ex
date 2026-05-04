@@ -95,7 +95,7 @@ defmodule GBrainWeb.Marketing.HomeController do
   defp render_waitlist_landing(conn) do
     render(conn, :waitlist_landing,
       current_user: conn.assigns[:current_user],
-      page_title: "gbrain — join the waitlist"
+      page_title: "gbrain · join the waitlist"
     )
   end
 end
