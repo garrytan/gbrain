@@ -35,7 +35,7 @@ class DigestGenerationService
     end
   end
 
-  def generate!(frequency = "daily", triggered_by = "manual", audience: "active", special_instructions: nil, period_start: nil, period_end: nil, limit: nil, writing_voice_id: nil)
+  def generate!(frequency = "daily", triggered_by = "manual", audience: "all", special_instructions: nil, period_start: nil, period_end: nil, limit: nil, writing_voice_id: nil)
     log "[DigestGenerationService].generate! - frequency=#{frequency} triggered_by=#{triggered_by} audience=#{audience}"
 
     # 1. Determine period (use overrides if provided)

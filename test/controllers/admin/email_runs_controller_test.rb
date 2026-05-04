@@ -142,6 +142,36 @@ class Admin::EmailRunsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  # ============================================
+  # Subscriber count includes footer-only users
+  # ============================================
+
+  test "compute_subscriber_counts includes users with no membership row" do
+    footer_user = User.create!(
+      email_address: "footer-#{SecureRandom.hex(4)}@example.com",
+      name: "Footer Signup",
+      email_frequency: "weekly"
+    )
+    assert_nil footer_user.membership, "Precondition: no membership row"
+
+    get admin_email_runs_path
+    assert_response :success
+
+    weekly_count = controller.instance_variable_get(:@subscriber_counts)[:weekly]
+    assert weekly_count > 0, "Weekly count should be positive"
+
+    expected = User.real.not_blocked.where.not(email_address: [nil, ""])
+      .left_joins(:membership)
+      .where("memberships.id IS NULL OR memberships.status != ?", "rejected")
+      .where(email_frequency: %w[daily weekly]).distinct.count
+    assert_equal expected, weekly_count
+
+    assert_includes User.real.not_blocked.where.not(email_address: [nil, ""])
+      .left_joins(:membership)
+      .where("memberships.id IS NULL OR memberships.status != ?", "rejected")
+      .where(email_frequency: %w[daily weekly]).pluck(:id), footer_user.id
+  end
+
   private
 
   def sign_in_as(user)

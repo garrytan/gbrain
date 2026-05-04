@@ -215,9 +215,11 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     assert_equal 1, initial_count
 
     # Ensure there are more eligible users than what's in the run
-    total_eligible = User.real.where(email_frequency: "daily")
+    total_eligible = User.real.not_blocked.where(email_frequency: "daily")
       .where.not(email_address: [nil, ""])
-      .joins(:membership).where.not(memberships: { status: "rejected" }).distinct.count
+      .left_joins(:membership)
+      .where("memberships.id IS NULL OR memberships.status != ?", "rejected")
+      .distinct.count
     skip "Need more than 1 eligible user" unless total_eligible > 1
 
     post regenerate_admin_digest_path(run), params: { scope: "all" }, as: :json
@@ -237,9 +239,11 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     service = DigestGenerationService.new
     run = service.generate!("daily", "manual", limit: 1)
 
-    total_eligible = User.real.where(email_frequency: "daily")
+    total_eligible = User.real.not_blocked.where(email_frequency: "daily")
       .where.not(email_address: [nil, ""])
-      .joins(:membership).where.not(memberships: { status: "rejected" }).distinct.count
+      .left_joins(:membership)
+      .where("memberships.id IS NULL OR memberships.status != ?", "rejected")
+      .distinct.count
     skip "Need more than 1 eligible user" unless total_eligible > 1
 
     assert_enqueued_jobs total_eligible, only: UserEmailGenerationJob do
@@ -338,7 +342,7 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
   end
 
 
-  test "create always uses active audience regardless of params" do
+  test "create always uses all audience regardless of params" do
     stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
 
     assert_difference "DigestRun.count", 1 do
@@ -346,7 +350,7 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     end
 
     run = DigestRun.last
-    assert_equal "active", run.audience, "Audience param should be ignored — always active"
+    assert_equal "all", run.audience, "Audience param should be ignored — always all (includes footer-only users)"
   end
 
   # ============================================

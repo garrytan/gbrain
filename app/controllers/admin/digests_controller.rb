@@ -30,7 +30,7 @@ class Admin::DigestsController < Admin::BaseController
     run = DigestGenerationService.new.generate!(
       frequency,
       "manual",
-      audience: "active",
+      audience: "all",
       special_instructions: special_instructions,
       period_start: period_start,
       period_end: period_end,

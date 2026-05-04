@@ -12,7 +12,7 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     )
   end
 
-  test "creates a digest run" do
+  test "creates a digest run with default audience all" do
     service = DigestGenerationService.new
 
     assert_difference "DigestRun.count", 1 do
@@ -22,7 +22,7 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     run = DigestRun.last
     assert_equal "daily", run.frequency
     assert_equal "manual", run.triggered_by
-    assert_equal "active", run.audience
+    assert_equal "all", run.audience, "Default audience must be 'all' so cron + manual paths both include footer-only users"
     assert_not_nil run.generation_started_at
   end
 
@@ -57,10 +57,9 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
   end
 
   test "excludes rejected users" do
-    # User with rejected membership
     rejected_user = users(:regular_user)
     rejected_user.update_columns(email_frequency: "daily")
-    rejected_user.membership&.update_columns(status: "rejected")
+    Membership.new(user: rejected_user, status: "rejected", location: "SF").save(validate: false)
 
     service = DigestGenerationService.new
     run = service.generate!("daily", "manual")
@@ -222,6 +221,52 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     run = service.generate!("daily", "manual", audience: "sample")
 
     assert_equal "sample", run.audience
+  end
+
+  # ─── Section 5b: Footer-only / no-membership users ─────────
+
+  test "all audience includes users with no membership row" do
+    footer_user = User.create!(
+      email_address: "footer-all-#{SecureRandom.hex(4)}@example.com",
+      name: "Footer Signup",
+      email_frequency: "weekly"
+    )
+    assert_nil footer_user.membership, "Precondition: no membership row"
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual", audience: "all")
+
+    assert_includes run.digest_emails.pluck(:user_id), footer_user.id,
+      "Footer-only user should be included under 'all' audience"
+  end
+
+  test "active audience excludes users with no membership row" do
+    footer_user = User.create!(
+      email_address: "footer-active-#{SecureRandom.hex(4)}@example.com",
+      name: "Footer Signup",
+      email_frequency: "weekly"
+    )
+    assert_nil footer_user.membership
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual", audience: "active")
+
+    refute_includes run.digest_emails.pluck(:user_id), footer_user.id,
+      "Footer-only user should be excluded under legacy 'active' audience (INNER JOIN)"
+  end
+
+  test "unsubscribed users are excluded regardless of audience" do
+    footer_unsub = User.create!(
+      email_address: "footer-unsub-#{SecureRandom.hex(4)}@example.com",
+      name: "Unsubscribed Footer",
+      email_frequency: "off"
+    )
+
+    service = DigestGenerationService.new
+    run = service.generate!("weekly", "manual", audience: "all")
+
+    refute_includes run.digest_emails.pluck(:user_id), footer_unsub.id,
+      "Users with email_frequency: 'off' must never receive digest"
   end
 
   # ─── Section 6: Period tracking ──────────────────────────

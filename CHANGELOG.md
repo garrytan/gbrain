@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.33.5.0] - 2026-05-04
+
+### Fixed
+- **Weekly digests now reach email-footer signups.** The admin "Generate New Digest" path defaulted to an `audience: "active"` cohort that uses an INNER JOIN on `memberships`, silently dropping ~1,000 prod users who signed up via the email-footer form (no membership row). Flipped both the controller default and the `DigestGenerationService#generate!` kwarg to `"all"`, which uses the existing LEFT JOIN branch (`memberships.id IS NULL OR memberships.status != 'rejected'`). The legacy `"active"` branch is preserved so regenerating an old `digest_run` keeps its original cohort. `EmailRunRecipientResolver` paths (Save the Date / Waitlist Invite / You Should Meet / generic Members+Non-Members blast) already handled no-membership users correctly via LEFT JOIN — no change needed there. Unsubscribe semantics unchanged: `email_frequency: "off"` is still excluded.
+- **Modal subscriber count now matches what gets sent.** `Admin::EmailRunsController#compute_subscriber_counts` was using INNER JOIN, so the "~N weekly subscribers" preview undercounted by the same ~1,000 footer-only users that the (now-fixed) generation path was dropping. Switched to LEFT JOIN so the modal preview equals the actual cohort. Description copy rewritten from "Active members with this digest frequency" to "Members + email-footer signups with this digest frequency. Excludes rejected, bounced, and unsubscribed."
+
 ## [1.33.4.0] - 2026-05-02
 
 ### Added

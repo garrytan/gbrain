@@ -112,8 +112,12 @@ class Admin::EmailRunsController < Admin::BaseController
   end
 
   def compute_subscriber_counts
+    # Match DigestGenerationService#eligible_users("all"): include users with
+    # no membership row (email-footer signups, legacy subscribers) alongside
+    # those with non-rejected memberships.
     base = User.real.not_blocked.where.not(email_address: [nil, ""])
-      .joins(:membership).where.not(memberships: { status: "rejected" })
+      .left_joins(:membership)
+      .where("memberships.id IS NULL OR memberships.status != ?", "rejected")
     {
       daily: base.where(email_frequency: "daily").distinct.count,
       # TODO: revert to weekly-only when we relaunch daily digests
