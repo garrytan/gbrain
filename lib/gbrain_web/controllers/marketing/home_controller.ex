@@ -20,10 +20,15 @@ defmodule GBrainWeb.Marketing.HomeController do
                     full marketing detail is hidden.
                     Signed-in unapproved: redirect to `/waitlist/status`.
                     Signed-in approved (or admin): redirect to `/workspace`.
-    * `GET /home` — same as `/` for the signed-in cases. Anonymous
-                    visitors get redirected to `/` (we don't want
-                    `/home` to be a back-door past the waitlist
-                    landing).
+    * `GET /home` — anonymous: redirect to `/` (no back-door past
+                    the bare waitlist landing).
+                    Signed-in unapproved: redirect to `/waitlist/status`.
+                    Signed-in approved (or admin): render the
+                    marketing landing — `/home` is the "show me
+                    marketing intentionally" path; approved users
+                    have already cleared the gate, so the
+                    information-hiding rationale doesn't apply to
+                    them.
   """
 
   use GBrainWeb, :controller
@@ -57,14 +62,16 @@ defmodule GBrainWeb.Marketing.HomeController do
 
     cond do
       (Target.gate?(:waitlist) and user) && passes_waitlist?(user) ->
-        redirect(conn, to: "/workspace")
+        # Approved users have cleared the gate — `/home` is their
+        # explicit "show me marketing" path, not a workspace shortcut.
+        render_landing(conn)
 
       Target.gate?(:waitlist) and user ->
         redirect(conn, to: "/waitlist/status")
 
       Target.gate?(:waitlist) ->
-        # When the gate is up, /home is not a back-door past the bare
-        # waitlist landing. Normalize to /.
+        # Anonymous + gate up: don't let /home leak the full
+        # marketing past the bare waitlist landing.
         redirect(conn, to: "/")
 
       user ->

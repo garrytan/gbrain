@@ -72,4 +72,36 @@ defmodule GBrainWeb.Marketing.HomeControllerChameleonTest do
       refute body =~ "Sign in with Google to join"
     end
   end
+
+  describe "GET /home with the waitlist gate active" do
+    test "anonymous visitor is bounced to / (no back-door past the bare landing)",
+         %{conn: conn} do
+      activate_waitlist()
+      conn = get(conn, "/home")
+      assert redirected_to(conn) == "/"
+    end
+
+    test "signed-in unapproved user is bounced to /waitlist/status", %{conn: conn} do
+      activate_waitlist()
+      user = user_fixture()
+      {:ok, _} = Waitlist.create_entry(user, source: :post_signin)
+
+      conn = conn |> signed_in(user) |> get("/home")
+      assert redirected_to(conn) == "/waitlist/status"
+    end
+
+    test "signed-in approved user sees the full marketing landing (NOT redirected to /workspace)",
+         %{conn: conn} do
+      activate_waitlist()
+      user = user_fixture()
+      admin = user_fixture()
+      {:ok, entry} = Waitlist.create_entry(user, source: :post_signin)
+      {:ok, _} = Waitlist.approve(entry, by: admin)
+
+      response = conn |> signed_in(user) |> get("/home")
+      body = html_response(response, 200)
+      assert body =~ "Three things"
+      refute body =~ "Sign in with Google to join"
+    end
+  end
 end
