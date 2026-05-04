@@ -115,13 +115,25 @@ defmodule GBrain.Target.Manifest do
     do: from_file(Atom.to_string(target), opts)
 
   defp from_file(target, opts) when is_binary(target) do
-    base = Keyword.get(opts, :base_dir, "targets")
+    base = Keyword.get(opts, :base_dir) || default_base_dir()
     path = Path.join([base, target, "manifest.exs"])
 
     if File.exists?(path) do
       parse_file!(path)
     else
       %{}
+    end
+  end
+
+  # Mirror `GBrain.Credentials.root/0`: in a release the BEAM's CWD
+  # is `/app/bin` (where bin/server runs from), not the release root,
+  # so a bare relative "targets" misses the manifest entirely. Elixir
+  # releases set RELEASE_ROOT to the actual root (`/app`); fall back
+  # to cwd in dev/test where it isn't set.
+  defp default_base_dir do
+    case System.get_env("RELEASE_ROOT") do
+      nil -> "targets"
+      root -> Path.join(root, "targets")
     end
   end
 
