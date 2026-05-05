@@ -239,11 +239,10 @@ target — staging, production, future canaries — three rules apply.
 
 ### 0. Per-target credentials live in two places.
 
-- **`.env` at the repo root** (gitignored) holds your **personal** Fly
-  deploy tokens, namespaced as `<UPPER_TARGET>_FLY_ACCESS_TOKEN`:
+- **`.env` at the repo root** (gitignored) holds the per-developer
+  Fly tokens, namespaced as `<UPPER_TARGET>_FLY_ACCESS_TOKEN`:
   `STAGING_FLY_ACCESS_TOKEN`, `PRODUCTION_FLY_ACCESS_TOKEN`. Each
-  developer mints their own (Fly tokens are per-user). See
-  `.env.example` for the template.
+  developer mints their own. See `.env.example` for the template.
 
 - **`targets/<target>/public.env`** (committed) holds **shared,
   non-secret** per-target config — currently just `FLY_ORG`
@@ -257,14 +256,30 @@ execs whatever you pass:
 ./gb staging                            # subshell with env loaded (yellow prompt)
 ./gb production fly deploy              # one-shot, --config auto-injected
 ./gb production mix gbrain.brain.ssh BRAIN=42
-./gb setup staging                      # one-time per dev: generates a Fly deploy
-                                        # token via flyctl and writes to .env
+./gb setup staging                      # one-time per dev: mints a Fly token,
+                                        # writes to .env
 ```
+
+The `--config targets/<target>/fly.toml` injection is automatic for
+**app-scoped** flyctl subcommands (`deploy`, `status`, `logs`, `ssh`,
+`secrets`, `scale`, `machine`, …). **Org-scoped** subcommands (`apps
+create`, `mpg`, `tokens`, `orgs`, `wireguard`, …) reject `--config`
+and the dispatcher correctly skips it for them. Add new org-scoped
+subcommands to the carve-out in `gb` if flyctl introduces them.
+
+`./gb setup` mints an org-scoped token by default — that token is
+sufficient for everything operators need (deploys, app/db creation,
+secrets management). It cannot mint *more* tokens (Fly's
+`createLimitedAccessToken` is restricted), but no operator workflow
+needs to.
 
 `mix targets.*` and `mix gbrain.*` tasks invoked **directly** (without
 `./gb`) also work — `GBrain.Targets.CLI.ensure_fly_token!/0` reads
 the namespaced var from `.env` based on the target arg the task
-already takes. Both invocation paths converge.
+already takes. The target-specific token always wins over an
+inherited bare `FLY_ACCESS_TOKEN` from the parent shell, so a
+`./gb staging` session left open won't cross-contaminate a
+subsequent `./gb production` invocation.
 
 With direnv installed (`brew install direnv` + `direnv allow .` once),
 the `./` prefix vanishes — `gb staging deploy` works from anywhere in

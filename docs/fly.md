@@ -9,17 +9,24 @@ runtime app lives in [runbooks/target-setup.md](runbooks/target-setup.md).
 
 ## Organization & access
 
-- **Org:** one Fly organization, attached to the Overton billing account.
+- **Orgs:** one Fly organization per target. `gbrain` (staging) and
+  `gbrain-production` (production). Two orgs because Fly billing
+  attaches to the org — keeping prod separate means a per-machine
+  cost spike on staging can't show up on the production invoice, and
+  the prod blast radius for an org-scoped token is just prod.
 - **Members:** added with `@overton.xyz` emails only. One identity domain
   for the Fly console, the billing email, and any SSO we layer on later.
   Personal Gmail addresses don't get invited to the org.
-- **CLI:** every engineer runs `flyctl auth login` with their
-  `@overton.xyz` identity. No shared service accounts for day-to-day
-  work. CI gets its own deploy token (see [Secrets](#secrets)).
+- **CLI:** day-to-day operations go through `./gb <target>`, which
+  loads the operator's per-target Fly token from `.env`. Every
+  engineer mints their own once via `./gb setup <target>`. No shared
+  service accounts.
 
-When someone leaves the team, revoke their Fly org membership at the
-same time their Overton Google account is deactivated. One offboarding
-checklist, not two.
+When someone leaves the team, revoke their Fly org memberships (both
+orgs) AND their `<UPPER_TARGET>_FLY_ACCESS_TOKEN` entries (the Fly
+console "Access Tokens" page lists them by `whoami-<target>` name)
+at the same time their Overton Google account is deactivated. One
+offboarding checklist, not three.
 
 ## Apps
 
@@ -27,7 +34,7 @@ Two classes of compute, deployed differently:
 
 | Class | Deploy model | Who owns it |
 |-------|-------------|-------------|
-| **Mothership** (this repo) | One Fly app per env: `gbrain-staging`, `gbrain-prod`. Deployed via `fly deploy`. | Us. |
+| **Mothership** (this repo) | One Fly app per target: `gbrain-staging` (in the `gbrain` org), `gbrain-production` (in the `gbrain-production` org). Deployed via `./gb <target> fly deploy`. | Us. |
 | **Brain runtime apps** (gbrain + OpenClaw container) | One Fly app per brain, provisioned on demand by the mothership via the Fly Machines API. App name = `gbrain-tenant-<target>-<brain.id>`; each app holds one machine + one volume on its own custom 6PN, so kernel-level eBPF blocks tenant ↔ tenant traffic. | The mothership manages them; engineers rarely touch one by hand. |
 
 The control plane's `GBrain.Infra.MachineAdapter` is the one entry point
@@ -62,7 +69,7 @@ replicas before it was worth doing, which we don't have yet.
 
 - **Provider:** Fly Managed Postgres (not the legacy self-hosted
   `fly pg create` clusters, which are on a deprecation path).
-- **One cluster per env:** `gbrain-staging-pg`, `gbrain-prod-pg`.
+- **One cluster per target:** `gbrain-staging-pg`, `gbrain-production-pg`.
 - **Region:** ORD for both.
 - **What it holds:** control-plane data only — users, orgs, brains
   metadata, subscriptions, Oban jobs. **Not** the brain runtime
@@ -158,12 +165,19 @@ enough confidence that an unattended deploy isn't a foot-gun.
 
 ```bash
 # Staging — always first.
-flyctl deploy --config targets/staging/fly.toml
+./gb staging fly deploy
 # Verify. Click around. Check Oban. Smoke the main flows.
 
-# Production. (When prod exists. Today it does not.)
-# flyctl deploy --config targets/production/fly.toml
+# Production.
+./gb production fly deploy
 ```
+
+`./gb` is the per-target dispatcher (script at the repo root). It
+loads the operator's namespaced Fly token from `.env`, auto-injects
+`--config targets/<target>/fly.toml`, and execs flyctl. There is
+intentionally no `mix targets.deploy` — flyctl is the canonical
+deploy CLI and we don't wrap it. See [README → Deploying](../README.md#deploying)
+for the dispatcher's full surface and `./gb setup` first-time auth.
 
 Rules:
 
@@ -171,8 +185,8 @@ Rules:
   The hotfix is also a deploy; staging is where we prove it doesn't
   make things worse.
 - **One human runs the deploy command.** Not CI, not a webhook. The
-  person running `flyctl deploy` is on the hook for watching it boot
-  and rolling back if it doesn't.
+  person running `./gb <target> fly deploy` is on the hook for watching
+  it boot and rolling back if it doesn't.
 - **Migrations run as a release step.** `[deploy] release_command =
   "/app/bin/migrate"` in `fly.toml` runs `Elixir.GBrain.Release.migrate`
   before the new image serves traffic — same flow regardless of who
@@ -187,7 +201,7 @@ Rules:
 Add control-plane instances (same size, more of them):
 
 ```bash
-fly scale count 3 --app gbrain-prod
+./gb production fly scale count 3
 ```
 
 **Don't scale VM size between staging and prod.** `fly scale vm
@@ -216,14 +230,13 @@ brain packaging). Control-plane cost is company overhead.
 
 ## What's not decided yet
 
-- **Exact Fly org name.** Picked and set before first deploy.
-- **Billing admin.** One named `@overton.xyz` account, not a
+- **Billing admin.** One named `@overton.xyz` account per org, not a
   rotating ownership.
 - **When DFW activates.** Today ORD is where everything runs. DFW
   comes online when (a) ORD capacity tightens, (b) we want a regional
   failover test, or (c) we have a customer with a latency reason to
   live there. Not before.
-- **Deploy-from-CI token scope.** CI will need a Fly deploy token; the
+- **Deploy-from-CI token scope.** CI will need its own Fly token; the
   scope ("deploy this app, create machines for this other app") is an
   open question until we wire it up.
 

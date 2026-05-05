@@ -90,24 +90,67 @@ anthropic_api_key: sk-ant-...
 Save & quit; the file is re-encrypted in place. Commit
 `targets/<target>/credentials.yml.enc`.
 
-## 2. Create the mothership Fly app + Postgres
+## 2. Write `targets/<target>/fly.toml`
 
-```bash
-fly apps create gbrain-<target> --org <your-org>
+This goes before app creation because `./gb <target> ...` refuses to
+run without a `fly.toml` (it auto-injects `--config targets/<target>/fly.toml`
+for app-scoped flyctl subcommands and bails fast if the file is
+missing). Creating the Fly app *before* the toml means falling back
+to raw `flyctl` for one command and then switching tools — easier to
+just write the toml first.
+
+Copy `targets/staging/fly.toml` and swap the `app =` and
+`PHX_HOST =` lines. Don't change `[[vm]]` size between targets —
+see [docs/fly.md → Instance sizing](../fly.md).
+
+```toml
+app = "gbrain-<target>"
+primary_region = "ord"
+kill_signal = "SIGTERM"
+kill_timeout = "5s"
+
+[build]
+
+[deploy]
+  release_command = "/app/bin/migrate"
+
+[env]
+  PHX_HOST = "gbrain-<target>.fly.dev"      # swap for the prod hostname later
+  PORT = "8080"
+  PHX_SERVER = "true"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "1gb"
 ```
 
-Provision Managed Postgres in the same region:
+Commit it.
+
+## 3. Create the mothership Fly app + Postgres
 
 ```bash
-fly mpg create --name gbrain-<target>-pg --region ord --org <your-org>
-fly mpg attach gbrain-<target>-pg --app gbrain-<target>
+./gb <target> fly apps create gbrain-<target> --org <fly-org-slug>
+./gb <target> fly mpg create --name gbrain-<target>-pg --region ord --org <fly-org-slug>
+./gb <target> fly mpg attach <cluster-id-from-create-output> --app gbrain-<target>
 ```
 
-`fly mpg attach` writes `DATABASE_URL` to the app's secrets directly.
-Save the value into `targets/<target>/secrets.env` too (next step) so
-there's one source of truth.
+`./gb` auto-skips `--config` injection for org-scoped flyctl
+subcommands like `apps`, `mpg`, `tokens` (they'd reject the flag).
 
-## 3. Create runtime image registry apps + publish
+`fly mpg attach` writes `DATABASE_URL` to the app's secrets directly
+AND prints it to stdout. Save the printed value into
+`targets/<target>/secrets.env` (next step) so re-running `mix
+targets.fly_secrets` stays idempotent.
+
+## 4. Create runtime image registry apps + publish
 
 The mothership boots tenants from per-runtime images at
 `registry.fly.io/gbrain-runtime-<id>` — the registry path is target-
@@ -144,21 +187,29 @@ Bump on every release: tag with the commit sha, push, update the
 `docker.image:` field in any plan that should boot the new image,
 deploy.
 
-## 4. Mint an org-scoped Fly API token
+## 5. The mothership's Fly API token
 
 The mothership needs a token that can **create** new apps inside the
-org (a per-app deploy token can't do that). The five-layer safety in
-`GBrain.Infra.Adapters.Fly.Safety` is what stops the control plane
-from getting destroyed by an over-privileged token — see
-[`docs/plans/fly-adapter.md`](../plans/fly-adapter.md).
+org (so it can provision per-brain tenant Fly apps). The token
+`./gb setup <target>` already minted for you in `.env` works for
+this — it's scoped to the target's org with full `rwcdC` (read /
+write / create / delete / control) mask, which covers app + Postgres
++ secrets management. The same value goes in `targets/<target>/secrets.env`
+as `FLY_API_TOKEN` (next step).
 
-```bash
-fly tokens create org <your-org> --expiry 0h
-```
+The five-layer safety in `GBrain.Infra.Adapters.Fly.Safety` is what
+stops the control plane from getting destroyed by an over-privileged
+token — see [`docs/plans/fly-adapter.md`](../plans/fly-adapter.md).
+That's why we're comfortable using the same broadly-scoped token
+operator-side and runtime-side.
 
-Copy the token into 1Password and into `secrets.env` (next step).
+If you want a separate token for the mothership (rotation hygiene,
+or an audit trail that distinguishes mothership traffic from
+operator traffic), mint one in the Fly UI under the org's "Access
+Tokens" page — `flyctl tokens create org` requires a higher-
+privilege account than the existing token can mint from.
 
-## 5. Fill in `secrets.env` and push it to Fly
+## 6. Fill in `secrets.env` and push it to Fly
 
 Copy the template:
 
@@ -171,10 +222,10 @@ GitHub):
 
 | Key | Where it comes from |
 |---|---|
-| `FLY_API_TOKEN` | step 4 (1Password) |
-| `FLY_ORG` | the org slug |
+| `FLY_API_TOKEN` | paste the namespaced token from root `.env` verbatim (with the `FlyV1 ` prefix; flyctl + the mothership both expect it) |
+| `FLY_ORG` | the Fly org slug |
 | `SECRET_KEY_BASE` | `mix phx.gen.secret` once, then 1Password |
-| `DATABASE_URL` | step 2 (`fly mpg attach` output) |
+| `DATABASE_URL` | step 3 (`fly mpg attach` output) |
 
 Note: the runtime image isn't here. Image identity lives in plan
 frontmatter (`priv/plans/<id>/plan.md` → `docker.image:`) where
@@ -197,45 +248,10 @@ Idempotent — Fly upserts each key. Re-run any time the file changes.
 Refuses to run while `secrets.env` still has `REPLACE_ME`
 placeholders.
 
-## 6. Write `targets/<target>/fly.toml`
-
-Copy `targets/staging/fly.toml` and swap the `app =` and
-`PHX_HOST = ` lines. Don't change `[[vm]]` size between targets —
-see [docs/fly.md → Instance sizing](../fly.md).
-
-```toml
-app = "gbrain-<target>"
-primary_region = "ord"
-kill_signal = "SIGTERM"
-kill_timeout = "5s"
-
-[deploy]
-  release_command = "/app/bin/migrate"
-
-[env]
-  PHX_HOST = "gbrain-<target>.fly.dev"
-  PORT = "8080"
-  PHX_SERVER = "true"
-
-[http_service]
-  internal_port = 8080
-  force_https = true
-  auto_stop_machines = "stop"
-  auto_start_machines = true
-  min_machines_running = 0
-  processes = ["app"]
-
-[[vm]]
-  size = "shared-cpu-2x"
-  memory = "1gb"
-```
-
-Commit it.
-
 ## 7. Deploy
 
 ```bash
-flyctl deploy --config targets/<target>/fly.toml
+./gb <target> fly deploy
 ```
 
 > **Migrating an existing target from the old single-tenants-app
@@ -257,8 +273,7 @@ will be created on demand; they have no public route.
 
 ## 8. Smoke test brain provisioning
 
-In the mothership console (`fly ssh console -a gbrain-<target> -C
-'/app/bin/gbrain remote'`):
+In the mothership console (`./gb <target> fly ssh console -C '/app/bin/gbrain remote'`):
 
 ```elixir
 {:ok, org} = GBrain.Orgs.create(%{"name" => "Smoke", "slug" => "smoke"})
@@ -345,7 +360,7 @@ fine for staging while you iterate; pin a SHA before you want
 prod-grade reproducibility). Commit + deploy:
 
 ```bash
-flyctl deploy --config targets/<target>/fly.toml
+./gb <target> fly deploy
 ```
 
 Existing tenant brains keep their old image until you call
@@ -362,7 +377,7 @@ mix targets.edit <target>            # paste plaintext back
 mix targets.fly_secrets <target>     # ships the new GBRAIN_TARGET_KEY
 git add targets/<target>/credentials.yml.enc
 git commit -m "chore(<target>): rotate credentials key"
-flyctl deploy --config targets/<target>/fly.toml
+./gb <target> fly deploy
 ```
 
 ### Rotate the Fly API token

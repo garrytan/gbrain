@@ -124,6 +124,46 @@ via a `:steps` callback in `mix.exs`. The same image SHA can deploy
 to either target — `GBRAIN_TARGET` is what selects which file to
 decrypt.
 
+## Deploying
+
+Two deploy targets — `staging` (`https://gbrain-staging.fly.dev`) and
+`production` (`https://gbrain.io`). Both build the same release image;
+`GBRAIN_TARGET` selects which credentials file gets unlocked at boot.
+
+The canonical command:
+
+```bash
+./gb staging fly deploy        # always rehearse here first
+./gb production fly deploy     # only after staging is happy
+```
+
+`./gb <target>` is a per-target dispatcher (script at the repo root)
+that loads the operator's namespaced Fly token from `.env`, auto-
+injects `--config targets/<target>/fly.toml`, and execs flyctl. It
+drops the boilerplate of `--app gbrain-<target>` / `--config
+targets/<target>/fly.toml` on every command. Subshell mode (`./gb
+<target>` with no further args) opens a coloured prompt with the env
+loaded for repeated invocations.
+
+First-time setup per developer:
+
+```bash
+cp .env.example .env           # if you haven't already
+./gb setup staging             # mints a per-user Fly token, writes to .env
+./gb setup production
+```
+
+Standing up a brand new target end-to-end (encrypted credentials,
+Postgres, Fly app, secrets, deploy) is documented in
+[docs/runbooks/target-setup.md](docs/runbooks/target-setup.md). Day-to-
+day deploys, scaling, and the sizing rule live in
+[docs/fly.md](docs/fly.md).
+
+There is intentionally no `mix targets.deploy` — flyctl is the
+canonical deploy CLI; we don't wrap it. Mix tasks exist only for
+genuine Elixir work (`mix gbrain.brain.ssh`, `mix gbrain.brain.tail`,
+`mix gbrain.runtime.publish`, …).
+
 ## Guardrails
 
 This project ships with a deliberate stack of CI guardrails — compile-time
