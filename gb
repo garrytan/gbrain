@@ -43,7 +43,7 @@ list_targets() {
       token_status="missing — run: ./gb setup $target"
     fi
 
-    printf '  %-12s  org=%-22s  token=%s\n' "$target" "${org:-?}" "$token_status"
+    printf '  ./gb %-10s [cmd...]   org=%-22s  token=%s\n' "$target" "${org:-?}" "$token_status"
   done
 }
 
