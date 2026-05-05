@@ -37,6 +37,26 @@ Required secrets:
 - `DATABASE_URL` - Auto-set by `fly postgres attach`
 - `CLOUDFRONT_HOST` - Optional, e.g. `d1234abcd.cloudfront.net`
 
+### Secret rotation (`secret_key_base`)
+
+To rotate `secret_key_base` without invalidating outstanding magic links,
+unsubscribe tokens, RSVP/waitlist tokens, draft_review tokens, signed
+GlobalIDs, ActiveStorage signed URLs, etc.:
+
+1. Add the current `secret_key_base` to the vault under `previous_secret_key_base`.
+2. Rotate `secret_key_base` to a new value in the same vault.
+3. Deploy. `config/initializers/message_verifier_rotation.rb` will accept
+   tokens signed under either key.
+4. **Remove `previous_secret_key_base` after the rotation window closes**
+   (default: 2 weeks). Open vault, delete the key, redeploy.
+
+Cookies/sessions are NOT rotated by this hook — all logged-in users will be
+forced to re-login at deploy time. This is intentional for security on
+rotation events.
+
+Last rotation: 2026-05-05 (PR #971). Remove `previous_secret_key_base` from
+prod + staging vaults after **2026-05-19**.
+
 ## Staging Environment
 
 > **Full setup guide:** See [docs/ENVIRONMENT_SETUP.md](docs/ENVIRONMENT_SETUP.md) — one-time setup, troubleshooting, recreating Postgres, OAuth, DNS, external services.

@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.33.5.1] - 2026-05-05
+
+### Changed
+- **Rotated `secret_key_base` on prod and staging, and split the staging vault from the prod vault.** Each environment now has its own `RAILS_MASTER_KEY` / encrypted credentials file. Cookies and sessions are intentionally NOT preserved across this rotation — all logged-in users will be force-logged-out on deploy (this is the correct posture for a security-driven key rotation).
+
+### Added
+- **Magic-link / unsubscribe / signed-URL rotation window.** New `config/initializers/message_verifier_rotation.rb` reads `previous_secret_key_base` from credentials and registers it as a verifier rotation, so any token signed under the old key (magic links, unsubscribe tokens, RSVP/waitlist tokens, draft_review tokens, signed GlobalIDs, ActiveStorage signed URLs) continues to verify during the rotation window. Removal deadline tracked in `MAINTENANCE.md` (default: 2 weeks from rotation; current target **2026-05-19**).
+- **`MessageVerifierRotationTest`** end-to-end test that signs a token under an "old" `secret_key_base`, applies the rotation, and asserts the token verifies under the new key — and that an unrelated key correctly fails.
+- **`MAINTENANCE.md` → "Secret rotation (`secret_key_base`)"** runbook section: 4-step rotation procedure, removal deadline, and explicit note that cookies/sessions are not rotated.
+
 ## [1.33.5.0] - 2026-05-04
 
 ### Fixed
