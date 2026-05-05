@@ -81,6 +81,28 @@ defmodule GBrain.AccountsTest do
       assert user1.id == user2.id
       assert length(Accounts.list_oauth_identities(user1.id, :google)) == 2
     end
+
+    # Regression: Sentry caught a Postgrex 22001 on production OAuth
+    # because Google profile picture URLs routinely exceed varchar(255)
+    # (sizing tokens + opaque cache keys). Names can too, less often.
+    # Migration WidenUserNameAndPicture moves both columns to :text;
+    # this guards the bound at the application boundary.
+    test "accepts profile name + picture longer than 255 chars" do
+      long_picture =
+        "https://lh3.googleusercontent.com/a-/" <>
+          String.duplicate("ABCDefghIJKLmnop", 18) <> "=s96-c-rg-br100"
+
+      long_name = String.duplicate("Æ", 260)
+
+      assert byte_size(long_picture) > 255
+      assert byte_size(long_name) > 255
+
+      profile = %{@profile | name: long_name, picture: long_picture}
+
+      assert {:ok, user} = Accounts.sign_in_with_oauth(:google, profile, @tokens)
+      assert user.name == long_name
+      assert user.picture == long_picture
+    end
   end
 
   describe "link_oauth_identity/4" do
