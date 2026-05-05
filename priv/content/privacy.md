@@ -1,16 +1,16 @@
 ---
 title: Privacy
-subtitle: What we collect, where it lives, what we do with it. Plain language, ordered the way procurement teams ask.
+subtitle: What we collect, where it lives, what we do with it.
 updated_at: 2026-05-05
 ---
 
 # The short version
 
-GBrain.io is operated by **Overton, Inc.** When your team uses the service, the data flowing in lives on **isolated compute that runs only your organization's brains**. Not a shared database, not a machine with other customers on it. That compute belongs to your workspace until you delete it.
+GBrain.io is operated by **The Overton Window Company, Inc.** When your team uses the service, the data flowing in lives on **isolated compute that runs only your organization's brains**. Not a shared database, not a machine with other customers on it. That compute belongs to your workspace until you delete it.
 
 We don't read your team's content for product purposes. We don't train AI on it. We don't store it in our own databases. The AI model your brains call (Anthropic's Claude by default) sees prompts on a per-request basis under Anthropic's published policy; we don't add a pipeline that retains your content elsewhere.
 
-We're a small company. Like every hosted service, we have access to the infrastructure we operate. The full picture is below.
+Like every hosted service, we have operator-level access to the infrastructure we run. Section 9 ("Security") covers what that means in practice and where the limits are.
 
 ---
 
@@ -102,10 +102,10 @@ If you're an individual and you can't reach the workspace admin, write to [priva
 
 ## 9. Security
 
-The architectural details (tenant isolation, encryption, access controls, vulnerability handling, incident response) live in [Security](/trust/security). Two important honest disclosures:
+The architectural details (tenant isolation, encryption, access controls, vulnerability handling, incident response) live in [Security](/trust/security). Two disclosures upfront so a procurement reviewer doesn't have to dig:
 
-- We are **not** end-to-end encrypted. Anyone who tells you a hosted product is end-to-end encrypted while also summarizing your team's content for them is misleading you.
-- We do **not** have SOC 2, ISO 27001, or similar third-party certifications today. We describe our actual practices in the Security page; we'll add certifications when we've earned them.
+- We are **not** end-to-end encrypted. The agent inside each brain reads your team's content in cleartext to summarize it; that's intrinsic to the product. Anyone offering "end-to-end encrypted" hosted summarization is misleading you.
+- We do **not** have SOC 2, ISO 27001, or similar third-party certifications today. The Security page describes the practices we have in place; certifications follow when customers require them.
 
 ## 10. Breach notification
 

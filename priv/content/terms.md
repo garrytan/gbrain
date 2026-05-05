@@ -1,12 +1,12 @@
 ---
 title: Terms of service
-subtitle: The agreement that governs your use of GBrain.io. Plain language. Honest about where we are.
+subtitle: The agreement that governs your use of GBrain.io.
 updated_at: 2026-05-05
 ---
 
-These terms govern access to **GBrain.io**, operated by **Overton, Inc.** ("we," "us," "Overton"). They apply to anyone who creates an account or uses the service ("you," "Customer," "your organization").
+These terms govern access to **GBrain.io**, operated by **The Overton Window Company, Inc.** ("we," "us," "Overton"). They apply to anyone who creates an account or uses the service ("you," "Customer," "your organization").
 
-We're an early-stage company. The terms below reflect that. They're written to be readable, not to lock anyone into commitments we can't keep at our current size. Customers with procurement teams that need a signed MSA, a DPA, or specific contractual language can reach us at [legal@overton.xyz](mailto:legal@overton.xyz); we're happy to negotiate.
+Customers who need a signed MSA, a DPA, or other contractual language can reach us at [legal@overton.xyz](mailto:legal@overton.xyz).
 
 ## 1. The service
 
@@ -56,13 +56,13 @@ If your workspace owes us money and you stop paying, we may eventually delete th
 
 ## 6. Service availability
 
-The service is operational today, but we don't currently commit to a contractual uptime SLA. We will commit to one when we've earned the right to (more historical uptime data, on-call rotation, and incident-response posture documented in [Security](/trust/security)). In the interim:
+The service does not include a contractual uptime SLA today. Until one is in place:
 
 - We notify customers of unplanned downtime by email when it exceeds a few minutes.
 - We do best-effort restoration. We do not credit accounts for downtime today.
-- We are honest about incidents in writing rather than spinning them.
+- We publish a written post-mortem after any incident that affects customer data or causes downtime longer than 30 minutes.
 
-If your use case requires a contractual SLA before we offer one publicly, get in touch and we'll discuss.
+If your use case requires a contractual SLA, contact [legal@overton.xyz](mailto:legal@overton.xyz).
 
 ## 7. Confidentiality
 

@@ -1,6 +1,6 @@
 ---
 title: Security
-subtitle: How we built it, how we operate it, what we don't yet do. Honest, ordered the way enterprise security teams ask.
+subtitle: How GBrain.io is built, how it's operated, and what isn't in place yet.
 updated_at: 2026-05-05
 ---
 
@@ -8,7 +8,7 @@ updated_at: 2026-05-05
 
 GBrain.io's architecture puts each customer's data on **dedicated, single-tenant compute**: one Fly Machine and one Fly Volume per brain, on its own private network. There is no shared application database where customer data lives. The control plane (workspace, billing, membership) runs in a separate environment from any brain.
 
-We're a small company. The honest version of every claim below includes "for a company at our stage." We don't have SOC 2 or ISO 27001 today. We describe what we actually do, then we describe what we're working toward.
+We do not hold SOC 2, ISO 27001, or comparable third-party certifications. The sections below describe what is in place today.
 
 ---
 
@@ -71,7 +71,7 @@ Every authorization check happens server-side. The web UI hides things you can't
 - **Code review:** Changes that touch authentication, billing, or the safety layers around tenant provisioning get a second pair of eyes before merging.
 - **Backups:** Volume snapshots daily (Fly), Postgres point-in-time recovery (Fly Managed Postgres). Off-platform backup export is on the roadmap; until it ships, leaving Fly entirely would lose pre-migration backup history.
 
-We don't have a 24/7 on-call rotation today (there's one engineer). We monitor the production deploy after every push, and we're paged on hard outages. The on-call rotation grows with the team.
+There is no 24/7 on-call rotation today. Production deploys are watched on push, and engineering is paged on hard outages.
 
 ## 7. Logging and monitoring
 
@@ -118,13 +118,13 @@ We have not had an incident affecting customer data to date. When we have one, w
 
 | Framework | Status |
 |---|---|
-| SOC 2 | Not certified. Tracking a Type 1 in 2027. |
+| SOC 2 | Not certified. |
 | ISO 27001 | Not certified. |
 | HIPAA | Not BAA-eligible today. Don't put PHI in the service. |
 | GDPR | Operates as a processor for customer personal data. SCC-based DPA available on request. |
 | CCPA | Operates as a service provider for customer personal data. |
 
-We will earn certifications when (a) we have customers who require them and (b) the cost of getting them is justified by closing those deals. Until then, we publish what we actually do, in this page, and we welcome you to ask hard questions about it.
+For customers who require an attestation we don't yet hold, contact [security@overton.xyz](mailto:security@overton.xyz).
 
 ## 11. Bring your own AI key
 
