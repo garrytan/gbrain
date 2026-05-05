@@ -25,16 +25,52 @@
 
 set -euo pipefail
 
+list_targets() {
+  for dir in targets/*/; do
+    [ -d "$dir" ] || continue
+    target="$(basename "$dir")"
+    upper="$(echo "$target" | tr '[:lower:]' '[:upper:]')"
+    var="${upper}_FLY_ACCESS_TOKEN"
+
+    org=""
+    if [ -f "$dir/public.env" ]; then
+      org="$(grep -E '^FLY_ORG=' "$dir/public.env" | cut -d= -f2- | tr -d '\r')"
+    fi
+
+    if [ -f .env ] && grep -qE "^${var}=.+$" .env; then
+      token_status="ok"
+    else
+      token_status="missing — run: ./gb setup $target"
+    fi
+
+    printf '  %-12s  org=%-22s  token=%s\n' "$target" "${org:-?}" "$token_status"
+  done
+}
+
 usage() {
-  cat <<EOF >&2
+  cat >&2 <<EOF
 usage: ./gb <target> [cmd...]
        ./gb <target>                  # subshell with env loaded
        ./gb setup <target>            # generate Fly token, write to .env
 
-Available targets: $(ls targets 2>/dev/null | tr '\n' ' ')
+Targets:
+$(list_targets)
 EOF
   exit 2
 }
+
+# ── no-args: print status and exit cleanly ───────────────────────────
+if [ $# -eq 0 ]; then
+  cat <<EOF
+usage: ./gb <target> [cmd...]
+       ./gb <target>                  # subshell with env loaded
+       ./gb setup <target>            # generate Fly token, write to .env
+
+Targets:
+$(list_targets)
+EOF
+  exit 0
+fi
 
 # ── setup mode ───────────────────────────────────────────────────────
 if [ "${1:-}" = "setup" ]; then
