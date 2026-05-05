@@ -2,12 +2,14 @@
   "name": "gbrain-brand",
   "version": "0.0.0",
   "private": true,
-  "description": "Wordmark generator. Run via `mix gbrain.brand.wordmark`.",
+  "description": "Brand asset generators. Run via `mix gbrain.brand.*`.",
   "type": "module",
   "scripts": {
-    "wordmark": "bun wordmark.mjs"
+    "wordmark": "bun wordmark.mjs",
+    "social": "bun social.mjs"
   },
   "dependencies": {
+    "culori": "^4.0.1",
     "fontkit": "^2.0.4"
   }
 }

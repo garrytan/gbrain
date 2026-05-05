@@ -4,10 +4,11 @@ The wordmark and font-face block under `priv/static/branding/` and
 `priv/static/fonts/` are committed artifacts. This folder is the
 *regenerator*, not the runtime.
 
-Two entrypoints, both Mix tasks (don't invoke the JS directly):
+Three entrypoints, all Mix tasks (don't invoke the JS directly):
 
 ```
 mix gbrain.brand.wordmark   # SVG paths + PNG raster from Fraunces VF
+mix gbrain.brand.social     # 1000×1000 PNG squares of the g mark on each brand surface
 mix gbrain.brand.fonts      # WOFF2s + @font-face block from Google Fonts
 ```
 
@@ -16,13 +17,14 @@ mix gbrain.brand.fonts      # WOFF2s + @font-face block from Google Fonts
 ```
 priv/brand/
 ├── README.md         this file
-├── package.json      bun deps for wordmark.mjs (fontkit)
+├── package.json      bun deps (fontkit, culori)
 ├── bun.lock          committed for reproducible installs
-├── wordmark.mjs      glyph→path renderer (invoked by the Mix task)
-└── cache/            source TTFs — gitignored, refetched on demand
+├── wordmark.mjs      glyph→path renderer (invoked by the wordmark task)
+├── social.mjs        1000×1000 social-square renderer (invoked by the social task)
+└── cache/            source TTFs + scratch — gitignored
 ```
 
-The Mix tasks live at `lib/mix/tasks/gbrain.brand.{wordmark,fonts}.ex`.
+The Mix tasks live at `lib/mix/tasks/gbrain.brand.{wordmark,social,fonts}.ex`.
 
 ## Why the wordmark needs Node
 
@@ -38,6 +40,10 @@ Requires `bun` and `rsvg-convert` on PATH.
 - **Wordmark**: after editing the typography rules in
   `assets/css/app.css` (the `.display` opsz/SOFT/WONK or letter-spacing)
   so the SVG paths stay in sync with the live site's headings.
+
+- **Social**: after editing the brand-color tokens in
+  `assets/css/app.css` (paper / ink / terracotta / sage), or after
+  regenerating the source g-mark SVG.
 
 - **Fonts**: after adding a font family or subset to the Google Fonts
   request in `gbrain.brand.fonts.ex`.
