@@ -236,8 +236,6 @@ This matters because rollback is the escape hatch when a deploy goes wrong. A mi
 
 When an agent (or a human) reaches across the network to a deployed
 target — staging, production, future canaries — three rules apply.
-They're enforced by the tooling, not policy: bypassing them is an
-extra step, not the default.
 
 ### 0. Per-target credentials live in two places.
 
@@ -272,54 +270,36 @@ With direnv installed (`brew install direnv` + `direnv allow .` once),
 the `./` prefix vanishes — `gb staging deploy` works from anywhere in
 the repo. Without direnv, `./gb` always works.
 
-### 1. Targets are read-only by default. Only `staging` is writable.
-
-Every `mix targets.*` and `mix gbrain.target.*` / `mix gbrain.brain.ssh`
-command that mutates remote state routes through
-`GBrain.Targets.CLI.assert_writable!/2`. The rule:
-
-- `target == "staging"` → always allowed.
-- Any other target (`production`, future `canary`, `eu-prod`, …) →
-  refused unless the caller explicitly opts in via `--allow-write`
-  on the command line, OR `GBRAIN_ALLOW_WRITE=1` in the env.
-
-The override leaves a trace in command history; that's the point.
-You read prod by default; you only write to it when you wrote
-"yes I mean to do that" once.
-
-Agents: assume staging when the goal is to "fix something" or
-"check something." If the only fix lives on production, ask the
-human before passing `--allow-write`. Don't wire the flag into
-your default invocation.
-
-### 2. Use the mix tasks (or `./gb`). They handle Fly auth + WireGuard.
+### 1. Use `./gb` for fly, mix tasks for Elixir work.
 
 Don't reach for raw `flyctl` from a script or a tool without env
 loaded. Two officially-supported paths:
 
-- **mix tasks** (`mix targets.*`, `mix gbrain.target.ssh`,
-  `mix gbrain.brain.ssh`, `mix gbrain.runtime.publish`) wrap
-  flyctl through `GBrain.Targets.CLI.flyctl!/2`, which loads the
+- **`./gb <target> <cmd>`** for anything that's just running flyctl
+  (deploys, status, logs, secrets list). `./gb` loads the per-target
+  env, auto-injects `--config` for `fly`/`flyctl`, and execs your
+  command. Subshell mode (`./gb <target>` with no further args) drops
+  you into a colored prompt for repeated invocations.
+
+- **mix tasks** for genuine Elixir work that happens to touch a
+  target — `mix gbrain.brain.ssh` (looks up the brain's tenant app
+  by id, then SSHes), `mix gbrain.brain.tail` (tails the activity
+  bus), `mix gbrain.runtime.publish` (builds + pushes runtime
+  images), `mix targets.fly_secrets` (reads the encrypted secrets
+  file, then pipes to `fly secrets import`). These wrap flyctl
+  through `GBrain.Targets.CLI.flyctl!/2`, which loads the
   per-target token via `ensure_fly_token!/0` and enables the
-  WireGuard WS fallback (`ensure_fly_tunnel!/0`) so SSH/proxy
-  works on networks that block raw UDP.
+  WireGuard WS fallback so SSH works on networks that block raw UDP.
 
-- **`./gb <target> <cmd>`** for everything else — raw flyctl, ad-hoc
-  shell commands. `./gb` loads the same per-target env, auto-injects
-  `--config` for `fly`/`flyctl` invocations, and execs your command.
-  Subshell mode (`./gb <target>` with no further args) drops you
-  into a colored prompt with env loaded so you can run multiple
-  flyctl commands without retyping the prefix.
-
-Reaching for naked `flyctl` from the shell trips on missing
-`--config` (the per-target fly.toml lives at `targets/<target>/fly.toml`,
-not the repo root) and on "tunnel unavailable" errors. Either route
-above has paid those costs already.
+Don't wrap flyctl as a mix task just to load env — that's `./gb`'s
+job. Reaching for naked `flyctl` from the shell trips on missing
+`--config` and on "tunnel unavailable" errors. Either route above
+has paid those costs already.
 
 When you add a new target-touching mix task, route through `flyctl!/2`
 with `tunnel: true` if it speaks to 6PN.
 
-### 3. Compute layer ≠ agent-protocol layer. Use the contexts.
+### 2. Compute layer ≠ agent-protocol layer. Use the contexts.
 
 A brain is two orthogonal axes (also enforced by `:boundary`, see
 "Architecture boundaries" below):

@@ -20,8 +20,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Ping do
   command. Ctrl-C to stop.
 
   Adapter-agnostic: reads the endpoint via `Brains.endpoint/1`
-  (Docker on dev, Fly flycast on staging/prod). Read-only, so works
-  against any target without the `--allow-write` override.
+  (Docker on dev, Fly flycast on staging/prod).
   """
 
   use Mix.Task

@@ -25,7 +25,7 @@ defmodule Mix.Tasks.Gbrain.Runtime.Publish do
 
   @shortdoc "Build + push runtime image(s) to registry.fly.io"
 
-  @switches [tag: :keep, token: :string, allow_write: :boolean]
+  @switches [tag: :keep, token: :string]
 
   @impl Mix.Task
   def run(args) do
@@ -35,14 +35,6 @@ defmodule Mix.Tasks.Gbrain.Runtime.Publish do
 
     tags = Keyword.get_values(opts, :tag)
     if tags == [], do: Mix.raise("Provide at least one --tag")
-
-    # Plans pin `:latest`, so publishing rolls out to *every* target's
-    # tenant brains — production included. Gate behind the same
-    # production-write override as targets.deploy.
-    GBrain.Targets.CLI.assert_writable!("production",
-      op: "mix gbrain.runtime.publish (registry push reaches production)",
-      allow_write: opts[:allow_write]
-    )
 
     if System.find_executable("docker") == nil do
       Mix.raise("docker is not on PATH — install Docker before publishing")

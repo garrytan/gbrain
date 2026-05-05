@@ -134,5 +134,5 @@ With direnv + `direnv allow .` once: drop the `./` prefix → `gb production`, `
 ## Out of scope (separate plans)
 
 - **`secrets.env` cleanup** — moving runtime secrets into `credentials.yml.enc`, removing `mix targets.fly_secrets`. Worth doing; not bundled here.
-- **`mix targets.deploy` removal** — wraps flyctl in mix (anti-pattern per [feedback memory](.claude memory)). Operators run `./gb <target> fly deploy` instead. Could remove the mix task as a follow-up.
+- **`mix targets.deploy` removed** — wrapped flyctl in mix (anti-pattern per [feedback memory](.claude memory)). Operators run `./gb <target> fly deploy` instead.
 - **CI deploys** — operator's call, deferred indefinitely.

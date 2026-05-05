@@ -302,48 +302,6 @@ defmodule GBrain.Targets.CLI do
     end
   end
 
-  # ── deploy ────────────────────────────────────────────────────────
-
-  @doc """
-  Deploy a target's mothership Fly app via `flyctl deploy`.
-
-  Wraps `flyctl deploy --config targets/<target>/fly.toml`. Output
-  streams to the terminal so you watch the build + rolling restart in
-  real time. Exits non-zero on failure.
-
-  Per docs/fly.md: one human runs the deploy and is on the hook for
-  watching it boot. This task doesn't change that — it's a thin
-  ergonomic wrapper that picks the right `--config` for the target so
-  there's no chance of deploying staging's image into production by
-  pasting the wrong path.
-  """
-  def deploy(target) do
-    fly_toml_path = Path.join(["targets", target, "fly.toml"])
-
-    unless File.exists?(fly_toml_path) do
-      Mix.raise("Missing #{fly_toml_path} — can't deploy target=#{target}.")
-    end
-
-    fly = flyctl_path!()
-    ensure_fly_token!()
-
-    Mix.shell().info("""
-    Deploying target=#{target} via flyctl…
-      config: #{fly_toml_path}
-    """)
-
-    # Mix.shell().cmd streams stdout/stderr live so the user sees the
-    # build + rolling restart as it happens, not in one dump at the end.
-    status = Mix.shell().cmd(~s|#{fly} deploy --config #{fly_toml_path}|)
-
-    if status != 0 do
-      Mix.raise("`flyctl deploy` exited with status #{status}.")
-    end
-
-    Mix.shell().info("\nDeploy of target=#{target} succeeded.\n")
-    :ok
-  end
-
   @doc """
   Read the `app = "..."` line from a target's fly.toml.
   """
@@ -376,58 +334,6 @@ defmodule GBrain.Targets.CLI do
   end
 
   @doc """
-  Refuse a destructive op against any non-staging target unless the
-  caller has explicitly opted in via `--allow-write` (the agent-facing
-  override) or `GBRAIN_ALLOW_WRITE=1` (the human-facing env override).
-
-  ## The contract
-
-  Staging is the agent's playground — anything goes. Every other
-  target (production today, future canary/eu-prod/etc) is read-only
-  by default. The agent can investigate, ask, tail logs, run
-  netcheck — anything that doesn't mutate state — without an
-  override. To actually change something it has to flip the flag,
-  which makes the destructive intent visible in command history.
-
-  This is the single guardrail point for agent tools. Adding a new
-  destructive task? Call this near the top. Don't sprinkle inline
-  `target == "production"` checks — they get inconsistent fast and
-  leave new targets defaulting to "writable", which is the wrong
-  direction.
-
-  Returns `:ok` so it composes with `with`. Raises via `Mix.raise/1`
-  on refusal so the task exits non-zero with a readable message.
-  """
-  @spec assert_writable!(String.t(), keyword()) :: :ok
-  def assert_writable!(target, opts \\ []) when is_binary(target) do
-    cond do
-      target == "staging" ->
-        :ok
-
-      Keyword.get(opts, :allow_write, false) ->
-        :ok
-
-      System.get_env("GBRAIN_ALLOW_WRITE") in ["1", "true", "yes"] ->
-        :ok
-
-      true ->
-        op = Keyword.get(opts, :op, "this operation")
-
-        Mix.raise("""
-        Refusing to run #{op} against #{target}.
-
-        Only `staging` is writable by default — every other target is
-        read-only unless you explicitly opt in. To override:
-          * pass `--allow-write` on the command line, OR
-          * export `GBRAIN_ALLOW_WRITE=1` in the env
-
-        Either override is recorded in command history; only flip it
-        when you mean it.
-        """)
-    end
-  end
-
-  @doc """
   Locate the `flyctl` (or `fly`) binary, or raise.
   """
   @spec flyctl_path!() :: String.t()
@@ -448,7 +354,7 @@ defmodule GBrain.Targets.CLI do
     1. `FLY_ACCESS_TOKEN` already in env — use it.
     2. `<UPPER_TARGET>_FLY_ACCESS_TOKEN` in env or in `.env`, where
        `<UPPER_TARGET>` is the target stashed by `resolve_target!/1`.
-       Primary path — `mix targets.deploy production` reads
+       Primary path — `mix gbrain.brain.ssh TARGET=production` reads
        `PRODUCTION_FLY_ACCESS_TOKEN`.
     3. `FLY_API_TOKEN` in env — backwards compat / CI.
     4. `FLY_ACCESS_TOKEN` / `FLY_API_TOKEN` in `.env` — backwards compat.

@@ -11,7 +11,7 @@ defmodule Mix.Tasks.Gbrain.Target.Gates do
 
       GBRAIN_GATES=waitlist mix gbrain.target.gates staging
 
-  Read-only — works for any target without `--allow-write`.
+  Read-only — inspects the running mothership over Fly's API.
 
   This is the "what mode is the site in?" command. Run it before
   flipping a manifest, after flipping a manifest, and any time you're

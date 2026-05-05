@@ -27,14 +27,7 @@ defmodule Mix.Tasks.Targets.FlySecrets do
 
   @impl Mix.Task
   def run(args) do
-    {opts, rest} = OptionParser.parse!(args, strict: [allow_write: :boolean])
-    target = GBrain.Targets.CLI.resolve_target!(rest)
-
-    GBrain.Targets.CLI.assert_writable!(target,
-      op: "mix targets.fly_secrets (writes platform secrets)",
-      allow_write: opts[:allow_write]
-    )
-
+    target = GBrain.Targets.CLI.resolve_target!(args)
     GBrain.Targets.CLI.fly_secrets(target)
   end
 end

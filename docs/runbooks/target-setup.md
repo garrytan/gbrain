@@ -49,10 +49,11 @@ cp .env.example .env       # if you haven't already
 public.env> --name "$(whoami)-<target>"` so each token is named per
 operator + target — individually revocable in the Fly UI later.
 
-After that, both work:
-- `./gb staging fly deploy` (loads env via the dispatcher)
-- `mix targets.deploy staging` (mix tasks read the namespaced var directly
-  via `GBrain.Targets.CLI.ensure_fly_token!/0`)
+After that, deploy with:
+- `./gb staging fly deploy` — the dispatcher loads the namespaced
+  token, auto-injects `--config targets/staging/fly.toml`, and execs
+  flyctl. There is no `mix targets.deploy` — flyctl is the canonical
+  deploy CLI; we don't wrap it.
 
 ## 1. Generate target credentials
 
