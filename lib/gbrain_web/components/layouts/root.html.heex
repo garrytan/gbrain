@@ -62,6 +62,22 @@
     <link phx-track-static rel="stylesheet" href={~p"/assets/css/app.css"} />
     <script defer phx-track-static type="text/javascript" src={~p"/assets/js/app.js"}>
     </script>
+
+    <%!--
+      Plausible analytics. Privacy-friendly, no cookies, no PII. Gated
+      with the same `dev_routes?()` flag the rest of the layout uses,
+      so dev/test sessions never hit the tracker — production +
+      staging both report. Filter by hostname in the Plausible UI to
+      separate the two if needed.
+    --%>
+    <%= unless GBrainWeb.Layouts.dev_routes?() do %>
+      <script async src="https://plausible.io/js/pa-girYXP6AXqhK8sPMs_ZDt.js">
+      </script>
+      <script>
+        window.plausible=window.plausible||function(){(plausible.q=plausible.q||[]).push(arguments)},plausible.init=plausible.init||function(i){plausible.o=i||{}};
+        plausible.init()
+      </script>
+    <% end %>
   </head>
   <body class="min-h-dvh bg-base-100 text-base-content">
     <a
