@@ -1,6 +1,10 @@
 class MagicLinksController < ApplicationController
   include IdentityBlockCheckable
   allow_unauthenticated_access
+  # Magic-link request + redeem must work while a gate is up — they're
+  # one of the auth methods the user picks at /sessions/new to satisfy
+  # the gate's predicate.
+  skip_before_action :enforce_gate
   rate_limit to: 3, within: 1.minute, only: :check_email, with: -> {
     render json: { error: "Too many requests. Try again later." }, status: :too_many_requests
   }

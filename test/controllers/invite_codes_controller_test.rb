@@ -1,12 +1,20 @@
 require "test_helper"
 
 class InviteCodesControllerTest < ActionDispatch::IntegrationTest
-  test "create with valid code sets cookie and redirects" do
+  PRELAUNCH_COPY = /Enter the code/
+
+  test "create with valid code sets signed cookie and admits subsequent GETs" do
     with_gate(code: "secretcode") do
       post invite_path, params: { code: "secretcode" }
 
       assert_redirected_to root_path
-      assert_equal "true", cookies[Gated::COOKIE]
+      assert cookies[Gated::COOKIE].present?, "expected a signed Gated::COOKIE to be set"
+      refute_equal "true", cookies[Gated::COOKIE], "cookie must be signed, not the legacy literal 'true'"
+
+      # Behavior: the gate now admits this browser.
+      get root_path
+      assert_response :success
+      assert_select "p", text: PRELAUNCH_COPY, count: 0
     end
   end
 
@@ -15,7 +23,9 @@ class InviteCodesControllerTest < ActionDispatch::IntegrationTest
       post invite_path, params: { code: "SECRETCODE" }
 
       assert_redirected_to root_path
-      assert_equal "true", cookies[Gated::COOKIE]
+      get root_path
+      assert_response :success
+      assert_select "p", text: PRELAUNCH_COPY, count: 0
     end
   end
 
@@ -24,7 +34,9 @@ class InviteCodesControllerTest < ActionDispatch::IntegrationTest
       post invite_path, params: { code: "  secretcode  " }
 
       assert_redirected_to root_path
-      assert_equal "true", cookies[Gated::COOKIE]
+      get root_path
+      assert_response :success
+      assert_select "p", text: PRELAUNCH_COPY, count: 0
     end
   end
 
@@ -55,4 +67,12 @@ class InviteCodesControllerTest < ActionDispatch::IntegrationTest
       assert_equal "Invalid code.", flash[:alert]
     end
   end
+
+  # No integration test for the rate_limit branch: Rails 8 captures the
+  # cache store at class-load time (`store: cache_store` is the default
+  # arg of `rate_limit`), so swapping Rails.cache from a test doesn't
+  # reach the macro's closure. The other rate-limited controllers in
+  # this codebase (sessions, passwords, magic_links, registrations,
+  # applications) don't test the limit branch either — the macro is
+  # declarative and well-covered by Rails itself.
 end

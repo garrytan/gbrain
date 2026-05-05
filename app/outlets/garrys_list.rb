@@ -22,4 +22,10 @@ module Outlets::GarrysList
   def text_primary   = "#2F2C27"
   def text_secondary = "#4A4840"
   def text_muted     = "#666260"
+
+  def gate
+    case Rails.env
+    when "staging" then Outlets::Gates::AdminOnly.new
+    end
+  end
 end

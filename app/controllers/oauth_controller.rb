@@ -1,7 +1,12 @@
 class OauthController < ApplicationController
   include IdentityBlockCheckable
   allow_unauthenticated_access only: %i[google google_callback]
-  before_action :require_authentication, only: :google_link
+  # OAuth start + callback must reach the controller even when an outlet's
+  # gate is up — they're how an anonymous visitor signs in to satisfy the
+  # gate's predicate. `google_link` (linking a Google identity to an
+  # already-signed-in account) leaves the gate enforced; it's only callable
+  # while authenticated, so the gate has already been satisfied if reached.
+  skip_before_action :enforce_gate, only: %i[google google_callback]
 
   def google
     session[:accepted_tos] = true if params[:accept_tos] == "1"

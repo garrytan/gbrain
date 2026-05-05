@@ -34,6 +34,12 @@ Rails.application.routes.draw do
   get "auth/linkedin/callback", to: "social_auth#linkedin_callback", as: :social_auth_linkedin_callback
   delete "auth/:provider/disconnect", to: "social_auth#disconnect", as: :social_auth_disconnect
 
+  # Agent session redeem — exchanges a short-lived :agent_session token
+  # (minted via `bin/rails 'agents:token[email]'` on the Fly machine)
+  # for an admin session cookie. Headless agents and curl navigate
+  # here directly. See Agents::SessionsController.
+  get "agents/login", to: "agents/sessions#show", as: :agents_login
+
   # Magic link auth
   post "auth/magic_link", to: "magic_links#create", as: :magic_link
   get "auth/magic_link/sent", to: "magic_links#sent", as: :magic_link_sent

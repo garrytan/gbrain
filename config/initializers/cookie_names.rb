@@ -20,6 +20,14 @@ module CookieNames
     @admin ||= scoped(:gl_admin)
   end
 
+  # Set by Agents::SessionsController on successful token redeem.
+  # The cookie's signed value is the unix-timestamp of its expiry; the
+  # Gated concern admits any browser whose cookie hasn't expired yet.
+  # No user authentication, no Session row — just a gate bypass.
+  def self.agent_pass
+    @agent_pass ||= scoped(:gl_agent_pass)
+  end
+
   def self.dev_port
     @dev_port ||= begin
       env_file = Rails.root.join(".env")

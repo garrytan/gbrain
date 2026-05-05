@@ -168,7 +168,7 @@
           <div class="mt-8 text-sm text-water">
             <p class="mb-2">Paid for by <%= site.site_name %>.</p>
             <p>&copy; <%= Time.current.year %> <%= site.site_name %>. All rights reserved.</p>
-            <% if Rails.env.development? && cookies[Gated::COOKIE] == "true" %>
+            <% if Rails.env.development? && cookies.signed[Gated::COOKIE].present? %>
               <p class="mt-4"><%= button_to "Forget Gate Code", forget_invite_path, method: :delete, class: "text-water/50 hover:text-water text-xs underline", data: { turbo_confirm: "Clear gate code cookie?" } %></p>
             <% end %>
           </div>

@@ -39,17 +39,21 @@ Location: `app/outlets/`
 ```
 app/outlets/
   hosted.rb            # Outlets::Hosted — registration + shared behavior + newsroom bridge
-  gate.rb              # Outlets::Gate — pre-launch wall config (code-protected access)
   page_cache.rb        # Outlets::PageCache — per-outlet cache invalidation
   garrys_list.rb       # Outlets::GarrysList
   root_access.rb       # Outlets::RootAccess
   garrys_list/assets/  # Per-outlet assets (logos, images, optional CSS)
   root_access/assets/  # Same
+  gates/                # Outlets::Gates::* — pluggable wall strategies (see "Gate strategies" below)
+    base.rb             #   abstract gate — `admits?(user:, cookies:)` predicate contract
+    admin_only.rb       #   strong: requires User#admin?
+    email_allowlist.rb  #   strong: signed-in user's email matches allowed_emails / allowed_domains
+    shared_password.rb  #   weak: signed-in OR :gated cookie
 ```
 
 Each outlet `include Outlets::Hosted` at the top. The `included` hook calls `mod.extend(mod)` to promote instance methods to module methods. Methods defined after the `include` are resolved at call time via the ancestor chain. [Pattern reference](https://beautifulruby.com/code/framework-detection).
 
-Files in `app/outlets/` that aren't outlets (`hosted`, `gate`, `page_cache`) MUST be listed in `Outlets::Hosted::NON_OUTLET_FILES`, otherwise `for_host` tries to call `.host` on them and crashes.
+Files in `app/outlets/` that aren't outlets (`hosted`, `page_cache`) MUST be listed in `Outlets::Hosted::NON_OUTLET_FILES`, otherwise `for_host` tries to call `.host` on them and crashes. The `gates/` subdirectory is not seen by the directory scan (top-level `*.rb` only), so adding new gate strategies doesn't require touching `NON_OUTLET_FILES`.
 
 ### Required interface
 
@@ -64,7 +68,7 @@ Every outlet must implement (or inherit defaults from `Outlets::Hosted`):
 | `logo` / `logo_dark` | String | `"root_access/assets/images/logo.png"` |
 | `features` | Array<String> | `%w[posts x_threads voice]` |
 | `view_path` | Pathname or nil | `Rails.root.join("app/outlets/root_access/views")` |
-| `gate` | `Outlets::Gate` or nil | code-protected wall (defaults: `staging` code in `Rails.env.staging?`) |
+| `gate` | `Outlets::Gates::Base` subclass or nil | wall in front of the outlet — see "Gate strategies" below. **Required: every outlet must declare `def gate`** with a `case Rails.env` enumerating its per-env gate (return `nil` for "open" in any env). There is intentionally no inherited default — gates are security config and should be co-located with the rest of an outlet's identity. |
 
 Shared behavior from `Outlets::Hosted`:
 
@@ -95,6 +99,61 @@ Shared behavior from `Outlets::Hosted`:
 3. Add per-outlet assets at `app/outlets/my_outlet/assets/my_outlet/{images,style.css}`.
 4. Create a test subclass (see Testing section).
 5. Optionally create outlet-specific views in `app/outlets/my_outlet/views/`.
+
+### Gate strategies
+
+Each outlet's `#gate` method returns one of the classes below per environment (or `nil` for "open"). Gates are **pure predicates** — each implements `admits?(user:, cookies:)`. They never touch the controller. The `Gated` concern owns lockout side effects.
+
+The canonical shape is `case Rails.env` enumerating the non-trivial cases — see `app/outlets/garrys_list.rb` and `app/outlets/root_access.rb` for examples. There is no inherited default from `Outlets::Hosted`; each outlet declares its gate explicitly.
+
+| Class | Strength | `admits?` returns true when... |
+|-------|----------|--------------------------------|
+| `Outlets::Gates::AdminOnly` | strong | `user&.admin?` |
+| `Outlets::Gates::EmailAllowlist` | strong | `user.email_verified_at.present?` AND (`user.email_address` is in `allowed_emails` exact, case-insensitive, OR its `@`-suffix is in `allowed_domains`) |
+| `Outlets::Gates::SharedPassword` | weak | `user.present?` **OR** signed `cookies[:gated]` decodes to the gate's `code` |
+
+**Lockout dispatch is uniform** — only `SharedPassword` has its own UI:
+
+```ruby
+# app/controllers/concerns/gated.rb
+def enforce_gate
+  gate = Current.outlet&.gate
+  return if gate.nil?
+  return if gate.admits?(user: current_user, cookies: cookies)
+
+  if gate.is_a?(Outlets::Gates::SharedPassword)
+    render "pages/prelaunch", layout: "minimal"
+  elsif authenticated?
+    head :forbidden                     # signed in, doesn't pass the predicate
+  else
+    request_authentication              # not signed in → existing /sessions/new
+  end
+end
+```
+
+For non-`SharedPassword` gates, anonymous visitors are sent through the existing Rails auth machinery — `/sessions/new` lists Google OAuth, magic-link, and password — and the user picks the method. **The gate framework adds no parallel auth system.**
+
+**Auth controllers must skip the gate** so users can actually sign in to satisfy the predicate. The four:
+
+```ruby
+class SessionsController     ; skip_before_action :enforce_gate ; end
+class OauthController        ; skip_before_action :enforce_gate, only: %i[google google_callback] ; end
+class MagicLinksController   ; skip_before_action :enforce_gate ; end
+class PasswordsController    ; skip_before_action :enforce_gate ; end
+```
+
+This sits alongside the ~19 webhook / public-beacon controllers that already skip the gate.
+
+**Picking a gate:**
+
+- **Locked-down internal surfaces** (staging for outlets whose admins all have `User#admin?` rows) → `AdminOnly`.
+- **Outlets allowlisted to a Google Workspace or named guest list** → `EmailAllowlist`. Trusts the `email_address` your existing OAuth/magic-link flow set on the User row.
+- **Marketing curtains, "fuck off"-style soft walls** → `SharedPassword`. Use only when you genuinely want a shareable code (Root Access uses this for `root.ycombinator.com` in prod).
+- **No wall at all** (production GarrysList outlet) → return `nil` from `#gate`.
+
+**Adding a new gate type** is a ~10-line subclass of `Outlets::Gates::Base` plus a unit test that asserts the `admits?` predicate. See the existing classes in `app/outlets/gates/` for the pattern. Examples worth building when needed: `Gates::IPAllowlist`, `Gates::TimeWindow`, `Gates::FeatureFlag`, `Gates::EmailVerified`. If a future gate needs custom UI (e.g., TOTP challenge), add a small dedicated controller for that flow and have the concern's `enforce_gate` redirect to it — same pattern Rails uses for any multi-step interaction.
+
+**Agent access** to gated outlets goes through `/agents/login?token=…&return_to=…` (see `Agents::SessionsController`). The token is minted server-side via `bin/rails 'agents:token[email]'` and exchanged for a signed 30-min `agent_pass` cookie that satisfies `Gated#enforce_gate` for any gate type. The cookie does NOT log anyone in — `Current.user` stays nil. Admin and member pages still require normal sign-in (Google, magic-link, password). The agent flow is exactly "let headless tooling reach gated pages," nothing more. `bin/gl staging-url <path>` is the one-call helper.
 
 ## Public-facing controllers (`Outlet::` namespace)
 

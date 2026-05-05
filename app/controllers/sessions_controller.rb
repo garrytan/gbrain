@@ -1,5 +1,10 @@
 class SessionsController < ApplicationController
   allow_unauthenticated_access only: %i[ new create ]
+  # Login surface must be reachable when an outlet's gate is up — otherwise
+  # AdminOnly / EmailAllowlist would loop (gate → request_authentication →
+  # /sessions/new → gate → ...). The gate's own predicate still keeps
+  # locked-out visitors from accessing content elsewhere.
+  skip_before_action :enforce_gate
   rate_limit to: 10, within: 3.minutes, only: :create, with: -> { redirect_to new_session_path, alert: "Try again later." }
 
   def new

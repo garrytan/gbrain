@@ -26,8 +26,9 @@ if (target = { "--dev-api" => "dev", "--staging-api" => "staging", "--prod-api" 
   exit
 end
 
-# login/logout/env: skip Rails — only needs HTTP client or file ops.
-if %w[login logout env].include?(ARGV.first)
+# login/logout/env/staging-url: skip Rails — only needs HTTP client, file
+# ops, or a fly ssh shell-out.
+if %w[login logout env staging-url].include?(ARGV.first)
   require_relative "../lib/gl/cli"
   Gl::Cli.new(ARGV).run
   exit

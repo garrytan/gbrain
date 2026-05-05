@@ -229,17 +229,23 @@ Webhook at `/webhooks/resend` receives email events. See [Email](#email) section
 
 ## Outlet Gates
 
-Per-outlet wall in front of an outlet (e.g. pre-launch, members-only). Configured by defining a `gate` method on the outlet module that returns an `Outlets::Gate` (or `nil` for "open").
+Per-outlet wall in front of an outlet (e.g. pre-launch, members-only). Each outlet declares a `gate` method that returns one of three strategy classes — or `nil` for "open." See [docs/OUTLETS.md](OUTLETS.md#gate-strategies) for the full reference; a quick summary:
 
-- `Outlets::Gate.new(code:, headline:, subhead:, cta_label:)` — config object held on the outlet. `code: nil` is a hard wall (no way past); a code shows a textbox and unlocks via `cookies[Gated::COOKIE]`.
-- `Gated` controller concern (`app/controllers/concerns/gated.rb`) — provides `enforce_gate` (renders `pages/prelaunch`) and `gate_open?` view helper.
-- Outlet defaults: `Outlets::Hosted#gate` returns a `staging` Gate in `Rails.env.staging?`. `Outlets::RootAccess` overrides for production with code `ycombo`.
+- `Outlets::Gates::AdminOnly` — requires `User#admin?`. Anonymous visitors get sent through `/sessions/new`; non-admin authenticated visitors get 403.
+- `Outlets::Gates::EmailAllowlist.new(allowed_emails:, allowed_domains:)` — auth-method-agnostic email check. Same lockout flow as AdminOnly.
+- `Outlets::Gates::SharedPassword.new(code:, headline:, subhead:, cta_label:)` — weak gate. Renders `pages/prelaunch` with a textbox; submitting the matching code sets a *signed* `:gated` cookie carrying the code (signed via `secret_key_base` so DevTools can't forge it).
 
-**Skipping the gate per controller:** `skip_before_action :enforce_gate` (see `posts_controller.rb`, webhook controllers, etc).
+**Wiring:** `Gated` controller concern (`app/controllers/concerns/gated.rb`) owns lockout dispatch — `enforce_gate` runs as a `before_action` after `set_current_outlet`, calls `gate.admits?(user:, cookies:)`, and renders the prelaunch view OR redirects to `/sessions/new` based on the gate type.
+
+**No inherited default.** `Outlets::Hosted` does NOT supply a default gate — every outlet's `gate` method is explicit, typically a `case Rails.env`. Gates are security-critical config and shouldn't be silently inherited.
+
+**Skipping the gate per controller:** `skip_before_action :enforce_gate`. The four auth controllers (sessions, oauth, magic_links, passwords) already do this so a locked-out user can sign in to satisfy the gate.
+
+**Agent door:** `/agents/login?token=...&return_to=...` exchanges a 30-min `:agent_session` token (minted via `bin/rails 'agents:token[email]'`) for a signed `agent_pass` cookie that bypasses the outlet gate. The cookie does NOT log anyone in — admin/member pages still require normal sign-in. See [docs/OUTLETS.md](OUTLETS.md#agent-door).
 
 **Cookie scope:** `:gated` is host-scoped via the browser. Outlets ↔ hosts are 1:1 — don't share hosts between outlets or the cookie leaks across them.
 
-**To rotate a code:** edit the outlet's `gate` method and redeploy. Existing cookies from previous codes remain valid until they expire.
+**To rotate a SharedPassword code:** edit the outlet's `gate` method and redeploy. Because the cookie is signed with the gate's code as the payload, every existing cookie stops admitting on the next request — no separate revocation list.
 
 ## OG Tags (v0.12)
 

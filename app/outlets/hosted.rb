@@ -24,7 +24,11 @@ module Outlets::Hosted
   # be listed here, otherwise Outlets::Hosted.for_host will try to call
   # `.host` on them and crash. (Long-term: replace this directory scan
   # with an explicit registry.)
-  NON_OUTLET_FILES = %w[hosted gate page_cache].freeze
+  #
+  # The directory scan only looks at top-level *.rb — gates/ is a
+  # subdirectory of strategy classes (Outlets::Gates::*) and not seen
+  # by this scan, so it does NOT need to be listed here.
+  NON_OUTLET_FILES = %w[hosted page_cache].freeze
 
   def self.all
     @all ||= Dir[File.expand_path("*.rb", __dir__)].filter_map do |file|
@@ -81,10 +85,12 @@ module Outlets::Hosted
   # outlet's accent color so the chrome matches the brand.
   def theme_color = accent_color
 
-  # Gate in front of this outlet, or nil for "open." Default: every
-  # outlet is walled in staging with the shared "staging" code.
-  # Outlets override this to add a production gate.
-  def gate
-    Outlets::Gate.new(code: "staging", headline: "Staging") if Rails.env.staging?
-  end
+  # Gate is required on every outlet — declare `def gate` per env using
+  # a case-on-Rails.env. There is intentionally NO inherited default:
+  # gates are security-critical config and should be co-located with
+  # the rest of an outlet's identity, not silently inherited.
+  #
+  # See app/outlets/gates/ for the available strategy classes
+  # (AdminOnly, EmailAllowlist, SharedPassword) and docs/OUTLETS.md
+  # for picking-a-gate guidance.
 end

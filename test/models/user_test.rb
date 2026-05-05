@@ -519,6 +519,33 @@ class UserTest < ActiveSupport::TestCase
     assert_nil User.find_by_token_for(:digest_auth, magic_token)
   end
 
+  # ─── agent_session token ────────────────────────────────────
+
+  test "generates agent_session token" do
+    user = users(:verified_user)
+    token = user.generate_token_for(:agent_session)
+    assert token.present?
+    assert token.is_a?(String)
+  end
+
+  test "agent_session token resolves back to the user" do
+    user = users(:verified_user)
+    token = user.generate_token_for(:agent_session)
+    assert_equal user.id, User.find_by_token_for(:agent_session, token).id
+  end
+
+  test "agent_session token is namespace-isolated from magic_link and digest_auth" do
+    user = users(:verified_user)
+    agent_token  = user.generate_token_for(:agent_session)
+    magic_token  = user.generate_token_for(:magic_link)
+    digest_token = user.generate_token_for(:digest_auth)
+
+    assert_nil User.find_by_token_for(:magic_link,    agent_token)
+    assert_nil User.find_by_token_for(:digest_auth,   agent_token)
+    assert_nil User.find_by_token_for(:agent_session, magic_token)
+    assert_nil User.find_by_token_for(:agent_session, digest_token)
+  end
+
   # ─── eligible_for_byline scope ────────────────────────────
 
   test "eligible_for_byline includes admins" do

@@ -25,11 +25,23 @@ module Outlets::RootAccess
   def text_muted     = "#888888"
   def view_path      = Rails.root.join("app/outlets/root_access/views")
 
+  # Shared code, not a real secret — hardcoded on purpose. Anyone in
+  # the YC orbit who has the link knows the code; rotating it is a
+  # source-edit + redeploy, not a credentials operation.
   def gate
-    if Rails.env.production?
-      Outlets::Gate.new(code: "ycombo", headline: "Root Access", subhead: "Enter the code to continue.")
-    else
-      super
+    case Rails.env
+    when "staging"
+      Outlets::Gates::SharedPassword.new(
+        code: "ycombo",
+        headline: "Root Access (staging)",
+        subhead: "Enter the code to continue."
+      )
+    when "production"
+      Outlets::Gates::SharedPassword.new(
+        code: "ycombo",
+        headline: "Root Access",
+        subhead: "Enter the code to continue."
+      )
     end
   end
 end

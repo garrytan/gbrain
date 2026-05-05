@@ -1,5 +1,8 @@
 class PasswordsController < ApplicationController
   allow_unauthenticated_access
+  # Password reset must work while a gate is up — locked-out users still
+  # need to recover their account so they can sign in and satisfy the gate.
+  skip_before_action :enforce_gate
   before_action :set_user_by_token, only: %i[ edit update ]
   rate_limit to: 10, within: 3.minutes, only: :create, with: -> { redirect_to new_password_path, alert: "Try again later." }
 

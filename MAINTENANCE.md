@@ -13,6 +13,22 @@ fly status                    # Check app status
 fly logs                      # Tail logs (web + worker)
 ```
 
+### Staging access (admin-only)
+
+Staging is gated to `User#admin?` — anonymous visitors get bounced to login, non-admins get 403, admins pass. There is no shared password.
+
+**Humans:** sign in at `https://garryslist.dev/sessions/new` with your admin account (Google OAuth or magic-link).
+
+**Headless agents (Playwright, gstack, /browse, curl):** mint a 30-min token on the Fly machine and emit a self-contained login URL:
+
+```bash
+bin/gl staging-url                       # → https://garryslist.dev/agents/login?token=...&return_to=/admin
+bin/gl staging-url /admin/posts          # custom return_to
+bin/gl staging-url /admin you@email.com  # explicit admin email
+```
+
+Navigate to the URL — the redeem sets a normal admin session cookie and 303s onward. Token expires in 30 minutes; just re-mint. See [docs/OUTLETS.md#gate-strategies](docs/OUTLETS.md#gate-strategies) for the full gate model.
+
 ### Docker Build Architecture
 
 > **Full details:** See [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#docker-build-architecture) — stage diagram, cache mounts, deploy times, debugging slow deploys.

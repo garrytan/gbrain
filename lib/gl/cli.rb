@@ -37,6 +37,12 @@ module Gl
     TARGETS = %w[dev staging prod].freeze
     CREDENTIALS_DIR = File.expand_path("~/.garryslist/credentials")
 
+    # Conservative email shape used by `staging-url` before
+    # interpolating into a remote shell command. Any character
+    # outside this set must NOT reach `bin/rails 'agents:token[...]'`
+    # via fly ssh.
+    STRICT_EMAIL_PATTERN = /\A[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\z/
+
     def initialize(argv, http_mode: false, target: nil)
       @argv = argv.dup
       @http_mode = http_mode
@@ -65,6 +71,8 @@ module Gl
         run_env
       when "mcp"
         run_mcp
+      when "staging-url"
+        run_staging_url
       when "help", nil, "-h", "--help"
         print_help
       else
@@ -399,6 +407,85 @@ module Gl
       nil
     end
 
+    # Mint a 30-min agent_session token on the staging Fly machine
+    # and emit a self-contained agent login URL. Headless browsers
+    # (Playwright, gstack, /browse), curl, or the user's browser can
+    # navigate to it directly to bypass the staging outlet gate and
+    # land on `path`. The redeemed cookie is gate-pass only — it does
+    # NOT log anyone in. Admin and member pages still require their
+    # normal sign-in.
+    #
+    # Usage:
+    #   bin/gl staging-url                      # path=/
+    #   bin/gl staging-url /posts
+    #   bin/gl staging-url /posts brad@garryslist.org
+    def run_staging_url
+      app = FLY_APPS.fetch("staging")
+      base_url = "https://garryslist.dev"
+
+      path = @argv.shift || "/"
+      # Mirror the server-side `safe_return_to` checks here so the CLI
+      # fails loudly instead of silently emitting a URL that the redeem
+      # endpoint will scrub back to "/".
+      unless path.start_with?("/")
+        $stderr.puts "Path must be absolute (starts with /), got: #{path.inspect}"
+        exit 1
+      end
+      if path.start_with?("//") || path.match?(/[\\\x00-\x1f\x7f]/)
+        $stderr.puts "Path #{path.inspect} would be rejected as a cross-origin/header-injection attempt."
+        exit 1
+      end
+
+      email = @argv.shift || ENV["GL_ADMIN_EMAIL"] || `git config user.email`.strip
+      if email.nil? || email.empty?
+        $stderr.puts "No admin email — pass it explicitly, or set GL_ADMIN_EMAIL, or `git config user.email`."
+        exit 1
+      end
+
+      # Strict email shape check before interpolation. The remote command
+      # is `bin/rails 'agents:token[#{email}]'` — anything outside this
+      # whitelist could escape the rake-task arg quoting and run as
+      # arbitrary shell on the staging Fly machine.
+      unless email.match?(STRICT_EMAIL_PATTERN)
+        $stderr.puts "Refusing to mint: email #{email.inspect} doesn't match the strict allowlist pattern."
+        exit 1
+      end
+
+      fly_path = `which fly 2>/dev/null`.strip
+      if fly_path.empty?
+        $stderr.puts "fly CLI not found. Install: https://fly.io/docs/flyctl/install/"
+        exit 1
+      end
+
+      $stderr.puts "Minting agent_session token for #{email} on #{app}..."
+      # Use Open3.capture3 with an argv array so `email` and `app` never
+      # touch the shell. The remote-side string is still concatenated
+      # because `fly ssh console -C` takes a single command string, but
+      # the strict regex above bounds what can land in it.
+      require "open3"
+      remote_cmd = "bin/rails 'agents:token[#{email}]'"
+      output, err, status = Open3.capture3(
+        "fly", "ssh", "console", "--app", app, "--quiet", "-C", remote_cmd
+      )
+      unless status.success?
+        $stderr.puts "fly ssh exited #{status.exitstatus}. stderr:"
+        $stderr.puts err
+        exit 1
+      end
+      token = output.strip.lines.map(&:strip).reject(&:empty?).last
+
+      # Token shape — Rails generates_token_for emits URL-safe Base64.
+      if token.nil? || !token.match?(/\A[A-Za-z0-9_\-]+\z/)
+        $stderr.puts "Could not mint a token. Output:"
+        $stderr.puts output
+        exit 1
+      end
+
+      require "uri"
+      qs = URI.encode_www_form(token: token, return_to: path)
+      puts "#{base_url}/agents/login?#{qs}"
+    end
+
     def resolve_admin_user
       if ENV["GL_ADMIN_EMAIL"].present?
         User.find_by!(email_address: ENV["GL_ADMIN_EMAIL"])
@@ -506,6 +593,11 @@ module Gl
       puts "  bin/gl logout <dev|staging|prod> Remove saved API key"
       puts "  bin/gl env                       Show current environment"
       puts "  bin/gl env <dev|staging|prod>    Switch default environment"
+      puts ""
+      puts "Agent login (headless browser auth for staging):"
+      puts "  bin/gl staging-url [path] [email]  Mint agent_session token + emit a gate-pass URL"
+      puts "                                      Default path: /  (admin pages need normal sign-in)"
+      puts "                                      Default email: GL_ADMIN_EMAIL || git config user.email"
       puts ""
       puts "Environment:"
       puts "  GL_ADMIN_EMAIL                  Admin user email (default: first admin)"

@@ -20,6 +20,20 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
     end
   end
 
+  test "agent_pass cookie does NOT bypass a SharedPassword gate" do
+    # SharedPassword is the production wall on root.ycombinator.com
+    # (Outlets::RootAccess#gate). The agent door's cookie must NOT
+    # silently disable it. Default-deny on `Gates::Base#agent_bypassable?`
+    # + no opt-in on SharedPassword makes the wall hold even when a
+    # browser holds an unexpired agent_pass cookie.
+    with_gate(code: "testcode", subhead: "Enter the code to continue.") do
+      set_agent_pass_cookie
+      get root_path
+      assert_response :success
+      assert_select "p", PRELAUNCH_COPY
+    end
+  end
+
   test "post show page is accessible without invite code" do
     post_record = posts(:published_post)
     with_gate(code: "testcode") do
@@ -71,11 +85,40 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
     end
   end
 
-  test "login page shows prelaunch without invite code" do
+  test "login page is reachable without invite code" do
+    # Auth controllers (SessionsController, OauthController, MagicLinksController,
+    # PasswordsController) skip :enforce_gate so users can sign in to satisfy
+    # the gate's predicate. The gate still walls off content elsewhere.
     with_gate(code: "testcode", subhead: "Enter the code to continue.") do
       get new_session_path
       assert_response :success
-      assert_select "p", PRELAUNCH_COPY
+      # Login form, NOT the prelaunch textbox.
+      assert_select "p", text: PRELAUNCH_COPY, count: 0
+    end
+  end
+
+  test "magic-link request endpoint is reachable without invite code" do
+    with_gate(code: "testcode") do
+      post magic_link_path, params: { email_address: "nope@example.com" }
+      # MagicLinksController#create issues a redirect (success or not).
+      # Either way it's not the prelaunch page.
+      assert_response :redirect
+    end
+  end
+
+  test "password reset page is reachable without invite code" do
+    with_gate(code: "testcode") do
+      get new_password_path
+      assert_response :success
+      assert_select "p", text: PRELAUNCH_COPY, count: 0
+    end
+  end
+
+  test "Google OAuth start is reachable without invite code" do
+    with_gate(code: "testcode") do
+      get oauth_google_path
+      # OauthController#google issues a redirect to Google.
+      assert_response :redirect
     end
   end
 
@@ -91,7 +134,7 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
   # ============================================
 
   test "homepage shows full content with invite code" do
-    cookies[Gated::COOKIE] = "true"
+    set_gate_cookie("testcode")
     with_gate(code: "testcode") do
       get root_path
       assert_response :success
@@ -100,7 +143,7 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
   end
 
   test "posts index is accessible with invite code" do
-    cookies[Gated::COOKIE] = "true"
+    set_gate_cookie("testcode")
     with_gate(code: "testcode") do
       get posts_path
       assert_response :success
@@ -109,7 +152,7 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
   end
 
   test "about us page is accessible with invite code" do
-    cookies[Gated::COOKIE] = "true"
+    set_gate_cookie("testcode")
     with_gate(code: "testcode") do
       get about_us_path
       assert_response :success
@@ -117,7 +160,7 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
   end
 
   test "apply is accessible with invite code" do
-    cookies[Gated::COOKIE] = "true"
+    set_gate_cookie("testcode")
     with_gate(code: "testcode") do
       get apply_path
       assert_response :success
@@ -129,19 +172,25 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
   # Invite code validation
   # ============================================
 
-  test "correct invite code sets cookie and redirects" do
+  test "correct invite code redirects, then subsequent GETs bypass the gate" do
     with_gate(code: "testcode123") do
       post invite_path, params: { code: "testcode123" }
       assert_redirected_to root_path
-      assert_equal "true", cookies[Gated::COOKIE]
+      # The cookie that was set is signed; behavior is what we verify —
+      # the subsequent GET must skip the prelaunch page.
+      get root_path
+      assert_response :success
+      assert_select "p", text: PRELAUNCH_COPY, count: 0
     end
   end
 
-  test "incorrect invite code does not set cookie" do
-    with_gate(code: "testcode123") do
+  test "incorrect invite code does not bypass the gate on subsequent GETs" do
+    with_gate(code: "testcode123", subhead: "Enter the code to continue.") do
       post invite_path, params: { code: "wrongcode" }
       assert_redirected_to root_path
-      assert_nil cookies[Gated::COOKIE]
+      get root_path
+      assert_response :success
+      assert_select "p", PRELAUNCH_COPY
     end
   end
 
@@ -149,7 +198,20 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
     with_gate(code: "TestCode") do
       post invite_path, params: { code: "testcode" }
       assert_redirected_to root_path
-      assert_equal "true", cookies[Gated::COOKIE]
+      get root_path
+      assert_response :success
+      assert_select "p", text: PRELAUNCH_COPY, count: 0
+    end
+  end
+
+  test "forged unsigned 'true' cookie does NOT bypass the gate" do
+    # Pre-fix bug: setting `gated=true` via DevTools would pass the
+    # predicate. Now the cookie must be signed-and-bound to the code.
+    with_gate(code: "testcode", subhead: "Enter the code to continue.") do
+      cookies[Gated::COOKIE] = "true"
+      get root_path
+      assert_response :success
+      assert_select "p", PRELAUNCH_COPY
     end
   end
 
@@ -160,7 +222,7 @@ class PrelaunchAccessTest < ActionDispatch::IntegrationTest
   test "logged in user can access all pages without invite cookie" do
     with_gate(code: "testcode") do
       # Sign in (using the cookie to get past the gate to the login page)
-      cookies[Gated::COOKIE] = "true"
+      set_gate_cookie("testcode")
       user = users(:regular_user)
       sign_in_as(user)
 

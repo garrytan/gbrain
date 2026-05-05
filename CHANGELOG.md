@@ -4,6 +4,30 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.0.0] - 2026-05-05
+
+### Added
+- **Polymorphic outlet gates.** Each outlet now declares its own gate type (`Outlets::Gates::AdminOnly`, `Outlets::Gates::SharedPassword`, `Outlets::Gates::EmailAllowlist`) instead of a flat string-keyed `gate_type` field. New gate types are non-bypassable by default — they have to opt in via `agent_bypassable?`, so future perimeter gates can't accidentally be punched through by tooling that only meant to handle staging walls.
+- **Headless agents can reach gated staging pages.** New `/agents/login?token=...&return_to=...` flow lets headless tooling (Playwright, gstack browse, /qa, curl) get past the staging admin wall. Mint a 30-minute token from a Rails console with `bin/rails 'agents:token[email@example.com]'`, redeem the URL, and the browser receives a signed `gl_agent_pass` cookie that admits it through the outlet gate. The cookie does NOT log anyone in — admin and member pages still require Google / magic-link / password sign-in. Single-use replay protection via Rails cache.
+- **`Agents::Token` and `Agents::Session` ActiveModel form objects.** Token = pure credential value object (`mint`, `find`, `valid?`, `url`, `fingerprint`). Session = atomic redemption with cache-backed single-use claim (TOCTOU-safe via `Rails.cache.write(unless_exist: true)`). Used by the `/agents/login` controller and the `agents:token` rake task.
+- **`docs/AGENTS.md` reference doc.** End-to-end guide to the agent namespace: the trust root (Fly org membership = mint authority), the cookie contract (gate-bypass only), staging QA workflows with `bin/gl staging-url`, and the security boundaries (no auth grant, no Root Access bypass).
+- **Hardened gate-pass cookie.** `gl_agent_pass` is `HttpOnly`, `SameSite=Lax`, signed with the unix-timestamp expiry baked into the payload (server-side enforcement in `Gated#agent_passing?` — a stolen cookie can't outlive its 30-minute window). Redeem response sets `Cache-Control: no-store` (defeats edge caching of `Set-Cookie`) and `Referrer-Policy: no-referrer` (scrubs the token from the referrer header on same-origin subresources).
+
+### Changed
+- **`Gated#enforce_gate` and `gate_open?` now require both `agent_passing?` AND `gate.agent_bypassable?`.** Pre-fix, the agent cookie short-circuited every gate type — including Root Access's `SharedPassword` perimeter on production. Now only `AdminOnly` opts in. Default-deny on `Gates::Base#agent_bypassable?` keeps future gate types non-bypassable unless they explicitly opt in.
+- **`agents:token` rake task refuses to mint on production.** Aborts loudly with `"agents:token is staging-only (refusing to mint on production)"` — the cookie can't bypass production's `RootAccess` wall anyway, but mint-on-prod is operator error and the audit-log noise is confusing.
+- **Single-use redeem.** Each token can be redeemed exactly once; replay attempts (image-tag preloading, leaked URL replay) get 401 instead of a fresh cookie. Atomic claim is `unless_exist: true` against `Rails.cache`.
+- **`InviteCodes#create` is now rate-limited.** 20 attempts per 3 minutes per IP, matching the rate limits on every other auth endpoint. Defends the SharedPassword wall against brute force.
+- **`current_gate` is memoized per request.** Was being computed multiple times per request across `enforce_gate`, `gate_open?`, and view helpers.
+
+### Fixed
+- **EmailAllowlist gate verification bypass closed.** Pre-fix, an unsigned `gated=true` cookie set via DevTools satisfied the predicate. Now the cookie is signed-and-bound to the code on the gate; forged values are rejected.
+- **TOCTOU race on agent token redeem.** Pre-fix, two concurrent requests with the same token both passed `already_redeemed?` before either wrote — both succeeded. Atomic `cache.write(unless_exist: true)` makes the single-use contract real under contention.
+- **Magic-link / OAuth / password-reset paths are reachable through the gate.** Auth controllers skip `enforce_gate` so users can sign in to satisfy the gate's predicate; the gate still walls off everything else. Includes integration tests pinning the contract.
+
+### Security
+- **Default-deny on `agent_bypassable?`.** New gate types are non-bypassable unless they explicitly opt in. The 7-finding security audit (token-length cap, Cache-Control no-store, explicit Secure handling, `user_id` instead of email in logs, single-use guarantee, polymorphic gate-bypass, rake-task production guard) is bundled into this PR.
+
 ## [1.33.5.1] - 2026-05-05
 
 ### Changed

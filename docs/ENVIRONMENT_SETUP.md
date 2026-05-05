@@ -35,11 +35,25 @@ bin/deploy-prod                 # Deploy to production (with confirmation)
 
 ### Staging Access Control
 
-Staging gates every outlet via `Outlets::Hosted#gate` with the shared code `staging`. No env var or fly secret needed — the gate is configured in code.
+Staging is admin-only. `Outlets::GarrysList#gate` returns `Outlets::Gates::AdminOnly` in the staging branch of its `case Rails.env` (production returns `nil` — fully open). Anonymous visitors are redirected to the login page; authenticated non-admins see 403; admins pass through. Each outlet declares its gate explicitly per-env — there is no inherited default on `Outlets::Hosted`.
 
-Unauthenticated visitors see the prelaunch page (logo + textbox). Submit `staging` at `https://garryslist.dev` (or whichever staging hostname) to set the `:gated` cookie and unlock the outlet for that browser. Authenticated users bypass the gate.
+**For humans:** sign in normally at `https://garryslist.dev/sessions/new` (Google OAuth or magic-link email — same as production). Whichever User record carries `admin: true` gets in. There is no shared password.
 
-To change the staging code, edit `app/outlets/hosted.rb`. To change a per-outlet production gate (e.g. RootAccess's `ycombo`), edit that outlet's `gate` method.
+**For agents and headless browsers:** mint a 30-min `:agent_session` token on the Fly machine and redeem it at `/agents/login`. The one-call helper:
+
+```bash
+bin/gl staging-url /posts        # → https://garryslist.dev/agents/login?token=...&return_to=/posts
+```
+
+Navigate (curl, Playwright, gstack, /browse) — the redeem sets a 30-min signed `agent_pass` cookie that bypasses the gate and 303s to the path. **The cookie does NOT log you in.** Admin and member pages still require their normal sign-in (Google OAuth, magic-link, password). The agent flow is exactly "let me reach the staging site at all," nothing more. See [docs/OUTLETS.md#gate-strategies](OUTLETS.md#gate-strategies) for the full set of gate classes available.
+
+**Per-outlet gates** (e.g. RootAccess's production wall) are configured in each outlet's `gate` method. Available strategies live in `app/outlets/gates/`:
+
+- `Outlets::Gates::AdminOnly` — strong gate, requires `User#admin?`
+- `Outlets::Gates::EmailAllowlist` — strong gate, allowlists by exact email or `@`-suffix domain (auth-method-agnostic — leans on `email_address` set by your existing Google OAuth / magic-link flows)
+- `Outlets::Gates::SharedPassword` — weak gate, single shared code (current Root Access wall)
+
+For non-`SharedPassword` gates, anonymous visitors are bounced to `/sessions/new` where they pick Google / magic-link / password — no parallel auth flow.
 
 ### Staging Email Redirect
 

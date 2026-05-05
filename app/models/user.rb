@@ -146,6 +146,15 @@ class User < ApplicationRecord
 
   generates_token_for :magic_link, expires_in: 15.minutes
   generates_token_for :digest_auth, expires_in: 7.days
+  # Short-lived service token minted on the Fly machine for headless
+  # browser agents and CI. Trust root is "can run rails on this box";
+  # the user binding is audit-only metadata — admin / blocked checks
+  # are intentionally NOT enforced because the redeem only sets a
+  # signed `agent_pass` cookie that bypasses the outlet gate, it
+  # doesn't authenticate anyone or grant any user-level capability.
+  # See docs/AGENTS.md, Agents::SessionsController, lib/tasks/agents.rake.
+  AGENT_SESSION_TOKEN_EXPIRES_IN = 30.minutes
+  generates_token_for :agent_session, expires_in: AGENT_SESSION_TOKEN_EXPIRES_IN
 
   normalizes :email_address, with: ->(e) { e.strip.downcase }
   normalizes :canonical_email, with: ->(e) { e.strip.downcase }
