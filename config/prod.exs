@@ -30,9 +30,16 @@ config :logger, level: :info
 # mix.exs); `root_source_code_paths` tells the SDK where to resolve
 # the snippets back to.
 config :sentry,
-  dsn: "https://c804cdc51d76246d0525de88e520a6fa@o4511339395088384.ingest.us.sentry.io/4511339396399104",
+  dsn:
+    "https://c804cdc51d76246d0525de88e520a6fa@o4511339395088384.ingest.us.sentry.io/4511339396399104",
   enable_source_code_context: true,
-  root_source_code_paths: [File.cwd!()]
+  root_source_code_paths: [File.cwd!()],
+  # Sentry's default `:included_environments` is `["prod"]`, but our
+  # `environment_name` is whatever GBRAIN_TARGET is set to ("staging",
+  # "production", future targets) so the default filters everything
+  # out. `:all` accepts any name; we already gate the DSN to
+  # `MIX_ENV=:prod` builds, so dev/test never reach this code path.
+  included_environments: :all
 
 # Runtime production configuration, including reading
 # of environment variables, is done on config/runtime.exs.
