@@ -62,7 +62,7 @@ defmodule GBrain.OpenClaw do
 
   @default_agent "main"
   @default_thinking "minimal"
-  @default_timeout_seconds 120
+  @default_timeout_seconds 600
 
   # ── Chat ────────────────────────────────────────────────────────
 
@@ -85,7 +85,9 @@ defmodule GBrain.OpenClaw do
       multiple turns hit the same conversation.
     * `:thinking` — `"off"|"minimal"|"low"|"medium"|"high"|"xhigh"`.
       Default `"minimal"`.
-    * `:timeout_seconds` — server-side per-run timeout. Default 120.
+    * `:timeout_seconds` — server-side per-run timeout. Default 600
+      (matches openclaw's own `agents.defaults.timeoutSeconds`); turns
+      that fetch + summarize multi-page PDFs blow past 120s easily.
 
   Wire shape pinned: openclaw v3 protocol, method name `"agent"`. If
   openclaw moves the method, change it here in one place.
