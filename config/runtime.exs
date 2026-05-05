@@ -258,6 +258,14 @@ if config_env() == :prod do
 
   host = System.get_env("PHX_HOST") || "example.com"
 
+  # Canonical host for the redirect plug. We set it to PHX_HOST when
+  # CANONICAL_HOST isn't explicitly provided, which means a deploy
+  # only redirects when its incoming request host doesn't match
+  # PHX_HOST (e.g. gbrain-production.fly.dev → gbrain.io once
+  # PHX_HOST=gbrain.io). Set CANONICAL_HOST="" in fly.toml to opt
+  # an environment out (staging is one example today).
+  config :gbrain, :canonical_host, System.get_env("CANONICAL_HOST", host)
+
   config :gbrain, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
   config :gbrain, GBrainWeb.Endpoint,

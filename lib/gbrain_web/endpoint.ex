@@ -55,6 +55,11 @@ defmodule GBrainWeb.Endpoint do
   plug Plug.RequestId
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 
+  # 301 anything that isn't the canonical host (gbrain-production.fly.dev,
+  # www.gbrain.io, etc.) to the configured canonical. No-op when
+  # :canonical_host is unset, so dev/test/staging are unaffected.
+  plug GBrainWeb.Plugs.CanonicalHost
+
   plug Plug.Parsers,
     parsers: [:urlencoded, :multipart, :json],
     pass: ["*/*"],
