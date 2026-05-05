@@ -33,6 +33,27 @@ The example uses `staging`; substitute your target name throughout
   the same org so Fly auto-provides the pull credential.
 - A 1Password vault entry to stash the master key + Fly token.
 
+### Operator credential setup (per dev, per target)
+
+Each developer needs their own per-target Fly deploy token in `.env`
+(namespaced as `<UPPER_TARGET>_FLY_ACCESS_TOKEN`). The `./gb` script
+mints one for you:
+
+```bash
+cp .env.example .env       # if you haven't already
+./gb setup staging         # generates a Fly deploy token, writes STAGING_FLY_ACCESS_TOKEN
+./gb setup production      # same for production
+```
+
+`./gb setup` calls `flyctl tokens create deploy --org <FLY_ORG from
+public.env> --name "$(whoami)-<target>"` so each token is named per
+operator + target — individually revocable in the Fly UI later.
+
+After that, both work:
+- `./gb staging fly deploy` (loads env via the dispatcher)
+- `mix targets.deploy staging` (mix tasks read the namespaced var directly
+  via `GBrain.Targets.CLI.ensure_fly_token!/0`)
+
 ## 1. Generate target credentials
 
 ```bash
@@ -109,10 +130,9 @@ Then publish:
 
 ```bash
 # CI does this automatically on push to main touching docker/runtimes/**.
-# To run it by hand:
-export FLY_API_TOKEN=$(grep '^FLY_ACCESS_TOKEN=' .env | cut -d= -f2-)
+# To run it by hand (use ./gb so the right per-target token is loaded):
 SHA=$(git rev-parse --short HEAD)
-mix gbrain.runtime.publish openclaw --tag "$SHA" --tag latest
+./gb staging mix gbrain.runtime.publish openclaw --tag "$SHA" --tag latest
 ```
 
 Both paths route through `GBrain.RuntimeImages.publish/2` — the
@@ -314,9 +334,8 @@ CI publishes on every push to `main` touching `docker/runtimes/**`.
 To roll manually:
 
 ```bash
-export FLY_API_TOKEN=$(grep '^FLY_API_TOKEN=' .env | cut -d= -f2-)
 SHA=$(git rev-parse --short HEAD)
-mix gbrain.runtime.publish openclaw --tag "$SHA" --tag latest
+./gb staging mix gbrain.runtime.publish openclaw --tag "$SHA" --tag latest
 ```
 
 Edit `priv/plans/<id>/plan.md` → `docker.image:` to pin the new

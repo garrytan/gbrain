@@ -239,6 +239,39 @@ target — staging, production, future canaries — three rules apply.
 They're enforced by the tooling, not policy: bypassing them is an
 extra step, not the default.
 
+### 0. Per-target credentials live in two places.
+
+- **`.env` at the repo root** (gitignored) holds your **personal** Fly
+  deploy tokens, namespaced as `<UPPER_TARGET>_FLY_ACCESS_TOKEN`:
+  `STAGING_FLY_ACCESS_TOKEN`, `PRODUCTION_FLY_ACCESS_TOKEN`. Each
+  developer mints their own (Fly tokens are per-user). See
+  `.env.example` for the template.
+
+- **`targets/<target>/public.env`** (committed) holds **shared,
+  non-secret** per-target config — currently just `FLY_ORG`
+  (`gbrain` for staging, `gbrain-production` for production).
+
+The `./gb <target> ...` dispatcher (script at the repo root) loads
+both files, exports `FLY_ACCESS_TOKEN` from the namespaced var, and
+execs whatever you pass:
+
+```sh
+./gb staging                            # subshell with env loaded (yellow prompt)
+./gb production fly deploy              # one-shot, --config auto-injected
+./gb production mix gbrain.brain.ssh BRAIN=42
+./gb setup staging                      # one-time per dev: generates a Fly deploy
+                                        # token via flyctl and writes to .env
+```
+
+`mix targets.*` and `mix gbrain.*` tasks invoked **directly** (without
+`./gb`) also work — `GBrain.Targets.CLI.ensure_fly_token!/0` reads
+the namespaced var from `.env` based on the target arg the task
+already takes. Both invocation paths converge.
+
+With direnv installed (`brew install direnv` + `direnv allow .` once),
+the `./` prefix vanishes — `gb staging deploy` works from anywhere in
+the repo. Without direnv, `./gb` always works.
+
 ### 1. Targets are read-only by default. Only `staging` is writable.
 
 Every `mix targets.*` and `mix gbrain.target.*` / `mix gbrain.brain.ssh`
@@ -259,24 +292,31 @@ Agents: assume staging when the goal is to "fix something" or
 human before passing `--allow-write`. Don't wire the flag into
 your default invocation.
 
-### 2. Use the mix tasks. They handle Fly auth + WireGuard.
+### 2. Use the mix tasks (or `./gb`). They handle Fly auth + WireGuard.
 
-Don't reach for raw `flyctl` from a script or a tool. The mix
-tasks (`mix targets.*`, `mix gbrain.target.ssh`,
-`mix gbrain.brain.ssh`, `mix gbrain.runtime.publish`) wrap flyctl
-through `GBrain.Targets.CLI.flyctl!/2`, which:
+Don't reach for raw `flyctl` from a script or a tool without env
+loaded. Two officially-supported paths:
 
-- Loads `FLY_ACCESS_TOKEN` from `.env` or the env transparently
-  (`ensure_fly_token!/0`) — no `source .env` needed.
-- Enables the WireGuard WebSocket fallback once per process for
-  any tunnel-routed command (`ensure_fly_tunnel!/0`) so SSH/proxy
-  work on networks where raw UDP is blocked. Idempotent.
+- **mix tasks** (`mix targets.*`, `mix gbrain.target.ssh`,
+  `mix gbrain.brain.ssh`, `mix gbrain.runtime.publish`) wrap
+  flyctl through `GBrain.Targets.CLI.flyctl!/2`, which loads the
+  per-target token via `ensure_fly_token!/0` and enables the
+  WireGuard WS fallback (`ensure_fly_tunnel!/0`) so SSH/proxy
+  works on networks that block raw UDP.
 
-Reaching for raw `flyctl` from the shell will trip on both: agents
-are likely to forget the env-var dance and hit "tunnel unavailable"
-on a fresh machine. The mix tasks have already paid those costs.
+- **`./gb <target> <cmd>`** for everything else — raw flyctl, ad-hoc
+  shell commands. `./gb` loads the same per-target env, auto-injects
+  `--config` for `fly`/`flyctl` invocations, and execs your command.
+  Subshell mode (`./gb <target>` with no further args) drops you
+  into a colored prompt with env loaded so you can run multiple
+  flyctl commands without retyping the prefix.
 
-When you add a new target-touching task, route through `flyctl!/2`
+Reaching for naked `flyctl` from the shell trips on missing
+`--config` (the per-target fly.toml lives at `targets/<target>/fly.toml`,
+not the repo root) and on "tunnel unavailable" errors. Either route
+above has paid those costs already.
+
+When you add a new target-touching mix task, route through `flyctl!/2`
 with `tunnel: true` if it speaks to 6PN.
 
 ### 3. Compute layer ≠ agent-protocol layer. Use the contexts.

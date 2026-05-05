@@ -1,5 +1,12 @@
-# Environment secrets — never commit.
+# Environment secrets — never commit. Per-target operator tokens live
+# here, namespaced as <UPPER_TARGET>_FLY_ACCESS_TOKEN. See .env.example
+# and `./gb setup <target>`.
 .env
+.env.backup-*
+
+# Old per-target dotenv pattern (.production.env, etc.) was replaced by
+# namespaced vars in root .env. Catch-all in case anyone recreates one.
+.*.env
 
 # Credentials master keys — never commit.
 # Encrypted files (*.yml.enc) are committed; keys live locally + in Fly secrets.

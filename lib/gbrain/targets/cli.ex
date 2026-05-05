@@ -29,28 +29,38 @@ defmodule GBrain.Targets.CLI do
   @doc """
   Resolve a target name from positional args, the `GBRAIN_TARGET`
   env var, or the default (`staging`).
+
+  Side effect: stashes the resolved target in the process dictionary
+  under `:gbrain_current_target` so `ensure_fly_token!/0` (called
+  later by `flyctl!/2`) can look up the per-target namespaced
+  `<UPPER_TARGET>_FLY_ACCESS_TOKEN` from `.env` without us having
+  to thread `target` through every call site.
   """
   @spec resolve_target!([String.t()]) :: String.t()
   def resolve_target!(args) do
-    case args do
-      [target | _] when is_binary(target) and target != "" ->
-        target
+    target =
+      case args do
+        [target | _] when is_binary(target) and target != "" ->
+          target
 
-      _ ->
-        case System.get_env("GBRAIN_TARGET") do
-          target when is_binary(target) and target != "" ->
-            target
+        _ ->
+          case System.get_env("GBRAIN_TARGET") do
+            target when is_binary(target) and target != "" ->
+              target
 
-          _ ->
-            Mix.shell().info(
-              IO.ANSI.faint() <>
-                "[targets] no target given — defaulting to #{@default_target}" <>
-                IO.ANSI.reset()
-            )
+            _ ->
+              Mix.shell().info(
+                IO.ANSI.faint() <>
+                  "[targets] no target given — defaulting to #{@default_target}" <>
+                  IO.ANSI.reset()
+              )
 
-            @default_target
-        end
-    end
+              @default_target
+          end
+      end
+
+    Process.put(:gbrain_current_target, target)
+    target
   end
 
   # ── list ──────────────────────────────────────────────────────────
@@ -432,13 +442,33 @@ defmodule GBrain.Targets.CLI do
 
   @doc """
   Make sure `FLY_ACCESS_TOKEN` is set in the process env (flyctl
-  reads it). Falls back to `FLY_API_TOKEN` and to the `.env` file
-  at the repo root before raising.
+  reads it).
+
+  Lookup order:
+    1. `FLY_ACCESS_TOKEN` already in env — use it.
+    2. `<UPPER_TARGET>_FLY_ACCESS_TOKEN` in env or in `.env`, where
+       `<UPPER_TARGET>` is the target stashed by `resolve_target!/1`.
+       Primary path — `mix targets.deploy production` reads
+       `PRODUCTION_FLY_ACCESS_TOKEN`.
+    3. `FLY_API_TOKEN` in env — backwards compat / CI.
+    4. `FLY_ACCESS_TOKEN` / `FLY_API_TOKEN` in `.env` — backwards compat.
+    5. Raise with a setup hint.
+
+  Tasks invoked through `./gb <target> ...` already have
+  `FLY_ACCESS_TOKEN` set by the dispatcher (path 1). Tasks invoked
+  directly (`mix gbrain.brain.ssh TARGET=staging ...`) hit path 2
+  because `resolve_target!/1` stashed the target.
   """
   @spec ensure_fly_token!() :: :ok
   def ensure_fly_token! do
+    target = Process.get(:gbrain_current_target)
+
     cond do
       System.get_env("FLY_ACCESS_TOKEN") not in [nil, ""] ->
+        :ok
+
+      token = lookup_namespaced_token(target) ->
+        System.put_env("FLY_ACCESS_TOKEN", token)
         :ok
 
       token = System.get_env("FLY_API_TOKEN") ->
@@ -450,10 +480,26 @@ defmodule GBrain.Targets.CLI do
         :ok
 
       true ->
-        Mix.raise("""
-        No Fly token in the env. Set FLY_ACCESS_TOKEN (or FLY_API_TOKEN),
-        or put `FLY_ACCESS_TOKEN=...` in `.env` at the repo root.
-        """)
+        hint =
+          if target do
+            "Set #{String.upcase(target)}_FLY_ACCESS_TOKEN in `.env` " <>
+              "(or run `./gb setup #{target}`)."
+          else
+            "Set FLY_ACCESS_TOKEN (or run `./gb setup <target>`)."
+          end
+
+        Mix.raise("No Fly token in the env. " <> hint)
+    end
+  end
+
+  defp lookup_namespaced_token(nil), do: nil
+
+  defp lookup_namespaced_token(target) do
+    var = "#{String.upcase(target)}_FLY_ACCESS_TOKEN"
+
+    case System.get_env(var) do
+      val when val not in [nil, ""] -> val
+      _ -> read_dotenv_var(var)
     end
   end
 

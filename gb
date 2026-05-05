@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+#
+# gb — per-target dispatcher for operator commands against a deploy target.
+#
+# Usage:
+#   ./gb <target>                    # drop into a colored subshell with env loaded
+#   ./gb <target> <cmd...>           # one-shot: load env, exec cmd
+#   ./gb setup <target>              # bootstrap: generate Fly token, write to .env
+#
+# Examples:
+#   ./gb staging fly deploy
+#   ./gb production mix gbrain.brain.ssh BRAIN=42
+#   ./gb production                  # subshell with red 'production>' prompt
+#   ./gb setup staging               # one-time per dev per target
+#
+# Conventions this script reads:
+#   .env                             — gitignored, holds <UPPER_TARGET>_FLY_ACCESS_TOKEN per target
+#   targets/<target>/public.env      — committed, holds FLY_ORG (and other non-secret per-target env)
+#   targets/<target>/fly.toml        — committed, the Fly app config
+#
+# When the first arg after <target> is `fly` or `flyctl`, --config is auto-injected
+# so raw flyctl commands work without typing the path every time.
+#
+# See docs/plans/operator-env.md for the full design.
+
+set -euo pipefail
+
+usage() {
+  cat <<EOF >&2
+usage: ./gb <target> [cmd...]
+       ./gb <target>                  # subshell with env loaded
+       ./gb setup <target>            # generate Fly token, write to .env
+
+Available targets: $(ls targets 2>/dev/null | tr '\n' ' ')
+EOF
+  exit 2
+}
+
+# ── setup mode ───────────────────────────────────────────────────────
+if [ "${1:-}" = "setup" ]; then
+  target="${2:-}"
+  [ -n "$target" ] || usage
+  dir="targets/$target"
+  [ -d "$dir" ] || { echo "Unknown target: $target. Available: $(ls targets 2>/dev/null | tr '\n' ' ')"; exit 2; }
+  pub="$dir/public.env"
+  [ -f "$pub" ] || { echo "Missing $pub. Add it with at least FLY_ORG=<org-slug>."; exit 1; }
+
+  # shellcheck disable=SC1090
+  org="$( ( set -a; source "$pub"; set +a; printf '%s' "${FLY_ORG:-}" ) )"
+  [ -n "$org" ] || { echo "$pub doesn't define FLY_ORG."; exit 1; }
+
+  upper="$(echo "$target" | tr '[:lower:]' '[:upper:]')"
+  var="${upper}_FLY_ACCESS_TOKEN"
+
+  # If .env already has this var (non-empty), refuse to clobber
+  if [ -f .env ] && grep -qE "^${var}=.+$" .env; then
+    echo "$var already set in .env. Delete the line first if you want to regenerate."
+    exit 1
+  fi
+
+  name="$(whoami)-$target"
+  echo "Generating Fly deploy token: org=$org, name=$name"
+  token="$(flyctl tokens create deploy --org "$org" --name "$name" -j 2>/dev/null | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  if [ -z "$token" ]; then
+    # Fallback: token in plain text on stdout (older flyctl)
+    token="$(flyctl tokens create deploy --org "$org" --name "$name" 2>/dev/null | tail -1)"
+  fi
+  [ -n "$token" ] || { echo "Failed to generate Fly token."; exit 1; }
+
+  printf '%s=%s\n' "$var" "$token" >> .env
+  echo "Wrote $var to .env."
+  exit 0
+fi
+
+# ── normal dispatch ──────────────────────────────────────────────────
+target="${1:-}"
+[ -n "$target" ] || usage
+shift
+
+dir="targets/$target"
+[ -d "$dir" ] || { echo "Unknown target: $target. Available: $(ls targets 2>/dev/null | tr '\n' ' ')"; exit 2; }
+[ -f "$dir/fly.toml" ] || { echo "Missing $dir/fly.toml"; exit 1; }
+
+# Load operator's .env (namespaced tokens) and target's public.env (FLY_ORG, etc.)
+[ -f .env              ] && { set -a; source .env;              set +a; }
+[ -f "$dir/public.env" ] && { set -a; source "$dir/public.env"; set +a; }
+
+# Map <UPPER_TARGET>_FLY_ACCESS_TOKEN → FLY_ACCESS_TOKEN (what flyctl reads)
+upper="$(echo "$target" | tr '[:lower:]' '[:upper:]')"
+var="${upper}_FLY_ACCESS_TOKEN"
+if [ -z "${!var:-}" ]; then
+  echo "Missing $var in .env. See .env.example or run: ./gb setup $target" >&2
+  exit 1
+fi
+export FLY_ACCESS_TOKEN="${!var}"
+
+# Subshell mode — no further args
+if [ $# -eq 0 ]; then
+  case "$target" in
+    prod*) color=31 ;;  # red
+    *)     color=33 ;;  # yellow
+  esac
+  config="$dir/fly.toml"
+  exec bash --rcfile <(cat <<RC
+[ -f ~/.bashrc ] && source ~/.bashrc
+fly()    { command flyctl --config "$config" "\$@"; }
+flyctl() { command flyctl --config "$config" "\$@"; }
+PS1="\[\e[1;${color}m\]${target}\[\e[0m\]> "
+echo "→ ${target} environment loaded. Type exit to leave."
+RC
+)
+fi
+
+# One-shot mode — auto-inject --config for fly/flyctl
+case "${1:-}" in
+  fly|flyctl)
+    cmd="$1"; shift
+    exec "$cmd" --config "$dir/fly.toml" "$@"
+    ;;
+  *)
+    exec "$@"
+    ;;
+esac
