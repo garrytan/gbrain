@@ -24,6 +24,14 @@
     </.live_title>
 
     <%!--
+      Social-share image. ogplus.net screenshots the request_path and
+      caches per-URL — no per-page tags to maintain. summary_large_image
+      tells Twitter/X to render the wide-card variant.
+    --%>
+    <meta property="og:image" content={"https://ugw44luu.ogplus.net" <> @conn.request_path} />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <%!--
       Self-hosted fonts. The @font-face declarations live in
       assets/css/_fonts.css and ship inside the bundled app.css;
       these preloads warm the cache for the two faces used in the
