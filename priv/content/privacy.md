@@ -1,166 +1,142 @@
 ---
-title: How we handle your data
-subtitle: The plain-English version first. The technical version below it.
-updated_at: 2026-04-16
+title: Privacy
+subtitle: What we collect, where it lives, what we do with it. Plain language, ordered the way procurement teams ask.
+updated_at: 2026-05-05
 ---
 
 # The short version
 
-When you connect Gmail, Slack, or any other service to your brain, the
-data that flows in lives on **a computer that runs only your brain**.
-Not a shared database, not a machine with other customers on it. That
-computer is yours until you delete it.
+GBrain.io is operated by **Overton, Inc.** When your team uses the service, the data flowing in lives on **isolated compute that runs only your organization's brains**. Not a shared database, not a machine with other customers on it. That compute belongs to your workspace until you delete it.
 
-We don't read your emails. We don't train AI on your data. We don't
-store your messages in our own databases. The AI that powers your brain
-runs through an API key (Anthropic's, by default) that talks directly
-from your machine to the model provider, so your data is not an input
-to anyone else's training.
+We don't read your team's content for product purposes. We don't train AI on it. We don't store it in our own databases. The AI model your brains call (Anthropic's Claude by default) sees prompts on a per-request basis under Anthropic's published policy; we don't add a pipeline that retains your content elsewhere.
 
-That said, we're not going to oversell this. We're a small company with
-access, like every hosting provider, to the computers we operate. Here's
-the whole picture.
+We're a small company. Like every hosted service, we have access to the infrastructure we operate. The full picture is below.
 
 ---
 
-## Where your data lives
+## 1. Scope and definitions
 
-Your brain runs inside a **Fly Machine**, a Firecracker microVM, which
-is the same isolation technology AWS Lambda uses. It boots when you use
-it and goes to sleep when you don't. No other customer runs on the same
-microVM. You get your own kernel, your own memory, your own process
-space.
+**"Customer"** means the organization (workspace) that has agreed to the [Terms of service](/trust/terms).
 
-Your data, the notes your brain takes and the cache of messages it's
-read, lives on a **Fly Volume** attached only to that microVM. Volumes
-are NVMe drives encrypted at rest. No other customer's Volume is mounted
-inside your machine, and your Volume is not mounted in anyone else's.
+**"Customer data"** means anything your brains ingest, generate, or store on your behalf: content from connected sources, the notes and summaries brains write, configuration you provide, and audit metadata about brain activity.
 
-When your brain is off, the Volume keeps your data. When you delete your
-brain, the Volume is destroyed.
+**"Personal data"** means information about identifiable individuals. Some customer data may be personal data (an email message addressed to an individual, for example). Where we process personal data on your behalf, we're acting as a **processor** and you're acting as a **controller** in the sense those terms are used in GDPR, CCPA, and similar frameworks.
 
-## What we ask for
+This page is the controller-facing description of how we handle personal data. Customers who need a separately signed Data Processing Addendum can request one at [legal@overton.xyz](mailto:legal@overton.xyz).
 
-We ask for the **narrowest scope** that makes each channel work:
+## 2. Data we collect
 
-- **Gmail**: `gmail.readonly`. We can read your mail; we can't send,
-  delete, or modify anything.
-- **Google Calendar**: `calendar.readonly`. We can see your events; we
-  can't create or change them.
-- **Slack**: depends on the ability. Most abilities only need
-  `channels:history` for channels you've added the app to. We tell you
-  on the connect screen what scopes you're granting, and why.
-- **Your files**: whatever folders you choose to sync, nothing more.
-- **Claude Desktop**: read-only access to the MCP endpoint your brain
-  exposes. Claude Desktop never sees your OAuth tokens.
+We collect three categories of data:
 
-## What we do with your data
+- **Account data** — the email address Google asserts at sign-in, the workspace name and slug you choose, the org-membership role of each user, billing identifiers (Stripe customer id), and a minimal audit log of administrative actions (who signed in, when a brain was provisioned, when a token was refreshed).
 
-- **Your brain reads it.** Messages, calendar events, and files are fed
-  to your brain so it can learn what's relevant to you and answer
-  questions you ask it later.
-- **Your brain stores summaries and notes on your Volume.** Not the raw
-  messages, just distilled notes the brain wrote about what it read.
-- **When your brain answers a question, it calls an AI model.** By
-  default this is Anthropic's Claude via our API key. You can bring your
-  own key and bypass ours; in either case the model provider's policy on
-  your data applies to what the model sees in the prompt. (Anthropic's
-  API does not train on your API traffic by default.)
+- **Customer data** — everything your brains ingest from sources you connect (Gmail messages, Slack channel history, calendar events, public web pages an ability crawls), plus the notes, summaries, and intermediate state your brains write while operating. Customer data lives on the per-brain volume described in section 4, not in our control plane.
 
-## What we don't do
+- **Operational telemetry** — request logs (HTTP method, path, status, duration, IP, anonymized user id), structured app logs from our own code, and Fly.io's platform-level metrics. We use this to debug, monitor health, and prevent abuse. We don't try to read into request payloads.
 
-- We don't copy your messages into our own database. They live on your
-  Volume, full stop.
-- We don't train AI on your data. We don't have a training pipeline at
-  all.
-- We don't sell, share, or syndicate your data to anyone.
-- We don't read through your emails for fun, to improve our product, or
-  to build aggregate insights.
-- We don't have a "customer data" table with your inbox in it. There is
-  no such thing.
+## 3. How we use data
 
-## Who can access your machine
+- **To operate the service.** Authenticating sessions, routing requests to your brains, executing the abilities you've enabled, sending the prompts a brain constructs to the AI model provider, returning the response, billing your subscription.
+- **To support you.** Responding to questions, debugging tickets you open, communicating about your account.
+- **To improve the service.** Aggregate, non-identifying patterns (which abilities are used, where errors cluster, how long brain operations take). We do not feed customer data into model training.
+- **To meet legal obligations.** Tax records, security incident reports, court orders we can't reject.
 
-Honesty about the limits:
+We don't sell, rent, or syndicate customer data or personal data to anyone.
 
-- **You can access it**, through the web UI and, if you want, by
-  connecting Claude Desktop to the MCP endpoint the brain exposes.
-- **We can access it**, in the sense that anyone who operates hosted
-  infrastructure can access the machines they operate. If you open a
-  support ticket and we need to reproduce a bug, we will tell you before
-  we connect to your machine. We don't browse around otherwise.
-- **Fly.io can access it**, in the sense that any cloud provider can
-  access the hardware customer workloads run on. Fly publishes
-  [their own security documentation](https://fly.io/docs/reference/security/).
-  We rely on it and don't try to out-promise it.
-- **Your OAuth providers can see what you've granted**, because those
-  are their APIs. Disconnecting a channel revokes the token on our side;
-  you can also revoke it from the provider (Google, Slack) at any time.
+## 4. Where data lives
 
-We are not end-to-end encrypted. We are not zero-knowledge. Anyone who
-tells you a hosted product is zero-knowledge while also summarizing your
-email is misleading you.
+**Customer data** lives on a per-brain Fly Machine and Fly Volume in the United States (Chicago, ORD region). Each Fly Machine is a Firecracker microVM (the same isolation technology AWS Lambda uses); no other customer's brain runs in the same microVM as yours. The Volume is an NVMe drive encrypted at rest, mounted only inside your microVM.
 
-## What we store on our side
+**Account data** lives in our control plane: a Postgres database in the same region, operated by Fly's Managed Postgres service. OAuth tokens for connected channels are encrypted at the application layer (AES-GCM) before they're stored.
 
-Our control plane (a separate Postgres database, not your Volume) stores
-only what we need to manage your account:
+**Operational telemetry** lives in Fly's logging and metrics systems and in our own log aggregation, retained for the period in section 6.
 
-- Your email and name (from the OAuth provider you signed up with).
-- The channels you've connected and their OAuth tokens, encrypted at
-  rest.
-- Your subscription state (a Stripe customer id, the brain tier you're
-  on).
-- A minimal audit log of administrative actions (who signed in, when a
-  brain was provisioned, when a token was refreshed).
+If you require data residency outside the US, talk to us at [legal@overton.xyz](mailto:legal@overton.xyz). We don't currently operate outside ORD/DFW; supporting EU residency is a known need we'll size based on customer demand.
 
-We do not store your messages, calendar events, or files in the control
-plane.
+## 5. Subprocessors
 
-## Deleting your brain
+We use the following subprocessors to deliver the service:
 
-You can delete your brain from the dashboard. When you do:
+| Subprocessor | Purpose | Where it processes data |
+|---|---|---|
+| Fly.io | Hosts the control plane and per-brain compute + storage | US (ORD primary) |
+| Anthropic | Default AI model provider invoked by brains | US |
+| Stripe | Subscription billing, payment processing | US |
+| Google | OAuth sign-in, Gmail / Calendar OAuth scopes (when a brain connects them) | US |
 
-- The Fly Machine is destroyed.
-- The Fly Volume is destroyed. Every note your brain took, every
-  cached message, gone.
-- OAuth tokens in the control plane are revoked with the provider and
-  removed from our database.
-- Your account record is marked deleted; we retain billing records as
-  long as tax law requires us to (typically 7 years) and nothing more.
+Adding or changing a subprocessor for material processing of customer personal data triggers email notice to workspace admins at least 30 days before the change takes effect, except for emergency replacements (e.g. a subprocessor going out of business), where we'll notify as soon as practical.
 
-This is a one-way door. We don't keep a hidden backup "just in case."
+If a customer's policy requires named subprocessor approval, that's negotiable in a separate contract.
 
-## Backups
+## 6. Data retention and deletion
 
-Fly snapshots Volumes daily for disaster recovery. Snapshots are
-encrypted and tied to your Volume. When you delete your brain, the
-snapshots are purged on Fly's schedule (we do not separately archive
-them).
+| Data | Retention |
+|---|---|
+| Customer data on a brain's Volume | Until the brain is deleted, plus Fly's snapshot retention (currently 5 days) for disaster recovery |
+| Account data (workspace, members, billing identifiers) | Until the workspace is deleted, plus 30 days for backup rotation |
+| Audit log entries | 1 year |
+| Operational telemetry (request logs, app logs) | 30 days |
+| Billing records (invoices, payment history) | 7 years (tax law) |
 
-## Legal requests
+Deleting a brain is a one-way door: the Machine is destroyed, the Volume is destroyed, OAuth tokens for that brain's channels are revoked at the provider, and snapshot copies age out on Fly's schedule. We don't keep a separate "in case" archive.
 
-If we receive a subpoena or court order for your data:
+Deleting a workspace removes all of its brains and all account data tied to it, subject to the billing-records exception above.
 
-- We will tell you, unless we are legally prohibited from doing so.
-- We will push back on requests that look overbroad.
-- We will only produce what we actually have. See the list above:
-  we don't have your email inbox; we have your account record and your
-  connected-channel metadata.
+## 7. International transfers
 
-## Fly.io's role
+The service is operated from the United States. If your team uses the service from another country, your data is being transferred to the US for processing. By using the service, you authorize us to make those transfers as needed to operate it.
 
-We run on Fly.io. Fly operates the hardware and the network. We operate
-the microVMs and Volumes on top of it. Fly has their own incident
-reporting and their own compliance posture (SOC 2); we rely on it rather
-than claiming our own certifications we don't have.
+For customers subject to GDPR or UK GDPR who need transfer-mechanism documentation (Standard Contractual Clauses, Transfer Impact Assessment), reach out at [legal@overton.xyz](mailto:legal@overton.xyz).
 
-## Changes to this page
+## 8. Customer rights
 
-This page lives in our git repository. Any revision is a public commit.
-If we ever change how we handle your data, this page changes with it
-and the `updated_at` date moves.
+Workspace admins can:
 
-If the changes are material (for example, if we ever started doing
-something new with your data), we would tell you by email before the
-change takes effect.
+- Export the workspace's brain configurations and audit log at any time.
+- Delete a brain (and the data on it) at any time.
+- Delete the workspace.
+
+Where individuals have rights under GDPR, CCPA, or similar laws (access, rectification, erasure, portability), workspace admins are the appropriate channel for individuals whose data appears in customer data. We support workspace admins in fulfilling those requests.
+
+If you're an individual and you can't reach the workspace admin, write to [privacy@overton.xyz](mailto:privacy@overton.xyz) with enough detail to identify your request and we'll route it.
+
+## 9. Security
+
+The architectural details (tenant isolation, encryption, access controls, vulnerability handling, incident response) live in [Security](/trust/security). Two important honest disclosures:
+
+- We are **not** end-to-end encrypted. Anyone who tells you a hosted product is end-to-end encrypted while also summarizing your team's content for them is misleading you.
+- We do **not** have SOC 2, ISO 27001, or similar third-party certifications today. We describe our actual practices in the Security page; we'll add certifications when we've earned them.
+
+## 10. Breach notification
+
+If we discover a security incident affecting customer data, we'll notify affected workspace admins by email without unreasonable delay, with the details we have at the time and updates as the investigation proceeds. We aim to notify within 72 hours of confirming an incident; that target tightens as we mature.
+
+Where law (GDPR, CCPA, state breach notification laws) prescribes a specific notification window or content, we'll follow it.
+
+## 11. Legal requests
+
+If we receive a subpoena, court order, or other legal demand for your data, we will:
+
+- Notify you, unless we are legally prohibited from doing so.
+- Push back on requests that look overbroad.
+- Produce only what we actually have. We don't retain customer email or document inboxes; we have account records, workspace metadata, audit logs, and the customer data on each brain's Volume at the time of the request.
+
+We publish a brief transparency note in the engineering log when we receive (and respond to) such requests, with identifying details redacted, unless law prohibits.
+
+## 12. Children's data
+
+The service is not intended for individuals under 18. We don't knowingly collect data from children. If you discover a child has signed up, write to [privacy@overton.xyz](mailto:privacy@overton.xyz) and we'll delete the account.
+
+## 13. Changes to this page
+
+This page lives in our public git repository. Every change is a public commit. Material changes (where we collect new categories of data, change the subprocessor list, change retention periods) get email notice to workspace admins at least 30 days before they take effect, except for changes required by law or to prevent immediate harm.
+
+The `Updated` date at the top moves with each change.
+
+## 14. Contact
+
+- Privacy questions: [privacy@overton.xyz](mailto:privacy@overton.xyz)
+- Legal notices: [legal@overton.xyz](mailto:legal@overton.xyz)
+- Everything else: reply to any email from us.
+
+We don't currently have a designated DPO. When we do, this page will say so.
