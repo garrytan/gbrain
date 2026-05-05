@@ -6,6 +6,11 @@ defmodule GBrain.Application do
   use Application
   use Boundary, top_level?: true, deps: [GBrain, GBrainWeb]
 
+  # Resolved at compile time — `Mix` doesn't exist inside a release,
+  # so we can't call `Mix.env()` from `start/2` directly. Capturing
+  # the value here bakes a literal `true`/`false` into the BEAM.
+  @sentry_enabled Mix.env() == :prod
+
   @impl true
   def start(_type, _args) do
     # Sentry's :logger handler catches anything logged at :error or
@@ -14,7 +19,7 @@ defmodule GBrain.Application do
     # :prod builds — dev/test crashes stay local. The DSN itself is
     # also only set in prod (see config/prod.exs), so this is
     # belt-and-suspenders.
-    if Mix.env() == :prod do
+    if @sentry_enabled do
       :logger.add_handler(:sentry_handler, Sentry.LoggerHandler, %{})
     end
 
