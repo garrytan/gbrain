@@ -1,0 +1,55 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <.link
+      navigate={~p"/"}
+      class="text-sm opacity-60 hover:opacity-100 transition-opacity"
+    >
+      ← Home
+    </.link>
+  </header>
+
+  <main id="main-content" class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-24">
+    <div class="rise rise-1">
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60">Trust</p>
+      <h1 class="display text-4xl md:text-5xl mt-3 leading-[1.08] tracking-tight">
+        How we operate<span class="display-italic">.</span>
+      </h1>
+      <p class="mt-6 text-lg md:text-xl text-base-content/70 leading-relaxed">
+        Three documents. The agreement that governs the service, what
+        we do with the data flowing through it, and how we keep it
+        safe. Each one is in plain language, lives in this git
+        repository, and changes only by public commit.
+      </p>
+    </div>
+
+    <ul class="mt-12 space-y-1 rise rise-2">
+      <li :for={doc <- @docs}>
+        <.link
+          navigate={~p"/trust/#{doc.slug}"}
+          class="group block py-6 border-t border-base-300/60 hover:border-base-content/20 transition-colors"
+        >
+          <div class="flex items-baseline justify-between gap-6">
+            <h2 class="display text-xl md:text-2xl tracking-tight">
+              {doc.title}
+            </h2>
+            <span class="text-xs tracking-[0.2em] uppercase opacity-50 shrink-0">
+              {if doc.updated_at != "", do: doc.updated_at}
+            </span>
+          </div>
+          <p :if={doc.subtitle != ""} class="mt-2 text-base-content/70 leading-relaxed">
+            {doc.subtitle}
+          </p>
+        </.link>
+      </li>
+    </ul>
+
+    <p class="mt-16 text-sm text-base-content/60 rise rise-3">
+      Need something we don't publish here (a signed DPA, a security
+      questionnaire, a redlined MSA)? Reply to any email from us.
+    </p>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 border-t border-base-300/60 text-sm text-base-content/50">
+    Questions? Reply to any email from us.
+  </footer>
+</div>

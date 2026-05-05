@@ -30,10 +30,10 @@ defmodule GBrainWeb.Router do
   end
 
   # Per-IP rate limit for the public surface that survives when the
-  # waitlist gate is up — `/`, `/home`, `/branding`, `/privacy`,
-  # `/waitlist/status`, `/workspace/join/:token`. 60 req/min per IP
-  # is well above any human's pace and well below scrape/probe
-  # cadence.
+  # waitlist gate is up — `/`, `/home`, `/branding`, `/trust*`,
+  # `/privacy` (301), `/waitlist/status`, `/workspace/join/:token`.
+  # 60 req/min per IP is well above any human's pace and well below
+  # scrape/probe cadence.
   pipeline :public_throttle do
     plug GBrainWeb.Plugs.RateLimit, bucket: :public, limit: 60, window: 60
   end
@@ -60,6 +60,9 @@ defmodule GBrainWeb.Router do
     get "/", HomeController, :index
     get "/home", HomeController, :home
     get "/branding", BrandingController, :show
+    get "/trust", TrustController, :index
+    get "/trust/:slug", TrustController, :show
+    # /privacy → 301 to /trust/privacy (existing inbound links + SEO)
     get "/privacy", PrivacyController, :show
     get "/waitlist/status", WaitlistController, :status
   end

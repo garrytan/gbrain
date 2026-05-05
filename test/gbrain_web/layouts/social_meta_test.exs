@@ -23,9 +23,9 @@ defmodule GBrainWeb.Layouts.SocialMetaTest do
   end
 
   test "deeper paths get their own og:image URL", %{conn: conn} do
-    html = conn |> get(~p"/privacy") |> html_response(200)
+    html = conn |> get(~p"/trust/privacy") |> html_response(200)
 
     assert html =~
-             ~s(<meta property="og:image" content="https://ugw44luu.ogplus.net/privacy")
+             ~s(<meta property="og:image" content="https://ugw44luu.ogplus.net/trust/privacy")
   end
 end

@@ -1,0 +1,47 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <.link
+      navigate={~p"/trust"}
+      class="text-sm opacity-60 hover:opacity-100 transition-opacity"
+    >
+      ← Trust
+    </.link>
+  </header>
+
+  <main id="main-content" class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-24">
+    <div class="rise rise-1">
+      <p
+        :if={@page.updated_at != ""}
+        class="text-xs tracking-[0.2em] uppercase opacity-60"
+      >
+        Updated {@page.updated_at}
+      </p>
+      <h1 class="display text-4xl md:text-5xl mt-3 leading-[1.08] tracking-tight">
+        {@page.title}<span class="display-italic">.</span>
+      </h1>
+      <p
+        :if={@page.subtitle != ""}
+        class="mt-6 text-lg md:text-xl text-base-content/70 leading-relaxed"
+      >
+        {@page.subtitle}
+      </p>
+    </div>
+
+    <article class="prose mt-12 rise rise-2">
+      {Phoenix.HTML.raw(@page.body_html)}
+    </article>
+
+    <nav class="mt-16 pt-8 border-t border-base-300/60 flex justify-between text-sm rise rise-3">
+      <.link
+        navigate={~p"/trust"}
+        class="opacity-60 hover:opacity-100 transition-opacity"
+      >
+        ← All trust documents
+      </.link>
+    </nav>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 border-t border-base-300/60 text-sm text-base-content/50">
+    Questions? Reply to any email from us.
+  </footer>
+</div>

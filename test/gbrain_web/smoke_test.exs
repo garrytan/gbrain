@@ -26,9 +26,21 @@ defmodule GBrainWeb.SmokeTest do
       assert html_response(conn, 200) =~ "gbrain"
     end
 
-    test "GET /privacy renders", %{conn: conn} do
+    test "GET /trust renders the hub", %{conn: conn} do
+      conn = get(conn, ~p"/trust")
+      assert html_response(conn, 200) =~ "Trust"
+    end
+
+    test "GET /trust/:slug renders for every trust doc", %{conn: conn} do
+      for slug <- ~w(terms privacy security) do
+        conn = get(conn, ~p"/trust/#{slug}")
+        assert html_response(conn, 200), "expected /trust/#{slug} to 200"
+      end
+    end
+
+    test "GET /privacy 301s to /trust/privacy (legacy alias)", %{conn: conn} do
       conn = get(conn, ~p"/privacy")
-      assert html_response(conn, 200)
+      assert redirected_to(conn, 301) == "/trust/privacy"
     end
 
     test "GET /abilities/:id renders every ability in the catalog", %{conn: conn} do
@@ -73,9 +85,11 @@ defmodule GBrainWeb.SmokeTest do
       end
     end
 
-    test "GET /privacy renders", %{conn: conn} do
-      conn = get(conn, ~p"/privacy")
-      assert html_response(conn, 200)
+    test "GET /trust/:slug renders for signed-in users too", %{conn: conn} do
+      for slug <- ~w(terms privacy security) do
+        conn = get(conn, ~p"/trust/#{slug}")
+        assert html_response(conn, 200), "expected /trust/#{slug} to 200 for signed-in user"
+      end
     end
   end
 
