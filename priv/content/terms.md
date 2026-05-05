@@ -1,16 +1,16 @@
 ---
 title: Terms of service
-subtitle: The agreement that governs your use of GBrain.io.
+subtitle: The agreement that governs your use of gbrain.io.
 updated_at: 2026-05-05
 ---
 
-These terms govern access to **GBrain.io**, operated by **The Overton Window Company, Inc.** ("we," "us," "Overton"). They apply to anyone who creates an account or uses the service ("you," "Customer," "your organization").
+These terms govern access to **gbrain.io**, operated by **The Overton Window Company, Inc.** ("we," "us," "Overton"). They apply to anyone who creates an account or uses the service ("you," "Customer," "your organization").
 
 Customers who need a signed MSA, a DPA, or other contractual language can reach us at [legal@overton.xyz](mailto:legal@overton.xyz).
 
 ## 1. The service
 
-GBrain.io provides hosted "brains," which are agent runtimes that crawl public sources, summarize them, and surface findings to your team. Each brain runs in an isolated compute environment we provision and operate. The full architecture is described in [Security](/trust/security); the data we process is described in [Privacy](/trust/privacy).
+gbrain.io provides hosted "brains," which are agent runtimes that crawl public sources, summarize them, and surface findings to your team. Each brain runs in an isolated compute environment we provision and operate. The full architecture is described in [Security](/trust/security); the data we process is described in [Privacy](/trust/privacy).
 
 We may add, change, or remove features. We won't degrade core functionality you're paying for without notice; we will iterate on what's around it.
 

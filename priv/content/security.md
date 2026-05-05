@@ -1,12 +1,12 @@
 ---
 title: Security
-subtitle: How GBrain.io is built, how it's operated, and what isn't in place yet.
+subtitle: How gbrain.io is built, how it's operated, and what isn't in place yet.
 updated_at: 2026-05-05
 ---
 
 # At a glance
 
-GBrain.io's architecture puts each customer's data on **dedicated, single-tenant compute**: one Fly Machine and one Fly Volume per brain, on its own private network. There is no shared application database where customer data lives. The control plane (workspace, billing, membership) runs in a separate environment from any brain.
+gbrain.io's architecture puts each customer's data on **dedicated, single-tenant compute**: one Fly Machine and one Fly Volume per brain, on its own private network. There is no shared application database where customer data lives. The control plane (workspace, billing, membership) runs in a separate environment from any brain.
 
 We do not hold SOC 2, ISO 27001, or comparable third-party certifications. The sections below describe what is in place today.
 
@@ -82,7 +82,7 @@ There is no 24/7 on-call rotation today. Production deploys are watched on push,
 
 ## 8. Vulnerability handling
 
-If you find a security vulnerability in GBrain.io, please email [security@overton.xyz](mailto:security@overton.xyz). Include:
+If you find a security vulnerability in gbrain.io, please email [security@overton.xyz](mailto:security@overton.xyz). Include:
 
 - A description of the issue.
 - Steps to reproduce, or a proof of concept.

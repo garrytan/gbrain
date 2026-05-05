@@ -6,7 +6,7 @@ updated_at: 2026-05-05
 
 # The short version
 
-GBrain.io is operated by **The Overton Window Company, Inc.** When your team uses the service, the data flowing in lives on **isolated compute that runs only your organization's brains**. Not a shared database, not a machine with other customers on it. That compute belongs to your workspace until you delete it.
+gbrain.io is operated by **The Overton Window Company, Inc.** When your team uses the service, the data flowing in lives on **isolated compute that runs only your organization's brains**. Not a shared database, not a machine with other customers on it. That compute belongs to your workspace until you delete it.
 
 We don't read your team's content for product purposes. We don't train AI on it. We don't store it in our own databases. The AI model your brains call (Anthropic's Claude by default) sees prompts on a per-request basis under Anthropic's published policy; we don't add a pipeline that retains your content elsewhere.
 
