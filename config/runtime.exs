@@ -82,6 +82,13 @@ if is_binary(target) and target != "" do
   config :gbrain, :target, target
 end
 
+# Sentry environment tag — keeps staging and production separate in
+# the Sentry UI. Only meaningful in deployed releases (where DSN is
+# set in prod.exs); dev/test never load this file with a target.
+if config_env() == :prod and is_binary(target) and target != "" do
+  config :sentry, environment_name: target
+end
+
 # Active gates + per-gate parameters for this target. Loaded from
 # `targets/<target>/manifest.exs` if present; the gate list is
 # overridable via `GBRAIN_GATES` env var (comma-separated atoms) for

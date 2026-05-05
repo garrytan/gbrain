@@ -24,9 +24,19 @@ defmodule GBrain.MixProject do
   defp releases do
     [
       gbrain: [
-        steps: [:assemble, &copy_credentials/1]
+        steps: [&package_sentry_source/1, :assemble, &copy_credentials/1]
       ]
     ]
+  end
+
+  # Bake source-code context into the release before assembly so
+  # Sentry stacktraces show actual file/line snippets instead of
+  # bare module/function names. Runs at build time; the packaged
+  # blob ships inside the release alongside compiled BEAM files.
+  # See `mix help sentry.package_source_code`.
+  defp package_sentry_source(release) do
+    Mix.Task.run("sentry.package_source_code")
+    release
   end
 
   # Bundle the non-dev encrypted credentials files into the release.
@@ -121,6 +131,12 @@ defmodule GBrain.MixProject do
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:jason, "~> 1.2"},
+      # Sentry error/event capture. `:hackney` is the HTTP client the
+      # Sentry SDK ships with by default; we keep that as a separate
+      # dep so the SDK isn't silently using whatever HTTP lib is on
+      # the BEAM at boot time.
+      {:sentry, "~> 10.2"},
+      {:hackney, "~> 1.8"},
       {:dns_cluster, "~> 0.2.0"},
       {:bandit, "~> 1.5"},
       {:req, "~> 0.5"},

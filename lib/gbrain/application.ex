@@ -8,6 +8,16 @@ defmodule GBrain.Application do
 
   @impl true
   def start(_type, _args) do
+    # Sentry's :logger handler catches anything logged at :error or
+    # above (Oban worker crashes, GenServer terminates, raw
+    # Logger.error calls) and forwards it as a Sentry event. Gated to
+    # :prod builds — dev/test crashes stay local. The DSN itself is
+    # also only set in prod (see config/prod.exs), so this is
+    # belt-and-suspenders.
+    if Mix.env() == :prod do
+      :logger.add_handler(:sentry_handler, Sentry.LoggerHandler, %{})
+    end
+
     children = [
       GBrainWeb.Telemetry,
       GBrain.Repo,

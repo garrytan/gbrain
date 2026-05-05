@@ -22,5 +22,17 @@ config :gbrain, GBrainWeb.Endpoint,
 # Do not print debug messages in production
 config :logger, level: :info
 
+# Sentry — only configured for the prod build (MIX_ENV=:prod), so
+# `mix test` and `mix phx.server` in dev never have a DSN to send to.
+# `environment_name` is overridden in runtime.exs from GBRAIN_TARGET so
+# staging vs production tag distinctly. Source-code context is baked
+# into the release at assembly time (see `package_sentry_source/1` in
+# mix.exs); `root_source_code_paths` tells the SDK where to resolve
+# the snippets back to.
+config :sentry,
+  dsn: "https://c804cdc51d76246d0525de88e520a6fa@o4511339395088384.ingest.us.sentry.io/4511339396399104",
+  enable_source_code_context: true,
+  root_source_code_paths: [File.cwd!()]
+
 # Runtime production configuration, including reading
 # of environment variables, is done on config/runtime.exs.

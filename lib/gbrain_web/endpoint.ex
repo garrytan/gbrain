@@ -1,4 +1,9 @@
 defmodule GBrainWeb.Endpoint do
+  # Sentry.PlugCapture wraps the Plug pipeline so any uncaught
+  # exception raised by a downstream plug (or controller/LiveView
+  # invoked through one) gets reported. Must be `use`d before
+  # `Phoenix.Endpoint` so it sits at the outermost layer.
+  use Sentry.PlugCapture
   use Phoenix.Endpoint, otp_app: :gbrain
 
   # The session will be stored in the cookie and signed,
@@ -64,6 +69,12 @@ defmodule GBrainWeb.Endpoint do
     parsers: [:urlencoded, :multipart, :json],
     pass: ["*/*"],
     json_decoder: Phoenix.json_library()
+
+  # Attaches request metadata (method, path, params, headers) to any
+  # Sentry event raised downstream. Goes after Plug.Parsers so the
+  # body is parsed and available; before the router so router-level
+  # crashes are still in scope.
+  plug Sentry.PlugContext
 
   plug Plug.MethodOverride
   plug Plug.Head
