@@ -52,6 +52,23 @@ module Garryslist
     config.activerecord_clean_db_structure.order_column_definitions = true
     config.activerecord_clean_db_structure.order_schema_migrations_values = true
 
+    # secret_key_base rotation: when a vault contains `previous_secret_key_base`,
+    # accept tokens signed under the old key during the rotation window. Covers
+    # magic links, unsubscribe tokens, RSVP/waitlist tokens, draft_review tokens,
+    # signed GlobalIDs, ActiveStorage signed URLs, etc. Cookies/sessions are not
+    # rotated — users will re-login. Removal deadline tracked in MAINTENANCE.md.
+    #
+    # MUST be `before_initialize`, not `after_initialize` and not a regular
+    # initializer file: `active_record/token_for` (used by `generate_token_for`)
+    # builds its message verifier during eager loading in production, which
+    # locks the rotation config before later hooks run. Anything later than
+    # `before_initialize` will raise "Cannot change ActiveSupport::MessageVerifiers
+    # configuration after it has already been applied" at boot.
+    config.before_initialize do |app|
+      prev = app.credentials.previous_secret_key_base
+      app.message_verifiers.rotate(secret_key_base: prev) if prev.present?
+    end
+
     # Security headers (middleware-level, covers all responses)
     config.action_dispatch.default_headers.merge!(
       "X-Content-Type-Options" => "nosniff",
