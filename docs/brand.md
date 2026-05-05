@@ -37,8 +37,8 @@ served at `/branding`.
 | `gbrain-wordmark@1x.png` | Wordmark raster at native size (rare; favicon-class use) |
 | `gbrain-mark-g.svg` | Square "g" monogram, dark — favicon, app icon, avatar |
 | `gbrain-mark-g-light.svg` | Square "g" monogram, light |
-| `gbrain-mark-g-brain.svg` | Playful "g🧠" lockup, dark — social, swag |
-| `gbrain-mark-g-brain-light.svg` | Playful "g🧠" lockup, light |
+| `gbrain-mark-g.png` | Monogram raster, 2400×2400 on transparent (paper) |
+| `gbrain-mark-g-light.png` | Monogram raster, 2400×2400 on transparent (ink) |
 
 ## Naming convention
 
@@ -47,8 +47,7 @@ gbrain-<role>[-light].<ext>
 ```
 
 - `<role>`: `wordmark` (full lockup), `mark-g` (g monogram alone),
-  `mark-g-brain` (g + brain emoji lockup), and similar for any
-  future short marks.
+  and similar for any future short marks.
 - `-light` suffix means "for use on dark backgrounds." The artwork
   itself is rendered in the bone/cream tone; no `-light` means it's
   rendered in ink, intended for cream/paper backgrounds.
@@ -70,15 +69,25 @@ gbrain-<role>[-light].<ext>
 
 ## Caveats baked into existing marks
 
-- The **g🧠 playful mark** uses the system color emoji font for the
-  brain glyph (via SVG `<text>`). Renders identically in modern
-  browsers; downloaded SVGs may look different in design tools that
-  fall back to a non-color emoji font. If the lockup needs to render
-  reliably anywhere (print, vector software, embedded systems),
-  generate a path-flattened variant.
 - **Don't recolor the dark wordmark with CSS filters** to make it
   light. Use `gbrain-wordmark-light.svg`. Same applies to all
   marks; per-surface artwork is the only correct version.
+
+## Generating PNGs from SVG
+
+The wordmark PNGs are produced by `mix gbrain.brand.wordmark`. The
+monogram PNGs are produced by `rsvg-convert` (Homebrew formula
+`librsvg`):
+
+```sh
+cd priv/static/branding
+rsvg-convert -w 2400 -h 2400 gbrain-mark-g.svg       -o gbrain-mark-g.png
+rsvg-convert -w 2400 -h 2400 gbrain-mark-g-light.svg -o gbrain-mark-g-light.png
+```
+
+If the monogram SVG changes, re-run those commands. (No Mix task
+yet because it's a two-line shell loop; promote it to a task if a
+third "render PNG variants" mark lands.)
 
 ## Typography
 
