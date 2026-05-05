@@ -50,6 +50,19 @@ about prose the user reads, not symbols in a regex.
 - **Middle dot** (`·`) is the safe separator when a line genuinely
   needs one (e.g. browser titles: `gbrain · join the waitlist`).
 
+## Naming
+
+The brand is **`gbrain`** (lowercase) and the domain is
+**`gbrain.io`** (lowercase). Never `GBrain.io`, `Gbrain`, `GBRAIN`,
+or anything else cased differently in user-facing copy. The Elixir
+module `GBrain` is a code identifier (CamelCase per language
+convention); the brand is not the same string.
+
+The legal entity is **The Overton Window Company, Inc.** when one
+is needed (terms of service, contracts, governing-law clauses).
+Otherwise it's "Overton" or just "we." Marketing copy doesn't
+mention the legal entity at all.
+
 ## Where this applies
 
 The `marketing/` controllers and templates, plus
