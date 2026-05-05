@@ -26,9 +26,12 @@
     <%!--
       Social-share image. ogplus.net screenshots the request_path and
       caches per-URL — no per-page tags to maintain. summary_large_image
-      tells Twitter/X to render the wide-card variant.
+      tells Twitter/X to render the wide-card variant. The viewport
+      override pins the screenshot at 800px wide so the layout matches
+      the design intent regardless of the headless browser's default.
     --%>
     <meta property="og:image" content={"https://ugw44luu.ogplus.net" <> @conn.request_path} />
+    <meta property="og:plus:viewport:width" content="800" />
     <meta name="twitter:card" content="summary_large_image" />
 
     <%!--

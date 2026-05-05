@@ -19,6 +19,7 @@ defmodule GBrainWeb.Layouts.SocialMetaTest do
 
     assert html =~ ~s(<meta property="og:image" content="https://ugw44luu.ogplus.net/")
     assert html =~ ~s(<meta name="twitter:card" content="summary_large_image")
+    assert html =~ ~s(<meta property="og:plus:viewport:width" content="800")
   end
 
   test "deeper paths get their own og:image URL", %{conn: conn} do
