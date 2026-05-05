@@ -265,16 +265,33 @@ defmodule GBrain.Targets.CLI do
     Importing Fly secrets for app=#{app_name} (target=#{target})...
     """)
 
-    {output, status} =
-      System.cmd("fly", ["secrets", "import", "--app", app_name],
-        input: body,
-        stderr_to_stdout: true
+    ensure_fly_token!()
+
+    # `fly secrets import` reads KEY=VALUE pairs from stdin and exits.
+    # Erlang ports have no clean "close stdin while keeping port open"
+    # primitive, so write the body to a tmp file and shell-redirect.
+    # The body is already on disk in secrets.env; the tmp file isn't a
+    # secrecy regression. Always cleaned up in `after`.
+    fly_path = flyctl_path!()
+
+    tmp_path =
+      Path.join(
+        System.tmp_dir!(),
+        "gbrain-fly-secrets-#{:erlang.unique_integer([:positive])}.env"
       )
 
-    Mix.shell().info(output)
+    try do
+      File.write!(tmp_path, body)
+      File.chmod!(tmp_path, 0o600)
 
-    if status != 0 do
-      Mix.raise("`fly secrets import` exited with status #{status}.")
+      status =
+        Mix.shell().cmd(~s|#{fly_path} secrets import --app #{app_name} < #{tmp_path}|)
+
+      if status != 0 do
+        Mix.raise("`fly secrets import` exited with status #{status}.")
+      end
+    after
+      File.rm(tmp_path)
     end
 
     Mix.shell().info("""
@@ -370,11 +387,15 @@ defmodule GBrain.Targets.CLI do
     target = Process.get(:gbrain_current_target)
 
     cond do
-      System.get_env("FLY_ACCESS_TOKEN") not in [nil, ""] ->
-        :ok
-
+      # Target-specific token wins. An inherited FLY_ACCESS_TOKEN from
+      # the parent shell could be from a different target (e.g. ran
+      # `./gb staging` earlier in the same shell) — don't let it leak
+      # cross-target and clobber what the operator just asked for.
       token = lookup_namespaced_token(target) ->
         System.put_env("FLY_ACCESS_TOKEN", token)
+        :ok
+
+      System.get_env("FLY_ACCESS_TOKEN") not in [nil, ""] ->
         :ok
 
       token = System.get_env("FLY_API_TOKEN") ->
