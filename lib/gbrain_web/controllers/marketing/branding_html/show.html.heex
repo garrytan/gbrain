@@ -57,6 +57,65 @@
       </figcaption>
     </section>
 
+    <section class="mt-16 rise rise-3" aria-labelledby="marks-heading">
+      <h2 id="marks-heading" class="display text-2xl leading-tight">
+        Marks
+      </h2>
+      <p class="mt-3 text-base text-base-content/70 leading-relaxed">
+        Two short marks for the spots where the wordmark won't fit:
+        the lowercase "g" alone (favicon, app icon, avatar), and the
+        playful g🧠 lockup (social media, internal swag, anywhere a
+        bit of warmth helps).
+      </p>
+
+      <div class="mt-8 grid sm:grid-cols-2 gap-6">
+        <figure class="rounded-lg border border-base-300/60 bg-base-100 p-8 flex items-center justify-center aspect-square">
+          <img
+            src={~p"/branding/gbrain-mark-g.svg"}
+            alt="gbrain g monogram on cream"
+            class="block w-32 h-32"
+          />
+        </figure>
+        <figure
+          class="rounded-lg p-8 flex items-center justify-center aspect-square"
+          style="background-color: oklch(22% 0.018 50);"
+        >
+          <img
+            src={~p"/branding/gbrain-mark-g-light.svg"}
+            alt="gbrain g monogram on ink"
+            class="block w-32 h-32"
+          />
+        </figure>
+      </div>
+
+      <div class="mt-6 grid sm:grid-cols-2 gap-6">
+        <figure class="rounded-lg border border-base-300/60 bg-base-100 px-8 py-12 flex items-center justify-center">
+          <img
+            src={~p"/branding/gbrain-mark-g-brain.svg"}
+            alt="gbrain playful g🧠 mark on cream"
+            class="block w-full max-w-xs h-auto"
+          />
+        </figure>
+        <figure
+          class="rounded-lg px-8 py-12 flex items-center justify-center"
+          style="background-color: oklch(22% 0.018 50);"
+        >
+          <img
+            src={~p"/branding/gbrain-mark-g-brain-light.svg"}
+            alt="gbrain playful g🧠 mark on ink"
+            class="block w-full max-w-xs h-auto"
+          />
+        </figure>
+      </div>
+
+      <p class="mt-4 text-sm text-base-content/60 leading-relaxed">
+        The brain glyph in the playful mark is the system emoji,
+        rendered by the OS color emoji font. It looks the same in any
+        modern browser; downloaded SVGs may render the brain in
+        whatever emoji style is installed locally.
+      </p>
+    </section>
+
     <section class="mt-16 rise rise-3" aria-labelledby="downloads-heading">
       <h2 id="downloads-heading" class="display text-2xl leading-tight">
         Downloads
@@ -120,6 +179,58 @@
             <span class="text-xs uppercase tracking-wider opacity-60">.png</span>
           </a>
         </li>
+        <li>
+          <a
+            href={~p"/branding/gbrain-mark-g.svg"}
+            download
+            class="flex items-baseline justify-between gap-3 px-4 py-3 rounded-md border border-base-300/60 hover:border-base-content/40 transition-colors min-h-[44px]"
+          >
+            <span class="text-sm">
+              <span class="display text-base">g monogram</span>
+              <span class="opacity-60"> SVG, on paper</span>
+            </span>
+            <span class="text-xs uppercase tracking-wider opacity-60">.svg</span>
+          </a>
+        </li>
+        <li>
+          <a
+            href={~p"/branding/gbrain-mark-g-light.svg"}
+            download
+            class="flex items-baseline justify-between gap-3 px-4 py-3 rounded-md border border-base-300/60 hover:border-base-content/40 transition-colors min-h-[44px]"
+          >
+            <span class="text-sm">
+              <span class="display text-base">g monogram</span>
+              <span class="opacity-60"> SVG, on ink</span>
+            </span>
+            <span class="text-xs uppercase tracking-wider opacity-60">.svg</span>
+          </a>
+        </li>
+        <li>
+          <a
+            href={~p"/branding/gbrain-mark-g-brain.svg"}
+            download
+            class="flex items-baseline justify-between gap-3 px-4 py-3 rounded-md border border-base-300/60 hover:border-base-content/40 transition-colors min-h-[44px]"
+          >
+            <span class="text-sm">
+              <span class="display text-base">g🧠 playful mark</span>
+              <span class="opacity-60"> SVG, on paper</span>
+            </span>
+            <span class="text-xs uppercase tracking-wider opacity-60">.svg</span>
+          </a>
+        </li>
+        <li>
+          <a
+            href={~p"/branding/gbrain-mark-g-brain-light.svg"}
+            download
+            class="flex items-baseline justify-between gap-3 px-4 py-3 rounded-md border border-base-300/60 hover:border-base-content/40 transition-colors min-h-[44px]"
+          >
+            <span class="text-sm">
+              <span class="display text-base">g🧠 playful mark</span>
+              <span class="opacity-60"> SVG, on ink</span>
+            </span>
+            <span class="text-xs uppercase tracking-wider opacity-60">.svg</span>
+          </a>
+        </li>
       </ul>
     </section>
 
@@ -156,6 +267,12 @@
           <dt class="opacity-60">Used for</dt>
           <dd>The wordmark, headings, accent italic phrases.</dd>
         </dl>
+        <a
+          href="https://fonts.google.com/download?family=Fraunces"
+          class="mt-6 inline-flex items-center gap-2 text-sm underline decoration-base-content/30 hover:decoration-base-content/80 transition-colors min-h-[44px]"
+        >
+          Download Fraunces from Google Fonts <span aria-hidden="true">↓</span>
+        </a>
       </div>
 
       <div class="mt-6 rounded-lg border border-base-300/60 bg-base-100 p-8">
@@ -181,6 +298,12 @@
           <dt class="opacity-60">Used for</dt>
           <dd>Everything that isn't a heading or a wordmark.</dd>
         </dl>
+        <a
+          href="https://fonts.google.com/download?family=Instrument+Sans"
+          class="mt-6 inline-flex items-center gap-2 text-sm underline decoration-base-content/30 hover:decoration-base-content/80 transition-colors min-h-[44px]"
+        >
+          Download Instrument Sans from Google Fonts <span aria-hidden="true">↓</span>
+        </a>
       </div>
     </section>
 
