@@ -105,8 +105,9 @@ if [ $# -eq 0 ]; then
 [ -f ~/.bashrc ] && source ~/.bashrc
 fly()    { command flyctl --config "$config" "\$@"; }
 flyctl() { command flyctl --config "$config" "\$@"; }
+trap 'exit 0' INT
 PS1="\[\e[1;${color}m\]${target}\[\e[0m\]> "
-echo "→ ${target} environment loaded. Type exit to leave."
+echo "→ ${target} environment loaded. Ctrl+C or exit to leave."
 RC
 )
 fi
