@@ -336,5 +336,20 @@ defmodule GBrainWeb.Auth.OAuthControllerTest do
 
       assert redirected_to(conn) == "/"
     end
+
+    # Regression: prior to this clause, GET /auth/google/callback with
+    # neither `code` nor `error` raised FunctionClauseError → 500.
+    # Browsers reloading the callback URL after the code was consumed,
+    # users hitting it from history, or Google sending a non-standard
+    # param shape all hit this path.
+    test "doesn't 500 when params have neither code nor error", %{conn: conn} do
+      conn =
+        conn
+        |> Plug.Test.init_test_session(%{oauth_state: "s", oauth_ability: "people-notes"})
+        |> get(~p"/auth/google/callback")
+
+      assert redirected_to(conn) == "/checkout/abilities/people-notes"
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "didn't complete"
+    end
   end
 end

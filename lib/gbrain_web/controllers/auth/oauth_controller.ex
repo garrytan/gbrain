@@ -93,6 +93,23 @@ defmodule GBrainWeb.Auth.OAuthController do
     |> redirect(to: redirect_back(ability, return_to))
   end
 
+  # Catch-all for any param shape neither clause above matches: empty
+  # params (browser reload after the code was consumed, history
+  # navigation), Google sending a non-standard error variant
+  # (`error_subtype` without `error`), or anything else. Without this,
+  # Phoenix raises ActionClauseError → 500. Bounce back where the
+  # session said they came from with a generic flash; nothing in the
+  # raw params is trusted to be informative enough to surface.
+  def google_callback(conn, _params) do
+    ability = get_session(conn, :oauth_ability) || ""
+    return_to = get_session(conn, :oauth_return_to)
+
+    conn
+    |> clear_oauth_session()
+    |> put_flash(:error, "Sign-in didn't complete. Try again.")
+    |> redirect(to: redirect_back(ability, return_to))
+  end
+
   # ── Dispatch ──────────────────────────────────────────────────────
 
   defp handle_callback(conn, "link", profile, tokens, ability, return_to) do
