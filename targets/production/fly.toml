@@ -1,0 +1,34 @@
+# fly.toml — control plane, production.
+#
+# Per docs/fly.md:
+#   - Primary region is ord (managed Postgres + capacity).
+#   - Staging and production run the same VM size; only `fly scale count`
+#     differs between them. If you change the [[vm]] block below, change
+#     the staging config too (or explain in the PR description).
+
+app = "gbrain-production"
+primary_region = "ord"
+kill_signal = "SIGTERM"
+kill_timeout = "5s"
+
+[build]
+
+[deploy]
+  release_command = "/app/bin/migrate"
+
+[env]
+  PHX_HOST = "gbrain.io"
+  PORT = "8080"
+  PHX_SERVER = "true"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "1gb"
