@@ -138,8 +138,8 @@ defmodule GBrain.OpenClaw.Notes do
 
   defp normalize_entry(_), do: nil
 
-  defp parse_mtime(ms) when is_integer(ms) do
-    case DateTime.from_unix(ms, :millisecond) do
+  defp parse_mtime(ms) when is_number(ms) do
+    case DateTime.from_unix(trunc(ms), :millisecond) do
       {:ok, dt} -> dt
       _ -> nil
     end
