@@ -1,7 +1,44 @@
 # Plan: Workspace surfaces — Schedule + Notes via OpenClaw
 
-**Status:** drafting, 2026-05-06. Extends the existing
-mothership ↔ Claw integration pattern (see [openclaw-protocol.md](../openclaw-protocol.md)).
+**Status:** in flight, 2026-05-06.
+
+- **M1** (Skills → admin) — **shipped** (commit `99ea670`).
+- **M2** (Schedule) — **mothership side shipped** (commit `4a8e196`).
+  Plugin handler (`schedules.list`) deferred — needs openclaw plugin
+  SDK source review. See "Discoveries during execution" below.
+- **M3** (Notes) — **deferred**. Notes are already implemented via
+  `exec` (see `Brains.list_notes/1` and `BrainNotesLive`). The plan
+  was written assuming greenfield; in reality M3 would be a refactor
+  of working code. Decision pending.
+
+Extends the existing mothership ↔ Claw integration pattern
+(see [openclaw-protocol.md](../openclaw-protocol.md)).
+
+## Discoveries during execution
+
+1. **Notes ship as `exec`, not HTTP+JWT.** `Brains.list_notes/1`
+   shells into the container with `find` + `cat` against
+   `/data/brain/`; `safe_note_path?/1` enforces traversal/extension
+   guards. `BrainNotesLive` already renders them. The HTTP+JWT
+   transport in this plan is a *V2*, not V1 — it's the right answer
+   if we hit exec's limits (latency, file size, binary content) but
+   the current implementation works. Don't migrate without an
+   explicit decision.
+
+2. **Plugin handler-registration pattern is unknown.** The current
+   `packages/openclaw-to-gbrain-host` plugin only registers an
+   outbound link via `register(api)` — it doesn't receive inbound
+   JSONRPC calls. The mothership-callable methods (`skills.status`,
+   `agent`) are openclaw built-ins, not plugin-registered. Adding
+   `schedules.list` requires either:
+   - An openclaw built-in we haven't found, OR
+   - A plugin SDK pattern for registering inbound handlers, which is
+     in the openclaw npm package source we don't have local.
+
+   The mothership side is shipped and tested; the brain side is a
+   blocker for end-to-end. The LiveView's existing error panel
+   surfaces `:rpc_error "method not found"` cleanly until the brain
+   side lands.
 
 ## What we're building
 
