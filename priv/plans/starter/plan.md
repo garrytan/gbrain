@@ -3,8 +3,8 @@ name: Starter
 description: Enough to get going — connects your email and calendar.
 
 stripe:
-  lookup_key: plan_starter_16900
-  price_cents: 16900
+  lookup_key: plan_starter_20000
+  price_cents: 20000
 
 docker:
   image: registry.fly.io/gbrain-runtime-openclaw:latest

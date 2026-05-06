@@ -21,8 +21,8 @@ defmodule GBrain.Plans do
       description: A starter brain for one or two researchers.
 
       stripe:
-        lookup_key: plan_starter_16900
-        price_cents: 16900
+        lookup_key: plan_starter_20000
+        price_cents: 20000
 
       docker:
         image: registry.fly.io/gbrain-runtime-openclaw:abc123def
