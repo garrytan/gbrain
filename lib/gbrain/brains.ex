@@ -1103,13 +1103,11 @@ defmodule GBrain.Brains do
   """
   @spec list_schedules(Brain.t()) :: {:ok, map()} | {:error, term()}
   def list_schedules(%Brain{} = brain) do
-    with {:ok, %Machine{endpoint_url: url}} when is_binary(url) <- endpoint(brain),
-         {:ok, token} <- auth_token(brain),
-         :ok <- GBrain.AgentControl.ensure_paired(brain, timeout_ms: 30_000),
-         client = GBrain.AgentControl.client_for(brain),
-         {:ok, payload} <- client.call(url, token, "cron.list", %{}) do
-      {:ok, payload}
-    end
+    # HTTP+JWT path — no ensure_paired handshake, hackney connection
+    # pooled. Warm calls land at ~10-15ms; the WS-RPC version paid
+    # ~200-400ms per call for the gateway protocol's Ed25519 device
+    # challenge + scope auth, on every page load.
+    GBrain.OpenClaw.Cron.list(brain)
   end
 
   @doc """

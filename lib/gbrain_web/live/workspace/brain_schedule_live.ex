@@ -228,6 +228,9 @@ defmodule GBrainWeb.Workspace.BrainScheduleLive do
   defp error_message(:pairing_timeout, _),
     do: "This brain hasn't finished pairing yet. Wait another minute, then refresh."
 
+  defp error_message(:service_unavailable, _),
+    do: "The brain is starting up. Try again in a moment."
+
   defp error_message({:rpc_error, %{"message" => "pairing required"}}, _),
     do: "This brain hasn't finished pairing yet. Wait a moment, then refresh."
 
