@@ -44,8 +44,15 @@ class Outlet::PostsController < Outlet::BaseController
     # GL-newsroom post is 404 on root.ycombinator.com even if the slug
     # exists in GL. (find_by_slug_or_permaslug is a class method that
     # bypasses ActiveRecord scopes — so we apply the newsroom check after.)
+    #
+    # The newsroom check applies to admins too. An admin reaching cross-outlet
+    # content from the wrong public URL (e.g., GL admin clicking an RA link
+    # while on the GL host) would otherwise see RA content rendered with GL
+    # chrome — confusing, and a content leak across newsroom boundaries.
+    # Admins viewing a post on a different newsroom navigate via that
+    # newsroom's admin UI, not via the public /posts URL on the wrong host.
     @post = Post.find_by_slug_or_permaslug(params[:id])
-    if @post && @post.newsroom_id != Current.outlet.newsroom.id && !current_user&.admin?
+    if @post && @post.newsroom_id != Current.outlet.newsroom.id
       @post = nil
     end
     ActiveRecord::Associations::Preloader.new(

@@ -84,6 +84,28 @@ class OutletNewsroomScopingTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  # Regression: admins were exempt from the cross-outlet check, so a GL
+  # admin clicking an RA link while on the GL host would see RA content
+  # rendered with GL chrome (header, nav, theme). The fix dropped the
+  # admin escape — the newsroom boundary applies regardless of role.
+  # If an admin needs to view a post on a different newsroom, they go
+  # through that newsroom's admin UI, not the public posts URL.
+  test "GL host with admin user STILL cannot view an RA-newsroom post by slug (404)" do
+    host! Outlets::GarrysList.host
+    sign_in_as(users(:admin_user))
+    get post_path(@ra_post.slug)
+    assert_response :not_found,
+      "admin must not see RA content rendered with GL chrome — cross-outlet 404 applies to admins too"
+  end
+
+  test "RA host with admin user STILL cannot view a GL-newsroom post by slug (404)" do
+    host! Outlets::RootAccess.host
+    sign_in_as(users(:admin_user))
+    get post_path(@gl_post.slug)
+    assert_response :not_found,
+      "admin must not see GL content rendered with RA chrome — cross-outlet 404 applies to admins too"
+  end
+
   # ── Stories index ───────────────────────────────────────────
 
   test "RA host /stories does not show GL stories" do
