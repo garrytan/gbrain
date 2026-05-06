@@ -195,6 +195,35 @@ threat model shifts.
 | WebDAV | Authoring features (locking, versioning) we don't need. The handful of clients still using it are mostly Apple/iCloud. |
 | Plain HTTP + bearer | Battle-tested. Per-request auth. No state. Kid-simple to mock and test. |
 
+### Tripwire: when to stop and pick WebDAV instead
+
+The above is the right call **for the surface area we have today**: list +
+read, no writes, no locks, no custom metadata. The risk in the future is
+that we slowly grow this surface (write-back from the UI, then locks for
+collab editing, then tags, then move/copy) and end up with a homebrew
+protocol that does what WebDAV does, badly.
+
+Stop and reconsider the moment any of these land in scope:
+
+- **Mothership writes notes** (in-app editor, drag-and-drop import).
+  PUT/DELETE plus client-discoverable error semantics push toward WebDAV
+  or a small JSON-RPC layer. Don't grow `notes.ts` with an ad-hoc
+  `POST /notes/<path>` — that's the start of the slide.
+- **Concurrent edits / locks.** The first time we feel like we need a
+  `LOCK`/`UNLOCK` semantic, switch to WebDAV. There's no good way to
+  graft this onto bespoke HTTP without re-deriving every WebDAV
+  decision.
+- **Custom per-file metadata** (tags, pinning, archived flag) read by
+  the mothership UI. Sidecar `.json` files alongside markdown are fine
+  for one or two; once it's a pattern, that's WebDAV's `PROPPATCH` /
+  `PROPFIND` territory and worth the switch.
+- **Move / copy / rename** that the mothership initiates. Same shape as
+  writes — adding `POST /notes/move` is the slide.
+
+Read-only reads, range requests, ETag/If-None-Match, conditional GET,
+client-side filtering of the index — those are all plain HTTP and stay
+fine forever. The line is **mutation + custom metadata**.
+
 ### Protocol additions
 
 Inside the JS plugin, add a Node HTTP server listening on

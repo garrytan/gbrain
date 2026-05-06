@@ -23,6 +23,12 @@
  * `..`, must not start with `/`, and must match the kebab-only
  * character class. Symlinks escaping the notes root are rejected
  * via realpath comparison.
+ *
+ * STOP if you're about to add PUT, DELETE, MOVE, COPY, or any kind
+ * of custom-metadata route. Read the "Tripwire" section in
+ * `docs/plans/openclaw-workspace-surfaces.md` first — that's the
+ * point where we should be picking WebDAV (or a small JSON-RPC
+ * layer) instead of slowly inventing a worse one here.
  */
 
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
