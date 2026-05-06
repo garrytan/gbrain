@@ -133,7 +133,6 @@ defmodule GBrainWeb.Router do
            :show
 
       live "/brains/:brain_id/chat", BrainChatLive, :show
-      live "/brains/:brain_id/skills", BrainSkillsLive, :show
       live "/brains/:brain_id/notes", BrainNotesLive, :show
       live "/brains/:brain_id/settings", BrainSettingsLive, :show
       live "/brains/:brain_id/confirmation", BrainConfirmationLive, :show
@@ -164,6 +163,7 @@ defmodule GBrainWeb.Router do
       live "/", BrainsLive, :index
       live "/brains", BrainsLive, :index
       live "/brains/:brain_id/activity", BrainActivityLive, :show
+      live "/brains/:brain_id/skills", BrainSkillsLive, :show
       live "/waitlist", WaitlistLive, :index
     end
   end

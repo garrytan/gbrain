@@ -1,7 +1,7 @@
 defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   @moduledoc """
   The brain-scoped left rail shared by every page under
-  `/workspace/brains/:id/*` (chat, skills, …). One component so the
+  `/workspace/brains/:id/*` (chat, notes, …). One component so the
   shell stays identical across pages — only the active nav link
   changes.
 
@@ -21,7 +21,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
 
   attr :section, :atom,
     required: true,
-    doc: "current page — :chat | :skills | :notes | :settings"
+    doc: "current page — :chat | :notes | :settings"
 
   def sidebar(assigns) do
     assigns = assign_new(assigns, :show_settings?, fn -> show_settings?(assigns) end)
@@ -45,7 +45,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   end
 
   @doc """
-  Companion top bar for the chat/skills page on mobile. Shows the brain
+  Companion top bar for the chat/notes page on mobile. Shows the brain
   name + a labeled `[ Menu ]` button. Tapping opens the brain sidebar
   full-viewport (matching the workspace header pattern). Hidden on
   desktop where the sidebar is always visible.
@@ -200,12 +200,6 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
         active?={@section == :notes}
       >
         Notes
-      </.nav_link>
-      <.nav_link
-        navigate={~p"/workspace/brains/#{@brain.id}/skills"}
-        active?={@section == :skills}
-      >
-        Skills
       </.nav_link>
       <.nav_link
         :if={@show_settings?}

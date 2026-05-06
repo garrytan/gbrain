@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Workspace.BrainSkillsLiveTest do
+defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
   use GBrainWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
@@ -8,8 +8,21 @@ defmodule GBrainWeb.Workspace.BrainSkillsLiveTest do
   alias GBrain.OpenClaw.Credential
   alias GBrain.Repo
 
-  defp session_as(conn, user) do
-    Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
+  setup do
+    prior = Application.get_env(:gbrain, :admin_emails)
+    Application.put_env(:gbrain, :admin_emails, ["brad@overton.xyz"])
+
+    on_exit(fn ->
+      if prior,
+        do: Application.put_env(:gbrain, :admin_emails, prior),
+        else: Application.delete_env(:gbrain, :admin_emails)
+    end)
+
+    :ok
+  end
+
+  defp signed_in(conn, user_id) do
+    Plug.Test.init_test_session(conn, %{"user_id" => user_id})
   end
 
   defp running_machine!(brain, attrs \\ []) do
@@ -52,59 +65,61 @@ defmodule GBrainWeb.Workspace.BrainSkillsLiveTest do
     on_exit(fn -> Application.put_env(:gbrain, :openclaw_ws_client_module, prior) end)
   end
 
-  describe "auth + access" do
-    test "anonymous visit redirects home", %{conn: conn} do
+  describe "auth" do
+    test "anonymous gets 404 (admin section is invisible)", %{conn: conn} do
       org = org_fixture()
       brain = brain_fixture(org)
 
-      assert {:error, {:redirect, %{to: "/"}}} =
-               live(conn, ~p"/workspace/brains/#{brain.id}/skills")
+      conn = get(conn, ~p"/admin/brains/#{brain.id}/skills")
+      assert conn.status == 404
     end
 
-    test "non-member is redirected", %{conn: conn} do
-      other = user_fixture()
+    test "non-admin signed-in user gets 404", %{conn: conn} do
+      user = user_fixture(email: "stranger@example.com")
       org = org_fixture()
       brain = brain_fixture(org)
 
-      assert {:error, {:redirect, %{to: "/workspace"}}} =
-               live(session_as(conn, other), ~p"/workspace/brains/#{brain.id}/skills")
+      conn = get(signed_in(conn, user.id), ~p"/admin/brains/#{brain.id}/skills")
+      assert conn.status == 404
     end
 
-    test "missing brain redirects", %{conn: conn} do
-      user = user_fixture()
+    test "missing brain redirects to admin index", %{conn: conn} do
+      admin = user_fixture(email: "brad@overton.xyz")
 
-      assert {:error, {:redirect, %{to: "/workspace"}}} =
-               live(session_as(conn, user), ~p"/workspace/brains/9999999/skills")
+      assert {:error, {:redirect, %{to: path}}} =
+               live(signed_in(conn, admin.id), ~p"/admin/brains/9999999/skills")
+
+      assert path == ~p"/admin/brains"
     end
   end
 
   describe "render" do
     test "shows a friendly error when the brain has no machine", %{conn: conn} do
-      user = user_fixture()
-      org = org_fixture(creator: user)
+      admin = user_fixture(email: "brad@overton.xyz")
+      org = org_fixture()
       brain = brain_fixture(org)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/skills")
+      {:ok, _view, html} = live(signed_in(conn, admin.id), ~p"/admin/brains/#{brain.id}/skills")
 
-      assert html =~ "Skills"
+      assert html =~ "skills"
       assert html =~ "hasn&#39;t been set up"
     end
 
     test "shows a friendly error when machine has no endpoint_url", %{conn: conn} do
-      user = user_fixture()
-      org = org_fixture(creator: user)
+      admin = user_fixture(email: "brad@overton.xyz")
+      org = org_fixture()
       brain = brain_fixture(org)
       _ = running_machine!(brain, endpoint_url: nil)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/skills")
+      {:ok, _view, html} = live(signed_in(conn, admin.id), ~p"/admin/brains/#{brain.id}/skills")
 
-      assert html =~ "Skills"
+      assert html =~ "skills"
       assert html =~ "isn&#39;t reachable"
     end
 
     test "renders the skill inventory for a running brain (eligible + ineligible)", %{conn: conn} do
-      user = user_fixture()
-      org = org_fixture(creator: user)
+      admin = user_fixture(email: "brad@overton.xyz")
+      org = org_fixture()
       brain = brain_fixture(org)
       _ = running_machine!(brain)
       _ = insert_credential!(brain)
@@ -145,7 +160,7 @@ defmodule GBrainWeb.Workspace.BrainSkillsLiveTest do
 
       with_fake_client(FakeClient.Inventory)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/skills")
+      {:ok, _view, html} = live(signed_in(conn, admin.id), ~p"/admin/brains/#{brain.id}/skills")
 
       assert html =~ "1password"
       assert html =~ "Use the 1Password CLI"
@@ -156,8 +171,8 @@ defmodule GBrainWeb.Workspace.BrainSkillsLiveTest do
     end
 
     test "surfaces RPC errors in the error panel", %{conn: conn} do
-      user = user_fixture()
-      org = org_fixture(creator: user)
+      admin = user_fixture(email: "brad@overton.xyz")
+      org = org_fixture()
       brain = brain_fixture(org)
       _ = running_machine!(brain)
       _ = insert_credential!(brain)
@@ -170,7 +185,7 @@ defmodule GBrainWeb.Workspace.BrainSkillsLiveTest do
 
       with_fake_client(FakeClient.RpcErr)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/skills")
+      {:ok, _view, html} = live(signed_in(conn, admin.id), ~p"/admin/brains/#{brain.id}/skills")
 
       assert html =~ "Couldn&#39;t load skills"
       assert html =~ "bad token"

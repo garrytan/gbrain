@@ -1,41 +1,51 @@
-defmodule GBrainWeb.Workspace.BrainSkillsLive do
+defmodule GBrainWeb.Admin.BrainSkillsLive do
   @moduledoc """
-  Skills inventory for a brain — a read-only view of every skill the
+  Skills inventory for a brain — operator view of every skill the
   brain knows about (bundled or installed), with eligibility/disabled
-  signals so the user can see what's actually wired up vs. what's
-  there but inert (missing requirements, disabled, etc.).
+  signals.
 
-  Data comes from `Brains.list_skills/1`, which speaks to the openclaw
-  gateway's `skills.status` method over WS. Read once at mount; the
-  user can hit Refresh to re-query. (No live updates — skill state
-  changes on config writes, not in real time.)
+  Originally lived under /workspace; relocated to /admin because
+  it's operator-shaped (technical state of installed skills),
+  not user-shaped. Useful for "is this brain configured the way I
+  expect?" debugging. The user-facing surfaces under /workspace are
+  Chat, Notes, Settings.
+
+  Data comes from `Brains.list_skills/1`, which speaks to the
+  openclaw gateway's `skills.status` method over WS. Read once at
+  mount; the Refresh button re-queries.
   """
 
   use GBrainWeb, :live_view
 
   alias GBrain.Brains
-  alias GBrainWeb.Workspace.BrainAccess
-  import GBrainWeb.Workspace.BrainSidebar.Components
 
   @impl true
   def mount(%{"brain_id" => brain_id}, _session, socket) do
-    user = socket.assigns[:current_user]
+    case parse_id(brain_id) do
+      {:ok, id} ->
+        case Brains.get(id) do
+          nil ->
+            {:ok,
+             socket
+             |> put_flash(:error, "Brain not found.")
+             |> redirect(to: ~p"/admin/brains")}
 
-    case BrainAccess.authorize(user, brain_id) do
-      {:redirect, path, msg} ->
-        {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
+          brain ->
+            brain = Brains.with_runtime(brain)
 
-      {:ok, brain, org} ->
-        brain = Brains.with_runtime(brain)
+            {:ok,
+             socket
+             |> assign(:page_title, "admin · #{brain.name} · skills")
+             |> assign(:brain, brain)
+             |> assign(:status, Brains.derive_status(brain))
+             |> load_skills()}
+        end
 
+      :error ->
         {:ok,
          socket
-         |> assign(:page_title, "#{brain.name} — Skills")
-         |> assign(:user, user)
-         |> assign(:brain, brain)
-         |> assign(:org, org)
-         |> assign(:status, Brains.derive_status(brain))
-         |> load_skills()}
+         |> put_flash(:error, "Brain not found.")
+         |> redirect(to: ~p"/admin/brains")}
     end
   end
 
@@ -63,56 +73,66 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
     end
   end
 
+  defp parse_id(str) do
+    case Integer.parse(str) do
+      {n, ""} when n > 0 -> {:ok, n}
+      _ -> :error
+    end
+  end
+
   # ── Render ──────────────────────────────────────────────────────
 
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="h-dvh flex bg-base-100 text-base-content">
-      <.sidebar user={@user} brain={@brain} status={@status} section={:skills} />
-
-      <main id="main-content" class="flex-1 min-w-0 overflow-y-auto">
-        <.mobile_brain_topbar
-          user={@user}
-          brain={@brain}
-          status={@status}
-          section={:skills}
-        />
-        <div class="max-w-3xl mx-auto px-6 sm:px-8 py-10">
-          <div class="flex items-baseline justify-between mb-6">
-            <div>
-              <h1 class="display text-3xl tracking-tight">Skills</h1>
-              <p class="text-sm opacity-60 mt-1">
-                What this brain knows how to do.
-                <%= if @skills != [] do %>
-                  <span class="opacity-50">·</span> {length(@skills)} total · {Enum.count(
-                    @skills,
-                    & &1["eligible"]
-                  )} ready
-                <% end %>
-              </p>
-            </div>
-            <button
-              phx-click="refresh"
-              class="text-xs opacity-60 hover:opacity-100 transition-opacity"
+    <div class="min-h-dvh flex flex-col bg-base-100 text-base-content font-mono">
+      <header class="border-b border-base-content/15 px-6 py-4 flex items-baseline justify-between">
+        <div>
+          <h1 class="text-lg">
+            <.link navigate={~p"/admin/brains"} class="opacity-60 hover:opacity-100">
+              admin
+            </.link>
+            <span class="opacity-30">/</span>
+            <.link
+              navigate={~p"/admin/brains/#{@brain.id}/activity"}
+              class="opacity-60 hover:opacity-100"
             >
-              Refresh
-            </button>
-          </div>
-
-          <%= cond do %>
-            <% @load_error -> %>
-              <.error_panel reason={@load_error} status={@status} />
-            <% @skills == [] -> %>
-              <p class="opacity-60 text-sm">No skills found.</p>
-            <% true -> %>
-              <ul class="flex flex-col gap-3">
-                <%= for skill <- @skills do %>
-                  <.skill_row skill={skill} />
-                <% end %>
-              </ul>
-          <% end %>
+              brain #{@brain.id}
+            </.link>
+            <span class="opacity-30">/</span>
+            skills <span class="opacity-50">— {@brain.name}</span>
+          </h1>
+          <p class="text-xs opacity-55 mt-1">
+            org_id={@brain.org_id} · derived_status={@status}
+            <%= if @skills != [] do %>
+              <span class="opacity-50">·</span> {length(@skills)} total · {Enum.count(
+                @skills,
+                & &1["eligible"]
+              )} ready
+            <% end %>
+          </p>
         </div>
+        <button
+          phx-click="refresh"
+          class="text-xs opacity-60 hover:opacity-100 transition-opacity"
+        >
+          refresh
+        </button>
+      </header>
+
+      <main id="main-content" class="flex-1 overflow-y-auto px-6 py-4">
+        <%= cond do %>
+          <% @load_error -> %>
+            <.error_panel reason={@load_error} status={@status} />
+          <% @skills == [] -> %>
+            <p class="opacity-55 text-sm">No skills found.</p>
+          <% true -> %>
+            <ul class="flex flex-col gap-2">
+              <%= for skill <- @skills do %>
+                <.skill_row skill={skill} />
+              <% end %>
+            </ul>
+        <% end %>
       </main>
     </div>
     """
@@ -122,13 +142,13 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
 
   defp skill_row(assigns) do
     ~H"""
-    <li class="flex gap-3 p-4 rounded-lg border border-base-content/10 bg-base-200/30">
-      <div class="text-2xl leading-none w-8 shrink-0 pt-0.5">
+    <li class="flex gap-3 p-3 rounded border border-base-content/10 bg-base-content/[0.02]">
+      <div class="text-xl leading-none w-7 shrink-0 pt-0.5">
         {@skill["emoji"] || "·"}
       </div>
       <div class="min-w-0 flex-1">
         <div class="flex items-baseline gap-2 flex-wrap">
-          <span class="font-medium">{@skill["name"]}</span>
+          <span class="font-semibold">{@skill["name"]}</span>
           <span class="text-xs opacity-50">{@skill["skillKey"]}</span>
           <%= for badge <- skill_badges(@skill) do %>
             <span class={"text-[10px] px-1.5 py-0.5 rounded " <> badge.class}>
@@ -136,7 +156,7 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
             </span>
           <% end %>
         </div>
-        <p class="text-sm opacity-70 mt-1">{@skill["description"]}</p>
+        <p class="text-xs opacity-70 mt-1">{@skill["description"]}</p>
       </div>
     </li>
     """
@@ -147,16 +167,13 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
 
   defp error_panel(assigns) do
     ~H"""
-    <div class="p-4 rounded-lg border border-warning/30 bg-warning/5 text-sm">
-      <p class="font-medium">Couldn't load skills.</p>
+    <div class="p-3 rounded border border-warning/30 bg-warning/5 text-xs">
+      <p class="font-semibold">Couldn't load skills.</p>
       <p class="opacity-70 mt-1">{error_message(@reason, @status)}</p>
     </div>
     """
   end
 
-  # Visible badges, in order. Only show ones that mean something — a
-  # skill that's eligible + enabled + not bundled doesn't need a row of
-  # green pills, it just shows up as the description.
   defp skill_badges(skill) do
     []
     |> badge_if(skill["always"], "Always on", "bg-primary/15 text-primary")
@@ -210,7 +227,7 @@ defmodule GBrainWeb.Workspace.BrainSkillsLive do
     require Logger
 
     Logger.warning(
-      "[brain_skills] unmapped skills error reaching the UI: #{inspect(reason)} — add an error_message/2 clause"
+      "[admin.brain_skills] unmapped skills error reaching the UI: #{inspect(reason)} — add an error_message/2 clause"
     )
 
     "Couldn't load skills right now. Try again in a moment."
