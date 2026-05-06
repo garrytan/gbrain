@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.7.0] - 2026-05-06
+
+### Added
+- **Endorsement chips render on every candidate row in the public ballot views (`/elections`, `/elections/all`).** Previously chips lived only on the per-race detail page; the list views used a compact partial that stripped them. Voters now see avatars (initials fallback when no photo), party · role, bio, and color-tinted org chips with logos + ↗ arrows inline. The chip-rich `_candidate_row` partial is reused across all three views.
+- **Logos and accent colors on all 16 voter-guide endorser orgs.** Added `logo_url` (Google s2 favicons, 128px) and `accent_color` to existing seed entries (growsf, ca-yimby, sf-dccc, connectedsf, ed-lee-democratic-club, abundant-sf, yimby-action, sf-parent-action, stop-crime-sf), plus 7 new entries for orgs cited in `db/seeds/elections/june-2026-ca-primary.json` that weren't seeded before (spur, bay-area-council, 21st-century-alliance, realtors-sf, bajc, hindu-united-vote, new-california-coalition). Logos can be swapped for hi-res org-hosted SVGs later without schema changes.
+- **Jurisdiction buckets on races and ballot measures.** OCD-ID prefix bucket function maps every row to one of: California — Statewide / U.S. Congress / California State Legislature / San Francisco / San Mateo County / Santa Clara County / Other. Bucket headers split both the races section and the ballot measures section so voters can tell SF Prop A from San Mateo Measure A from Santa Clara Measure A at a glance.
+- **YES/NO measure positions render as a real `<table>` with gridlines.** Tinted label cells, right-border between label column and chips column, bottom-border between YES and NO rows. Replaces a CSS-grid layout that left positions visually ambiguous when chip rows wrapped.
+
+### Changed
+- **`/ballots` redirects to `/elections/all`** (already merged in #984; no net change here, just noted for context — the new bucketed-measure view lives under `/elections` and `/elections/all`).
+- **Cleaner identifiers in `db/seeds/elections/june-2026-ca-primary.json`.** Dropped the `SC `/`SM ` prefix workarounds that the old unique constraint required; identifiers now read as voters will see them on actual ballots (`Prop A`, `Measure A`, etc.). Renamed Franklin-McKinley row to `Measure (TBD)` until the Santa Clara Registrar publishes the letter assignment.
+
+### Removed
+- **`(election_id, identifier)` unique index on `ballot_measures`.** That constraint forbade two ballot measures with the same letter in a single Election, which is wrong for multi-county California ballots — every county independently uses A-Z. Uniqueness within a jurisdiction is still enforced by the `(election_id, slug)` unique index added in 1.34.6.0; slug carries the jurisdiction prefix, so the importer's upsert key is unaffected.
+
 ## [1.34.6.1] - 2026-05-06
 
 ### Fixed

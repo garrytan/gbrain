@@ -45,6 +45,8 @@ organizations = [
       "transit" => "Faster, more reliable Muni and BART"
     },
     website_url: "https://growsf.org",
+    logo_url: "https://www.google.com/s2/favicons?domain=growsf.org&sz=128",
+    accent_color: "#1f6feb",
     membership_url: "https://growsf.org/join",
     region: "sf",
     group_type: "advocacy",
@@ -80,6 +82,8 @@ organizations = [
       "prosecution" => "Support DAs who actually prosecute crimes"
     },
     website_url: "https://stopcrimesf.com",
+    logo_url: "https://www.google.com/s2/favicons?domain=stopcrimesf.com&sz=128",
+    accent_color: "#b91c1c",
     membership_url: "https://stopcrimesf.com",
     region: "sf",
     group_type: "advocacy",
@@ -96,7 +100,9 @@ organizations = [
       "housing" => "Support housing development and affordability",
       "public_safety" => "Safe communities for all"
     },
-    website_url: "https://edleedemclub.org",
+    website_url: "https://www.edleedems.org",
+    logo_url: "https://www.google.com/s2/favicons?domain=edleedems.org&sz=128",
+    accent_color: "#dc2626",
     membership_url: "https://edleedemclub.org/join",
     region: "sf",
     group_type: "party_club",
@@ -175,6 +181,8 @@ organizations = [
       "climate" => "Dense housing near jobs reduces emissions"
     },
     website_url: "https://cayimby.org",
+    logo_url: "https://www.google.com/s2/favicons?domain=cayimby.org&sz=128",
+    accent_color: "#16a34a",
     membership_url: "https://cayimby.org/join",
     region: "california",
     group_type: "advocacy",
@@ -209,6 +217,8 @@ organizations = [
       "education" => "Support quality public education and school accountability"
     },
     website_url: "https://sfparentaction.org",
+    logo_url: "https://www.google.com/s2/favicons?domain=sfparentaction.org&sz=128",
+    accent_color: "#ea580c",
     membership_url: "https://sfparentaction.org",
     region: "sf",
     group_type: "advocacy",
@@ -226,6 +236,8 @@ organizations = [
       "affordability" => "More supply = lower prices, support social housing"
     },
     website_url: "https://www.abundantsf.org",
+    logo_url: "https://www.google.com/s2/favicons?domain=abundantsf.org&sz=128",
+    accent_color: "#2563eb",
     membership_url: "https://www.abundantsf.org",
     region: "sf",
     group_type: "advocacy",
@@ -246,6 +258,8 @@ organizations = [
       "housing" => "Build more housing"
     },
     website_url: "https://yimbyaction.org",
+    logo_url: "https://www.google.com/s2/favicons?domain=yimbyaction.org&sz=128",
+    accent_color: "#15803d",
     membership_url: "https://yimbyaction.org",
     region: "sf",
     group_type: "advocacy",
@@ -265,7 +279,9 @@ organizations = [
     policy_positions: {
       "democratic_party" => "Support Democratic candidates and values"
     },
-    website_url: "https://www.sfdemocrats.org",
+    website_url: "https://www.sfdems.org",
+    logo_url: "https://www.google.com/s2/favicons?domain=sfdems.org&sz=128",
+    accent_color: "#0f4c81",
     membership_url: "https://secure.actblue.com/donate/san-francisco-democratic-party--federal-account-1",
     region: "sf",
     group_type: "party_club",
@@ -298,6 +314,8 @@ organizations = [
       "small_business" => "Fair solutions that support local businesses without destabilizing neighborhoods"
     },
     website_url: "https://www.connectedsf.com",
+    logo_url: "https://www.google.com/s2/favicons?domain=connectedsf.com&sz=128",
+    accent_color: "#be185d",
     membership_url: "https://www.connectedsf.com",
     region: "sf",
     group_type: "advocacy",
@@ -542,6 +560,105 @@ organizations = [
     region: "sf",
     group_type: "party_club",
     gl_affinity_score: -50
+  },
+
+  # ============================================
+  # JUNE 2026 VOTER GUIDE ENDORSER ORGS
+  # Added so the voter-guide chip rendering can resolve every endorser_slug
+  # cited in db/seeds/elections/june-2026-ca-primary.json. Logos use Google's
+  # favicon service for fast, reliable hosting; can swap for hi-res SVGs later.
+  # ============================================
+
+  {
+    name: "SPUR",
+    slug: "spur",
+    description: "San Francisco Bay Area Planning and Urban Research Association — a century-old urban policy think tank covering SF, San Jose, and Oakland. Endorses on ballot measures only.",
+    mission_statement: "Promote good planning and good government through research, education, and advocacy.",
+    core_issues: %w[housing transit governance],
+    website_url: "https://www.spur.org",
+    logo_url: "https://www.google.com/s2/favicons?domain=spur.org&sz=128",
+    accent_color: "#d97706",
+    region: "bay_area",
+    group_type: "advocacy",
+    gl_affinity_score: 70
+  },
+  {
+    name: "Bay Area Council",
+    slug: "bay-area-council",
+    description: "The business community's primary regional policy voice. Pro-growth, pro-housing, pro-infrastructure.",
+    mission_statement: nil,
+    core_issues: %w[housing economy infrastructure],
+    website_url: "https://www.bayareacouncil.org",
+    logo_url: "https://www.google.com/s2/favicons?domain=bayareacouncil.org&sz=128",
+    accent_color: "#0369a1",
+    region: "bay_area",
+    group_type: "advocacy",
+    gl_affinity_score: 70
+  },
+  {
+    name: "21st Century Alliance",
+    slug: "21st-century-alliance",
+    description: "Moderate political infrastructure backing pragmatic, pro-public-safety candidates in San Francisco.",
+    mission_statement: nil,
+    core_issues: %w[public_safety housing governance],
+    website_url: nil,
+    logo_url: nil,
+    accent_color: "#7c3aed",
+    region: "sf",
+    group_type: "pac",
+    gl_affinity_score: 70
+  },
+  {
+    name: "SF Realtors",
+    slug: "realtors-sf",
+    description: "San Francisco Association of Realtors. 4,000+ real estate professionals; pro-property-rights, pro-housing, anti-excessive-regulation.",
+    mission_statement: nil,
+    core_issues: %w[housing property_rights],
+    website_url: "https://www.sfarcommittees.com",
+    logo_url: "https://www.google.com/s2/favicons?domain=sfarcommittees.com&sz=128",
+    accent_color: "#9333ea",
+    region: "sf",
+    group_type: "advocacy",
+    gl_affinity_score: 65
+  },
+  {
+    name: "BAJC",
+    slug: "bajc",
+    description: "Bay Area Jewish Coalition. Bipartisan grassroots org founded after October 7, 2023. Combats antisemitism through civic engagement.",
+    mission_statement: "Combat antisemitism and ensure Jewish/Israeli American safety in the Bay Area.",
+    core_issues: %w[public_safety antisemitism community_safety],
+    website_url: "https://bajc.unitedvote.net",
+    logo_url: "https://www.google.com/s2/favicons?domain=bajc.unitedvote.net&sz=128",
+    accent_color: "#0284c7",
+    region: "bay_area",
+    group_type: "advocacy",
+    gl_affinity_score: 75
+  },
+  {
+    name: "Hindu United Vote",
+    slug: "hindu-united-vote",
+    description: "Bay Area Hindu American voter coalition; partners with BAJC on community safety and civic engagement.",
+    mission_statement: nil,
+    core_issues: %w[community_safety civic_engagement],
+    website_url: "https://hindu.unitedvote.net",
+    logo_url: "https://www.google.com/s2/favicons?domain=hindu.unitedvote.net&sz=128",
+    accent_color: "#f97316",
+    region: "bay_area",
+    group_type: "advocacy",
+    gl_affinity_score: 70
+  },
+  {
+    name: "New California Coalition",
+    slug: "new-california-coalition",
+    description: "Non-partisan civic action movement building 'California's new political center.' Movement-building over candidate endorsement.",
+    mission_statement: nil,
+    core_issues: %w[governance economy],
+    website_url: "https://www.newcaliforniacoalition.org",
+    logo_url: "https://www.google.com/s2/favicons?domain=newcaliforniacoalition.org&sz=128",
+    accent_color: "#0891b2",
+    region: "california",
+    group_type: "advocacy",
+    gl_affinity_score: 65
   }
 ]
 

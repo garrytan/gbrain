@@ -30,28 +30,36 @@
   <% end %>
 
   <% if yes_entries.any? || no_entries.any? %>
-    <%# 2-row grid: a tiny YES/NO label column, then the chip well wrapping. %>
-    <div class="mt-4 grid grid-cols-[3rem_1fr] gap-x-3 gap-y-2 items-start">
+    <%# Real <table> with gridlines so YES vs NO is visually unambiguous. %>
+    <table class="mt-4 w-full border-collapse border border-fog-dark/60 text-left">
       <% if yes_entries.any? %>
-        <div class="pt-1.5">
-          <span class="text-[11px] font-bold uppercase tracking-[0.14em] text-bridge">YES</span>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <% yes_entries.each do |e| %>
-            <%= render "elections/measure_chip", entry: e, org: endorser_orgs[e["org_id"]] %>
-          <% end %>
-        </div>
+        <tr class="<%= 'border-b border-fog-dark/60' if no_entries.any? %>">
+          <th scope="row" class="w-16 px-3 py-3 align-middle border-r border-fog-dark/60 bg-fog/40">
+            <span class="text-[11px] font-bold uppercase tracking-[0.14em] text-bridge">YES</span>
+          </th>
+          <td class="px-3 py-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <% yes_entries.each do |e| %>
+                <%= render "elections/measure_chip", entry: e, org: endorser_orgs[e["org_id"]] %>
+              <% end %>
+            </div>
+          </td>
+        </tr>
       <% end %>
       <% if no_entries.any? %>
-        <div class="pt-1.5">
-          <span class="text-[11px] font-bold uppercase tracking-[0.14em] text-earth-dark">NO</span>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <% no_entries.each do |e| %>
-            <%= render "elections/measure_chip", entry: e, org: endorser_orgs[e["org_id"]] %>
-          <% end %>
-        </div>
+        <tr>
+          <th scope="row" class="w-16 px-3 py-3 align-middle border-r border-fog-dark/60 bg-fog/40">
+            <span class="text-[11px] font-bold uppercase tracking-[0.14em] text-earth-dark">NO</span>
+          </th>
+          <td class="px-3 py-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <% no_entries.each do |e| %>
+                <%= render "elections/measure_chip", entry: e, org: endorser_orgs[e["org_id"]] %>
+              <% end %>
+            </div>
+          </td>
+        </tr>
       <% end %>
-    </div>
+    </table>
   <% end %>
 </article>

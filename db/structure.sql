@@ -2948,10 +2948,6 @@ CREATE UNIQUE INDEX idx_article_entity_uniq ON public.article_entity_mentions US
 
 CREATE UNIQUE INDEX idx_article_figure_uniq ON public.article_figure_mentions USING btree (article_analysis_id, figure_id);
 
--- Name: idx_ballot_measures_election_identifier; Type: INDEX
-
-CREATE UNIQUE INDEX idx_ballot_measures_election_identifier ON public.ballot_measures USING btree (election_id, identifier);
-
 -- Name: idx_bundle_items_unique_source; Type: INDEX
 
 CREATE UNIQUE INDEX idx_bundle_items_unique_source ON public.content_bundle_items USING btree (content_bundle_id, content_source_id);
@@ -7390,5 +7386,6 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260506102656')
 ,('20260506130859')
 ,('20260506185840')
+,('20260506223249')
 ;
 

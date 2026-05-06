@@ -1,17 +1,48 @@
 <%
-  level_order = %w[municipal county state federal regional judicial other]
-  level_labels = {
-    "municipal" => "Local Races",
-    "county" => "County Races",
-    "state" => "State Races",
-    "federal" => "Federal Races",
-    "regional" => "Regional Races",
-    "judicial" => "Judicial Races",
-    "other" => "Other Races"
+  # Group races by jurisdiction derived from OCD-ID. Office.level (the older
+  # mechanism) is unpopulated for races imported via ElectionPayloadImporter,
+  # which would dump everything into one giant "Other" bucket. OCD-IDs we
+  # mint at import time give us a clean way to split by jurisdiction.
+  ocd_bucket = ->(ocd) {
+    return "Other" if ocd.blank?
+    case ocd
+    when "ocd-division/country:us/state:ca"
+      "California — Statewide"
+    when /\Aocd-division\/country:us\/state:ca\/cd:/
+      "U.S. Congress"
+    when /\Aocd-division\/country:us\/state:ca\/(sldu|sldl):/
+      "California State Legislature"
+    when /\Aocd-division\/country:us\/state:ca\/place:san_francisco/
+      "San Francisco"
+    when /\Aocd-division\/country:us\/state:ca\/county:san_mateo/
+      "San Mateo County"
+    when /\Aocd-division\/country:us\/state:ca\/(county:santa_clara|place:san_jose|place:sunnyvale|place:cupertino|place:mountain_view|place:palo_alto|place:santa_clara|place:milpitas|place:gilroy|place:morgan_hill)/
+      "Santa Clara County"
+    else
+      "Other"
+    end
   }
-  races_by_level = races.group_by { |r| r.office&.level || "other" }
-%>
+  bucket_order = [
+    "California — Statewide",
+    "U.S. Congress",
+    "California State Legislature",
+    "San Francisco",
+    "San Mateo County",
+    "Santa Clara County",
+    "Other"
+  ]
+  races_by_bucket = races.group_by { |r| ocd_bucket.call(r.ocd_id) }
+  measures_by_bucket = measures.group_by { |m| ocd_bucket.call(m.ocd_id) }
 
+  # Pre-load every Organization referenced by candidacy or measure endorsements
+  # in this view, so chip rendering does not cause N+1 queries.
+  candidacy_org_ids = races.flat_map { |r|
+    r.candidacies.flat_map { |c| (c.endorsements.is_a?(Array) ? c.endorsements : []).filter_map { |e| e["org_id"] } }
+  }.uniq
+  measure_org_ids = measures.flat_map { |m| (m.endorsements.is_a?(Array) ? m.endorsements : []).filter_map { |e| e["org_id"] } }.uniq
+  all_org_ids = (candidacy_org_ids + measure_org_ids).uniq
+  endorser_orgs = all_org_ids.any? ? Organization.where(id: all_org_ids).index_by(&:id) : {}
+%>
 
 <% if location.present? %>
   <p class="text-sm text-hills mb-6">
@@ -28,72 +59,68 @@
   <p class="text-sm text-hills">No races on election day applicable to your address.</p>
 <% end %>
 
-<% level_order.each do |level| %>
-  <% level_races = races_by_level[level] %>
-  <% next unless level_races.present? %>
+<% bucket_order.each do |bucket| %>
+  <% bucket_races = races_by_bucket[bucket] %>
+  <% next unless bucket_races.present? %>
 
-  <div class="mt-6">
-    <h3 class="text-sm font-semibold text-hills uppercase tracking-wide mb-3"><%= level_labels[level] || level.titleize %></h3>
+  <div class="mt-8">
+    <h3 class="text-sm font-semibold text-hills uppercase tracking-wide mb-4"><%= bucket %></h3>
 
-    <div class="space-y-3">
-      <% level_races.each do |race| %>
-        <details class="race-collapse border border-fog-dark/60 rounded-lg">
-          <summary class="p-4 flex items-center justify-between gap-3">
-            <div class="flex-1 min-w-0">
-              <p class="font-display text-lg font-bold text-earth-dark">
-                <%= race.to_s %>
-                <% if race.office&.jurisdiction_display.present? %>
-                  <span class="text-xs font-semibold text-hills bg-fog px-1.5 py-0.5 rounded ml-1.5 align-middle"><%= race.office.jurisdiction_display %></span>
-                <% end %>
-              </p>
-              <div class="flex items-center gap-2 mt-0.5 text-sm text-hills flex-wrap">
-                <span><%= pluralize(race.candidacies.active.size, "candidate") %></span>
-              </div>
-            </div>
-            <span class="chevron text-hills flex-shrink-0">&#x203A;</span>
-          </summary>
+    <div class="space-y-8">
+      <% bucket_races.each do |race| %>
+        <% active_candidacies = race.candidacies.reject(&:withdrew) %>
+        <section class="border border-fog-dark/60 rounded-lg p-5 sm:p-6">
+          <%# Race title + jurisdiction badge + candidate count %>
+          <div class="mb-3">
+            <h2 class="font-display text-xl sm:text-2xl font-bold text-earth-dark leading-tight">
+              <%= link_to race.to_s, election_race_path(race.id), class: "hover:text-bridge hover:underline" %>
+              <% if race.office&.jurisdiction_display.present? %>
+                <span class="text-xs font-semibold text-hills bg-fog px-1.5 py-0.5 rounded ml-1.5 align-middle"><%= race.office.jurisdiction_display %></span>
+              <% end %>
+            </h2>
+            <p class="text-sm text-hills mt-1">
+              <%= pluralize(active_candidacies.size, "candidate") %>
+            </p>
+          </div>
 
-          <div class="px-4 pb-4">
-            <% race.candidacies.reject(&:withdrew).each do |candidacy| %>
-              <div class="py-1.5">
-                <p class="text-sm text-earth-dark">
-                  <%= link_to candidacy.person.name, candidate_path(candidacy.person.slug), class: "hover:text-bridge hover:underline" %>
-                  <% party = candidacy.party.presence || candidacy.person.party %>
-                  <% if party.present? %>
-                    <span class="text-hills">&middot; <%= party.titleize %></span>
-                  <% end %>
-                  <% if candidacy.is_incumbent %>
-                    <span class="text-xs font-medium text-hills bg-fog px-1.5 py-0.5 rounded ml-1">Incumbent</span>
-                  <% end %>
-                  <% if candidacy.withdrew %>
-                    <span class="text-xs font-medium text-water bg-fog px-1.5 py-0.5 rounded ml-1 line-through">Withdrew</span>
-                  <% end %>
-                </p>
-                <% cand_bio = (candidacy.bio_visible? ? candidacy.bio : nil) || candidacy.person.bio %>
-                <% if cand_bio.present? %>
-                  <p class="text-xs text-hills mt-0.5"><%= cand_bio %></p>
-                <% end %>
-              </div>
+          <%# AI race summary %>
+          <% if race.summary.present? %>
+            <p class="text-sm text-earth leading-relaxed mb-5"><%= race.summary %></p>
+          <% end %>
+
+          <%# Candidates with full chip rendering — sort by endorsement count desc %>
+          <% sorted_candidacies = active_candidacies.sort_by { |c|
+               ends = c.endorsements.is_a?(Array) ? c.endorsements : []
+               [-ends.count { |e| e["position"] == "endorsed" }, c.id]
+             } %>
+          <div class="divide-y divide-fog-dark/40">
+            <% sorted_candidacies.each do |candidacy| %>
+              <%= render "elections/candidate_row", candidacy: candidacy, endorser_orgs: endorser_orgs, top_pick: false %>
             <% end %>
           </div>
-        </details>
+        </section>
       <% end %>
     </div>
   </div>
 <% end %>
 
-<%# ── Ballot Measures ── %>
+<%# ── Ballot Measures, grouped by jurisdiction so voters can tell SF Prop A
+     from San Mateo Measure A from Santa Clara Measure A at a glance. %>
 <% if measures.any? %>
-  <div class="mt-6">
-    <h3 class="text-sm font-semibold text-hills uppercase tracking-wide mb-3">Ballot Measures</h3>
+  <div class="mt-10">
+    <h3 class="text-sm font-semibold text-hills uppercase tracking-wide mb-4">Ballot Measures</h3>
 
-    <% measure_org_ids = measures.flat_map { |m| (m.endorsements.is_a?(Array) ? m.endorsements : []).filter_map { |e| e["org_id"] } }.uniq %>
-    <% measure_endorser_orgs = measure_org_ids.any? ? Organization.where(id: measure_org_ids).index_by(&:id) : {} %>
-
-    <div class="divide-y divide-fog-dark/60">
-      <% measures.each do |measure| %>
-        <%= render "elections/measure_item", measure: measure, endorser_orgs: measure_endorser_orgs %>
-      <% end %>
-    </div>
+    <% bucket_order.each do |bucket| %>
+      <% bucket_measures = measures_by_bucket[bucket] %>
+      <% next unless bucket_measures.present? %>
+      <div class="mt-6">
+        <h4 class="text-xs font-semibold text-hills uppercase tracking-wider mb-3"><%= bucket %></h4>
+        <div class="divide-y divide-fog-dark/60">
+          <% bucket_measures.each do |measure| %>
+            <%= render "elections/measure_item", measure: measure, endorser_orgs: endorser_orgs %>
+          <% end %>
+        </div>
+      </div>
+    <% end %>
   </div>
 <% end %>
