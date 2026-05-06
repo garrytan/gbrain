@@ -38,6 +38,7 @@ import { promises as fs, type Stats } from "node:fs";
 import path from "node:path";
 
 import { verifyAuthHeader } from "./auth.js";
+import { getServices } from "./gateway-services.js";
 
 const TAG = "[openclaw-to-gbrain-host:notes]";
 
@@ -91,6 +92,18 @@ export function startNotesServer(cfg: NotesServerConfig): NotesServer {
       }
     }
   });
+
+  // Keep the TCP socket alive across requests for 60s of idle. Node's
+  // default is 5s — too short for our access pattern (a user clicks
+  // Schedule, reads it, clicks Notes 30s later). Without this bump the
+  // server FINs the socket between page loads and every "next click"
+  // pays a fresh TCP+TLS setup (~50-150ms over flycast). With 60s,
+  // anyone returning within a minute lands at ~10-15ms.
+  //
+  // Node requires `headersTimeout > keepAliveTimeout`; set headers
+  // slightly higher so the runtime doesn't warn.
+  server.keepAliveTimeout = 60_000;
+  server.headersTimeout = 65_000;
 
   server.listen(port, host, () => {
     const addr = server.address();
@@ -160,7 +173,36 @@ async function handleRequest(
     return await respondShow(res, ctx, relative);
   }
 
+  if (safePath === "/cron" || safePath === "/cron/") {
+    return await respondCron(res, ctx);
+  }
+
   respondJson(res, 404, { error: "not_found" });
+}
+
+async function respondCron(res: ServerResponse, ctx: HandlerCtx): Promise<void> {
+  // Reads from openclaw's in-process cron service captured on
+  // gateway:startup (see gateway-services.ts). Lives on this server
+  // (not openclaw's gateway HTTP listener) so the long keepAlive
+  // configured above applies — keeps the connection warm between
+  // page loads.
+  const cron = getServices().cron;
+  if (!cron) {
+    ctx.log.warn(`${TAG} cron service not available`);
+    return respondJson(res, 503, { error: "cron_service_unavailable" });
+  }
+
+  try {
+    const jobs = await cron.list({ includeDisabled: true });
+    return respondJson(res, 200, {
+      jobs,
+      total: Array.isArray(jobs) ? jobs.length : 0,
+      hasMore: false,
+    });
+  } catch (err) {
+    ctx.log.error(`${TAG} cron.list threw`, err);
+    return respondJson(res, 500, { error: "cron_list_failed" });
+  }
 }
 
 async function respondList(

@@ -36,7 +36,6 @@ import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { startLink } from "./link.js";
 import { startNotesServer } from "./notes.js";
 import { captureFromStartupEvent, resetServices } from "./gateway-services.js";
-import { makeCronRoute } from "./routes/cron.js";
 
 const TAG = "[openclaw-to-gbrain-host]";
 
@@ -156,16 +155,11 @@ export default definePluginEntry({
       { name: "reset-gateway-services" },
     );
 
-    // HTTP routes registered on openclaw's existing gateway port
-    // (no second socket). Each uses `auth: "plugin"` so our
-    // shared JWT verifier (src/auth.ts) runs — no operator-token
-    // handshake, no Ed25519 challenge per call.
-    api.registerHttpRoute({
-      path: "/cron",
-      auth: "plugin",
-      match: "exact",
-      handler: makeCronRoute({ authToken, brainId, logger: log }),
-    });
+    // /notes and /cron live on the same notes-server port (18790)
+    // above. We don't use openclaw's gateway HTTP listener — its
+    // 5s keep-alive default would make every cross-page click pay
+    // a fresh TCP+TLS handshake. Owning the listener lets us bump
+    // keepAliveTimeout to 60s for warm-call latency.
 
     // We intentionally do not retain the Link or NotesServer handles.
     // The plugin's lifetime is the gateway process's lifetime;

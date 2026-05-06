@@ -47,15 +47,19 @@ defmodule GBrain.OpenClaw.Cron do
   end
 
   defp url_for(%Brain{} = brain) do
-    with {:ok, %{endpoint_url: ws_url}} <- Brains.endpoint(brain) do
-      {:ok, http_base_for(ws_url) <> @path}
+    with {:ok, %{host: host, port: port}} <- Brains.notes_endpoint(brain) do
+      scheme = scheme_for(brain)
+      {:ok, "#{scheme}://#{host}:#{port}#{@path}"}
     end
   end
 
-  # The new HTTP routes ride on the same port as the openclaw
-  # gateway WebSocket — `api.registerHttpRoute` adds them to the
-  # gateway's existing HTTP listener. So we derive the HTTP base
-  # URL from the WS endpoint by swapping the scheme.
-  defp http_base_for("wss://" <> rest), do: "https://" <> rest
-  defp http_base_for("ws://" <> rest), do: "http://" <> rest
+  # /cron and /notes share one HTTP server inside the brain — we own
+  # it (the openclaw-to-gbrain-host plugin spins up the listener) so
+  # we control keepAliveTimeout. Notes endpoint = the right port.
+  defp scheme_for(%Brain{} = brain) do
+    case Brains.endpoint(brain) do
+      {:ok, %{endpoint_url: "wss://" <> _}} -> "https"
+      _ -> "http"
+    end
+  end
 end

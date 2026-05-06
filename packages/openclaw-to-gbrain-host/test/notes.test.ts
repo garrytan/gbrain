@@ -210,3 +210,103 @@ describe("non-GET methods", () => {
     expect(res.status).toBe(405);
   });
 });
+
+describe("GET /cron — backed by gateway-services capture", () => {
+  // The cron route uses the same auth layer (already covered above)
+  // and the same server instance (so it inherits the keep-alive
+  // tuning). Tests here cover the route-specific wiring: it consults
+  // the captured cron service, returns the right envelope, and
+  // surfaces unavailability cleanly.
+
+  test("503 when no cron service has been captured", async () => {
+    const { resetServices } = await import("../src/gateway-services.js");
+    resetServices();
+
+    const token = mint("GET", "/cron");
+    const res = await fetch(`${f.baseUrl}/cron`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "cron_service_unavailable" });
+  });
+
+  test("200 with the cron list when a service is captured", async () => {
+    const { captureFromStartupEvent, resetServices } = await import(
+      "../src/gateway-services.js"
+    );
+    resetServices();
+
+    const jobs = [
+      { id: "uuid-1", name: "Weekly", enabled: true },
+      { id: "uuid-2", name: "Disabled one", enabled: false },
+    ];
+
+    captureFromStartupEvent({ context: { cron: { list: async () => jobs } } });
+
+    const token = mint("GET", "/cron");
+    const res = await fetch(`${f.baseUrl}/cron`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ jobs, total: 2, hasMore: false });
+
+    resetServices();
+  });
+
+  test("includeDisabled: true is passed so the UI can dim disabled jobs", async () => {
+    const { captureFromStartupEvent, resetServices } = await import(
+      "../src/gateway-services.js"
+    );
+    resetServices();
+
+    let received: { includeDisabled?: boolean } | undefined;
+    captureFromStartupEvent({
+      context: {
+        cron: {
+          list: async (opts?: { includeDisabled?: boolean }) => {
+            received = opts;
+            return [];
+          },
+        },
+      },
+    });
+
+    const token = mint("GET", "/cron");
+    await fetch(`${f.baseUrl}/cron`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+
+    expect(received).toEqual({ includeDisabled: true });
+    resetServices();
+  });
+
+  test("500 when the underlying cron.list throws", async () => {
+    const { captureFromStartupEvent, resetServices } = await import(
+      "../src/gateway-services.js"
+    );
+    resetServices();
+
+    captureFromStartupEvent({
+      context: {
+        cron: {
+          list: async () => {
+            throw new Error("kapow");
+          },
+        },
+      },
+    });
+
+    const token = mint("GET", "/cron");
+    const res = await fetch(`${f.baseUrl}/cron`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res.status).toBe(500);
+
+    resetServices();
+  });
+
+  test("401 when the request isn't authenticated (auth still runs for /cron)", async () => {
+    const res = await fetch(`${f.baseUrl}/cron`);
+    expect(res.status).toBe(401);
+  });
+});
