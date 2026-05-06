@@ -483,7 +483,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
                 compute_health={@compute_health}
               />
             <% kind when kind in [:building, :terminal] -> %>
-              <.not_ready_pane provision_job={@provision_job} log={@log} />
+              <.not_ready_pane brain={@brain} provision_job={@provision_job} log={@log} />
           <% end %>
         </div>
       </main>
@@ -653,13 +653,18 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   end
 
   attr :provision_job, :map, default: nil
+  attr :brain, :map, required: true
   attr :log, :list, required: true
 
   defp not_ready_pane(assigns) do
     ~H"""
     <div class="absolute inset-0 overflow-y-auto px-6 py-12">
       <div class="max-w-3xl mx-auto">
-        <.provision_failed :if={worker_failed?(@provision_job)} job={@provision_job} />
+        <.provision_failed
+          :if={worker_failed?(@provision_job)}
+          brain={@brain}
+          job={@provision_job}
+        />
 
         <div
           :if={not worker_failed?(@provision_job)}
@@ -728,6 +733,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   end
 
   attr :job, :map, required: true
+  attr :brain, :map, required: true
 
   defp provision_failed(assigns) do
     assigns = assign(assigns, :hint, diagnose(last_worker_error(assigns.job)))

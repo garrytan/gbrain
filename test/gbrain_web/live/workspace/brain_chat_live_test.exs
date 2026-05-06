@@ -8,6 +8,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
   alias GBrain.Brains.Machine
   alias GBrain.OpenClaw.Message
   alias GBrain.Repo
+  alias Oban.Job
 
   defp session_as(conn, user) do
     Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
@@ -457,6 +458,139 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
 
       conn = get(session_as(conn, user), "/workspace/brains/#{brain.id}")
       assert conn.status == 404
+    end
+  end
+
+  describe "provisioning failed pane" do
+    # The /chat page is the surface where users land when they hit the
+    # workspace; if provisioning failed, we show them what went wrong
+    # plus a "Try again" link to the reprovision confirmation. The
+    # render path was previously uncovered.
+    defp insert_failed_provision_job!(brain, errors) do
+      Job.new(%{brain_id: brain.id}, worker: "GBrain.Workers.ProvisionBrain")
+      |> Ecto.Changeset.change(%{state: "discarded", errors: errors})
+      |> Repo.insert!()
+    end
+
+    test "shows the 'Try again' link when the last provision job is discarded",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+
+      _ = insert_failed_provision_job!(brain, [%{"error" => "image pull failed"}])
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      assert html =~ "Provisioning failed"
+      assert html =~ "Try again"
+      assert html =~ "/workspace/brains/#{brain.id}/confirmation?intent=reprovision"
+    end
+
+    test "renders the generic copy when no diagnose hint matches the error",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+
+      _ = insert_failed_provision_job!(brain, [%{"error" => "an entirely unfamiliar error"}])
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      # Falls through to the catch-all copy when no `diagnose/1` clause
+      # matches the worker error. Covers the `<%= else %>` branch in
+      # `provision_failed/1`.
+      assert html =~ "couldn&#39;t bring this brain online"
+    end
+
+    test "no 'Try again' panel when the provision job is still running (state: executing)",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+
+      Job.new(%{brain_id: brain.id}, worker: "GBrain.Workers.ProvisionBrain")
+      |> Ecto.Changeset.change(%{state: "executing"})
+      |> Repo.insert!()
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      # Worker still in flight — show the generic "isn't ready yet"
+      # pane, NOT the failure copy.
+      refute html =~ "Provisioning failed"
+      assert html =~ "isn&#39;t ready yet"
+    end
+  end
+
+  describe "agent silent pane" do
+    # When the brain's machine exists but the in-container agent isn't
+    # checking in (status :unreachable / :degraded), we show a
+    # different pane than "not yet provisioned". The compute-health
+    # probe drives the headline if it returned anything actionable.
+
+    test "renders the unreachable copy when the agent has gone silent on a healthy machine",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+
+      # Machine is :running on the host, but last_agent_at is stale —
+      # agent presence freshness window expired. derive_status/1 →
+      # :unreachable.
+      _machine =
+        running_machine!(brain,
+          last_agent_at: DateTime.add(DateTime.utc_now(), -3600, :second),
+          last_agent_status: :ok
+        )
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      assert html =~ "Brain isn&#39;t responding right now"
+      refute html =~ "Re-check"
+    end
+
+    test "renders the degraded copy when the brain reports gateway_ok=false",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+
+      _machine =
+        running_machine!(brain,
+          last_agent_at: DateTime.utc_now(),
+          last_agent_status: :degraded
+        )
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      assert html =~ "Brain is reporting trouble"
+    end
+
+    test "Re-check button re-triggers compute-health probe", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      brain = brain_fixture(org)
+
+      # Stale presence + the stub adapter's default healthy snapshot
+      # → status_kind == :silent, compute_health is :ok-style. The
+      # Re-check button isn't shown for the :ok compute health path
+      # (show_recheck? = false), so we exercise the handler directly.
+      _machine =
+        running_machine!(brain,
+          last_agent_at: DateTime.add(DateTime.utc_now(), -3600, :second),
+          last_agent_status: :ok
+        )
+
+      {:ok, view, _html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+
+      # Send the event directly — covers the recheck_compute handler.
+      assert render_hook(view, "recheck_compute") =~ "isn&#39;t responding"
     end
   end
 

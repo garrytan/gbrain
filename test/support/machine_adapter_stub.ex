@@ -152,9 +152,23 @@ defmodule GBrain.Infra.Adapters.Stub do
   def inspect_machine(id, opts \\ []) do
     record({:inspect_machine, id, opts})
 
-    case Agent.get(agent(), & &1.machines[id]) do
+    # No agent bound (LiveView mount in another process, or any test
+    # that doesn't run inside `with_agent/2`): hand back a healthy
+    # snapshot so chat's compute-health probe doesn't crash. Tests
+    # that care about specific machine states use put_status/3 against
+    # the ownership-aware StubClient instead.
+    snapshot =
+      case Process.get(:stub_agent) do
+        nil ->
+          nil
+
+        a ->
+          Agent.get(a, & &1.machines[id])
+      end
+
+    case snapshot do
       nil ->
-        {:ok, %{state: :missing, restart_count: 0, events: [], image_ref: nil}}
+        {:ok, %{state: :started, restart_count: 0, events: [], image_ref: "stub-image"}}
 
       %{status: status} = m ->
         {:ok,
