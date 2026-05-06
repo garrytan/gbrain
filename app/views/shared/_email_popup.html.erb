@@ -1,9 +1,17 @@
-<%# Only show to users who aren't logged in %>
-<% unless current_user %>
-<% time_threshold ||= 30000 %>
-<% scroll_threshold ||= 30 %>
-<% popup_bg ||= "bg-fog" %>
-<% popup_subtitle ||= "Want to join the citizen's union? Apply in 5 minutes." %>
+<%# Only show to users who aren't logged in, AND only on outlets that
+    configured a mailing-list popup (site.mailing_list_cta). Callers
+    that already check site.mailing_list_cta still get the same guard
+    here so the partial is safe to render unconditionally. %>
+<% cta = site.mailing_list_cta %>
+<% if cta && !current_user %>
+<% time_threshold    ||= 30000 %>
+<% scroll_threshold  ||= 30 %>
+<% popup_bg          ||= "bg-fog" %>
+<% popup_greeting    ||= cta.greeting %>
+<% popup_pitch       ||= cta.pitch %>
+<% popup_subtitle    ||= cta.subtitle %>
+<% popup_cta_label   ||= cta.cta_label %>
+<% popup_endpoint    ||= cta.endpoint_path %>
 <div data-controller="email-popup" data-email-popup-authenticated-value="<%= current_user.present? %>" data-email-popup-time-threshold-value="<%= time_threshold %>" data-email-popup-scroll-threshold-value="<%= scroll_threshold %>">
   <div id="email-popup-container">
     <div id="email-popup"
@@ -26,12 +34,12 @@
       <div class="relative pt-4 pb-10 lg:py-5">
         <div class="max-w-6xl mx-auto px-4 sm:px-6">
           <div id="email-popup-content">
-            <%= form_with url: article_join_path, method: :post, data: { turbo_stream: true }, class: "w-full flex flex-col lg:flex-row items-start lg:items-center lg:justify-between gap-3 lg:gap-4" do |f| %>
+            <%= form_with url: popup_endpoint, method: :post, data: { turbo_stream: true }, class: "w-full flex flex-col lg:flex-row items-start lg:items-center lg:justify-between gap-3 lg:gap-4" do |f| %>
               <%= hidden_field_tag :source_url, request.original_url %>
 
               <%# Text - pr-8 on mobile to avoid X button %>
               <div class="flex-shrink-0 pr-8 lg:pr-0">
-                <p class="text-earth-dark text-lg lg:text-base leading-snug"><span class="font-semibold">Welcome to Garry's List.</span> <br class="lg:hidden">We explain the world from a builder's lens.</p>
+                <p class="text-earth-dark text-lg lg:text-base leading-snug"><span class="font-semibold"><%= popup_greeting %></span> <br class="lg:hidden"><%= popup_pitch %></p>
                 <p class="text-base lg:text-sm text-hills leading-snug mt-1"><%= popup_subtitle.split("Just the good stuff.").first %><% if popup_subtitle.include?("Just the good stuff.") %><br class="lg:hidden">Just the good stuff.<% end %></p>
               </div>
 
@@ -46,7 +54,7 @@
                        autocomplete="email"
                        class="flex-1 lg:w-72 lg:flex-none px-4 py-3 text-base border border-fog-dark rounded-lg focus:outline-none focus:ring-2 focus:ring-bridge/30 focus:border-bridge bg-white">
                 <button id="email-popup-submit" type="submit" class="px-6 py-3 text-base bg-bridge text-white font-semibold rounded-lg hover:bg-bridge-dark transition-colors whitespace-nowrap">
-                  Join Garry's List
+                  <%= popup_cta_label %>
                 </button>
               </div>
               <div id="email-popup-error" class="text-red-600 text-sm mt-1 lg:hidden"></div>

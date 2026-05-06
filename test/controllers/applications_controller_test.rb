@@ -201,3 +201,25 @@ class ApplicationsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to magic_link_sent_path
   end
 end
+
+# Outlet-scoped: the mailing-list popup is off on Root Access. The
+# `quick_start` endpoint backing it must refuse POSTs from that host so
+# a scraped or hand-crafted form can't drop emails into GL's signup
+# pipeline.
+class ApplicationsControllerOutletGateTest < ActionDispatch::IntegrationTest
+  test "quick_start from Root Access host returns 404 and creates no user" do
+    host! Outlets::RootAccess.host
+    assert_no_difference "User.count" do
+      post article_join_path, params: { email: "ra-leak@example.com" }
+    end
+    assert_response :not_found
+  end
+
+  test "quick_start from Garry's List host still works (regression guard)" do
+    host! Outlets::GarrysList.host
+    email = "gl-keeps-working-#{SecureRandom.hex(4)}@example.com"
+    assert_difference "User.count", 1 do
+      post article_join_path, params: { email: email }
+    end
+  end
+end

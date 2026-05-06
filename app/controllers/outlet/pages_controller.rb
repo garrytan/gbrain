@@ -56,9 +56,11 @@ class Outlet::PagesController < Outlet::BaseController
   end
 
   def terms
+    head :not_found and return unless Current.outlet&.legal&.terms_local?
   end
 
   def privacy
+    head :not_found and return unless Current.outlet&.legal&.privacy_local?
   end
 
   def state_privacy

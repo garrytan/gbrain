@@ -70,10 +70,12 @@
         <%= link_to "Stories",  stories_path %>
         <%= link_to "Channels", channels_path %>
       </nav>
-      <div class="ra-footer-links">
-        <%= link_to "Terms", terms_path %>
-        <%= link_to "Privacy", privacy_path %>
-      </div>
+      <% if site.legal %>
+        <div class="ra-footer-links">
+          <%= link_to "Terms", site.legal.terms_url || terms_path %>
+          <%= link_to "Privacy", site.legal.privacy_url || privacy_path %>
+        </div>
+      <% end %>
     </footer>
   </body>
 </html>

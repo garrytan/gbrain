@@ -159,8 +159,10 @@
             </div>
             <div class="flex gap-8 text-sm">
               <%= link_to "About Us", about_us_path, class: "text-water-light hover:text-white transition-colors" %>
-              <%= link_to "Terms", terms_path, class: "text-water-light hover:text-white transition-colors" %>
-              <%= link_to "Privacy", privacy_path, class: "text-water-light hover:text-white transition-colors" %>
+              <% if site.legal %>
+                <%= link_to "Terms", site.legal.terms_url || terms_path, class: "text-water-light hover:text-white transition-colors" %>
+                <%= link_to "Privacy", site.legal.privacy_url || privacy_path, class: "text-water-light hover:text-white transition-colors" %>
+              <% end %>
               <%= link_to "Accessibility", accessibility_path, class: "text-water-light hover:text-white transition-colors" %>
               <%= link_to "Contact", "mailto:hello@garryslist.org", class: "text-water-light hover:text-white transition-colors" %>
             </div>

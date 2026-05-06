@@ -1,6 +1,7 @@
 class ApplicationsController < ApplicationController
   include IdentityBlockCheckable
   allow_unauthenticated_access
+  before_action :require_outlet_mailing_list_cta, only: :quick_start
   rate_limit to: 5, within: 1.minute, only: %i[create quick_start], with: -> {
     redirect_to apply_path, alert: "Too many requests. Please try again later."
   }
@@ -94,6 +95,13 @@ class ApplicationsController < ApplicationController
   end
 
   private
+
+  # Outlets that don't ship the mailing-list popup must also refuse the
+  # POST it would have submitted — otherwise a scraped form on a new
+  # outlet still drops emails into GL's signup pipeline.
+  def require_outlet_mailing_list_cta
+    head :not_found unless Current.outlet&.mailing_list_cta
+  end
 
   def handle_existing_user_quick_start(user)
     save_referral_for_existing_user(user)

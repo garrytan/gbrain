@@ -1,4 +1,5 @@
 class CommentsController < ApplicationController
+  before_action :require_outlet_comments, only: [:create, :destroy]
   before_action :set_post, except: [:unsubscribe_page, :unsubscribe]
   before_action :require_member, only: [:create]
   allow_unauthenticated_access only: [:unsubscribe_page, :unsubscribe]
@@ -74,6 +75,13 @@ class CommentsController < ApplicationController
   end
 
   private
+
+  # Outlets opt out of comments by setting `comments` to nil. Without this
+  # guard, a malicious POST against an RA-hosted post would still create
+  # a Comment row even though the UI never renders.
+  def require_outlet_comments
+    head :not_found unless Current.outlet&.comments
+  end
 
   def set_post
     @post = Post.find_by_slug(params[:post_id])

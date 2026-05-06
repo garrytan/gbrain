@@ -6,9 +6,24 @@ require "test_helper"
 # Subclass with `self.outlet = Outlets::Whatever` to run against a specific outlet.
 class Outlets::InterfaceTest < Outlets::TestCase
   test "responds to all required methods" do
-    %i[host site_name tagline twitter_handle og_image logo logo_dark favicon stylesheet theme_color features base_url view_path accent_color sidebar_bg content_bg card_bg border_color text_primary].each do |method|
+    %i[host site_name tagline twitter_handle og_image logo logo_dark favicon stylesheet theme_color features base_url view_path accent_color sidebar_bg content_bg card_bg border_color text_primary gate comments mailing_list_cta legal].each do |method|
       assert_respond_to outlet, method
     end
+  end
+
+  test "comments is nil or an Outlets::Comments" do
+    return if outlet.comments.nil?
+    assert_kind_of Outlets::Comments, outlet.comments
+  end
+
+  test "mailing_list_cta is nil or an Outlets::MailingListCta" do
+    return if outlet.mailing_list_cta.nil?
+    assert_kind_of Outlets::MailingListCta, outlet.mailing_list_cta
+  end
+
+  test "legal is nil or an Outlets::Legal" do
+    return if outlet.legal.nil?
+    assert_kind_of Outlets::Legal, outlet.legal
   end
 
   test "host is a non-empty string" do
@@ -57,6 +72,49 @@ end
 
 class RootAccessInterfaceTest < Outlets::InterfaceTest
   self.outlet = Outlets::RootAccess
+end
+
+# Per-outlet config tests for the comments / mailing-list / legal toggles.
+# These pin down the actual policy: GL ships everything on, RA ships
+# everything off (with legal pointing to YC's central page).
+class GarrysListFeatureConfigTest < ActiveSupport::TestCase
+  test "comments are enabled" do
+    assert_kind_of Outlets::Comments, Outlets::GarrysList.comments
+  end
+
+  test "mailing-list popup is configured with GL copy" do
+    cta = Outlets::GarrysList.mailing_list_cta
+    assert_kind_of Outlets::MailingListCta, cta
+    assert_equal "Welcome to Garry's List.", cta.greeting
+    assert_equal "Join Garry's List",        cta.cta_label
+    assert_equal "/article-join",            cta.endpoint_path
+  end
+
+  test "legal pages are local (terms_url + privacy_url nil)" do
+    legal = Outlets::GarrysList.legal
+    assert_kind_of Outlets::Legal, legal
+    assert legal.terms_local?
+    assert legal.privacy_local?
+  end
+end
+
+class RootAccessFeatureConfigTest < ActiveSupport::TestCase
+  test "comments are disabled" do
+    assert_nil Outlets::RootAccess.comments
+  end
+
+  test "mailing-list popup is disabled" do
+    assert_nil Outlets::RootAccess.mailing_list_cta
+  end
+
+  test "legal points to YC's central legal page" do
+    legal = Outlets::RootAccess.legal
+    assert_kind_of Outlets::Legal, legal
+    assert_equal "https://www.ycombinator.com/legal#tou",     legal.terms_url
+    assert_equal "https://www.ycombinator.com/legal#privacy", legal.privacy_url
+    refute legal.terms_local?
+    refute legal.privacy_local?
+  end
 end
 
 # Hosted registry tests (not outlet-specific)

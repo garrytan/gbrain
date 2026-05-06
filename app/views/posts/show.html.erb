@@ -1,11 +1,11 @@
-<% content_for :title do %><%= @post.title %> | Garry's List<% end %>
+<% content_for :title do %><%= @post.title %> | <%= site.site_name %><% end %>
 
 <% content_for :head do %>
   <%# Open Graph meta tags for social sharing %>
   <meta property="og:title" content="<%= @post.title %>">
   <meta property="og:type" content="article">
   <meta property="og:url" content="<%= post_url(@post) %>">
-  <meta property="og:site_name" content="Garry's List">
+  <meta property="og:site_name" content="<%= site.site_name %>">
   <meta property="og:locale" content="en_US">
   <% if @post.subtitle.present? %>
     <meta property="og:description" content="<%= @post.subtitle %>">
@@ -22,9 +22,9 @@
 
   <%# Twitter Card meta tags %>
   <meta name="twitter:card" content="summary_large_image">
-  <meta property="twitter:domain" content="garryslist.org">
+  <meta property="twitter:domain" content="<%= site.host %>">
   <meta property="twitter:url" content="<%= post_url(@post) %>">
-  <meta name="twitter:site" content="@garryslist">
+  <meta name="twitter:site" content="<%= site.twitter_handle %>">
   <meta name="twitter:title" content="<%= @post.title %>">
   <% if @post.subtitle.present? %>
     <meta name="twitter:description" content="<%= @post.subtitle %>">
@@ -74,35 +74,38 @@
     <%= render "posts/engagement_card", views: @article_views, stats: @engagement_stats %>
   <% end %>
 
-  <%# Comment section — always fresh, outside cache %>
-  <section class="max-w-3xl border-t border-fog-dark pt-10" id="comments">
-    <% comment_count = @comments.sum { |c| 1 + c.replies.size } %>
-    <h2 class="font-display text-2xl text-earth-dark mb-8">Comments (<%= comment_count %>)</h2>
+  <%# Comment section — always fresh, outside cache. Outlets opt in
+      via `comments`; nil = no comments UI on this outlet. %>
+  <% if site.comments && @comments %>
+    <section class="max-w-3xl border-t border-fog-dark pt-10" id="comments">
+      <% comment_count = @comments.sum { |c| 1 + c.replies.size } %>
+      <h2 class="font-display text-2xl text-earth-dark mb-8">Comments (<%= comment_count %>)</h2>
 
-    <% if current_user&.member? || current_user&.admin? %>
-      <div id="comment_form" class="mb-8">
-        <%= render "comments/form", post: @post, comment: @comment, subscribed: @subscribed %>
-      </div>
-    <% elsif current_user %>
-      <div class="bg-fog border-l-4 border-bridge p-4 mb-8">
-        <p class="text-earth">
-          Only members can comment. <%= link_to "Apply for membership", membership_path, class: "font-medium text-bridge hover:underline" %> to join the conversation.
-        </p>
-      </div>
-    <% else %>
-      <div class="bg-fog border-l-4 border-earth-light p-4 mb-8">
-        <p class="text-earth">
-          <%= link_to "Sign in", new_session_path, class: "text-bridge hover:underline font-medium" %> to join the conversation.
-        </p>
-      </div>
-    <% end %>
-
-    <div id="comments_list" class="mt-4">
-      <% @comments.each do |comment| %>
-        <%= render "comments/comment", comment: comment, post: @post %>
+      <% if current_user&.member? || current_user&.admin? %>
+        <div id="comment_form" class="mb-8">
+          <%= render "comments/form", post: @post, comment: @comment, subscribed: @subscribed %>
+        </div>
+      <% elsif current_user %>
+        <div class="bg-fog border-l-4 border-bridge p-4 mb-8">
+          <p class="text-earth">
+            Only members can comment. <%= link_to "Apply for membership", membership_path, class: "font-medium text-bridge hover:underline" %> to join the conversation.
+          </p>
+        </div>
+      <% else %>
+        <div class="bg-fog border-l-4 border-earth-light p-4 mb-8">
+          <p class="text-earth">
+            <%= link_to "Sign in", new_session_path, class: "text-bridge hover:underline font-medium" %> to join the conversation.
+          </p>
+        </div>
       <% end %>
-    </div>
-  </section>
+
+      <div id="comments_list" class="mt-4">
+        <% @comments.each do |comment| %>
+          <%= render "comments/comment", comment: comment, post: @post %>
+        <% end %>
+      </div>
+    </section>
+  <% end %>
 </article>
 
 <%# Embed scripts (Twitter, Instagram, TikTok, Threads) are loaded by the layout's
@@ -143,7 +146,7 @@
   });
 </script>
 
-<%= render "shared/email_popup" %>
+<%= render "shared/email_popup" if site.mailing_list_cta %>
 
 <%# Article view tracking — fires sendBeacon on page leave for logged-in users %>
 <script nonce="<%= content_security_policy_nonce %>">

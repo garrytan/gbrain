@@ -28,7 +28,7 @@ module Outlets::Hosted
   # The directory scan only looks at top-level *.rb — gates/ is a
   # subdirectory of strategy classes (Outlets::Gates::*) and not seen
   # by this scan, so it does NOT need to be listed here.
-  NON_OUTLET_FILES = %w[hosted page_cache].freeze
+  NON_OUTLET_FILES = %w[hosted page_cache comments mailing_list_cta legal].freeze
 
   def self.all
     @all ||= Dir[File.expand_path("*.rb", __dir__)].filter_map do |file|
@@ -93,4 +93,23 @@ module Outlets::Hosted
   # See app/outlets/gates/ for the available strategy classes
   # (AdminOnly, EmailAllowlist, SharedPassword) and docs/OUTLETS.md
   # for picking-a-gate guidance.
+
+  # Per-outlet feature config — same shape as `gate`: each method
+  # returns either a configured object (feature enabled) or nil
+  # (feature disabled). Outlets override to opt in or customize.
+  # Defaults below mean: a brand new outlet ships with comments off,
+  # no mailing-list popup, and no legal-page links until it explicitly
+  # turns each on.
+
+  # Reader comments on posts. Object presence = enabled (UI rendered,
+  # CommentsController accepts writes for this outlet).
+  def comments = nil
+
+  # Slide-up mailing-list signup popup at the bottom of post pages.
+  # Carries all copy + the form's POST endpoint.
+  def mailing_list_cta = nil
+
+  # Terms / Privacy page wiring. Always-or-never per outlet (nil = no
+  # legal links anywhere, no local /terms or /privacy route).
+  def legal = nil
 end

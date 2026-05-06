@@ -696,3 +696,33 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
     post session_path, params: { email_address: user.email_address, password: "password" }
   end
 end
+
+# Outlet-scoped: /terms and /privacy are GL's local pages. On Root
+# Access (where legal points to ycombinator.com/legal) the routes 404
+# so search engines and direct-link visitors don't see GL's policy
+# language under the RA brand.
+class PagesControllerLegalGateTest < ActionDispatch::IntegrationTest
+  test "GET /terms on Garry's List host renders local page" do
+    host! Outlets::GarrysList.host
+    get terms_path
+    assert_response :success
+  end
+
+  test "GET /privacy on Garry's List host renders local page" do
+    host! Outlets::GarrysList.host
+    get privacy_path
+    assert_response :success
+  end
+
+  test "GET /terms on Root Access host returns 404" do
+    host! Outlets::RootAccess.host
+    get terms_path
+    assert_response :not_found
+  end
+
+  test "GET /privacy on Root Access host returns 404" do
+    host! Outlets::RootAccess.host
+    get privacy_path
+    assert_response :not_found
+  end
+end

@@ -363,3 +363,39 @@ class CommentsControllerTest < ActionDispatch::IntegrationTest
     )
   end
 end
+
+# Outlet-scoped: comments are off on Root Access. The controller must
+# refuse writes from that host even with valid auth + params, so a hand-
+# crafted POST can't bypass the missing UI.
+class CommentsControllerOutletGateTest < ActionDispatch::IntegrationTest
+  setup do
+    @verified = users(:verified_user)
+    @post = posts(:published_post)
+  end
+
+  test "create from Root Access host returns 404 and does not save" do
+    host! Outlets::RootAccess.host
+    sign_in_as @verified
+    assert_no_difference "Comment.count" do
+      post post_comments_path(@post.slug), params: { comment: { body: "Sneaky" } }
+    end
+    assert_response :not_found
+  end
+
+  test "destroy from Root Access host returns 404" do
+    comment = @post.comments.create!(user: @verified, body: "before")
+    host! Outlets::RootAccess.host
+    sign_in_as @verified
+    delete post_comment_path(@post.slug, comment.id)
+    assert_response :not_found
+    assert Comment.exists?(comment.id), "comment should not be destroyed when outlet has comments off"
+  end
+
+  test "create from Garry's List host still works (regression guard)" do
+    host! Outlets::GarrysList.host
+    sign_in_as @verified
+    assert_difference "Comment.count", 1 do
+      post post_comments_path(@post.slug), params: { comment: { body: "Hi from GL" } }
+    end
+  end
+end

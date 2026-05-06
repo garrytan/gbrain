@@ -4,6 +4,31 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.2.0] - 2026-05-05
+
+### Added
+- **Per-outlet feature config for comments, mailing-list popup, and legal pages** — three new classes mirror the polymorphic-gates pattern from #962. Each one is an instantiable Ruby object (no DSL, no symbol indirection): `Outlets::Comments` (presence = enabled), `Outlets::MailingListCta(greeting:, pitch:, subtitle:, cta_label:, endpoint_path:)`, `Outlets::Legal(terms_url:, privacy_url:)`. Outlets opt in by overriding `def comments`, `def mailing_list_cta`, `def legal` on `Outlets::Hosted`. Returning nil means "off" — no UI, no controller writes. Returning a configured object means "on with this config." `app/outlets/{comments,mailing_list_cta,legal}.rb` are added to `Outlets::Hosted::NON_OUTLET_FILES` so the directory scanner skips them.
+- **Garry's List wiring**: comments enabled, popup configured with the existing copy + `/article-join` endpoint, legal points to local `terms_path` / `privacy_path`. Behavior identical to before.
+- **Root Access wiring**: comments off, popup off, legal points to `https://www.ycombinator.com/legal#tou` and `#privacy`.
+
+### Changed
+- **`posts/show.html.erb` ejects three GL identity leaks from the RA branding.** Title used to read `<post> | Garry's List` regardless of host; `og:site_name`, `twitter:domain`, `twitter:site` were hardcoded `"Garry's List"`, `"garryslist.org"`, `"@garryslist"`. All four now read from `site.{site_name,host,twitter_handle}` so social shares of an RA post identify as Root Access.
+- **`shared/_email_popup.html.erb`** reads its copy + form endpoint from `site.mailing_list_cta`, with the `popup_subtitle:` local-override pattern preserved (the GL homepage passes a different "California boom loop" subtitle than the post-page popup). The partial self-guards on `site.mailing_list_cta` so callers don't need to.
+- **Both layout footers** (GL `application.html.erb` + RA `root_access/views/layouts/application.html.erb`) resolve Terms/Privacy through `site.legal` — local on GL, external on RA — and the Terms/Privacy section is omitted entirely if an outlet returns `nil` from `#legal`.
+
+### Fixed
+- **Defense in depth on the three gated controllers.** The view changes hide the UI, but a hand-crafted POST or scraped form could still hit the server. Added `before_action` guards that 404 from outlets without the matching config:
+  - `CommentsController#create` + `#destroy` → 404 unless `Current.outlet.comments`
+  - `ApplicationsController#quick_start` → 404 unless `Current.outlet.mailing_list_cta`
+  - `Outlet::PagesController#terms` + `#privacy` → 404 unless the outlet's `legal.{terms,privacy}_local?` is true (i.e., the outlet doesn't host the page locally)
+- Closes the path where someone could `POST /posts/:slug/comments` against `root.ycombinator.com` and silently create a `Comment` row, or `POST /article-join` against RA and drop emails into GL's signup pipeline.
+
+### Tests
+- Three unit-test files for the new outlet config classes (`Outlets::Comments`, `Outlets::MailingListCta`, `Outlets::Legal`).
+- `test/models/outlets_test.rb` extended: the shared interface test now exercises `comments`, `mailing_list_cta`, `legal` on every outlet, and per-outlet feature-config tests pin down the actual policy (GL: all on with current copy; RA: comments off, popup off, legal external).
+- `CommentsControllerOutletGateTest`, `ApplicationsControllerOutletGateTest`, `PagesControllerLegalGateTest`: each one hits the GL host (regression guard, write succeeds) AND the RA host (404 with no DB side effect).
+- `OutletFeatureGatingTest` (integration): hits a published post on each outlet and asserts what's actually rendered — comments section present/absent, email popup present/absent, footer Terms/Privacy targets, RA post-page meta tags don't leak GL identity.
+
 ## [1.34.1.0] - 2026-05-05
 
 ### Added

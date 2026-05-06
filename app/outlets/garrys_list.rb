@@ -28,4 +28,18 @@ module Outlets::GarrysList
     when "staging" then Outlets::Gates::AdminOnly.new
     end
   end
+
+  def comments = Outlets::Comments.new
+
+  def mailing_list_cta
+    Outlets::MailingListCta.new(
+      greeting: "Welcome to Garry's List.",
+      pitch: "We explain the world from a builder's lens.",
+      subtitle: "Want to join the citizen's union? Apply in 5 minutes.",
+      cta_label: "Join Garry's List",
+      endpoint_path: "/article-join"
+    )
+  end
+
+  def legal = Outlets::Legal.new
 end
