@@ -565,9 +565,12 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
       assert_response :success
       assert_includes response.body, @new_published.title
 
-      # Should use cached content (few queries)
-      # Auth adds ~3 queries (session, user, membership) + feature flag queries
-      assert queries_on_hit <= 7, "Non-admin auth should use cache, got #{queries_on_hit} queries"
+      # Should use cached content (few queries).
+      # Auth adds ~3 queries (session, user, membership) + feature flag queries.
+      # Dev toolbar renders in test env (so the e2e suite can drive it) and
+      # adds ~2 queries of its own (admin users dropdown + form authenticity
+      # state) — orthogonal to the cache-vs-no-cache contract this test pins.
+      assert queries_on_hit <= 9, "Non-admin auth should use cache, got #{queries_on_hit} queries"
     end
   end
 

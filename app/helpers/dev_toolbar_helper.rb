@@ -4,10 +4,13 @@ module DevToolbarHelper
   # It must be impossible to reach from anywhere that isn't a real local
   # development machine.
   #
-  # The contract is: `Rails.env.development?` AND the HTTP request must
-  # originate from localhost. Both must be true; either alone is not
+  # The contract is: `Rails.env.development?` OR `Rails.env.test?`, AND
+  # the HTTP request must originate from localhost. The env check and
+  # the `request.local?` check must BOTH be true; either alone is not
   # sufficient. There is no env-var override — that footgun is what
-  # leaked the toolbar into staging in the first place.
+  # leaked the toolbar into staging in the first place. Test env is
+  # safe to allow because it never runs in a production container
+  # (RAILS_ENV=test only happens in CI + local test runs).
   #
   # `enabled?` (class method) only checks the Rails env — used at boot
   # time (routes mount) where no request exists. Runtime checks (the
@@ -15,10 +18,10 @@ module DevToolbarHelper
   # add `request.local?` on top.
   #
   # Layered with:
-  #   - config/routes.rb (independent env check, mounts /dev/* only in dev)
+  #   - config/routes.rb (independent env check, mounts /dev/* only in dev/test)
   #   - Dev::SessionsController#enforce_dev_only (request.local? gate)
   def self.enabled?
-    Rails.env.development?
+    Rails.env.development? || Rails.env.test?
   end
 
   # View-side helper. Used in layouts to decide whether to render the

@@ -45,7 +45,12 @@ class ApplicationController < ActionController::Base
   end
 
   def set_current_outlet
-    if Rails.env.development? && session[:dev_outlet].present?
+    # Honor the dev toolbar's outlet override anywhere the toolbar itself
+    # is enabled (dev OR test). In test env, the e2e + integration suites
+    # use this to drive cross-outlet routing without spinning up multiple
+    # hostnames. DevToolbarHelper.enabled? is the single source of truth
+    # for "is this env safe for dev affordances".
+    if DevToolbarHelper.enabled? && session[:dev_outlet].present?
       Current.outlet = Outlets::Hosted.for_host(session[:dev_outlet])
     else
       Current.outlet = Outlets::Hosted.for_host(request.host)

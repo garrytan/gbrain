@@ -964,12 +964,14 @@ Rails.application.routes.draw do
     get "mockups/event_tickets_admin", to: "mockups#event_tickets_admin", as: :mockup_event_tickets_admin
   end
 
-  # Dev toolbar quick-login. Routes are mounted ONLY in development —
-  # not staging, not production, not test, not env-var-overridable.
-  # The route literally does not exist (404) anywhere except a real
-  # local dev server. The Dev::SessionsController adds an additional
+  # Dev toolbar quick-login. Routes are mounted ONLY in development or
+  # test — not staging, not production, not env-var-overridable. The
+  # route literally does not exist (404) anywhere except a real local
+  # dev server or a Playwright test runner. Test env is required so the
+  # e2e suite (test/e2e/dev-toolbar.spec.ts, admin-layout.spec.ts) can
+  # log in. The Dev::SessionsController adds an additional
   # `request.local?` check at runtime as a second physical wall.
-  if Rails.env.development?
+  if Rails.env.development? || Rails.env.test?
     post "dev/login", to: "dev/sessions#create", as: :dev_login
     delete "dev/logout", to: "dev/sessions#destroy", as: :dev_logout
     post "dev/set_outlet", to: "dev/outlets#update", as: :dev_set_outlet

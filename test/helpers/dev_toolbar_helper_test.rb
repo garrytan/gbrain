@@ -7,8 +7,10 @@ require "test_helper"
 #
 # The toolbar exposes one-click admin login. It leaked into staging once
 # because the helper honored `ENV["DEV_TOOLBAR"]` in any env. The env-var
-# override is now permanently gone; only `Rails.env.development?` enables
-# the toolbar at all, and the runtime layers add a `request.local?` check.
+# override is now permanently gone; only `Rails.env.development?` or
+# `Rails.env.test?` enables the toolbar (test is required so the e2e
+# suite can exercise dev-toolbar.spec.ts), and the runtime layers add a
+# `request.local?` check on top.
 class DevToolbarHelperTest < ActiveSupport::TestCase
   def with_env(rails_env:, dev_toolbar: nil)
     original_env = Rails.env
@@ -41,8 +43,14 @@ class DevToolbarHelperTest < ActiveSupport::TestCase
     with_env(rails_env: "staging") { refute DevToolbarHelper.enabled? }
   end
 
-  test "enabled? is false in test (toolbar is for real dev only)" do
-    with_env(rails_env: "test") { refute DevToolbarHelper.enabled? }
+  # Test env must enable the toolbar so the Playwright suite can exercise
+  # the toolbar UI itself (test/e2e/dev-toolbar.spec.ts) and the admin
+  # layout CSS hooks it injects (test/e2e/admin-layout.spec.ts). The
+  # request-locality layer (`request.local?`) still applies at runtime,
+  # so a CI test runner reachable on a real network address would not
+  # render the toolbar to non-localhost clients.
+  test "enabled? is true in test (so the e2e suite can exercise the toolbar)" do
+    with_env(rails_env: "test") { assert DevToolbarHelper.enabled? }
   end
 
   # The original regression that motivated this whole pin. A leaked
@@ -61,10 +69,16 @@ class DevToolbarHelperTest < ActiveSupport::TestCase
     end
   end
 
-  test "enabled? is false in test EVEN WITH DEV_TOOLBAR=1 set" do
+  # Belt-and-suspenders: the env-var escape hatch is permanently retired.
+  # Setting DEV_TOOLBAR in test must not change the answer (it's already
+  # true on Rails.env grounds), and the prior staging/production tests
+  # cover that DEV_TOOLBAR can't unlock prod-class envs.
+  test "enabled? in test ignores DEV_TOOLBAR (env var is retired)" do
     with_env(rails_env: "test", dev_toolbar: "1") do
-      refute DevToolbarHelper.enabled?,
-        "DEV_TOOLBAR is permanently retired — must not enable toolbar in test"
+      assert DevToolbarHelper.enabled?
+    end
+    with_env(rails_env: "test") do
+      assert DevToolbarHelper.enabled?
     end
   end
 end
