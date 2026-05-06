@@ -40,6 +40,20 @@ import { makeCronRoute } from "./routes/cron.js";
 
 const TAG = "[openclaw-to-gbrain-host]";
 
+// Recursive 1-level-deep shape describer for diagnostic logging.
+// Reports each top-level key + (for nested objects) the keys one
+// level below — enough to see whether `cron`, `session`, etc. are
+// directly on the event or buried under `context.deps`, without
+// dumping potentially-huge service objects.
+function describeShape(value: unknown, depth = 2): string {
+  if (value === null) return "null";
+  if (typeof value !== "object") return typeof value;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  if (depth === 0 || keys.length === 0) return `{${keys.join(",")}}`;
+  return `{${keys.map((k) => `${k}:${describeShape(obj[k], depth - 1)}`).join(", ")}}`;
+}
+
 // Where Claw writes markdown notes. Override via env (NOTES_ROOT)
 // for unusual on-disk layouts; the runtime image's brain-ops
 // contract writes to /data/brain/ by default.
@@ -110,18 +124,37 @@ export default definePluginEntry({
     // (cron, sessions, …) on gateway startup so the new HTTP
     // routes below can read them with no per-request handshake.
     // See src/gateway-services.ts for the rationale.
-    api.registerHook("gateway:startup", (event) => {
-      const captured = captureFromStartupEvent(event);
-      log.log(
-        `${TAG} captured services on gateway:startup — ` +
-          `cron=${captured.cron ? "ok" : "missing"} ` +
-          `session=${captured.session ? "ok" : "missing"}`,
-      );
-    });
+    api.registerHook(
+      "gateway:startup",
+      (event) => {
+        const captured = captureFromStartupEvent(event);
+        log.log(
+          `${TAG} captured services on gateway:startup — ` +
+            `cron=${captured.cron ? "ok" : "missing"} ` +
+            `session=${captured.session ? "ok" : "missing"}`,
+        );
 
-    api.registerHook("gateway:shutdown", () => {
-      resetServices();
-    });
+        // If openclaw renames/reshapes a service we depend on, the
+        // captured.* will silently flip to "missing" and the route
+        // will start serving 503s. Dump the event shape so the next
+        // person debugging knows where to look in this openclaw
+        // version (cheap one-line — only fires on gateway restart).
+        if (!captured.cron) {
+          log.warn(
+            `${TAG} cron service NOT captured on startup — event shape: ${describeShape(event)}`,
+          );
+        }
+      },
+      { name: "capture-gateway-services" },
+    );
+
+    api.registerHook(
+      "gateway:shutdown",
+      () => {
+        resetServices();
+      },
+      { name: "reset-gateway-services" },
+    );
 
     // HTTP routes registered on openclaw's existing gateway port
     // (no second socket). Each uses `auth: "plugin"` so our
