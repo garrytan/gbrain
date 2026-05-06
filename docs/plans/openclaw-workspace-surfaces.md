@@ -195,34 +195,41 @@ threat model shifts.
 | WebDAV | Authoring features (locking, versioning) we don't need. The handful of clients still using it are mostly Apple/iCloud. |
 | Plain HTTP + bearer | Battle-tested. Per-request auth. No state. Kid-simple to mock and test. |
 
-### Tripwire: when to stop and pick WebDAV instead
+### Tripwire: don't reinvent — adopt the existing protocol
 
 The above is the right call **for the surface area we have today**: list +
-read, no writes, no locks, no custom metadata. The risk in the future is
-that we slowly grow this surface (write-back from the UI, then locks for
-collab editing, then tags, then move/copy) and end up with a homebrew
-protocol that does what WebDAV does, badly.
+read, no writes, no locks, no custom metadata — that's literally what
+plain HTTP does, and we're using it.
 
-Stop and reconsider the moment any of these land in scope:
+The risk in the future is that we slowly grow this surface (write-back
+from the UI, then locks for collab editing, then tags, then move/copy)
+and end up with a homebrew protocol that does what some standard protocol
+already does, badly. The fix is **not** "always pick WebDAV." The fix is:
 
-- **Mothership writes notes** (in-app editor, drag-and-drop import).
-  PUT/DELETE plus client-discoverable error semantics push toward WebDAV
-  or a small JSON-RPC layer. Don't grow `notes.ts` with an ad-hoc
-  `POST /notes/<path>` — that's the start of the slide.
-- **Concurrent edits / locks.** The first time we feel like we need a
-  `LOCK`/`UNLOCK` semantic, switch to WebDAV. There's no good way to
-  graft this onto bespoke HTTP without re-deriving every WebDAV
-  decision.
-- **Custom per-file metadata** (tags, pinning, archived flag) read by
-  the mothership UI. Sidecar `.json` files alongside markdown are fine
-  for one or two; once it's a pattern, that's WebDAV's `PROPPATCH` /
-  `PROPFIND` territory and worth the switch.
-- **Move / copy / rename** that the mothership initiates. Same shape as
-  writes — adding `POST /notes/move` is the slide.
+> Before adding a new method/route here, look for an existing protocol
+> that already models this semantically. If one fits, adopt it whole
+> rather than inventing a worse subset of it.
+
+Concrete shape this takes when each scope change lands:
+
+- **Mothership writes notes** (in-app editor, drag-and-drop import). PUT
+  + DELETE on a file tree is *exactly* WebDAV's job; CMIS or S3-style
+  object APIs also model this. Don't ship `POST /notes/<path>` — that's
+  the slide.
+- **Concurrent edits / locks.** WebDAV LOCK/UNLOCK exist, and so does
+  CRDT-based collaboration (Yjs, Automerge) over WebSocket. Pick one
+  whole — don't bolt half of either onto our HTTP shape.
+- **Custom per-file metadata** (tags, pinning, archived flag). WebDAV
+  PROPPATCH/PROPFIND model this; a structured RPC layer (JSON-RPC over
+  the existing operator WS, gRPC) does too. Sidecar `.json` files are
+  fine for one or two; once it's a pattern, pick a standard.
+- **Move / copy / rename.** WebDAV MOVE/COPY model this. Same logic:
+  one homegrown verb is fine; three is the start of a protocol.
 
 Read-only reads, range requests, ETag/If-None-Match, conditional GET,
 client-side filtering of the index — those are all plain HTTP and stay
-fine forever. The line is **mutation + custom metadata**.
+fine forever. The line is **mutation + custom metadata**, and the rule
+at that line is: pick an existing protocol, don't grow this one.
 
 ### Protocol additions
 

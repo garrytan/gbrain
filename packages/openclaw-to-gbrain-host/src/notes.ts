@@ -26,9 +26,11 @@
  *
  * STOP if you're about to add PUT, DELETE, MOVE, COPY, or any kind
  * of custom-metadata route. Read the "Tripwire" section in
- * `docs/plans/openclaw-workspace-surfaces.md` first — that's the
- * point where we should be picking WebDAV (or a small JSON-RPC
- * layer) instead of slowly inventing a worse one here.
+ * `docs/plans/openclaw-workspace-surfaces.md` first. The rule there
+ * is: when this surface needs to grow past read-only fetch, pick an
+ * existing protocol that already models the semantic (WebDAV, S3-
+ * shaped object API, CRDT-over-WS, JSON-RPC, etc.) rather than
+ * inventing a worse subset of one of them here.
  */
 
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
