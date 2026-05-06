@@ -96,6 +96,30 @@ defmodule GBrain.Infra.Adapters.DockerTest do
       assert {:ok, _} = Docker.create_machine("alice")
     end
 
+    test "also publishes the notes port (18790) bound to loopback",
+         %{agent: agent} do
+      # Sibling assertion to the gateway port-map test. Adding a port
+      # to the runtime image without publishing it on the Docker side
+      # leaves the mothership's HTTP client unable to reach it — same
+      # bug shape as the missing flycast service block on Fly. Lock
+      # both ports so a future drift fails this test before reaching
+      # the notes UI.
+      queue(agent, [
+        fn args ->
+          assert Enum.any?(args, fn arg ->
+                   is_binary(arg) and
+                     String.starts_with?(arg, "127.0.0.1:") and
+                     String.ends_with?(arg, ":18790")
+                 end),
+                 "expected port-map of shape 127.0.0.1:<host>:18790 in args; got: #{inspect(args)}"
+
+          {:ok, "abc123\n"}
+        end
+      ])
+
+      assert {:ok, _} = Docker.create_machine("alice")
+    end
+
     test "passes caller-supplied labels through to docker", %{agent: agent} do
       queue(agent, [
         fn args ->

@@ -62,6 +62,68 @@ defmodule GBrain.Infra.Adapters.FlyTest do
     end
   end
 
+  describe "build_create_machine_body/2" do
+    # Pinned-by-name test of the create-machine JSON body. The
+    # services list is the contract Fly's proxy reads — every port
+    # the container listens on internally needs a matching service
+    # entry, or flycast silently drops traffic. We learned this the
+    # painful way when the notes server (18790) was added to the
+    # runtime image without a corresponding service block. Lock in
+    # *both* declared services so a future drift fails this test
+    # before reaching the platform.
+    @opts [
+      app: "gbrain-tenant-staging-7",
+      image: "registry.fly.io/runtime-openclaw:abc",
+      size: "shared-cpu-2x",
+      memory_mb: 4096,
+      env: [{"BRAIN_ID", "7"}],
+      volume_id: "vol_abc",
+      region: "ord"
+    ]
+
+    test "declares both gateway and notes ports as services" do
+      body = Fly.build_create_machine_body("brain-7", @opts)
+
+      services = body["config"]["services"]
+      assert is_list(services)
+
+      ports =
+        Enum.map(services, fn s ->
+          {s["internal_port"], hd(s["ports"])["port"], s["protocol"]}
+        end)
+        |> Enum.sort()
+
+      assert ports == [{18_789, 18_789, "tcp"}, {18_790, 18_790, "tcp"}]
+    end
+
+    test "includes the volume mount when :volume_id is given" do
+      body = Fly.build_create_machine_body("brain-7", @opts)
+      assert body["config"]["mounts"] == [%{"volume" => "vol_abc", "path" => "/data"}]
+    end
+
+    test "omits mounts entirely when :volume_id is nil" do
+      opts = Keyword.delete(@opts, :volume_id)
+      body = Fly.build_create_machine_body("brain-7", opts)
+      refute Map.has_key?(body["config"], "mounts")
+    end
+
+    test "splits Fly size shorthand into cpu_kind + cpus + memory_mb" do
+      body = Fly.build_create_machine_body("brain-7", @opts)
+
+      assert body["config"]["guest"] == %{
+               "cpu_kind" => "shared",
+               "cpus" => 2,
+               "memory_mb" => 4096
+             }
+    end
+
+    test "raises with a clear message when image is missing" do
+      assert_raise RuntimeError, ~r/:image opt is required/, fn ->
+        Fly.build_create_machine_body("brain-7", Keyword.delete(@opts, :image))
+      end
+    end
+  end
+
   describe "snapshot_from_machine/1" do
     # The shapes below mirror the actual responses from
     # `GET /v1/apps/<app>/machines/<id>` on Fly, captured during the

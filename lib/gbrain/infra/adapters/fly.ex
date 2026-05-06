@@ -238,6 +238,28 @@ defmodule GBrain.Infra.Adapters.Fly do
   @impl true
   def create_machine(name, opts \\ []) do
     app = require_app!(opts)
+    body = build_create_machine_body(name, opts)
+
+    case post("/apps/#{app}/machines", body) do
+      {:ok, %{"id" => id}} ->
+        # Endpoint resolves via Flycast — `<app>.flycast` works from
+        # the mothership's default 6PN within the same org.
+        {:ok, %{id: id, endpoint: %{host: "#{app}.flycast", port: @gateway_port}}}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  @doc false
+  # Pure, no-HTTP construction of the Machines-API create body.
+  # Lifted out of `create_machine/2` so tests can assert on the
+  # exact JSON shape (services list, mounts, guest) without
+  # standing up an HTTP fake. This is the contract the Fly proxy
+  # reads — drift between this body and the runtime image (e.g.
+  # adding a sidecar port to the image but forgetting to declare
+  # the service here) silently breaks flycast routing.
+  def build_create_machine_body(name, opts) do
     image = opts[:image] || raise "Fly adapter: :image opt is required (set in plan frontmatter)"
     size = opts[:size] || raise "Fly adapter: :size opt is required (set in plan.fly.size)"
     memory_mb = opts[:memory_mb] || raise "Fly adapter: :memory_mb opt is required"
@@ -247,8 +269,8 @@ defmodule GBrain.Infra.Adapters.Fly do
 
     # The `services` block is what the Fly proxy forwards to the
     # container. Since the only IP on this app is the Flycast
-    # `private_v6` (we audit this in `ensure_app/1`), this service
-    # is reachable only over Flycast — i.e., only from the
+    # `private_v6` (we audit this in `ensure_app/1`), these services
+    # are reachable only over Flycast — i.e., only from the
     # mothership's default 6PN within the same org. Custom-6PN
     # peers (other tenants) cannot resolve `<app>.flycast` and
     # cannot route to it.
@@ -282,21 +304,11 @@ defmodule GBrain.Infra.Adapters.Fly do
         config_block
       end
 
-    body = %{
+    %{
       "name" => machine_name(name),
       "region" => region,
       "config" => config_block
     }
-
-    case post("/apps/#{app}/machines", body) do
-      {:ok, %{"id" => id}} ->
-        # Endpoint resolves via Flycast — `<app>.flycast` works from
-        # the mothership's default 6PN within the same org.
-        {:ok, %{id: id, endpoint: %{host: "#{app}.flycast", port: @gateway_port}}}
-
-      {:error, _} = err ->
-        err
-    end
   end
 
   @impl true
