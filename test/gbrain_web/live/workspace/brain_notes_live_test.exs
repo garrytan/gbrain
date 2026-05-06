@@ -4,8 +4,38 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
+  alias GBrain.Brains.Machine
+  alias GBrain.OpenClaw.Credential
+  alias GBrain.OpenClaw.Notes.StubClient
+  alias GBrain.Repo
+
   defp session_as(conn, user) do
     Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
+  end
+
+  # Insert a running Machine + openclaw credential so Brains.list_notes
+  # gets past its preconditions and hits the stubbed HTTP client.
+  defp running_brain!(opts \\ []) do
+    user = opts[:user] || user_fixture()
+    org = opts[:org] || org_fixture(creator: user)
+    brain = brain_fixture(org, name: opts[:name] || "test brain")
+
+    %Machine{
+      brain_id: brain.id,
+      adapter: :docker,
+      status: :running,
+      external_id: "gbrain-b#{brain.id}",
+      endpoint_url: "ws://127.0.0.1:18789",
+      last_agent_at: DateTime.utc_now(),
+      last_agent_status: :ok
+    }
+    |> Repo.insert!()
+
+    %{brain_id: brain.id, auth_token: "shared-secret-#{brain.id}"}
+    |> Credential.create_changeset()
+    |> Repo.insert!()
+
+    %{user: user, org: org, brain: brain}
   end
 
   test "renders the brain name in the sidebar for a member", %{conn: conn} do
@@ -62,100 +92,122 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     assert html =~ "This brain hasn&#39;t been provisioned"
   end
 
-  describe "build_categories/1" do
+  describe "build_tree/1" do
     alias GBrainWeb.Workspace.BrainNotesLive
 
     defp note(path), do: %{path: path, bytes: 100, mtime: ~U[2026-04-30 12:00:00Z]}
 
-    test "groups notes by first path segment, in known-category order" do
-      notes = [
-        note("companies/y-combinator.md"),
-        note("meetings/sf-rules-committee/2026-04-20.md"),
-        note("people/garry-tan.md"),
-        note("people/shamann-walton.md")
-      ]
+    test "builds a flat list when every note is at the root" do
+      tree = BrainNotesLive.build_tree([note("welcome.md"), note("DREAMS.md")])
 
-      cats = BrainNotesLive.build_categories(notes)
-      ids = Enum.map(cats, fn {id, _} -> id end)
-
-      # Known order from the @known_categories list — people first.
-      assert ids == ["people", "companies", "meetings"]
-
-      # Counts reflect what's in each.
-      counts = Map.new(cats, fn {id, %{count: c}} -> {id, c} end)
-      assert counts == %{"people" => 2, "companies" => 1, "meetings" => 1}
+      assert [
+               %{type: :file, name: "DREAMS", path: "DREAMS.md"},
+               %{type: :file, name: "welcome", path: "welcome.md"}
+             ] = tree
     end
 
-    test "hides empty categories — fresh brain shows nothing" do
-      assert BrainNotesLive.build_categories([]) == []
+    test "groups files under their parent directory" do
+      tree =
+        BrainNotesLive.build_tree([
+          note("people/garry-tan.md"),
+          note("people/shamann-walton.md"),
+          note("welcome.md")
+        ])
+
+      assert [
+               %{type: :dir, name: "people", path: "people", children: people},
+               %{type: :file, name: "welcome"}
+             ] = tree
+
+      assert Enum.map(people, & &1.name) == ["garry-tan", "shamann-walton"]
+      assert Enum.all?(people, &(&1.type == :file))
     end
 
-    test "unknown top-level dirs land after known ones, alphabetically" do
-      notes = [
-        note("zoo/animal.md"),
-        note("aardvark/note.md"),
-        note("people/garry.md")
-      ]
+    test "nests deeper directories arbitrarily" do
+      tree =
+        BrainNotesLive.build_tree([
+          note("meetings/sf-rules-committee/2026-04-20.md"),
+          note("meetings/sf-rules-committee/2026-04-13.md"),
+          note("meetings/planning/2026-04-22.md")
+        ])
 
-      ids = BrainNotesLive.build_categories(notes) |> Enum.map(fn {id, _} -> id end)
-      assert ids == ["people", "aardvark", "zoo"]
+      assert [%{type: :dir, name: "meetings", children: meetings}] = tree
+
+      assert Enum.map(meetings, & &1.name) == ["planning", "sf-rules-committee"]
+
+      committee =
+        Enum.find(meetings, fn n -> n.type == :dir and n.name == "sf-rules-committee" end)
+
+      assert Enum.map(committee.children, & &1.name) == ["2026-04-13", "2026-04-20"]
+      assert Enum.all?(committee.children, &(&1.type == :file))
+      assert committee.path == "meetings/sf-rules-committee"
     end
 
-    test "top-level files land in '_other', last" do
-      notes = [
-        note("people/garry.md"),
-        note("briefing.md"),
-        note("DREAMS.md")
-      ]
+    test "directories sort before files at every level (alphabetical within type)" do
+      tree =
+        BrainNotesLive.build_tree([
+          note("zoo.md"),
+          note("meetings/2026-04-20.md"),
+          note("apple.md"),
+          note("companies/y-combinator.md")
+        ])
 
-      ids = BrainNotesLive.build_categories(notes) |> Enum.map(fn {id, _} -> id end)
-      assert ids == ["people", "_other"]
+      assert Enum.map(tree, &{&1.type, &1.name}) == [
+               {:dir, "companies"},
+               {:dir, "meetings"},
+               {:file, "apple"},
+               {:file, "zoo"}
+             ]
+    end
+
+    test "empty input → empty tree" do
+      assert BrainNotesLive.build_tree([]) == []
+    end
+
+    test "files keep their full original path so the link target stays correct" do
+      [file] = BrainNotesLive.build_tree([note("a/b/c.md")]) |> deep_files()
+      assert file.path == "a/b/c.md"
+    end
+
+    defp deep_files(nodes) do
+      Enum.flat_map(nodes, fn
+        %{type: :file} = f -> [f]
+        %{type: :dir, children: cs} -> deep_files(cs)
+      end)
     end
   end
 
-  describe "subgroup_notes/2" do
+  describe "subtree_contains?/2" do
     alias GBrainWeb.Workspace.BrainNotesLive
 
-    test "sub-groups meetings/<slug>/<file> under '<slug>'" do
-      notes = [
-        note("meetings/sf-rules-committee/2026-04-20.md"),
-        note("meetings/sf-rules-committee/2026-04-13.md"),
-        note("meetings/planning/2026-04-22.md")
-      ]
-
-      groups = BrainNotesLive.subgroup_notes(notes, "meetings")
-      slugs = Enum.map(groups, fn {slug, _} -> slug end)
-
-      # Sorted alphabetically; "_flat" sentinel only present if there
-      # are flat files in the category — there aren't here.
-      assert slugs == ["planning", "sf-rules-committee"]
-
-      sf = Enum.find(groups, fn {s, _} -> s == "sf-rules-committee" end) |> elem(1)
-      assert length(sf) == 2
+    test "true when the file's path matches" do
+      file = %{type: :file, path: "people/garry.md"}
+      assert BrainNotesLive.subtree_contains?(file, "people/garry.md")
+      refute BrainNotesLive.subtree_contains?(file, "people/other.md")
     end
 
-    test "flat files (no sub-dir) bucket under '_flat', sorted last" do
-      notes = [
-        note("people/garry-tan.md"),
-        note("people/shamann-walton.md")
-      ]
+    test "true when any descendant of a directory matches" do
+      tree = %{
+        type: :dir,
+        name: "meetings",
+        children: [
+          %{
+            type: :dir,
+            name: "sf",
+            children: [%{type: :file, path: "meetings/sf/a.md"}]
+          },
+          %{type: :file, path: "meetings/b.md"}
+        ]
+      }
 
-      groups = BrainNotesLive.subgroup_notes(notes, "people")
-      assert [{"_flat", flat}] = groups
-      assert length(flat) == 2
+      assert BrainNotesLive.subtree_contains?(tree, "meetings/sf/a.md")
+      assert BrainNotesLive.subtree_contains?(tree, "meetings/b.md")
+      refute BrainNotesLive.subtree_contains?(tree, "meetings/missing.md")
     end
 
-    test "mixed flat + sub-grouped — '_flat' sorts last" do
-      notes = [
-        note("meetings/2026-04-20.md"),
-        note("meetings/sf-rules-committee/2026-04-20.md")
-      ]
-
-      slugs =
-        BrainNotesLive.subgroup_notes(notes, "meetings")
-        |> Enum.map(fn {s, _} -> s end)
-
-      assert slugs == ["sf-rules-committee", "_flat"]
+    test "false when selected path is nil" do
+      file = %{type: :file, path: "x.md"}
+      refute BrainNotesLive.subtree_contains?(file, nil)
     end
   end
 
@@ -186,6 +238,272 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
                "garry",
                %{path: "people/shamann-walton.md"}
              )
+    end
+  end
+
+  describe "render with populated notes (via stub HTTP client)" do
+    setup do
+      StubClient.reset()
+      :ok
+    end
+
+    test "renders the file tree with directories before files", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, [
+        "welcome.md",
+        "people/garry-tan.md",
+        "people/shamann-walton.md",
+        "meetings/2026-04-20.md"
+      ])
+
+      StubClient.put_read(brain.id, "welcome.md", "# Welcome\n\nbody")
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+
+      # Directories render as <details><summary>
+      assert html =~ ~s|<summary|
+      assert html =~ "people"
+      assert html =~ "meetings"
+
+      # Files appear with the .md stripped
+      assert html =~ "welcome"
+      assert html =~ "garry-tan"
+      assert html =~ "shamann-walton"
+
+      # Tree-builder ordering: dirs first, then root files. This shows
+      # up in the rendered HTML — meetings/people summaries come before
+      # the welcome file link.
+      [_, after_meetings] = String.split(html, "meetings", parts: 2)
+      assert after_meetings =~ ~r/welcome/
+    end
+
+    test "auto-selects the first (most recent) note on default load", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, ["latest.md", "older.md"])
+      StubClient.put_read(brain.id, "latest.md", "# Latest\n\nThis is the latest note.")
+      StubClient.put_read(brain.id, "older.md", "# Older\n\nOld content.")
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+
+      # Right pane shows the auto-loaded note's content
+      assert html =~ "Latest"
+      assert html =~ "This is the latest note"
+
+      # The "Pick a note" placeholder is NOT shown
+      refute html =~ "Pick a note to read"
+
+      # The selected file path is in the eyebrow
+      assert html =~ "latest.md"
+    end
+
+    test "navigates to a specific note via ?path= query param", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, ["welcome.md", "people/garry-tan.md"])
+      StubClient.put_read(brain.id, "people/garry-tan.md", "# Garry Tan\n\nNotes about Garry.")
+
+      {:ok, _view, html} =
+        live(
+          session_as(conn, user),
+          ~p"/workspace/brains/#{brain.id}/notes?path=people/garry-tan.md"
+        )
+
+      assert html =~ "Garry Tan"
+      assert html =~ "Notes about Garry"
+      assert html =~ "people/garry-tan.md"
+    end
+
+    test "selected file gets aria-current='page' for screen-reader nav", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, ["welcome.md", "other.md"])
+      StubClient.put_read(brain.id, "welcome.md", "welcome body")
+
+      {:ok, _view, html} =
+        live(
+          session_as(conn, user),
+          ~p"/workspace/brains/#{brain.id}/notes?path=welcome.md"
+        )
+
+      # Exactly ONE element has aria-current=page — the selected file
+      # link, not any sibling.
+      occurrences =
+        html
+        |> String.split(~s|aria-current="page"|)
+        |> length()
+        |> Kernel.-(1)
+
+      assert occurrences == 1, "expected exactly one aria-current=page; got #{occurrences}"
+    end
+
+    test "search filter narrows the tree and updates the URL", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, [
+        "welcome.md",
+        "people/garry-tan.md",
+        "people/shamann-walton.md",
+        "meetings/sf-rules-committee/2026-04-20.md"
+      ])
+
+      StubClient.put_read(brain.id, "welcome.md", "welcome")
+
+      {:ok, view, _html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+
+      # Filter by "walton" — only the matching file should remain.
+      filtered_html =
+        view
+        |> form("form[phx-change=filter]", %{q: "walton"})
+        |> render_change()
+
+      assert filtered_html =~ "shamann-walton"
+      refute filtered_html =~ "garry-tan"
+      refute filtered_html =~ "sf-rules-committee"
+    end
+
+    test "search filter for a missing term shows the empty match line", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, ["welcome.md"])
+      StubClient.put_read(brain.id, "welcome.md", "welcome")
+
+      {:ok, view, _html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+
+      filtered_html =
+        view
+        |> form("form[phx-change=filter]", %{q: "absolutely-nothing-matches"})
+        |> render_change()
+
+      assert filtered_html =~ "No matches"
+    end
+
+    test "directory containing the selected file is open by default", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, ["people/garry-tan.md"])
+      StubClient.put_read(brain.id, "people/garry-tan.md", "garry")
+
+      {:ok, _view, html} =
+        live(
+          session_as(conn, user),
+          ~p"/workspace/brains/#{brain.id}/notes?path=people/garry-tan.md"
+        )
+
+      # The `people` directory's <details> must be expanded so the
+      # user can see where they are in the tree.
+      assert html =~
+               ~r|<details[^>]*\bopen\b[^>]*>\s*<summary[^>]*>[^<]*<svg[^>]*>.*?</svg>\s*<span[^>]*>\s*people\s*</span>|s
+    end
+
+    test "footer shows total count", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, ["a.md", "b.md", "c.md"])
+      StubClient.put_read(brain.id, "a.md", "")
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+
+      assert html =~ "3 notes"
+    end
+
+    test "footer pluralizes correctly for one note", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, ["only.md"])
+      StubClient.put_read(brain.id, "only.md", "")
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+
+      assert html =~ "1 note"
+      refute html =~ "1 notes"
+    end
+
+    test "renders markdown headings without competing with the page chrome", %{conn: conn} do
+      # The page H1 is "Notes" (display serif). When we render a note
+      # whose content starts with `# Welcome`, the rendered <h1>
+      # should NOT pick up the editorial display-serif treatment that
+      # the .prose class applies — we use .chat-prose instead so the
+      # note's own headings stay sans-serif and don't dwarf the page
+      # title. Verify the chat-prose container is the parent.
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, ["welcome.md"])
+      StubClient.put_read(brain.id, "welcome.md", "# Welcome\n\nbody.")
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+
+      # The rendered note lives inside a .chat-prose container.
+      assert html =~ ~r|class="chat-prose[^"]*"[^>]*>\s*<h1>\s*Welcome|
+
+      # And specifically NOT inside .prose (which would apply Fraunces
+      # to the H1 and trigger the typography collision).
+      refute html =~ ~r|class="prose|
+    end
+
+    test "refresh button re-runs list_notes (idempotent)", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, ["welcome.md"])
+      StubClient.put_read(brain.id, "welcome.md", "first content")
+
+      {:ok, view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+
+      assert html =~ "first content"
+
+      # Stage a new state — adding a note to the list, and updating
+      # welcome's body — then click Refresh and verify both surface.
+      StubClient.put_list(brain.id, ["welcome.md", "fresh.md"])
+      StubClient.put_read(brain.id, "welcome.md", "updated content")
+      StubClient.put_read(brain.id, "fresh.md", "brand new")
+
+      refreshed = view |> element("button[phx-click=refresh]") |> render_click()
+
+      assert refreshed =~ "fresh"
+      # The currently-selected note's content stays as it was on
+      # initial load (we don't re-fetch read_note on refresh —
+      # refresh re-lists, the user clicks to re-read). That's the
+      # current contract.
+      assert refreshed =~ "first content"
+    end
+
+    test "deeply nested paths render their full directory chain", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, [
+        "deep/nested/very/much/so/file.md",
+        "deep/nested/sibling.md"
+      ])
+
+      StubClient.put_read(brain.id, "deep/nested/sibling.md", "sibling")
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+
+      # Every directory in the chain renders as a summary
+      for d <- ["deep", "nested", "very", "much", "so"] do
+        assert html =~ d, "expected #{d} to appear in the tree"
+      end
+    end
+
+    test "an empty list still renders the empty-state panel", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, [])
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+
+      assert html =~ "Nothing here yet"
     end
   end
 end
