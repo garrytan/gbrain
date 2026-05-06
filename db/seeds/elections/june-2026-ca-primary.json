@@ -1,0 +1,2099 @@
+{
+  "election": {
+    "slug": "june-2026-ca-primary",
+    "name": "June 2026 California Primary",
+    "date": "2026-06-02"
+  },
+  "endorsers": [
+    {
+      "slug": "spur",
+      "name": "SPUR",
+      "voter_guide_url": "https://www.spur.org/voter-guide/2026-06"
+    }
+  ],
+  "races": [
+    {
+      "slug": "governor-of-california",
+      "name": "Governor of California",
+      "ocd_id": "ocd-division/country:us/state:ca",
+      "summary": "California's first open-seat governor's race since 2018 and the most fragmented Democratic primary in a generation. Sixty-one candidates filed; six credible Democrats are splitting the vote while two well-funded Republicans consolidate theirs. The realistic question on June 2 is which Democrat — if any — joins a Republican in the November runoff. Affordability, housing, homelessness, and the state's insurance and energy markets are the dominant issues.",
+      "candidacies": [
+        {
+          "slug": "matt-mahan",
+          "name": "Matt Mahan",
+          "party": "democrat",
+          "role_title": "Mayor of San Jose",
+          "bio": "Tech-CEO-turned-mayor; previously CEO of civic-tech company Brigade. As mayor of San Jose he has cut the city's unsheltered homelessness roughly 23% from 2019 levels while the rest of California moved the wrong direction; San Jose was named America's safest big city during his term. Opposes new state taxes, supports a temporary gas-tax suspension, and built his housing record on permitting reform and impact-fee reductions. Entered the race in late 2025 and is polling in the single digits as of May 2026.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/questionnaires/june-2026/matt-mahan/"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "xavier-becerra",
+          "name": "Xavier Becerra",
+          "party": "democrat",
+          "role_title": "former U.S. Health Secretary",
+          "bio": "Former Biden HHS Secretary (2021–2025) and former California Attorney General (2017–2021); previously a 12-term U.S. Representative from Los Angeles. Proposes freezing utility and insurance rates, revisiting the state's climate timeline on affordability grounds, and faster permitting for large infrastructure. Currently leading several primary polls."
+        },
+        {
+          "slug": "katie-porter",
+          "name": "Katie Porter",
+          "party": "democrat",
+          "role_title": "former U.S. Representative",
+          "bio": "UC Irvine law professor and former three-term U.S. Representative (CA-45/47), known for whiteboard hearings on consumer protection and corporate accountability. Platform: cut middle-income taxes, raise corporate taxes, push denser urban housing. Lost the 2024 U.S. Senate primary to Adam Schiff and Steve Garvey."
+        },
+        {
+          "slug": "antonio-villaraigosa",
+          "name": "Antonio Villaraigosa",
+          "party": "democrat",
+          "role_title": "former Mayor of Los Angeles",
+          "bio": "Mayor of Los Angeles 2005–2013 and former Speaker of the California Assembly. Third gubernatorial run (also ran in 2018). Positions himself as the moderate Democrat — skeptical of some climate regulations, open to oil and gas as a transition fuel."
+        },
+        {
+          "slug": "tom-steyer",
+          "name": "Tom Steyer",
+          "party": "democrat",
+          "role_title": "billionaire investor and climate activist",
+          "bio": "Hedge-fund founder (Farallon Capital) turned climate activist; ran briefly for U.S. president in 2020. Wants to break up utility monopolies, raise commercial property taxes, and impose a tax on AI usage. Self-funding a substantial portion of his campaign."
+        },
+        {
+          "slug": "tony-thurmond",
+          "name": "Tony Thurmond",
+          "party": "democrat",
+          "role_title": "State Superintendent of Public Instruction",
+          "bio": "Two-term California Superintendent of Public Instruction and former Assemblymember. Supports a one-time billionaire asset tax and a substantial increase in affordable-housing funding."
+        },
+        {
+          "slug": "eric-swalwell",
+          "name": "Eric Swalwell",
+          "party": "democrat",
+          "role_title": "U.S. Representative (CA-14)",
+          "bio": "Six-term U.S. Representative for the East Bay, member of the House Judiciary and Intelligence committees. Late entrant to the gubernatorial field; runs on national-security credentials and consumer protection."
+        },
+        {
+          "slug": "chad-bianco",
+          "name": "Chad Bianco",
+          "party": "republican",
+          "role_title": "Riverside County Sheriff",
+          "bio": "Two-term Riverside County Sheriff. Wants to suspend major environmental regulations, overturn California's sanctuary laws, and eliminate state income and gas taxes. Has consolidated GOP base support."
+        },
+        {
+          "slug": "steve-hilton",
+          "name": "Steve Hilton",
+          "party": "republican",
+          "role_title": "former Fox News host",
+          "bio": "Former adviser to UK Prime Minister David Cameron and former Fox News host. Proposes suspending environmental rules to cut gas prices and lowering middle-class income taxes. Endorsed by former President Trump."
+        }
+      ]
+    },
+    {
+      "slug": "lieutenant-governor-of-california",
+      "name": "Lieutenant Governor of California",
+      "ocd_id": "ocd-division/country:us/state:ca",
+      "summary": "Open-seat race as Eleni Kounalakis terms out and runs for Treasurer. The position has limited statutory power — sits on the State Lands Commission, the UC Regents, the CSU Trustees, the Community Colleges Board, and the Commission for Economic Development — but is a traditional stepping stone to higher office. Four major Democrats are competing along with one Republican; higher-education and housing-on-public-land are recurring themes.",
+      "candidacies": [
+        {
+          "slug": "josh-fryday",
+          "name": "Josh Fryday",
+          "party": "democrat",
+          "role_title": "California Chief Service Officer",
+          "bio": "Heads Governor Newsom's volunteer office (California Volunteers) since 2019; previously mayor of Novato and COO of NextGen America. U.S. Navy veteran. Has detailed plans tied to each statutory tool of the office, including a target of one million housing units committed or permitted on UC, CSU, and community college campus land.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/questionnaires/june-2026/josh-fryday/"
+            }
+          ]
+        },
+        {
+          "slug": "fiona-ma",
+          "name": "Fiona Ma",
+          "party": "democrat",
+          "role_title": "California State Treasurer",
+          "bio": "Two-term State Treasurer (2019–2026), former Board of Equalization member, and former member of the State Assembly (Speaker pro Tempore). Won the most delegate support at the 2026 Democratic Party Convention and is endorsed by the California Labor Federation.",
+          "endorsements": [
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            },
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            }
+          ]
+        },
+        {
+          "slug": "michael-tubbs",
+          "name": "Michael Tubbs",
+          "party": "democrat",
+          "role_title": "former Mayor of Stockton",
+          "bio": "Elected mayor of Stockton at age 26 — the youngest and first Black mayor in the city's history. Now leads a nonprofit on poverty. Stockton's homicides dropped roughly 40% under his tenure; he piloted an early guaranteed-income program. Stanford graduate.",
+          "endorsements": [
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            }
+          ]
+        },
+        {
+          "slug": "janelle-kellman",
+          "name": "Janelle Kellman",
+          "party": "democrat",
+          "role_title": "environmental attorney, former Sausalito mayor",
+          "bio": "Environmental attorney and former Sausalito city councilmember and mayor. Runs on climate and coastal-resilience credentials."
+        },
+        {
+          "slug": "gloria-romero",
+          "name": "Gloria Romero",
+          "party": "republican",
+          "role_title": "former state senator",
+          "bio": "Former state senator (2001–2010) who switched from the Democratic to Republican Party in 2024. Long-time education-reform advocate; previously ran for Superintendent of Public Instruction."
+        }
+      ]
+    },
+    {
+      "slug": "secretary-of-state",
+      "name": "Secretary of State",
+      "ocd_id": "ocd-division/country:us/state:ca",
+      "summary": "Incumbent Shirley Weber faces a low-drama re-election. The job runs the state's election infrastructure, business filings, and campaign-finance disclosures. Weber expanded same-day voter registration, refused federal demands for the voter database, and grew ballot-tracking enrollment past 5 million Californians.",
+      "candidacies": [
+        {
+          "slug": "shirley-n-weber",
+          "name": "Shirley N. Weber",
+          "party": "democrat",
+          "role_title": "California Secretary of State (incumbent)",
+          "bio": "Appointed in 2021 and elected in 2022. Former Assemblymember (San Diego, 2012–2021) and longtime San Diego State University Africana Studies professor. Authored AB 3121 (the Reparations Task Force) and Assembly's police-use-of-force reform bill.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/questionnaires/june-2026/shirley-weber/"
+            },
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            },
+            {
+              "endorser_slug": "sf-dccc",
+              "stance": "endorsed",
+              "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "donald-p-wagner",
+          "name": "Donald P. Wagner",
+          "party": "republican",
+          "role_title": "Orange County Supervisor",
+          "bio": "Orange County Supervisor and former member of the State Assembly. Former mayor of Irvine."
+        }
+      ]
+    },
+    {
+      "slug": "controller",
+      "name": "Controller",
+      "ocd_id": "ocd-division/country:us/state:ca",
+      "summary": "Incumbent Malia Cohen seeks a second term. The Controller is the state's chief fiscal officer — disburses payments, audits state spending, sits on the boards of CalPERS and CalSTRS (~$1T combined), and publishes pay data for 2M+ government workers. A three-way race with one Democrat, one Republican, and one minor-party candidate.",
+      "candidacies": [
+        {
+          "slug": "malia-m-cohen",
+          "name": "Malia M. Cohen",
+          "party": "democrat",
+          "role_title": "California State Controller (incumbent)",
+          "bio": "Elected Controller in 2022. Former member and president of the SF Board of Supervisors and former chair of the State Board of Equalization. Chaired SF's Budget and Finance Committee and ran the $35B SF Employees' Retirement System.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/san-francisco-voter-guide-june-2026-election/contests/controller/"
+            },
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            },
+            {
+              "endorser_slug": "sf-dccc",
+              "stance": "endorsed",
+              "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "herb-w-morgan",
+          "name": "Herb W. Morgan",
+          "party": "republican",
+          "role_title": "chief investment officer",
+          "bio": "Chief investment officer running on rooting out government fraud and waste."
+        },
+        {
+          "slug": "meghann-adams",
+          "name": "Meghann Adams",
+          "party": "no_party_preference",
+          "role_title": "school bus driver / union president",
+          "bio": "San Francisco school bus driver and Teamsters Local 853 organizer; longtime Peace and Freedom Party activist. Platform: exposing corporate landlords and analyzing policy costs to working families."
+        }
+      ]
+    },
+    {
+      "slug": "treasurer",
+      "name": "Treasurer",
+      "ocd_id": "ocd-division/country:us/state:ca",
+      "summary": "Open-seat race as Fiona Ma terms out. The Treasurer manages the state's cash and bond programs and chairs CDLAC (private-activity bonds) and CTCAC (low-income housing tax credits) — the two agencies that allocate the bulk of California's affordable-housing capital. Three Democrats are running plus one Republican.",
+      "candidacies": [
+        {
+          "slug": "eleni-kounalakis",
+          "name": "Eleni Kounalakis",
+          "party": "democrat",
+          "role_title": "Lieutenant Governor of California",
+          "bio": "Two-term Lieutenant Governor (2019–2026); previously U.S. Ambassador to Hungary under Obama. Eighteen-year career at AKT Development before politics — built and financed housing in Sacramento and the Central Valley.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/questionnaires/june-2026/eleni-kounalakis/"
+            },
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "anna-m-caballero",
+          "name": "Anna M. Caballero",
+          "party": "democrat",
+          "role_title": "California State Senator",
+          "bio": "State Senator (SD-14, Salinas / Central Valley); previously Assemblymember and Salinas mayor. Authored SB 6 (the Middle Class Housing Act) and SB 35-related housing-streamlining bills.",
+          "endorsements": [
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            }
+          ]
+        },
+        {
+          "slug": "tony-vazquez",
+          "name": "Tony Vazquez",
+          "party": "democrat",
+          "role_title": "State Board of Equalization member",
+          "bio": "Member of the California State Board of Equalization; former mayor of Santa Monica."
+        },
+        {
+          "slug": "jennifer-hawks",
+          "name": "Jennifer Hawks",
+          "party": "republican",
+          "role_title": "retired businesswoman",
+          "bio": "Retired businesswoman; first-time candidate."
+        }
+      ]
+    },
+    {
+      "slug": "attorney-general",
+      "name": "Attorney General",
+      "ocd_id": "ocd-division/country:us/state:ca",
+      "summary": "Incumbent Rob Bonta seeks a second full term. Bonta has used the AG's office to enforce state housing law against cities that block development (SB 1037, with Wiener) and has filed dozens of lawsuits challenging the second Trump administration. Three-way race with a Democrat, a Republican, and a Green.",
+      "candidacies": [
+        {
+          "slug": "rob-bonta",
+          "name": "Rob Bonta",
+          "party": "democrat",
+          "role_title": "California Attorney General (incumbent)",
+          "bio": "Appointed Attorney General in 2021 and elected in 2022; former Assemblymember (Oakland, 2012–2021) and Alameda city attorney's office staffer. Co-sponsored SB 1037 with Sen. Wiener giving the AG's office authority to fine cities that block housing; secured a $7M settlement from Greystar over algorithmic rent-fixing.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/questionnaires/june-2026/rob-bonta/"
+            },
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            },
+            {
+              "endorser_slug": "sf-dccc",
+              "stance": "endorsed",
+              "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "michael-e-gates",
+          "name": "Michael E. Gates",
+          "party": "republican",
+          "role_title": "Deputy U.S. Attorney",
+          "bio": "Deputy U.S. Attorney; former Huntington Beach city attorney known for litigating against state housing mandates and sanctuary policy."
+        },
+        {
+          "slug": "marjorie-mikels",
+          "name": "Marjorie Mikels",
+          "party": "green",
+          "role_title": "attorney / justice advocate",
+          "bio": "Long-time California civil rights and consumer-protection attorney based in the Inland Empire."
+        }
+      ]
+    },
+    {
+      "slug": "insurance-commissioner",
+      "name": "Insurance Commissioner",
+      "ocd_id": "ocd-division/country:us/state:ca",
+      "summary": "Open seat as Ricardo Lara terms out. The single most important down-ballot race of the cycle: California's homeowners' insurance market is in actuarial crisis, multiple major carriers have stopped writing new policies, and the regulatory framework (built around 1988's Prop 103) is widely seen as broken. Seven candidates filed.",
+      "candidacies": [
+        {
+          "slug": "patrick-wolff",
+          "name": "Patrick Wolff",
+          "party": "democrat",
+          "role_title": "financial analyst, former U.S. Chess Champion",
+          "bio": "Two-time U.S. Chess Champion turned financial analyst. Spent four years building Capital One's insurance business and 25 years analyzing insurance companies and markets. The only candidate in the field with a California insurance license. Founded Families for San Francisco, which drove the 2022 SFUSD school board recall.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/questionnaires/june-2026/patrick-wolff/"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "ben-allen",
+          "name": "Ben Allen",
+          "party": "democrat",
+          "role_title": "California State Senator",
+          "bio": "State Senator since 2014 (SD-24, Santa Monica / Westside); chairs the Senate Environmental Quality Committee. Authored Proposition 4 (the $10B climate bond approved in 2024). Represents communities devastated by the Palisades Fire.",
+          "endorsements": [
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            }
+          ]
+        },
+        {
+          "slug": "jane-kim",
+          "name": "Jane Kim",
+          "party": "democrat",
+          "role_title": "consumer advocate / attorney",
+          "bio": "Former San Francisco Supervisor (D6, 2011–2019) and former Board of Education member; now leads the California chapter of the Working Families Party. Platform: a \"Disaster Insurance for All\" public-option proposal."
+        },
+        {
+          "slug": "steven-bradford",
+          "name": "Steven Bradford",
+          "party": "democrat",
+          "role_title": "former state senator",
+          "bio": "Former state senator (SD-35, Los Angeles, 2016–2024) and Assemblymember; chair of the California Reparations Task Force. Worked at Southern California Edison before politics."
+        },
+        {
+          "slug": "stacy-a-korsgaden",
+          "name": "Stacy A. Korsgaden",
+          "party": "republican",
+          "role_title": "licensed insurance agent",
+          "bio": "Licensed California insurance agent; ran for Insurance Commissioner in 2022."
+        },
+        {
+          "slug": "robert-p-howell",
+          "name": "Robert P. Howell",
+          "party": "republican",
+          "role_title": "cybersecurity company CEO",
+          "bio": "Cybersecurity company CEO; first-time statewide candidate."
+        },
+        {
+          "slug": "merritt-farren",
+          "name": "Merritt Farren",
+          "party": "republican",
+          "role_title": "former tech executive",
+          "bio": "Former technology executive; first-time candidate running on regulatory streamlining."
+        }
+      ]
+    },
+    {
+      "slug": "superintendent-of-public-instruction",
+      "name": "Superintendent of Public Instruction",
+      "ocd_id": "ocd-division/country:us/state:ca",
+      "summary": "Open-seat, officially nonpartisan race. Incumbent Tony Thurmond is running for governor. The Superintendent runs the California Department of Education and oversees a roughly $150B annual K–12 budget. Eight candidates filed.",
+      "candidacies": [
+        {
+          "slug": "joshua-b-newman",
+          "name": "Joshua B. Newman",
+          "party": "no_party_preference",
+          "role_title": "former state senator",
+          "bio": "Former state senator (SD-29, Orange County, 2016–2018, 2020–2024); chaired the Senate Education Committee. U.S. Army veteran and entrepreneur. Co-authored a $10B school facilities bond.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/questionnaires/june-2026/josh-newman/"
+            }
+          ]
+        },
+        {
+          "slug": "anthony-rendon",
+          "name": "Anthony Rendon",
+          "party": "no_party_preference",
+          "role_title": "former Speaker of the Assembly",
+          "bio": "Speaker of the California State Assembly 2016–2023; represented AD-63 (Lakewood / South Los Angeles). Background in early childhood education before politics.",
+          "endorsements": [
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "al-muratsuchi",
+          "name": "Al Muratsuchi",
+          "party": "no_party_preference",
+          "role_title": "Assemblymember and college teacher",
+          "bio": "Three-term Assemblymember (AD-66, South Bay LA); chairs the Assembly Education Committee. Author of AB 1454, California's \"science of reading\" / phonics law. Former deputy attorney general."
+        },
+        {
+          "slug": "richard-barrera",
+          "name": "Richard Barrera",
+          "party": "no_party_preference",
+          "role_title": "San Diego school board president",
+          "bio": "San Diego Unified School District board member since 2008 and current board president; longtime Service Employees International Union organizer."
+        },
+        {
+          "slug": "frank-lara",
+          "name": "Frank Lara",
+          "party": "no_party_preference",
+          "role_title": "teacher, union vice president",
+          "bio": "San Francisco classroom teacher and vice president of United Educators of San Francisco."
+        },
+        {
+          "slug": "sonja-shaw",
+          "name": "Sonja Shaw",
+          "party": "no_party_preference",
+          "role_title": "Chino Valley school district president",
+          "bio": "President of the Chino Valley Unified School District board; nationally known for the district's parental-notification policy on student gender identity."
+        },
+        {
+          "slug": "gus-mattammal",
+          "name": "Gus Mattammal",
+          "party": "no_party_preference",
+          "role_title": "educator, executive, author",
+          "bio": "Educator and entrepreneur; founder of a tutoring and academic-skills nonprofit."
+        },
+        {
+          "slug": "nichelle-m-henderson",
+          "name": "Nichelle M. Henderson",
+          "party": "no_party_preference",
+          "role_title": "college trustee, teacher",
+          "bio": "Los Angeles Community College District trustee and longtime classroom teacher."
+        }
+      ]
+    },
+    {
+      "slug": "state-board-of-equalization-district-2",
+      "name": "State Board of Equalization, District 2",
+      "ocd_id": "ocd-division/country:us/state:ca",
+      "summary": "District 2 covers most of the Bay Area and central California — including all three counties in this guide (San Francisco, San Mateo, Santa Clara). The Board's powers were stripped after a 2017 audit; what remains is property-tax oversight, taxable-value setting on railroad property, and certain tax appeals. Six candidates filed.",
+      "candidacies": [
+        {
+          "slug": "sally-j-lieber",
+          "name": "Sally J. Lieber",
+          "party": "democrat",
+          "role_title": "Member, State Board of Equalization (incumbent)",
+          "bio": "Elected to the Board in 2022 and currently serving as Chair. Former Assemblymember (AD-22, 2002–2008) and Mountain View mayor.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/san-francisco-voter-guide-june-2026-election/contests/board-of-equalization-district-2/"
+            },
+            {
+              "endorser_slug": "sf-dccc",
+              "stance": "endorsed",
+              "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "john-pimentel",
+          "name": "John Pimentel",
+          "party": "democrat",
+          "role_title": "San Mateo Community College trustee",
+          "bio": "Trustee on the San Mateo County Community College District board; small-business owner."
+        },
+        {
+          "slug": "j-brett-marymee",
+          "name": "J. Brett Marymee",
+          "party": "republican",
+          "role_title": "small business owner",
+          "bio": "Small-business owner; first-time candidate."
+        },
+        {
+          "slug": "mark-mccomas",
+          "name": "Mark McComas",
+          "party": "republican",
+          "role_title": "small business advocate",
+          "bio": "Small-business advocate; first-time candidate."
+        },
+        {
+          "slug": "bill-shireman",
+          "name": "Bill Shireman",
+          "party": "republican",
+          "role_title": "taxpayer advocate",
+          "bio": "Long-time California environmental and taxpayer advocate; founder of Future 500."
+        },
+        {
+          "slug": "john-w-zaruka",
+          "name": "John W. Zaruka",
+          "party": "republican",
+          "role_title": "retired hospitality executive",
+          "bio": "Retired hospitality executive; first-time candidate."
+        }
+      ]
+    },
+    {
+      "slug": "us-house-california-11th-congressional-district",
+      "name": "U.S. House — California 11th Congressional District",
+      "ocd_id": "ocd-division/country:us/state:ca/cd:11",
+      "summary": "Open seat. CA-11 covers most of San Francisco. Speaker Emerita Nancy Pelosi is retiring after nearly four decades in Congress. Eight Democrats, two Republicans, and one independent filed — the most contested SF House primary in a generation. The frontrunners as of May 2026 are State Sen. Scott Wiener, Supervisor Connie Chan, former AOC chief of staff Saikat Chakrabarti, and ConnectedSF founder Marie Hurabiell. Housing, public safety, and federal AI/tech policy are the dominant issues.",
+      "candidacies": [
+        {
+          "slug": "scott-wiener",
+          "name": "Scott Wiener",
+          "party": "democrat",
+          "role_title": "California State Senator (SD-11)",
+          "bio": "Two-term State Senator (SD-11, San Francisco/Daly City), elected 2016. Former San Francisco Supervisor (D8, 2010–2016). Author of SB 35 (2017), SB 423 (2023), and SB 79 (2025) — the three biggest housing-streamlining laws in California in a decade. Also authored SB 63, the 2025 regional-transit funding measure.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/san-francisco-voter-guide-june-2026-election/contests/house-of-representatives-district-11/"
+            },
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://yimbyaction.org/endorsements/2026/june-2026-california-primary-election-voter-guide/"
+            },
+            {
+              "endorser_slug": "sf-dccc",
+              "stance": "endorsed",
+              "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "marie-hurabiell",
+          "name": "Marie Hurabiell",
+          "party": "democrat",
+          "role_title": "founder of ConnectedSF",
+          "bio": "Native San Franciscan and founder/executive director of ConnectedSF, a moderate civic-engagement organization with 13,000+ members across all 11 SF supervisorial districts. Former Stop Crime Action board member; played an organizing role in the recalls of DA Chesa Boudin and three SFUSD board members. Georgetown undergraduate, Penn Law graduate.",
+          "endorsements": [
+            {
+              "endorser_slug": "connectedsf",
+              "stance": "endorsed",
+              "source_url": "https://www.connectedsf.com/ca-11-house-of-representatives-2026-june-endorsement"
+            }
+          ]
+        },
+        {
+          "slug": "connie-chan",
+          "name": "Connie Chan",
+          "party": "democrat",
+          "role_title": "San Francisco Supervisor (D1)",
+          "bio": "Two-term San Francisco Supervisor for District 1 (Richmond/Inner Sunset/Lone Mountain). Former aide to Supervisor Eric Mar and former public-information officer at the SF Department of Public Health. Endorsed by U.S. Senator Adam Schiff."
+        },
+        {
+          "slug": "saikat-chakrabarti",
+          "name": "Saikat Chakrabarti",
+          "party": "democrat",
+          "role_title": "former chief of staff to Rep. AOC",
+          "bio": "Former chief of staff to Rep. Alexandria Ocasio-Cortez (2019); co-founder of Brand New Congress and Justice Democrats. Early Stripe employee. Co-founded the Green New Deal think tank New Consensus after leaving Capitol Hill."
+        },
+        {
+          "slug": "keith-freedman",
+          "name": "Keith Freedman",
+          "party": "democrat",
+          "role_title": "small businessperson",
+          "bio": "First-time candidate."
+        },
+        {
+          "slug": "omed-hamid",
+          "name": "Omed Hamid",
+          "party": "democrat",
+          "role_title": "first-time candidate",
+          "bio": "First-time candidate."
+        },
+        {
+          "slug": "gregory-haynes",
+          "name": "Gregory Haynes",
+          "party": "democrat",
+          "role_title": "first-time candidate",
+          "bio": "First-time candidate."
+        },
+        {
+          "slug": "nathan-deer",
+          "name": "Nathan Deer",
+          "party": "no_party_preference",
+          "role_title": "first-time candidate",
+          "bio": "First-time candidate."
+        },
+        {
+          "slug": "david-ganezer",
+          "name": "David Ganezer",
+          "party": "republican",
+          "role_title": "newspaper publisher",
+          "bio": "Long-time California newspaper publisher; previous candidate for state Senate."
+        },
+        {
+          "slug": "jingchao-xiong",
+          "name": "Jingchao Xiong",
+          "party": "republican",
+          "role_title": "first-time candidate",
+          "bio": "First-time candidate."
+        }
+      ]
+    },
+    {
+      "slug": "us-house-california-15th-congressional-district",
+      "name": "U.S. House — California 15th Congressional District",
+      "ocd_id": "ocd-division/country:us/state:ca/cd:15",
+      "summary": "CA-15 covers most of San Mateo County and extreme southern San Francisco. Incumbent Kevin Mullin (D) is running for a third term against four challengers — two Democrats, one Republican, one no-party-preference. Mullin took 73.1% of the district vote in 2024.",
+      "candidacies": [
+        {
+          "slug": "kevin-mullin",
+          "name": "Kevin Mullin",
+          "party": "democrat",
+          "role_title": "U.S. Representative (incumbent)",
+          "bio": "Two-term U.S. Representative; former member of the California State Assembly (AD-22, 2012–2022) including service as Speaker pro Tempore. Succeeded Jackie Speier in 2022.",
+          "endorsements": [
+            {
+              "endorser_slug": "sf-dccc",
+              "stance": "endorsed",
+              "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "mantosh-kumar",
+          "name": "Mantosh Kumar",
+          "party": "democrat",
+          "role_title": "strategic business advisor",
+          "bio": "Strategic business advisor; first-time candidate."
+        },
+        {
+          "slug": "anthony-dang",
+          "name": "Anthony Dang",
+          "party": "democrat",
+          "role_title": "policy analyst",
+          "bio": "Policy analyst; first-time candidate."
+        },
+        {
+          "slug": "jim-garrity",
+          "name": "Jim Garrity",
+          "party": "no_party_preference",
+          "role_title": "retired police inspector",
+          "bio": "Retired police inspector."
+        },
+        {
+          "slug": "charles-hoelter",
+          "name": "Charles Hoelter",
+          "party": "republican",
+          "role_title": "retired training supervisor",
+          "bio": "Retired training supervisor."
+        }
+      ]
+    },
+    {
+      "slug": "us-house-california-16th-congressional-district",
+      "name": "U.S. House — California 16th Congressional District",
+      "ocd_id": "ocd-division/country:us/state:ca/cd:16",
+      "summary": "CA-16 covers central San Mateo County, Mountain View, Palo Alto, Sunnyvale, and adjacent Santa Clara County areas. First-term incumbent Sam Liccardo (D) is running for re-election after winning the 2024 open seat.",
+      "candidacies": [
+        {
+          "slug": "sam-liccardo",
+          "name": "Sam Liccardo",
+          "party": "democrat",
+          "role_title": "U.S. Representative (incumbent)",
+          "bio": "First-term U.S. Representative; former mayor of San Jose 2015–2023. Stanford / Harvard Law graduate, former Santa Clara County prosecutor."
+        },
+        {
+          "slug": "jotham-stein",
+          "name": "Jotham Stein",
+          "party": "no_party_preference",
+          "role_title": "attorney / small businessperson",
+          "bio": "Bay Area attorney and small-business owner."
+        },
+        {
+          "slug": "kevin-johnson",
+          "name": "Kevin Johnson",
+          "party": "republican",
+          "role_title": "law student",
+          "bio": "Law student; first-time candidate."
+        },
+        {
+          "slug": "peter-sundin-soulé",
+          "name": "Peter Sundin Soulé",
+          "party": "republican",
+          "role_title": "investor",
+          "bio": "Investor; first-time candidate."
+        }
+      ]
+    },
+    {
+      "slug": "us-house-california-17th-congressional-district",
+      "name": "U.S. House — California 17th Congressional District",
+      "ocd_id": "ocd-division/country:us/state:ca/cd:17",
+      "summary": "CA-17 covers Cupertino, Sunnyvale, Santa Clara, Newark, and Fremont — the heart of Silicon Valley's hardware corridor. Incumbent Ro Khanna (D) is running for a sixth term against a serious Democratic primary challenge from tech entrepreneur Ethan Agarwal, who has framed the race around Khanna's family stock-trading record and federal wealth-tax positioning.",
+      "candidacies": [
+        {
+          "slug": "ro-khanna",
+          "name": "Ro Khanna",
+          "party": "democrat",
+          "role_title": "U.S. Representative (incumbent)",
+          "bio": "Five-term U.S. Representative; former Deputy Assistant Secretary of Commerce under Obama. Yale Law graduate, intellectual-property lawyer at Wilson Sonsini before politics. Member of the House Armed Services Committee."
+        },
+        {
+          "slug": "ethan-agarwal",
+          "name": "Ethan Agarwal",
+          "party": "democrat",
+          "role_title": "tech entrepreneur",
+          "bio": "Silicon Valley entrepreneur who founded two startups that raised more than $100M combined; son of a semiconductor entrepreneur and Los Gatos native. First-time political candidate."
+        },
+        {
+          "slug": "mike-katz",
+          "name": "Mike Katz",
+          "party": "democrat",
+          "role_title": "cybersecurity engineer / researcher",
+          "bio": "Cybersecurity engineer and researcher; first-time candidate."
+        }
+      ]
+    },
+    {
+      "slug": "us-house-california-18th-congressional-district",
+      "name": "U.S. House — California 18th Congressional District",
+      "ocd_id": "ocd-division/country:us/state:ca/cd:18",
+      "summary": "CA-18 covers most of San Jose plus Gilroy, Morgan Hill, and the southern Santa Clara Valley. Incumbent Zoe Lofgren (D) is running for her sixteenth term. Lofgren took 64.6% of the vote in 2024 and chairs the House Administration Committee.",
+      "candidacies": [
+        {
+          "slug": "zoe-lofgren",
+          "name": "Zoe Lofgren",
+          "party": "democrat",
+          "role_title": "U.S. Representative (incumbent)",
+          "bio": "Fifteen-term U.S. Representative (since 1995). Former San Jose immigration attorney and Santa Clara County Supervisor. Ranking member of the House Science Committee; former member of the House Judiciary Committee."
+        },
+        {
+          "slug": "luis-acevedo-arreguin",
+          "name": "Luis Acevedo-Arreguin",
+          "party": "democrat",
+          "role_title": "first-time candidate",
+          "bio": "First-time candidate."
+        },
+        {
+          "slug": "chris-demers",
+          "name": "Chris Demers",
+          "party": "no_party_preference",
+          "role_title": "first-time candidate",
+          "bio": "First-time candidate."
+        },
+        {
+          "slug": "shane-lewis",
+          "name": "Shane Lewis",
+          "party": "republican",
+          "role_title": "first-time candidate",
+          "bio": "First-time candidate."
+        }
+      ]
+    },
+    {
+      "slug": "us-house-california-19th-congressional-district",
+      "name": "U.S. House — California 19th Congressional District",
+      "ocd_id": "ocd-division/country:us/state:ca/cd:19",
+      "summary": "CA-19 covers Monterey, Santa Cruz, San Benito, and southern Santa Clara County (the Pajaro Valley and a sliver of South County). Incumbent Jimmy Panetta (D) seeks a sixth term in a six-way primary.",
+      "candidacies": [
+        {
+          "slug": "jimmy-panetta",
+          "name": "Jimmy Panetta",
+          "party": "democrat",
+          "role_title": "U.S. Representative (incumbent)",
+          "bio": "Five-term U.S. Representative; former Monterey County deputy district attorney. U.S. Navy Reserve veteran (Afghanistan deployment). Son of former Defense Secretary and CIA Director Leon Panetta."
+        },
+        {
+          "slug": "sean-dougherty",
+          "name": "Sean Dougherty",
+          "party": "democrat",
+          "role_title": "software engineer / parent",
+          "bio": "Software engineer; primary-challenge candidate running on housing and family-affordability issues."
+        },
+        {
+          "slug": "ana-luz-acevedo-cabrera",
+          "name": "Ana Luz Acevedo-Cabrera",
+          "party": "no_party_preference",
+          "role_title": "professor / nonprofit board member",
+          "bio": "Professor and nonprofit board member."
+        },
+        {
+          "slug": "thomas-coxe",
+          "name": "Thomas Coxe",
+          "party": "no_party_preference",
+          "role_title": "contractor",
+          "bio": "Contractor."
+        },
+        {
+          "slug": "tuka-gafari",
+          "name": "Tuka Gafari",
+          "party": "republican",
+          "role_title": "small businessman",
+          "bio": "Small businessman."
+        },
+        {
+          "slug": "peter-coe-verbica",
+          "name": "Peter Coe Verbica",
+          "party": "republican",
+          "role_title": "business owner",
+          "bio": "Business owner; previous candidate for U.S. Senate."
+        },
+        {
+          "slug": "lars-mapstead",
+          "name": "Lars Mapstead",
+          "party": "libertarian",
+          "role_title": "businessman / father",
+          "bio": "Internet-industry entrepreneur; previous Libertarian candidate for U.S. Senate."
+        }
+      ]
+    },
+    {
+      "slug": "california-state-senate-district-10",
+      "name": "California State Senate — District 10",
+      "ocd_id": "ocd-division/country:us/state:ca/sldu:10",
+      "summary": "The 10th senatorial district stretches across the East Bay (Hayward, Fremont, Union City, Newark) and the northwestern corner of Silicon Valley (Milpitas, Sunnyvale, Santa Clara, parts of San Jose). Incumbent Aisha Wahab (D) is leaving the seat to run for U.S. Congress in CA-14, opening the most contested down-ballot Bay Area race of the cycle: five Democrats and one Republican filed. The dominant issues are the regional transit tax, BART expansion, housing production, and Medi-Cal coverage.",
+      "candidacies": [
+        {
+          "slug": "david-cohen",
+          "name": "David Cohen",
+          "party": "democrat",
+          "role_title": "San Jose City Councilmember",
+          "bio": "San Jose Councilmember (District 4 — Berryessa/north San Jose) and current member of the Caltrain and Valley Transportation Authority boards. Best known for negotiating an agreement with Santa Clara County that lifted restrictions on housing development in north San Jose, with nearly 3,000 housing units now under construction in his district. Platform: shorten permitting timelines, cap developer fees, expand transit-oriented housing."
+        },
+        {
+          "slug": "anne-kepner",
+          "name": "Anne Kepner",
+          "party": "democrat",
+          "role_title": "West Valley-Mission Community College Trustee",
+          "bio": "Trustee at West Valley-Mission Community College District and a former attorney focused on elder abuse cases. As a college board trustee she waived in-district tuition, parking fees, and health-service fees and added free childcare and meals. Platform: expand apprenticeship programs, address healthcare workforce shortages tied to California's aging population."
+        },
+        {
+          "slug": "raymond-liu",
+          "name": "Raymond Liu",
+          "party": "democrat",
+          "role_title": "Fremont City Councilmember",
+          "bio": "Fremont City Councilmember whose top priority in Sacramento would be securing state funding for a new BART station in Fremont's Irvington neighborhood. Championed five 100%-affordable housing developments (567 units) that opened in Fremont in 2025. Supports the Bay Area regional transit measure and allowing local public-power competition with investor-owned utilities such as PG&E."
+        },
+        {
+          "slug": "carmen-montano",
+          "name": "Carmen Montano",
+          "party": "democrat",
+          "role_title": "Mayor of Milpitas",
+          "bio": "Sitting Mayor of Milpitas and a former Milpitas Unified School District trustee. Implemented rental assistance and utility-discount programs for low-income residents. Skeptical of the regional transit tax — wants more BART ridership data before backing it — and floats cost-sharing models for healthcare coverage of undocumented residents."
+        },
+        {
+          "slug": "scott-sakakihara",
+          "name": "Scott Sakakihara",
+          "party": "democrat",
+          "role_title": "Union City Councilmember",
+          "bio": "Union City Councilmember (former vice mayor) and U.S. Navy officer. Has advanced two 100%-affordable housing complexes in Union City and would scale Alameda County's childcare/early-education sales tax statewide. Opposes any freeze on Medi-Cal enrollment for undocumented Californians; open to new taxes on wealthy individuals and large corporations."
+        },
+        {
+          "slug": "linda-r-price",
+          "name": "Linda R. Price",
+          "party": "republican",
+          "role_title": "Businesswoman",
+          "bio": "Former HR director and executive coach; previously ran for the Fremont Union High School District board. The lone Republican on the SD-10 ballot. Limited public platform information available."
+        }
+      ]
+    },
+    {
+      "slug": "california-state-assembly-district-17",
+      "name": "California State Assembly — District 17",
+      "ocd_id": "ocd-division/country:us/state:ca/sldl:17",
+      "summary": "AD-17 covers the eastern half of San Francisco — SoMa, Mission, downtown, Tenderloin, Bayview/Hunters Point. Incumbent Matt Haney is widely expected to coast to a third term. Only one candidate filed. Key issues are downtown economic recovery, fentanyl and behavioral-health policy, housing streamlining, and transit funding.",
+      "candidacies": [
+        {
+          "slug": "matt-haney",
+          "name": "Matt Haney",
+          "party": "democrat",
+          "role_title": "Incumbent Assemblymember",
+          "bio": "Two-term Assemblymember (sworn in May 2022 after winning a special election) and former San Francisco Supervisor (D6, 2019–2022) and Board of Education commissioner (2013–2019). Chairs the Assembly Committee on Housing and Community Development and the Legislative Renters' Caucus. Author of legislation on fentanyl-trafficking penalties, downtown economic recovery, and housing streamlining. Holds a BA from UC Berkeley, an MA from Stanford School of Education, a JD from Stanford Law, and an LLM in Human Rights from National University of Ireland.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/"
+            },
+            {
+              "endorser_slug": "sf-dccc",
+              "stance": "endorsed",
+              "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+            },
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            },
+            {
+              "endorser_slug": "yimby-action",
+              "stance": "endorsed",
+              "source_url": "https://yimbyaction.org/endorsements/2026/june-2026-california-primary-election-voter-guide/"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "slug": "california-state-assembly-district-19",
+      "name": "California State Assembly — District 19",
+      "ocd_id": "ocd-division/country:us/state:ca/sldl:19",
+      "summary": "AD-19 covers the western neighborhoods of San Francisco (Sunset, Richmond, Lake Merced, Lakeside) and northern San Mateo County (Daly City, Brisbane, Colma, parts of South San Francisco). Incumbent Catherine Stefani won the seat in 2024 and faces a single Republican challenger in the primary. Housing supply, Westside transit, public safety, and gun-violence prevention dominate the conversation.",
+      "candidacies": [
+        {
+          "slug": "catherine-stefani",
+          "name": "Catherine Stefani",
+          "party": "democrat",
+          "role_title": "Incumbent Assemblymember",
+          "bio": "First-term Assemblymember (sworn in December 2024) and former San Francisco Supervisor (D2, 2018–2024). Former Contra Costa County Deputy DA and policy aide to former Speaker Herb Wesson and San Jose Vice Mayor Cindy Chavez. Founded the San Francisco chapter of Moms Demand Action and built her supervisor record on community policing, gun-violence prevention, and pro-housing votes. Holds a BA from St. Mary's College of California and a JD/LLM from McGeorge School of Law.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/"
+            },
+            {
+              "endorser_slug": "sf-dccc",
+              "stance": "endorsed",
+              "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+            },
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            },
+            {
+              "endorser_slug": "yimby-action",
+              "stance": "endorsed",
+              "source_url": "https://yimbyaction.org/endorsements/2026/june-2026-california-primary-election-voter-guide/"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "philip-louis-wing",
+          "name": "Philip Louis Wing",
+          "party": "republican",
+          "role_title": "Retired Financial Advisor",
+          "bio": "Retired financial advisor; the lone Republican on the AD-19 ballot. Limited public platform information available."
+        }
+      ]
+    },
+    {
+      "slug": "california-state-assembly-district-21",
+      "name": "California State Assembly — District 21",
+      "ocd_id": "ocd-division/country:us/state:ca/sldl:21",
+      "summary": "AD-21 covers the entire bayside of San Mateo County, from Brisbane south through San Mateo, Belmont, Foster City, Redwood City, and East Palo Alto. Incumbent Diane Papan is seeking a third term against a single Republican challenger. Local issues: SFO-area housing, Highway 101 transit and managed lanes, sea-level rise on the bayfront, and Caltrain electrification follow-through.",
+      "candidacies": [
+        {
+          "slug": "diane-papan",
+          "name": "Diane Papan",
+          "party": "democrat",
+          "role_title": "Incumbent Assemblymember",
+          "bio": "Two-term Assemblymember (first elected 2022; reelected 2024) and former mayor and councilmember of the City of San Mateo (council 2015–2022). Chairs the Assembly Committee on Water, Parks & Wildlife; also serves on Transportation, Judiciary, Governmental Organization, and Environmental Safety. Daughter of former Speaker Lou Papan. Holds a BA from UCLA and a JD from UC Hastings."
+        },
+        {
+          "slug": "jabra-j-muhawieh",
+          "name": "Jabra J. Muhawieh",
+          "party": "republican",
+          "role_title": "Enrolled Agent / Businessman",
+          "bio": "Enrolled Agent and small business owner; the lone Republican on the AD-21 ballot. Profiled by the San Mateo Daily Journal as the GOP challenger to Papan."
+        }
+      ]
+    },
+    {
+      "slug": "california-state-assembly-district-23",
+      "name": "California State Assembly — District 23",
+      "ocd_id": "ocd-division/country:us/state:ca/sldl:23",
+      "summary": "AD-23 covers southern San Mateo County and northern Santa Clara County — Half Moon Bay, Redwood City (south), Menlo Park, Atherton, Palo Alto, Mountain View, Los Altos, parts of Sunnyvale and Cupertino. Incumbent Marc Berman is seeking another term, with two Republican challengers splitting the conservative vote. Issues center on Peninsula housing production, Caltrain/HSR, Stanford-area development, and Coastside coastal-resilience funding.",
+      "candidacies": [
+        {
+          "slug": "marc-berman",
+          "name": "Marc Berman",
+          "party": "democrat",
+          "role_title": "Incumbent Assemblymember",
+          "bio": "Five-term Assemblymember (first elected 2016) and former Palo Alto City Councilmember. Chairs the Assembly Committee on Elections; previously chaired the Higher Education Committee, where he was the deciding vote that shelved Alex Lee's wealth-tax bill (publicly calling it \"very misleading\"). One of the most consistent pro-housing votes in Sacramento — supported SB 35, ADU reform, and SB 79 transit-oriented housing. Born in Dallas, raised in Palo Alto; political science degree from Georgetown, JD from USC.",
+          "endorsements": [
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            },
+            {
+              "endorser_slug": "yimby-action",
+              "stance": "endorsed",
+              "source_url": "https://yimbyaction.org/endorsements/2026/june-2026-california-primary-election-voter-guide/"
+            }
+          ]
+        },
+        {
+          "slug": "rick-giorgetti",
+          "name": "Rick Giorgetti",
+          "party": "republican",
+          "role_title": "Businessman",
+          "bio": "Businessman; one of two Republicans on the AD-23 ballot. Limited public platform information available."
+        },
+        {
+          "slug": "david-g-johnson",
+          "name": "David G. Johnson",
+          "party": "republican",
+          "role_title": "Small Business Owner",
+          "bio": "Small business owner; one of two Republicans on the AD-23 ballot. Limited public platform information available."
+        }
+      ]
+    },
+    {
+      "slug": "california-state-assembly-district-24",
+      "name": "California State Assembly — District 24",
+      "ocd_id": "ocd-division/country:us/state:ca/sldl:24",
+      "summary": "AD-24 covers southern Alameda County (Fremont) and northern Santa Clara County (Milpitas, parts of San Jose). Incumbent Alex Lee, a self-described democratic socialist serving his third term, faces a Republican challenger and a high-profile No Party Preference challenger — Fremont Vice Mayor Yang Shao. Wealth-tax policy, semiconductor-industry concerns, and Fremont's aggressive housing record dominate.",
+      "candidacies": [
+        {
+          "slug": "alex-lee",
+          "name": "Alex Lee",
+          "party": "democrat",
+          "role_title": "Incumbent Assemblymember",
+          "bio": "Three-term Assemblymember; first elected 2020 at age 25 as the youngest member of the legislature. Chairs the Assembly Asian & Pacific Islander Legislative Caucus. Best known for AB 259 (proposed annual 1% tax on the worldwide net worth of anyone over $50M, introduced three years in a row and killed each time) and ACA 3 (would have eliminated the 2/3 supermajority requirement to raise California taxes). Has a generally pro-housing voting record on transit-oriented and ADU bills.",
+          "endorsements": [
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            },
+            {
+              "endorser_slug": "yimby-action",
+              "stance": "endorsed",
+              "source_url": "https://yimbyaction.org/endorsements/2026/june-2026-california-primary-election-voter-guide/"
+            }
+          ]
+        },
+        {
+          "slug": "max-hsia",
+          "name": "Max Hsia",
+          "party": "republican",
+          "role_title": "Small Business Owner",
+          "bio": "Small business owner; the Republican on the AD-24 ballot. Limited public platform information available."
+        },
+        {
+          "slug": "yang-shao",
+          "name": "Yang Shao",
+          "party": "no_party_preference",
+          "role_title": "Fremont City Councilmember (Vice Mayor)",
+          "bio": "Fremont City Councilmember and current Vice Mayor; former Fremont Unified School District trustee. Born in Hefei, China; bachelor's in polymer chemistry from the University of Science and Technology of China; PhD from Harvard. Career in operations and technology management. Running as NPP on a problem-solver platform — affordability, public safety, and government accountability — citing Fremont's track record under his tenure (named \"Happiest City in the U.S.\" six consecutive years and a national leader in advanced manufacturing). Endorsed by State Treasurer Fiona Ma and a bipartisan coalition of local officials."
+        }
+      ]
+    },
+    {
+      "slug": "california-state-assembly-district-25",
+      "name": "California State Assembly — District 25",
+      "ocd_id": "ocd-division/country:us/state:ca/sldl:25",
+      "summary": "AD-25 covers most of San Jose, including downtown, East San Jose, and large open-space areas of southeast Santa Clara County. Incumbent Ash Kalra is running for his sixth and final term (term-limited after this) against a single Republican challenger. Tenant protections, downtown San Jose recovery, and the BART-to-San-Jose extension are the principal local issues.",
+      "candidacies": [
+        {
+          "slug": "ash-kalra",
+          "name": "Ash Kalra",
+          "party": "democrat",
+          "role_title": "Incumbent Assemblymember",
+          "bio": "Five-term Assemblymember and the first Indian American ever to serve in the California Legislature. Former San Jose City Councilmember (eight years) and Santa Clara County Deputy Public Defender (eleven years, much of it in drug-treatment court). Author of multiple recent tenant-protection laws — AB 2347 (extended eviction-summons response time), AB 2926 (preserves affordable housing), and AB 863 (eviction-notice translation requirements). Born in Toronto; BA from UC Santa Barbara; JD from Georgetown.",
+          "endorsements": [
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            },
+            {
+              "endorser_slug": "yimby-action",
+              "stance": "endorsed",
+              "source_url": "https://yimbyaction.org/endorsements/2026/june-2026-california-primary-election-voter-guide/"
+            }
+          ]
+        },
+        {
+          "slug": "himat-singh-bainiwal",
+          "name": "Himat Singh Bainiwal",
+          "party": "republican",
+          "role_title": "Attorney",
+          "bio": "Attorney; the Republican challenger. Limited public platform information available."
+        }
+      ]
+    },
+    {
+      "slug": "california-state-assembly-district-26",
+      "name": "California State Assembly — District 26",
+      "ocd_id": "ocd-division/country:us/state:ca/sldl:26",
+      "summary": "AD-26 covers Sunnyvale, Santa Clara, Cupertino, and parts of west San Jose — the heart of Silicon Valley's chip-and-cloud corridor. Incumbent Patrick Ahrens, a first-term Democrat and tech-caucus co-chair, faces a single Republican challenger. Issues: tech-industry policy, transit (VTA light rail), and Apple/Cupertino development.",
+      "candidacies": [
+        {
+          "slug": "patrick-ahrens",
+          "name": "Patrick Ahrens",
+          "party": "democrat",
+          "role_title": "Incumbent Assemblymember",
+          "bio": "First-term Assemblymember (assumed office December 2024 after defeating Tara Sreekrishnan) and Sunnyvale resident. Co-chairs the California Legislative Technology & Innovation Caucus and is a member of the Bay Area Caucus and the California Legislative Jewish Caucus. Previously served on the Foothill–De Anza Community College District Board of Trustees and as district director to predecessor Evan Low. Silicon Valley native focused on community-college access and affordability.",
+          "endorsements": [
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            },
+            {
+              "endorser_slug": "yimby-action",
+              "stance": "endorsed",
+              "source_url": "https://yimbyaction.org/endorsements/2026/june-2026-california-primary-election-voter-guide/"
+            }
+          ]
+        },
+        {
+          "slug": "tim-gorsulowsky",
+          "name": "Tim Gorsulowsky",
+          "party": "republican",
+          "role_title": "Small Business Owner",
+          "bio": "Small business owner; previously ran against Evan Low for AD-26 in 2022. Limited public platform information available."
+        }
+      ]
+    },
+    {
+      "slug": "california-state-assembly-district-27",
+      "name": "California State Assembly — District 27",
+      "ocd_id": "ocd-division/country:us/state:ca/sldl:27",
+      "summary": "AD-27 stretches from Morgan Hill and southern Santa Clara County into Merced, Madera, and Fresno counties — the Central Valley's western edge. Three candidates filed: two Democrats and a Republican. The seat is open after the previous incumbent moved on. Ag policy, water rights, and Central Valley housing affordability lead the agenda. (Only the Santa Clara County portion of AD-27 — Morgan Hill and surrounding territory — concerns this guide's three-county audience.)",
+      "candidacies": [
+        {
+          "slug": "brian-pacheco",
+          "name": "Brian Pacheco",
+          "party": "democrat",
+          "role_title": "Fresno County Supervisor",
+          "bio": "Two-term Fresno County Supervisor (since 2015), fourth-generation dairy farmer, and former Fresno-area chamber leader. Pro-housing Democrat with a record on permitting reform and pragmatic governance. The favored CA YIMBY pick in this race.",
+          "endorsements": [
+            {
+              "endorser_slug": "ca-yimby",
+              "stance": "endorsed",
+              "source_url": "https://cayimby.org/endorsements/"
+            }
+          ]
+        },
+        {
+          "slug": "japjeet-singh-uppal",
+          "name": "Japjeet Singh Uppal",
+          "party": "democrat",
+          "role_title": "Livingston City Councilmember",
+          "bio": "City Councilmember in Livingston (Merced County). Limited public platform information available."
+        },
+        {
+          "slug": "mike-murphy",
+          "name": "Mike Murphy",
+          "party": "republican",
+          "role_title": "Small Business Owner",
+          "bio": "Small business owner; the lone Republican on the AD-27 ballot. Limited public platform information available."
+        }
+      ]
+    },
+    {
+      "slug": "california-state-assembly-district-28",
+      "name": "California State Assembly — District 28",
+      "ocd_id": "ocd-division/country:us/state:ca/sldl:28",
+      "summary": "AD-28 covers the southern tip of Santa Clara County (Gilroy and surrounding), Santa Cruz County, and parts of Monterey County. Incumbent Gail Pellerin faces a single Republican challenger. Issues: agricultural-coast housing, wildfire preparedness, election administration (Pellerin's specialty), and mental-health funding.",
+      "candidacies": [
+        {
+          "slug": "gail-pellerin",
+          "name": "Gail Pellerin",
+          "party": "democrat",
+          "role_title": "Incumbent Assemblymember",
+          "bio": "Two-term Assemblymember (elected 2022, reelected 2024) and former Santa Cruz County Clerk and chief elections official (1993–2020, served as Clerk 2004–2020). Past President of the California Association of Clerks and Election Officials (2010–2012). Chairs the Assembly Elections Committee and the Select Committee on California's Mental Health Crisis — the latter informed by personal experience after her husband's suicide in 2018. BS in journalism, Cal Poly San Luis Obispo, 1984."
+        },
+        {
+          "slug": "carol-pefley",
+          "name": "Carol Pefley",
+          "party": "republican",
+          "role_title": "Small Business Owner",
+          "bio": "Small business owner; the Republican challenger. Limited public platform information available."
+        }
+      ]
+    },
+    {
+      "slug": "san-francisco-board-of-supervisors-district-2-special-election",
+      "name": "San Francisco Board of Supervisors — District 2 (Special Election)",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco/council_district:2",
+      "summary": "Marina, Pacific Heights, Cow Hollow, Sea Cliff, Presidio Heights, parts of Russian Hill. Special election to fill out the remainder of the unexpired term after Catherine Stefani moved to the State Assembly in 2024 and Mayor London Breed appointed Stephen Sherrill to the seat in December 2024. Whoever wins June 2 serves through January 2027 — the seat is up again for a full term in November 2026. Housing density along Lombard and the Marina, Family Zoning Plan implementation, the Marina Safeway redevelopment, and police staffing dominate the conversation.",
+      "candidacies": [
+        {
+          "slug": "stephen-sherrill",
+          "name": "Stephen Sherrill",
+          "party": "democrat",
+          "role_title": "incumbent Supervisor (appointed)",
+          "bio": "Yale graduate; D2 resident since 2015. Previously served as a senior policy advisor in the Bloomberg administration in New York and led San Francisco's Mayor's Office of Innovation, where he built ASTRID, a homeless-outreach data platform integrating information from nine street teams across four city departments. Appointed to the D2 seat by Mayor London Breed in December 2024 after Catherine Stefani won AD-19. As supervisor he co-sponsored the RV homelessness ordinance, a 911-response acceleration resolution near schools, the city's free firearm storage program at police stations, and an extension of the First Year Free small-business fee waiver. Voted for Mayor Lurie's Family Zoning Plan and supports building market-rate homes alongside affordable units.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/questionnaires/june-2026/stephen-sherrill/"
+            },
+            {
+              "endorser_slug": "sf-dccc",
+              "stance": "endorsed",
+              "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "lori-brooke",
+          "name": "Lori Brooke",
+          "party": "democrat",
+          "role_title": "President of Cow Hollow Association",
+          "bio": "62-year-old D2 homeowner with 31 years in the district. UC Santa Barbara graduate; longtime community organizer and current president of the Cow Hollow Association. Platform centers on safe and clean streets, expanded foot patrols on commercial corridors, and \"neighborhood quality of life\" framed against state-mandated upzoning. Opposes Mayor Lurie's Family Zoning Plan and the Marina Safeway high-rise project; favors building only \"approved projects already in the pipeline\" and prioritizing affordable units. First-time candidate for elected office.",
+          "endorsements": [
+            {
+              "endorser_slug": "connectedsf",
+              "stance": "endorsed",
+              "source_url": "https://www.connectedsf.com/d2-board-of-supervisors"
+            }
+          ]
+        },
+        {
+          "slug": "jeremy-kirshner",
+          "name": "Jeremy Kirshner",
+          "party": "democrat",
+          "role_title": "attorney and Burlingame deputy city manager",
+          "bio": "Attorney serving as deputy city manager for the City of Burlingame. Filed papers for the D2 seat in February 2026 but had not disclosed any fundraising as of his entry. Long-shot third candidate in a race dominated by Sherrill and Brooke."
+        }
+      ]
+    },
+    {
+      "slug": "san-francisco-board-of-supervisors-district-4-special-election",
+      "name": "San Francisco Board of Supervisors — District 4 (Special Election)",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco/council_district:4",
+      "summary": "Sunset, Parkside, Outer Sunset. Special election to fill the remainder of the unexpired term after voters recalled Joel Engardio in 2025; Mayor Daniel Lurie appointed Alan Wong to the seat in December 2025 after Beya Alcaraz's brief tenure. Whoever wins June 2 serves through January 2027 — the seat is up again for a full term in November 2026. Family Zoning Plan, the Great Highway closure, Sunset public safety, and the moderate-vs-progressive balance on the Board of Supervisors dominate the race. Five candidates on the ballot; ranked-choice voting is in effect.",
+      "candidacies": [
+        {
+          "slug": "alan-wong",
+          "name": "Alan Wong",
+          "party": "democrat",
+          "role_title": "incumbent Supervisor (appointed)",
+          "bio": "Sunset native and Lincoln High School graduate. First Lieutenant in the California Army National Guard. Previously served as Legislative Aide to former D4 Supervisor Gordon Mar (2019–2023), then led Public Policy at the Children's Council of San Francisco, and was elected to the City College of San Francisco Board of Trustees, serving two terms as board president. Appointed to the D4 seat by Mayor Lurie in December 2025. His first ballot measure as supervisor would have re-opened the Great Highway to cars on weekdays, but only two other supervisors signed on so it didn't qualify. Supports the Family Zoning Plan, fully staffing SFPD with bilingual recruitment (Cantonese, Mandarin, Spanish), and Prop 36 enforcement.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/questionnaires/june-2026/alan-wong/"
+            },
+            {
+              "endorser_slug": "sf-dccc",
+              "stance": "endorsed",
+              "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            },
+            {
+              "endorser_slug": "connectedsf",
+              "stance": "endorsed",
+              "source_url": "https://www.connectedsf.com/d4-board-of-supervisors-2026-endorsement"
+            }
+          ]
+        },
+        {
+          "slug": "albert-chow",
+          "name": "Albert Chow",
+          "party": "democrat",
+          "role_title": "small-business owner, president of People of Parkside Sunset",
+          "bio": "Owner of Great Wall Hardware on Taraval Street, a family-run hardware store established in 1978. President of People of Parkside Sunset (POPS), a neighborhood organization that hosts local events and partners with residents and SFPD on quality-of-life issues. Was an organizer of the 2025 Engardio recall campaign. Opposed the Family Zoning Plan; supports the original Great Highway compromise (open to cars weekdays, closed on weekends). Platform emphasizes small-business survival, neighborhood character, and public safety.",
+          "endorsements": [
+            {
+              "endorser_slug": "connectedsf",
+              "stance": "endorsed",
+              "source_url": "https://www.connectedsf.com/d4-board-of-supervisors-2026-endorsement"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "natalie-gee",
+          "name": "Natalie Gee",
+          "party": "democrat",
+          "role_title": "former chief of staff to Supervisor Shamann Walton",
+          "bio": "Longtime City Hall staffer. Most recently chief of staff to D10 Supervisor Shamann Walton. Platform emphasizes protecting renters, expanding affordable housing, supporting unions, opposing recalls, and establishing a public bank. Opposed the Family Zoning Plan as written but says she supports it with amendments. Leading the field in fundraising as of February 2026."
+        },
+        {
+          "slug": "david-lee",
+          "name": "David Lee",
+          "party": "democrat",
+          "role_title": "political-science instructor, former Recreation and Park Commissioner",
+          "bio": "Longtime instructor of political science at San Francisco State University and other public institutions. Former San Francisco Recreation and Park Commissioner. Founder of the Chinese American Voters Education Committee, through which he says he registered over 100,000 voters. Platform focuses on infrastructure investment, public safety, and Asian-American civic engagement."
+        },
+        {
+          "slug": "jeremy-greco",
+          "name": "Jeremy Greco",
+          "party": "democrat",
+          "role_title": "school-campus coordinator",
+          "bio": "Local school-campus coordinator and longtime Sunset renter. Cooperative-housing advocate; platform centers on housing cooperatives, community land trusts, and economic democracy as solutions to the affordability crisis."
+        }
+      ]
+    },
+    {
+      "slug": "san-francisco-board-of-education-one-seat-special-election",
+      "name": "San Francisco Board of Education — One-Seat Special Election",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco",
+      "summary": "Special election to fill a single SFUSD Board of Education seat. Phil Kim, appointed to the board by Mayor Breed in August 2024 and unanimously elected board president in January 2026, is defending the seat. The race is a continuation of the 2022 recall politics: the moderate post-recall majority versus the United Educators of San Francisco (UESF) teachers union, which has openly described Cheung's candidacy as part of a \"school board takeover\" strategy. Algebra-in-8th-grade restoration, the budget crisis, and the district's path back to \"positive\" fiscal certification by July 2027 are the central issues.",
+      "candidacies": [
+        {
+          "slug": "phil-kim",
+          "name": "Phil Kim",
+          "party": "no_party_preference",
+          "role_title": "incumbent SFUSD Board President",
+          "bio": "Lifelong educator. Came to California through Teach for America; has led STEM programs across 20+ states and 300+ schools. Master's in Education Policy; pursuing a doctorate. Appointed to the board in August 2024 by Mayor Breed; unanimously elected board president in January 2026. Under his leadership the board adopted a new K–8 math curriculum, set measurable goals for 3rd-grade literacy and 8th-grade math, and dragged SFUSD's fiscal certification from \"negative\" to \"qualified.\" One of four commissioners who voted to restore algebra to 8th grade — ending a 12-year ban — on a 4–3 vote.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/questionnaires/june-2026/phil-kim/"
+            },
+            {
+              "endorser_slug": "sf-dccc",
+              "stance": "endorsed",
+              "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+            },
+            {
+              "endorser_slug": "connectedsf",
+              "stance": "endorsed",
+              "source_url": "https://www.connectedsf.com/board-of-education-seat"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            },
+            {
+              "endorser_slug": "sf-parent-action",
+              "stance": "endorsed",
+              "source_url": "https://sfparentaction.org/june-2026-endorsement/"
+            }
+          ]
+        },
+        {
+          "slug": "virginia-cheung",
+          "name": "Virginia Cheung",
+          "party": "no_party_preference",
+          "role_title": "Chief Advancement Officer at Open Door Legal",
+          "bio": "SFUSD parent. Currently chief advancement officer at Open Door Legal; previously led Wu Yee Children's Services, the city's largest Head Start provider. Director at Parents for Public Schools SF. Second run for the school board (lost in 2024). Entered the race in March 2026 immediately after the UESF teachers strike. Platform emphasizes early-childhood interventions, classroom investment, and union-aligned governance."
+        },
+        {
+          "slug": "brandee-marckmann",
+          "name": "Brandee Marckmann",
+          "party": "no_party_preference",
+          "role_title": "community organizer, founder of San Francisco Education Alliance",
+          "bio": "SFUSD parent and former adult ESL teacher. Founder of the San Francisco Education Alliance. First-time candidate for the board. Platform centers on fixing SFUSD's payroll system and opposing school closures, arguing that \"school closures drive the enrollment crisis.\""
+        }
+      ]
+    },
+    {
+      "slug": "san-francisco-superior-court-judge-seat-16",
+      "name": "San Francisco Superior Court Judge — Seat 16",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco",
+      "summary": "The only contested judicial race on SF's June ballot. Seat 16 is being vacated by Judge Geraldo Sandoval, who chose retirement over re-election. Anthony Tartaglio briefly entered to challenge incumbent Judge Michelle Tong (Seat 11) but withdrew in early February 2026, leaving Tong unopposed and consolidating the field for Seat 16 between two career attorneys with sharply different professional backgrounds: a longtime SF prosecutor and a longtime SF public defender. The race is widely framed as a referendum on SF's post-Boudin-recall public safety politics on the bench.",
+      "candidacies": [
+        {
+          "slug": "phoebe-maffei",
+          "name": "Phoebe Maffei",
+          "party": "no_party_preference",
+          "role_title": "Assistant District Attorney, San Francisco DA's Office",
+          "bio": "15-year prosecutor in the SF DA's Office; has tried 34 jury cases to verdict across misdemeanors through homicide, including domestic violence, elder abuse, financial crimes, and Mental Health Diversion. Led prosecution of David DePape (the 2022 attack on Paul Pelosi) to conviction and a life sentence. Worked her way through law school as a server and bartender before becoming a prosecutor. Has committed publicly to publishing measurable judicial performance metrics — juror surveys, case-efficiency data, appellate affirmance rates.",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/questionnaires/june-2026/phoebe-maffei/"
+            },
+            {
+              "endorser_slug": "sf-dccc",
+              "stance": "endorsed",
+              "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+            },
+            {
+              "endorser_slug": "connectedsf",
+              "stance": "endorsed",
+              "source_url": "https://www.connectedsf.com/superior-court-judge-2026-june-endorsement"
+            },
+            {
+              "endorser_slug": "ed-lee-democratic-club",
+              "stance": "endorsed",
+              "source_url": "https://www.edleedems.org/june2026/"
+            }
+          ]
+        },
+        {
+          "slug": "alexandra-pray",
+          "name": "Alexandra Pray",
+          "party": "no_party_preference",
+          "role_title": "Deputy Public Defender, San Francisco Public Defender's Office",
+          "bio": "Career public defender (CA Bar #263129). Spent ten years in the trial rotation handling everything from trespass to murder, with 50+ jury trials including three homicides (all acquittals). Spent a year in collaborative courts working on Drug and Community Service Court alongside prosecutors and treatment teams. Brief early-career stint training poll workers in election law at the SF Department of Elections."
+        }
+      ]
+    },
+    {
+      "slug": "san-mateo-county-board-of-supervisors-district-2",
+      "name": "San Mateo County Board of Supervisors — District 2",
+      "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo",
+      "summary": "San Mateo, Foster City, and most of Belmont north of Ralston Avenue. Incumbent Noelia Corzo — the first Latina and first Indigenous person to lead the Board, currently serving as Board President — is running unopposed for a second term. No filed challenger appeared on the official county roster.",
+      "candidacies": [
+        {
+          "slug": "noelia-corzo",
+          "name": "Noelia Corzo",
+          "party": "democrat",
+          "role_title": "incumbent District 2 Supervisor",
+          "bio": "Former San Mateo-Foster City School District trustee elected to the Board in 2022, becoming the first Latina (and first Indigenous person) on the board in a county where over 62% of residents are people of color. Sworn in as Board President in January 2026. Focus areas include affordable housing, children and family services, environmental justice, and behavioral health."
+        }
+      ]
+    },
+    {
+      "slug": "san-mateo-county-board-of-supervisors-district-3",
+      "name": "San Mateo County Board of Supervisors — District 3",
+      "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo",
+      "summary": "The Coastside (Half Moon Bay, Pacifica, the unincorporated coast) plus Menlo Park, Atherton, Portola Valley, Woodside, and parts of Belmont. The race pits incumbent Ray Mueller — a former Menlo Park councilmember now in his first term — against former Half Moon Bay mayor Joaquin Jimenez, who entered the contest after a public split with Mueller over the attempted ouster of Sheriff Christina Corpus and what Jimenez characterizes as Mueller's absence from the coast.",
+      "candidacies": [
+        {
+          "slug": "ray-mueller",
+          "name": "Ray Mueller",
+          "party": "democrat",
+          "role_title": "incumbent District 3 Supervisor",
+          "bio": "Former Menlo Park city councilmember (2012–2022) elected to the Board of Supervisors in 2022; currently Board Vice President. Lawyer by background. Has emphasized public safety, disaster preparedness, agricultural support, and healthcare access during his first term, and was a vocal proponent of the Board's intervention in the San Mateo County Sheriff's Office under Sheriff Christina Corpus."
+        },
+        {
+          "slug": "joaquin-jimenez",
+          "name": "Joaquin Jimenez",
+          "party": "democrat",
+          "role_title": "former Mayor of Half Moon Bay",
+          "bio": "Long-time coastside community organizer and farmworker advocate; founder of Rancho San Benito (helping farmworkers become independent farm operators), former program director for ALAS (coastside social services), and former farmworker liaison for Puente de la Costa Sur. Served as Mayor of Half Moon Bay during the 2023 mass shooting at coastside farms. Platform centers on affordable housing for farmworkers, homelessness, public safety, and transportation."
+        }
+      ]
+    },
+    {
+      "slug": "san-mateo-county-superintendent-of-schools",
+      "name": "San Mateo County Superintendent of Schools",
+      "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo",
+      "summary": "Open seat — Superintendent Nancy Magee is not seeking re-election. The position oversees the County Office of Education (which serves districts countywide on special education, alternative schools, and budget review) and chairs the County Board of Education. Two well-credentialed candidates are running, with the central contrast between school-board governance experience (Bonini) and inside-the-office leadership (Camacho).",
+      "candidacies": [
+        {
+          "slug": "chelsea-bonini",
+          "name": "Chelsea Bonini",
+          "party": "no_party_preference",
+          "role_title": "San Mateo County Board of Education trustee",
+          "bio": "Sitting San Mateo County Board of Education trustee (Area 4), elected in 2020 by unseating a 14-year incumbent and re-elected in 2024. Former San Mateo-Foster City School District trustee and former member of the County Office of Education's Personnel Commission. Began her career as a kindergarten teacher in South San Francisco Unified in 1994. Recently completed her M.A. in Educational Administration & Leadership at SF State and her Preliminary Administrative Services Credential. Platform emphasizes structured-literacy reading instruction (including for students with dyslexia), expanded mental-health services, and closing San Mateo County's $20,000+ per-student funding gap."
+        },
+        {
+          "slug": "hector-camacho-jr",
+          "name": "Hector Camacho Jr.",
+          "party": "no_party_preference",
+          "role_title": "Executive Director, Equity, Social Justice and Inclusion at SMCOE",
+          "bio": "Currently leads the Equity, Social Justice and Inclusion division of the San Mateo County Office of Education, working directly with the outgoing Superintendent. Career educator and administrator with extensive experience inside the office he is now seeking to lead. Platform centers on expanding early-childhood education and childcare, professional development for school staff, and addressing the regional teacher shortage. Leads the field in fundraising as of the most recent reporting period."
+        }
+      ]
+    },
+    {
+      "slug": "san-mateo-county-assessor-county-clerk-recorder-chief-elections-officer",
+      "name": "San Mateo County Assessor-County Clerk-Recorder & Chief Elections Officer",
+      "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo",
+      "summary": "Open seat — long-serving incumbent Mark Church is not seeking re-election. The combined office handles property tax assessment, the official records system, and election administration for the entire county. The race has become the highest-profile down-ballot contest of the cycle, featuring an unusually direct contrast between an outside elected official pitching reform and the office's veteran second-in-command pitching continuity. A notable controversy in the race is challenger Jim Irizarry's two-decade voter registration with the American Independent Party — a far-right minor party — which Irizarry attributes to a clerical error.",
+      "candidacies": [
+        {
+          "slug": "david-canepa",
+          "name": "David Canepa",
+          "party": "democrat",
+          "role_title": "San Mateo County Supervisor (District 5), former Mayor of Daly City",
+          "bio": "Three-term San Mateo County Supervisor representing District 5 (Daly City and northern San Mateo County) and a former Daly City mayor. Would resign his supervisor seat two years early if elected. Platform: reorganize and modernize the office (which he has publicly called a \"dumpster fire\"), increase transparency around assessment practices, improve outreach to homeowners and businesses, and modernize the online clerk-recorder portal."
+        },
+        {
+          "slug": "jim-irizarry",
+          "name": "Jim Irizarry",
+          "party": "democrat",
+          "role_title": "Assistant Assessor-County Clerk-Recorder & Assistant Chief Elections Officer",
+          "bio": "Has served the San Mateo County office for over three decades, including 13 years as the deputy/assistant to outgoing Assessor-County Clerk-Recorder Mark Church. Pitches institutional continuity and operational depth. The campaign has been overshadowed by reporting that Irizarry was registered with the American Independent Party from at least 1996 through 2015 — a fact Irizarry says was a clerical error he eventually fixed; he re-registered as a Democrat in July 2023."
+        }
+      ]
+    },
+    {
+      "slug": "san-mateo-county-superior-court-judge-office-no-5",
+      "name": "San Mateo County Superior Court Judge — Office No. 5",
+      "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo",
+      "summary": "The only contested Superior Court seat on the June 2 ballot in San Mateo County. The seat opened with the retirement of Judge Susan Greenberg. Both candidates are career prosecutors. (The other eight Superior Court seats up in 2026 — Offices 1, 2, 3, 4, 6, 7, 8, 9 — drew no challengers and per California law are removed from the ballot; the unopposed incumbents are deemed elected.)",
+      "candidacies": [
+        {
+          "slug": "jay-boyarsky",
+          "name": "Jay Boyarsky",
+          "party": "no_party_preference",
+          "role_title": "Chief Assistant District Attorney, Santa Clara County",
+          "bio": "32-year career attorney; UC Berkeley School of Law (1991). Began at the SF firm Steefel, Levitt & Weiss before joining the Santa Clara County DA's office, where he is now second-in-command. Palo Alto resident. Previously ran for Santa Clara County Superior Court in 2024, losing to Johnene Stebbins."
+        },
+        {
+          "slug": "brian-donnellan",
+          "name": "Brian Donnellan",
+          "party": "no_party_preference",
+          "role_title": "San Mateo County Deputy District Attorney",
+          "bio": "Veteran prosecutor with more than 20 years in the San Mateo County DA's office. Iraq War veteran. Born in Ireland; moved to San Mateo County in 1983 in fourth grade (his father was president of Notre Dame de Namur University in Belmont; his mother served as a deputy treasurer in San Mateo). Campaign pitch is local roots and trial experience, and he has highlighted endorsements from every sitting San Mateo County Superior Court judge."
+        }
+      ]
+    },
+    {
+      "slug": "san-mateo-county-coroner",
+      "name": "San Mateo County Coroner",
+      "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo",
+      "summary": "Incumbent Robert Foucrault is unopposed.",
+      "candidacies": [
+        {
+          "slug": "robert-foucrault",
+          "name": "Robert Foucrault",
+          "party": "no_party_preference",
+          "role_title": "incumbent County Coroner",
+          "bio": "Long-serving San Mateo County Coroner. Running unopposed."
+        }
+      ]
+    },
+    {
+      "slug": "san-mateo-county-controller",
+      "name": "San Mateo County Controller",
+      "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo",
+      "summary": "Incumbent Juan Raigoza is unopposed.",
+      "candidacies": [
+        {
+          "slug": "juan-raigoza",
+          "name": "Juan Raigoza",
+          "party": "no_party_preference",
+          "role_title": "incumbent County Controller",
+          "bio": "Career county-government finance professional. Running unopposed."
+        }
+      ]
+    },
+    {
+      "slug": "san-mateo-county-treasurer-tax-collector",
+      "name": "San Mateo County Treasurer-Tax Collector",
+      "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo",
+      "summary": "Incumbent Sandie Arnott is unopposed.",
+      "candidacies": [
+        {
+          "slug": "sandie-arnott",
+          "name": "Sandie Arnott",
+          "party": "no_party_preference",
+          "role_title": "incumbent Treasurer-Tax Collector",
+          "bio": "Long-time San Mateo County Treasurer-Tax Collector. Running unopposed."
+        }
+      ]
+    },
+    {
+      "slug": "santa-clara-county-district-attorney",
+      "name": "Santa Clara County District Attorney",
+      "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara",
+      "summary": "The only contested countywide race on the ballot. Fifteen-year incumbent Jeff Rosen, first elected in 2010, faces a primary challenge from Daniel Chung, a deputy DA in his own office who has been on paid administrative leave since 2021 after a workplace dispute that began when Chung wrote an opinion piece critical of Rosen. The race rehashes a 2022 contest Rosen won outright in the primary; the central frame is whether Santa Clara County wants continuity on a more traditional, prosecution-first model (Rosen) or what Chung describes as a more victim-focused, harder-edged approach.",
+      "candidacies": [
+        {
+          "slug": "jeff-rosen",
+          "name": "Jeff Rosen",
+          "party": "no_party_preference",
+          "role_title": "Santa Clara County District Attorney (incumbent)",
+          "bio": "Elected DA in 2010 and re-elected in 2014, 2018, and 2022. Rosen has built one of the larger and more institutionally stable DA offices in the state, defeating a progressive challenger outright in the 2022 primary. He is broadly aligned with traditional public-safety prosecution while maintaining specialized units on hate crimes, environmental crime, and conviction integrity. Endorsed by most law-enforcement and judicial groups in the county; his wife, Judge Amber Rosen, is one of the 28 sitting Superior Court judges up for unopposed re-election on the same ballot."
+        },
+        {
+          "slug": "daniel-chung",
+          "name": "Daniel Chung",
+          "party": "no_party_preference",
+          "role_title": "Deputy District Attorney",
+          "bio": "Deputy DA in the Santa Clara County DA's office. Suspended for a week in 2021 after Rosen alleged Chung used his county laptop and email to submit a 2021 opinion piece critical of Rosen's response to anti-Asian hate crime; reassigned off criminal cases and later placed on paid administrative leave, where he has remained as of early 2026. Ran against Rosen in 2022 and finished a distant second. Frames the race as a referendum on Rosen's handling of his office, including the cost of keeping Chung on paid leave."
+        }
+      ]
+    },
+    {
+      "slug": "santa-clara-county-board-of-supervisors-district-1",
+      "name": "Santa Clara County Board of Supervisors — District 1",
+      "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara",
+      "summary": "Covers South County — Morgan Hill, Gilroy, San Martin, Evergreen, and southern San Jose. Sylvia Arenas, the first Democrat to hold this seat in 25 years, faces Morgan Hill Unified School District trustee Rebecca Munson. Arenas is solidly aligned with the South Bay Labor Council; Munson is running as the moderate, fiscal-discipline alternative, with a focus on public safety, county hospital efficiency, and partnerships with cities on homelessness.",
+      "candidacies": [
+        {
+          "slug": "sylvia-arenas",
+          "name": "Sylvia Arenas",
+          "party": "no_party_preference",
+          "role_title": "Santa Clara County Supervisor (incumbent)",
+          "bio": "Elected to the Board of Supervisors in 2022 with 54.4% of the runoff vote after serving six years on the San José City Council. Arenas was the first Latina elected to the Santa Clara County Board of Supervisors and the first Democrat to win the South County District 1 seat in a quarter century. South Bay Labor Council \"Unionist of the Year.\" Focus areas include behavioral-health expansion, county hospital funding, child-care access, and tenant protections."
+        },
+        {
+          "slug": "rebecca-munson",
+          "name": "Rebecca Munson",
+          "party": "no_party_preference",
+          "role_title": "Morgan Hill Unified School District trustee",
+          "bio": "Educator and trustee of the Morgan Hill Unified School District. Running on public safety, fiscal accountability, making county-run hospitals more self-sustaining, and partnering with mayors of South County cities on homelessness and mental-health response. Pitching herself as a problem-solver and the moderate alternative to Arenas's labor-aligned record."
+        }
+      ]
+    },
+    {
+      "slug": "santa-clara-county-board-of-supervisors-district-4",
+      "name": "Santa Clara County Board of Supervisors — District 4",
+      "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara",
+      "summary": "Covers central San Jose neighborhoods including Willow Glen, Cambrian, and parts of West San Jose. Susan Ellenberg, the two-term incumbent, drew no challengers and is unopposed on the June ballot.",
+      "candidacies": [
+        {
+          "slug": "susan-ellenberg",
+          "name": "Susan Ellenberg",
+          "party": "no_party_preference",
+          "role_title": "Santa Clara County Supervisor (incumbent, unopposed)",
+          "bio": "Elected to the Board in 2018 and re-elected in 2022. Former San José Unified School District trustee. Ellenberg has chaired the Board's Children, Seniors, and Families Committee, and her policy focus has centered on behavioral-health funding, family-support services, and county fiscal management. Running unopposed for her third and final term under county term limits."
+        }
+      ]
+    },
+    {
+      "slug": "santa-clara-county-sheriff",
+      "name": "Santa Clara County Sheriff",
+      "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara",
+      "summary": "Sheriff Bob Jonsen, who took office in January 2023 after defeating Kevin Jensen in a tight 2022 race, drew no qualified challengers for the June 2026 primary. He is unopposed.",
+      "candidacies": [
+        {
+          "slug": "bob-jonsen",
+          "name": "Bob Jonsen",
+          "party": "no_party_preference",
+          "role_title": "Santa Clara County Sheriff (incumbent, unopposed)",
+          "bio": "Forty-year law-enforcement veteran. Former Los Angeles County Sheriff's deputy and former Palo Alto police chief. Took office January 2, 2023 after defeating Kevin Jensen by 7,351 votes despite a $724K opposition PAC spend backing Jensen. Inherited an office under federal monitoring tied to long-running jail conditions litigation; campaign has emphasized reform, accountability, and rebuilding the department's relationship with Latino and Vietnamese communities. Running unopposed for a second term."
+        }
+      ]
+    },
+    {
+      "slug": "santa-clara-county-assessor",
+      "name": "Santa Clara County Assessor",
+      "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara",
+      "summary": "The Assessor sets the taxable value of every parcel in the county; the office is held by Neysa Fligor, who took office after a special election following Larry Stone's 2024 retirement. She is unopposed for a full term.",
+      "candidacies": [
+        {
+          "slug": "neysa-fligor",
+          "name": "Neysa Fligor",
+          "party": "no_party_preference",
+          "role_title": "Santa Clara County Assessor (incumbent, unopposed)",
+          "bio": "Former mayor of Los Altos and tech-industry attorney. Won the 2024 special election to succeed long-time Assessor Larry Stone. The Assessor's role is technical and administrative — setting taxable value of property under Prop 13 rules — and Fligor has continued the office's data-modernization push. Unopposed for a full four-year term."
+        }
+      ]
+    },
+    {
+      "slug": "san-jose-city-council-district-1",
+      "name": "San Jose City Council — District 1",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:1",
+      "summary": "Covers Almaden Valley and parts of West San Jose. Rosemary Kamei, completing her first term, drew no challengers and is unopposed for re-election. The seat will not appear on the runoff ballot in November.",
+      "candidacies": [
+        {
+          "slug": "rosemary-kamei",
+          "name": "Rosemary Kamei",
+          "party": "no_party_preference",
+          "role_title": "San Jose Councilmember (incumbent, unopposed)",
+          "bio": "Elected to the District 1 seat in 2022. Former Santa Clara Valley Water District board director (1996–2022) — the longest-serving woman in that body's history. Has focused on water and infrastructure, public safety staffing, and homelessness response in the Almaden corridor. Running unopposed; raised $13,847 as of early 2026."
+        }
+      ]
+    },
+    {
+      "slug": "san-jose-city-council-district-3",
+      "name": "San Jose City Council — District 3",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:3",
+      "summary": "Covers downtown San Jose, Japantown, and central neighborhoods. Anthony Tordillos won a June 2025 special election with 64.3% of the vote to fill the seat after former Councilmember Omar Torres resigned amid criminal charges. He drew no qualified challengers for the June 2026 primary and is unopposed.",
+      "candidacies": [
+        {
+          "slug": "anthony-tordillos",
+          "name": "Anthony Tordillos",
+          "party": "no_party_preference",
+          "role_title": "San Jose Councilmember (incumbent, unopposed)",
+          "bio": "Software engineer at Google and former chair of the San Jose Planning Commission. Won the June 2025 special election runoff over Latina Coalition of Silicon Valley executive director Gabby Chavez-Lopez, becoming the first Filipino American and the third LGBTQ+ member of the San Jose City Council. Aligned with Mayor Matt Mahan's downtown-revitalization and housing-streamlining agenda. Raised $34,644 as of early 2026; unopposed."
+        }
+      ]
+    },
+    {
+      "slug": "san-jose-city-council-district-5",
+      "name": "San Jose City Council — District 5",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:5",
+      "summary": "Covers East San Jose, centered on the Alum Rock neighborhood — one of the city's most diverse districts (about 40% Latino, 38% Asian voters). Incumbent Peter Ortiz faces a four-way primary that includes a rematch with former councilmember Nora Campos. The runoff is expected in November.",
+      "candidacies": [
+        {
+          "slug": "peter-ortiz",
+          "name": "Peter Ortiz",
+          "party": "no_party_preference",
+          "role_title": "San Jose Councilmember (incumbent)",
+          "bio": "Elected to the District 5 seat in the 2022 runoff with 54.8% over Nora Campos. Former Santa Clara County Board of Education trustee and youth-services nonprofit leader. Aligned with the South Bay Labor Council and the council's labor-backed faction. Has focused on tenant protections, mental-health response funding, and East Side infrastructure. Leading fundraiser in the race at $98,761."
+        },
+        {
+          "slug": "nora-campos",
+          "name": "Nora Campos",
+          "party": "no_party_preference",
+          "role_title": "former San Jose Councilmember and former State Assemblymember",
+          "bio": "Held the District 5 seat 2001–2010 and served in the State Assembly 2010–2016. Lost the 2022 District 5 runoff to Ortiz with about 45%. Long-time East Side political figure with deep ties to the area's Latino community. Seeking a return to the council on a public-safety and small-business platform. Raised $17,550 as of early 2026."
+        },
+        {
+          "slug": "karen-martínez",
+          "name": "Karen Martínez",
+          "party": "no_party_preference",
+          "role_title": "San Jose-Evergreen Community College District trustee",
+          "bio": "Trustee for Area 2 of the San Jose-Evergreen Community College District, which covers East San Jose. Local education leader running on workforce training, housing affordability, and East Side school-to-career pipelines. Raised $13,779 as of early 2026."
+        },
+        {
+          "slug": "vy-dang",
+          "name": "Vy Dang",
+          "party": "no_party_preference",
+          "role_title": "broadcast journalist",
+          "bio": "Long-time news anchor for Vietoday TV, a San Jose–based Vietnamese-language network. Has covered immigrant-community issues for more than a decade. Running on small-business support, public-safety staffing, and immigrant outreach. Raised $4,500 as of early 2026 — the lowest fundraising total in the race."
+        }
+      ]
+    },
+    {
+      "slug": "san-jose-city-council-district-7",
+      "name": "San Jose City Council — District 7",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:7",
+      "summary": "Covers East Side San Jose neighborhoods around Tully Road and the Story Road / King Road corridor — home to the largest concentration of Vietnamese-American voters in the city. Incumbent Bien Doan faces three challengers, three of whom (Doan, Le, and Nguyen) are prominent figures in San Jose's Vietnamese community who emigrated from Vietnam in the 1970s.",
+      "candidacies": [
+        {
+          "slug": "bien-doan",
+          "name": "Bien Doan",
+          "party": "no_party_preference",
+          "role_title": "San Jose Councilmember (incumbent)",
+          "bio": "Elected to the District 7 seat in the 2022 runoff with 53.8%. Retired San Jose firefighter; first Vietnamese-American to hold the seat. Aligned with Mayor Mahan's coalition on housing-permit streamlining and homelessness response. Raised $23,746 as of early 2026."
+        },
+        {
+          "slug": "van-le",
+          "name": "Van Le",
+          "party": "no_party_preference",
+          "role_title": "East Side Union High School District trustee",
+          "bio": "Trustee on the East Side Union High School District board representing East San Jose. Running on schools, housing, and small-business support; has publicly clashed with Doan over council policy. Raised $65,217 as of early 2026 — the largest opposition warchest."
+        },
+        {
+          "slug": "hg-hanh-giao-nguyen",
+          "name": "H.G. (Hanh-Giao) Nguyen",
+          "party": "no_party_preference",
+          "role_title": "City Hall staffer",
+          "bio": "Long-time City Hall staffer and Vietnamese-American community organizer. Running on government accountability and constituent services. Has been openly critical of Doan; raised $6,950 as of early 2026."
+        },
+        {
+          "slug": "rafael-garcía",
+          "name": "Rafael García",
+          "party": "no_party_preference",
+          "role_title": "IBEW union member",
+          "bio": "International Brotherhood of Electrical Workers (IBEW) member running on labor priorities, prevailing wage on city projects, and infrastructure investment. Lower-profile candidate in the field."
+        }
+      ]
+    },
+    {
+      "slug": "san-jose-city-council-district-9",
+      "name": "San Jose City Council — District 9",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:9",
+      "summary": "Open seat — Vice Mayor Pam Foley terms out at the end of 2026 after eight years. Five candidates have qualified for the primary in this West San Jose / Cambrian / Willow Glen district. Foley has personally endorsed her chief of staff, Scott Hughes; first-time candidate Genny Altwer leads the field in fundraising.",
+      "candidacies": [
+        {
+          "slug": "genny-altwer",
+          "name": "Genny Altwer",
+          "party": "no_party_preference",
+          "role_title": "licensed marriage and family therapist",
+          "bio": "Former hostage negotiator and current licensed marriage and family therapist. First-time candidate running on mental-health response, public safety, and homelessness intervention drawn from her clinical background. Leading the field in fundraising at $71,719 as of early 2026."
+        },
+        {
+          "slug": "scott-hughes",
+          "name": "Scott Hughes",
+          "party": "no_party_preference",
+          "role_title": "chief of staff to Vice Mayor Pam Foley",
+          "bio": "Chief of staff to outgoing Vice Mayor Pam Foley, who has personally endorsed him. Running on continuity with Foley's record on housing, public safety, and downtown-revitalization. Raised $41,539 as of early 2026."
+        },
+        {
+          "slug": "mike-hennessy",
+          "name": "Mike Hennessy",
+          "party": "no_party_preference",
+          "role_title": "entrepreneur and TV host",
+          "bio": "Serial entrepreneur, civic organizer, and host of a local TV show. Running on small-business support, public safety, and government efficiency. Raised $23,675 as of early 2026."
+        },
+        {
+          "slug": "gordon-chester",
+          "name": "Gordon Chester",
+          "party": "no_party_preference",
+          "role_title": "long-time city employee",
+          "bio": "Long-time City of San Jose employee. Running on operational expertise inside city government and an emphasis on public-works delivery. Raised $2,835 as of early 2026 — the lowest fundraising total in the race."
+        },
+        {
+          "slug": "rick-ator",
+          "name": "Rick Ator",
+          "party": "no_party_preference",
+          "role_title": "tech worker and entrepreneur",
+          "bio": "Tech-industry professional and small-business entrepreneur. Running on a pro-innovation, fiscal-discipline platform and constituent service."
+        }
+      ]
+    }
+  ],
+  "ballot_measures": [
+    {
+      "slug": "san-francisco-proposition-a-earthquake-safety-and-emergency-response-bond-535m",
+      "identifier": "Prop A",
+      "title": "Earthquake Safety and Emergency Response Bond ($535M)",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco",
+      "summary": "A $535 million general-obligation bond authorizing seismic and emergency-response infrastructure, repaid via existing property taxes (approximately $933M total over ~25 years; the city's policy is to issue new bonds only as old ones are retired or assessed values rise, so rates do not exceed the charter limit). Allocations: up to $200M to replace the 110-year-old Potrero Bus Yard, $130M for the Emergency Firefighting Water System (including unfunded west-side expansion left over from the 2020 bond), $100M for fire-station seismic upgrades or replacements, $72M for police-station upgrades, and $33M for other public-safety facilities. Placed on the ballot by the Board of Supervisors and advanced from a planned 2028 cycle to make room for a likely Muni parcel tax in November. SF voters previously approved ESER bonds in 2010 ($412M), 2014 ($400M), and 2020 ($628.5M). Citizens' Oversight Committee audits spending annually. USGS estimates a 72% chance of a 6.7+ earthquake in the Bay Area within 30 years.",
+      "endorsements": [
+        {
+          "endorser_slug": "growsf",
+          "position": "yes",
+          "source_url": "https://growsf.org/voter-guide/san-francisco-voter-guide-june-2026-election/measures/prop-a/"
+        },
+        {
+          "endorser_slug": "spur",
+          "position": "yes",
+          "source_url": "https://www.spur.org/voter-guide/2026-06/sf-prop-a-earthquake-bond"
+        },
+        {
+          "endorser_slug": "sf-dccc",
+          "position": "yes",
+          "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+        },
+        {
+          "endorser_slug": "ed-lee-democratic-club",
+          "position": "yes",
+          "source_url": "https://www.edleedems.org/june2026/"
+        },
+        {
+          "endorser_slug": "connectedsf",
+          "position": "no",
+          "source_url": "https://www.connectedsf.com/prop-a-earthquake-safety-emergency-response-eser-general-obligation-bond"
+        }
+      ]
+    },
+    {
+      "slug": "san-francisco-proposition-b-lifetime-term-limits-for-mayor-and-supervisors",
+      "identifier": "Prop B",
+      "title": "Lifetime Term Limits for Mayor and Supervisors",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco",
+      "summary": "Charter amendment that converts the current two-consecutive-term limit (which allows return to office after a four-year break) into a two-lifetime-term cap. Terms remain four years. Since SF's term limits were adopted in 1990, exactly one person — former Supervisor Aaron Peskin — has served nonconsecutive terms. No fiscal impact. Introduced by Supervisor Bilal Mahmood, with co-sponsors Melgar, Dorsey, Sauter, Sherrill, and Wong; backed by SF Young Democrats and passed 7–4 by the Board of Supervisors to qualify it for the ballot.",
+      "endorsements": [
+        {
+          "endorser_slug": "growsf",
+          "position": "yes",
+          "source_url": "https://growsf.org/voter-guide/san-francisco-voter-guide-june-2026-election/measures/prop-b/"
+        },
+        {
+          "endorser_slug": "sf-dccc",
+          "position": "yes",
+          "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+        },
+        {
+          "endorser_slug": "connectedsf",
+          "position": "yes",
+          "source_url": "https://www.connectedsf.com/prop-b-lifetime-term-limits"
+        },
+        {
+          "endorser_slug": "ed-lee-democratic-club",
+          "position": "yes",
+          "source_url": "https://www.edleedems.org/june2026/"
+        },
+        {
+          "endorser_slug": "spur",
+          "position": "no",
+          "source_url": "https://www.spur.org/voter-guide/2026-06/sf-prop-b-lifetime-term-limits"
+        }
+      ]
+    },
+    {
+      "slug": "san-francisco-proposition-c-decreases-to-business-taxes",
+      "identifier": "Prop C",
+      "title": "Decreases to Business Taxes",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco",
+      "summary": "Citizen-initiative measure that accelerates the Top Executive Pay Tax rate increase from 2028 to 2027 and raises the Gross Receipts Tax small-business exemption threshold from $5M to $7.5M in SF gross receipts (CPI-indexed). Approximately 800 small businesses would benefit from the higher exemption. The Controller estimates a $30M–$40M annual revenue reduction at a time when SF faces a $169M FY 2026–27 deficit. Placed on the ballot via voter signature petition by the SF Chamber of Commerce and AdvanceSF as a counterweight to Prop D. If both Prop C and Prop D pass, the measure with more votes wins; Prop D contains a clause that voids Prop C entirely if Prop D wins.",
+      "endorsements": [
+        {
+          "endorser_slug": "growsf",
+          "position": "yes",
+          "source_url": "https://growsf.org/voter-guide/san-francisco-voter-guide-june-2026-election/measures/prop-c/"
+        },
+        {
+          "endorser_slug": "ed-lee-democratic-club",
+          "position": "yes",
+          "source_url": "https://www.edleedems.org/june2026/"
+        },
+        {
+          "endorser_slug": "spur",
+          "position": "no",
+          "source_url": "https://www.spur.org/voter-guide/2026-06/sf-prop-c-small-business-tax-cuts"
+        },
+        {
+          "endorser_slug": "sf-dccc",
+          "position": "no",
+          "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+        },
+        {
+          "endorser_slug": "connectedsf",
+          "position": "no",
+          "source_url": "https://www.connectedsf.com/prop-c-decreases-to-business-taxes"
+        }
+      ]
+    },
+    {
+      "slug": "san-francisco-proposition-d-business-tax-increase-based-on-ceo-to-worker-pay-ratio",
+      "identifier": "Prop D",
+      "title": "Business Tax Increase Based on CEO-to-Worker Pay Ratio",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco",
+      "summary": "Citizen-initiative measure that increases SF's Top Executive Pay Tax rates by approximately 800–900% starting in 2027 and changes the underlying pay ratio calculation from SF-based employees to all employees worldwide, dramatically lowering the median compensation used in the ratio and pushing more companies into higher tax tiers. Applies to companies with $1B+ in SF gross receipts and 1,000+ global employees. The Controller projects $250M–$300M in additional General Fund revenue annually. Restricts the Board of Supervisors from reducing the tax without future voter approval. Placed on the ballot through a citizen signature petition by SEIU 2015, SEIU 1021, and IFPTE Local 21, framed as a response to federal funding cuts under the One Big Beautiful Bill Act. Independent analyses by SPUR and GrowSF find the tax structure hits retailers (Walgreens ~410:1 ratio, Safeway ~506:1, Starbucks ~6,666:1) far harder than tech firms (Google ~32:1, Meta ~65:1) due to median-employee-pay differences. Conflicts-with-Prop-C clause voids Prop C if both pass and Prop D receives more votes.",
+      "endorsements": [
+        {
+          "endorser_slug": "growsf",
+          "position": "no",
+          "source_url": "https://growsf.org/voter-guide/san-francisco-voter-guide-june-2026-election/measures/prop-d/"
+        },
+        {
+          "endorser_slug": "spur",
+          "position": "no",
+          "source_url": "https://www.spur.org/voter-guide/2026-06/sf-prop-d-business-tax-increase"
+        },
+        {
+          "endorser_slug": "sf-dccc",
+          "position": "no",
+          "source_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election"
+        },
+        {
+          "endorser_slug": "connectedsf",
+          "position": "no",
+          "source_url": "https://www.connectedsf.com/ceo-tax"
+        },
+        {
+          "endorser_slug": "ed-lee-democratic-club",
+          "position": "no",
+          "source_url": "https://www.edleedems.org/june2026/"
+        }
+      ]
+    },
+    {
+      "slug": "san-mateo-county-measure-a-ravenswood-city-school-district-bonds-70m",
+      "identifier": "Measure A",
+      "title": "Ravenswood City School District Bonds ($70M)",
+      "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo",
+      "summary": "Authorizes Ravenswood City School District to issue $70 million in general-obligation bonds to fund construction of new classrooms — primarily at Costaño School of the Arts — and broader facility upgrades (HVAC, plumbing, parking, landscaping, energy efficiency, technology). The proximate driver is the planned closure of The Primary School in East Palo Alto (a tuition-free private school previously funded by the Chan Zuckerberg Initiative), which is expected to push roughly 400 displaced students — many in East Palo Alto and Belle Haven — back into Ravenswood schools, producing an estimated 20% enrollment surge. Tax impact: an average of $27.50 per $100,000 of assessed valuation, in effect through June 30, 2053. Vote threshold: 55%. Bond use is overseen by a citizens' oversight committee plus annual audits. Ravenswood's prior bond, Measure I (2022, $110M), passed with 72%."
+    },
+    {
+      "slug": "san-mateo-county-measure-b-brisbane-school-district-parcel-tax-renewal",
+      "identifier": "Measure B",
+      "title": "Brisbane School District Parcel Tax Renewal",
+      "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo",
+      "summary": "Renews the Brisbane School District's existing $166-per-parcel annual parcel tax for eight years, beginning July 1, 2026, replacing the 2012 measure that expires this June. Estimated to raise approximately $535,000 per year. The tax funds general operating support — teachers, programs, and classroom resources for a district of roughly 500 students. Vote threshold: two-thirds. Senior (and certain disability) exemptions are available, consistent with the prior measure."
+    },
+    {
+      "slug": "san-mateo-county-measure-c-redwood-city-elementary-school-district-parcel-tax",
+      "identifier": "Measure C",
+      "title": "Redwood City Elementary School District Parcel Tax",
+      "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo",
+      "summary": "Imposes a new eight-year parcel tax in the Redwood City School District at 17.5 cents per square foot of building area annually, plus $25 per year on otherwise-unbuilt parcels. Estimated to raise about $12.2 million per year. Funds are dedicated to teacher and staff recruitment and retention, plus expanded STEM, reading, and writing programs. Vote threshold: two-thirds. The measure was placed on the ballot by the Board of Trustees in response to ongoing budget pressure and competitive teacher-pay challenges in the district."
+    },
+    {
+      "slug": "san-jose-measure-a-hotel-tax-increase",
+      "identifier": "Measure A",
+      "title": "Hotel Tax Increase",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_jose",
+      "summary": "Amends the San Jose Municipal Code to increase the City's General Fund portion of the Transient Occupancy Tax (the \"hotel tax\") from 4% to 6%, raising the all-in tax on hotel and short-term-rental stays in the city from 10% to 12%. Estimated to generate roughly $10 million per year in new general-fund revenue, dedicated by the council's resolution to police and fire emergency response, homeless-encampment cleanup, trash and graffiti removal, and parks/trails maintenance. Applies to more than 80 hotel properties and over 2,100 active Airbnb and Vrbo listings. Placed on the ballot 8–3 by the San Jose City Council on February 11, 2026, after a budget memo from Mayor Matt Mahan flagged a structural deficit. Because the council formally placed the measure as a general tax, it requires a simple majority (50%+1) to pass.",
+      "endorsements": [
+        {
+          "endorser_slug": "spur",
+          "position": "yes",
+          "source_url": "https://www.spur.org/voter-guide/2026-06/sj-measure-a-hotel-tax-increase"
+        }
+      ]
+    },
+    {
+      "slug": "palo-alto-unified-school-district-measure-b",
+      "identifier": "Measure B",
+      "title": "Palo Alto Unified School District — Measure B",
+      "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara",
+      "summary": "Renews the Palo Alto Unified School District's expiring parcel tax at a reduced flat rate of $800 per parcel for four years, beginning July 1, 2026. The PAUSD board voted to lower the rate by roughly 15% from current levels because of strong recent property-tax growth, projecting about $14.5 million per year in revenue to support teacher salaries, class-size maintenance, and academic programs. Includes optional exemptions for homeowners aged 65 and older and for low-income homeowners with disabilities (SSI/SSDI). Placed on the ballot by the PAUSD Board of Education; requires a two-thirds (66.67%) supermajority to pass."
+    },
+    {
+      "slug": "franklin-mckinley-school-district-bond-measure-letter-tbd-possibly-j",
+      "identifier": "Measure",
+      "title": "Franklin-McKinley School District Bond — Measure (letter TBD; possibly J)",
+      "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara",
+      "summary": "Authorizes the Franklin-McKinley School District (East San Jose) to issue approximately $142 million in general-obligation bonds to repair and modernize school facilities, including classroom upgrades, accessibility improvements, infrastructure repairs, and technology. Repaid through a property-tax assessment on parcels within the district's boundaries. Placed on the ballot by the Franklin-McKinley Board of Trustees; requires 55% to pass under California's Proposition 39 threshold for school bonds. Comes after the district's late-2024 vote to close three elementary schools amid declining enrollment."
+    },
+    {
+      "slug": "santa-clara-valley-open-space-authority-measure-d",
+      "identifier": "Measure D",
+      "title": "Santa Clara Valley Open Space Authority — Measure D",
+      "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara",
+      "summary": "A voter-initiated parcel tax — formally the \"Santa Clara Valley Wildfire Protection, Clean Water, and Open Space Act\" — that would levy a uniform special tax of two cents ($0.02) per square foot of building area annually within the Santa Clara Valley Open Space Authority's boundaries (San Jose, Milpitas, Campbell, Santa Clara, Morgan Hill, and unincorporated areas). The average single-family residence would pay about $32 per year; per-parcel cap is $7,500, indexed to CPI. Estimated to generate about $17 million per year for wildfire-risk reduction, watershed and creek protection, and open-space acquisition and management. Includes exemptions for older adults and low-income property owners. Qualified for the ballot via citizen initiative with 43,770 signatures (above the 37,206 required). Requires a simple majority to pass.",
+      "endorsements": [
+        {
+          "endorser_slug": "spur",
+          "position": "yes",
+          "source_url": "https://www.spur.org/voter-guide/2026-06/sj-measure-d-open-space-tax"
+        }
+      ]
+    }
+  ]
+}

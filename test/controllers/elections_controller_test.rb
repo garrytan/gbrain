@@ -155,10 +155,16 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to candidate_path("daniel-lurie")
   end
 
-  test "old measures URL redirects to ballots" do
+  test "old measures URL redirects to /elections/all (unified all-races-and-measures page)" do
     get "/elections/measures"
     assert_response :moved_permanently
-    assert_redirected_to ballots_path
+    assert_redirected_to elections_all_races_path
+  end
+
+  test "ballots_path redirects to /elections/all (legacy bookmark survival)" do
+    get ballots_path
+    assert_response :moved_permanently
+    assert_redirected_to elections_all_races_path
   end
 
   # ── All Races ──

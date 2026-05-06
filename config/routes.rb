@@ -73,13 +73,16 @@ Rails.application.routes.draw do
   # Candidates (person profiles)
   get "/candidates/:slug", to: "candidates#show", as: :candidate
 
-  # Ballot measures
-  get "/ballots", to: "ballots#index", as: :ballots
+  # Ballot measures: standalone page retired in favor of the unified
+  # /elections/all "All Races and Ballot Measures" page. Keep the named
+  # route alive (some links/tests may still reference ballots_path) but
+  # redirect to the unified page so old bookmarks land somewhere useful.
+  get "/ballots", to: redirect("/elections/all", status: 301), as: :ballots
 
   # Redirects from old election URLs
   get "/elections/races", to: redirect("/offices", status: 301)
   get "/elections/candidates/:slug", to: redirect("/candidates/%{slug}", status: 301)
-  get "/elections/measures", to: redirect("/ballots", status: 301)
+  get "/elections/measures", to: redirect("/elections/all", status: 301)
 
   # Event RSVP (token-based, no login required)
   get "rsvp/:token", to: "event_rsvps#show", as: :event_rsvp

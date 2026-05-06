@@ -24,10 +24,11 @@ class GarrysGuideHostGateTest < ActionDispatch::IntegrationTest
     assert_no_match "Submit Idea", response.body
   end
 
-  test "ballots on GG host renders normally" do
+  test "ballots on GG host redirects to /elections/all (consolidated all-races-and-measures page)" do
     host! GG_HOST
     get "/ballots"
-    assert_response :success
+    assert_response :moved_permanently
+    assert_redirected_to "http://#{GG_HOST}/elections/all"
   end
 
   test "offices on GG host renders normally" do
