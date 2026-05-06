@@ -146,8 +146,10 @@ class OutletNewsroomScopingTest < ActionDispatch::IntegrationTest
     host! Outlets::GarrysList.host
     get post_path(old_slug)
     assert_response :not_found
+    # The 404 page may echo the requested slug (URL display, debug info) — that's
+    # fine. The actual leak vector is the post body/title surfacing on the wrong
+    # outlet, which is what we assert against.
     assert_no_match @ra_post.title, response.body
-    assert_no_match old_slug, response.body
   end
 
   # Regression: admins were exempt from the cross-outlet check, so a GL

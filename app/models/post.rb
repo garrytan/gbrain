@@ -267,9 +267,27 @@ class Post < ApplicationRecord
     where(id: PagePosition.where(page: "homepage", positionable_type: "Post").select(:positionable_id))
   }
   scope :most_viewed_7d, -> { order(view_count_7d: :desc) }
+  # Match the bundle's root tweet to an XPost via either:
+  #   (a) `content_sources.metadata->>'tweet_id' = x_posts.tweet_id`, or
+  #   (b) the `x_posts.content_source_id` FK (the historical link).
+  # Production has duplicate `content_sources` rows for the same tweet (bundle
+  # uses one, XPost FK points at the other) — match (b) misses those, match
+  # (a) catches them. Older content lacks `metadata.tweet_id` and only has
+  # the FK — match (a) misses those, match (b) catches them. OR is robust
+  # to whichever link is present and only fails when both are missing.
   scope :from_x_account, ->(x_account_id) {
-    joins(content_bundle: { root_content_source: :x_post })
-      .where(x_posts: { x_account_id: x_account_id })
+    joins(content_bundle: :root_content_source)
+      .where(content_sources: { source_type: "tweet" })
+      .where(<<~SQL.squish, x_account_id)
+        EXISTS (
+          SELECT 1 FROM x_posts xp
+          WHERE xp.x_account_id = ?
+            AND (
+              xp.tweet_id = content_sources.metadata->>'tweet_id'
+              OR xp.content_source_id = content_sources.id
+            )
+        )
+      SQL
   }
   scope :except_ids, ->(ids) { ids.present? ? where.not(id: ids) : all }
   scope :with_featured_image, -> {

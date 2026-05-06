@@ -357,7 +357,8 @@ class Newsrooms::Sources::XControllerTest < ActionDispatch::IntegrationTest
     source = ContentSource.create!(
       source_url: "https://x.com/#{x_account.username}/status/#{tweet_id}",
       source_type: :tweet,
-      raw_content: "tweet content for #{title}"
+      raw_content: "tweet content for #{title}",
+      metadata: { "tweet_id" => tweet_id }
     )
     XPost.create!(
       tweet_id: tweet_id,

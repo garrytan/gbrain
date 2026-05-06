@@ -100,7 +100,8 @@ class NewsroomXAccountTest < ActiveSupport::TestCase
     source = ContentSource.create!(
       source_url: "https://x.com/#{x_account.username}/status/#{tweet_id}",
       source_type: :tweet,
-      raw_content: "tweet content"
+      raw_content: "tweet content",
+      metadata: { "tweet_id" => tweet_id }
     )
     XPost.create!(
       tweet_id: tweet_id,

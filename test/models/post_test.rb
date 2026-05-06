@@ -1711,9 +1711,11 @@ class PostTest < ActiveSupport::TestCase
   test "from_x_account scope filters posts by source X account" do
     x_account = x_accounts(:garrytan)
     source = content_sources(:garry_tweet)
-    # Ensure XPost links the content source to the X account
+    # XPost.tweet_id must match content_source.metadata.tweet_id — they describe
+    # the same tweet. The scope matches via tweet_id (not the brittle XPost
+    # content_source_id FK, which gets out of sync with duplicate sources).
     x_post = XPost.create!(
-      tweet_id: "scope_test_#{SecureRandom.hex(4)}",
+      tweet_id: source.metadata["tweet_id"],
       x_account: x_account,
       content_source: source,
       text: "test tweet",
@@ -1743,15 +1745,17 @@ class PostTest < ActiveSupport::TestCase
       can_become_root_content_source: true
     )
 
+    tweet_id = "scope_contrib_#{SecureRandom.hex(4)}"
     source = ContentSource.create!(
-      source_url: "https://x.com/contrib_scope/status/scope_#{SecureRandom.hex(4)}",
+      source_url: "https://x.com/contrib_scope/status/#{tweet_id}",
       source_type: :tweet,
       raw_content: "Contributor tweet content",
-      title: "Contributor tweet"
+      title: "Contributor tweet",
+      metadata: { "tweet_id" => tweet_id }
     )
 
     x_post = XPost.create!(
-      tweet_id: "scope_contrib_#{SecureRandom.hex(4)}",
+      tweet_id: tweet_id,
       x_account: contributor,
       content_source: source,
       text: "contributor test tweet",
@@ -1777,6 +1781,63 @@ class PostTest < ActiveSupport::TestCase
 
     results = Post.from_x_account(contributor.id)
     assert_includes results, post, "from_x_account should find posts from contributor accounts"
+  end
+
+  # Production regression (RA newsroom, 2026-05): duplicate content_sources
+  # for the same tweet_id. The bundle uses one row as its root_content_source,
+  # but the XPost's content_source_id FK points at the OTHER duplicate. The
+  # old scope joined `x_posts.content_source_id = content_sources.id`, so the
+  # join found nothing and the post wasn't counted. Match through tweet_id
+  # in metadata instead — a tweet_id is canonical, the FK is brittle.
+  test "from_x_account finds post even when XPost.content_source_id points at a duplicate content_source" do
+    # X usernames cap at 15 chars, so keep this short (suffix is 4 hex = 8 chars).
+    x_account = XAccount.create!(
+      username: "dup#{SecureRandom.hex(4)}",
+      user_id: "dup_user_#{SecureRandom.hex(4)}",
+      active: true
+    )
+    tweet_id = "dup_tweet_#{SecureRandom.hex(8)}"
+
+    # Two ContentSource rows for the same tweet — distinct source_urls (one
+    # canonical, one with a tracking suffix) but identical metadata.tweet_id.
+    # Mirrors prod, where ingestion produces duplicate rows for one tweet.
+    bundle_source = ContentSource.create!(
+      source_url: "https://x.com/#{x_account.username}/status/#{tweet_id}",
+      source_type: :tweet,
+      raw_content: "tweet text",
+      metadata: { "tweet_id" => tweet_id, "author_id" => x_account.user_id }
+    )
+
+    # `ContentSource.canonicalize_url` strips `ref`, `utm_*`, etc. — so use
+    # `lang=en` (not stripped) to keep the two URLs distinct after canonicalization.
+    other_source = ContentSource.create!(
+      source_url: "https://x.com/#{x_account.username}/status/#{tweet_id}?lang=en",
+      source_type: :tweet,
+      raw_content: "tweet text (duplicate row)",
+      metadata: { "tweet_id" => tweet_id, "author_id" => x_account.user_id }
+    )
+
+    XPost.create!(
+      tweet_id: tweet_id,
+      x_account: x_account,
+      content_source: other_source,
+      text: "tweet text",
+      author_username: x_account.username,
+      tweeted_at: 1.day.ago,
+      processing_step: :complete
+    )
+
+    bundle = ContentBundle.create!(root_content_source: bundle_source, bundle_type: :single, completeness_status: :bundle_complete, post_worthy: true)
+    post = Post.create!(
+      title: "Duplicate-source regression",
+      author: @author,
+      status: "draft",
+      visibility: "public",
+      content_bundle: bundle
+    )
+
+    assert_includes Post.from_x_account(x_account.id), post,
+      "from_x_account must match the tweet via metadata.tweet_id, not the brittle XPost.content_source_id FK"
   end
 
   # ─────────────────────────────────────────────────────────
