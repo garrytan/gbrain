@@ -52,8 +52,18 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   def handle_params(params, _uri, socket) do
     socket = assign(socket, :filter, params["q"] || "")
 
-    case params["path"] do
-      path when is_binary(path) and path != "" ->
+    # Path can come either as URL segments (`/notes/people/garry.md`)
+    # via the `*path` route param, or as a `?path=` query param for
+    # backward compat with shared old-style links.
+    path =
+      case params["path"] do
+        segs when is_list(segs) and segs != [] -> Enum.join(segs, "/")
+        s when is_binary(s) and s != "" -> s
+        _ -> nil
+      end
+
+    case path do
+      path when is_binary(path) ->
         {:noreply, load_note(socket, path)}
 
       _ ->
@@ -75,14 +85,12 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   @impl true
   def handle_event("filter", %{"q" => q}, socket) do
     %{brain: brain, selected: selected} = socket.assigns
+    selected_path = selected && selected.path
 
     {:noreply,
      socket
      |> assign(:filter, q)
-     |> push_patch(
-       to: ~p"/workspace/brains/#{brain.id}/notes?#{filter_params(q, selected)}",
-       replace: true
-     )}
+     |> push_patch(to: note_path(brain, selected_path, q), replace: true)}
   end
 
   defp load_notes(socket) do
@@ -205,9 +213,36 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
     String.contains?(String.downcase(path), String.downcase(q))
   end
 
-  defp filter_params(q, selected) do
-    [{"q", q}, {"path", selected && selected.path}]
-    |> Enum.reject(fn {_k, v} -> v in [nil, ""] end)
+  # Build the canonical URL for a note view. `path` lives in URL
+  # segments so links look like `/workspace/brains/5/notes/people/x.md`
+  # instead of `…/notes?path=people%2Fx.md`. Filter is a query param
+  # since it doesn't change the resource being viewed.
+  @doc false
+  def note_path(brain, path, filter \\ "") do
+    base =
+      case path do
+        nil -> ~p"/workspace/brains/#{brain.id}/notes"
+        "" -> ~p"/workspace/brains/#{brain.id}/notes"
+        p when is_binary(p) -> path_with_segments(brain, p)
+      end
+
+    case filter do
+      "" -> base
+      nil -> base
+      q -> base <> "?" <> URI.encode_query(q: q)
+    end
+  end
+
+  # Encode each path segment so any disallowed-but-present character
+  # round-trips correctly. URI.encode leaves safe chars (alphanum,
+  # `-`, `.`, `_`) alone.
+  defp path_with_segments(brain, path) do
+    encoded =
+      path
+      |> String.split("/")
+      |> Enum.map_join("/", &URI.encode/1)
+
+    "/workspace/brains/#{brain.id}/notes/" <> encoded
   end
 
   # ── Render ──────────────────────────────────────────────────────
@@ -442,7 +477,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
 
     ~H"""
     <.link
-      patch={~p"/workspace/brains/#{@brain.id}/notes?#{filter_params(@filter, %{path: @node.path})}"}
+      patch={note_path(@brain, @node.path, @filter)}
       aria-current={@selected && "page"}
       class={[
         "flex items-center gap-1.5 px-2 py-1 rounded text-sm truncate transition-colors",

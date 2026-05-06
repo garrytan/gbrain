@@ -303,7 +303,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
       assert html =~ "latest.md"
     end
 
-    test "navigates to a specific note via ?path= query param", %{conn: conn} do
+    test "navigates to a specific note via path segments in the URL", %{conn: conn} do
       %{user: user, brain: brain} = running_brain!()
 
       StubClient.put_list(brain.id, ["welcome.md", "people/garry-tan.md"])
@@ -312,12 +312,43 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
       {:ok, _view, html} =
         live(
           session_as(conn, user),
-          ~p"/workspace/brains/#{brain.id}/notes?path=people/garry-tan.md"
+          "/workspace/brains/#{brain.id}/notes/people/garry-tan.md"
         )
 
       assert html =~ "Garry Tan"
       assert html =~ "Notes about Garry"
       assert html =~ "people/garry-tan.md"
+    end
+
+    test "still accepts ?path= query param for legacy/shared links", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, ["welcome.md", "people/garry-tan.md"])
+      StubClient.put_read(brain.id, "people/garry-tan.md", "# Garry Tan\n\nbody.")
+
+      {:ok, _view, html} =
+        live(
+          session_as(conn, user),
+          ~p"/workspace/brains/#{brain.id}/notes?path=people/garry-tan.md"
+        )
+
+      assert html =~ "Garry Tan"
+    end
+
+    test "tree links generate clean URL-segment paths (no ?path=)", %{conn: conn} do
+      %{user: user, brain: brain} = running_brain!()
+
+      StubClient.put_list(brain.id, ["welcome.md", "people/garry-tan.md"])
+      StubClient.put_read(brain.id, "welcome.md", "welcome")
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+
+      # The tree's file links must use the new shape
+      # `/workspace/brains/N/notes/people/garry-tan.md` rather than
+      # `/notes?path=people/garry-tan.md`. Pin both halves.
+      assert html =~ "/workspace/brains/#{brain.id}/notes/people/garry-tan.md"
+      refute html =~ "?path=people"
     end
 
     test "selected file gets aria-current='page' for screen-reader nav", %{conn: conn} do
