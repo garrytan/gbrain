@@ -91,18 +91,37 @@ Rails.application.routes.draw do
   # Public pages — Outlet:: namespace, scoped to Current.outlet's newsroom
   root "outlet/pages#home"
   post "join", to: "outlet/pages#capture_email", as: :capture_email
-  get "join", to: "outlet/pages#join"
-  get "about-us", to: "outlet/pages#about_us", as: :about_us
+  # GET /join is a Sitepress page in the outlet's tree (GL only). RA's
+  # tree omits it, so /join 404s on RA — the right answer (RA has no
+  # mailing-list signup story).
+  get "join", to: "outlet/static_pages#show", defaults: { resource_path: "join" }
   get "manifesto", to: redirect("/about-us", status: 301) # legacy URL
   get "team", to: redirect("/about-us", status: 301) # legacy URL
   post "invite", to: "invite_codes#create", as: :invite
   delete "invite", to: "invite_codes#destroy", as: :forget_invite
   post "article-join", to: "applications#quick_start", as: :article_join
   get "blocked", to: "outlet/pages#blocked"
-  get "terms", to: "outlet/pages#terms"
-  get "privacy", to: "outlet/pages#privacy"
-  get "accessibility", to: "outlet/pages#accessibility"
-  get "privacy/state", to: "outlet/pages#state_privacy", as: :state_privacy
+
+  # Outlet static pages — served from app/outlets/<outlet>/pages/.
+  # Named routes preserve the existing helpers (terms_path, privacy_path,
+  # etc.) so callers don't change. The catch-all `sitepress_pages` mount
+  # picks up any new file dropped into an outlet's pages tree without
+  # needing a new route entry. Each named route resolves through the
+  # SAME controller, which 404s on outlets whose pages tree omits the
+  # file (so /terms exists on GL but 404s on RA).
+  get "terms",         to: "outlet/static_pages#show", defaults: { resource_path: "terms" }
+  get "privacy",       to: "outlet/static_pages#show", defaults: { resource_path: "privacy" }
+  get "accessibility", to: "outlet/static_pages#show", defaults: { resource_path: "accessibility" }
+  get "about-us",      to: "outlet/static_pages#show", defaults: { resource_path: "about-us" }, as: :about_us
+  get "privacy/state", to: "outlet/static_pages#show", defaults: { resource_path: "privacy/state" }, as: :state_privacy
+  # Plain Rails catch-all instead of Sitepress's `sitepress_pages` macro.
+  # `sitepress_pages` mounts routes derived from a SPECIFIC site at boot
+  # (and crashes on missing directories), but our outlet-Site selection
+  # is per-request — the controller's `def site` reader resolves to
+  # `Current.outlet&.site`. A plain wildcard route just delegates to the
+  # controller and lets it pick the active outlet's Sitepress site.
+  get "pages/*resource_path", to: "outlet/static_pages#show",
+      as: :outlet_page, format: false
   # Search
   get "search", to: "outlet/search#index", as: :search
 

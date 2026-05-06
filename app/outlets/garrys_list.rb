@@ -40,6 +40,4 @@ module Outlets::GarrysList
       endpoint_path: "/article-join"
     )
   end
-
-  def legal = Outlets::Legal.new
 end

@@ -697,32 +697,127 @@ class PagesControllerTest < ActionDispatch::IntegrationTest
   end
 end
 
-# Outlet-scoped: /terms and /privacy are GL's local pages. On Root
-# Access (where legal points to ycombinator.com/legal) the routes 404
-# so search engines and direct-link visitors don't see GL's policy
-# language under the RA brand.
-class PagesControllerLegalGateTest < ActionDispatch::IntegrationTest
-  test "GET /terms on Garry's List host renders local page" do
+# Static pages are now served by Outlet::StaticPagesController, which
+# resolves through Current.outlet's Sitepress site. Each page exists
+# iff a file lives in that outlet's pages tree — so /terms serves
+# garrys_list/pages/terms.html.erb on GL but 404s on RA (whose tree
+# omits it; RA's footer links Terms/Privacy directly to
+# ycombinator.com/legal).
+class Outlet::StaticPagesControllerTest < ActionDispatch::IntegrationTest
+  GL_PAGES = %w[/terms /privacy /accessibility /about-us /privacy/state /join].freeze
+
+  GL_PAGES.each do |path|
+    test "GET #{path} on Garry's List host renders the page" do
+      host! Outlets::GarrysList.host
+      get path
+      assert_response :success
+      refute_empty response.body, "page #{path} rendered empty body"
+    end
+
+    test "GET #{path} on Root Access host 404s (GL-only page)" do
+      host! Outlets::RootAccess.host
+      get path
+      assert_response :not_found
+    end
+  end
+
+  # Per the design contract: hit a specific page on GL and confirm it
+  # served from GL's Sitepress tree (terms is the canonical example —
+  # the file lives at app/outlets/garrys_list/pages/terms.html.erb).
+  # Then hit the same path on RA and confirm it 404s because RA's
+  # tree doesn't include that file.
+  test "terms on GL serves GL's terms.html.erb" do
     host! Outlets::GarrysList.host
-    get terms_path
+    get "/terms"
+    assert_response :success
+    assert_select "h1", /Terms and Conditions/i
+  end
+
+  test "terms on RA returns 404 because RA's pages tree omits it" do
+    host! Outlets::RootAccess.host
+    get "/terms"
+    assert_response :not_found
+    refute_includes response.body, "Terms and Conditions",
+      "RA must NOT serve GL's terms content"
+  end
+
+  # The outlet_page catch-all mount under /pages also routes through
+  # the same controller. A page that exists in one outlet's tree must
+  # 404 on the other outlet. Pin this with privacy/state, which lives
+  # at app/outlets/garrys_list/pages/privacy/state.html.erb.
+  test "privacy/state catch-all on GL serves GL's nested page" do
+    host! Outlets::GarrysList.host
+    get "/pages/privacy/state"
     assert_response :success
   end
 
-  test "GET /privacy on Garry's List host renders local page" do
+  test "privacy/state catch-all on RA 404s" do
+    host! Outlets::RootAccess.host
+    get "/pages/privacy/state"
+    assert_response :not_found
+  end
+
+  # The catch-all 404 path: a path that doesn't exist in EITHER outlet's
+  # pages tree must 404 on both, not crash and not fall through to some
+  # other route. Pins resource_not_found(_e) → head :not_found.
+  test "/pages/nonexistent on GL 404s" do
     host! Outlets::GarrysList.host
-    get privacy_path
+    get "/pages/totally-not-a-real-page-12345"
+    assert_response :not_found
+  end
+
+  test "/pages/nonexistent on RA 404s" do
+    host! Outlets::RootAccess.host
+    get "/pages/totally-not-a-real-page-12345"
+    assert_response :not_found
+  end
+
+  # Title bridge: each Sitepress page's frontmatter `title:` must reach
+  # the layout's <title> tag. The controller bridges via @page_title,
+  # which the layout reads ahead of outlet.site_name. Format is
+  # "Page Title | Outlet Name" so browser tabs and social-share previews
+  # carry per-page context.
+  test "GL /terms <title> uses page frontmatter, not just outlet site_name" do
+    host! Outlets::GarrysList.host
+    get "/terms"
     assert_response :success
+    title_text = response.body[/<title>([^<]+)<\/title>/, 1]
+    assert_match(/Terms of Service/, title_text, "page title from frontmatter must reach <title>")
+    assert_match(/Garry/,           title_text, "outlet site_name must be appended")
   end
 
-  test "GET /terms on Root Access host returns 404" do
-    host! Outlets::RootAccess.host
-    get terms_path
-    assert_response :not_found
+  # The same @page_title bridge feeds og:title and twitter:title meta
+  # tags so social-share previews carry the page-level context too.
+  # Without this regression guard, the layout fix could be reverted on
+  # one tag without breaking the visible <title> assertion above.
+  test "GL /terms og:title and twitter:title also use page frontmatter" do
+    host! Outlets::GarrysList.host
+    get "/terms"
+    assert_response :success
+    og    = response.body[/<meta property="og:title" content="([^"]+)"/, 1]
+    tw    = response.body[/<meta name="twitter:title" content="([^"]+)"/, 1]
+    assert_match(/Terms of Service/, og, "og:title must include page frontmatter title")
+    assert_match(/Terms of Service/, tw, "twitter:title must include page frontmatter title")
   end
 
-  test "GET /privacy on Root Access host returns 404" do
-    host! Outlets::RootAccess.host
-    get privacy_path
-    assert_response :not_found
+  # Fallback path: page_data_title returns nil when a page has no
+  # frontmatter title, so the layout chain falls through to
+  # outlet.site_name. Unit-level test against the controller's helper
+  # avoids fighting with Sitepress's runtime resource-registration API
+  # (which differs across versions). Pins the silent-regression case
+  # where the controller could quietly return nil for every page and
+  # the layout's site_name fallback would still produce a non-empty
+  # title — masking the bug.
+  test "page_data_title returns nil when frontmatter has no title" do
+    controller = Outlet::StaticPagesController.new
+    fake_page = Struct.new(:data).new(Struct.new(:title).new(nil))
+    assert_nil controller.send(:page_data_title, fake_page),
+      "respond_to?(:title) shape with nil title must return nil so layout falls back"
+    fake_page = Struct.new(:data).new({ "subtitle" => "x" })
+    assert_nil controller.send(:page_data_title, fake_page),
+      "Hash shape without title key must return nil"
+    fake_page = Struct.new(:data).new(nil)
+    assert_nil controller.send(:page_data_title, fake_page),
+      "nil data must return nil (frontmatter missing entirely)"
   end
 end

@@ -7,7 +7,7 @@
       <%= hidden_field_tag :authenticity_token, form_authenticity_token %>
       <select name="outlet" aria-label="Switch outlet" data-controller="auto-submit" data-action="change->auto-submit#submit" class="bg-earth-dark text-[11px] font-medium border border-hills/40 rounded px-1 py-0.5 cursor-pointer text-water-light">
         <% Outlets::Hosted.all.each do |o| %>
-          <option value="<%= o.host %>" <%= site == o ? 'selected' : '' %>><%= o.site_name %></option>
+          <option value="<%= o.host %>" <%= outlet == o ? 'selected' : '' %>><%= o.site_name %></option>
         <% end %>
       </select>
     </form>

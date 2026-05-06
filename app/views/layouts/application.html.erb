@@ -1,10 +1,10 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
-    <title><%= content_for(:title) || site.site_name %></title>
+    <title><%= content_for(:title).presence || @page_title || outlet.site_name %></title>
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="application-name" content="<%= site.site_name %>">
+    <meta name="application-name" content="<%= outlet.site_name %>">
     <meta name="mobile-web-app-capable" content="yes">
     <%= csrf_meta_tags %>
     <%= csp_meta_tag %>
@@ -12,33 +12,33 @@
 
     <%# Default Open Graph tags (pages can override via content_for :head) %>
     <% unless content_for?(:head) %>
-      <meta property="og:title" content="<%= content_for(:title) || site.site_name %>">
+      <meta property="og:title" content="<%= content_for(:title).presence || @page_title || outlet.site_name %>">
       <meta property="og:type" content="website">
       <meta property="og:url" content="<%= request.original_url %>">
-      <meta property="og:site_name" content="<%= site.site_name %>">
+      <meta property="og:site_name" content="<%= outlet.site_name %>">
       <meta property="og:locale" content="en_US">
-      <meta property="og:description" content="<%= site.tagline %>">
-      <meta property="og:image" content="<%= image_url(site.og_image) %>">
+      <meta property="og:description" content="<%= outlet.tagline %>">
+      <meta property="og:image" content="<%= image_url(outlet.og_image) %>">
       <meta property="og:image:width" content="1200">
       <meta property="og:image:height" content="630">
       <meta property="og:image:type" content="image/png">
       <meta name="twitter:card" content="summary_large_image">
-      <meta property="twitter:domain" content="<%= site.host %>">
+      <meta property="twitter:domain" content="<%= outlet.host %>">
       <meta property="twitter:url" content="<%= request.original_url %>">
-      <meta name="twitter:site" content="<%= site.twitter_handle %>">
-      <meta name="twitter:title" content="<%= content_for(:title) || site.site_name %>">
-      <meta name="twitter:description" content="<%= site.tagline %>">
-      <meta name="twitter:image" content="<%= image_url(site.og_image) %>">
+      <meta name="twitter:site" content="<%= outlet.twitter_handle %>">
+      <meta name="twitter:title" content="<%= content_for(:title).presence || @page_title || outlet.site_name %>">
+      <meta name="twitter:description" content="<%= outlet.tagline %>">
+      <meta name="twitter:image" content="<%= image_url(outlet.og_image) %>">
     <% end %>
 
     <%= yield :head %>
 
-    <%= auto_discovery_link_tag(:rss, feed_posts_url(format: :rss), title: site.site_name) %>
-    <% favicon_url = site.favicon ? image_url(site.favicon) : "/icon.png" %>
+    <%= auto_discovery_link_tag(:rss, feed_posts_url(format: :rss), title: outlet.site_name) %>
+    <% favicon_url = outlet.favicon ? image_url(outlet.favicon) : "/icon.png" %>
     <link rel="icon" href="<%= favicon_url %>" type="image/png">
     <link rel="apple-touch-icon" href="<%= favicon_url %>">
-    <% if site.theme_color %>
-      <meta name="theme-color" content="<%= site.theme_color %>">
+    <% if outlet.theme_color %>
+      <meta name="theme-color" content="<%= outlet.theme_color %>">
     <% end %>
 
     <% if CdnUrlService.enabled? %>
@@ -154,22 +154,20 @@
         <% if gate_open? %>
           <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
             <div>
-              <%= image_tag site.logo_dark, alt: site.site_name, class: "h-12 w-auto mb-3", width: 1110, height: 487 %>
-              <p class="text-sm text-water-light"><%= site.tagline %></p>
+              <%= image_tag outlet.logo_dark, alt: outlet.site_name, class: "h-12 w-auto mb-3", width: 1110, height: 487 %>
+              <p class="text-sm text-water-light"><%= outlet.tagline %></p>
             </div>
             <div class="flex gap-8 text-sm">
               <%= link_to "About Us", about_us_path, class: "text-water-light hover:text-white transition-colors" %>
-              <% if site.legal %>
-                <%= link_to "Terms", site.legal.terms_url || terms_path, class: "text-water-light hover:text-white transition-colors" %>
-                <%= link_to "Privacy", site.legal.privacy_url || privacy_path, class: "text-water-light hover:text-white transition-colors" %>
-              <% end %>
+              <%= link_to "Terms", terms_path, class: "text-water-light hover:text-white transition-colors" %>
+              <%= link_to "Privacy", privacy_path, class: "text-water-light hover:text-white transition-colors" %>
               <%= link_to "Accessibility", accessibility_path, class: "text-water-light hover:text-white transition-colors" %>
               <%= link_to "Contact", "mailto:hello@garryslist.org", class: "text-water-light hover:text-white transition-colors" %>
             </div>
           </div>
           <div class="mt-8 text-sm text-water">
-            <p class="mb-2">Paid for by <%= site.site_name %>.</p>
-            <p>&copy; <%= Time.current.year %> <%= site.site_name %>. All rights reserved.</p>
+            <p class="mb-2">Paid for by <%= outlet.site_name %>.</p>
+            <p>&copy; <%= Time.current.year %> <%= outlet.site_name %>. All rights reserved.</p>
             <% if Rails.env.development? && cookies.signed[Gated::COOKIE].present? %>
               <p class="mt-4"><%= button_to "Forget Gate Code", forget_invite_path, method: :delete, class: "text-water/50 hover:text-water text-xs underline", data: { turbo_confirm: "Clear gate code cookie?" } %></p>
             <% end %>

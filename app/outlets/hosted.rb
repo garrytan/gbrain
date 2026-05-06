@@ -28,7 +28,7 @@ module Outlets::Hosted
   # The directory scan only looks at top-level *.rb — gates/ is a
   # subdirectory of strategy classes (Outlets::Gates::*) and not seen
   # by this scan, so it does NOT need to be listed here.
-  NON_OUTLET_FILES = %w[hosted page_cache comments mailing_list_cta legal].freeze
+  NON_OUTLET_FILES = %w[hosted page_cache comments mailing_list_cta].freeze
 
   def self.all
     @all ||= Dir[File.expand_path("*.rb", __dir__)].filter_map do |file|
@@ -94,12 +94,11 @@ module Outlets::Hosted
   # (AdminOnly, EmailAllowlist, SharedPassword) and docs/OUTLETS.md
   # for picking-a-gate guidance.
 
-  # Per-outlet feature config — same shape as `gate`: each method
-  # returns either a configured object (feature enabled) or nil
-  # (feature disabled). Outlets override to opt in or customize.
-  # Defaults below mean: a brand new outlet ships with comments off,
-  # no mailing-list popup, and no legal-page links until it explicitly
-  # turns each on.
+  # Per-outlet feature config — same shape as `gate`. Each method returns
+  # either a configured object (feature enabled) or nil (feature disabled).
+  # Outlets override to opt in or customize. Defaults below mean: a brand
+  # new outlet ships with comments off and no mailing-list popup until
+  # it explicitly turns each on.
 
   # Reader comments on posts. Object presence = enabled (UI rendered,
   # CommentsController accepts writes for this outlet).
@@ -109,7 +108,37 @@ module Outlets::Hosted
   # Carries all copy + the form's POST endpoint.
   def mailing_list_cta = nil
 
-  # Terms / Privacy page wiring. Always-or-never per outlet (nil = no
-  # legal links anywhere, no local /terms or /privacy route).
-  def legal = nil
+  # ── Static pages (Sitepress) ──
+  #
+  # Each outlet has its own Sitepress site rooted at the outlet's
+  # directory (`app/outlets/<outlet_key>/`). Sitepress's convention is
+  # that pages live at `<root>/pages/`, so an outlet's static pages are
+  # at `app/outlets/<outlet_key>/pages/<slug>.html.erb`. Drop a file in
+  # that directory and it's served at the matching URL on that outlet's
+  # host — no controller action, no route entry. The page is available
+  # iff the file exists in *that outlet's* tree, so /terms on GL serves
+  # GL's terms.html.erb and /terms on RA returns 404.
+  #
+  # `site_root_path` is what Sitepress uses (`<root>/pages/` is appended
+  # internally). `pages_path` is the page directory itself, useful for
+  # "does this outlet ship any pages?" checks and for pinning the
+  # ActionView lookup path so layouts/partials inside the pages tree
+  # resolve.
+  #
+  # Sites are registered globally in config/initializers/sitepress.rb;
+  # `site` looks up the registered site by root_path. Returns nil when
+  # the outlet's pages directory doesn't exist (e.g., the outlet ships
+  # zero static pages).
+
+  def site_root_path
+    Rails.root.join("app/outlets/#{outlet_key.underscore}")
+  end
+
+  def pages_path
+    site_root_path.join("pages")
+  end
+
+  def site
+    Sitepress.sites.find { |s| s.root_path == site_root_path }
+  end
 end

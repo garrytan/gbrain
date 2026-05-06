@@ -45,17 +45,10 @@ module Outlets::RootAccess
     end
   end
 
-  # RA does not host comments, a mailing-list popup, or local legal
-  # pages. Comments and the popup are off entirely. Terms + Privacy
-  # point to YC's central legal page; the local /terms and /privacy
-  # routes 404 on the RA host.
+  # RA does not host comments or a mailing-list popup. RA's pages tree
+  # (app/outlets/root_access/pages/) intentionally omits terms/privacy —
+  # the local /terms and /privacy routes 404 on the RA host. RA's footer
+  # (in its own layout) hardcodes the YC legal URLs directly.
   def comments         = nil
   def mailing_list_cta = nil
-
-  def legal
-    Outlets::Legal.new(
-      terms_url: "https://www.ycombinator.com/legal#tou",
-      privacy_url: "https://www.ycombinator.com/legal#privacy"
-    )
-  end
 end

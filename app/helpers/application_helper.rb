@@ -1,5 +1,9 @@
 module ApplicationHelper
-  def site = Current.outlet
+  # The active outlet (host-resolved). Always use `outlet.foo` — the
+  # outlet config is NOT a "site." A "site" is a Sitepress::Site, and
+  # each outlet exposes its own at `outlet.site` (rooted under
+  # app/outlets/<outlet>/pages/).
+  def outlet = Current.outlet
   def newsroom = Current.newsroom
 
 

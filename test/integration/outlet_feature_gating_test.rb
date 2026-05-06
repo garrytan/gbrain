@@ -107,7 +107,7 @@ class OutletFeatureGatingTest < ActionDispatch::IntegrationTest
   # The popup's absence is currently from omission, not gating. Pin it down
   # so a future RA homepage rewrite that pulls in the shared popup partial
   # still leaves it invisible (the partial self-guards on
-  # site.mailing_list_cta which is nil for RA).
+  # outlet.mailing_list_cta which is nil for RA).
   test "RA homepage renders no mailing-list popup" do
     host! Outlets::RootAccess.host
     get root_path

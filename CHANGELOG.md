@@ -4,6 +4,30 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.3.0] - 2026-05-05
+
+### Added
+- **Per-outlet Sitepress sites at `app/outlets/<outlet>/pages/`.** Each outlet now owns its own static-page tree; drop a `terms.html.erb` (or `.html.md`) in the directory and it serves at `/terms` on that outlet's host. Pages don't bleed across outlets — GL's `terms.html.erb` is reachable on `garryslist.org/terms` only; `root.ycombinator.com/terms` 404s because RA's tree omits the file. Implemented via `Sitepress::Site` per outlet (registered in `config/initializers/sitepress.rb` by iterating `Outlets::Hosted.all`) plus an `Outlet::StaticPagesController` that picks the active site at request time via `def site; Current.outlet&.site; end`.
+- **`Outlets::Hosted#pages_path` + `#site`.** `pages_path` returns the `Pathname` for the outlet's pages dir; `site` looks up the registered `Sitepress::Site` by that path (or returns nil if the outlet has no pages dir).
+- **Catch-all `sitepress_pages` mount under `/pages`.** New static pages (e.g., `app/outlets/garrys_list/pages/foo.html.erb`) are reachable at `/pages/foo` without touching `routes.rb`.
+
+### Changed
+- **View helper `site` renamed to `outlet`.** It was always `Current.outlet`, never an actual website — and the collision with Sitepress (where `site` means a `Sitepress::Site`) was about to bite. Mechanical sweep across 11 view files: `site.foo` → `outlet.foo`. The admin docs Sitepress views (`app/views/layouts/docs.html.erb`) keep using `site` correctly — they always meant the Sitepress site, this rename just makes that the only meaning of `site` in the codebase.
+- **GL's 6 static pages moved into the outlet tree.** `app/views/pages/{terms,privacy,accessibility,about_us,state_privacy,join}.html.erb` → `app/outlets/garrys_list/pages/...` with YAML front matter (just `title:` for now). `state_privacy.html.erb` lands at the nested `pages/privacy/state.html.erb` to mirror the URL `/privacy/state`. The `about-us` page filename is kebab-case to match the URL slug. `/join` (GL's mailing-list landing page) follows the same shape — POST `/join` for form submission stays on `Outlet::PagesController#capture_email`; only the GET view moved.
+- **`about-us.html.erb` is now self-contained.** The old `Outlet::PagesController#about_us` action set `@team_members = TeamMember.ordered`; the Sitepress page now inlines the query directly so the page doesn't depend on a controller-set ivar.
+- **Existing route helpers (`terms_path`, `privacy_path`, etc.) preserved.** They now resolve through `Outlet::StaticPagesController#show` with `defaults: { resource_path: "..." }` instead of per-action methods on `Outlet::PagesController`. ~30 callers across views and tests don't change.
+- **GL footer drops the `outlet.legal` indirection** — links go straight to `terms_path` / `privacy_path`. RA footer (in its own layout) hardcodes `https://www.ycombinator.com/legal#tou` and `#privacy` directly. Each outlet owns its presentation.
+
+### Removed
+- **`Outlets::Legal` class.** Was a band-aid that decided whether terms/privacy were "local" vs "external" per outlet. Now obsoleted: each outlet's pages tree is the answer to "where do legal pages live?". RA's tree just doesn't include them, and its footer points elsewhere. `app/outlets/legal.rb`, `test/outlets/legal_test.rb`, the `def legal` methods on `Outlets::GarrysList`/`Outlets::RootAccess`/`Outlets::Hosted`, and the `outlet.legal` view callsites all gone.
+- **5 per-page actions on `Outlet::PagesController`** (`#terms`, `#privacy`, `#accessibility`, `#about_us`, `#state_privacy`) — Sitepress serves them now.
+
+### Tests
+- **`Outlet::StaticPagesControllerTest`** runs the same assertion across every GL page (5 paths × 2 hosts = 10 generated tests): GL host renders the page, RA host returns 404. Plus a content check on `/terms` (asserts the H1 from GL's terms.html.erb) and a confirmation that the RA 404 doesn't leak any of GL's content.
+- **Catch-all `/pages/*` mount** is covered separately for the nested page (`/pages/privacy/state`) — proves routing isolation isn't only on the named routes.
+- **`GarrysListFeatureConfigTest` / `RootAccessFeatureConfigTest`** updated: GL's `Sitepress::Site` exists, contains all 5 expected pages; RA's `Sitepress::Site` exists, omits `/terms` and `/privacy`.
+- **`Outlets::InterfaceTest`** swaps the dropped `legal` method for `pages_path` + `site` in the required-methods set, with assertions that `pages_path` is a `Pathname` under `app/outlets/...` and `site` is either nil or a `Sitepress::Site` rooted at `pages_path`.
+
 ## [1.34.2.0] - 2026-05-05
 
 ### Added

@@ -6,7 +6,7 @@ require "test_helper"
 # Subclass with `self.outlet = Outlets::Whatever` to run against a specific outlet.
 class Outlets::InterfaceTest < Outlets::TestCase
   test "responds to all required methods" do
-    %i[host site_name tagline twitter_handle og_image logo logo_dark favicon stylesheet theme_color features base_url view_path accent_color sidebar_bg content_bg card_bg border_color text_primary gate comments mailing_list_cta legal].each do |method|
+    %i[host site_name tagline twitter_handle og_image logo logo_dark favicon stylesheet theme_color features base_url view_path accent_color sidebar_bg content_bg card_bg border_color text_primary gate comments mailing_list_cta site_root_path pages_path site].each do |method|
       assert_respond_to outlet, method
     end
   end
@@ -21,9 +21,20 @@ class Outlets::InterfaceTest < Outlets::TestCase
     assert_kind_of Outlets::MailingListCta, outlet.mailing_list_cta
   end
 
-  test "legal is nil or an Outlets::Legal" do
-    return if outlet.legal.nil?
-    assert_kind_of Outlets::Legal, outlet.legal
+  test "site_root_path is a Pathname at the outlet directory" do
+    assert_kind_of Pathname, outlet.site_root_path
+    assert_equal Rails.root.join("app/outlets/#{outlet.outlet_key.underscore}"), outlet.site_root_path
+  end
+
+  test "pages_path is site_root_path/pages (Sitepress convention)" do
+    assert_kind_of Pathname, outlet.pages_path
+    assert_equal outlet.site_root_path.join("pages"), outlet.pages_path
+  end
+
+  test "site is nil or a Sitepress::Site rooted at site_root_path" do
+    return if outlet.site.nil?
+    assert_kind_of Sitepress::Site, outlet.site
+    assert_equal outlet.site_root_path, outlet.site.root_path
   end
 
   test "host is a non-empty string" do
@@ -74,9 +85,8 @@ class RootAccessInterfaceTest < Outlets::InterfaceTest
   self.outlet = Outlets::RootAccess
 end
 
-# Per-outlet config tests for the comments / mailing-list / legal toggles.
-# These pin down the actual policy: GL ships everything on, RA ships
-# everything off (with legal pointing to YC's central page).
+# Per-outlet feature config: GL ships comments + popup on with its
+# Sitepress site populated; RA ships them off with an empty pages tree.
 class GarrysListFeatureConfigTest < ActiveSupport::TestCase
   test "comments are enabled" do
     assert_kind_of Outlets::Comments, Outlets::GarrysList.comments
@@ -90,11 +100,17 @@ class GarrysListFeatureConfigTest < ActiveSupport::TestCase
     assert_equal "/article-join",            cta.endpoint_path
   end
 
-  test "legal pages are local (terms_url + privacy_url nil)" do
-    legal = Outlets::GarrysList.legal
-    assert_kind_of Outlets::Legal, legal
-    assert legal.terms_local?
-    assert legal.privacy_local?
+  test "Sitepress site is registered and rooted at GL outlet directory" do
+    site = Outlets::GarrysList.site
+    assert_kind_of Sitepress::Site, site
+    assert_equal Outlets::GarrysList.site_root_path, site.root_path
+  end
+
+  test "GL pages tree includes terms, privacy, accessibility, about-us, privacy/state, join" do
+    paths = Outlets::GarrysList.site.resources.map(&:request_path)
+    %w[/terms /privacy /accessibility /about-us /privacy/state /join].each do |path|
+      assert_includes paths, path, "missing GL page: #{path}"
+    end
   end
 end
 
@@ -107,13 +123,16 @@ class RootAccessFeatureConfigTest < ActiveSupport::TestCase
     assert_nil Outlets::RootAccess.mailing_list_cta
   end
 
-  test "legal points to YC's central legal page" do
-    legal = Outlets::RootAccess.legal
-    assert_kind_of Outlets::Legal, legal
-    assert_equal "https://www.ycombinator.com/legal#tou",     legal.terms_url
-    assert_equal "https://www.ycombinator.com/legal#privacy", legal.privacy_url
-    refute legal.terms_local?
-    refute legal.privacy_local?
+  test "Sitepress site is registered and rooted at RA outlet directory" do
+    site = Outlets::RootAccess.site
+    assert_kind_of Sitepress::Site, site
+    assert_equal Outlets::RootAccess.site_root_path, site.root_path
+  end
+
+  test "RA pages tree does NOT include terms or privacy (footer links to YC instead)" do
+    paths = Outlets::RootAccess.site.resources.map(&:request_path)
+    refute_includes paths, "/terms",   "RA must not host its own terms page"
+    refute_includes paths, "/privacy", "RA must not host its own privacy page"
   end
 end
 

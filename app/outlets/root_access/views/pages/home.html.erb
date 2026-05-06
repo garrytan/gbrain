@@ -1,18 +1,18 @@
 <% content_for :head do %>
-  <title><%= site.site_name %></title>
-  <meta name="description" content="<%= site.tagline %>">
-  <meta property="og:title" content="<%= site.site_name %>">
+  <title><%= outlet.site_name %></title>
+  <meta name="description" content="<%= outlet.tagline %>">
+  <meta property="og:title" content="<%= outlet.site_name %>">
   <meta property="og:type" content="website">
   <meta property="og:url" content="<%= request.original_url %>">
-  <meta property="og:site_name" content="<%= site.site_name %>">
-  <meta property="og:description" content="<%= site.tagline %>">
-  <meta property="og:image" content="<%= image_url(site.og_image) %>">
+  <meta property="og:site_name" content="<%= outlet.site_name %>">
+  <meta property="og:description" content="<%= outlet.tagline %>">
+  <meta property="og:image" content="<%= image_url(outlet.og_image) %>">
   <meta name="twitter:card" content="summary_large_image">
-  <meta property="twitter:domain" content="<%= site.host %>">
-  <meta name="twitter:site" content="<%= site.twitter_handle %>">
-  <meta name="twitter:title" content="<%= site.site_name %>">
-  <meta name="twitter:description" content="<%= site.tagline %>">
-  <meta name="twitter:image" content="<%= image_url(site.og_image) %>">
+  <meta property="twitter:domain" content="<%= outlet.host %>">
+  <meta name="twitter:site" content="<%= outlet.twitter_handle %>">
+  <meta name="twitter:title" content="<%= outlet.site_name %>">
+  <meta name="twitter:description" content="<%= outlet.tagline %>">
+  <meta name="twitter:image" content="<%= image_url(outlet.og_image) %>">
 <% end %>
 
 <%
@@ -25,7 +25,7 @@
 %>
 
 <div class="ra-page">
-  <h1 class="ra-sr-only"><%= site.site_name %></h1>
+  <h1 class="ra-sr-only"><%= outlet.site_name %></h1>
   <% if @hero_post.nil? && preview_posts.empty? && latest_posts.empty? && featured_cards.empty? && top_stories.empty? %>
     <p class="ra-empty">No stories yet. Check back soon.</p>
   <% else %>

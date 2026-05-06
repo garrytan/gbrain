@@ -17,7 +17,7 @@
       <div class="flex items-center <%= compact ? 'gap-4' : 'gap-4 sm:gap-8' %>">
         <div class="relative">
           <%= link_to root_path, class: "flex items-center" do %>
-            <%= image_tag site.logo, alt: site.site_name, class: compact ? "h-7 w-auto" : "h-10 sm:h-20 w-auto", width: 1110, height: 487 %>
+            <%= image_tag outlet.logo, alt: outlet.site_name, class: compact ? "h-7 w-auto" : "h-10 sm:h-20 w-auto", width: 1110, height: 487 %>
           <% end %>
           <% if show_flash_bubble %>
             <% flash_message = flash[:alert] || flash[:notice] %>

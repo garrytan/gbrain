@@ -52,26 +52,12 @@ class Outlet::PagesController < Outlet::BaseController
     render layout: false
   end
 
-  def join
-  end
-
-  def terms
-    head :not_found and return unless Current.outlet&.legal&.terms_local?
-  end
-
-  def privacy
-    head :not_found and return unless Current.outlet&.legal&.privacy_local?
-  end
-
-  def state_privacy
-  end
-
-  def accessibility
-  end
-
-  def about_us
-    @team_members = TeamMember.ordered
-  end
+  # join / terms / privacy / accessibility / about_us / state_privacy moved
+  # out of this controller — they're now Sitepress pages under the active
+  # outlet's tree (app/outlets/<outlet>/pages/) served by
+  # Outlet::StaticPagesController. The team-members list that about_us
+  # used to render has been inlined in the page itself. The POST /join
+  # form-submit handler (capture_email) stays here.
 
   def capture_email
     email = params[:email]&.strip&.downcase

@@ -1,8 +1,8 @@
 <%# Only show to users who aren't logged in, AND only on outlets that
-    configured a mailing-list popup (site.mailing_list_cta). Callers
-    that already check site.mailing_list_cta still get the same guard
+    configured a mailing-list popup (outlet.mailing_list_cta). Callers
+    that already check outlet.mailing_list_cta still get the same guard
     here so the partial is safe to render unconditionally. %>
-<% cta = site.mailing_list_cta %>
+<% cta = outlet.mailing_list_cta %>
 <% if cta && !current_user %>
 <% time_threshold    ||= 30000 %>
 <% scroll_threshold  ||= 30 %>
