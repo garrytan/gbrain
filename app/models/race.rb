@@ -147,13 +147,29 @@ class Race < ApplicationRecord
     end
   end
 
-  # Extract OCD IDs from various input types
+  # Extract OCD IDs from various input types. When the input has districts
+  # but no populated ocd_ids array (the common case for users saved before
+  # the ocd_ids column was wired up), derive the OCD hierarchy on the fly.
   def self.extract_ocd_ids(input)
     case input
     when Array then input
-    when Hash then input[:ocd_ids] || []
+    when Hash
+      saved = input[:ocd_ids] || input["ocd_ids"]
+      return saved if saved.present?
+      OcdIdBuilder.from_cicero_districts(
+        input[:districts] || input["districts"] || {},
+        city:   input[:city]   || input["city"],
+        state:  input[:state]  || input["state"],
+        county: input[:county] || input["county"]
+      )
     when ->(u) { u.respond_to?(:ocd_ids) }
-      input.ocd_ids || []
+      return input.ocd_ids if input.ocd_ids.present?
+      OcdIdBuilder.from_cicero_districts(
+        input.try(:districts) || {},
+        city:   input.try(:city),
+        state:  input.try(:state),
+        county: input.try(:county)
+      )
     else []
     end
   end

@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.6.1] - 2026-05-06
+
+### Fixed
+- **Voter guide ballots correctly scoped for legacy users.** Users geocoded before the `users.ocd_ids` column was wired up had empty `ocd_ids`, which silently dropped them into a legacy district matcher whose key map was missing `sf_supervisor`. SF voters were getting an unfiltered ballot — 426 races including out-of-area entries like "Monterey County Auditor-Controller". Now `Race.for_user_ballot` and `BallotMeasure.for_user_ballot` derive the OCD hierarchy on the fly from saved `districts`, and a one-time migration backfills `ocd_ids` for the 1,133 affected users. SF Sup 8 voter went from 426 races → 13.
+
+### Added
+- **`OcdIdBuilder.from_cicero_districts` emits the full hierarchy.** Country, state, place, county, and district levels — so a single `sf_supervisor=8` user matches every race they're entitled to (national, statewide, SF citywide, SF county, SF Sup 8) instead of just `council_district:8`. Also handles bare legacy keys (`assembly`, `senate`, `congressional`, `supervisor`).
+- **Address-keyed cache on `AddressGeocodeService`.** 30-day TTL, normalized address as the key. Eliminates duplicate Cicero/Google calls for repeat lookups of the same address — relevant ahead of the garrysguide.org launch.
+
 ## [1.34.6.0] - 2026-05-06
 
 ### Added

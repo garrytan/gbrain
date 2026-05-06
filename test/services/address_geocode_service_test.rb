@@ -123,6 +123,41 @@ class AddressGeocodeServiceTest < ActiveSupport::TestCase
     assert_nil AddressGeocodeService.geocode("   ")
   end
 
+  # ── Address result caching ──
+  # Test env uses ActiveSupport::Cache::NullStore, which silently drops writes.
+  # Inject a real MemoryStore for these tests so the cache layer is observable.
+
+  test "caches successful geocode by normalized address" do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    AddressGeocodeService.geocode("123 Main St, San Francisco, CA")
+
+    # Make every external lookup fail. Only the cached result can answer now.
+    stub_google_maps_failure
+    CiceroDistrictService.any_instance.stubs(:lookup_address).returns(nil)
+    DistrictLookupService.stubs(:lookup_all).returns({})
+
+    cached = AddressGeocodeService.geocode("  123 MAIN ST, San Francisco, CA  ")
+    assert_not_nil cached, "second call (different whitespace/case) should hit cache"
+    assert_equal "San Francisco", cached[:city]
+  end
+
+  test "does not cache nil results" do
+    Rails.stubs(:cache).returns(ActiveSupport::Cache::MemoryStore.new)
+    stub_google_maps_failure
+    CiceroDistrictService.any_instance.stubs(:lookup_address).returns(nil)
+    SfDistrictGis.stubs(:lookup).returns(nil)
+    DistrictLookupService.stubs(:lookup_all).returns({})
+    stub_nominatim_failure
+
+    assert_nil AddressGeocodeService.geocode("definitely not a real address xyz123")
+
+    # Confirm the failed result wasn't cached — a successful retry should work.
+    stub_google_maps_success
+    stub_district_lookups
+    result = AddressGeocodeService.geocode("definitely not a real address xyz123")
+    assert_not_nil result
+  end
+
   # ── Cross-street normalization ──
 
   test "normalizes cross streets to proper format" do

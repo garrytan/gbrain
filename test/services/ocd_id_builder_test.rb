@@ -190,7 +190,73 @@ class OcdIdBuilderTest < ActiveSupport::TestCase
   test "from_cicero_districts skips sf_supervisor for non-SF city" do
     districts = { "sf_supervisor" => "5" }
     ocd_ids = OcdIdBuilder.from_cicero_districts(districts, city: "Oakland", state: "California")
-    assert_empty ocd_ids
+    refute_includes ocd_ids, "ocd-division/country:us/state:ca/county:san_francisco/council_district:5"
+  end
+
+  # ── Full hierarchy emission (so legacy users match every level) ──
+
+  test "from_cicero_districts always emits country and state" do
+    ocd_ids = OcdIdBuilder.from_cicero_districts({ "us_congress" => "11" }, state: "California")
+    assert_includes ocd_ids, "ocd-division/country:us"
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca"
+  end
+
+  test "from_cicero_districts emits SF county + place when city is San Francisco" do
+    ocd_ids = OcdIdBuilder.from_cicero_districts({ "sf_supervisor" => "8" },
+      city: "San Francisco", state: "California")
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/place:san_francisco"
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/county:san_francisco"
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/county:san_francisco/council_district:8"
+  end
+
+  test "from_cicero_districts uses passed county when present" do
+    ocd_ids = OcdIdBuilder.from_cicero_districts({ "ca_assembly" => "17" },
+      city: "Oakland", state: "California", county: "Alameda County")
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/county:alameda"
+  end
+
+  test "from_cicero_districts handles bare legacy keys (assembly/senate/congressional/supervisor)" do
+    districts = {
+      "assembly"     => "17",
+      "senate"       => "11",
+      "congressional" => "11",
+      "supervisor"   => "8",
+    }
+    ocd_ids = OcdIdBuilder.from_cicero_districts(districts,
+      city: "San Francisco", state: "California")
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/sldl:17"
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/sldu:11"
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/cd:11"
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/county:san_francisco/council_district:8"
+  end
+
+  test "from_cicero_districts emits parent hierarchy when Cicero returns no districts" do
+    # Real-world failure mode: Cicero returns empty districts for addresses
+    # outside SF (verified live for Oakland + Santa Clara). Without this
+    # fallback the matcher gave up and showed every race in the DB. With
+    # city/county/state from Google we can still scope to place + county
+    # + state + national.
+    ocd_ids = OcdIdBuilder.from_cicero_districts({},
+      city: "Oakland", state: "California", county: "Alameda County")
+
+    assert_includes ocd_ids, "ocd-division/country:us"
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca"
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/place:oakland"
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/county:alameda"
+  end
+
+  test "from_cicero_districts returns empty when state cannot be resolved even with city" do
+    # Without a state we have no anchor — return empty.
+    assert_equal [], OcdIdBuilder.from_cicero_districts({},
+      city: "Oakland", county: "Alameda County")
+  end
+
+  test "from_cicero_districts ignores nil values" do
+    districts = { "us_congress" => "11", "ca_senate" => nil, "ca_assembly" => "" }
+    ocd_ids = OcdIdBuilder.from_cicero_districts(districts, state: "California")
+    assert_includes ocd_ids, "ocd-division/country:us/state:ca/cd:11"
+    refute(ocd_ids.any? { |id| id.include?("sldu:") })
+    refute(ocd_ids.any? { |id| id.include?("sldl:") })
   end
 
   test "from_cicero_districts returns empty for blank districts" do

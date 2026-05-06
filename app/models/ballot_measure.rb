@@ -91,12 +91,29 @@ class BallotMeasure < ApplicationRecord
     end
   end
 
+  # Same derivation behavior as Race.extract_ocd_ids — when input has
+  # districts but no saved ocd_ids, derive them from the districts hash
+  # so legacy users still match measures by OCD ID.
   def self.extract_ocd_ids(input)
     case input
     when Array then input
-    when Hash then input[:ocd_ids] || []
+    when Hash
+      saved = input[:ocd_ids] || input["ocd_ids"]
+      return saved if saved.present?
+      OcdIdBuilder.from_cicero_districts(
+        input[:districts] || input["districts"] || {},
+        city:   input[:city]   || input["city"],
+        state:  input[:state]  || input["state"],
+        county: input[:county] || input["county"]
+      )
     when ->(u) { u.respond_to?(:ocd_ids) }
-      input.ocd_ids || []
+      return input.ocd_ids if input.ocd_ids.present?
+      OcdIdBuilder.from_cicero_districts(
+        input.try(:districts) || {},
+        city:   input.try(:city),
+        state:  input.try(:state),
+        county: input.try(:county)
+      )
     else []
     end
   end

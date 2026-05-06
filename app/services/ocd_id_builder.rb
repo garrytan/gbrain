@@ -300,39 +300,82 @@ class OcdIdBuilder
   end
 
   # Convert legacy Cicero-style district hash to OCD IDs.
-  def self.from_cicero_districts(districts, city: nil, state: nil)
-    return [] if districts.blank?
+  #
+  # Emits the full OCD hierarchy a voter belongs to so the ballot matcher
+  # picks up races at every level — country, state, county, place, and
+  # district. Without the parent levels a user with sf_supervisor=8 would
+  # only match council_district:8 races and miss SF citywide / CA statewide
+  # / national races.
+  def self.from_cicero_districts(districts, city: nil, state: nil, county: nil)
+    districts ||= {}
 
     state_code = normalize_state_code(state, districts)
+    # Without a resolvable state we have no anchor for any OCD ID.
     return [] unless state_code
+    # If we have neither districts nor any geographic context, nothing to emit.
+    return [] if districts.blank? && city.blank? && county.blank?
 
     ocd_ids = []
+
+    # Always include country and state — every voter is in them.
+    ocd_ids << PREFIX
+    ocd_ids << "#{PREFIX}/state:#{state_code}"
+
+    # Place + county from city/county strings (CA only — other states
+    # would need their own slug lists in data/<state>_ocd_divisions.csv).
+    city_slug   = slugify(city)
+    county_slug = slugify(county.to_s.sub(/\s+county\z/i, ""))
+
+    place_ocd  = nil
+    county_ocd = nil
+    if state_code == "ca"
+      if city_slug && (CA_PLACES.include?(city_slug) || EXTRA_CA_PLACES.include?(city_slug))
+        place_ocd = "#{PREFIX}/state:ca/place:#{city_slug}"
+        ocd_ids << place_ocd
+      end
+      if county_slug && CA_COUNTIES.include?(county_slug)
+        county_ocd = "#{PREFIX}/state:ca/county:#{county_slug}"
+        ocd_ids << county_ocd
+      end
+      # SF is a consolidated city-county. If the user only has city set,
+      # also emit the county-level OCD so they match SF county races.
+      if city_slug == "san_francisco" && county_ocd.nil?
+        county_ocd = "#{PREFIX}/state:ca/county:san_francisco"
+        ocd_ids << county_ocd
+      end
+    end
+
+    # District-level OCD IDs. Accept both Cicero-style keys (us_congress,
+    # ca_assembly, sf_supervisor) and the bare keys saved on legacy User
+    # records (assembly, senate, congressional, supervisor).
     districts.each do |key, value|
       next if value.blank?
 
       case key
-      when "us_congress"
+      when "us_congress", "congressional"
         ocd_ids << "#{PREFIX}/state:#{state_code}/cd:#{value}"
-      when "us_senate", "state_exec"
-        ocd_ids << "#{PREFIX}/state:#{state_code}"
-      when /^(.+)_assembly$/
+      when /\A(.+)_assembly\z/, "assembly"
         ocd_ids << "#{PREFIX}/state:#{state_code}/sldl:#{value}"
-      when /^(.+)_senate$/
+      when /\A(.+)_senate\z/, "senate"
         ocd_ids << "#{PREFIX}/state:#{state_code}/sldu:#{value}"
-      when "national_exec"
-        ocd_ids << PREFIX
       when "local_exec"
-        place = value.to_s.downcase.gsub(/\s+/, "_")
-        ocd_ids << "#{PREFIX}/state:#{state_code}/place:#{place}"
-      when "sf_supervisor", "local"
-        city_name = city&.downcase&.gsub(/\s+/, "_")
-        if city_name && CA_COUNTIES.include?(city_name)
-          ocd_ids << "#{PREFIX}/state:ca/county:#{city_name}/council_district:#{value}"
+        place_slug = slugify(value)
+        ocd_ids << "#{PREFIX}/state:#{state_code}/place:#{place_slug}" if place_slug
+      when "sf_supervisor", "supervisor", "local"
+        if county_ocd
+          ocd_ids << "#{county_ocd}/council_district:#{value}"
+        elsif city_slug == "san_francisco"
+          ocd_ids << "#{PREFIX}/state:ca/county:san_francisco/council_district:#{value}"
         end
       end
     end
 
     ocd_ids.uniq
+  end
+
+  def self.slugify(str)
+    return nil if str.blank?
+    str.to_s.downcase.strip.gsub(/\s+/, "_")
   end
 
   def self.normalize_state_code(state, districts = {})

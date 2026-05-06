@@ -101,6 +101,42 @@ class RaceTest < ActiveSupport::TestCase
     refute_includes races, races(:sf_d8_2026)
   end
 
+  test "for_user_ballot derives ocd_ids from districts when user.ocd_ids is empty" do
+    # The production scenario: user was geocoded before the ocd_ids column
+    # was wired up, so districts is populated but ocd_ids is empty. The
+    # matcher should derive OCD IDs from districts on the fly so the user
+    # still gets a properly-scoped ballot (not the over-broad legacy
+    # fallback that was treating SF users as un-scoped).
+    user = users(:one)
+    user.update_columns(
+      ocd_ids: [],
+      districts: { "sf_supervisor" => "8" },
+      city: "San Francisco",
+      state: "California",
+      county: "San Francisco County"
+    )
+    election = elections(:november_2026)
+    races = Race.for_user_ballot(election, user)
+
+    assert_includes races, races(:sf_mayor_2026), "SF citywide race should be on the ballot"
+    assert_includes races, races(:sf_d8_2026),    "SF Supervisor 8 race should be on the ballot"
+    refute_includes races, races(:sf_d6_2026),    "Supervisor 6 race must not appear for an SF Sup 8 voter"
+  end
+
+  test "for_user_ballot derives ocd_ids from a Hash with districts" do
+    election = elections(:november_2026)
+    ctx = {
+      ocd_ids: [],
+      districts: { "sf_supervisor" => "6" },
+      city: "San Francisco",
+      state: "California"
+    }
+    races = Race.for_user_ballot(election, ctx)
+
+    assert_includes races, races(:sf_d6_2026)
+    refute_includes races, races(:sf_d8_2026)
+  end
+
   test "for_user_ballot falls back to legacy for races without ocd_id" do
     races(:sf_mayor_2026).update_columns(ocd_id: nil)
 

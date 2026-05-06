@@ -1,6 +1,11 @@
 class AddressGeocodeService
   include VerboseLogging
 
+  # Bump when the result schema or any downstream OCD/district derivation
+  # changes, so cached results don't serve stale shapes.
+  CACHE_VERSION = 2
+  CACHE_TTL     = 30.days
+
   # Returns: { lat:, lng:, address_1:, city:, state:, country:, county:,
   #            districts:, primary_district_type:, primary_district_code:, source: }
   # Returns nil if geocoding fails entirely.
@@ -11,6 +16,25 @@ class AddressGeocodeService
   def geocode(address_string)
     return nil if address_string.blank?
 
+    cache_key = "address_geocode:v#{CACHE_VERSION}:#{normalize_for_cache(address_string)}"
+    cached = Rails.cache.read(cache_key)
+    if cached
+      log "[AddressGeocodeService].geocode - cache hit for #{address_string.inspect}"
+      return cached
+    end
+
+    result = geocode_uncached(address_string)
+    Rails.cache.write(cache_key, result, expires_in: CACHE_TTL) if result
+    result
+  end
+
+  private
+
+  def normalize_for_cache(address_string)
+    address_string.to_s.downcase.strip.gsub(/\s+/, " ")
+  end
+
+  def geocode_uncached(address_string)
     log "[AddressGeocodeService].geocode - input: #{address_string.inspect}"
 
     # Try Google Maps geocoding first (most reliable)

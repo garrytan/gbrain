@@ -149,6 +149,32 @@ class BallotMeasureTest < ActiveSupport::TestCase
     assert_includes measures, scoped
   end
 
+  test "for_user_ballot derives ocd_ids from districts when user.ocd_ids is empty" do
+    # Production scenario: user has districts saved (legacy geocode) but
+    # ocd_ids is empty. The matcher should derive on the fly.
+    user = users(:admin_user)
+    user.update_columns(
+      ocd_ids: [],
+      districts: { "sf_supervisor" => "8" },
+      city: "San Francisco",
+      state: "California",
+      county: "San Francisco County"
+    )
+
+    sf_measure = BallotMeasure.create!(
+      election: @election, identifier: "Derive SF", title: "SF Only",
+      ocd_id: "ocd-division/country:us/state:ca/place:san_francisco", verified: true
+    )
+    oakland_measure = BallotMeasure.create!(
+      election: @election, identifier: "Derive OAK", title: "Oakland Only",
+      ocd_id: "ocd-division/country:us/state:ca/place:oakland", verified: true
+    )
+
+    measures = BallotMeasure.for_user_ballot(@election, user)
+    assert_includes measures, sf_measure, "SF measure should match derived OCD"
+    refute_includes measures, oakland_measure, "Oakland measure must not appear for SF voter"
+  end
+
   test "for_user_ballot with user ocd_ids" do
     user = users(:admin_user)
     user.update_columns(ocd_ids: ["ocd-division/country:us/state:ca"])
