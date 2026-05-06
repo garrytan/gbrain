@@ -1,6 +1,28 @@
 class DigestGenerationService
   include VerboseLogging
 
+  # Newsroom this digest is being generated for. Required at construction
+  # so the post catalog scopes to the right newsroom — RA content must
+  # never leak into a GL digest, and silent fallbacks are how that bug
+  # got into prod in the first place.
+  #
+  # The default is `Current.newsroom`, which the web admin path sets via
+  # ApplicationController#set_current_outlet. Cron / job callers MUST
+  # pass `newsroom:` explicitly because Current is not set in jobs. Nil
+  # is a hard error — better to crash a cron run than to silently scope
+  # to whichever newsroom happened to be in flight (or none at all).
+  #
+  # Today only GL ships a digest. When/if RA or another newsroom adopts
+  # digests, the caller passes `newsroom: <that_newsroom>`. No edit to
+  # this service.
+  attr_reader :newsroom
+
+  def initialize(newsroom: Current.newsroom)
+    @newsroom = newsroom or raise ArgumentError,
+      "newsroom required: Current.newsroom is nil and no `newsroom:` kwarg was passed. " \
+      "Cron/job callers must pass `newsroom:` explicitly; web callers rely on Current.newsroom."
+  end
+
   # Compute the default period start for the next digest run.
   # Public so the admin UI can display it as a default.
   #
@@ -128,16 +150,20 @@ class DigestGenerationService
   private
 
   def build_post_catalog(period_start, period_end, frequency)
+    # ALL post queries in this method MUST go through `base_posts`.
+    # `@newsroom` is required at construction time (raises on nil).
+    base_posts = @newsroom.posts
+
     # In development, anchor the window to the most recent post instead of now
     if Rails.env.development?
-      latest = Post.published.maximum(:published_at)
+      latest = base_posts.published.maximum(:published_at)
       if latest
         period_end = latest
         period_start = latest - (frequency == "daily" ? 1.day : 7.days)
       end
     end
 
-    posts = Post.published
+    posts = base_posts.published
       .where(published_at: period_start..period_end)
       .includes(:channels, :featured_content_media, :stories)
       .order(published_at: :desc)
@@ -155,7 +181,7 @@ class DigestGenerationService
         }
         .compact
 
-      posts = Post.published
+      posts = base_posts.published
         .where.not(id: recent_catalog_ids)
         .includes(:channels, :featured_content_media, :stories)
         .order(published_at: :desc)
@@ -163,7 +189,7 @@ class DigestGenerationService
 
       # Final fallback: if nothing left after excluding recent, use all recent
       if posts.none?
-        posts = Post.published
+        posts = base_posts.published
           .includes(:channels, :featured_content_media, :stories)
           .order(published_at: :desc)
           .limit(20)

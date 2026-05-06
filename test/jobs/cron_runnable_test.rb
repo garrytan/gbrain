@@ -134,8 +134,13 @@ class CronRunnableTest < ActiveSupport::TestCase
   test "dynamic cron_task_key override creates CronLog with custom key" do
     DigestGenerationService.any_instance.stubs(:generate!).returns(true)
 
-    DigestGenerationJob.perform_now("daily", "cron")
-    DigestGenerationJob.perform_now("weekly", "cron")
+    # DigestGenerationJob#perform requires `newsroom_slug:` (it sets
+    # Current.newsroom for the duration so the service has a scope).
+    # This test uses the digest job as a convenient CronRunnable fixture;
+    # passing the GL slug satisfies the contract without exercising real
+    # digest behavior (the service's #generate! is stubbed above).
+    DigestGenerationJob.perform_now("daily", "cron", newsroom_slug: "garrys-list")
+    DigestGenerationJob.perform_now("weekly", "cron", newsroom_slug: "garrys-list")
 
     assert_equal 2, CronLog.count
     keys = CronLog.pluck(:task_key).sort

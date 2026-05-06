@@ -2,6 +2,12 @@ require "test_helper"
 
 class DigestGenerationServiceTest < ActiveSupport::TestCase
   setup do
+    # The service requires a newsroom (raises on nil). Set Current.newsroom
+    # so existing tests that do `DigestGenerationService.new` resolve to GL
+    # via the constructor's default. Rails resets CurrentAttributes between
+    # tests, so this stays scoped.
+    Current.newsroom = newsrooms(:garrys_list)
+
     # Set email_frequency to weekly for verified_user
     @user = users(:verified_user)
     @user.update_columns(email_frequency: "daily")
@@ -10,6 +16,12 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
       subject: "Test Subject",
       body: "Hi there\n\n-Garry"
     )
+  end
+
+  test "raises ArgumentError when no newsroom is in scope and none is passed" do
+    Current.newsroom = nil
+    error = assert_raises(ArgumentError) { DigestGenerationService.new }
+    assert_match(/newsroom required/, error.message)
   end
 
   test "creates a digest run with default audience all" do
@@ -415,6 +427,35 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
       # published_at is formatted as "Feb 10" — just verify we got values
       assert dates.all?(&:present?), "All posts should have published_at"
     end
+  end
+
+  # Regression: digest used to query `Post.published` (all newsrooms),
+  # which let RA articles leak into GL digest emails. The fix scopes
+  # every query to `Outlets::GarrysList.newsroom.posts`. Pin it so a
+  # future caller can't quietly reintroduce a cross-newsroom query.
+  test "build_post_catalog scopes to GL newsroom — RA posts must NOT appear" do
+    gl_post = posts(:published_post)
+    gl_post.update_columns(published_at: 2.hours.ago)
+
+    ra_post = Post.create!(
+      title: "RA-only digest leak test #{SecureRandom.hex(4)}",
+      newsroom: newsrooms(:root_access),
+      author: users(:admin_user),
+      status: "published",
+      visibility: "public",
+      published_at: 1.hour.ago,
+      structured_content: { "tldr" => "RA exclusive.", "body" => "RA body." }
+    )
+
+    service = DigestGenerationService.new
+    run = service.generate!("daily", "manual",
+      period_start: 1.day.ago, period_end: Time.current)
+
+    catalog_ids = run.post_catalog.map { |p| p["id"] || p[:id] }.compact
+    assert_includes catalog_ids, gl_post.id,
+      "GL post should appear in the GL digest catalog"
+    refute_includes catalog_ids, ra_post.id,
+      "RA post must NOT appear in the GL digest catalog (cross-newsroom leak)"
   end
 
   # ─── Section 7: Limit parameter ──────────────────────────

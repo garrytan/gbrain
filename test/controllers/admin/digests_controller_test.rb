@@ -209,7 +209,9 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
     stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
 
     # Create a limited run so some eligible users are missing
-    service = DigestGenerationService.new
+    # Pass newsroom explicitly: between IntegrationTest requests, Current.newsroom
+    # is not set, so the service's default would raise.
+    service = DigestGenerationService.new(newsroom: newsrooms(:garrys_list))
     run = service.generate!("daily", "manual", limit: 1)
     initial_count = run.digest_emails.count
     assert_equal 1, initial_count
@@ -236,7 +238,9 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
   test "regenerate with scope all queues jobs for all emails" do
     stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
 
-    service = DigestGenerationService.new
+    # Pass newsroom explicitly: between IntegrationTest requests, Current.newsroom
+    # is not set, so the service's default would raise.
+    service = DigestGenerationService.new(newsroom: newsrooms(:garrys_list))
     run = service.generate!("daily", "manual", limit: 1)
 
     total_eligible = User.real.not_blocked.where(email_frequency: "daily")

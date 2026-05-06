@@ -61,15 +61,19 @@ production: &production_jobs
   # Daily digest generation - DISABLED (weekly now includes daily users)
   # daily_digest_generation:
   #   class: DigestGenerationJob
-  #   args: ["daily", "cron"]
+  #   args: ["daily", "cron", {newsroom_slug: "garrys-list"}]
   #   schedule: at 6am every day
 
   # Weekly digest generation - DISABLED
   # No auto-generation while the digest pipeline is paused. Re-enable when
   # the digest product relaunches. Manual runs still work via /admin/email_runs.
+  # When re-enabling, the third arg is REQUIRED — DigestGenerationJob raises
+  # if `newsroom_slug` isn't passed (Current.newsroom isn't set in jobs and
+  # the digest service refuses to scope to a nil newsroom). When a future
+  # newsroom adopts digests, add a second cron entry with its slug.
   # weekly_digest_generation:
   #   class: DigestGenerationJob
-  #   args: ["weekly", "cron"]
+  #   args: ["weekly", "cron", {newsroom_slug: "garrys-list"}]
   #   schedule: "0 8 * * 0 America/Los_Angeles"
 
   # Weekly digest send - DISABLED (was Tuesday 7pm PT)
