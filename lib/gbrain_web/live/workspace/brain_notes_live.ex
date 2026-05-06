@@ -239,37 +239,60 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
     <div class="h-dvh flex bg-base-100 text-base-content">
       <.sidebar user={@user} brain={@brain} status={@status} section={:notes} />
 
-      <main id="main-content" class="flex-1 min-w-0 overflow-y-auto">
-        <div class="max-w-7xl mx-auto px-8 py-10">
-          <.page_header eyebrow={@brain.name} title="Notes">
-            <:subtitle>
-              Pages your brain has written, filed under gbrain's
-              canonical layout.
-            </:subtitle>
-          </.page_header>
-
-          <div class="mt-8">
-            <%= cond do %>
-              <% @load_error -> %>
-                <.error_panel reason={@load_error} status={@status} />
-              <% @notes == [] -> %>
-                <.empty_state />
-              <% true -> %>
-                <div class="grid grid-cols-1 md:grid-cols-[260px_1fr] gap-10">
-                  <.file_tree
-                    tree={@tree}
-                    total={@total}
-                    filtered_count={@filtered_count}
-                    filter={@filter}
-                    selected_path={@selected_path}
-                    brain={@brain}
-                  />
-                  <.note_view selected={@selected} rendered={@rendered} />
-                </div>
-            <% end %>
-          </div>
-        </div>
-      </main>
+      <%= cond do %>
+        <% @load_error -> %>
+          <main
+            id="main-content"
+            class="flex-1 min-w-0 overflow-y-auto px-8 py-10"
+          >
+            <.page_header eyebrow={@brain.name} title="Notes">
+              <:subtitle>
+                Pages your brain has written, filed under gbrain's
+                canonical layout.
+              </:subtitle>
+            </.page_header>
+            <div class="mt-8 max-w-2xl">
+              <.error_panel reason={@load_error} status={@status} />
+            </div>
+          </main>
+        <% @notes == [] -> %>
+          <main
+            id="main-content"
+            class="flex-1 min-w-0 overflow-y-auto px-8 py-10"
+          >
+            <.page_header eyebrow={@brain.name} title="Notes">
+              <:subtitle>
+                Pages your brain has written, filed under gbrain's
+                canonical layout.
+              </:subtitle>
+            </.page_header>
+            <div class="mt-8 max-w-2xl">
+              <.empty_state />
+            </div>
+          </main>
+        <% true -> %>
+          <main
+            id="main-content"
+            class="flex-1 min-w-0 overflow-y-auto px-8 sm:px-12 py-10"
+          >
+            <article class="mx-auto max-w-3xl">
+              <.note_view selected={@selected} rendered={@rendered} />
+            </article>
+          </main>
+          <aside
+            class="hidden md:flex w-72 shrink-0 border-l border-base-content/10 flex-col"
+            aria-label="Notes index"
+          >
+            <.file_tree
+              tree={@tree}
+              total={@total}
+              filtered_count={@filtered_count}
+              filter={@filter}
+              selected_path={@selected_path}
+              brain={@brain}
+            />
+          </aside>
+      <% end %>
     </div>
     """
   end
@@ -285,52 +308,57 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
 
   defp file_tree(assigns) do
     ~H"""
-    <aside class="min-w-0">
-      <form phx-change="filter" phx-submit="filter" class="m-0">
-        <label class="block">
-          <span class="sr-only">Search notes</span>
-          <input
-            type="text"
-            name="q"
-            value={@filter}
-            placeholder="Search…"
-            aria-label="Search notes"
-            class={[
-              "w-full text-sm px-3 py-2 rounded-md bg-transparent",
-              "border border-base-content/10 placeholder:opacity-40",
-              "focus:outline-none focus:border-base-content/40 focus:ring-2 focus:ring-base-content/20",
-              "transition-colors"
-            ]}
-            autocomplete="off"
-          />
-        </label>
-      </form>
+    <div class="flex flex-col h-full min-w-0">
+      <div class="px-5 pt-6 pb-3">
+        <p class="text-xs tracking-[0.2em] uppercase opacity-50 mb-3">Notes</p>
+        <form phx-change="filter" phx-submit="filter" class="m-0">
+          <label class="block">
+            <span class="sr-only">Search notes</span>
+            <input
+              type="text"
+              name="q"
+              value={@filter}
+              placeholder="Search…"
+              aria-label="Search notes"
+              class={[
+                "w-full text-sm px-3 py-2 rounded-md bg-transparent",
+                "border border-base-content/10 placeholder:opacity-40",
+                "focus:outline-none focus:border-base-content/40 focus:ring-2 focus:ring-base-content/20",
+                "transition-colors"
+              ]}
+              autocomplete="off"
+            />
+          </label>
+        </form>
+      </div>
 
-      <%= if @tree == [] do %>
-        <p class="mt-6 text-sm opacity-50 px-1">
-          <%= if @filter != "" do %>
-            No matches for <span class="font-medium">{@filter}</span>.
-          <% else %>
-            Nothing here yet.
-          <% end %>
-        </p>
-      <% else %>
-        <nav class="mt-5" aria-label="Notes">
-          <ul class="flex flex-col gap-0.5">
-            <li :for={node <- @tree}>
-              <.tree_node
-                node={node}
-                selected_path={@selected_path}
-                filter={@filter}
-                brain={@brain}
-                depth={0}
-              />
-            </li>
-          </ul>
-        </nav>
-      <% end %>
+      <div class="flex-1 min-h-0 overflow-y-auto px-3 pb-3">
+        <%= if @tree == [] do %>
+          <p class="text-sm opacity-50 px-2 mt-3">
+            <%= if @filter != "" do %>
+              No matches for <span class="font-medium">{@filter}</span>.
+            <% else %>
+              Nothing here yet.
+            <% end %>
+          </p>
+        <% else %>
+          <nav aria-label="Notes">
+            <ul class="flex flex-col gap-0.5">
+              <li :for={node <- @tree}>
+                <.tree_node
+                  node={node}
+                  selected_path={@selected_path}
+                  filter={@filter}
+                  brain={@brain}
+                  depth={0}
+                />
+              </li>
+            </ul>
+          </nav>
+        <% end %>
+      </div>
 
-      <footer class="mt-6 pt-4 border-t border-base-content/5 flex items-center justify-between text-xs">
+      <footer class="px-5 py-3 border-t border-base-content/10 flex items-center justify-between text-xs">
         <span class="opacity-50">
           <%= cond do %>
             <% @filter != "" -> %>
@@ -349,7 +377,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
           Refresh
         </button>
       </footer>
-    </aside>
+    </div>
     """
   end
 
@@ -435,18 +463,18 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
 
   defp note_view(assigns) do
     ~H"""
-    <article class="min-w-0">
+    <div class="min-w-0">
       <%= if @selected do %>
-        <p class="text-xs tracking-[0.2em] uppercase opacity-50 mb-3 truncate">
+        <p class="text-xs tracking-[0.2em] uppercase opacity-50 mb-4 truncate">
           {@selected.path}
         </p>
-        <div class="chat-prose max-w-3xl text-base leading-relaxed">
+        <div class="chat-prose text-base leading-relaxed">
           {@rendered}
         </div>
       <% else %>
         <p class="text-sm opacity-50">Pick a note to read.</p>
       <% end %>
-    </article>
+    </div>
     """
   end
 
