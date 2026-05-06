@@ -19,6 +19,7 @@ config :gbrain, :provision_sleep, fn _ -> :ok end
 # substitute a no-op pairing so provision/recreate tests don't hang
 # waiting for a WS connection that's never coming.
 config :gbrain, :openclaw_pairing_module, GBrain.OpenClaw.Pairing.Stub
+config :gbrain, :openclaw_notes_http_client, GBrain.OpenClaw.Notes.StubClient
 
 # Configure your database
 #

@@ -28,8 +28,16 @@ defmodule GBrain.Infra.Adapters.Stub do
 
   defp agent, do: Process.get(:stub_agent) || raise("no stub agent bound")
 
+  # Recording is for tests that introspect adapter call sequences via
+  # `calls/1`. LiveView tests run mount in a separate process where
+  # the test's `with_agent`-bound agent isn't visible — they don't
+  # care about call records, they just need the adapter's return
+  # values. Skip recording silently when no agent is bound.
   defp record(call) do
-    Agent.update(agent(), fn s -> %{s | calls: [call | s.calls]} end)
+    case Process.get(:stub_agent) do
+      nil -> :ok
+      a -> Agent.update(a, fn s -> %{s | calls: [call | s.calls]} end)
+    end
   end
 
   @impl true
@@ -126,7 +134,18 @@ defmodule GBrain.Infra.Adapters.Stub do
   @impl true
   def notes_endpoint_for(name, opts \\ []) do
     record({:notes_endpoint_for, name, opts})
-    {:ok, %{host: "localhost", port: 28_042}}
+    # Encode brain id in the port so the StubClient can recover it
+    # from the URL when serving canned responses (LiveView tests run
+    # mount in a separate process from the test pid, so we can't use
+    # the test's process dictionary). Brain id comes from the
+    # `b<id>` adapter name shape.
+    brain_id =
+      case Integer.parse(String.trim_leading(name, "b")) do
+        {n, _} -> n
+        :error -> 0
+      end
+
+    {:ok, %{host: "127.0.0.1", port: 28_000 + brain_id}}
   end
 
   @impl true

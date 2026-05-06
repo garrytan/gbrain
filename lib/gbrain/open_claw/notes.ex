@@ -26,11 +26,13 @@ defmodule GBrain.OpenClaw.Notes do
   @list_path "/notes"
   @list_default_limit 500
 
-  @http_client_module Application.compile_env(
-                        :gbrain,
-                        :openclaw_notes_http_client,
-                        GBrain.OpenClaw.Notes.ReqClient
-                      )
+  # Resolved at call time (not compile time) so tests can swap in a
+  # stub client that returns canned responses without recompiling.
+  # The Application.get_env lookup is an ETS read — negligible
+  # overhead per call vs. the HTTP itself.
+  defp http_client do
+    Application.get_env(:gbrain, :openclaw_notes_http_client, GBrain.OpenClaw.Notes.ReqClient)
+  end
 
   @doc """
   List the brain's notes. Returns `{:ok, [%{path:, bytes:, mtime:}, ...]}`.
@@ -45,7 +47,7 @@ defmodule GBrain.OpenClaw.Notes do
          {:ok, jwt} <- JWT.mint(brain, "GET", @list_path),
          {:ok, url} <- list_url(brain),
          {:ok, %{status: 200, body: body}} <-
-           @http_client_module.get(url, jwt: jwt) do
+           http_client().get(url, jwt: jwt) do
       {:ok, parse_list(body)}
     else
       {:ok, %{status: status, body: body}} ->
@@ -81,7 +83,7 @@ defmodule GBrain.OpenClaw.Notes do
          {:ok, base} <- base_url(brain),
          url = base <> request_path,
          {:ok, %{status: 200, body: body}} <-
-           @http_client_module.get(url, jwt: jwt) do
+           http_client().get(url, jwt: jwt) do
       {:ok, body}
     else
       {:ok, %{status: 404}} -> {:error, :not_found}
