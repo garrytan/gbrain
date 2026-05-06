@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.7.1] - 2026-05-06
+
+### Changed
+- **Ballot pages widen from `max-w-4xl` to `max-w-6xl`** (896px → 1152px container). Previous width left a third of the page empty on widescreen monitors and forced multi-paragraph ballot-measure summaries (notably SF Prop D's CEO-pay-tax explainer) to wrap at ~600px. Also drops `max-w-prose` from the measure summary paragraph so it fills the container instead of being capped at 65ch.
+
 ## [1.34.7.0] - 2026-05-06
 
 ### Added
