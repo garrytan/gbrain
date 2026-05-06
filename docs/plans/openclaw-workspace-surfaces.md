@@ -1,11 +1,14 @@
 # Plan: Workspace surfaces — Schedule + Notes via OpenClaw
 
-**Status:** in flight, 2026-05-06.
+**Status:** mostly shipped, 2026-05-06.
 
 - **M1** (Skills → admin) — **shipped** (commit `99ea670`).
-- **M2** (Schedule) — **mothership side shipped** (commit `4a8e196`).
-  Plugin handler (`schedules.list`) deferred — needs openclaw plugin
-  SDK source review. See "Discoveries during execution" below.
+- **M2** (Schedule) — **shipped end-to-end** (commits `4a8e196`,
+  `5c42d34`). Verified live against the running dev brain — the
+  full chain LiveView → `Brains.list_schedules/1` → JSONRPC
+  `cron.list` → openclaw built-in handler returns the expected
+  payload. **No plugin handler was needed** — `cron.list` is an
+  openclaw built-in (M2.2 was a phantom milestone).
 - **M3** (Notes) — **deferred**. Notes are already implemented via
   `exec` (see `Brains.list_notes/1` and `BrainNotesLive`). The plan
   was written assuming greenfield; in reality M3 would be a refactor
@@ -25,20 +28,22 @@ Extends the existing mothership ↔ Claw integration pattern
    the current implementation works. Don't migrate without an
    explicit decision.
 
-2. **Plugin handler-registration pattern is unknown.** The current
-   `packages/openclaw-to-gbrain-host` plugin only registers an
-   outbound link via `register(api)` — it doesn't receive inbound
-   JSONRPC calls. The mothership-callable methods (`skills.status`,
-   `agent`) are openclaw built-ins, not plugin-registered. Adding
-   `schedules.list` requires either:
-   - An openclaw built-in we haven't found, OR
-   - A plugin SDK pattern for registering inbound handlers, which is
-     in the openclaw npm package source we don't have local.
+2. **`cron.list` is an openclaw built-in — no plugin work needed.**
+   Earlier draft of this plan assumed we'd need a JS plugin handler
+   to expose schedules. Reading the openclaw bundle inside the
+   running dev brain (`/usr/lib/node_modules/openclaw/dist/method-scopes-*.js`)
+   surfaced a complete `cron.*` RPC family already exposed by the
+   gateway: `cron.add`, `cron.list`, `cron.remove`, `cron.run`,
+   `cron.runs`, `cron.status`, `cron.update`. The mothership wrapper
+   just calls `cron.list` directly via the existing JSONRPC client,
+   same pattern as `skills.status`. Verified end-to-end against the
+   live dev brain.
 
-   The mothership side is shipped and tested; the brain side is a
-   blocker for end-to-end. The LiveView's existing error panel
-   surfaces `:rpc_error "method not found"` cleanly until the brain
-   side lands.
+   Generalisable lesson: before assuming a plugin handler is needed
+   for a new mothership ↔ brain feature, grep the openclaw `dist/`
+   bundle for `method:\s*"<name>"` to see what's already exposed.
+   The bundle is at `/usr/lib/node_modules/openclaw/dist/` inside
+   any running brain container.
 
 ## What we're building
 
