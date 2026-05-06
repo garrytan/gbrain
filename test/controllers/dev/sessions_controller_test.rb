@@ -61,4 +61,30 @@ class Dev::SessionsControllerTest < ActionDispatch::IntegrationTest
     get "/dev/api_key", headers: { "HOST" => "127.0.0.1" }
     assert_response :ok
   end
+
+  # ─────────────────────────────────────────────────────────
+  # request.local? gate — the real second wall on top of
+  # DevToolbarHelper.enabled?. Even if the helper is somehow
+  # tricked into returning true, a non-localhost client must
+  # still be rejected.
+  # ─────────────────────────────────────────────────────────
+
+  test "returns 404 when DevToolbarHelper.enabled? is false" do
+    DevToolbarHelper.unstub(:enabled?)
+    DevToolbarHelper.stubs(:enabled?).returns(false)
+    get "/dev/api_key"
+    assert_response :not_found
+  end
+
+  test "returns 404 when request comes from a non-local IP" do
+    # Simulate a real-internet client behind a proxy. ActionDispatch::RemoteIp
+    # honors X-Forwarded-For from trusted proxies, so request.remote_ip
+    # resolves to the public client IP and request.local? is false.
+    get "/dev/api_key", headers: {
+      "HTTP_X_FORWARDED_FOR" => "203.0.113.42",
+      "REMOTE_ADDR" => "203.0.113.42"
+    }
+    assert_response :not_found,
+      "non-localhost client must NOT reach the dev toolbar even with helper enabled"
+  end
 end

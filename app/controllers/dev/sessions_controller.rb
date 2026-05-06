@@ -1,5 +1,11 @@
 class Dev::SessionsController < ApplicationController
-  before_action { raise "Dev only" unless DevToolbarHelper.enabled? }
+  # Belt-and-suspenders. Routes only mount in development, but if anyone
+  # ever extends the route block, this guard still refuses non-local
+  # requests. `request.local?` checks `remote_ip` against 127.0.0.1 / ::1
+  # after `ActionDispatch::RemoteIp` middleware honors X-Forwarded-For,
+  # so on Fly the public-internet client IP is correctly identified as
+  # non-local even though the TCP socket looks loopback at the app server.
+  before_action :enforce_dev_only
   allow_unauthenticated_access
   skip_before_action :enforce_gate
   skip_before_action :set_current_outlet, only: :api_key
@@ -49,6 +55,11 @@ class Dev::SessionsController < ApplicationController
   end
 
   private
+
+  def enforce_dev_only
+    return if DevToolbarHelper.enabled? && request.local?
+    head :not_found
+  end
 
   def find_or_create_one_star_user
     email = "dev-one-star@example.com"
