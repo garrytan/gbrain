@@ -14,91 +14,42 @@ class Admin::BallotMeasuresControllerTest < ActionDispatch::IntegrationTest
   test "non-admin is redirected" do
     sign_in_as @non_admin
     patch admin_election_ballot_measure_path(@election, @measure), params: {
-      ballot_measure: { gl_position: "yes" }
+      ballot_measure: { summary: "Test" }
     }
     assert_redirected_to root_path
   end
 
   # ── Update ──
 
-  test "update changes gl_position to yes" do
-    assert_equal "no_position", @measure.gl_position
-
+  test "update changes summary" do
     patch admin_election_ballot_measure_path(@election, @measure), params: {
-      ballot_measure: { gl_position: "yes" }
+      ballot_measure: { summary: "This measure simplifies city government." }
     }
     assert_redirected_to admin_election_path(@election)
-    assert_equal "yes", @measure.reload.gl_position
+    assert_equal "This measure simplifies city government.", @measure.reload.summary
   end
 
-  test "update changes gl_position to no" do
+  test "update changes status" do
     patch admin_election_ballot_measure_path(@election, @measure), params: {
-      ballot_measure: { gl_position: "no" }
+      ballot_measure: { status: "withdrawn" }
     }
     assert_redirected_to admin_election_path(@election)
-    assert_equal "no", @measure.reload.gl_position
-  end
-
-  test "update changes gl_reasoning" do
-    patch admin_election_ballot_measure_path(@election, @measure), params: {
-      ballot_measure: { gl_reasoning: "This measure needs more study." }
-    }
-    assert_redirected_to admin_election_path(@election)
-    assert_equal "This measure needs more study.", @measure.reload.gl_reasoning
-  end
-
-  test "update changes both position and reasoning" do
-    patch admin_election_ballot_measure_path(@election, @measure), params: {
-      ballot_measure: { gl_position: "yes", gl_reasoning: "After review, we support this." }
-    }
-    assert_redirected_to admin_election_path(@election)
-    @measure.reload
-    assert_equal "yes", @measure.gl_position
-    assert_equal "After review, we support this.", @measure.gl_reasoning
-  end
-
-  test "update sets position back to no_position" do
-    measure = ballot_measures(:prop_a_2024)
-    assert_equal "yes", measure.gl_position
-
-    patch admin_election_ballot_measure_path(@election, measure), params: {
-      ballot_measure: { gl_position: "no_position" }
-    }
-    assert_redirected_to admin_election_path(@election)
-    assert_equal "no_position", measure.reload.gl_position
+    assert_equal "withdrawn", @measure.reload.status
   end
 
   test "update with flash notice" do
     patch admin_election_ballot_measure_path(@election, @measure), params: {
-      ballot_measure: { gl_position: "yes" }
+      ballot_measure: { summary: "Anything." }
     }
     assert_equal "Position updated.", flash[:notice]
   end
 
-  test "update saves plain_english_summary" do
-    patch admin_election_ballot_measure_path(@election, @measure), params: {
-      ballot_measure: { plain_english_summary: "This measure simplifies city government." }
-    }
-    assert_redirected_to admin_election_path(@election)
-    assert_equal "This measure simplifies city government.", @measure.reload.plain_english_summary
-  end
+  # ── Generate Summary (legacy enrichment path; cron disabled but action still wired) ──
 
-  # ── Generate Summary ──
-
-  test "generate_summary returns turbo stream with enriched result" do
-    @measure.update_columns(plain_english_summary: nil)
+  test "generate_summary returns turbo stream" do
+    @measure.update_columns(summary: nil)
 
     BallotpediaScraperService.any_instance.stubs(:enrich_measure).returns({ status: :enriched, summary: "A test summary." })
-
-    post generate_summary_admin_election_ballot_measure_path(@election, @measure), as: :turbo_stream
-    assert_response :success
-    assert_equal "text/vnd.turbo-stream.html; charset=utf-8", response.content_type
-  end
-
-  test "generate_summary handles errors inline" do
-    @measure.update_columns(plain_english_summary: nil)
-
-    BallotpediaScraperService.any_instance.stubs(:enrich_measure).returns({ status: :error, message: "Search failed" })
 
     post generate_summary_admin_election_ballot_measure_path(@election, @measure), as: :turbo_stream
     assert_response :success

@@ -13,9 +13,13 @@
       <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Ballot Measures</h2>
     </div>
 
+    <%# Preload endorser orgs once across all measures to avoid N+1 in _measure_item. %>
+    <% measure_org_ids = @measures.flat_map { |m| (m.endorsements.is_a?(Array) ? m.endorsements : []).filter_map { |e| e["org_id"] } }.uniq %>
+    <% measure_endorser_orgs = measure_org_ids.any? ? Organization.where(id: measure_org_ids).index_by(&:id) : {} %>
+
     <div class="divide-y divide-fog-dark/60">
       <% @measures.each do |measure| %>
-        <%= render "elections/measure_item", measure: measure %>
+        <%= render "elections/measure_item", measure: measure, endorser_orgs: measure_endorser_orgs %>
       <% end %>
     </div>
 

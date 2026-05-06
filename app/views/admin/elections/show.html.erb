@@ -336,9 +336,11 @@
 
   <div id="verified_measures">
     <% if @ballot_measures.any? %>
+      <% measure_org_ids = @ballot_measures.flat_map { |m| (m.endorsements.is_a?(Array) ? m.endorsements : []).filter_map { |e| e["org_id"] } }.uniq %>
+      <% measure_endorser_orgs = measure_org_ids.any? ? Organization.where(id: measure_org_ids).index_by(&:id) : {} %>
       <div class="card">
         <% @ballot_measures.each do |measure| %>
-          <%= render "admin/elections/ballot_measure_row", ballot_measure: measure, election: @election %>
+          <%= render "admin/elections/ballot_measure_row", ballot_measure: measure, election: @election, endorser_orgs: measure_endorser_orgs %>
         <% end %>
       </div>
     <% end %>

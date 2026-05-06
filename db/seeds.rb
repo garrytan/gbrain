@@ -36,10 +36,16 @@ load Rails.root.join("db/seeds/channels.rb")
 puts "\n=== Loading Publications ==="
 load Rails.root.join("db/seeds/publications.rb")
 
-# Load organizations
-puts "\n=== Loading Organizations ==="
-org_seed = Rails.root.join("db/seeds/organizations.rb")
-load org_seed if File.exist?(org_seed)
+# Organizations seeding is intentionally manual — endorsement orgs (GrowSF, SPUR,
+# CA YIMBY, etc.) carry hand-curated affinity scores, mission statements, and
+# url_patterns that an unattended `db:seed` should not overwrite. Run explicitly
+# when you want to refresh the catalogue:
+#
+#   bin/rails runner db/seeds/organizations.rb
+#
+# puts "\n=== Loading Organizations ==="
+# org_seed = Rails.root.join("db/seeds/organizations.rb")
+# load org_seed if File.exist?(org_seed)
 
 # Load Garry Tan user
 puts "\n=== Loading Garry Tan User ==="

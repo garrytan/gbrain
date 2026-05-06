@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.6.0] - 2026-05-06
+
+### Added
+- **Ballot measure org endorsements (YES/NO chips).** `BallotMeasure` now mirrors the partner-org endorsement pattern that races/candidacies adopted in PR #970. Each measure shows two chip groups — YES-endorsing orgs and NO-endorsing orgs — fed by the same manual-injection markdown → JSON → importer pipeline. New `_measure_chip.html.erb` partial parallels the candidate endorsement chip, with org logos, brand-colored backgrounds, and clickable external-link arrows.
+- **`ElectionPayloadImporter` ballot_measures support.** Importer payload now accepts a `ballot_measures` array parallel to `races`. Each measure supports `slug`, `identifier`, `title`, `ocd_id`, `summary`, and an `endorsements` array with `position: "yes"|"no"`. Same single-transaction, fail-loud, batched-error rules as candidate endorsements. Eight new importer tests cover happy-path creation, both yes+no positions, invalid position rejection, missing position, invalid ocd_id, duplicate slug, idempotent re-import, and endorsement removal.
+- **Editable AI summary on every measure.** Admin election show page now renders an editable textarea + Save button per measure, parallel to the candidate bio editor.
+
+### Changed
+- **`BallotMeasure.summary_for_chat` rebuilt around partner-org positions** instead of the GL position/reasoning system. Includes the AI summary paragraph plus YES/NO endorser org names so chat tools can answer "what do trusted orgs say about Prop X?" New helper `endorsement_orgs_for(position)` extracts org names by stance.
+- **Endorsement organization seeding is now manual.** `db/seeds.rb` no longer auto-loads `db/seeds/organizations.rb`; run it explicitly with `bin/rails runner db/seeds/organizations.rb` when you want to seed/refresh the org catalogue. Prevents an unintended `db:seed` from overwriting hand-edited org data in any environment.
+
+### Removed
+- **GL position system on ballot measures.** Dropped `gl_position` (enum), `gl_reasoning`, `plain_english_summary`, `supporters` (jsonb), and `opponents` (jsonb) — replaced by the partner-org endorsement chip pattern. New `summary` column carries the AI-injected paragraph that `plain_english_summary` previously held.
+
 ## [1.34.5.1] - 2026-05-06
 
 ### Added

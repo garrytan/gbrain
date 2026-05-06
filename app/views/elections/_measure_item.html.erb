@@ -1,21 +1,57 @@
-<div class="py-4">
-  <p class="font-display text-lg font-bold text-earth-dark">
-    <% if measure.identifier != measure.title %><%= measure.identifier %>: <% end %><%= measure.title %>
-    <% if measure.gl_position_yes? %>
-      <span class="text-sm font-bold text-white bg-bridge px-2 py-0.5 rounded align-middle">YES</span>
-    <% elsif measure.gl_position_no? %>
-      <span class="text-sm font-bold text-white bg-earth-dark px-2 py-0.5 rounded align-middle">NO</span>
+<%# Public ballot measure card. Title + summary lead, then a compact 2-row
+    grid: YES row and NO row, each with org pills wrapping to the right.
+
+    Locals:
+      measure: BallotMeasure
+      endorser_orgs: optional { id => Organization } preloaded by caller.
+        Falls back to one query per call if not provided.
+%>
+<%
+  endorsement_entries = measure.endorsements.is_a?(Array) ? measure.endorsements : []
+  endorser_orgs ||= begin
+    org_ids = endorsement_entries.filter_map { |e| e["org_id"] }.uniq
+    org_ids.any? ? Organization.where(id: org_ids).index_by(&:id) : {}
+  end
+  yes_entries = endorsement_entries.select { |e| e["position"] == "yes" }
+  no_entries  = endorsement_entries.select { |e| e["position"] == "no"  }
+%>
+<article class="pt-8 pb-11 first:pt-0 last:pb-0">
+  <h3 class="font-display text-xl text-earth-dark leading-tight">
+    <% if measure.identifier != measure.title %>
+      <span class="text-hills font-normal mr-1.5"><%= measure.identifier %></span>
     <% end %>
-  </p>
-  <% if measure.plain_english_summary.present? %>
-    <p class="text-sm text-earth mt-1.5"><%= measure.plain_english_summary %></p>
+    <%= measure.title %>
+  </h3>
+
+  <% if measure.summary.present? %>
+    <p class="text-[15px] text-earth leading-relaxed mt-3 max-w-prose">
+      <%= measure.summary %>
+    </p>
   <% end %>
-  <% if measure.gl_reasoning.present? %>
-    <div class="border-l-[3px] border-bridge pl-3 mt-2">
-      <div data-controller="text-clamp" data-text-clamp-lines-value="8">
-        <p class="text-sm text-hills line-clamp-[8]" data-text-clamp-target="text"><%= measure.gl_reasoning %></p>
-        <button class="text-sm text-bridge hover:underline mt-1 hidden" data-text-clamp-target="toggle" data-action="text-clamp#toggle">Read more</button>
-      </div>
+
+  <% if yes_entries.any? || no_entries.any? %>
+    <%# 2-row grid: a tiny YES/NO label column, then the chip well wrapping. %>
+    <div class="mt-4 grid grid-cols-[3rem_1fr] gap-x-3 gap-y-2 items-start">
+      <% if yes_entries.any? %>
+        <div class="pt-1.5">
+          <span class="text-[11px] font-bold uppercase tracking-[0.14em] text-bridge">YES</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <% yes_entries.each do |e| %>
+            <%= render "elections/measure_chip", entry: e, org: endorser_orgs[e["org_id"]] %>
+          <% end %>
+        </div>
+      <% end %>
+      <% if no_entries.any? %>
+        <div class="pt-1.5">
+          <span class="text-[11px] font-bold uppercase tracking-[0.14em] text-earth-dark">NO</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <% no_entries.each do |e| %>
+            <%= render "elections/measure_chip", entry: e, org: endorser_orgs[e["org_id"]] %>
+          <% end %>
+        </div>
+      <% end %>
     </div>
   <% end %>
-</div>
+</article>

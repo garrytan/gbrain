@@ -11,7 +11,7 @@ class ElectionEnrichmentJobTest < ActiveSupport::TestCase
 
     # Null out summaries so measures need enrichment
     @election.ballot_measures.each do |m|
-      m.update_column(:plain_english_summary, nil)
+      m.update_column(:summary, nil)
     end
   end
 
@@ -121,7 +121,7 @@ class ElectionEnrichmentJobTest < ActiveSupport::TestCase
   # ── enrich_summaries ──
 
   test "enrich_summaries calls enrich_measure for measures with blank summary" do
-    measure_count = @election.ballot_measures.select { |m| m.plain_english_summary.blank? }.size
+    measure_count = @election.ballot_measures.select { |m| m.summary.blank? }.size
     assert measure_count > 0, "Test setup: should have measures with blank summaries"
 
     BallotpediaScraperService.any_instance
@@ -135,9 +135,9 @@ class ElectionEnrichmentJobTest < ActiveSupport::TestCase
   test "enrich_summaries skips measures with existing summary" do
     # Restore one summary
     first_measure = @election.ballot_measures.first
-    first_measure.update_column(:plain_english_summary, "Already has a summary")
+    first_measure.update_column(:summary, "Already has a summary")
 
-    expected_count = @election.ballot_measures.select { |m| m.plain_english_summary.blank? }.size
+    expected_count = @election.ballot_measures.select { |m| m.summary.blank? }.size
 
     BallotpediaScraperService.any_instance
       .expects(:enrich_measure)
@@ -158,7 +158,7 @@ class ElectionEnrichmentJobTest < ActiveSupport::TestCase
   end
 
   test "enrich_summaries tracks counts" do
-    measure_count = @election.ballot_measures.select { |m| m.plain_english_summary.blank? }.size
+    measure_count = @election.ballot_measures.select { |m| m.summary.blank? }.size
 
     BallotpediaScraperService.any_instance
       .expects(:enrich_measure)

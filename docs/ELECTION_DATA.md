@@ -28,6 +28,8 @@
 | `candidacies[].{slug,name,party}` | `people` row | Upsert by `slug`. Slug collision with mismatched name fails loud. |
 | `candidacies[].{role_title,bio}` | `candidacies` row | New column `role_title` ("Mayor of San Jose"). Existing `bio` column. |
 | `candidacies[].endorsements[]` | `candidacies.endorsements` jsonb | **Fully replaced** every import. Existing shape: `[{org_id, org_name, position, source_url?, note?}]` |
+| `ballot_measures[].{slug,identifier,title,ocd_id,summary}` | `ballot_measures` row | Upsert by `(election_id, slug)`. `summary` is the AI-injected paragraph. |
+| `ballot_measures[].endorsements[]` | `ballot_measures.endorsements` jsonb | Same shape as candidacies, but `position` is `"yes"` or `"no"` (not `endorsed`/`opposed`). Both YES and NO chips render to the user. |
 
 ### Payload schema
 
@@ -72,6 +74,19 @@
         }
       ]
     }
+  ],
+  "ballot_measures": [
+    {
+      "slug": "sf-prop-b-term-limits",
+      "identifier": "Prop B",
+      "title": "Term Limits Charter Amendment",
+      "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco",
+      "summary": "Caps the Mayor and Board of Supervisors at two four-year terms for life...",
+      "endorsements": [
+        { "endorser_slug": "growsf", "position": "yes", "source_url": "..." },
+        { "endorser_slug": "spur",   "position": "no",  "source_url": "..." }
+      ]
+    }
   ]
 }
 ```
@@ -102,6 +117,14 @@
 | `endorsements[].stance` | no | One of `endorsed`, `co_endorsed`, `opposed`, `no_pick`. Defaults `endorsed`. `co_endorsed` writes as `endorsed`; `no_pick` is dropped. |
 | `endorsements[].source_url` | no | Link to the org's endorsement page for this candidate |
 | `endorsements[].note` | no | Free text rendered with the chip |
+| `ballot_measures[].slug` | yes | Unique within election |
+| `ballot_measures[].identifier` | yes | "Prop A", "Measure 1", etc. |
+| `ballot_measures[].title` | yes | Display title |
+| `ballot_measures[].ocd_id` | yes | Must start with `ocd-division/country:us` |
+| `ballot_measures[].summary` | yes | The AI-generated paragraph |
+| `ballot_measures[].endorsements[].endorser_slug` | yes | Must resolve to a seeded `Organization` (or be declared in payload) |
+| `ballot_measures[].endorsements[].position` | yes | `"yes"` or `"no"` (case-insensitive) |
+| `ballot_measures[].endorsements[].source_url` | no | Link to the org's measure-specific endorsement page |
 
 ### Importer rules (`ElectionPayloadImporter`)
 
@@ -112,7 +135,8 @@
   - `Race` by `(election_id, slug)`
   - `Person` by `slug`
   - `Candidacy` by `(race_id, person_id)`
-- **Endorsements are fully replaced** every import. Removing an entry from the payload removes it from `Candidacy.endorsements` jsonb.
+  - `BallotMeasure` by `(election_id, slug)`
+- **Endorsements are fully replaced** every import. Removing an entry from the payload removes it from the row's jsonb. Same applies to `BallotMeasure.endorsements`.
 - **Strict on required fields.** Missing `summary`, `role_title`, or `bio` aborts with a useful error pointing at the offending slug.
 - **Person slug collision with mismatched name aborts.** Better than silently merging the wrong person.
 - **`dry_run` mode** wraps everything in a rollback. Useful to preview the diff.

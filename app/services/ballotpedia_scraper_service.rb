@@ -69,7 +69,7 @@ class BallotpediaScraperService
   # @param ballot_measure [BallotMeasure] the measure to enrich
   # @return [Hash] { status: :enriched/:skipped/:no_ballotpedia/:error }
   def enrich_measure(ballot_measure)
-    return { status: :skipped, message: "Summary already present" } if ballot_measure.plain_english_summary.present?
+    return { status: :skipped, message: "Summary already present" } if ballot_measure.summary.present?
 
     url = ballot_measure.ballotpedia_url.presence || find_ballotpedia_url("#{ballot_measure.identifier} #{ballot_measure.title} ballotpedia")
     return { status: :no_ballotpedia, message: "No Ballotpedia page found for #{ballot_measure.identifier}" } unless url
@@ -77,7 +77,7 @@ class BallotpediaScraperService
     scraped = scrape_with_retry(url)
     summary = extract_measure_summary_via_haiku(scraped[:content], url)
 
-    ballot_measure.update!(plain_english_summary: summary)
+    ballot_measure.update!(summary: summary)
 
     unless ballot_measure.ballotpedia_url.present?
       ballot_measure.update!(ballotpedia_url: url)
@@ -603,7 +603,7 @@ class BallotpediaScraperService
 
       measure = BallotMeasure.find_by(id: measure_id)
       next unless measure
-      next if measure.plain_english_summary.present?
+      next if measure.summary.present?
       next if measure.ballotpedia_url.blank?
 
       begin
@@ -611,7 +611,7 @@ class BallotpediaScraperService
         scraped = scrape_with_retry(measure.ballotpedia_url)
         summary = extract_measure_summary_via_haiku(scraped[:content], measure.ballotpedia_url)
 
-        measure.update!(plain_english_summary: summary)
+        measure.update!(summary: summary)
 
         measure_result[:enriched] = true
         log "[BallotpediaScraperService].enrich_measures - enriched #{measure.identifier}: summary generated"
@@ -635,9 +635,9 @@ class BallotpediaScraperService
       description: "Extract a plain-English summary of a ballot measure.",
       input_schema: {
         type: "object",
-        required: ["plain_english_summary"],
+        required: ["summary"],
         properties: {
-          plain_english_summary: {
+          summary: {
             type: "string",
             description: "A neutral 2-3 sentence plain-English summary of what this ballot measure does. No jargon. Focus on what changes if it passes."
           }
@@ -657,7 +657,7 @@ class BallotpediaScraperService
     raise "Haiku did not return tool_use for measure summary" unless tool_use
 
     extracted = tool_use[:input].deep_stringify_keys
-    summary = extracted["plain_english_summary"]
+    summary = extracted["summary"]
     log "[BallotpediaScraperService].extract_measure_summary_via_haiku - extracted summary from #{url}"
     summary
   end

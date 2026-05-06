@@ -26,6 +26,9 @@ class ElectionPayloadImporter
   REQUIRED_ORG      = %w[slug name].freeze
   REQUIRED_RACE     = %w[slug name ocd_id summary candidacies].freeze
   REQUIRED_CAND     = %w[slug name party role_title bio].freeze
+  REQUIRED_MEASURE  = %w[slug identifier title ocd_id summary].freeze
+
+  MEASURE_POSITIONS = %w[yes no].freeze
 
   # URLs that get rendered as <img src> or <a href>. Reject anything
   # other than https — a junk scheme silently breaks the chip; a
@@ -77,6 +80,10 @@ class ElectionPayloadImporter
           replace_endorsements!(candidacy, cand_data["endorsements"] || [], orgs_by_slug)
         end
       end
+      (@payload["ballot_measures"] || []).each do |measure_data|
+        measure = upsert_ballot_measure!(election, measure_data)
+        replace_measure_endorsements!(measure, measure_data["endorsements"] || [], orgs_by_slug)
+      end
       raise ActiveRecord::Rollback if @dry_run
     end
 
@@ -93,13 +100,17 @@ class ElectionPayloadImporter
     # orgs-only payload like db/seeds/elections/endorsers.json.
     has_election = @payload["election"].present?
     has_races    = @payload["races"].present?
+    has_measures = @payload["ballot_measures"].present?
     has_orgs     = @payload["endorsers"].present?
 
-    if !has_election && !has_orgs
-      errors << "payload: must include at least one of `election` (with races) or `endorsers`"
+    if !has_election && !has_orgs && !has_races && !has_measures
+      errors << "payload: must include at least one of `election` (with races and/or ballot_measures) or `endorsers`"
     end
-    if has_election != has_races
-      errors << "payload: `election` and `races` must be provided together (or both omitted)"
+    if (has_races || has_measures) && !has_election
+      errors << "payload: `election` is required when `races` or `ballot_measures` are present"
+    end
+    if has_election && !has_races && !has_measures
+      errors << "payload: `election` requires at least one of `races` or `ballot_measures`"
     end
 
     errors.concat(missing_fields("election", @payload["election"], REQUIRED_ELECTION)) if has_election
@@ -115,12 +126,16 @@ class ElectionPayloadImporter
     # Endorser slugs are valid if declared in this payload OR already seeded in
     # the DB (most common case). Pre-resolve so we can fail loud with a useful
     # message at validate! time instead of at fetch() time.
-    races = @payload["races"] || []
+    races            = @payload["races"] || []
+    measures         = @payload["ballot_measures"] || []
     referenced_slugs = races.flat_map { |r|
       (r["candidacies"] || []).flat_map { |c|
         (c["endorsements"] || []).filter_map { |e| e["endorser_slug"].presence }
       }
-    }.uniq
+    } + measures.flat_map { |m|
+      (m["endorsements"] || []).filter_map { |e| e["endorser_slug"].presence }
+    }
+    referenced_slugs = referenced_slugs.uniq
     db_org_slugs = referenced_slugs.any? ?
       Organization.where(slug: referenced_slugs).pluck(:slug).to_set :
       Set.new
@@ -166,6 +181,42 @@ class ElectionPayloadImporter
           URL_FIELDS_ON_ENDORSE.each do |field|
             errors.concat(invalid_url_for("#{eprefix}.#{field}", e[field]))
           end
+        end
+      end
+    end
+
+    seen_measure_slugs = Set.new
+    measures.each_with_index do |m, i|
+      prefix = "ballot_measures[#{i}]"
+      errors.concat(missing_fields(prefix, m, REQUIRED_MEASURE))
+      if !has_election
+        errors << "#{prefix}: ballot_measures require an `election` block in the payload"
+      end
+      slug = m["slug"]
+      if slug
+        errors << "#{prefix}.slug: duplicate '#{slug}'" if seen_measure_slugs.include?(slug)
+        seen_measure_slugs << slug
+      end
+      ocd = m["ocd_id"]
+      if ocd && !ocd.start_with?("ocd-division/country:us")
+        errors << "#{prefix}.ocd_id: must start with 'ocd-division/country:us' (got '#{ocd}')"
+      end
+      (m["endorsements"] || []).each_with_index do |e, k|
+        eprefix = "#{prefix}.endorsements[#{k}]"
+        eslug = e["endorser_slug"]
+        if eslug.blank?
+          errors << "#{eprefix}.endorser_slug: required"
+        elsif !@known_org_slugs.include?(eslug)
+          errors << "#{eprefix}.endorser_slug: '#{eslug}' not declared in payload.endorsers[] and not found in DB"
+        end
+        position = e["position"]
+        if position.blank?
+          errors << "#{eprefix}.position: required (must be 'yes' or 'no')"
+        elsif !MEASURE_POSITIONS.include?(position.to_s.downcase)
+          errors << "#{eprefix}.position: '#{position}' (must be one of #{MEASURE_POSITIONS.join(", ")})"
+        end
+        URL_FIELDS_ON_ENDORSE.each do |field|
+          errors.concat(invalid_url_for("#{eprefix}.#{field}", e[field]))
         end
       end
     end
@@ -305,5 +356,42 @@ class ElectionPayloadImporter
     end
     candidacy.update!(endorsements: new_endorsements)
     @counts[:endorsements_written] += new_endorsements.size
+  end
+
+  def upsert_ballot_measure!(election, data)
+    jurisdiction = OcdIdBuilder.jurisdiction_name_from_ocd_id(data["ocd_id"])
+    if jurisdiction.blank?
+      raise ValidationError, ["ballot_measures[#{data["slug"]}].ocd_id: cannot derive jurisdiction from '#{data["ocd_id"]}'"]
+    end
+    measure = election.ballot_measures.find_or_initialize_by(slug: data["slug"])
+    measure.assign_attributes(
+      identifier: data["identifier"],
+      title:      data["title"],
+      summary:    data["summary"],
+      ocd_id:     data["ocd_id"],
+      status:     measure.status || "on_ballot",
+      verified:   true
+    )
+    @counts[measure.new_record? ? :measures_created : :measures_updated] += 1
+    measure.save!
+    measure
+  end
+
+  def replace_measure_endorsements!(measure, endorsements_data, orgs_by_slug)
+    new_endorsements = endorsements_data.filter_map do |e|
+      position = e["position"].to_s.downcase
+      next nil unless MEASURE_POSITIONS.include?(position)
+
+      org = orgs_by_slug.fetch(e["endorser_slug"])
+      {
+        "org_id"     => org.id,
+        "org_name"   => org.name,
+        "position"   => position,
+        "source_url" => e["source_url"],
+        "note"       => e["note"]
+      }.compact
+    end
+    measure.update!(endorsements: new_endorsements)
+    @counts[:measure_endorsements_written] += new_endorsements.size
   end
 end

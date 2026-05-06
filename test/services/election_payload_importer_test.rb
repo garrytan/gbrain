@@ -372,16 +372,17 @@ class ElectionPayloadImporterTest < ActiveSupport::TestCase
     assert(err.errors.any? { |e| e.include?("must include at least one of") })
   end
 
-  test "fails loud when election present but races missing" do
+  test "fails loud when election present but races AND ballot_measures missing" do
     p = base_payload.except("races")
     err = assert_raises(ElectionPayloadImporter::ValidationError) { ElectionPayloadImporter.new(p).import! }
-    assert(err.errors.any? { |e| e.include?("`election` and `races` must be provided together") })
+    assert(err.errors.any? { |e| e.include?("requires at least one of `races` or `ballot_measures`") },
+      err.errors.inspect)
   end
 
   test "fails loud when races present but election missing" do
     p = base_payload.except("election")
     err = assert_raises(ElectionPayloadImporter::ValidationError) { ElectionPayloadImporter.new(p).import! }
-    assert(err.errors.any? { |e| e.include?("`election` and `races` must be provided together") })
+    assert(err.errors.any? { |e| e.include?("`election` is required") }, err.errors.inspect)
   end
 
   # === Organization upsert ===
@@ -403,6 +404,95 @@ class ElectionPayloadImporterTest < ActiveSupport::TestCase
     ElectionPayloadImporter.new(base_payload).import!
     race = Race.find_by!(slug: "ca-governor")
     assert_equal "California", race.jurisdiction
+  end
+
+  # === Ballot measures ===
+
+  def base_payload_with_measure
+    p = base_payload
+    p["ballot_measures"] = [
+      {
+        "slug" => "sf-prop-b-term-limits",
+        "identifier" => "Prop B",
+        "title" => "Term Limits Charter Amendment",
+        "ocd_id" => "ocd-division/country:us/state:ca/place:san_francisco",
+        "summary" => "This measure would set lifetime term limits for the Mayor and Board of Supervisors at two four-year terms each.",
+        "endorsements" => [
+          { "endorser_slug" => "growsf", "position" => "no",  "source_url" => "https://growsf.org/voter-guide/2026-june-prop-b/" }
+        ]
+      }
+    ]
+    p
+  end
+
+  test "creates ballot measure from payload with summary, slug, endorsements" do
+    result = ElectionPayloadImporter.new(base_payload_with_measure).import!
+
+    measure = BallotMeasure.find_by!(slug: "sf-prop-b-term-limits")
+    assert_equal "Prop B", measure.identifier
+    assert_equal "Term Limits Charter Amendment", measure.title
+    assert(measure.summary.start_with?("This measure would set lifetime term limits"))
+    assert_equal "no", measure.endorsements.first["position"]
+    assert_equal 1, result.counts[:measures_created]
+    assert_equal 1, result.counts[:measure_endorsements_written]
+  end
+
+  test "ballot measure endorsements support both yes and no positions" do
+    p = base_payload_with_measure
+    p["ballot_measures"][0]["endorsements"] = [
+      { "endorser_slug" => "growsf",   "position" => "no" },
+      { "endorser_slug" => "ca-yimby", "position" => "yes" }
+    ]
+    ElectionPayloadImporter.new(p).import!
+
+    measure = BallotMeasure.find_by!(slug: "sf-prop-b-term-limits")
+    positions = measure.endorsements.map { |e| [e["org_name"], e["position"]] }.sort
+    assert_equal [["California YIMBY", "yes"], ["GrowSF", "no"]], positions
+  end
+
+  test "rejects measure endorsement with invalid position" do
+    p = base_payload_with_measure
+    p["ballot_measures"][0]["endorsements"][0]["position"] = "maybe"
+    err = assert_raises(ElectionPayloadImporter::ValidationError) { ElectionPayloadImporter.new(p).import! }
+    assert(err.errors.any? { |e| e.include?("position: 'maybe'") }, err.errors.inspect)
+  end
+
+  test "rejects measure endorsement with missing position" do
+    p = base_payload_with_measure
+    p["ballot_measures"][0]["endorsements"][0].delete("position")
+    err = assert_raises(ElectionPayloadImporter::ValidationError) { ElectionPayloadImporter.new(p).import! }
+    assert(err.errors.any? { |e| e.include?("position: required") }, err.errors.inspect)
+  end
+
+  test "rejects measure with invalid ocd_id" do
+    p = base_payload_with_measure
+    p["ballot_measures"][0]["ocd_id"] = "garbage"
+    err = assert_raises(ElectionPayloadImporter::ValidationError) { ElectionPayloadImporter.new(p).import! }
+    assert(err.errors.any? { |e| e.include?("ocd_id") })
+  end
+
+  test "rejects duplicate measure slug" do
+    p = base_payload_with_measure
+    p["ballot_measures"] << p["ballot_measures"][0].deep_dup
+    err = assert_raises(ElectionPayloadImporter::ValidationError) { ElectionPayloadImporter.new(p).import! }
+    assert(err.errors.any? { |e| e.include?("duplicate 'sf-prop-b-term-limits'") })
+  end
+
+  test "measure import is idempotent" do
+    ElectionPayloadImporter.new(base_payload_with_measure).import!
+    counts_before = BallotMeasure.count
+    ElectionPayloadImporter.new(base_payload_with_measure).import!
+    assert_equal counts_before, BallotMeasure.count
+  end
+
+  test "removing endorsement from payload removes it from measure" do
+    ElectionPayloadImporter.new(base_payload_with_measure).import!
+    p = base_payload_with_measure
+    p["ballot_measures"][0]["endorsements"] = []
+    ElectionPayloadImporter.new(p).import!
+
+    measure = BallotMeasure.find_by!(slug: "sf-prop-b-term-limits")
+    assert_empty measure.endorsements
   end
 
   test "races with different ocd_ids derive different jurisdictions" do

@@ -67,14 +67,12 @@ module ChatTools
         lines << "## Ballot Measures"
         lines << ""
         measures.each do |measure|
-          position = case measure.gl_position
-                     when "yes" then "✅ YES"
-                     when "no" then "❌ NO"
-                     else "No position"
-          end
           lines << "**#{measure.identifier}: #{measure.title}**"
-          lines << "Garry's List: #{position}"
-          lines << "#{measure.plain_english_summary.truncate(200)}" if measure.plain_english_summary.present?
+          lines << measure.summary.truncate(300) if measure.summary.present?
+          yes_orgs = measure.endorsement_orgs_for("yes")
+          no_orgs  = measure.endorsement_orgs_for("no")
+          lines << "YES: #{yes_orgs.join(", ")}" if yes_orgs.any?
+          lines << "NO: #{no_orgs.join(", ")}"   if no_orgs.any?
           lines << ""
         end
       end

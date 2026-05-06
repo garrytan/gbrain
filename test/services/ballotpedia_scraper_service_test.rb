@@ -653,7 +653,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
   test "enrich_measure scrapes ballotpedia_url and populates summary" do
     measure = ballot_measures(:prop_d_2024)
-    measure.update_columns(plain_english_summary: nil, ballotpedia_url: "https://ballotpedia.org/SF_Prop_D")
+    measure.update_columns(summary: nil, ballotpedia_url: "https://ballotpedia.org/SF_Prop_D")
 
     FirecrawlService.unstub(:scrape)
     FirecrawlService.stubs(:scrape).with("https://ballotpedia.org/SF_Prop_D").returns({
@@ -668,12 +668,12 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
     assert_equal :enriched, result[:status]
     measure.reload
-    assert_equal "This measure would reduce the number of city commissions from 130 to 65, streamlining local government.", measure.plain_english_summary
+    assert_equal "This measure would reduce the number of city commissions from 130 to 65, streamlining local government.", measure.summary
   end
 
   test "enrich_measure skips when summary already present" do
     measure = ballot_measures(:prop_a_2024)
-    assert measure.plain_english_summary.present?
+    assert measure.summary.present?
 
     result = @service.enrich_measure(measure)
 
@@ -682,7 +682,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
   test "enrich_measure searches Exa when no ballotpedia_url" do
     measure = ballot_measures(:prop_d_2024)
-    measure.update_columns(plain_english_summary: nil, ballotpedia_url: nil)
+    measure.update_columns(summary: nil, ballotpedia_url: nil)
 
     WebSearchService.unstub(:search)
     WebSearchService.stubs(:search).with(
@@ -708,13 +708,13 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
     assert_equal :enriched, result[:status]
     measure.reload
-    assert_equal "This measure would reduce the number of city commissions from 130 to 65, streamlining local government.", measure.plain_english_summary
+    assert_equal "This measure would reduce the number of city commissions from 130 to 65, streamlining local government.", measure.summary
     assert_equal "https://ballotpedia.org/SF_Prop_D", measure.ballotpedia_url
   end
 
   test "enrich_measure returns no_ballotpedia when no search results and no URL" do
     measure = ballot_measures(:prop_d_2024)
-    measure.update_columns(plain_english_summary: nil, ballotpedia_url: nil)
+    measure.update_columns(summary: nil, ballotpedia_url: nil)
 
     WebSearchService.unstub(:search)
     WebSearchService.stubs(:search).returns({ results: [], query: "test", total: 0 })
@@ -750,7 +750,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
     # The measure with ballotpedia_url should have been enriched
     prop1 = BallotMeasure.find_by(identifier: "Proposition 1")
-    assert_equal "This measure would reduce the number of city commissions from 130 to 65, streamlining local government.", prop1.plain_english_summary
+    assert_equal "This measure would reduce the number of city commissions from 130 to 65, streamlining local government.", prop1.summary
   end
 
   # ── derive_ocd_base_from_urls — source URL county extraction (regression tests) ──
@@ -1239,7 +1239,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
         id: "toolu_measure_summary",
         name: "extract_measure_summary",
         input: {
-          "plain_english_summary" => "This measure would reduce the number of city commissions from 130 to 65, streamlining local government."
+          "summary" => "This measure would reduce the number of city commissions from 130 to 65, streamlining local government."
         }
       }],
       stop_reason: "tool_use",

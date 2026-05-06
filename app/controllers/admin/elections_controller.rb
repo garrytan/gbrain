@@ -87,7 +87,7 @@ class Admin::ElectionsController < Admin::BaseController
 
   def generate_all_summaries
     @election = Election.find(params[:id])
-    missing_count = @election.ballot_measures.count { |m| m.plain_english_summary.blank? }
+    missing_count = @election.ballot_measures.count { |m| m.summary.blank? }
 
     if missing_count > 0
       @election.update_columns(

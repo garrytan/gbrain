@@ -1,4 +1,4 @@
-<% missing_summary_count = ballot_measures.count { |m| m.plain_english_summary.blank? } %>
+<% missing_summary_count = ballot_measures.count { |m| m.summary.blank? } %>
 <% if missing_summary_count > 0 %>
   <%= button_to "Generate Missing Summaries (#{missing_summary_count})",
         generate_all_summaries_admin_election_path(election),

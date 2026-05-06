@@ -5,7 +5,7 @@ module ChatTools
     end
 
     def self.description
-      "Look up information about a ballot measure by its identifier (e.g., 'Prop K', 'Measure A'). Returns the measure details, Garry's List position, and reasoning."
+      "Look up information about a ballot measure by its identifier (e.g., 'Prop K', 'Measure A'). Returns the measure details, AI summary, and partner-org positions (which orgs say YES, which say NO)."
     end
 
     def self.input_schema
@@ -45,16 +45,22 @@ module ChatTools
       lines = []
       lines << "**#{measure.identifier}: #{measure.title}**"
       lines << "Election: #{measure.election.name}"
-      lines << "Garry's List: #{format_position(measure.gl_position)}"
 
-      if measure.plain_english_summary.present?
+      if measure.summary.present?
         lines << ""
-        lines << "**What it does:** #{measure.plain_english_summary}"
+        lines << measure.summary
       end
 
-      if measure.gl_reasoning.present?
+      yes_orgs = measure.endorsement_orgs_for("yes")
+      no_orgs  = measure.endorsement_orgs_for("no")
+
+      if yes_orgs.any?
         lines << ""
-        lines << "**Why #{format_position_verb(measure.gl_position)}:** #{measure.gl_reasoning}"
+        lines << "**Voting YES:** #{yes_orgs.join(", ")}"
+      end
+      if no_orgs.any?
+        lines << ""
+        lines << "**Voting NO:** #{no_orgs.join(", ")}"
       end
 
       if measure.official_summary.present?
@@ -63,22 +69,6 @@ module ChatTools
       end
 
       lines.join("\n")
-    end
-
-    def format_position(position)
-      case position
-      when "yes" then "✅ VOTE YES"
-      when "no" then "❌ VOTE NO"
-      else "No position"
-      end
-    end
-
-    def format_position_verb(position)
-      case position
-      when "yes" then "we support it"
-      when "no" then "we oppose it"
-      else "we don't have a position"
-      end
     end
   end
 end

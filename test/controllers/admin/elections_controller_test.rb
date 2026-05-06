@@ -95,7 +95,7 @@ class Admin::ElectionsControllerTest < ActionDispatch::IntegrationTest
 
   test "generate_all_summaries enqueues job when summaries are missing" do
     # Clear a summary so there's work to do
-    ballot_measures(:prop_a_2024).update_column(:plain_english_summary, nil)
+    ballot_measures(:prop_a_2024).update_column(:summary, nil)
 
     assert_enqueued_with(job: ElectionEnrichmentJob, args: [@election.id, "summaries"]) do
       post generate_all_summaries_admin_election_path(@election)

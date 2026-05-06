@@ -96,7 +96,7 @@ class Admin::BallotMeasuresController < Admin::BaseController
   private
 
   def ballot_measure_params
-    params.require(:ballot_measure).permit(:gl_position, :gl_reasoning, :plain_english_summary, :status)
+    params.require(:ballot_measure).permit(:summary, :status)
   end
 
   def ballot_measure_create_params

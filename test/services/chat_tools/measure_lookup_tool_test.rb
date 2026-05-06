@@ -37,30 +37,37 @@ class ChatTools::MeasureLookupToolTest < ActiveSupport::TestCase
     assert_includes result, "No ballot measures found"
   end
 
-  test "shows YES position" do
+  test "shows YES partner-org positions" do
+    measure = ballot_measures(:prop_a_2024)
+    measure.update!(endorsements: [
+      { "org_id" => 1, "org_name" => "GrowSF", "position" => "yes" }
+    ])
     result = @tool.call({ "identifier" => "Prop A" })
-    assert_includes result, "VOTE YES"
+    assert_includes result, "Voting YES:"
+    assert_includes result, "GrowSF"
   end
 
-  test "shows NO position" do
+  test "shows NO partner-org positions" do
+    measure = ballot_measures(:prop_c_2024)
+    measure.update!(endorsements: [
+      { "org_id" => 1, "org_name" => "Bay Area Council", "position" => "no" }
+    ])
     result = @tool.call({ "identifier" => "Prop C" })
     assert_includes result, "Prop C"
-    assert_includes result, "VOTE NO"
+    assert_includes result, "Voting NO:"
+    assert_includes result, "Bay Area Council"
   end
 
-  test "shows no position for neutral measures" do
+  test "renders measure cleanly when no partner-org positions" do
     result = @tool.call({ "identifier" => "Prop D" })
-    assert_includes result, "No position"
+    assert_includes result, "Prop D"
+    refute_includes result, "Voting YES:"
+    refute_includes result, "Voting NO:"
   end
 
-  test "includes reasoning when present" do
+  test "includes summary when present" do
     result = @tool.call({ "identifier" => "Prop A" })
     assert_includes result, "affordable housing"
-  end
-
-  test "includes plain english summary when present" do
-    result = @tool.call({ "identifier" => "Prop A" })
-    assert_includes result, "What it does:"
   end
 
   test "includes official summary when present" do

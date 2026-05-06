@@ -9,20 +9,15 @@ class BallotMeasure < ApplicationRecord
   # election_id: integer.
   # fiscal_impact: text (nullable).
   # full_text_url: text (nullable).
-  # gl_position: integer (nullable).
-  # gl_reasoning: text (nullable).
   # identifier: string (nullable).
   # jurisdiction_id: integer (nullable).
   # measure_type: string (nullable).
   # no_pct: decimal (nullable).
   # no_votes: integer (nullable).
   # official_summary: text (nullable).
-  # opponents: jsonb (nullable).
   # placed_by: string (nullable).
-  # plain_english_summary: text (nullable).
   # result: string (nullable).
   # sources: jsonb (nullable).
-  # supporters: jsonb (nullable).
   # threshold: string (nullable).
   # title: string (nullable).
   # verified: boolean (nullable).
@@ -34,14 +29,15 @@ class BallotMeasure < ApplicationRecord
   # scope_value: string (nullable).
   # data_sources: jsonb (nullable).
   # ocd_id: string (nullable).
+  # summary: text (nullable). AI-injected paragraph (manual import).
+  # slug: string (nullable). Stable upsert key, unique within election.
+  # endorsements: jsonb. [{org_id, org_name, position: "yes"|"no", source_url, note}]
 
   include MultiSourceEnrichable
   include Deduplicatable
 
   belongs_to :election
   belongs_to :jurisdiction, optional: true
-
-  enum :gl_position, { no_position: 0, yes: 1, no: 2 }, prefix: true
 
   MEASURE_TYPES = %w[constitutional_amendment bond tax charter_amendment ordinance initiative referendum].freeze
   validates :measure_type, inclusion: { in: MEASURE_TYPES }, allow_nil: true
@@ -138,7 +134,7 @@ class BallotMeasure < ApplicationRecord
   def merge_from!(other, reason:)
     ActiveRecord::Base.transaction do
       merge_data_sources_from!(other)
-      backfill_from!(other, :official_summary, :plain_english_summary, :ballotpedia_url)
+      backfill_from!(other, :official_summary, :summary, :ballotpedia_url)
       %i[yes_votes no_votes yes_pct no_pct].each do |field|
         send("#{field}=", other.send(field)) if other.send(field).present? && send(field).blank?
       end
@@ -158,17 +154,16 @@ class BallotMeasure < ApplicationRecord
 
   def summary_for_chat
     parts = [to_s]
-    parts << "Garry's List Position: #{gl_position_label}"
-    parts << "Reasoning: #{gl_reasoning}" if gl_reasoning.present?
-    parts << "Plain English: #{plain_english_summary}" if plain_english_summary.present?
+    parts << summary if summary.present?
+    yes_orgs = endorsement_orgs_for("yes")
+    no_orgs  = endorsement_orgs_for("no")
+    parts << "YES: #{yes_orgs.join(", ")}" if yes_orgs.any?
+    parts << "NO: #{no_orgs.join(", ")}" if no_orgs.any?
     parts.join("\n")
   end
 
-  def gl_position_label
-    case gl_position
-    when "yes" then "YES"
-    when "no" then "NO"
-    else "No Position"
-    end
+  def endorsement_orgs_for(position)
+    entries = endorsements.is_a?(Array) ? endorsements : []
+    entries.select { |e| e["position"] == position }.map { |e| e["org_name"] }.compact
   end
 end

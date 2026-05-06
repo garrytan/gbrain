@@ -9,8 +9,7 @@ class ElectionsController < ApplicationController
     return render "elections/no_upcoming" unless @election
     @races = Race.for_user_ballot(@election, current_user)
     @measures = BallotMeasure.for_user_ballot(@election, current_user)
-      .where.not(gl_position: :no_position)
-    @all_measures = BallotMeasure.for_user_ballot(@election, current_user)
+    @all_measures = @measures
     @all_measures_count = @all_measures.count
   end
 

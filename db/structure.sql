@@ -521,10 +521,9 @@ CREATE TABLE public.ballot_measures (
     created_at timestamp(6) without time zone NOT NULL,
     data_sources jsonb DEFAULT '{}'::jsonb,
     election_id bigint NOT NULL,
+    endorsements jsonb DEFAULT '[]'::jsonb,
     fiscal_impact text,
     full_text_url text,
-    gl_position integer,
-    gl_reasoning text,
     id BIGSERIAL PRIMARY KEY,
     identifier character varying,
     jurisdiction_id bigint,
@@ -533,15 +532,14 @@ CREATE TABLE public.ballot_measures (
     no_votes integer,
     ocd_id character varying,
     official_summary text,
-    opponents jsonb DEFAULT '[]'::jsonb,
     placed_by character varying,
-    plain_english_summary text,
     result character varying,
     scope_key character varying,
     scope_value character varying,
+    slug character varying,
     sources jsonb DEFAULT '[]'::jsonb,
     status character varying,
-    supporters jsonb DEFAULT '[]'::jsonb,
+    summary text,
     threshold character varying,
     title character varying,
     updated_at timestamp(6) without time zone NOT NULL,
@@ -3309,6 +3307,10 @@ CREATE INDEX index_article_views_on_user_id_and_visited_at ON public.article_vie
 -- Name: index_ballot_measures_on_election_id; Type: INDEX
 
 CREATE INDEX index_ballot_measures_on_election_id ON public.ballot_measures USING btree (election_id);
+
+-- Name: index_ballot_measures_on_election_id_and_slug; Type: INDEX
+
+CREATE UNIQUE INDEX index_ballot_measures_on_election_id_and_slug ON public.ballot_measures USING btree (election_id, slug);
 
 -- Name: index_ballot_measures_on_jurisdiction_id; Type: INDEX
 
@@ -7385,6 +7387,7 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260504175100')
 ,('20260505142411')
 ,('20260505143149')
+,('20260506102656')
 ,('20260506185840')
 ;
 

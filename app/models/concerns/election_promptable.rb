@@ -18,15 +18,17 @@ module ElectionPromptable
 
     races_scope = user ? Race.for_user_ballot(self, user) : races
 
-    # Ballot measures with positions
+    # Ballot measures with partner-org positions
     measures = ballot_measures.order(:identifier)
-    positioned = measures.where.not(gl_position: :no_position)
-
-    if positioned.any?
-      lines << "## Ballot Measure Positions"
-      positioned.each do |m|
-        lines << "- #{m.identifier}: #{m.title} — Vote #{m.gl_position_label}"
-        lines << "  Reasoning: #{m.gl_reasoning}" if m.gl_reasoning.present?
+    if measures.any?
+      lines << "## Ballot Measures"
+      measures.each do |m|
+        line = "- #{m.identifier}: #{m.title}"
+        yes_orgs = m.endorsement_orgs_for("yes")
+        no_orgs  = m.endorsement_orgs_for("no")
+        line += " — YES: #{yes_orgs.join(", ")}" if yes_orgs.any?
+        line += " — NO: #{no_orgs.join(", ")}"   if no_orgs.any?
+        lines << line
       end
       lines << ""
     end

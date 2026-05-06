@@ -1,0 +1,32 @@
+<%# Single org chip on a ballot measure (parallel to candidate endorsement chips).
+    Pill style with tinted background, logo, brand-colored name, ↗ for external link.
+
+    Locals:
+      entry: { "org_id", "org_name", "position", "source_url" }
+      org:   Organization or nil — render nothing if nil
+%>
+<% if org %>
+  <%
+    accent = org.accent_color.presence || "#6B6355"
+    link   = entry["source_url"].presence || org.website_url.presence
+    classes = "inline-flex items-center gap-2 text-sm font-medium px-3 py-1 rounded transition-colors"
+    classes += " hover:underline" if link.present?
+    style = "color: #{accent}; background-color: #{accent}1A;"
+    tag = link.present? ? :a : :span
+  %>
+  <%= content_tag tag, class: classes, style: style,
+        href: (link if link),
+        target: ("_blank" if link),
+        rel: ("noopener noreferrer" if link),
+        title: ("Read #{org.name}'s position" if link) do %>
+    <% if org.logo_url.present? %>
+      <%= image_tag org.logo_url, alt: "", class: "w-6 h-6 object-contain", loading: "lazy" %>
+    <% else %>
+      <span class="inline-block w-2.5 h-2.5 rounded-full" style="background-color: <%= accent %>;"></span>
+    <% end %>
+    <%= org.name %>
+    <% if link.present? %>
+      <span class="text-xs opacity-70" aria-hidden="true">↗</span>
+    <% end %>
+  <% end %>
+<% end %>

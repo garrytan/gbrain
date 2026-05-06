@@ -195,7 +195,7 @@ class ElectionDeduplicationServiceTest < ActiveSupport::TestCase
                           verified: false, data_sources: { "sf_elections" => {} })
     BallotMeasure.create!(election: @election, identifier: "Proposition Z", title: "Housing Bond Act",
                           verified: true, data_sources: { "ballotpedia" => {} },
-                          plain_english_summary: "A bond for housing")
+                          summary: "A bond for housing")
 
     result = ElectionDeduplicationService.new(verbose: true).deduplicate!(election: @election)
 
@@ -203,7 +203,7 @@ class ElectionDeduplicationServiceTest < ActiveSupport::TestCase
     assert_equal 1, @election.ballot_measures.reload.count
     surviving = @election.ballot_measures.first
     assert surviving.verified, "Verified measure should survive"
-    assert_equal "A bond for housing", surviving.plain_english_summary
+    assert_equal "A bond for housing", surviving.summary
     assert_includes surviving.data_sources.keys, "sf_elections"
     assert_includes surviving.data_sources.keys, "ballotpedia"
   end

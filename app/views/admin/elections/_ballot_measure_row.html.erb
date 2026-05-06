@@ -1,3 +1,16 @@
+<%# Admin ballot measure row. Mirrors the public _measure_item layout
+    (AI summary + YES/NO chip groups) and adds an inline edit form for
+    summary. Endorsements are read-only — edit via rake elections:import.
+%>
+<%
+  endorsement_entries = ballot_measure.endorsements.is_a?(Array) ? ballot_measure.endorsements : []
+  endorser_orgs ||= begin
+    org_ids = endorsement_entries.filter_map { |e| e["org_id"] }.uniq
+    org_ids.any? ? Organization.where(id: org_ids).index_by(&:id) : {}
+  end
+  yes_entries = endorsement_entries.select { |e| e["position"] == "yes" }
+  no_entries  = endorsement_entries.select { |e| e["position"] == "no"  }
+%>
 <%= turbo_stream_from "ballot_measure_#{ballot_measure.id}" %>
 <details class="edit-toggle" id="ballot_measure_<%= ballot_measure.id %>" style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
   <summary style="display: flex; align-items: baseline; justify-content: space-between;">
@@ -12,6 +25,14 @@
       <% if ballot_measure.status.present? %>
         <span class="badge badge-neutral ml-1"><%= ballot_measure.status.humanize %></span>
       <% end %>
+      <% if ballot_measure.summary.present? %>
+        <span class="badge badge-success ml-1" style="font-size: 10px;" title="Has AI summary">SUMMARY</span>
+      <% end %>
+      <% if endorsement_entries.any? %>
+        <span style="font-size: 11px; color: var(--hills); margin-left: 8px;">
+          <%= pluralize(yes_entries.size, "YES") %> · <%= pluralize(no_entries.size, "NO") %>
+        </span>
+      <% end %>
     </div>
     <div data-stop-propagation>
       <% if ballot_measure.ballotpedia_url.present? %>
@@ -20,59 +41,53 @@
     </div>
   </summary>
 
-  <div class="election-show-form" style="margin-top: 8px; padding: 12px; background: var(--fog); border-radius: 4px;">
+  <div style="padding: 14px 16px; background: #FBFAF8; border-bottom: 1px solid var(--fog);">
+    <%# AI Summary — editable %>
     <%= form_with model: ballot_measure, url: admin_election_ballot_measure_path(election, ballot_measure), method: :patch do |f| %>
-      <%# GL Position %>
-      <div style="margin-bottom: 10px;">
-        <label class="form-label">GL Position</label>
-        <% color = case ballot_measure.gl_position
-           when "yes" then "#2E7D32"
-           when "no" then "#C62828"
-           else "var(--hills)"
-           end %>
-        <select name="ballot_measure[gl_position]" data-auto-submit class="form-input" style="max-width: 200px; font-weight: 500; color: <%= color %>;">
-          <option value="no_position" <%= "selected" if ballot_measure.gl_position_no_position? %>>No Position</option>
-          <option value="yes" <%= "selected" if ballot_measure.gl_position_yes? %>>YES</option>
-          <option value="no" <%= "selected" if ballot_measure.gl_position_no? %>>NO</option>
-        </select>
+      <div style="font-size: 11px; font-weight: 600; color: var(--hills); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 6px;">
+        ✦ AI Summary
       </div>
+      <textarea name="ballot_measure[summary]"
+                rows="<%= ballot_measure.summary.present? ? [(ballot_measure.summary.length / 80.0).ceil + 1, 8].min : 3 %>"
+                class="form-input"
+                style="width: 100%; font-size: 13px; padding: 8px; resize: vertical; background: white; line-height: 1.5;"
+                placeholder="The AI-generated paragraph about this measure (manually injected)..."><%= ballot_measure.summary %></textarea>
+      <div style="margin-top: 6px; text-align: right;">
+        <%= f.submit "Save summary", class: "btn btn-primary", style: "font-size: 12px; padding: 4px 12px;" %>
+      </div>
+    <% end %>
+  </div>
 
-      <%# GL Reasoning %>
-      <div style="margin-bottom: 10px;">
-        <label class="form-label">GL Reasoning</label>
-        <textarea name="ballot_measure[gl_reasoning]" rows="2" class="form-input" style="resize: vertical;"><%= ballot_measure.gl_reasoning %></textarea>
-      </div>
+  <%# Endorsements — read-only, YES + NO groups %>
+  <% if endorsement_entries.any? %>
+    <div style="padding: 12px 16px;">
+      <% if yes_entries.any? %>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px;">
+          <span style="font-size: 11px; font-weight: 700; color: white; background: var(--bridge, #A5432E); padding: 3px 8px; border-radius: 4px;">YES</span>
+          <% yes_entries.each do |e| %>
+            <%= render "elections/measure_chip", entry: e, org: endorser_orgs[e["org_id"]] %>
+          <% end %>
+        </div>
+      <% end %>
+      <% if no_entries.any? %>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px;">
+          <span style="font-size: 11px; font-weight: 700; color: white; background: var(--earth-dark, #2F2C27); padding: 3px 8px; border-radius: 4px;">NO</span>
+          <% no_entries.each do |e| %>
+            <%= render "elections/measure_chip", entry: e, org: endorser_orgs[e["org_id"]] %>
+          <% end %>
+        </div>
+      <% end %>
+    </div>
+  <% else %>
+    <div style="padding: 12px 16px; font-size: 12px; color: var(--hills);">
+      No partner-org endorsements. Edit via <code>rake elections:import</code>.
+    </div>
+  <% end %>
 
-      <%# Plain English Summary %>
-      <div style="margin-bottom: 10px;">
-        <label class="form-label">Plain English Summary</label>
-        <% if ballot_measure.plain_english_summary.present? %>
-          <textarea name="ballot_measure[plain_english_summary]" rows="3" class="form-input" style="resize: vertical;"><%= ballot_measure.plain_english_summary %></textarea>
-        <% else %>
-          <div style="margin-bottom: 6px;">
-            <% if local_assigns[:summary_result] && summary_result[:status] == :generating %>
-              <p class="text-xs" style="color: var(--hills); margin-bottom: 4px;"><%= summary_result[:message] %></p>
-            <% elsif local_assigns[:summary_result] && summary_result[:status] == :error %>
-              <p class="text-xs" style="color: #C62828; margin-bottom: 4px;"><%= summary_result[:message] %></p>
-            <% end %>
-            <%= button_to "Generate Summary",
-                  generate_summary_admin_election_ballot_measure_path(election, ballot_measure),
-                  method: :post,
-                  class: "btn btn-primary",
-                  style: "font-size: 11px; padding: 2px 8px;",
-                  data: { turbo_submits_with: "Generating..." } %>
-          </div>
-          <textarea name="ballot_measure[plain_english_summary]" rows="3" class="form-input" style="resize: vertical;" placeholder="Or write a summary manually..."></textarea>
-        <% end %>
-      </div>
-
-      <%# Actions %>
-      <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 8px;">
-        <%= button_to admin_election_ballot_measure_path(election, ballot_measure), method: :delete, style: "background: none; border: none; cursor: pointer; color: #C62828; font-size: 11px; padding: 0;", data: { turbo_confirm: "Delete #{ballot_measure.identifier}?" } do %>
-          Delete Measure
-        <% end %>
-        <%= f.submit "Save", class: "btn btn-primary", style: "font-size: 11px; padding: 4px 12px;" %>
-      </div>
+  <%# Delete %>
+  <div style="padding: 8px 16px; border-top: 1px solid var(--fog); text-align: right;">
+    <%= button_to admin_election_ballot_measure_path(election, ballot_measure), method: :delete, style: "background: none; border: none; cursor: pointer; color: #C62828; font-size: 11px; padding: 0;", data: { turbo_confirm: "Delete #{ballot_measure.identifier}?" } do %>
+      Delete Measure
     <% end %>
   </div>
 </details>

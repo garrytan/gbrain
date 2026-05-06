@@ -107,7 +107,7 @@ class ElectionEnrichmentJob < ApplicationJob
         service.enrich_measure(measure)
       end
 
-      if result[:status] == :enriched && reject_if_low_quality!(measure, :plain_english_summary)
+      if result[:status] == :enriched && reject_if_low_quality!(measure, :summary)
         results[:failed] += 1
         log "    ✗ rejected low-quality summary"
         next
@@ -147,7 +147,7 @@ class ElectionEnrichmentJob < ApplicationJob
   end
 
   def verified_measures_missing_summaries
-    scope = BallotMeasure.verified.where("plain_english_summary IS NULL OR plain_english_summary = ''")
+    scope = BallotMeasure.verified.where("summary IS NULL OR summary = ''")
     scope = scope.where(election_id: @election.id) if @election
     scope.to_a
   end
