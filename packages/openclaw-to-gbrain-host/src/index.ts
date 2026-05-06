@@ -35,6 +35,8 @@
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { startLink } from "./link.js";
 import { startNotesServer } from "./notes.js";
+import { captureFromStartupEvent, resetServices } from "./gateway-services.js";
+import { makeCronRoute } from "./routes/cron.js";
 
 const TAG = "[openclaw-to-gbrain-host]";
 
@@ -102,6 +104,34 @@ export default definePluginEntry({
       brainId,
       notesRoot,
       logger: log,
+    });
+
+    // Capture in-process refs to openclaw's runtime services
+    // (cron, sessions, …) on gateway startup so the new HTTP
+    // routes below can read them with no per-request handshake.
+    // See src/gateway-services.ts for the rationale.
+    api.registerHook("gateway:startup", (event) => {
+      const captured = captureFromStartupEvent(event);
+      log.log(
+        `${TAG} captured services on gateway:startup — ` +
+          `cron=${captured.cron ? "ok" : "missing"} ` +
+          `session=${captured.session ? "ok" : "missing"}`,
+      );
+    });
+
+    api.registerHook("gateway:shutdown", () => {
+      resetServices();
+    });
+
+    // HTTP routes registered on openclaw's existing gateway port
+    // (no second socket). Each uses `auth: "plugin"` so our
+    // shared JWT verifier (src/auth.ts) runs — no operator-token
+    // handshake, no Ed25519 challenge per call.
+    api.registerHttpRoute({
+      path: "/cron",
+      auth: "plugin",
+      match: "exact",
+      handler: makeCronRoute({ authToken, brainId, logger: log }),
     });
 
     // We intentionally do not retain the Link or NotesServer handles.
