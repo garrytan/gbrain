@@ -5,6 +5,10 @@ Rails.application.configure do
 
   # Allow ngrok tunnels for webhook testing (e.g. Mosaic webhooks)
   config.hosts << /.*\.ngrok-free\.dev\z/
+  # Allow Garry's Guide host (and any *.lvh.me subdomain so devs can point a host header
+  # at the local Rails server, e.g. `curl -H "Host: garrysguide.lvh.me" http://localhost:3000/`).
+  config.hosts << /\Agarrysguide\.[a-z\.]+\z/
+  config.hosts << "garrysguide.lvh.me"
 
   # Make code changes take effect immediately without server restart.
   config.enable_reloading = true

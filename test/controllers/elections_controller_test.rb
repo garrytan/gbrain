@@ -190,4 +190,53 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
       assert_response :success, "Expected 200 for #{path}, got #{response.status}"
     end
   end
+
+  # ── Outlet layouts ──
+  # On the default host (www.example.com → Outlets::GarrysList) the
+  # voter-guide pages render through GL's layout (Top Stories / Issues
+  # nav). The dedicated Garry's Guide layout only kicks in on the GG
+  # host — covered in test/integration/garrys_guide_host_gate_test.rb.
+
+  test "index on the default host renders the GL layout (Top Stories nav)" do
+    get elections_path
+    assert_response :success
+    assert_match "Top Stories", response.body
+    assert_no_match "Garry's Guide", response.body
+  end
+
+  # ── Handoff token (?u=) prefill ──
+
+  test "index with valid handoff token prefills the user's address" do
+    user = users(:regular_user)
+    user.update!(address_1: "742 Evergreen Terrace", city: "San Francisco", state: "California")
+    token = VoterGuideHandoff.encode(user)
+
+    get elections_path(u: token)
+    assert_response :success
+    assert_match "742 Evergreen Terrace, San Francisco, California", response.body
+  end
+
+  test "index with invalid handoff token falls back to anonymous flow" do
+    get elections_path(u: "not-a-real-token")
+    assert_response :success
+    assert_match "Enter your address", response.body
+  end
+
+  test "index with expired handoff token falls back to anonymous flow" do
+    user = users(:regular_user)
+    user.update!(address_1: "742 Evergreen Terrace", city: "San Francisco", state: "California")
+    token = VoterGuideHandoff.encode(user)
+
+    travel VoterGuideHandoff::TTL + 1.minute do
+      get elections_path(u: token)
+      assert_response :success
+      assert_no_match "742 Evergreen Terrace", response.body
+    end
+  end
+
+  test "index without handoff token works as before" do
+    get elections_path
+    assert_response :success
+    assert_match "Enter your address", response.body
+  end
 end

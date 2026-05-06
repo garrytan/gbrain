@@ -1,6 +1,7 @@
 class ElectionsController < ApplicationController
   allow_unauthenticated_access
   before_action :set_upcoming_election
+  before_action :apply_handoff_token, only: [:index]
 
   rate_limit to: 5, within: 1.minute, only: :lookup_address
 
@@ -68,5 +69,18 @@ class ElectionsController < ApplicationController
 
   def set_upcoming_election
     @election = Election.upcoming.first
+  end
+
+  # If a handoff token is present (?u=...), resolve it to a User and prefill
+  # @prefilled_address from the user's stored address. View reads @prefilled_address
+  # to populate the lookup form (and falls back to current_user otherwise).
+  # Token failure is silent — anonymous flow renders normally.
+  def apply_handoff_token
+    return if params[:u].blank?
+    user = VoterGuideHandoff.decode(params[:u])
+    return unless user&.address_1.present?
+
+    @prefilled_address = [user.address_1, user.city, user.state].compact_blank.join(", ")
+    @handoff_user = user
   end
 end

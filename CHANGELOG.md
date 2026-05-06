@@ -4,7 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.34.4.0] - 2026-05-06
+## [1.34.5.0] - 2026-05-06
+
+### Added
+- **Voter guide on its own domain (`garrysguide.org`).** New `Outlets::GarrysGuide` outlet serves the existing voter-guide pages (Elections, Ballots, Offices, Candidates, Ballot Measures) under a dedicated host with its own layout, navbar (Garry's List Action logo + voter-guide-only links), footer, and asset namespace. Same Rails app, same database — the outlet bridges to a placeholder Newsroom row so per-outlet hooks (page cache namespacing, OG/Twitter cards, Sentry tags) just work. `garryslist.org/elections` continues to render with the GL navbar, so testing branches see no change.
+- **Host gate.** `garrysguide.org/` 301-redirects to `/elections`; voter-guide controllers render normally; everything else (`/admin`, `/chat`, `/article-join`, etc.) 301-redirects to `garryslist.org<path>`. Prepended before authentication so admins typing `garrysguide.org/admin` end up on garryslist.org instead of bouncing through GG's `/session/new`.
+- **Signed handoff token (`?u=`)** for cross-domain address prefill. When a logged-in member with a saved address clicks the GL header's "Voter Guide" link, the URL carries a 10-minute `Rails.application.message_verifier` token that the voter guide decodes to prefill the ballot lookup form. Address never appears in the URL, server logs, or browser history. Tampered/expired tokens fall through silently to the anonymous flow.
+- **GL header link.** "Voter Guide" link in the navbar (desktop + mobile), gated by the existing `:election_data` feature flag, points at `https://garrysguide.org/elections` with the handoff token appended when applicable.
+
+### Changed
+- **Footer Terms/Privacy on Garry's Guide** link directly to garryslist.org legal docs. GG ships no static pages of its own (matches the Root Access pattern of relying on the parent site's legal docs).
 
 ### Added
 - **Outlet-themed post preview in the newsroom.** `/newsrooms/<outlet>/posts/<slug>/preview` now renders the article exactly as readers will see it on the public site — RA cream paper background, orange accents, Source Sans 3 prose, Fraunces headings — instead of the default GL admin palette. The newsroom sidebar, sticky topbar, and writer chat stay admin-styled so chrome stays readable; only the article column inherits the outlet's brand.

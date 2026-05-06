@@ -74,6 +74,18 @@ module AppConstants
     site[:base_url]
   end
 
+  # Garry's Guide is a separate domain that serves the voter-guide pages.
+  # Same Rails app, different host. ENV-overridable for staging/dev tests.
+  def self.garrys_guide_host
+    ENV["GARRYS_GUIDE_HOST"].presence ||
+      (Rails.env.production? ? "garrysguide.org" : "garrysguide.lvh.me")
+  end
+
+  def self.garrys_guide_base_url
+    ENV["GARRYS_GUIDE_BASE_URL"].presence ||
+      (Rails.env.production? ? "https://garrysguide.org" : "http://#{garrys_guide_host}:#{ENV['PORT'] || 3000}")
+  end
+
   def self.reply_domain
     site[:reply_domain]
   end

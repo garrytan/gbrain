@@ -14,6 +14,18 @@ module ApplicationHelper
     features.include?(name.to_s)
   end
 
+  # URL for the "Voter Guide" link in the GL header. Points at the live
+  # garrysguide.org site. If the user is logged in and has an address,
+  # appends a short-lived signed token (?u=...) so the voter guide can
+  # prefill the lookup form without putting PII in the URL.
+  def voter_guide_link_url(user = current_user)
+    base = "#{AppConstants.garrys_guide_base_url}/elections"
+    return base unless user&.address_1.present?
+
+    token = VoterGuideHandoff.encode(user)
+    token.present? ? "#{base}?u=#{CGI.escape(token)}" : base
+  end
+
   # Allowlist for sanitizing Redcarpet-rendered markdown.
   # Sanitize BEFORE embed replacement — embeds are trusted HTML, markdown body is not.
   MARKDOWN_SANITIZE_TAGS = %w[

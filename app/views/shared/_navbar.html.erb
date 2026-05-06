@@ -51,7 +51,7 @@
               <%= link_to "Your Political AI", chat_path, class: "text-earth hover:text-earth-dark text-sm font-medium", data: { turbo: false } %>
             <% end %>
             <% if FeatureFlag.enabled?(:election_data) %>
-              <%= link_to "Elections", elections_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+              <%= link_to "Voter Guide", voter_guide_link_url(current_user), class: "text-earth hover:text-earth-dark text-sm font-medium" %>
             <% end %>
             <% if current_user&.member? %>
               <%= link_to "Submit Idea", new_article_idea_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
@@ -127,7 +127,7 @@
             <%= link_to "Your Political AI", chat_path, class: "block py-2.5 text-earth-dark font-medium text-sm", data: { turbo: false } %>
           <% end %>
           <% if FeatureFlag.enabled?(:election_data) %>
-            <%= link_to "Elections", elections_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
+            <%= link_to "Voter Guide", voter_guide_link_url(current_user), class: "block py-2.5 text-earth-dark font-medium text-sm" %>
           <% end %>
           <%= link_to "About Us", about_us_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
           <%= link_to "Search", search_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>

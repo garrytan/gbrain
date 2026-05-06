@@ -12,6 +12,11 @@ garrys_list:
     }.to_json
   %>
 
+garrys_guide:
+  name: "Garry's Guide"
+  slug: "garrys-guide"
+  outlet_module: "GarrysGuide"
+
 root_access:
   name: "Root Access"
   slug: "root-access"

@@ -9,6 +9,19 @@ class ApplicationController < ActionController::Base
   before_action :enforce_gate
   before_action :capture_external_referrer
 
+  # Run BEFORE authentication: a request to garrysguide.org/admin should
+  # 301 to garryslist.org/admin, not auth-bounce to /session/new.
+  prepend_before_action :enforce_garrys_guide_host
+
+  # Controllers whose actions are reachable on the Garry's Guide host.
+  # Anything else 301s back to garryslist.org. Keep this small and explicit.
+  GARRYS_GUIDE_ALLOWED_CONTROLLERS = %w[
+    elections
+    ballots
+    offices
+    candidates
+  ].freeze
+
   # Changes to the importmap will invalidate the etag for HTML responses
   stale_when_importmap_changes
 
@@ -58,6 +71,28 @@ class ApplicationController < ActionController::Base
     prepend_view_path(Current.outlet.view_path) if Current.outlet.view_path
     # Single source of truth for outlet→newsroom — see Outlets::Hosted#newsroom.
     Current.newsroom = Current.outlet.newsroom
+  end
+
+  # On the Garry's Guide outlet host:
+  #   * /                     → 301 to /elections
+  #   * voter-guide controller → render normally (through GG outlet view path)
+  #   * anything else          → 301 to garryslist.org<path>
+  # Off the GG host this is a no-op.
+  #
+  # Resolved inline rather than via Current.outlet because this runs as a
+  # prepend_before_action — set_current_outlet hasn't fired yet. Outlets::
+  # Hosted.for_host is memoized at the module level, so the lookup is cheap.
+  def enforce_garrys_guide_host
+    return unless Outlets::Hosted.for_host(request.host) == Outlets::GarrysGuide
+
+    if request.path == "/" || request.path.blank?
+      redirect_to elections_path, status: :moved_permanently and return
+    end
+
+    return if GARRYS_GUIDE_ALLOWED_CONTROLLERS.include?(controller_name)
+
+    redirect_to "#{AppConstants.site_base_url}#{request.fullpath}",
+                status: :moved_permanently, allow_other_host: true
   end
 
   def capture_external_referrer

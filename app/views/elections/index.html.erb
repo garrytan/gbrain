@@ -14,8 +14,8 @@
     </div>
 
     <% has_districts = authenticated? && current_user.districts.present? %>
-    <% prefilled_address = has_districts ?
-         [current_user.address_1, current_user.city, current_user.state].compact_blank.join(", ") : "" %>
+    <% prefilled_address = @prefilled_address.presence ||
+         (has_districts ? [current_user.address_1, current_user.city, current_user.state].compact_blank.join(", ") : "") %>
     <% user_location = has_districts ? {
          city: current_user.city,
          state: current_user.state,

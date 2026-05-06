@@ -1,0 +1,64 @@
+<%# Navbar for Outlets::GarrysGuide.
+    Resolved via outlet view_path → overrides app/views/shared/_navbar.html.erb
+    on garrysguide.org. Voter-guide-only links; no Top Stories / Issues / Apply / Chat. %>
+<% wide ||= @wide_layout %>
+<%= render "shared/impersonation_banner" %>
+
+<nav aria-label="Main navigation" class="relative bg-white border-b border-fog-dark" data-controller="mobile-menu">
+  <div class="<%= wide ? 'max-w-7xl' : 'max-w-6xl' %> mx-auto px-4 sm:px-6">
+    <div class="flex justify-between items-center py-2 sm:py-3">
+      <div class="flex items-center gap-4 sm:gap-8">
+        <%= link_to elections_path, class: "flex items-center" do %>
+          <%= image_tag outlet.logo, alt: outlet.site_name, class: "h-12 sm:h-16 w-auto", width: 1536, height: 672 %>
+        <% end %>
+        <div class="hidden sm:flex items-center gap-6">
+          <%= link_to "Voter Guide", elections_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+          <%= link_to "All Races", elections_all_races_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+          <%= link_to "Offices", offices_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+          <%= link_to "Ballot Measures", ballots_path, class: "text-earth hover:text-earth-dark text-sm font-medium" %>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-3 sm:gap-4">
+        <%= link_to "Back to Garry's List", AppConstants.site_base_url, class: "hidden sm:inline text-earth hover:text-earth-dark text-sm" %>
+        <button type="button" data-action="click->mobile-menu#toggle" class="sm:hidden p-2 text-earth hover:text-earth-dark" aria-label="Open menu" aria-expanded="false" data-mobile-menu-target="toggleButton">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <div data-mobile-menu-target="overlay" data-action="click->mobile-menu#close" class="hidden fixed inset-0 bg-black/50 z-40 sm:hidden"></div>
+  <div data-mobile-menu-target="menu" class="hidden fixed top-0 right-0 bottom-0 w-72 bg-white shadow-2xl z-50 sm:hidden overflow-y-auto">
+    <div class="flex items-center justify-between px-5 py-4 border-b border-fog">
+      <span class="text-sm font-semibold text-earth-dark uppercase tracking-wide">Menu</span>
+      <button type="button" data-action="click->mobile-menu#close" class="p-1 text-earth hover:text-earth-dark" aria-label="Close menu">
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+        </svg>
+      </button>
+    </div>
+    <div class="px-5 py-3">
+      <%= link_to "Voter Guide", elections_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
+      <%= link_to "All Races", elections_all_races_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
+      <%= link_to "Offices", offices_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
+      <%= link_to "Ballot Measures", ballots_path, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
+      <div class="border-t border-fog my-2"></div>
+      <%= link_to "Back to Garry's List", AppConstants.site_base_url, class: "block py-2.5 text-earth-dark font-medium text-sm" %>
+    </div>
+  </div>
+</nav>
+
+<% flash_message = flash[:alert] || flash[:notice] %>
+<% if flash_message %>
+  <div class="px-4 py-2 <%= flash[:alert] ? 'bg-earth-dark' : 'bg-bridge' %> text-white text-sm font-semibold flex items-center gap-3" data-controller="dismissable" role="alert" aria-live="assertive" aria-atomic="true">
+    <p class="flex-1"><%= flash_message %></p>
+    <button type="button" data-action="click->dismissable#dismiss" class="hover:bg-white/20 rounded-full p-1 transition-colors flex-shrink-0">
+      <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/>
+      </svg>
+    </button>
+  </div>
+<% end %>

@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <title><%= content_for(:title).presence || @page_title || outlet.site_name %></title>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="application-name" content="<%= outlet.site_name %>">
+    <meta name="mobile-web-app-capable" content="yes">
+    <%= csrf_meta_tags %>
+    <%= csp_meta_tag %>
+    <%= sentry_meta_tags %>
+
+    <% unless content_for?(:head) %>
+      <meta property="og:title" content="<%= content_for(:title).presence || @page_title || outlet.site_name %>">
+      <meta property="og:type" content="website">
+      <meta property="og:url" content="<%= request.original_url %>">
+      <meta property="og:site_name" content="<%= outlet.site_name %>">
+      <meta property="og:locale" content="en_US">
+      <meta property="og:description" content="<%= outlet.tagline %>">
+      <meta property="og:image" content="<%= image_url(outlet.og_image) %>">
+      <meta property="og:image:width" content="1536">
+      <meta property="og:image:height" content="672">
+      <meta property="og:image:type" content="image/png">
+      <meta name="twitter:card" content="summary_large_image">
+      <meta property="twitter:domain" content="<%= outlet.host %>">
+      <meta property="twitter:url" content="<%= request.original_url %>">
+      <meta name="twitter:site" content="<%= outlet.twitter_handle %>">
+      <meta name="twitter:title" content="<%= content_for(:title).presence || @page_title || outlet.site_name %>">
+      <meta name="twitter:description" content="<%= outlet.tagline %>">
+      <meta name="twitter:image" content="<%= image_url(outlet.og_image) %>">
+    <% end %>
+
+    <%= yield :head %>
+
+    <% favicon_url = outlet.favicon ? image_url(outlet.favicon) : "/icon.png" %>
+    <link rel="icon" href="<%= favicon_url %>" type="image/png">
+    <link rel="apple-touch-icon" href="<%= favicon_url %>">
+    <% if outlet.theme_color %>
+      <meta name="theme-color" content="<%= outlet.theme_color %>">
+    <% end %>
+
+    <% if CdnUrlService.enabled? %>
+      <link rel="preconnect" href="https://<%= CdnUrlService.host %>">
+    <% end %>
+
+    <link rel="preload" href="/fonts/fraunces-normal-400.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="/fonts/source-sans-3-normal-400.woff2" as="font" type="font/woff2" crossorigin>
+
+    <%= stylesheet_link_tag "tailwind", "application", "data-turbo-track": "reload" %>
+    <%= stylesheet_link_tag Current.outlet.stylesheet, "data-turbo-track": "reload" if Current.outlet&.stylesheet %>
+    <%= javascript_importmap_tags %>
+  </head>
+
+  <body class="bg-white min-h-screen" data-controller="flash device-fingerprint" data-device-id="<%= cookies.signed[CookieNames.device_id] %>">
+    <a href="#main-content" class="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-[200] focus:bg-bridge focus:text-white focus:px-4 focus:py-2 focus:rounded-lg focus:text-sm focus:font-semibold">Skip to content</a>
+    <%= render "shared/dev_toolbar" if dev_toolbar? %>
+    <%= render "shared/navbar" %>
+
+    <main id="main-content" class="overflow-x-hidden">
+      <%= yield %>
+    </main>
+
+    <footer class="bg-earth-dark mt-16" role="contentinfo">
+      <div class="max-w-6xl mx-auto px-4 sm:px-6 py-10">
+        <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+          <div>
+            <p class="text-2xl font-bold text-white mb-2" style="font-family: 'Fraunces', serif;"><%= outlet.site_name %></p>
+            <p class="text-sm text-water-light"><%= outlet.tagline %></p>
+          </div>
+          <div class="flex gap-6 text-sm">
+            <%= link_to "Garry's List", AppConstants.site_base_url, class: "text-water-light hover:text-white transition-colors" %>
+            <%= link_to "Terms", "#{AppConstants.site_base_url}/terms", class: "text-water-light hover:text-white transition-colors" %>
+            <%= link_to "Privacy", "#{AppConstants.site_base_url}/privacy", class: "text-water-light hover:text-white transition-colors" %>
+          </div>
+        </div>
+        <div class="mt-6 text-sm text-water">
+          <p>&copy; <%= Time.current.year %> Garry's List. All rights reserved.</p>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>
