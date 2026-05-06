@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.5.1] - 2026-05-06
+
+### Added
+- **Editorial intro on the public voter guide.** Two-paragraph preface at the top of `/elections` framing why local elections matter and clarifying that the guide synthesizes partner-org endorsements rather than direct endorsements from Garry Tan.
+
+### Changed
+- **Countdown banner header.** Replaced the election name with the full date (e.g. `Tuesday, June 2, 2026`) and added a `Bay Area Elections` subtitle, so the banner reads as a calendar pin rather than a generic election label.
+
 ## [1.34.5.0] - 2026-05-06
 
 ### Added
@@ -14,6 +22,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - **Footer Terms/Privacy on Garry's Guide** link directly to garryslist.org legal docs. GG ships no static pages of its own (matches the Root Access pattern of relying on the parent site's legal docs).
+
+## [1.34.4.0] - 2026-05-06
 
 ### Added
 - **Outlet-themed post preview in the newsroom.** `/newsrooms/<outlet>/posts/<slug>/preview` now renders the article exactly as readers will see it on the public site — RA cream paper background, orange accents, Source Sans 3 prose, Fraunces headings — instead of the default GL admin palette. The newsroom sidebar, sticky topbar, and writer chat stay admin-styled so chrome stays readable; only the article column inherits the outlet's brand.

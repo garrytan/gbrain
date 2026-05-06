@@ -3,10 +3,8 @@
   <div class="bg-earth-dark text-white rounded-lg p-6 sm:p-8">
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
       <div>
-        <h2 class="font-display text-2xl sm:text-3xl" style="line-height: 1.1;"><%= election.name %></h2>
-        <p class="text-water-light mt-2 text-sm sm:text-base">
-          <%= election.date.strftime("%A, %B %-d, %Y") %>
-        </p>
+        <h2 class="font-display text-2xl sm:text-3xl" style="line-height: 1.1;"><%= election.date.strftime("%A, %B %-d, %Y") %></h2>
+        <p class="text-water-light mt-2 text-sm sm:text-base">Bay Area Elections</p>
       </div>
       <div class="text-left sm:text-right">
         <span class="text-3xl sm:text-4xl font-display font-semibold"><%= days_until %></span>
@@ -16,7 +14,7 @@
   </div>
 <% else %>
   <div class="bg-earth-dark text-white rounded-lg p-6">
-    <h2 class="font-display text-2xl"><%= election.name %></h2>
-    <p class="text-water-light mt-1"><%= election.date.strftime("%B %-d, %Y") %></p>
+    <h2 class="font-display text-2xl"><%= election.date.strftime("%A, %B %-d, %Y") %></h2>
+    <p class="text-water-light mt-1 text-sm">Bay Area Elections</p>
   </div>
 <% end %>

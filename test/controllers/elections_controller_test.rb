@@ -27,7 +27,7 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
   test "index shows upcoming election with races" do
     get elections_path
     assert_response :success
-    assert_select "h2", /November 2026 General Election/i
+    assert_select "h2", /Tuesday, November 3, 2026/i
     assert_match "Your Ballot", response.body
     assert_match "Mayor", response.body
     assert_match "Prop A", response.body
