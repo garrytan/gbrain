@@ -24,9 +24,17 @@ kill_timeout = "5s"
 [http_service]
   internal_port = 8080
   force_https = true
+  # Two machines always alive so distributed Erlang has peers to
+  # cluster with. Pairs with `dns_cluster` (started in
+  # `GBrain.Application`) — each machine polls `<app>.internal`,
+  # finds the other's 6PN address, and Node.connect/1s. After
+  # that, Phoenix.PubSub broadcasts and the AgentPresence Tracker
+  # replicate cross-node automatically. min_machines_running = 0
+  # (autoscale-to-zero) leaves only one machine alive in practice,
+  # so clustering never exercises and bugs hide.
   auto_stop_machines = "stop"
   auto_start_machines = true
-  min_machines_running = 0
+  min_machines_running = 2
   processes = ["app"]
 
 [[vm]]
