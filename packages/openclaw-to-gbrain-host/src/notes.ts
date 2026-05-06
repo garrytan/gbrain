@@ -28,7 +28,8 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { promises as fs, type Stats } from "node:fs";
 import path from "node:path";
-import jwt from "jsonwebtoken";
+
+import { verifyAuthHeader } from "./auth.js";
 
 const TAG = "[openclaw-to-gbrain-host:notes]";
 
@@ -59,21 +60,18 @@ export interface NotesServer {
 const DEFAULT_PORT = 18_790;
 const DEFAULT_LIST_LIMIT = 500;
 const SAFE_PATH = /^[A-Za-z0-9_./\-]+$/;
-const ISSUER = "gbrain-mothership";
-const ALLOWED_ALGORITHMS: jwt.Algorithm[] = ["HS256"];
 
 export function startNotesServer(cfg: NotesServerConfig): NotesServer {
   const log = cfg.logger ?? console;
   const port = cfg.port ?? DEFAULT_PORT;
   const host = cfg.host ?? "::";
-  const expectedAud = `brain:${cfg.brainId}`;
   const listLimit = cfg.listLimit ?? DEFAULT_LIST_LIMIT;
 
   const server = createServer(async (req, res) => {
     try {
       await handleRequest(req, res, {
         authToken: cfg.authToken,
-        expectedAud,
+        brainId: cfg.brainId,
         notesRoot: cfg.notesRoot,
         listLimit,
         log,
@@ -107,7 +105,7 @@ export function startNotesServer(cfg: NotesServerConfig): NotesServer {
 
 interface HandlerCtx {
   authToken: string;
-  expectedAud: string;
+  brainId: number;
   notesRoot: string;
   listLimit: number;
   log: Pick<Console, "log" | "warn" | "error">;
@@ -127,84 +125,34 @@ async function handleRequest(
   // `req` claim is "GET /notes" or "GET /notes/<path>" — the query
   // string is not part of the bound request.
   const [pathOnly, queryString] = url.split("?", 2);
+  const safePath = pathOnly ?? "/";
 
-  // Verify auth before doing anything else.
-  const authResult = verifyAuth(req, ctx, "GET", pathOnly);
+  // Verify auth before doing anything else. Single source of truth
+  // is `auth.ts`; any other in-container HTTP server should call the
+  // same verifier so the auth surface stays uniform.
+  const authResult = verifyAuthHeader(req.headers.authorization, {
+    secret: ctx.authToken,
+    brainId: ctx.brainId,
+    method: "GET",
+    pathOnly: safePath,
+  });
   if (!authResult.ok) {
     return respondJson(res, authResult.status, { error: authResult.reason });
   }
 
-  if (pathOnly === "/notes" || pathOnly === "/notes/") {
+  if (safePath === "/notes" || safePath === "/notes/") {
     const params = new URLSearchParams(queryString ?? "");
     const limitParam = params.get("limit");
     const limit = clampLimit(limitParam, ctx.listLimit);
     return await respondList(res, ctx, limit);
   }
 
-  if (pathOnly.startsWith("/notes/")) {
-    const relative = pathOnly.slice("/notes/".length);
+  if (safePath.startsWith("/notes/")) {
+    const relative = safePath.slice("/notes/".length);
     return await respondShow(res, ctx, relative);
   }
 
   respondJson(res, 404, { error: "not_found" });
-}
-
-interface AuthOk {
-  ok: true;
-}
-
-interface AuthFail {
-  ok: false;
-  status: 401 | 403;
-  reason: string;
-}
-
-function verifyAuth(
-  req: IncomingMessage,
-  ctx: HandlerCtx,
-  method: string,
-  pathOnly: string,
-): AuthOk | AuthFail {
-  const header = req.headers.authorization;
-  if (!header || !header.toLowerCase().startsWith("bearer ")) {
-    return { ok: false, status: 401, reason: "missing_bearer" };
-  }
-
-  const token = header.slice("Bearer ".length).trim();
-  if (!token) {
-    return { ok: false, status: 401, reason: "empty_bearer" };
-  }
-
-  let payload: jwt.JwtPayload;
-  try {
-    const verified = jwt.verify(token, ctx.authToken, {
-      algorithms: ALLOWED_ALGORITHMS,
-      issuer: ISSUER,
-      audience: ctx.expectedAud,
-    });
-    if (typeof verified === "string") {
-      return { ok: false, status: 401, reason: "malformed_payload" };
-    }
-    payload = verified;
-  } catch (err) {
-    const reason =
-      err instanceof jwt.TokenExpiredError
-        ? "expired"
-        : err instanceof jwt.JsonWebTokenError
-        ? "invalid_token"
-        : "verify_failed";
-    return { ok: false, status: 401, reason };
-  }
-
-  // Request-binding: the `req` claim is "<METHOD> <PATH>". Mismatch
-  // means a token was minted for a different request and is being
-  // replayed here. Reject.
-  const expectedReq = `${method} ${pathOnly}`;
-  if (payload.req !== expectedReq) {
-    return { ok: false, status: 403, reason: "request_mismatch" };
-  }
-
-  return { ok: true };
 }
 
 async function respondList(

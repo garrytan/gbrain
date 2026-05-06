@@ -1,11 +1,16 @@
 /**
- * End-to-end-ish tests for the notes HTTP server. We start the
- * server on an ephemeral port against a temp dir filled with
- * fixture markdown files, mint signed JWTs against the same shared
- * secret, and `fetch` the routes — covering the success paths plus
- * every documented rejection (auth missing, expired, wrong audience,
- * wrong req claim, alg=none, path traversal, symlink escape, missing
- * file, non-md suffix).
+ * Integration tests for the notes HTTP server.
+ *
+ * Auth-detail rejections (expired, wrong audience, alg=none, request
+ * mismatch, etc.) are exhaustively covered by `auth.test.ts` against
+ * the verifier directly. This file's job is to prove the wiring:
+ *
+ *   - The server actually consults the verifier (one missing-bearer
+ *     smoke test below).
+ *   - Routes match correctly for list/read.
+ *   - The path-safety + symlink-escape guards work end-to-end against
+ *     a real filesystem.
+ *   - Non-GET methods are rejected before auth (cheaper).
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -147,72 +152,15 @@ describe("GET /notes/<path> — read", () => {
   });
 });
 
-describe("auth — bearer + JWT verification", () => {
-  test("401 when no Authorization header", async () => {
+describe("auth — wiring smoke test", () => {
+  // Auth claim semantics live in `auth.test.ts`. This test exists
+  // only to prove the verifier is actually called from the server —
+  // i.e., that someone hasn't accidentally short-circuited it during
+  // a refactor. If we ever skip auth, *every* test in this file
+  // would still pass (they all mint valid tokens) — except this one.
+  test("401 when no Authorization header is present", async () => {
     const res = await fetch(`${f.baseUrl}/notes`);
     expect(res.status).toBe(401);
-  });
-
-  test("401 when bearer is missing", async () => {
-    const res = await fetch(`${f.baseUrl}/notes`, {
-      headers: { authorization: "Bearer " },
-    });
-    expect(res.status).toBe(401);
-  });
-
-  test("401 when token is signed with the wrong secret", async () => {
-    const forged = mint("GET", "/notes", {}, "totally-different-secret");
-    const res = await fetch(`${f.baseUrl}/notes`, {
-      headers: { authorization: `Bearer ${forged}` },
-    });
-    expect(res.status).toBe(401);
-  });
-
-  test("401 when token has expired", async () => {
-    const now = Math.floor(Date.now() / 1000);
-    const expired = jwt.sign(
-      { iss: ISS, aud: AUD, sub: "system", iat: now - 120, exp: now - 60, req: "GET /notes" },
-      SECRET,
-      { algorithm: "HS256" },
-    );
-    const res = await fetch(`${f.baseUrl}/notes`, {
-      headers: { authorization: `Bearer ${expired}` },
-    });
-    expect(res.status).toBe(401);
-  });
-
-  test("401 when audience is for a different brain", async () => {
-    const wrongAud = mint("GET", "/notes", { aud: "brain:99" });
-    const res = await fetch(`${f.baseUrl}/notes`, {
-      headers: { authorization: `Bearer ${wrongAud}` },
-    });
-    expect(res.status).toBe(401);
-  });
-
-  test("401 when token is alg:none (algorithm-confusion attack)", async () => {
-    const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString(
-      "base64url",
-    );
-    const now = Math.floor(Date.now() / 1000);
-    const payload = Buffer.from(
-      JSON.stringify({ iss: ISS, aud: AUD, sub: "system", iat: now, exp: now + 60, req: "GET /notes" }),
-    ).toString("base64url");
-    const noneToken = `${header}.${payload}.`;
-
-    const res = await fetch(`${f.baseUrl}/notes`, {
-      headers: { authorization: `Bearer ${noneToken}` },
-    });
-    expect(res.status).toBe(401);
-  });
-
-  test("403 when req claim doesn't match the actual request", async () => {
-    // Token minted for a different path — the signature is valid, but
-    // the binding doesn't hold.
-    const token = mint("GET", "/notes/safe.md");
-    const res = await fetch(`${f.baseUrl}/notes/secrets.md`, {
-      headers: { authorization: `Bearer ${token}` },
-    });
-    expect(res.status).toBe(403);
   });
 });
 
