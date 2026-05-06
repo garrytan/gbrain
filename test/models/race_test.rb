@@ -117,19 +117,6 @@ class RaceTest < ActiveSupport::TestCase
     refute_includes result, races(:sf_d8_2026)
   end
 
-  test "endorsed_candidate returns endorsed candidacy" do
-    race = races(:sf_mayor_2026)
-    endorsed = race.endorsed_candidate
-    assert_not_nil endorsed
-    assert_equal "Daniel Lurie", endorsed.person.name
-    assert endorsed.endorsed?
-  end
-
-  test "endorsed_candidate returns nil when no endorsement" do
-    race = races(:sf_mayor_2022)
-    assert_nil race.endorsed_candidate
-  end
-
   # ── to_s ──
 
   test "to_s appends district when name is generic" do

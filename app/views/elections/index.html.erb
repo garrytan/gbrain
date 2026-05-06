@@ -52,22 +52,6 @@
     </div>
   </div>
 
-  <%# ── All Endorsements ── %>
-  <% if @endorsed.any? %>
-    <div class="mt-10">
-      <div class="border-t-[3px] border-hills/30 pt-2">
-        <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">All Endorsements</h2>
-      </div>
-
-      <div class="space-y-0 divide-y divide-fog-dark/60">
-        <% @endorsed.each do |candidacy| %>
-          <%= render "elections/endorsement_item", candidacy: candidacy %>
-        <% end %>
-      </div>
-
-    </div>
-  <% end %>
-
   <%# ── Key Dates ── %>
   <div class="mt-10">
     <div class="border-t-[3px] border-hills/30 pt-2">

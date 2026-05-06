@@ -27,12 +27,5 @@
         <span><%= pluralize(race.candidacies.active.size, "candidate") %></span>
       </div>
     </div>
-    <% endorsed = race.endorsed_candidate %>
-    <% if endorsed %>
-      <div class="text-right">
-        <span class="text-xs font-semibold text-bridge">GL ENDORSED</span>
-        <p class="text-sm font-medium text-earth-dark"><%= endorsed.person.name %></p>
-      </div>
-    <% end %>
   </div>
 </div>

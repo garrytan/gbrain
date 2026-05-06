@@ -35,18 +35,12 @@ class Person < ApplicationRecord
 
   PARTIES = %w[democrat republican independent green libertarian no_party_preference].freeze
 
-  scope :with_endorsements, -> { joins(:candidacies).where.not(candidacies: { gl_endorsement: nil }) }
-
   def to_s
     name
   end
 
   def current_office
     incumbencies.where(status: "active").first
-  end
-
-  def endorsed_candidacies
-    candidacies.where(gl_endorsement: :endorsed)
   end
 
   # ─── Deduplicatable ────────────────────────────────────────────

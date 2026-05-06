@@ -101,7 +101,6 @@
             <th>Date</th>
             <th>Races</th>
             <th>Measures</th>
-            <th>Endorsed</th>
             <th>Pending</th>
             <th></th>
           </tr>
@@ -112,14 +111,6 @@
               <td><span class="font-medium text-primary"><%= election.date.strftime("%B %-d, %Y") %></span></td>
               <td><span class="font-medium"><%= @race_counts[election.id] || 0 %></span></td>
               <td><span class="font-medium"><%= @measure_counts[election.id] || 0 %></span></td>
-              <td>
-                <% count = @endorsement_counts[election.id] || 0 %>
-                <% if count > 0 %>
-                  <span class="badge badge-success"><%= count %> endorsed</span>
-                <% else %>
-                  <span class="text-light">—</span>
-                <% end %>
-              </td>
               <td>
                 <% pending = (@pending_race_counts[election.id] || 0) + (@pending_measure_counts[election.id] || 0) %>
                 <% if pending > 0 %>

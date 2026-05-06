@@ -1,52 +1,153 @@
-<details class="edit-toggle" id="candidacy_<%= candidacy.id %>" style="padding: 10px 12px; border-bottom: 1px solid var(--fog);">
-  <summary style="display: flex; align-items: baseline; justify-content: space-between;">
-    <div>
-      <span class="edit-arrow">&#9654;</span>
-      <span class="font-medium text-primary"><%= candidacy.person.name %></span>
-      <% if candidacy.person.party.present? %>
-        <span class="text-light text-xs ml-1">(<%= candidacy.person.party.titleize %>)</span>
-      <% end %>
-      <% if candidacy.is_incumbent %>
-        <span class="badge badge-info ml-1">Incumbent</span>
-      <% end %>
-      <% if candidacy.withdrew %>
-        <span class="badge badge-neutral ml-1">Withdrew</span>
-      <% end %>
-    </div>
-    <div data-stop-propagation>
-      <% bp_url = candidacy.ballotpedia_url.presence || candidacy.person.ballotpedia_url %>
-      <% if bp_url.present? %>
-        <a href="<%= bp_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; text-decoration: none; color: inherit;">ballotpedia &#8599;</a>
-      <% end %>
-    </div>
-  </summary>
+<%# Admin candidacy row. Mirrors the public-facing candidate row layout
+    (avatar, name, party · role_title, bio, endorsement chips) and adds an
+    inline edit form for role_title and bio.
 
-  <div class="election-show-form" style="margin-top: 8px; padding: 12px; background: var(--fog); border-radius: 4px;">
-    <%= form_with model: candidacy, url: admin_election_candidacy_path(election, candidacy), method: :patch do |f| %>
-      <%# Bio %>
-      <div style="margin-bottom: 10px;">
-        <label class="form-label">Bio</label>
-        <% bio = candidacy.bio.presence || candidacy.person.bio %>
-        <% if bio.present? %>
-          <% bio_rows = [(bio.length / 80.0).ceil + 1, 10].min %>
-          <textarea name="candidacy[bio]" rows="<%= bio_rows %>" class="form-input" style="resize: vertical;"><%= bio %></textarea>
-        <% else %>
-          <div style="margin-bottom: 6px;">
-            <% if local_assigns[:bio_result] && bio_result[:status] != :enriched %>
-              <p class="text-xs" style="color: #C62828; margin-bottom: 4px;"><%= bio_result[:message] %></p>
+    Locals:
+      candidacy    — Candidacy
+      election     — Election (for action URLs)
+      endorser_orgs — { id => Organization } preloaded by the race card
+      top_pick     — Boolean
+%>
+<%
+  endorser_orgs ||= {}
+  top_pick = false unless local_assigns.key?(:top_pick)
+  endorsement_entries = candidacy.endorsements.is_a?(Array) ? candidacy.endorsements : []
+  endorsed_count = endorsement_entries.count { |e| e["position"] == "endorsed" }
+  bio_text = candidacy.bio.presence || candidacy.person.bio
+%>
+<details class="edit-toggle" id="candidacy_<%= candidacy.id %>"
+         style="border-bottom: 1px solid var(--fog); <%= 'background: linear-gradient(to right, rgba(165, 67, 46, 0.06) 0%, rgba(165, 67, 46, 0.02) 70%, transparent 100%); border-left: 3px solid var(--bridge, #A5432E);' if top_pick %>">
+  <summary style="padding: 14px 16px; cursor: pointer;">
+    <div style="display: flex; align-items: flex-start; gap: 14px;">
+      <span class="edit-arrow" style="margin-top: 16px;">&#9654;</span>
+
+      <%# Avatar %>
+      <% if candidacy.person.photo_url.present? %>
+        <img src="<%= candidacy.person.photo_url %>" alt="<%= candidacy.person.name %>"
+             style="width: 44px; height: 44px; border-radius: 50%; object-fit: cover; flex-shrink: 0;">
+      <% else %>
+        <div style="width: 44px; height: 44px; border-radius: 50%; flex-shrink: 0;
+                    display: flex; align-items: center; justify-content: center;
+                    font-family: 'Fraunces', Georgia, serif; font-weight: 600; font-size: 15px;
+                    background: <%= top_pick ? 'var(--bridge, #A5432E)' : 'var(--fog, #E2DFDA)' %>;
+                    color: <%= top_pick ? '#fff' : 'var(--earth, #4A4840)' %>;">
+          <%= candidacy.person.name.split.map(&:first).first(2).join %>
+        </div>
+      <% end %>
+
+      <div style="flex: 1; min-width: 0;">
+        <%# Name + party + role + badges %>
+        <div style="display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 4px;">
+          <span class="font-medium text-primary" style="font-size: 16px;"><%= candidacy.person.name %></span>
+          <% if top_pick %>
+            <span style="font-size: 10px; font-weight: 700; color: white; background: var(--bridge, #A5432E); padding: 2px 7px; border-radius: 3px; text-transform: uppercase; letter-spacing: 0.06em;">
+              Top pick · <%= pluralize(endorsed_count, "endorsement") %>
+            </span>
+          <% end %>
+          <% party_display = candidacy.party.presence || candidacy.person.party %>
+          <span style="font-size: 13px; color: var(--hills);">
+            <% if party_display.present? %><%= party_display.titleize %><% end %>
+            <% if party_display.present? && candidacy.role_title.present? %>·<% end %>
+            <% if candidacy.role_title.present? %><%= candidacy.role_title %><% end %>
+          </span>
+          <% if candidacy.is_incumbent %>
+            <span class="badge badge-info" style="font-size: 10px;">Incumbent</span>
+          <% end %>
+          <% if candidacy.withdrew %>
+            <span class="badge badge-neutral" style="font-size: 10px;">Withdrew</span>
+          <% end %>
+        </div>
+
+        <%# Bio (read-only preview here; editable in expanded form) %>
+        <% if bio_text.present? %>
+          <p style="font-size: 13px; color: var(--earth, #4A4840); line-height: 1.55; margin: 4px 0 8px;">
+            <%= bio_text %>
+          </p>
+        <% end %>
+
+        <%# Endorsement chips — read-only here. Edit via rake elections:import. %>
+        <% if endorsement_entries.any? %>
+          <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+            <% endorsement_entries.each do |e| %>
+              <% org = endorser_orgs[e["org_id"]] %>
+              <% next unless org && e["position"].in?(%w[endorsed opposed]) %>
+              <% accent = org.accent_color.presence || "#6B6355" %>
+              <% link = e["source_url"].presence || org.website_url.presence %>
+              <%
+                if e["position"] == "endorsed"
+                  label = "#{org.name} · Endorsed"
+                  bg    = "#{accent}1A"
+                  fg    = accent
+                else
+                  label = "#{org.name} · Opposed"
+                  bg    = "var(--fog, #E2DFDA)"
+                  fg    = "var(--water, #9E9A94)"
+                end
+              %>
+              <% if link %>
+                <a href="<%= link %>" target="_blank" rel="noopener noreferrer"
+                   style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;
+                          padding: 3px 10px; border-radius: 4px; text-decoration: none;
+                          color: <%= fg %>; background: <%= bg %>;">
+                  <% if e["position"] == "endorsed" && org.logo_url.present? %>
+                    <img src="<%= org.logo_url %>" alt="" style="width: 16px; height: 16px; object-fit: contain;" loading="lazy">
+                  <% elsif e["position"] == "endorsed" %>
+                    <span style="display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: <%= accent %>;"></span>
+                  <% end %>
+                  <%= label %>
+                  <span style="font-size: 10px; opacity: 0.7;">↗</span>
+                </a>
+              <% else %>
+                <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;
+                             padding: 3px 10px; border-radius: 4px;
+                             color: <%= fg %>; background: <%= bg %>;">
+                  <% if e["position"] == "endorsed" && org.logo_url.present? %>
+                    <img src="<%= org.logo_url %>" alt="" style="width: 16px; height: 16px; object-fit: contain;" loading="lazy">
+                  <% end %>
+                  <%= label %>
+                </span>
+              <% end %>
             <% end %>
-            <%= button_to "Generate Bio",
-                  generate_bio_admin_election_candidacy_path(election, candidacy),
-                  method: :post,
-                  class: "btn btn-primary",
-                  style: "font-size: 11px; padding: 2px 8px;",
-                  data: { turbo_submits_with: "Generating..." } %>
           </div>
-          <textarea name="candidacy[bio]" rows="3" class="form-input" style="resize: vertical;" placeholder="Or write a bio manually..."></textarea>
         <% end %>
       </div>
 
-      <%# Vote Smart Data %>
+      <div data-stop-propagation style="flex-shrink: 0;">
+        <% bp_url = candidacy.ballotpedia_url.presence || candidacy.person.ballotpedia_url %>
+        <% if bp_url.present? %>
+          <a href="<%= bp_url %>" target="_blank" style="font-size: 10px; background: #e5e7eb; padding: 1px 6px; border-radius: 3px; text-decoration: none; color: inherit;">ballotpedia &#8599;</a>
+        <% end %>
+      </div>
+    </div>
+  </summary>
+
+  <%# Inline edit form — role_title + bio. Endorsements not editable here:
+      they come from the import payload and would be overwritten on re-import. %>
+  <div class="election-show-form" style="margin: 0 16px 14px 74px; padding: 12px; background: var(--fog); border-radius: 4px;">
+    <%= form_with model: candidacy, url: admin_election_candidacy_path(election, candidacy), method: :patch do |f| %>
+      <div style="display: grid; grid-template-columns: 1fr 2fr; gap: 12px; margin-bottom: 10px;">
+        <div>
+          <%= f.label :party, "Party", class: "form-label" %>
+          <select name="candidacy[party]" class="form-input">
+            <option value="">None</option>
+            <% Person::PARTIES.each do |party| %>
+              <option value="<%= party %>" <%= "selected" if (candidacy.party.presence || candidacy.person.party) == party %>><%= party.titleize %></option>
+            <% end %>
+          </select>
+        </div>
+        <div>
+          <%= f.label :role_title, "Role / Title", class: "form-label" %>
+          <%= f.text_field :role_title, class: "form-input", placeholder: "e.g. Mayor of San Jose" %>
+        </div>
+      </div>
+
+      <div style="margin-bottom: 10px;">
+        <%= f.label :bio, "Bio", class: "form-label" %>
+        <% bio_for_edit = candidacy.bio.presence || candidacy.person.bio %>
+        <% bio_rows = bio_for_edit.present? ? [(bio_for_edit.length / 80.0).ceil + 1, 10].min : 4 %>
+        <textarea name="candidacy[bio]" rows="<%= bio_rows %>" class="form-input" style="resize: vertical; background: white;"><%= bio_for_edit %></textarea>
+      </div>
+
       <% ratings = candidacy.vote_smart_data.presence || candidacy.person.interest_group_ratings %>
       <% vs_ratings = ratings.is_a?(Hash) ? ratings["ratings"] : nil %>
       <% if vs_ratings.present? %>
@@ -65,7 +166,6 @@
         </div>
       <% end %>
 
-      <%# Actions %>
       <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 8px;">
         <%= button_to admin_election_candidacy_path(election, candidacy), method: :delete, style: "background: none; border: none; cursor: pointer; color: #C62828; font-size: 11px; padding: 0;", data: { turbo_confirm: "Remove #{candidacy.person.name}?" } do %>
           Delete Candidate

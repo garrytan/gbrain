@@ -2,9 +2,149 @@
 
 **Purpose:** Election data APIs, discovery pipeline, fixture management, and known quirks.
 **When to read:** Before working on election data, Vote Smart, CA SOS, SF Elections APIs, or election discovery/sync.
-**Last updated:** 2026-03-10
+**Last updated:** 2026-05-04
 
 > This is the authoritative source for election data integration. CLAUDE.md links here.
+
+> **As of 2026-05-04, automated discovery and enrichment are DISABLED.** Voter guide content is now produced by an external AI agent and injected manually via `rake elections:import`. See [Manual Injection Workflow](#manual-injection-workflow-current) below. The auto-discovery code and crons are kept in place but commented out in `config/recurring.yml` so the old flow can be restored with one revert.
+
+## Manual Injection Workflow (current)
+
+### TL;DR
+
+1. Have an external AI agent produce a JSON payload conforming to the schema below.
+2. Drop the file in `tmp/elections/<slug>.json`.
+3. Run `bin/rails "elections:import[tmp/elections/<slug>.json,dry_run]"` to preview.
+4. Run without `dry_run` to commit.
+
+### What gets written where
+
+| Payload field | Database location | Notes |
+|---|---|---|
+| `election.{slug,name,date}` | `elections` row | Upsert by `slug` |
+| `endorsers[].{slug,name,logo_url,color,voter_guide_url}` | `organizations` row | Upsert by `slug`. `color` → `accent_color`. `voter_guide_url` → `website_url` if not already set |
+| `races[].{slug,name,ocd_id,summary}` | `races` row | Upsert by `(election_id, slug)`. `jurisdiction` derived from `ocd_id` via `OcdIdBuilder` |
+| `races[].race_type` | `races.race_type` | Defaults to `"primary"` |
+| `candidacies[].{slug,name,party}` | `people` row | Upsert by `slug`. Slug collision with mismatched name fails loud. |
+| `candidacies[].{role_title,bio}` | `candidacies` row | New column `role_title` ("Mayor of San Jose"). Existing `bio` column. |
+| `candidacies[].endorsements[]` | `candidacies.endorsements` jsonb | **Fully replaced** every import. Existing shape: `[{org_id, org_name, position, source_url?, note?}]` |
+
+### Payload schema
+
+```json
+{
+  "election": {
+    "slug": "june-2026-ca-primary",
+    "name": "June 2026 California Primary",
+    "date": "2026-06-02"
+  },
+  "endorsers": [
+    {
+      "slug": "growsf",
+      "name": "GrowSF",
+      "logo_url": "https://growsf.org/logo.svg",
+      "voter_guide_url": "https://growsf.org/voter-guide/",
+      "color": "#1f6feb"
+    }
+  ],
+  "races": [
+    {
+      "slug": "ca-governor",
+      "name": "Governor of California",
+      "ocd_id": "ocd-division/country:us/state:ca",
+      "race_type": "primary",
+      "summary": "California's first open-seat governor's race since 2018...",
+      "candidacies": [
+        {
+          "slug": "matt-mahan",
+          "name": "Matt Mahan",
+          "party": "Democrat",
+          "role_title": "Mayor of San Jose",
+          "bio": "Tech-CEO-turned-mayor; cut San Jose's unsheltered homelessness ~23%...",
+          "endorsements": [
+            {
+              "endorser_slug": "growsf",
+              "stance": "endorsed",
+              "source_url": "https://growsf.org/voter-guide/questionnaires/june-2026/matt-mahan/",
+              "note": ""
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+### Field reference
+
+| Path | Required | Notes |
+|---|---|---|
+| `election.slug` | yes | Stable upsert key |
+| `election.name` | yes | Display name |
+| `election.date` | yes | ISO `YYYY-MM-DD`. Note: `elections.date` has a uniqueness constraint. |
+| `endorsers[].slug` | yes | Stable key, referenced from candidates |
+| `endorsers[].name` | yes | Display name |
+| `endorsers[].logo_url` | no | Required if logos should render |
+| `endorsers[].voter_guide_url` | no | Set as `Organization.website_url` if not already populated |
+| `endorsers[].color` | no | Accent hex (`#1f6feb`); stored as `accent_color` |
+| `races[].slug` | yes | Unique within election |
+| `races[].name` | yes | e.g. "Governor of California" |
+| `races[].ocd_id` | yes | Must start with `ocd-division/country:us`. Drives `jurisdiction` lookup at write time. |
+| `races[].race_type` | no | One of `general`, `primary`, `special`, `runoff`, `recall`. Defaults `primary` |
+| `races[].summary` | yes | The AI-generated paragraph |
+| `candidacies[].slug` | yes | Unique within race; maps to `people.slug` |
+| `candidacies[].name` | yes | Person display name |
+| `candidacies[].party` | yes | Free text |
+| `candidacies[].role_title` | yes | One-liner role/title — "Mayor of San Jose" |
+| `candidacies[].bio` | yes | The AI-generated bio paragraph |
+| `endorsements[].endorser_slug` | yes | Must match an entry in top-level `endorsers[]` or import fails |
+| `endorsements[].stance` | no | One of `endorsed`, `co_endorsed`, `opposed`, `no_pick`. Defaults `endorsed`. `co_endorsed` writes as `endorsed`; `no_pick` is dropped. |
+| `endorsements[].source_url` | no | Link to the org's endorsement page for this candidate |
+| `endorsements[].note` | no | Free text rendered with the chip |
+
+### Importer rules (`ElectionPayloadImporter`)
+
+- **Single transaction.** Validation runs first across the entire payload. If any field fails, no rows are written. Mid-import errors (e.g. Person slug collision on race 3) roll back races 1 and 2.
+- **Idempotent.** Re-running the same payload makes zero new rows. Slug-keyed upserts:
+  - `Election` by `slug`
+  - `Organization` by `slug`
+  - `Race` by `(election_id, slug)`
+  - `Person` by `slug`
+  - `Candidacy` by `(race_id, person_id)`
+- **Endorsements are fully replaced** every import. Removing an entry from the payload removes it from `Candidacy.endorsements` jsonb.
+- **Strict on required fields.** Missing `summary`, `role_title`, or `bio` aborts with a useful error pointing at the offending slug.
+- **Person slug collision with mismatched name aborts.** Better than silently merging the wrong person.
+- **`dry_run` mode** wraps everything in a rollback. Useful to preview the diff.
+
+### Endorser organizations are seeded by migration
+
+Race and candidacy payloads stay out of git — they're regenerated by an external AI agent each cycle. But the **endorser organizations** (the voter guide partners we render logos and links for) are committed:
+
+- **`db/seeds/elections/endorsers.json`** — the canonical org list (slug, name, logo_url, voter_guide_url, accent color)
+- **`db/migrate/<ts>_seed_endorser_organizations.rb`** — replays that JSON through `ElectionPayloadImporter` so production has the orgs available on first deploy
+
+To update logos, colors, or voter guide URLs out-of-band (without writing a new migration):
+
+```
+bin/rails "elections:import[db/seeds/elections/endorsers.json]"
+```
+
+The importer accepts orgs-only payloads (no `election` / `races` block required).
+
+### Disabled crons (commented out in `config/recurring.yml`)
+
+| Cron | Job | What it used to do |
+|---|---|---|
+| `election_discovery` | `ElectionDiscoveryJob` | Scanned Vote Smart, Ballotpedia, CA SOS, SF Elections every 3 days |
+| `election_auto_enrich` | `ElectionAutoEnrichJob` | Generated AI bios for verified candidates daily |
+| `voter_guide_import` | `VoterGuideImportCronJob` | Re-scraped voter guide endorsements weekly |
+| `race_briefing_generation` | `RaceBriefingCronJob` | Wrote AI race briefings to `races.ai_briefing` daily |
+| `race_change_monitor` | `RaceChangeMonitorJob` | Detected candidate withdrawals via Exa news search |
+
+The underlying jobs and services are still on disk and can be re-enabled by uncommenting the entries.
+
+---
 
 ## Overview
 

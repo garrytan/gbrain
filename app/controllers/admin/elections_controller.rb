@@ -5,7 +5,6 @@ class Admin::ElectionsController < Admin::BaseController
     @elections = Election.order(date: :desc)
     @race_counts = Race.group(:election_id).count
     @measure_counts = BallotMeasure.group(:election_id).count
-    @endorsement_counts = Candidacy.where(gl_endorsement: :endorsed).joins(:race).group("races.election_id").count
     @pending_race_counts = Race.pending_review.group(:election_id).count
     @pending_measure_counts = BallotMeasure.pending_review.group(:election_id).count
 
@@ -17,7 +16,19 @@ class Admin::ElectionsController < Admin::BaseController
 
   def show
     @election = Election.find(params[:id])
-    @races = @election.races.verified.includes(:office, candidacies: :person).order(:name)
+    # Default: only races with manually-injected data (summary or candidacies).
+    # Pass ?show=all to render every verified race (slow on elections with
+    # hundreds of legacy discovery rows — see DOM weight notes in race_card).
+    base = @election.races.verified.includes(:office, candidacies: :person).order(:name)
+    @show_all = params[:show] == "all"
+    @races = if @show_all
+      base
+    else
+      base.left_joins(:candidacies)
+        .where("races.summary IS NOT NULL OR candidacies.id IS NOT NULL")
+        .distinct
+    end
+    @hidden_races_count = @show_all ? 0 : (base.count - @races.count)
     @ballot_measures = @election.ballot_measures.verified.by_identifier
     @offices = Office.includes(:jurisdiction).order(:title)
     @jurisdiction_options = Office.where.not(ocd_id: nil).distinct.pluck(:ocd_id).filter_map { |id|

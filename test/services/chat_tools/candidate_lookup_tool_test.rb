@@ -48,22 +48,6 @@ class ChatTools::CandidateLookupToolTest < ActiveSupport::TestCase
     assert_includes result, "Mayor"
   end
 
-  test "shows endorsement status" do
-    result = @tool.call({ "name" => "Daniel Lurie" })
-    assert_includes result, "ENDORSED"
-  end
-
-  test "shows not endorsed status" do
-    result = @tool.call({ "name" => "Mark Farrell" })
-    assert_includes result, "Not Endorsed"
-  end
-
-  test "includes endorsement reasoning when present" do
-    result = @tool.call({ "name" => "Daniel Lurie" })
-    assert_includes result, "Why:"
-    assert_includes result, "Tipping Point"
-  end
-
   test "includes campaign URL when present" do
     result = @tool.call({ "name" => "Daniel Lurie" })
     assert_includes result, "daniellurie.com"

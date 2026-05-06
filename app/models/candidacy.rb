@@ -11,8 +11,6 @@ class Candidacy < ApplicationRecord
   # first_round_votes: integer (nullable).
   # funding_raised_cents: integer (nullable).
   # funding_spent_cents: integer (nullable).
-  # gl_endorsement: integer (nullable).
-  # gl_reasoning: text (nullable).
   # is_incumbent: boolean (nullable).
   # is_write_in: boolean (nullable).
   # person_id: integer.
@@ -44,15 +42,7 @@ class Candidacy < ApplicationRecord
     bio.present?
   end
 
-  # GL endorsement levels
-  enum :gl_endorsement, {
-    endorsed: 0,
-    not_endorsed: 1,
-    no_position: 2
-  }, prefix: true
-
   scope :active, -> { where(withdrew: false) }
-  scope :endorsed, -> { where(gl_endorsement: :endorsed) }
   scope :incumbents, -> { where(is_incumbent: true) }
   scope :needing_enrichment, -> {
     joins(:race).where(races: { verified: true })
@@ -61,10 +51,6 @@ class Candidacy < ApplicationRecord
 
   def to_s
     "#{person.name} for #{race}"
-  end
-
-  def endorsed?
-    gl_endorsement_endorsed?
   end
 
   def vote_share

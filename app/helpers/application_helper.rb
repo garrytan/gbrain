@@ -581,7 +581,6 @@ module ApplicationHelper
       "browse_news" => "Browsing news",
       "lookup_candidate" => "Looking up candidate",
       "lookup_measure" => "Looking up ballot measure",
-      "get_endorsements" => "Checking endorsements",
       "get_my_ballot" => "Loading your ballot",
       "set_address" => "Setting address",
       "set_user_name" => "Setting name",

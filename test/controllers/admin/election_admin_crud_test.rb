@@ -184,6 +184,11 @@ class ElectionAdminCrudTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_match "+ Add Race", response.body
     assert_match "+ Add Ballot Measure", response.body
+    # "+ Add Candidate" lives inside the per-race body partial which loads lazily
+    # via Turbo Frame on <details> toggle. Verify via the body endpoint.
+    race = @election.races.first
+    get body_admin_election_race_path(@election, race)
+    assert_response :success
     assert_match "+ Add Candidate", response.body
   end
 

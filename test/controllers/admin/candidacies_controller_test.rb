@@ -14,55 +14,37 @@ class Admin::CandidaciesControllerTest < ActionDispatch::IntegrationTest
   test "non-admin is redirected" do
     sign_in_as @non_admin
     patch admin_election_candidacy_path(@election, @candidacy), params: {
-      candidacy: { gl_endorsement: "endorsed" }
+      candidacy: { role_title: "Test" }
     }
     assert_redirected_to root_path
   end
 
   # ── Update ──
 
-  test "update changes gl_endorsement" do
-    assert_equal "not_endorsed", @candidacy.gl_endorsement
-
+  test "update changes role_title" do
     patch admin_election_candidacy_path(@election, @candidacy), params: {
-      candidacy: { gl_endorsement: "endorsed" }
+      candidacy: { role_title: "Mayor of Anywhere" }
     }
-    assert_redirected_to admin_election_path(@election)
-    assert_equal "endorsed", @candidacy.reload.gl_endorsement
+    assert_equal "Mayor of Anywhere", @candidacy.reload.role_title
   end
 
-  test "update changes gl_reasoning" do
+  test "update changes party" do
     patch admin_election_candidacy_path(@election, @candidacy), params: {
-      candidacy: { gl_reasoning: "Strong moderate voice for SF." }
+      candidacy: { party: "republican" }
     }
-    assert_redirected_to admin_election_path(@election)
-    assert_equal "Strong moderate voice for SF.", @candidacy.reload.gl_reasoning
+    assert_equal "republican", @candidacy.reload.party
   end
 
-  test "update changes both endorsement and reasoning" do
+  test "update changes bio" do
     patch admin_election_candidacy_path(@election, @candidacy), params: {
-      candidacy: { gl_endorsement: "endorsed", gl_reasoning: "Changed our mind." }
+      candidacy: { bio: "New bio text." }
     }
-    assert_redirected_to admin_election_path(@election)
-    @candidacy.reload
-    assert_equal "endorsed", @candidacy.gl_endorsement
-    assert_equal "Changed our mind.", @candidacy.gl_reasoning
-  end
-
-  test "update sets endorsement to no_position" do
-    candidacy = candidacies(:lurie_mayor_2024)
-    assert_equal "endorsed", candidacy.gl_endorsement
-
-    patch admin_election_candidacy_path(@election, candidacy), params: {
-      candidacy: { gl_endorsement: "no_position" }
-    }
-    assert_redirected_to admin_election_path(@election)
-    assert_equal "no_position", candidacy.reload.gl_endorsement
+    assert_equal "New bio text.", @candidacy.reload.bio
   end
 
   test "update with flash notice" do
     patch admin_election_candidacy_path(@election, @candidacy), params: {
-      candidacy: { gl_endorsement: "endorsed" }
+      candidacy: { role_title: "Test" }
     }
     assert_equal "Updated.", flash[:notice]
   end

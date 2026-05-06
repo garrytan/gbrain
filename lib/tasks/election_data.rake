@@ -241,12 +241,6 @@ namespace :election_data do
     puts "  Persons with Vote Smart ID: #{with_vs_id}/#{total_persons}"
     puts "  Persons with ratings:       #{with_ratings}/#{total_persons}"
 
-    # Endorsements
-    endorsed = Candidacy.where(gl_endorsement: :endorsed).count
-    puts ""
-    puts "  ── Endorsements ──"
-    puts "  GL endorsed candidacies: #{endorsed}"
-
     puts ""
     puts "═" * 60
   end

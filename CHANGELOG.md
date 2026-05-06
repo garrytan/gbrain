@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.1.0] - 2026-05-05
+
+### Added
+- **Manual voter-guide injection.** External AI agents now produce a structured JSON payload (`election`, `endorsers`, `races`, `candidacies`, `endorsements`) and import it via `bin/rails "elections:import[path/to/payload.json]"`. The importer is idempotent (slug-keyed upserts), single-transaction, and validates the entire payload before any DB writes. Replaces the disabled discovery / enrichment / scraper / briefing crons.
+- **Voter-guide partner orgs (`Organization` table) with logos and accent colors.** 10 partner orgs (GrowSF, BAJC, SPUR, Bay Area Council, 21st Century Alliance, ConnectedSF, SF Realtors, SF Democratic Party, Abundance Network, California YIMBY) seeded by data migration. New `organizations.logo_url` and `organizations.accent_color` columns power the chips.
+- **Race summary, candidate role title, party-on-Candidacy.** New `races.summary`, `candidacies.role_title`, `candidacies.party` columns. AI-generated copy lives on Candidacy now (was split across Person + ad-hoc fields).
+- **Public race detail (`/elections/races/:id`) editorial layout.** AI race summary, candidates sorted by endorsement count with a "Top pick" highlight, endorser chips with logos that link to the partner's voter guide. "How California's top-two primary works" callout for primary races.
+- **Admin race card mirrors the public layout** with inline edit for summary, role title, party, and bio. Endorsement chips show read-only (edit via re-import). Lazy-loaded body via Turbo Frame on `<details>` toggle keeps the admin election show page interactive even with hundreds of races (DOM dropped 75k → 11k nodes; click latency 2,034ms → 2ms).
+
+### Changed
+- **Election admin UI slimmed.** Removed Pending Review section, "Generate Missing Summaries" button, dedup summary, AI Recommendation block, AI Endorsement Reasoning + Inject button, and the org-positions grid. Voter-guide content is now AI-generated externally and injected, so the admin no longer drives those flows. Underlying partials and services kept on disk for one-revert restoration.
+- **5 election crons disabled** in `config/recurring.yml` (commented, restorable in one revert): `election_discovery`, `election_auto_enrich`, `voter_guide_import`, `race_briefing_generation`, `race_change_monitor`.
+
+### Removed
+- **GL endorsement system.** Dropped `candidacies.gl_endorsement`, `candidacies.gl_reasoning`, `candidates.gl_endorsement`, `candidates.endorsement_reasoning`, the `idx_one_endorsement_per_race` partial unique index, and every reader: model methods (`endorsed?`, `endorsed_candidate`, `with_endorsements`), controller actions (`set_endorsement`), routes, public views (GL Endorses banner), admin views, chat tools (`EndorsementsLookupTool`), prompt concerns, and rake tasks. Replaced by the per-org endorsement chip system rendered from `Candidacy.endorsements` JSONB.
+
 ## [1.34.0.0] - 2026-05-05
 
 ### Added

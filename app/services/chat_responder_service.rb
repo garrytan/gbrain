@@ -28,7 +28,6 @@ class ChatResponderService
   TOOLS = [
     ChatTools::CandidateLookupTool,
     ChatTools::MeasureLookupTool,
-    ChatTools::EndorsementsLookupTool,
     ChatTools::MyBallotTool,
     ChatTools::SetUserDistrictTool,
     ChatTools::SetAddressTool,

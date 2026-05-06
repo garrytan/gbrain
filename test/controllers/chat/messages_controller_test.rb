@@ -96,7 +96,7 @@ module Chat
 
     test "silent_tool? returns false for visible tools" do
       controller = Chat::MessagesController.new
-      %w[search_knowledge browse_news lookup_candidate lookup_measure get_endorsements].each do |name|
+      %w[search_knowledge browse_news lookup_candidate lookup_measure].each do |name|
         refute controller.send(:silent_tool?, name), "#{name} should NOT be silent"
       end
     end

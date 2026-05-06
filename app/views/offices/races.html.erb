@@ -24,15 +24,6 @@
           <%= pluralize(@upcoming_race.candidacies.active.size, "candidate") %> filed
         </p>
       <% end %>
-      <% endorsed = @upcoming_race.endorsed_candidate %>
-      <% if endorsed %>
-        <p class="text-sm mt-2">
-          <span class="text-[11px] font-semibold text-bridge">GL ENDORSED</span>
-          <span class="font-medium text-earth-dark ml-1">
-            <%= link_to endorsed.person.name, candidate_path(endorsed.person.slug), class: "hover:underline" %>
-          </span>
-        </p>
-      <% end %>
       <%= link_to "View race detail →", election_race_path(@upcoming_race),
           class: "inline-block mt-3 text-sm text-bridge hover:text-bridge-dark hover:underline" %>
     </div>
@@ -73,11 +64,8 @@
           </div>
           <% race.candidacies.includes(:person).sort_by { |c| -(c.final_pct || 0) }.each do |c| %>
             <div class="flex items-center justify-between text-sm mt-1.5 pl-2">
-              <span class="<%= c.endorsed? ? 'text-bridge font-medium' : 'text-earth' %>">
+              <span class="text-earth">
                 <%= link_to c.person.name, candidate_path(c.person.slug), class: "hover:underline" %>
-                <% if c.endorsed? %>
-                  <span class="text-[10px] text-bridge ml-1">GL</span>
-                <% end %>
               </span>
               <% if c.vote_share %>
                 <span class="text-hills"><%= c.vote_share %></span>

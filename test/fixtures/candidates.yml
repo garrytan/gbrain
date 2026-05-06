@@ -4,8 +4,6 @@ daniel_lurie:
   race: sf_mayor_2024
   name: Daniel Lurie
   party: Democratic
-  gl_endorsement: endorsed
-  endorsement_reasoning: Daniel Lurie brings fresh leadership and a track record of solving problems. He founded Tipping Point Community and has shown he can get results.
   positions:
     housing: pro-building
     public_safety: reform
@@ -16,8 +14,6 @@ mark_farrell:
   race: sf_mayor_2024
   name: Mark Farrell
   party: Democratic
-  gl_endorsement: not_endorsed
-  endorsement_reasoning:
   positions:
     housing: moderate
     public_safety: tough
@@ -28,8 +24,6 @@ london_breed:
   race: sf_mayor_2024
   name: London Breed
   party: Democratic
-  gl_endorsement: not_endorsed
-  endorsement_reasoning:
   positions:
     housing: moderate
     public_safety: moderate
@@ -40,8 +34,6 @@ matt_dorsey:
   race: sf_d6_2024
   name: Matt Dorsey
   party: Democratic
-  gl_endorsement: endorsed
-  endorsement_reasoning: Matt Dorsey has been a strong voice for public safety and accountability in District 6.
   positions:
     housing: pro-building
     public_safety: reform
@@ -52,8 +44,6 @@ rafael_mandelman:
   race: sf_d8_2024
   name: Rafael Mandelman
   party: Democratic
-  gl_endorsement: endorsed
-  endorsement_reasoning: Rafael Mandelman has been a pragmatic moderate voice on the Board.
   positions:
     housing: pro-building
     public_safety: reform

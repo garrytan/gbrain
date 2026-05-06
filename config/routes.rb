@@ -760,7 +760,7 @@ Rails.application.routes.draw do
         member do
           post :approve
           post :reject
-          post :set_endorsement
+          get :body
         end
       end
       resources :candidacies, only: [:create, :update, :destroy] do

@@ -24,16 +24,12 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
 
   # ── Index (Landing Page) ──
 
-  test "index shows upcoming election with races and endorsements" do
+  test "index shows upcoming election with races" do
     get elections_path
     assert_response :success
     assert_select "h2", /November 2026 General Election/i
-    # Shows Your Ballot section with races
     assert_match "Your Ballot", response.body
     assert_match "Mayor", response.body
-    # Shows endorsed candidate
-    assert_match "Daniel Lurie", response.body
-    # Shows ballot measure with position
     assert_match "Prop A", response.body
   end
 
@@ -49,12 +45,6 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_match "Key Dates", response.body
     assert_match "Election Day", response.body
-  end
-
-  test "index shows All Endorsements section" do
-    get elections_path
-    assert_response :success
-    assert_match "All Endorsements", response.body
   end
 
   test "index shows address prompt for guest" do
@@ -135,14 +125,6 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
     get election_race_path(race)
     assert_response :success
     assert_match "Mayor", response.body
-    assert_match "Daniel Lurie", response.body
-  end
-
-  test "show_race shows endorsement banner" do
-    race = races(:sf_mayor_2026)
-    get election_race_path(race)
-    assert_response :success
-    assert_match "Garry's List Endorses", response.body.force_encoding("UTF-8")
     assert_match "Daniel Lurie", response.body
   end
 

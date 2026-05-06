@@ -1,0 +1,118 @@
+<%# Inner body of the admin race card. Rendered eagerly when the partial is
+    used directly, OR fetched lazily by app/javascript/controllers/lazy_frame_controller.js
+    when the parent <details> is opened. Wrapped in a <turbo-frame> so the
+    GET admin_election_race_body endpoint can swap it in. %>
+<%
+  # One query for candidacies+persons, then everything else is in-memory.
+  candidacies = race.candidacies.includes(:person).to_a
+  endorsement_entries_by_id = candidacies.each_with_object({}) do |c, h|
+    h[c.id] = c.endorsements.is_a?(Array) ? c.endorsements : []
+  end
+  org_ids = endorsement_entries_by_id.values.flatten.filter_map { |e| e["org_id"] }.uniq
+  endorser_orgs = Organization.where(id: org_ids).index_by(&:id)
+
+  sorted_candidacies = candidacies.sort_by do |c|
+    endorsed_count = endorsement_entries_by_id[c.id].count { |e| e["position"] == "endorsed" }
+    [-endorsed_count, c.id]
+  end
+  top_endorsement_count = sorted_candidacies.map { |c|
+    endorsement_entries_by_id[c.id].count { |e| e["position"] == "endorsed" }
+  }.max || 0
+%>
+<turbo-frame id="race_<%= race.id %>_body">
+  <div>
+    <%# AI Race Summary — editable %>
+    <div style="padding: 14px 16px; background: #FBFAF8; border-bottom: 1px solid var(--fog);">
+      <div style="font-size: 11px; font-weight: 600; color: var(--hills); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 6px;">
+        ✦ AI Race Summary
+      </div>
+      <%= form_with url: admin_election_race_path(election, race), method: :patch, scope: :race do |f| %>
+        <textarea name="race[summary]"
+                  rows="<%= race.summary.present? ? [(race.summary.length / 80.0).ceil + 1, 8].min : 3 %>"
+                  class="form-input"
+                  style="width: 100%; font-size: 13px; padding: 8px; resize: vertical; background: white; line-height: 1.5;"
+                  placeholder="The AI-generated paragraph about this race (manually injected)..."><%= race.summary %></textarea>
+        <div style="margin-top: 6px; text-align: right;">
+          <%= f.submit "Save summary", class: "btn btn-primary", style: "font-size: 12px; padding: 4px 12px;" %>
+        </div>
+      <% end %>
+    </div>
+
+    <%# Candidates — sorted by endorsement count, mirrors public /elections/races/:id %>
+    <% sorted_candidacies.each_with_index do |candidacy, idx| %>
+      <%= render "admin/elections/candidacy_row",
+            candidacy: candidacy,
+            election: election,
+            endorser_orgs: endorser_orgs,
+            top_pick: idx == 0 && top_endorsement_count > 0 %>
+    <% end %>
+    <% if race.candidacies.empty? %>
+      <div class="text-light" style="text-align: center; padding: 16px;">No candidates yet. Add one below or import via <code>rake elections:import</code>.</div>
+    <% end %>
+
+    <%# + Add Candidate %>
+    <div style="padding: 8px 12px; border-top: 1px solid var(--fog);">
+      <details style="font-size: 13px;">
+        <summary style="cursor: pointer; color: var(--bridge, #B04A32); font-weight: 500; padding: 4px 0;">+ Add Candidate</summary>
+        <div class="election-show-form" style="padding: 12px 0 4px;">
+          <%= form_with url: admin_election_candidacies_path(election), method: :post, scope: :candidacy do |f| %>
+            <%= f.hidden_field :race_id, value: race.id %>
+            <div style="display: grid; grid-template-columns: 2fr 1fr auto auto; gap: 12px; align-items: end; margin-bottom: 8px;">
+              <div>
+                <%= f.label :person_name, "Name", class: "form-label" %>
+                <%= f.text_field :person_name, class: "form-input", placeholder: "Full name", required: true %>
+              </div>
+              <div>
+                <%= f.label :party, "Party", class: "form-label" %>
+                <select name="candidacy[party]" class="form-input">
+                  <option value="">None</option>
+                  <% Person::PARTIES.each do |party| %>
+                    <option value="<%= party %>"><%= party.titleize %></option>
+                  <% end %>
+                </select>
+              </div>
+              <div>
+                <label class="form-label" style="display: flex; align-items: center; gap: 6px; margin-bottom: 0; padding-bottom: 8px;">
+                  <%= f.check_box :is_incumbent, style: "margin: 0;" %> Incumbent
+                </label>
+              </div>
+              <div>
+                <%= f.submit "Add", class: "btn btn-primary", style: "font-size: 13px;" %>
+              </div>
+            </div>
+          <% end %>
+        </div>
+      </details>
+    </div>
+
+    <%# Edit Race (collapsed) %>
+    <div style="padding: 8px 12px; border-top: 1px solid var(--fog);">
+      <details style="font-size: 13px;">
+        <summary style="cursor: pointer; color: var(--bridge, #B04A32); font-weight: 500; padding: 4px 0;">Edit Race</summary>
+        <div class="election-show-form" style="padding: 12px 0 4px;">
+          <%= form_with url: admin_election_race_path(election, race), method: :patch, scope: :race do |f| %>
+            <div style="display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; align-items: end; margin-bottom: 8px;">
+              <div>
+                <%= f.label :office_name, "Office", class: "form-label" %>
+                <%= f.text_field :office_name, class: "form-input", value: race.office&.title, placeholder: "e.g. Board of Supervisors" %>
+              </div>
+              <div>
+                <%= f.label :district_number, "District #", class: "form-label" %>
+                <%= f.number_field :district_number, class: "form-input", min: 1, value: race.district_number %>
+              </div>
+              <div>
+                <%= f.label :race_type, "Race Type", class: "form-label" %>
+                <select name="race[race_type]" class="form-input">
+                  <% Race::RACE_TYPES.each do |type| %>
+                    <option value="<%= type %>" <%= "selected" if race.race_type == type %>><%= type.titleize %></option>
+                  <% end %>
+                </select>
+              </div>
+            </div>
+            <%= f.submit "Update Race", class: "btn btn-primary", style: "font-size: 13px;" %>
+          <% end %>
+        </div>
+      </details>
+    </div>
+  </div>
+</turbo-frame>

@@ -25,22 +25,6 @@ class ElectionTest < ActiveSupport::TestCase
     assert_match(/Election was \d+ days ago/, text)
   end
 
-  test "to_prompt_text includes endorsed candidates" do
-    election = elections(:november_2024)
-    text = election.to_prompt_text
-
-    assert_includes text, "Garry's List Endorsements"
-    assert_includes text, "Daniel Lurie"
-    assert_includes text, "Matt Dorsey"
-  end
-
-  test "to_prompt_text includes endorsement reasoning" do
-    election = elections(:november_2024)
-    text = election.to_prompt_text
-
-    assert_includes text, "fresh leadership"
-  end
-
   test "to_prompt_text includes ballot measure positions" do
     election = elections(:november_2024)
     text = election.to_prompt_text

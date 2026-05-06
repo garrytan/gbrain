@@ -7,9 +7,6 @@ class ElectionsController < ApplicationController
   def index
     return render "elections/no_upcoming" unless @election
     @races = Race.for_user_ballot(@election, current_user)
-    @endorsed = @election.candidacies.endorsed
-      .includes(:person, race: [:office, :district])
-      .order("races.name")
     @measures = BallotMeasure.for_user_ballot(@election, current_user)
       .where.not(gl_position: :no_position)
     @all_measures = BallotMeasure.for_user_ballot(@election, current_user)
@@ -49,6 +46,22 @@ class ElectionsController < ApplicationController
   def show_race
     @race = Race.includes(:election, :office, :district, candidacies: :person).find(params[:id])
     @election = @race.election
+
+    # Sort active candidacies by endorsement count (most-endorsed first), then by
+    # original order so ties are stable. Endorsements live in candidacy.endorsements
+    # JSONB as [{org_id, ...}, ...]; count "endorsed" positions only.
+    @sorted_candidacies = @race.candidacies.active.includes(:person).to_a.sort_by do |c|
+      ends = c.endorsements.is_a?(Array) ? c.endorsements : []
+      endorsed_count = ends.count { |e| e["position"] == "endorsed" }
+      [-endorsed_count, c.id]
+    end
+
+    # Preload Organizations referenced by all endorsements in this race so the
+    # candidate row partial can render logos/colors without N+1.
+    org_ids = @sorted_candidacies.flat_map do |c|
+      (c.endorsements.is_a?(Array) ? c.endorsements : []).filter_map { |e| e["org_id"] }
+    end.uniq
+    @endorser_orgs = Organization.where(id: org_ids).index_by(&:id)
   end
 
   private

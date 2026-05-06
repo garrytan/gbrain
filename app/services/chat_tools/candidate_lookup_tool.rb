@@ -70,12 +70,6 @@ module ChatTools
       candidacies.each do |candidacy|
         lines << ""
         lines << "Race: #{candidacy.race.name} (#{candidacy.race.election.name})"
-        lines << "Garry's List: #{format_endorsement(candidacy.gl_endorsement)}"
-
-        if candidacy.gl_reasoning.present?
-          lines << ""
-          lines << "**Why:** #{candidacy.gl_reasoning}"
-        end
 
         if candidacy.policy_positions.present?
           lines << ""
@@ -89,14 +83,6 @@ module ChatTools
       end
 
       lines.join("\n")
-    end
-
-    def format_endorsement(endorsement)
-      case endorsement
-      when "endorsed" then "✅ ENDORSED"
-      when "not_endorsed" then "❌ Not Endorsed"
-      else "No position"
-      end
     end
   end
 end

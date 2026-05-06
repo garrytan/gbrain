@@ -16,20 +16,7 @@ module ElectionPromptable
     lines << countdown_text(days)
     lines << ""
 
-    # Endorsed candidacies
     races_scope = user ? Race.for_user_ballot(self, user) : races
-    endorsed = races_scope.includes(candidacies: :person)
-      .flat_map(&:candidacies)
-      .select(&:endorsed?)
-
-    if endorsed.any?
-      lines << "## Garry's List Endorsements"
-      endorsed.each do |c|
-        lines << "- #{c.person.name} for #{c.race.name}"
-        lines << "  Reasoning: #{c.gl_reasoning}" if c.gl_reasoning.present?
-      end
-      lines << ""
-    end
 
     # Ballot measures with positions
     measures = ballot_measures.order(:identifier)

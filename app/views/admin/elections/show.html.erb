@@ -4,37 +4,18 @@
     <%= link_to "\u2190 Elections", admin_elections_path, style: "font-size: 13px; color: var(--earth-mid); text-decoration: none;" %>
   </div>
 
-  <div class="mb-6" style="display: flex; align-items: flex-start; justify-content: space-between;">
-    <div>
-      <h1 class="text-xl font-semibold"><%= @election.name %></h1>
-      <p class="text-light text-sm mt-1">
-        <%= @election.date.strftime("%B %-d, %Y") %>
-      </p>
-    </div>
-    <div id="enrichment-actions" style="display: flex; gap: 8px; flex-shrink: 0; align-items: center;">
-      <%= render "admin/elections/enrichment_buttons", election: @election, races: @races, ballot_measures: @ballot_measures %>
-    </div>
+  <div class="mb-6">
+    <h1 class="text-xl font-semibold"><%= @election.name %></h1>
+    <p class="text-light text-sm mt-1">
+      <%= @election.date.strftime("%B %-d, %Y") %>
+    </p>
   </div>
 
-  <% if @election.enrichment_status == "generating" %>
-    <%= render "admin/shared/generation_polling",
-        status_url: enrichment_status_admin_election_path(@election),
-        active_statuses: %w[generating],
-        progress_message: @election.enrichment_progress || "Enrichment in progress...",
-        initial_total: @election.candidates_enrichment_total,
-        initial_completed: @election.candidates_enriched %>
-  <% elsif @election.enrichment_status == "failed" %>
-    <% retry_path = @election.enrichment_progress.to_s.match?(/summar/i) ?
-         generate_all_summaries_admin_election_path(@election) :
-         generate_all_bios_admin_election_path(@election) %>
-    <%= render "admin/shared/generation_failed",
-        error_message: @election.enrichment_progress,
-        retry_path: retry_path,
-        retry_method: :post %>
-  <% end %>
-
-  <%# ── Pending Review ── %>
-  <% if @pending_races.any? || @pending_measures.any? || @pending_change_alerts.any? %>
+  <%# Removed 2026-05-05: Pending Review, enrichment buttons, generation polling, dedup summary.
+      Voter guide content is now manually injected via rake elections:import.
+      Original code preserved at PR #970, commit history. Pending-related partials
+      (_pending_race_row, _enrichment_buttons) remain on disk for one-revert restore. %>
+  <% if false # legacy: pending review section %>
     <details class="card mb-6" style="border: 2px solid #d97706; background: #fffbeb;">
       <summary style="padding: 12px 16px; display: flex; align-items: center; justify-content: space-between; cursor: pointer;">
         <div style="display: flex; align-items: center;">
@@ -151,21 +132,20 @@
     </details>
   <% end %>
 
-  <%# ── Dedup Summary ── %>
-  <% dedup_data = @election.metadata&.dig("last_dedup") %>
-  <% if dedup_data && dedup_data["removed_duplicates"].present? %>
-    <div class="mb-4" style="font-size: 12px; color: #6b7280; padding: 8px 12px; background: #f3f4f6; border-radius: 4px;">
-      <span style="font-weight: 600;">Duplicates removed (<%= dedup_data["removed_duplicates"].size %>):</span>
-      <%= dedup_data["removed_duplicates"].map { |d| "#{d['duplicate']} (same as #{d['type'] == 'BallotMeasure' ? 'measure' : d['type'].downcase} #{d['survivor']})" }.join(", ") %>
-      <span style="color: #9ca3af; margin-left: 8px;">
-        &mdash; <%= Time.parse(dedup_data["ran_at"]).strftime("%-m/%-d %l:%M%P") rescue dedup_data["ran_at"] %>
-      </span>
-    </div>
-  <% end %>
+  <%# Dedup summary removed 2026-05-05 — discovery cron disabled, no new dedup runs. %>
 
-  <%# ── Races & Candidacy Endorsements ── %>
-  <div style="margin-bottom: 12px;">
+  <%# ── Races ── %>
+  <div style="display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 12px;">
     <h2 class="text-lg font-semibold">Races</h2>
+    <% if @hidden_races_count.to_i > 0 %>
+      <span style="font-size: 12px; color: var(--hills);">
+        <%= @hidden_races_count %> empty races hidden
+        ·
+        <%= link_to "Show all", admin_election_path(@election, show: "all"), style: "color: var(--bridge, #B04A32);" %>
+      </span>
+    <% elsif @show_all %>
+      <%= link_to "Hide empty", admin_election_path(@election), style: "font-size: 12px; color: var(--bridge, #B04A32);" %>
+    <% end %>
   </div>
 
   <details class="mb-4" style="font-size: 13px;">

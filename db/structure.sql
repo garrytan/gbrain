@@ -675,16 +675,16 @@ CREATE TABLE public.candidacies (
     first_round_votes integer,
     funding_raised_cents integer,
     funding_spent_cents integer,
-    gl_endorsement integer,
-    gl_reasoning text,
     id BIGSERIAL PRIMARY KEY,
     is_incumbent boolean DEFAULT false,
     is_write_in boolean DEFAULT false,
+    party character varying,
     person_id bigint NOT NULL,
     photo_url character varying,
     policy_positions jsonb DEFAULT '{}'::jsonb,
     previous_offices jsonb DEFAULT '[]'::jsonb,
     race_id bigint NOT NULL,
+    role_title character varying,
     social_links jsonb DEFAULT '{}'::jsonb,
     updated_at timestamp(6) without time zone NOT NULL,
     vote_smart_data jsonb DEFAULT '{}'::jsonb,
@@ -699,8 +699,6 @@ CREATE TABLE public.candidates (
     bio_summary text,
     campaign_url character varying,
     created_at timestamp(6) without time zone NOT NULL,
-    endorsement_reasoning text,
-    gl_endorsement integer,
     id BIGSERIAL PRIMARY KEY,
     name character varying,
     party character varying,
@@ -1106,6 +1104,7 @@ CREATE TABLE public.elections (
     name character varying,
     registration_deadline date,
     reporting_pct numeric(5,2),
+    slug character varying,
     updated_at timestamp(6) without time zone NOT NULL
 );
 
@@ -1897,6 +1896,7 @@ CREATE TABLE public.offices (
 -- Name: organizations; Type: TABLE
 
 CREATE TABLE public.organizations (
+    accent_color character varying,
     active boolean DEFAULT true,
     core_issues jsonb DEFAULT '[]'::jsonb,
     created_at timestamp(6) without time zone NOT NULL,
@@ -1904,6 +1904,7 @@ CREATE TABLE public.organizations (
     gl_affinity_score integer DEFAULT 0,
     group_type character varying,
     id BIGSERIAL PRIMARY KEY,
+    logo_url character varying,
     membership_url character varying,
     mission_statement text,
     name character varying NOT NULL,
@@ -2220,8 +2221,10 @@ CREATE TABLE public.races (
     primary_race_id bigint,
     race_type character varying DEFAULT 'general'::character varying,
     results jsonb DEFAULT '{}'::jsonb,
+    slug character varying,
     sources jsonb DEFAULT '[]'::jsonb,
     status character varying,
+    summary text,
     total_votes integer,
     updated_at timestamp(6) without time zone NOT NULL,
     verified boolean DEFAULT false
@@ -3006,10 +3009,6 @@ CREATE UNIQUE INDEX idx_on_bookmark_folder_id_user_id_3bcea85c1a ON public.bookm
 -- Name: idx_on_event_id_email_type_created_at_81828744ae; Type: INDEX
 
 CREATE INDEX idx_on_event_id_email_type_created_at_81828744ae ON public.event_email_runs USING btree (event_id, email_type, created_at);
-
--- Name: idx_one_endorsement_per_race; Type: INDEX
-
-CREATE UNIQUE INDEX idx_one_endorsement_per_race ON public.candidacies USING btree (race_id) WHERE (gl_endorsement = 0);
 
 -- Name: idx_post_bundle_assoc_unique; Type: INDEX
 
@@ -3818,6 +3817,10 @@ CREATE INDEX index_draft_comments_on_user_id ON public.draft_comments USING btre
 -- Name: index_elections_on_date; Type: INDEX
 
 CREATE UNIQUE INDEX index_elections_on_date ON public.elections USING btree (date);
+
+-- Name: index_elections_on_slug; Type: INDEX
+
+CREATE UNIQUE INDEX index_elections_on_slug ON public.elections USING btree (slug);
 
 -- Name: index_elections_on_enrichment_status; Type: INDEX
 
@@ -4822,6 +4825,10 @@ CREATE INDEX index_races_on_election_id ON public.races USING btree (election_id
 -- Name: index_races_on_election_id_and_office_id_and_district_id; Type: INDEX
 
 CREATE UNIQUE INDEX index_races_on_election_id_and_office_id_and_district_id ON public.races USING btree (election_id, office_id, district_id) WHERE (office_id IS NOT NULL);
+
+-- Name: index_races_on_election_id_and_slug; Type: INDEX
+
+CREATE UNIQUE INDEX index_races_on_election_id_and_slug ON public.races USING btree (election_id, slug);
 
 -- Name: index_races_on_ocd_id; Type: INDEX
 
@@ -7374,5 +7381,9 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260427140901')
 ,('20260427141000')
 ,('20260427141001')
+,('20260504120314')
+,('20260504175100')
+,('20260505142411')
+,('20260505143149')
 ;
 

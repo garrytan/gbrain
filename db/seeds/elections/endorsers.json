@@ -1,0 +1,74 @@
+{
+  "endorsers": [
+    {
+      "slug": "growsf",
+      "name": "GrowSF",
+      "logo_url": "https://www.google.com/s2/favicons?domain=growsf.org&sz=128",
+      "voter_guide_url": "https://growsf.org/voter-guide/",
+      "color": "#1f6feb"
+    },
+    {
+      "slug": "bajc",
+      "name": "BAJC",
+      "logo_url": "https://www.google.com/s2/favicons?domain=bayareajobs.org&sz=128",
+      "voter_guide_url": "https://bayareajobs.org/",
+      "color": "#0F766E"
+    },
+    {
+      "slug": "spur",
+      "name": "SPUR",
+      "logo_url": "https://www.google.com/s2/favicons?domain=spur.org&sz=128",
+      "voter_guide_url": "https://www.spur.org/voter-guide",
+      "color": "#C2410C"
+    },
+    {
+      "slug": "bay-area-council",
+      "name": "Bay Area Council",
+      "logo_url": "https://www.google.com/s2/favicons?domain=bayareacouncil.org&sz=128",
+      "voter_guide_url": "https://www.bayareacouncil.org/",
+      "color": "#1E40AF"
+    },
+    {
+      "slug": "21st-century-alliance",
+      "name": "21st Century Alliance",
+      "logo_url": "https://www.google.com/s2/favicons?domain=21stcenturyalliance.org&sz=128",
+      "voter_guide_url": "https://www.21stcenturyalliance.org/",
+      "color": "#7C2D12"
+    },
+    {
+      "slug": "connectedsf",
+      "name": "ConnectedSF",
+      "logo_url": "https://www.google.com/s2/favicons?domain=connectedsf.com&sz=128",
+      "voter_guide_url": "https://connectedsf.com/",
+      "color": "#0891B2"
+    },
+    {
+      "slug": "sf-realtors",
+      "name": "SF Realtors",
+      "logo_url": "https://www.google.com/s2/favicons?domain=sfrealtors.com&sz=128",
+      "voter_guide_url": "https://www.sfrealtors.com/government-affairs/",
+      "color": "#9333EA"
+    },
+    {
+      "slug": "sf-dem-cc",
+      "name": "SF Democratic Party",
+      "logo_url": "https://www.google.com/s2/favicons?domain=sfdems.org&sz=128",
+      "voter_guide_url": "https://www.sfdems.org/endorsements/june-2-2026-primary-election",
+      "color": "#1D4ED8"
+    },
+    {
+      "slug": "abundance-network",
+      "name": "Abundance Network",
+      "logo_url": "https://www.google.com/s2/favicons?domain=abundancenetwork.org&sz=128",
+      "voter_guide_url": "https://abundancenetwork.org/",
+      "color": "#B45309"
+    },
+    {
+      "slug": "ca-yimby",
+      "name": "California YIMBY",
+      "logo_url": "https://www.google.com/s2/favicons?domain=cayimby.org&sz=128",
+      "voter_guide_url": "https://cayimby.org/endorsements/",
+      "color": "#16a34a"
+    }
+  ]
+}

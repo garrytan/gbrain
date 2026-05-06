@@ -90,10 +90,6 @@ class Race < ApplicationRecord
   scope :upcoming, -> { where(status: %w[filing_open upcoming]) }
   scope :completed, -> { where(status: %w[completed certified]) }
 
-  def endorsed_candidate
-    candidacies.find_by(gl_endorsement: :endorsed)
-  end
-
   # Legacy mapping for backward compat (used when races lack ocd_id)
   DISTRICT_KEY_MAP = {
     "sf_supervisor" => "supervisor",

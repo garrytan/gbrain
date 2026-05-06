@@ -3,8 +3,6 @@
 lurie_mayor_2024:
   race: sf_mayor_2024
   person: daniel_lurie
-  gl_endorsement: 0
-  gl_reasoning: Daniel Lurie brings fresh leadership and a track record of solving problems. He founded Tipping Point Community and has shown he can get results.
   policy_positions:
     housing: pro-building
     public_safety: reform
@@ -14,7 +12,6 @@ lurie_mayor_2024:
 farrell_mayor_2024:
   race: sf_mayor_2024
   person: mark_farrell
-  gl_endorsement: 1
   policy_positions:
     housing: moderate
     public_safety: tough
@@ -24,7 +21,6 @@ farrell_mayor_2024:
 breed_mayor_2024:
   race: sf_mayor_2024
   person: london_breed
-  gl_endorsement: 1
   policy_positions:
     housing: moderate
     public_safety: moderate
@@ -34,8 +30,6 @@ breed_mayor_2024:
 dorsey_d6_2024:
   race: sf_d6_2024
   person: matt_dorsey
-  gl_endorsement: 0
-  gl_reasoning: Matt Dorsey has been a strong voice for public safety and accountability in District 6.
   policy_positions:
     housing: pro-building
     public_safety: reform
@@ -45,8 +39,6 @@ dorsey_d6_2024:
 mandelman_d8_2024:
   race: sf_d8_2024
   person: rafael_mandelman
-  gl_endorsement: 0
-  gl_reasoning: Rafael Mandelman has been a pragmatic moderate voice on the Board.
   policy_positions:
     housing: pro-building
     public_safety: reform
@@ -56,7 +48,5 @@ mandelman_d8_2024:
 lurie_mayor_2026:
   race: sf_mayor_2026
   person: daniel_lurie
-  gl_endorsement: 0
-  gl_reasoning: Daniel Lurie has delivered results as mayor and deserves a second term.
   campaign_website: https://daniellurie.com
   is_incumbent: true

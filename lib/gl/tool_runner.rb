@@ -135,7 +135,6 @@ module Gl
       tools.concat([
         ChatTools::CandidateLookupTool,
         ChatTools::MeasureLookupTool,
-        ChatTools::EndorsementsLookupTool,
         ChatTools::MyBallotTool,
         ChatTools::SetUserDistrictTool,
         ChatTools::SetAddressTool,

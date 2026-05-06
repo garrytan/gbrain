@@ -208,7 +208,6 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
     # Civic tools
     assert_includes tool_names, "lookup_candidate"
     assert_includes tool_names, "lookup_measure"
-    assert_includes tool_names, "get_endorsements"
     assert_includes tool_names, "get_my_ballot"
     assert_includes tool_names, "browse_news"
     assert_includes tool_names, "lookup_election_results"

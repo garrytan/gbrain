@@ -1,33 +1,121 @@
-<div class="py-3">
-  <div class="flex items-start justify-between gap-3">
-    <div>
-      <p class="font-semibold text-earth-dark">
-        <%= link_to candidacy.person.name, candidate_path(candidacy.person.slug), class: "hover:text-bridge hover:underline" %>
+<%# Locals:
+  candidacy:     Candidacy (required)
+  endorser_orgs: { id => Organization } hash, preloaded by controller (default {})
+  top_pick:      Boolean, true if this candidacy has the most endorsements in the race (default false)
+%>
+<% endorser_orgs ||= {} %>
+<% top_pick = false unless local_assigns.key?(:top_pick) %>
+<% endorsement_entries = candidacy.endorsements.is_a?(Array) ? candidacy.endorsements : [] %>
+<% endorsed_count = endorsement_entries.count { |e| e["position"] == "endorsed" } %>
+<% bio_text = candidacy.bio.presence || candidacy.person.bio %>
+
+<div class="py-4 <%= 'bg-gradient-to-r from-bridge/5 via-bridge/5 to-transparent -mx-4 px-4 sm:-mx-5 sm:px-5 border-l-[3px] border-bridge' if top_pick %>">
+  <div class="flex items-start gap-4">
+
+    <%# Avatar — Person.photo_url when available, otherwise initials %>
+    <% if candidacy.person.photo_url.present? %>
+      <%= image_tag candidacy.person.photo_url,
+            alt: candidacy.person.name,
+            class: "w-12 h-12 rounded-full object-cover flex-shrink-0" %>
+    <% else %>
+      <div class="w-12 h-12 rounded-full flex items-center justify-center font-display font-semibold text-base flex-shrink-0
+                  <%= top_pick ? 'bg-bridge text-white' : 'bg-fog text-earth' %>">
+        <%= candidacy.person.name.split.map(&:first).first(2).join %>
+      </div>
+    <% end %>
+
+    <div class="flex-1 min-w-0">
+      <%# Name + party + role + badges %>
+      <div class="flex items-baseline gap-2 flex-wrap mb-1">
+        <p class="font-display text-lg font-medium text-earth-dark leading-tight">
+          <%= link_to candidacy.person.name, candidate_path(candidacy.person.slug), class: "hover:text-bridge hover:underline" %>
+        </p>
+        <% if top_pick %>
+          <span class="text-[10px] font-bold text-white bg-bridge px-2 py-0.5 rounded uppercase tracking-wider whitespace-nowrap">
+            Top pick · <%= pluralize(endorsed_count, "endorsement") %>
+          </span>
+        <% end %>
+        <% party = candidacy.party.presence || candidacy.person.party %>
+        <% if party.present? %>
+          <span class="text-sm text-hills">
+            <%= party.titleize %>
+            <% if candidacy.role_title.present? %>
+              · <%= candidacy.role_title %>
+            <% end %>
+          </span>
+        <% elsif candidacy.role_title.present? %>
+          <span class="text-sm text-hills"><%= candidacy.role_title %></span>
+        <% end %>
         <% if candidacy.is_incumbent %>
-          <span class="text-xs font-medium text-hills bg-fog px-1.5 py-0.5 rounded ml-1">Incumbent</span>
+          <span class="text-xs font-medium text-hills bg-fog px-1.5 py-0.5 rounded">Incumbent</span>
         <% end %>
         <% if candidacy.withdrew %>
-          <span class="text-xs font-medium text-water bg-fog px-1.5 py-0.5 rounded ml-1 line-through">Withdrew</span>
+          <span class="text-xs font-medium text-water bg-fog px-1.5 py-0.5 rounded line-through">Withdrew</span>
         <% end %>
-      </p>
-      <% if candidacy.person.party.present? %>
-        <p class="text-sm text-hills mt-0.5"><%= candidacy.person.party.titleize %></p>
+      </div>
+
+      <%# AI bio %>
+      <% if bio_text.present? %>
+        <p class="text-sm text-earth leading-relaxed mb-2">
+          <%= bio_text %>
+        </p>
+      <% end %>
+
+      <%# Endorsement chips — link out to source_url (specific) or website_url (general) %>
+      <% if endorsement_entries.any? %>
+        <div class="flex flex-wrap gap-1.5 mt-2">
+          <% endorsement_entries.each do |e| %>
+            <% org = endorser_orgs[e["org_id"]] %>
+            <% next unless org %>
+            <% accent = org.accent_color.presence || "#6B6355" %>
+            <% link = e["source_url"].presence || org.website_url.presence %>
+            <% next unless e["position"].in?(%w[endorsed opposed]) %>
+            <%
+              chip_classes = "inline-flex items-center gap-2 text-sm font-medium px-3 py-1 rounded transition-colors"
+              chip_classes += " hover:underline" if link.present?
+              if e["position"] == "endorsed"
+                chip_style = "color: #{accent}; background-color: #{accent}1A;"
+                chip_label = "#{org.name} · Endorsed"
+              else
+                chip_style = nil
+                chip_classes += " text-water bg-fog"
+                chip_label = "#{org.name} · Opposed"
+              end
+            %>
+            <% chip_tag = link.present? ? :a : :span %>
+            <%= content_tag chip_tag, class: chip_classes, style: chip_style,
+                  href: (link if link),
+                  target: ("_blank" if link),
+                  rel: ("noopener noreferrer" if link),
+                  title: ("Read #{org.name}'s endorsement page" if link) do %>
+              <% if e["position"] == "endorsed" && org.logo_url.present? %>
+                <%= image_tag org.logo_url, alt: "", class: "w-6 h-6 object-contain", loading: "lazy" %>
+              <% elsif e["position"] == "endorsed" %>
+                <span class="w-2.5 h-2.5 rounded-full" style="background-color: <%= accent %>;"></span>
+              <% end %>
+              <%= chip_label %>
+              <% if link.present? %>
+                <span class="text-xs opacity-70" aria-hidden="true">↗</span>
+              <% end %>
+            <% end %>
+          <% end %>
+        </div>
+      <% end %>
+
+      <%# Policy positions, if present (legacy data) %>
+      <% if candidacy.policy_positions.present? %>
+        <div class="flex flex-wrap gap-1.5 mt-2">
+          <% candidacy.policy_positions.each do |area, position| %>
+            <span class="text-xs text-hills bg-fog px-2 py-0.5 rounded"><%= area.to_s.titleize %>: <%= position %></span>
+          <% end %>
+        </div>
       <% end %>
     </div>
-    <div class="flex items-center gap-2">
-      <% if candidacy.endorsed? %>
-        <span class="text-xs font-semibold text-bridge bg-bridge/10 px-2 py-0.5 rounded whitespace-nowrap">GL ENDORSED</span>
-      <% end %>
-      <% if candidacy.vote_share %>
+
+    <% if candidacy.vote_share %>
+      <div class="text-right flex-shrink-0">
         <span class="text-sm font-medium text-earth-dark"><%= candidacy.vote_share %></span>
-      <% end %>
-    </div>
+      </div>
+    <% end %>
   </div>
-  <% if candidacy.policy_positions.present? %>
-    <div class="flex flex-wrap gap-1.5 mt-2">
-      <% candidacy.policy_positions.each do |area, position| %>
-        <span class="text-xs text-hills bg-fog px-2 py-0.5 rounded"><%= area.to_s.titleize %>: <%= position %></span>
-      <% end %>
-    </div>
-  <% end %>
 </div>

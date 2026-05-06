@@ -68,27 +68,4 @@ class PersonTest < ActiveSupport::TestCase
     person = people(:mark_farrell)
     assert_nil person.current_office
   end
-
-  # ─── endorsed_candidacies ───────────────────────────────────
-
-  test "endorsed_candidacies returns only endorsed" do
-    person = people(:daniel_lurie)
-    endorsed = person.endorsed_candidacies
-    assert endorsed.any?
-    endorsed.each do |c|
-      assert c.gl_endorsement_endorsed?
-    end
-  end
-
-  test "endorsed_candidacies excludes non-endorsed" do
-    person = people(:mark_farrell)
-    assert_empty person.endorsed_candidacies
-  end
-
-  # ─── with_endorsements scope ────────────────────────────────
-
-  test "with_endorsements scope returns people who have any endorsement" do
-    people_with = Person.with_endorsements
-    assert_includes people_with, people(:daniel_lurie)
-  end
 end

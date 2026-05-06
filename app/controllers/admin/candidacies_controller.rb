@@ -26,20 +26,14 @@ class Admin::CandidaciesController < Admin::BaseController
     @election = Election.find(params[:election_id])
     @candidacy = @election.candidacies.find(params[:id])
 
-    ActiveRecord::Base.transaction do
-      # If endorsing this candidate, reset others in the race first (DB enforces one per race)
-      if candidacy_params[:gl_endorsement] == "endorsed"
-        @candidacy.race.candidacies.where.not(id: @candidacy.id).update_all(gl_endorsement: :no_position)
-      end
-      @candidacy.update!(candidacy_params)
-    end
+    @candidacy.update!(candidacy_params)
 
     respond_to do |format|
       format.turbo_stream { render turbo_stream: turbo_stream.replace("candidacy_#{@candidacy.id}", partial: "admin/elections/candidacy_row", locals: { candidacy: @candidacy, election: @election }) }
       format.html { redirect_to admin_election_path(@election), notice: "Updated." }
     end
   rescue ActiveRecord::RecordInvalid, ActiveRecord::RecordNotUnique
-    redirect_to admin_election_path(@election), alert: "Failed to update endorsement."
+    redirect_to admin_election_path(@election), alert: "Failed to update candidacy."
   end
 
   def generate_bio
@@ -88,6 +82,6 @@ class Admin::CandidaciesController < Admin::BaseController
   private
 
   def candidacy_params
-    params.require(:candidacy).permit(:gl_endorsement, :gl_reasoning, :bio)
+    params.require(:candidacy).permit(:bio, :role_title, :party)
   end
 end

@@ -39,7 +39,7 @@
 
   <div class="space-y-0">
     <% @candidacies.each do |candidacy| %>
-      <div class="border-l-[3px] <%= candidacy.endorsed? ? 'border-bridge' : 'border-fog-dark' %> pl-4 py-4">
+      <div class="border-l-[3px] border-fog-dark pl-4 py-4">
         <div class="flex items-start justify-between gap-3">
           <div>
             <p class="font-semibold text-earth-dark">
@@ -54,19 +54,11 @@
             </p>
           </div>
           <div class="flex items-center gap-2">
-            <% if candidacy.endorsed? %>
-              <span class="text-[11px] font-semibold text-bridge bg-bridge/10 px-2 py-0.5 rounded">GL ENDORSED</span>
-            <% elsif candidacy.gl_endorsement_not_endorsed? %>
-              <span class="text-[11px] font-medium text-hills bg-fog px-2 py-0.5 rounded">Not Endorsed</span>
-            <% end %>
             <% if candidacy.vote_share %>
               <span class="text-sm font-medium text-earth-dark"><%= candidacy.vote_share %></span>
             <% end %>
           </div>
         </div>
-        <% if candidacy.gl_reasoning.present? %>
-          <p class="text-sm text-hills mt-2 leading-relaxed"><%= candidacy.gl_reasoning %></p>
-        <% end %>
         <% if candidacy.policy_positions.present? %>
           <div class="flex flex-wrap gap-1.5 mt-2">
             <% candidacy.policy_positions.each do |area, position| %>

@@ -132,30 +132,30 @@ production: &production_jobs
     class: StoryNewsScanJob
     schedule: "0 17 * * *"  # 9am PT = 17:00 UTC
 
-  # Election auto-discovery - scan all sources every 3 days
-  election_discovery:
-    class: ElectionDiscoveryJob
-    schedule: "0 10 */3 * *"  # 2am PT = 10:00 UTC, every 3 days
-
-  # Auto-enrich candidates in verified races missing bios - daily at 2am PT
-  election_auto_enrich:
-    class: ElectionAutoEnrichJob
-    schedule: "0 10 * * *"  # 2am PT = 10:00 UTC
-
-  # Voter guide import - re-scrape endorsements weekly, Monday 1am PT
-  voter_guide_import:
-    class: VoterGuideImportCronJob
-    schedule: "0 9 * * 1"  # Monday 1am PT = 09:00 UTC
-
-  # Race briefing regeneration - daily at 3am PT
-  race_briefing_generation:
-    class: RaceBriefingCronJob
-    schedule: "0 11 * * *"  # 3am PT = 11:00 UTC
-
-  # Race change monitor - detect candidate withdrawals/entries via Exa news search
-  race_change_monitor:
-    class: RaceChangeMonitorJob
-    schedule: "0 16 */3 * *"  # 8am PT = 16:00 UTC, every 3 days (after discovery)
+  # ── Election automation disabled 2026-05-04 ──
+  # Voter guide content is now manually injected via `rake elections:import`.
+  # See docs/ELECTION_DATA.md. Underlying jobs and services are kept in place
+  # so re-enabling these crons restores the old flow with one revert.
+  #
+  # election_discovery:
+  #   class: ElectionDiscoveryJob
+  #   schedule: "0 10 */3 * *"  # 2am PT every 3 days
+  #
+  # election_auto_enrich:
+  #   class: ElectionAutoEnrichJob
+  #   schedule: "0 10 * * *"  # 2am PT daily
+  #
+  # voter_guide_import:
+  #   class: VoterGuideImportCronJob
+  #   schedule: "0 9 * * 1"  # Monday 1am PT
+  #
+  # race_briefing_generation:
+  #   class: RaceBriefingCronJob
+  #   schedule: "0 11 * * *"  # 3am PT daily
+  #
+  # race_change_monitor:
+  #   class: RaceChangeMonitorJob
+  #   schedule: "0 16 */3 * *"  # 8am PT every 3 days
 
   # Story Finder daily news scan - 6am PT
   # Searches Exa per channel, clusters with Sonnet, scores story pitches.

@@ -1,4 +1,22 @@
-<details class="race-card card mb-4" id="race_<%= race.id %>">
+<%# Admin race card. The lightweight "summary line" of a race in the admin
+    election show page.
+    The body (race summary form, candidate rows, edit forms) lives in
+    `_race_card_body.html.erb` and is fetched lazily on first <details>
+    expansion via lazy_frame_controller.js. This keeps the show page
+    interactive even on elections with hundreds of races.
+
+    Removed 2026-05-05 vs. the eager-rendered prior version (in git history):
+      - "GL: <name>" badge
+      - AI Recommendation block
+      - AI Endorsement Reasoning + Inject button
+      - Org positions grid
+      - GL Endorsement (set_endorsement) form
+%>
+<details class="race-card card mb-4"
+         id="race_<%= race.id %>"
+         data-controller="lazy-frame"
+         data-lazy-frame-src-value="<%= body_admin_election_race_path(election, race) %>"
+         data-action="toggle->lazy-frame#load">
   <summary style="padding: 10px 12px; background: var(--fog); display: flex; align-items: center; justify-content: space-between;">
     <div style="display: flex; align-items: center;">
       <span class="race-arrow">&#9654;</span>
@@ -6,17 +24,11 @@
       <% if race.jurisdiction.present? %>
         <span style="font-size: 11px; color: var(--hills); margin-left: 4px;">(<%= race.jurisdiction %>)</span>
       <% end %>
-      <% if race.verified? %>
-        <span style="color: #059669; font-size: 11px; margin-left: 6px;" title="Verified">&#10003;</span>
-      <% else %>
-        <span style="color: #d97706; font-size: 11px; margin-left: 6px;" title="Pending review">&#9679;</span>
-      <% end %>
       <% if race.status.present? %>
         <span class="badge badge-neutral ml-2"><%= race.status %></span>
       <% end %>
-      <% endorsed = race.endorsed_candidate %>
-      <% if endorsed %>
-        <span class="badge badge-success ml-2">GL: <%= endorsed.person.name %></span>
+      <% if race.summary.present? %>
+        <span class="badge badge-success ml-2" style="font-size: 10px;" title="Has AI race summary">SUMMARY</span>
       <% end %>
       <span style="font-size: 11px; color: var(--hills); margin-left: 8px;"><%= race.candidacies.size %> candidates</span>
     </div>
@@ -30,194 +42,9 @@
     </div>
   </summary>
 
-  <div>
-    <% if race.ai_briefing.present? %>
-      <div style="padding: 12px; background: #f0f4ff; border-bottom: 1px solid #dde3f0;">
-        <% if race.ai_briefing["summary"].present? %>
-          <div style="font-size: 13px; color: #374151; line-height: 1.5; margin-bottom: 6px;">
-            <strong style="color: #4338ca;">AI Summary:</strong> <%= race.ai_briefing["summary"] %>
-          </div>
-        <% end %>
-        <% recommended = race.ai_briefing["recommended_candidate"] %>
-        <div style="font-size: 13px; margin-bottom: 8px;">
-          <strong style="color: #4338ca;">AI Recommendation:</strong>
-          <% if recommended.present? %>
-            <span style="color: #2E7D32; font-weight: 600;"><%= recommended %></span>
-          <% else %>
-            <span style="color: #9ca3af;">No clear pick</span>
-          <% end %>
-        </div>
-        <% ai_reasoning = race.ai_briefing["endorsement_reasoning"] %>
-        <% if ai_reasoning.present? %>
-          <div data-controller="ai-reasoning"
-               data-ai-reasoning-reasoning-value="<%= ai_reasoning %>"
-               data-ai-reasoning-target-id-value="gl_reasoning_<%= race.id %>"
-               style="font-size: 13px; margin-bottom: 10px; padding: 8px 10px; background: #ffffff; border: 1px solid #dde3f0; border-radius: 4px;">
-            <div style="color: #374151; line-height: 1.5; margin-bottom: 6px;">
-              <strong style="color: #4338ca;">AI Endorsement Reasoning:</strong>
-              <%= ai_reasoning %>
-            </div>
-            <button type="button"
-              data-action="click->ai-reasoning#inject"
-              data-ai-reasoning-target="button"
-              style="font-size: 11px; padding: 3px 10px; background: #e0e7ff; border: 1px solid #c7d2fe; border-radius: 3px; cursor: pointer; color: #4338ca; font-weight: 500;">
-              Inject into reasoning ↓
-            </button>
-          </div>
-        <% end %>
-        <% org_positions = race.ai_briefing["org_positions"] || [] %>
-        <% if org_positions.any? %>
-          <%
-            # Build grid: orgs as columns, candidates as rows
-            org_names = org_positions.map { |p| p["org_name"] }.uniq
-            active_candidacies = race.candidacies.sort_by { |c| [c.gl_endorsement_endorsed? ? 0 : 1, c.person.name] }
-          %>
-          <table style="font-size: 12px; width: 100%; border-collapse: collapse;">
-            <thead>
-              <tr>
-                <th style="text-align: left; padding: 4px 8px; color: #6b7280; font-weight: 500;"></th>
-                <% org_names.each do |org_name| %>
-                  <th style="text-align: center; padding: 4px 6px; color: #6b7280; font-weight: 500; white-space: nowrap;"><%= org_name %></th>
-                <% end %>
-              </tr>
-            </thead>
-            <tbody>
-              <% active_candidacies.each do |candidacy| %>
-                <tr>
-                  <td style="padding: 3px 8px; font-weight: 500;"><%= candidacy.person.name %></td>
-                  <% org_names.each do |org_name| %>
-                    <%
-                      # Did this org endorse THIS candidate?
-                      is_endorsed = org_positions.any? { |p| p["org_name"] == org_name && p["candidate_name"] == candidacy.person.name && p["position"] == "endorsed" }
-                      # Did this org endorse ANYONE in this race?
-                      org_has_pick = org_positions.any? { |p| p["org_name"] == org_name && p["position"] == "endorsed" }
-                      # Source URL from the candidacy's endorsement data
-                      endorsement_entry = candidacy.endorsements&.find { |e| e["org_name"] == org_name }
-                      source_url = endorsement_entry&.dig("source_url")
-                      # Also check the endorsed candidate's source_url for "not endorsed" rows
-                      source_url ||= begin
-                        endorsed_pos = org_positions.find { |p| p["org_name"] == org_name && p["position"] == "endorsed" }
-                        if endorsed_pos
-                          endorsed_candidacy = active_candidacies.find { |c| c.person.name == endorsed_pos["candidate_name"] }
-                          endorsed_candidacy&.endorsements&.find { |e| e["org_name"] == org_name }&.dig("source_url")
-                        end
-                      end
-                    %>
-                    <td style="text-align: center; padding: 3px 6px; font-size: 11px; white-space: nowrap;">
-                      <% if is_endorsed %>
-                        &#x2705; <% if source_url.present? && source_url.start_with?("http") %><a href="<%= source_url %>" target="_blank" rel="noopener noreferrer" style="color: #6b7280; font-size: 10px;">source</a><% end %>
-                      <% elsif org_has_pick %>
-                        &#x274C;
-                      <% else %>
-                        &mdash;
-                      <% end %>
-                    </td>
-                  <% end %>
-                </tr>
-              <% end %>
-            </tbody>
-          </table>
-          <div style="font-size: 10px; color: #9ca3af; margin-top: 4px;">
-            &#x2705; Endorsed &nbsp; &#x274C; Not endorsed &nbsp; &mdash; No data on this race
-            <% if race.ai_briefing["generated_at"].present? %>
-              &nbsp;&middot;&nbsp; Generated <%= time_ago_in_words(Time.zone.parse(race.ai_briefing["generated_at"])) %> ago
-            <% end %>
-          </div>
-        <% end %>
-      </div>
-    <% end %>
-
-    <%# GL Endorsement — one pick per race %>
-    <% sorted_candidacies = race.candidacies.sort_by { |c| [c.gl_endorsement_endorsed? ? 0 : 1, c.person.name] } %>
-    <% if sorted_candidacies.any? %>
-      <% endorsed = race.endorsed_candidate %>
-      <div style="padding: 12px; border-bottom: 1px solid var(--fog);">
-        <%= form_with url: set_endorsement_admin_election_race_path(election, race), method: :post do |f| %>
-          <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 8px;">
-            <label style="font-size: 12px; font-weight: 600; color: var(--hills); white-space: nowrap;">GL Endorsement:</label>
-            <select name="endorsed_candidacy_id" class="form-input" style="max-width: 220px; font-size: 13px; padding: 4px 8px; font-weight: 500; color: <%= endorsed ? '#2E7D32' : 'var(--hills)' %>;">
-              <option value="" <%= "selected" unless endorsed %>>No Endorsement</option>
-              <% sorted_candidacies.each do |c| %>
-                <option value="<%= c.id %>" <%= "selected" if endorsed&.id == c.id %>><%= c.person.name %></option>
-              <% end %>
-            </select>
-            <%= f.submit "Save", class: "btn btn-primary", style: "font-size: 12px; padding: 4px 14px;" %>
-          </div>
-          <textarea name="gl_reasoning" id="gl_reasoning_<%= race.id %>" rows="3" class="form-input" style="width: 100%; font-size: 13px; padding: 8px; resize: vertical; background: white;" placeholder="Why we endorse this candidate (3-4 sentences)..."><%= endorsed&.gl_reasoning %></textarea>
-        <% end %>
-      </div>
-    <% end %>
-
-    <%# Candidate detail rows (bio, Vote Smart, etc.) %>
-    <% sorted_candidacies.each do |candidacy| %>
-      <%= render "admin/elections/candidacy_row", candidacy: candidacy, election: election %>
-    <% end %>
-    <% if race.candidacies.empty? %>
-      <div class="text-light" style="text-align: center; padding: 16px;">Candidates TBD</div>
-    <% end %>
-
-    <div style="padding: 8px 12px; border-top: 1px solid var(--fog);">
-      <details style="font-size: 13px;">
-        <summary style="cursor: pointer; color: var(--bridge, #B04A32); font-weight: 500; padding: 4px 0;">+ Add Candidate</summary>
-        <div class="election-show-form" style="padding: 12px 0 4px;">
-          <%= form_with url: admin_election_candidacies_path(election), method: :post, scope: :candidacy do |f| %>
-            <%= f.hidden_field :race_id, value: race.id %>
-            <div style="display: grid; grid-template-columns: 2fr 1fr auto auto; gap: 12px; align-items: end; margin-bottom: 8px;">
-              <div>
-                <%= f.label :person_name, "Name", class: "form-label" %>
-                <%= f.text_field :person_name, class: "form-input", placeholder: "Full name", required: true %>
-              </div>
-              <div>
-                <%= f.label :party, "Party", class: "form-label" %>
-                <select name="candidacy[party]" class="form-input">
-                  <option value="">None</option>
-                  <% Person::PARTIES.each do |party| %>
-                    <option value="<%= party %>"><%= party.titleize %></option>
-                  <% end %>
-                </select>
-              </div>
-              <div>
-                <label class="form-label" style="display: flex; align-items: center; gap: 6px; margin-bottom: 0; padding-bottom: 8px;">
-                  <%= f.check_box :is_incumbent, style: "margin: 0;" %> Incumbent
-                </label>
-              </div>
-              <div>
-                <%= f.submit "Add", class: "btn btn-primary", style: "font-size: 13px;" %>
-              </div>
-            </div>
-          <% end %>
-        </div>
-      </details>
-    </div>
-
-    <div style="padding: 8px 12px; border-top: 1px solid var(--fog);">
-      <details style="font-size: 13px;">
-        <summary style="cursor: pointer; color: var(--bridge, #B04A32); font-weight: 500; padding: 4px 0;">Edit Race</summary>
-        <div class="election-show-form" style="padding: 12px 0 4px;">
-          <%= form_with url: admin_election_race_path(election, race), method: :patch, scope: :race do |f| %>
-            <div style="display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 12px; align-items: end; margin-bottom: 8px;">
-              <div>
-                <%= f.label :office_name, "Office", class: "form-label" %>
-                <%= f.text_field :office_name, class: "form-input", value: race.office&.title, placeholder: "e.g. Board of Supervisors" %>
-              </div>
-              <div>
-                <%= f.label :district_number, "District #", class: "form-label" %>
-                <%= f.number_field :district_number, class: "form-input", min: 1, value: race.district_number %>
-              </div>
-              <div>
-                <%= f.label :race_type, "Race Type", class: "form-label" %>
-                <select name="race[race_type]" class="form-input">
-                  <% Race::RACE_TYPES.each do |type| %>
-                    <option value="<%= type %>" <%= "selected" if race.race_type == type %>><%= type.titleize %></option>
-                  <% end %>
-                </select>
-              </div>
-            </div>
-            <%= f.submit "Update Race", class: "btn btn-primary", style: "font-size: 13px;" %>
-          <% end %>
-        </div>
-      </details>
-    </div>
-
-  </div>
+  <%# Empty placeholder. lazy_frame_controller fills `src` on first toggle-open;
+      Turbo loads body_admin_election_race_path which renders _race_card_body. %>
+  <turbo-frame id="race_<%= race.id %>_body">
+    <div style="padding: 18px; text-align: center; color: var(--hills); font-size: 12px;">Loading…</div>
+  </turbo-frame>
 </details>

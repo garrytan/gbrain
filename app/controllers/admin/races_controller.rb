@@ -1,4 +1,14 @@
 class Admin::RacesController < Admin::BaseController
+  # Renders the inner body of a race card (summary form, candidacies, edit
+  # forms). Called lazily by the admin election show page when an admin
+  # expands a race's <details> — keeps initial page DOM small enough to be
+  # interactive on elections with many races.
+  def body
+    @election = Election.find(params[:election_id])
+    @race = @election.races.includes(candidacies: :person).find(params[:id])
+    render partial: "admin/elections/race_card_body", locals: { race: @race, election: @election }
+  end
+
   def create
     @election = Election.find(params[:election_id])
     preset = Race::RACE_PRESETS_BY_KEY[params[:race][:preset_key].to_s]
@@ -85,6 +95,7 @@ class Admin::RacesController < Admin::BaseController
     end
 
     @race.race_type = params[:race][:race_type] if params[:race][:race_type].present?
+    @race.summary = params[:race][:summary] if params[:race].key?(:summary)
 
     if @race.save
       redirect_to admin_election_path(@election), notice: "Updated race: #{@race}."
@@ -136,37 +147,6 @@ class Admin::RacesController < Admin::BaseController
         redirect_to admin_election_path(@election), notice: "Rejected race: #{name}."
       end
     end
-  end
-
-  def set_endorsement
-    @election = Election.find(params[:election_id])
-    @race = @election.races.find(params[:id])
-    candidacy_id = params[:endorsed_candidacy_id].presence
-    reasoning = params[:gl_reasoning].presence
-
-    ActiveRecord::Base.transaction do
-      # Reset all candidacies in this race
-      @race.candidacies.update_all(gl_endorsement: :no_position, gl_reasoning: nil)
-
-      # Set the endorsed candidate if one was picked
-      if candidacy_id
-        candidacy = @race.candidacies.find(candidacy_id)
-        candidacy.update!(gl_endorsement: :endorsed, gl_reasoning: reasoning)
-      end
-    end
-
-    respond_to do |format|
-      format.turbo_stream do
-        render turbo_stream: turbo_stream.replace("race_#{@race.id}",
-          partial: "admin/elections/race_card",
-          locals: { race: @race.reload, election: @election })
-      end
-      format.html { redirect_to admin_election_path(@election), notice: "Endorsement updated." }
-    end
-  rescue ActiveRecord::RecordNotFound
-    redirect_to admin_election_path(@election), alert: "Candidate not found."
-  rescue ActiveRecord::RecordNotUnique
-    redirect_to admin_election_path(@election), alert: "Endorsement conflict — please try again."
   end
 
   private

@@ -37,7 +37,6 @@
 
     <div class="space-y-3">
       <% level_races.each do |race| %>
-        <% endorsed = race.endorsed_candidate %>
         <details class="race-collapse border border-fog-dark/60 rounded-lg">
           <summary class="p-4 flex items-center justify-between gap-3">
             <div class="flex-1 min-w-0">
@@ -49,61 +48,30 @@
               </p>
               <div class="flex items-center gap-2 mt-0.5 text-sm text-hills flex-wrap">
                 <span><%= pluralize(race.candidacies.active.size, "candidate") %></span>
-                <% if endorsed %>
-                  <span class="text-fog-dark" aria-hidden="true">&middot;</span>
-                  <span class="text-xs font-semibold text-bridge">GL ENDORSED: <%= endorsed.person.name %></span>
-                <% end %>
               </div>
             </div>
             <span class="chevron text-hills flex-shrink-0">&#x203A;</span>
           </summary>
 
           <div class="px-4 pb-4">
-            <% if endorsed %>
-              <div class="border-l-[3px] border-bridge bg-fog/50 p-3 rounded-r">
-                <p class="text-sm">
-                  <span class="font-semibold text-bridge">GL Endorsed</span>
-                  &middot;
-                  <%= link_to endorsed.person.name, candidate_path(endorsed.person.slug), class: "font-semibold text-earth-dark hover:text-bridge hover:underline" %>
-                  <% if endorsed.is_incumbent %>
+            <% race.candidacies.reject(&:withdrew).each do |candidacy| %>
+              <div class="py-1.5">
+                <p class="text-sm text-earth-dark">
+                  <%= link_to candidacy.person.name, candidate_path(candidacy.person.slug), class: "hover:text-bridge hover:underline" %>
+                  <% party = candidacy.party.presence || candidacy.person.party %>
+                  <% if party.present? %>
+                    <span class="text-hills">&middot; <%= party.titleize %></span>
+                  <% end %>
+                  <% if candidacy.is_incumbent %>
                     <span class="text-xs font-medium text-hills bg-fog px-1.5 py-0.5 rounded ml-1">Incumbent</span>
                   <% end %>
+                  <% if candidacy.withdrew %>
+                    <span class="text-xs font-medium text-water bg-fog px-1.5 py-0.5 rounded ml-1 line-through">Withdrew</span>
+                  <% end %>
                 </p>
-                <% endorsed_bio = (endorsed.bio_visible? ? endorsed.bio : nil) || endorsed.person.bio %>
-                <% if endorsed_bio.present? %>
-                  <p class="text-sm text-hills mt-1"><%= endorsed_bio %></p>
-                <% end %>
-                <% if endorsed.gl_reasoning.present? %>
-                  <div data-controller="text-clamp" data-text-clamp-lines-value="8">
-                    <p class="text-sm text-hills mt-1 line-clamp-[8]" data-text-clamp-target="text"><%= endorsed.gl_reasoning %></p>
-                    <button class="text-sm text-bridge hover:underline mt-1 hidden" data-text-clamp-target="toggle" data-action="text-clamp#toggle">Read more</button>
-                  </div>
-                <% end %>
-              </div>
-            <% end %>
-
-            <% other_candidates = race.candidacies.select { |c| !c.withdrew && c != endorsed } %>
-            <% if other_candidates.any? %>
-              <div class="<%= endorsed ? 'mt-3' : '' %>">
-                <% other_candidates.each do |candidacy| %>
-                  <div class="py-1.5">
-                    <p class="text-sm text-earth-dark">
-                      <%= link_to candidacy.person.name, candidate_path(candidacy.person.slug), class: "hover:text-bridge hover:underline" %>
-                      <% if candidacy.person.party.present? %>
-                        <span class="text-hills">&middot; <%= candidacy.person.party.titleize %></span>
-                      <% end %>
-                      <% if candidacy.is_incumbent %>
-                        <span class="text-xs font-medium text-hills bg-fog px-1.5 py-0.5 rounded ml-1">Incumbent</span>
-                      <% end %>
-                      <% if candidacy.withdrew %>
-                        <span class="text-xs font-medium text-water bg-fog px-1.5 py-0.5 rounded ml-1 line-through">Withdrew</span>
-                      <% end %>
-                    </p>
-                    <% cand_bio = (candidacy.bio_visible? ? candidacy.bio : nil) || candidacy.person.bio %>
-                    <% if cand_bio.present? %>
-                      <p class="text-xs text-hills mt-0.5"><%= cand_bio %></p>
-                    <% end %>
-                  </div>
+                <% cand_bio = (candidacy.bio_visible? ? candidacy.bio : nil) || candidacy.person.bio %>
+                <% if cand_bio.present? %>
+                  <p class="text-xs text-hills mt-0.5"><%= cand_bio %></p>
                 <% end %>
               </div>
             <% end %>

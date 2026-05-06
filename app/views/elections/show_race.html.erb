@@ -40,28 +40,47 @@
     </div>
   </div>
 
-  <%# ── GL Endorsement Banner ── %>
-  <% endorsed = @race.endorsed_candidate %>
-  <% if endorsed %>
-    <div class="border-l-[3px] border-bridge bg-fog/50 p-4 sm:p-5 mb-8 rounded-r-lg">
-      <p class="text-sm font-semibold text-bridge uppercase tracking-wide">Garry's List Endorses</p>
-      <p class="font-display text-xl text-earth-dark mt-1">
-        <%= link_to endorsed.person.name, candidate_path(endorsed.person.slug), class: "hover:underline" %>
+  <%# ── Top-two primary callout ── %>
+  <% if @race.race_type == "primary" %>
+    <div class="border-l-[3px] border-bridge/70 bg-bridge/5 p-4 mb-6 rounded-r text-sm text-earth leading-relaxed">
+      <strong class="text-earth-dark">How California's top-two primary works.</strong>
+      The top two finishers in this race — regardless of party — advance to the November 3 general election.
+      That means your June vote often decides who gets to be on the November ballot at all.
+    </div>
+  <% end %>
+
+  <%# ── AI Race Summary ── %>
+  <% if @race.summary.present? %>
+    <div class="mb-8">
+      <p class="text-xs font-semibold text-hills uppercase tracking-[0.12em] mb-3 flex items-center gap-1.5">
+        <span class="text-bridge">✦</span> AI Race Summary
       </p>
-      <% if endorsed.gl_reasoning.present? %>
-        <p class="text-sm text-earth mt-2 leading-relaxed"><%= endorsed.gl_reasoning %></p>
-      <% end %>
+      <p class="text-base text-earth leading-relaxed border-l-2 border-bridge pl-4">
+        <%= @race.summary %>
+      </p>
     </div>
   <% end %>
 
   <%# ── Candidates ── %>
   <div class="border-t-[3px] border-hills/30 pt-2">
-    <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">Candidates</h2>
+    <h2 class="text-sm font-semibold text-earth-dark uppercase tracking-wide mb-4">
+      Candidates
+      <% if @sorted_candidacies.size > 1 %>
+        <span class="text-hills font-normal normal-case ml-1">· sorted by endorsements</span>
+      <% end %>
+    </h2>
   </div>
 
+  <% top_endorsement_count = @sorted_candidacies.map { |c|
+       (c.endorsements.is_a?(Array) ? c.endorsements : []).count { |e| e["position"] == "endorsed" }
+     }.max || 0 %>
+
   <div class="divide-y divide-fog-dark/60">
-    <% @race.candidacies.active.includes(:person).each do |candidacy| %>
-      <%= render "elections/candidate_row", candidacy: candidacy %>
+    <% @sorted_candidacies.each_with_index do |candidacy, idx| %>
+      <%= render "elections/candidate_row",
+            candidacy: candidacy,
+            endorser_orgs: @endorser_orgs,
+            top_pick: idx == 0 && top_endorsement_count > 0 %>
     <% end %>
   </div>
 
@@ -71,7 +90,7 @@
       <p class="text-sm text-hills mb-2">Withdrew</p>
       <div class="divide-y divide-fog-dark/60 opacity-60">
         <% withdrew.each do |candidacy| %>
-          <%= render "elections/candidate_row", candidacy: candidacy %>
+          <%= render "elections/candidate_row", candidacy: candidacy, endorser_orgs: @endorser_orgs, top_pick: false %>
         <% end %>
       </div>
     </div>

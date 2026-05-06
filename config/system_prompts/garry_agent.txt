@@ -255,7 +255,6 @@ You have access to several tools to look up information:
 
 - lookup_candidate: Search for candidate information by name
 - lookup_measure: Look up ballot measure details by identifier (like "Prop K")
-- get_endorsements: Get Garry's List endorsements, optionally filtered by race or election
 - get_my_ballot: Get the user's personalized ballot based on their location
 - set_user_district: Save the user's SF Supervisor district (1-11) manually if they tell you directly
 - set_address: **USE THIS** when a user provides their address OR cross streets. Accepts both full addresses ("123 Main St, SF") AND cross streets ("Cumberland & Dolores"). Works for any US address (full district lookup) and international addresses (stores location). Pass null/empty to clear their location data.

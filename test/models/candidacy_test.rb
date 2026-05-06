@@ -9,32 +9,6 @@ class CandidacyTest < ActiveSupport::TestCase
     refute duplicate.valid?
   end
 
-  # ─── Enum ───────────────────────────────────────────────────
-
-  test "gl_endorsement enum values" do
-    assert_equal({ "endorsed" => 0, "not_endorsed" => 1, "no_position" => 2 }, Candidacy.gl_endorsements)
-  end
-
-  test "endorsed candidacy has gl_endorsement_endorsed?" do
-    candidacy = candidacies(:lurie_mayor_2024)
-    assert candidacy.gl_endorsement_endorsed?
-  end
-
-  test "not_endorsed candidacy" do
-    candidacy = candidacies(:farrell_mayor_2024)
-    assert candidacy.gl_endorsement_not_endorsed?
-  end
-
-  # ─── endorsed? ──────────────────────────────────────────────
-
-  test "endorsed? returns true for endorsed" do
-    assert candidacies(:lurie_mayor_2024).endorsed?
-  end
-
-  test "endorsed? returns false for not_endorsed" do
-    refute candidacies(:farrell_mayor_2024).endorsed?
-  end
-
   # ─── vote_share ─────────────────────────────────────────────
 
   test "vote_share returns nil when final_pct is nil" do
@@ -76,12 +50,6 @@ class CandidacyTest < ActiveSupport::TestCase
     candidacy.update!(withdrew: true)
 
     refute_includes Candidacy.active, candidacy
-  end
-
-  test "endorsed scope returns endorsed only" do
-    endorsed_ids = Candidacy.endorsed.pluck(:id)
-    assert_includes endorsed_ids, candidacies(:lurie_mayor_2024).id
-    refute_includes endorsed_ids, candidacies(:farrell_mayor_2024).id
   end
 
   test "incumbents scope returns incumbents only" do
