@@ -75,6 +75,18 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
     :ok
   end
 
+  @doc """
+  Override the HTTP status returned for one of the supported paths
+  (currently `:cron`). Used to drive error-mapping tests through
+  the same code path the success cases use.
+  """
+  @spec put_status(integer(), atom(), integer()) :: :ok
+  def put_status(brain_id, route, status) when is_integer(status) do
+    ensure_table()
+    :ets.insert(@table, {{route, :status, brain_id}, status})
+    :ok
+  end
+
   # ── HTTP client API ───────────────────────────────────────────────
 
   @doc false
@@ -84,33 +96,46 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
 
     cond do
       path == "/notes" or path == "/notes/" ->
-        case :ets.whereis(@table) do
-          :undefined ->
-            {:ok, %{status: 200, body: %{"notes" => []}}}
-
-          _ ->
-            case :ets.lookup(@table, {:list, brain_id}) do
-              [{_, body}] -> {:ok, %{status: 200, body: body}}
-              [] -> {:ok, %{status: 200, body: %{"notes" => []}}}
-            end
-        end
+        lookup(brain_id, {:list, brain_id}, %{"notes" => []})
 
       String.starts_with?(path || "", "/notes/") ->
         relative = String.slice(path, byte_size("/notes/")..-1//1)
+        lookup(brain_id, {:read, brain_id, relative}, %{"error" => "not_found"}, 404)
 
-        case :ets.whereis(@table) do
-          :undefined ->
-            {:ok, %{status: 404, body: %{"error" => "not_found"}}}
-
-          _ ->
-            case :ets.lookup(@table, {:read, brain_id, relative}) do
-              [{_, body}] -> {:ok, %{status: 200, body: body}}
-              [] -> {:ok, %{status: 404, body: %{"error" => "not_found"}}}
-            end
+      path == "/cron" or path == "/cron/" ->
+        case status_override(brain_id, :cron) do
+          nil -> lookup(brain_id, {:cron, brain_id}, %{"jobs" => []})
+          status -> {:ok, %{status: status, body: %{"error" => "stubbed"}}}
         end
 
       true ->
         {:ok, %{status: 404, body: %{"error" => "not_found"}}}
+    end
+  end
+
+  defp lookup(_brain_id, key, default, default_status \\ 200) do
+    case :ets.whereis(@table) do
+      :undefined ->
+        {:ok, %{status: default_status, body: default}}
+
+      _ ->
+        case :ets.lookup(@table, key) do
+          [{_, body}] -> {:ok, %{status: 200, body: body}}
+          [] -> {:ok, %{status: default_status, body: default}}
+        end
+    end
+  end
+
+  defp status_override(brain_id, route) do
+    case :ets.whereis(@table) do
+      :undefined ->
+        nil
+
+      _ ->
+        case :ets.lookup(@table, {route, :status, brain_id}) do
+          [{_, status}] -> status
+          [] -> nil
+        end
     end
   end
 end

@@ -1,5 +1,9 @@
 defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
-  use GBrainWeb.ConnCase, async: true
+  # Not async — shares the StubClient ETS table with the schedule/cron
+  # suites via the same test config. Concurrent runs occasionally see
+  # stale or missing reads from the table; root cause not yet pinned.
+  # Serializing keeps the suite reliable while we investigate.
+  use GBrainWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
@@ -242,10 +246,9 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
   end
 
   describe "render with populated notes (via stub HTTP client)" do
-    setup do
-      StubClient.reset()
-      :ok
-    end
+    # No StubClient.reset() — async tests across modules would race
+    # on the shared ETS table. Each test uses a unique brain.id, so
+    # keys never collide.
 
     test "renders the file tree with directories before files", %{conn: conn} do
       %{user: user, brain: brain} = running_brain!()
