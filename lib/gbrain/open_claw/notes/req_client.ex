@@ -33,7 +33,14 @@ defmodule GBrain.OpenClaw.Notes.ReqClient do
 
     headers = [{"authorization", "Bearer #{jwt}"}]
 
+    # `pool: :default` keeps the TCP connection alive between calls
+    # via hackney's built-in connection pool. The first call to a brain
+    # pays TCP+TLS setup (~50-150ms over flycast); every subsequent
+    # call reuses the same socket and lands at ~5-15ms (pure
+    # request/response RTT). Without the pool, hackney closes after
+    # each request and we pay setup cost every time.
     hackney_opts = [
+      pool: :default,
       connect_timeout: @connect_timeout_ms,
       recv_timeout: recv_timeout,
       connect_options: [:inet6],
