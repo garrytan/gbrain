@@ -1023,6 +1023,35 @@ defmodule GBrain.Brains do
   """
   @spec update_agent_health(integer(), map()) :: :ok
   def update_agent_health(brain_id, attrs) when is_integer(brain_id) and is_map(attrs) do
+    # Heartbeats arrive every ~30s. Any failure (bad changeset, missing
+    # machine, transient DB error) drops the beat instead of crashing
+    # the channel callback — the next beat will overwrite in 30s.
+    try do
+      do_update_agent_health(brain_id, attrs)
+    rescue
+      e ->
+        require Logger
+
+        Logger.warning(
+          "[Brains.update_agent_health] dropped heartbeat for brain=#{brain_id}: " <>
+            Exception.message(e)
+        )
+
+        :ok
+    catch
+      kind, reason ->
+        require Logger
+
+        Logger.warning(
+          "[Brains.update_agent_health] dropped heartbeat for brain=#{brain_id} (#{kind}): " <>
+            inspect(reason)
+        )
+
+        :ok
+    end
+  end
+
+  defp do_update_agent_health(brain_id, attrs) do
     case Repo.get_by(Machine, brain_id: brain_id) do
       nil ->
         :ok
