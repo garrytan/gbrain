@@ -49,9 +49,9 @@ defmodule GBrainWeb.Workspace.BrainScheduleLive do
 
   defp load_schedules(socket) do
     case Brains.list_schedules(socket.assigns.brain) do
-      {:ok, %{"schedules" => schedules}} when is_list(schedules) ->
+      {:ok, %{"jobs" => jobs}} when is_list(jobs) ->
         socket
-        |> assign(:schedules, schedules)
+        |> assign(:schedules, jobs)
         |> assign(:load_error, nil)
 
       {:ok, _other} ->
@@ -119,19 +119,28 @@ defmodule GBrainWeb.Workspace.BrainScheduleLive do
 
   defp schedule_row(assigns) do
     ~H"""
-    <li class="p-4 rounded-lg border border-base-content/10 bg-base-200/30">
-      <p class="font-medium">{trigger_label(@schedule)}</p>
-      <p class="text-sm opacity-70 mt-1">
-        Runs <span class="font-medium opacity-90">{target_label(@schedule)}</span>
-        <%= if desc = @schedule["description"] do %>
-          <span class="opacity-70"> —  {desc}</span>
-        <% end %>
+    <li class={"p-4 rounded-lg border border-base-content/10 bg-base-200/30 " <> if(disabled?(@schedule), do: "opacity-60", else: "")}>
+      <div class="flex items-baseline gap-2 flex-wrap">
+        <p class="font-medium">{name_label(@schedule)}</p>
+        <p :if={trigger_label(@schedule) != name_label(@schedule)} class="text-sm opacity-70">
+          — {trigger_label(@schedule)}
+        </p>
+        <span
+          :if={disabled?(@schedule)}
+          class="text-[10px] px-1.5 py-0.5 rounded bg-base-content/10 text-base-content/60"
+        >
+          Disabled
+        </span>
+      </div>
+      <p :if={message = message_label(@schedule)} class="text-sm opacity-70 mt-1">
+        Runs: <span class="opacity-90">{message}</span>
+      </p>
+      <p :if={desc = description_label(@schedule)} class="text-xs opacity-60 mt-1 italic">
+        {desc}
       </p>
       <dl class="grid grid-cols-2 gap-x-6 gap-y-1 text-xs mt-3 opacity-70">
-        <dt>Last fired</dt>
-        <dd>{format_at(@schedule["last_fired_at"], "Never")}</dd>
         <dt>Next</dt>
-        <dd>{format_at(@schedule["next_fire_at"], "—")}</dd>
+        <dd>{next_run_label(@schedule)}</dd>
       </dl>
     </li>
     """
@@ -162,30 +171,42 @@ defmodule GBrainWeb.Workspace.BrainScheduleLive do
   end
 
   # ── Display helpers ─────────────────────────────────────────────
+  # Pulls fields out of openclaw's `cron.list` job shape:
+  #   {"id", "name", "description", "enabled",
+  #    "schedule" => {"kind" => "cron", "expr" => "..."},
+  #    "payload" => {"kind" => "agentTurn", "message" => "..."},
+  #    "state" => {"nextRunAtMs" => epoch_ms}}
 
-  defp trigger_label(%{"cron" => cron}) when is_binary(cron) and cron != "" do
-    case Humanize.describe(cron) do
-      {:ok, human} -> human
-      {:fallback, raw} -> raw
-    end
+  defp name_label(%{"name" => name}) when is_binary(name) and name != "", do: name
+  defp name_label(%{"id" => id}) when is_binary(id), do: id
+  defp name_label(_), do: "(unnamed)"
+
+  defp trigger_label(%{"schedule" => %{"expr" => expr}}) when is_binary(expr) and expr != "" do
+    Humanize.to_english(expr)
   end
 
+  defp trigger_label(%{"schedule" => %{"kind" => kind}}), do: kind
   defp trigger_label(_), do: "(unknown trigger)"
 
-  defp target_label(%{"target" => target}) when is_binary(target) and target != "", do: target
-  defp target_label(_), do: "(unknown)"
+  defp message_label(%{"payload" => %{"message" => msg}}) when is_binary(msg) and msg != "",
+    do: msg
 
-  defp format_at(nil, fallback), do: fallback
-  defp format_at("", fallback), do: fallback
+  defp message_label(_), do: nil
 
-  defp format_at(iso, _fallback) when is_binary(iso) do
-    case DateTime.from_iso8601(iso) do
-      {:ok, dt, _offset} -> Calendar.strftime(dt, "%b %-d, %Y at %-I:%M %p UTC")
-      _ -> iso
+  defp description_label(%{"description" => desc}) when is_binary(desc) and desc != "", do: desc
+  defp description_label(_), do: nil
+
+  defp disabled?(%{"enabled" => false}), do: true
+  defp disabled?(_), do: false
+
+  defp next_run_label(%{"state" => %{"nextRunAtMs" => ms}}) when is_integer(ms) and ms > 0 do
+    case DateTime.from_unix(ms, :millisecond) do
+      {:ok, dt} -> Calendar.strftime(dt, "%b %-d, %Y at %-I:%M %p UTC")
+      _ -> "—"
     end
   end
 
-  defp format_at(_, fallback), do: fallback
+  defp next_run_label(_), do: "—"
 
   # Same error-mapping pattern as BrainSkillsLive — keep them parallel
   # so a future protocol change updates both at once.

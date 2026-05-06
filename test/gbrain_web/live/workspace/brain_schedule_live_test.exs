@@ -85,8 +85,8 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
       _ = insert_credential!(brain)
 
       defmodule FakeClient.Empty do
-        def call(_url, _token, "schedules.list", _params) do
-          {:ok, %{"schedules" => []}}
+        def call(_url, _token, "cron.list", _params) do
+          {:ok, %{"jobs" => [], "total" => 0, "hasMore" => false}}
         end
       end
 
@@ -107,25 +107,32 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
       _ = insert_credential!(brain)
 
       defmodule FakeClient.Triggers do
-        def call(_url, _token, "schedules.list", _params) do
+        def call(_url, _token, "cron.list", _params) do
           {:ok,
            %{
-             "schedules" => [
+             "jobs" => [
                %{
-                 "id" => "weekly-roundup",
-                 "cron" => "0 9 * * 1",
-                 "target" => "reflex:weekly-roundup",
+                 "id" => "uuid-1",
+                 "name" => "Weekly roundup",
                  "description" => "Weekly catchup roundup",
-                 "last_fired_at" => "2026-04-27T09:00:00Z",
-                 "next_fire_at" => "2026-05-04T09:00:00Z"
+                 "enabled" => true,
+                 "schedule" => %{"kind" => "cron", "expr" => "0 9 * * 1"},
+                 "payload" => %{
+                   "kind" => "agentTurn",
+                   "message" => "Compile this week's findings."
+                 },
+                 "state" => %{"nextRunAtMs" => 1_778_144_400_000}
                },
                %{
-                 "id" => "morning-briefing",
-                 "cron" => "0 8 * * 1-5",
-                 "target" => "reflex:morning-briefing",
-                 "description" => nil
+                 "id" => "uuid-2",
+                 "name" => "Morning briefing",
+                 "enabled" => false,
+                 "schedule" => %{"kind" => "cron", "expr" => "0 8 * * 1-5"},
+                 "payload" => %{"kind" => "agentTurn", "message" => "summarize my inbox"}
                }
-             ]
+             ],
+             "total" => 2,
+             "hasMore" => false
            }}
         end
       end
@@ -135,19 +142,23 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/schedule")
 
+      # Names render
+      assert html =~ "Weekly roundup"
+      assert html =~ "Morning briefing"
+
       # Plain-English humanization of crons
       assert html =~ "Every Monday at 9:00 AM"
       assert html =~ "Every weekday at 8:00 AM"
 
-      # Targets render
-      assert html =~ "reflex:weekly-roundup"
-      assert html =~ "reflex:morning-briefing"
+      # Payload messages render
+      assert html =~ "Compile this week"
+      assert html =~ "summarize my inbox"
 
       # Descriptions render when present
       assert html =~ "Weekly catchup roundup"
 
-      # Friendly fallbacks for missing timestamps
-      assert html =~ "Never"
+      # Disabled jobs get the badge
+      assert html =~ "Disabled"
     end
 
     test "falls back to raw cron for unrecognised expressions", %{conn: conn} do
@@ -158,16 +169,20 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
       _ = insert_credential!(brain)
 
       defmodule FakeClient.RawCron do
-        def call(_url, _token, "schedules.list", _params) do
+        def call(_url, _token, "cron.list", _params) do
           {:ok,
            %{
-             "schedules" => [
+             "jobs" => [
                %{
-                 "id" => "weird",
-                 "cron" => "5,20,35 7 * 1-3 *",
-                 "target" => "reflex:weird"
+                 "id" => "uuid-weird",
+                 "name" => "Oddly scheduled",
+                 "enabled" => true,
+                 "schedule" => %{"kind" => "cron", "expr" => "5,20,35 7 * 1-3 *"},
+                 "payload" => %{"kind" => "agentTurn", "message" => "do the thing"}
                }
-             ]
+             ],
+             "total" => 1,
+             "hasMore" => false
            }}
         end
       end

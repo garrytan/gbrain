@@ -1129,22 +1129,30 @@ defmodule GBrain.Brains do
   @doc """
   Return the brain's scheduled cron jobs. Same RPC pattern as
   `list_skills/1`: speaks to the brain's agent gateway over the
-  protocol layer (currently `schedules.list` JSONRPC over openclaw's
-  WS).
+  protocol layer (`cron.list` JSONRPC over openclaw's WS — built-in
+  openclaw method, no plugin handler needed).
 
-  The response shape (subject to confirmation against the actual
-  openclaw plugin handler) is `%{"schedules" => [%{...}, ...]}` where
-  each entry has at least:
+  Response shape (from openclaw 2026.4.x — confirmed by hitting the
+  cron CLI inside a brain container):
 
-    * `"id"`           — stable identifier (string)
-    * `"cron"`         — 5-field cron expression (string)
-    * `"target"`       — what runs (skill / reflex name, string)
-    * `"description"`  — human-readable summary (string, optional)
-    * `"last_fired_at"` — ISO 8601 timestamp (string, optional)
-    * `"next_fire_at"`  — ISO 8601 timestamp (string, optional)
+      %{
+        "jobs" => [
+          %{
+            "id" => "uuid",
+            "name" => "Morning briefing",
+            "description" => "weekday morning roundup",
+            "enabled" => true,
+            "schedule" => %{"kind" => "cron", "expr" => "0 9 * * 1-5"},
+            "payload" => %{"kind" => "agentTurn", "message" => "..."},
+            "state" => %{"nextRunAtMs" => 1778144400000}
+          }
+        ],
+        "total" => 1,
+        "hasMore" => false
+      }
 
-  The schedule LiveView is the only consumer; it formats the cron
-  via `GBrain.Cron.Humanize` for display.
+  The schedule LiveView is the only consumer; it renders the cron
+  via `GBrain.Cron.Humanize`.
   """
   @spec list_schedules(Brain.t()) :: {:ok, map()} | {:error, term()}
   def list_schedules(%Brain{} = brain) do
@@ -1152,7 +1160,7 @@ defmodule GBrain.Brains do
          {:ok, token} <- auth_token(brain),
          :ok <- GBrain.AgentControl.ensure_paired(brain, timeout_ms: 30_000),
          client = GBrain.AgentControl.client_for(brain),
-         {:ok, payload} <- client.call(url, token, "schedules.list", %{}) do
+         {:ok, payload} <- client.call(url, token, "cron.list", %{}) do
       {:ok, payload}
     end
   end
