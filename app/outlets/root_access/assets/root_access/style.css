@@ -53,6 +53,11 @@
   --display: 'Press Start 2P', 'VT323', monospace;
   --pixel: 'VT323', monospace;
   --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Monaco, Consolas, monospace;
+  /* Body prose font — humanist sans for paragraphs in long-form content.
+     Mono is great for chrome (nav, labels, TL;DR, code) but punishing at
+     paragraph length. Source Sans 3 is already loaded in application.css.
+     Headlines + UI chrome stay in --display / --pixel / --mono. */
+  --prose: 'Source Sans 3', system-ui, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
 
   /* Gate (legacy) — pre-launch wall, locked dark regardless of theme. */
   --gate-bg: #0a0a0a;
@@ -693,4 +698,83 @@ body.ra .hover\:text-bridge-dark:hover { color: var(--accent-strong) !important;
     border-color: var(--text);
   }
   body.ra .bg-fog\/50 { background: rgba(20, 17, 13, 0.5) !important; }
+}
+
+/* ============================================================
+   Article body prose — humanist sans replaces mono for paragraphs.
+   Targets ONLY <p>, <li>, <blockquote>, <dt>, <dd> inside `.prose`
+   (the wrapper used by posts/show body and Sitepress pages). The
+   8-bit / terminal aesthetic stays intact for chrome, headlines,
+   TL;DR pull-quote, byline meta, and inline code.
+   ============================================================ */
+
+body.ra .prose,
+body.ra .prose p,
+body.ra .prose li,
+body.ra .prose blockquote,
+body.ra .prose dt,
+body.ra .prose dd {
+  font-family: var(--prose);
+  font-size: 18px;
+  line-height: 1.65;
+  color: var(--text);
+  letter-spacing: 0;
+}
+
+/* Ensure dark-mode body prose is the cream --text color, not the
+   muddy --text-muted that the .text-earth Tailwind class would map
+   to. The post body's <p> tags don't carry an explicit text class,
+   so they need a direct cascade win. */
+body.ra .prose strong,
+body.ra .prose b {
+  color: var(--text);
+  font-weight: 700;
+}
+
+/* Inline code stays mono — that's the whole point of code formatting. */
+body.ra .prose code,
+body.ra .prose pre,
+body.ra .prose kbd,
+body.ra .prose samp {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+/* Body links — accent orange, underlined for legibility on dark bg. */
+body.ra .prose a {
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1px;
+}
+body.ra .prose a:hover {
+  text-decoration-thickness: 2px;
+}
+
+/* Blockquote — accent border, slightly muted prose, kept in sans
+   (not mono) so the quoted thought reads like part of the article. */
+body.ra .prose blockquote {
+  border-left: 3px solid var(--accent-strong);
+  padding-left: 1.25rem;
+  margin: 1.5rem 0;
+  color: var(--text);
+  font-style: italic;
+}
+
+/* Headings inside the prose body match the post H1 — Fraunces serif.
+   The post-page <h1> uses Tailwind's `font-display` utility which maps
+   to `var(--font-display)` (Fraunces). H2-H6 inside .prose don't carry
+   that class, so they need an explicit family override. Note: this is
+   the GLOBAL --font-display (Fraunces), NOT RA's local --display which
+   is Press Start 2P. */
+body.ra .prose h1,
+body.ra .prose h2,
+body.ra .prose h3,
+body.ra .prose h4,
+body.ra .prose h5,
+body.ra .prose h6 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: 0;
+  color: var(--text);
 }
