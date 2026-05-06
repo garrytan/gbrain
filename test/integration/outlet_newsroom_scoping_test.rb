@@ -62,26 +62,92 @@ class OutletNewsroomScopingTest < ActionDispatch::IntegrationTest
 
   # ── Post show — outlet boundary ─────────────────────────────
 
+  # 404 status alone isn't enough — the original bug rendered RA content
+  # with GL chrome (200 OK with the wrong post body). Assert the title does
+  # NOT appear anywhere in the response body, even on the 404 page.
   test "RA host cannot view a GL-newsroom post by slug (404)" do
     host! Outlets::RootAccess.host
     get post_path(@gl_post.slug)
     assert_response :not_found
+    assert_no_match @gl_post.title, response.body,
+      "GL post title leaked into RA host's 404 response — newsroom scope is broken"
   end
 
   test "GL host cannot view an RA-newsroom post by slug (404)" do
     host! Outlets::GarrysList.host
     get post_path(@ra_post.slug)
     assert_response :not_found
+    assert_no_match @ra_post.title, response.body,
+      "RA post title leaked into GL host's 404 response — newsroom scope is broken"
   end
 
   test "Each outlet can view its own post" do
     host! Outlets::GarrysList.host
     get post_path(@gl_post.slug)
     assert_response :success
+    assert_match @gl_post.title, response.body
 
     host! Outlets::RootAccess.host
     get post_path(@ra_post.slug)
     assert_response :success
+    assert_match @ra_post.title, response.body
+  end
+
+  # Auth tier coverage: a signed-in non-admin (regular_user) is the most
+  # common authenticated state. Cross-outlet 404 must apply to them too —
+  # the bug wasn't admin-specific, the admin path was just the only one
+  # the original fix had a hole in.
+  test "GL host with member user (non-admin) cannot view an RA-newsroom post (404)" do
+    host! Outlets::GarrysList.host
+    sign_in_as(users(:regular_user))
+    get post_path(@ra_post.slug)
+    assert_response :not_found
+    assert_no_match @ra_post.title, response.body
+  end
+
+  test "RA host with member user (non-admin) cannot view a GL-newsroom post (404)" do
+    host! Outlets::RootAccess.host
+    sign_in_as(users(:regular_user))
+    get post_path(@gl_post.slug)
+    assert_response :not_found
+    assert_no_match @gl_post.title, response.body
+  end
+
+  # Sanity: same auth tiers must STILL see their own outlet's content.
+  # Guards against over-scoping the cross-outlet check — a regression that
+  # 404s every signed-in user would also pass the cross-outlet tests above.
+  test "GL host with member user CAN view a GL-newsroom post" do
+    host! Outlets::GarrysList.host
+    sign_in_as(users(:regular_user))
+    get post_path(@gl_post.slug)
+    assert_response :success
+    assert_match @gl_post.title, response.body
+  end
+
+  test "RA host with member user CAN view an RA-newsroom post" do
+    host! Outlets::RootAccess.host
+    sign_in_as(users(:regular_user))
+    get post_path(@ra_post.slug)
+    assert_response :success
+    assert_match @ra_post.title, response.body
+  end
+
+  # Permaslug regression: when a post's title changes, the old slug stays
+  # resolvable via the permaslugs table (Post.find_by_slug_or_permaslug).
+  # That lookup bypasses scopes — it must still 404 cross-outlet, otherwise
+  # any old URL becomes a fresh leak vector after a re-title.
+  test "GL host cannot view an RA post via its old permaslug (404)" do
+    old_slug = @ra_post.slug
+    @ra_post.update!(title: "RA Renamed Headline #{SecureRandom.hex(4)}")
+    new_slug = @ra_post.reload.slug
+    assert_not_equal old_slug, new_slug, "title change should produce a new primary slug"
+    assert Post.find_by_slug_or_permaslug(old_slug).present?, "old slug must still resolve via permaslug history"
+
+    host! Outlets::GarrysList.host
+    get post_path(old_slug)
+    assert_response :not_found
+    assert_no_match @ra_post.title, response.body
+    assert_no_match old_slug, response.body
   end
 
   # Regression: admins were exempt from the cross-outlet check, so a GL
@@ -96,6 +162,8 @@ class OutletNewsroomScopingTest < ActionDispatch::IntegrationTest
     get post_path(@ra_post.slug)
     assert_response :not_found,
       "admin must not see RA content rendered with GL chrome — cross-outlet 404 applies to admins too"
+    assert_no_match @ra_post.title, response.body,
+      "RA title leaked into GL admin's 404 response — admin escape hatch reintroduced"
   end
 
   test "RA host with admin user STILL cannot view a GL-newsroom post by slug (404)" do
@@ -104,6 +172,8 @@ class OutletNewsroomScopingTest < ActionDispatch::IntegrationTest
     get post_path(@gl_post.slug)
     assert_response :not_found,
       "admin must not see GL content rendered with RA chrome — cross-outlet 404 applies to admins too"
+    assert_no_match @gl_post.title, response.body,
+      "GL title leaked into RA admin's 404 response — admin escape hatch reintroduced"
   end
 
   # ── Stories index ───────────────────────────────────────────
