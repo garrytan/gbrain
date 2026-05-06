@@ -27,6 +27,7 @@ defmodule GBrain do
       Channels,
       Content,
       Credentials,
+      Cron.Humanize,
       Customers,
       OpenClaw,
       OpenClaw.Credential,

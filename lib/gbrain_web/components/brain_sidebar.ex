@@ -21,7 +21,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
 
   attr :section, :atom,
     required: true,
-    doc: "current page — :chat | :notes | :settings"
+    doc: "current page — :chat | :notes | :schedule | :settings"
 
   def sidebar(assigns) do
     assigns = assign_new(assigns, :show_settings?, fn -> show_settings?(assigns) end)
@@ -200,6 +200,12 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
         active?={@section == :notes}
       >
         Notes
+      </.nav_link>
+      <.nav_link
+        navigate={~p"/workspace/brains/#{@brain.id}/schedule"}
+        active?={@section == :schedule}
+      >
+        Schedule
       </.nav_link>
       <.nav_link
         :if={@show_settings?}

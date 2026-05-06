@@ -1127,6 +1127,37 @@ defmodule GBrain.Brains do
   end
 
   @doc """
+  Return the brain's scheduled cron jobs. Same RPC pattern as
+  `list_skills/1`: speaks to the brain's agent gateway over the
+  protocol layer (currently `schedules.list` JSONRPC over openclaw's
+  WS).
+
+  The response shape (subject to confirmation against the actual
+  openclaw plugin handler) is `%{"schedules" => [%{...}, ...]}` where
+  each entry has at least:
+
+    * `"id"`           — stable identifier (string)
+    * `"cron"`         — 5-field cron expression (string)
+    * `"target"`       — what runs (skill / reflex name, string)
+    * `"description"`  — human-readable summary (string, optional)
+    * `"last_fired_at"` — ISO 8601 timestamp (string, optional)
+    * `"next_fire_at"`  — ISO 8601 timestamp (string, optional)
+
+  The schedule LiveView is the only consumer; it formats the cron
+  via `GBrain.Cron.Humanize` for display.
+  """
+  @spec list_schedules(Brain.t()) :: {:ok, map()} | {:error, term()}
+  def list_schedules(%Brain{} = brain) do
+    with {:ok, %Machine{endpoint_url: url}} when is_binary(url) <- endpoint(brain),
+         {:ok, token} <- auth_token(brain),
+         :ok <- GBrain.AgentControl.ensure_paired(brain, timeout_ms: 30_000),
+         client = GBrain.AgentControl.client_for(brain),
+         {:ok, payload} <- client.call(url, token, "schedules.list", %{}) do
+      {:ok, payload}
+    end
+  end
+
+  @doc """
   The current machine row for a brain, ready for an agent RPC call —
   i.e. provisioned and carrying an `endpoint_url`. Returns
   `{:error, :no_machine}` or `{:error, :no_endpoint_url}` otherwise.
