@@ -140,6 +140,11 @@ defmodule GBrain.MixProject do
       {:dns_cluster, "~> 0.2.0"},
       {:bandit, "~> 1.5"},
       {:req, "~> 0.5"},
+      # JWT minting for short-lived per-request bearer tokens to the
+      # in-brain HTTP server (see GBrain.OpenClaw.JWT). Joken is the
+      # mature Phoenix-ecosystem default; pinning HS256 keeps us
+      # clear of the well-known JWT algorithm-confusion footguns.
+      {:joken, "~> 2.6"},
       # WebSocket client for the openclaw gateway operator-role
       # protocol (v3). Lives in packages/openclaw_gateway as a path
       # dependency — Hex-publishable, not gbrain-specific. See

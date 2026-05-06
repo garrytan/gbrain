@@ -47,7 +47,7 @@ defmodule GBrain.OpenClaw do
     # whole rule; refactor the call to go through `Brains.*`
     # instead.
     deps: [GBrain],
-    exports: [Credential, Message, Pairing, PendingRegistry]
+    exports: [Credential, JWT, Message, Notes, Pairing, PendingRegistry]
 
   import Ecto.Query
 

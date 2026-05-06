@@ -686,68 +686,26 @@ defmodule GBrain.Brains do
   # via gbrain's brain-ops contract — people, companies, meetings,
   # concepts, civic, etc. Read-only surface for the workspace UI.
   #
-  # We deliberately read from /data/brain/ (gbrain's canonical brain
-  # tree) rather than a custom notes path so the viewer surfaces
-  # exactly what gbrain wrote — backlinks, citations, the whole thing.
-
-  @notes_root "/data/brain"
+  # The actual fetching is HTTP+JWT to the openclaw plugin's notes
+  # server — see `GBrain.OpenClaw.Notes` for the transport, and
+  # `docs/plans/openclaw-workspace-surfaces.md` for the design.
+  # The functions below are passthroughs so the LiveView (and any
+  # other web caller) doesn't have to import the protocol layer.
 
   @doc """
   List markdown notes on a brain's volume. Returns a list of maps
   shaped `%{path: "watches/sf-rules-committee/2026-04-22--abc.md",
   bytes: 1234, mtime: ~U[...]}` ordered newest first.
 
-  Paths are relative to `/data/notes/`. The notes viewer uses them to
-  build per-section groupings (the first path segment is the watch
-  slug, e.g. `watches/<slug>/...`).
+  Paths are relative to the notes root. The notes viewer uses them
+  to build per-section groupings (the first path segment is the
+  watch slug, e.g. `watches/<slug>/...`).
 
   Returns `{:error, :no_machine}` if the brain isn't provisioned.
   """
   @spec list_notes(Brain.t()) :: {:ok, [map()]} | {:error, term()}
   def list_notes(%Brain{} = brain) do
-    # `find` with -printf isn't portable to BusyBox find; use stat for
-    # the size + mtime to keep this working in any container the runtime
-    # might land on. One stat call per file is fine for hundreds.
-    # Cap at 500 rows — a brain that accumulates more than that will
-    # show a truncated list rather than block the page on a stat scan
-    # of thousands of files. The UI surfaces "(showing recent 500)" if
-    # the cap kicks in (added when we ship paging; for now the slice is
-    # silent — kebab-only filenames keep the noise out).
-    script =
-      "test -d #{@notes_root} && " <>
-        "find #{@notes_root} -type f -name '*.md' " <>
-        "-exec stat -c '%Y %s %n' {} + 2>/dev/null " <>
-        "| sort -rn | head -500 || true"
-
-    cmd = ["sh", "-c", script]
-
-    case exec(brain, cmd) do
-      {:ok, output} -> {:ok, parse_notes_output(output)}
-      {:error, _} = err -> err
-    end
-  end
-
-  @doc false
-  # Public for unit testing — pure function, no side effects.
-  def parse_notes_output(output) do
-    output
-    |> String.split("\n", trim: true)
-    |> Enum.flat_map(fn line ->
-      case String.split(line, " ", parts: 3) do
-        [mtime_str, size_str, full_path] ->
-          with {mtime, ""} <- Integer.parse(mtime_str),
-               {size, ""} <- Integer.parse(size_str),
-               true <- String.starts_with?(full_path, @notes_root <> "/") do
-            relative = String.replace_prefix(full_path, @notes_root <> "/", "")
-            [%{path: relative, bytes: size, mtime: DateTime.from_unix!(mtime)}]
-          else
-            _ -> []
-          end
-
-        _ ->
-          []
-      end
-    end)
+    GBrain.OpenClaw.Notes.list(brain)
   end
 
   @doc """
@@ -756,24 +714,13 @@ defmodule GBrain.Brains do
   `"watches/sf-rules-committee/2026-04-22--abc.md"`).
 
   Refuses paths that contain `..`, start with `/`, or don't end in
-  `.md` — the notes viewer should never pass anything else, and this
-  is the boundary that keeps a malformed param from reading
-  arbitrary files in the container.
+  `.md`. The plugin's HTTP server enforces the same constraints
+  server-side, but rejecting at the mothership boundary saves a
+  round trip on obviously-bad input.
   """
   @spec read_note(Brain.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
   def read_note(%Brain{} = brain, path) when is_binary(path) do
-    if safe_note_path?(path) do
-      exec(brain, ["cat", Path.join(@notes_root, path)])
-    else
-      {:error, :unsafe_path}
-    end
-  end
-
-  defp safe_note_path?(path) do
-    String.ends_with?(path, ".md") and
-      not String.starts_with?(path, "/") and
-      not String.contains?(path, "..") and
-      String.match?(path, ~r"^[A-Za-z0-9_./\-]+$")
+    GBrain.OpenClaw.Notes.read(brain, path)
   end
 
   @doc """
