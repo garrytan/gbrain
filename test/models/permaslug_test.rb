@@ -26,18 +26,6 @@ class PermaslugTest < ActiveSupport::TestCase
     assert_equal all_count - 1, primary_count
   end
 
-  test "find_post_by_slug returns correct post" do
-    permaslug = permaslugs(:published_post_permaslug)
-    found_post = Permaslug.find_post_by_slug(permaslug.slug)
-
-    assert_equal permaslug.post, found_post
-  end
-
-  test "find_post_by_slug returns nil for non-existent slug" do
-    found_post = Permaslug.find_post_by_slug("non-existent-slug")
-    assert_nil found_post
-  end
-
   test "slug is required" do
     permaslug = Permaslug.new(post: posts(:published_post), primary: false)
 

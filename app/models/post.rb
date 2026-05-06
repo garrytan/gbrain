@@ -762,15 +762,21 @@ class Post < ApplicationRecord
     Permaslug.create_primary_for_post!(self, new_slug)
   end
 
-  # Find a post by any of its permaslugs
+  # Find a post by any of its permaslugs. Chainable — when called on a
+  # scoped relation (e.g. `newsroom.posts.find_by_slug(slug)`), the scope
+  # is inherited so cross-newsroom posts are not returned. Callers that
+  # need a newsroom-scoped lookup MUST call this through the relation;
+  # plain `Post.find_by_slug` is unscoped and crosses newsroom boundaries.
   def self.find_by_slug(slug)
-    Permaslug.find_post_by_slug(slug)
+    joins(:permaslugs).where(permaslugs: { slug: slug }).first
   end
 
   # Accepts a permaslug OR a numeric ID. Slugs can't be purely numeric
   # (Permaslug#slug_not_purely_numeric) so the two namespaces don't collide.
   # Used by the public posts#show to resolve both /posts/trump-tariffs and
   # /posts/1883 — the controller 301-redirects IDs to the canonical slug.
+  # Chainable: `newsroom.posts.find_by_slug_or_permaslug(slug)` scopes both
+  # the slug join and the numeric-id fallback to the newsroom.
   def self.find_by_slug_or_permaslug(slug)
     find_by_slug(slug) || (slug.to_s.match?(/\A\d+\z/) ? find_by(id: slug) : nil)
   end

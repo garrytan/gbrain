@@ -22,12 +22,6 @@ class Permaslug < ApplicationRecord
 
   scope :primary, -> { where(primary: true) }
 
-  # Find a post by any of its permaslugs
-  def self.find_post_by_slug(slug)
-    permaslug = find_by(slug: slug)
-    permaslug&.post
-  end
-
   # Generate a unique, valid slug from a title
   # Falls back to UUID if title produces invalid slug
   def self.generate_slug(title, force_unique: false)

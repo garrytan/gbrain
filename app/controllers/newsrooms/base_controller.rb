@@ -35,9 +35,11 @@ class Newsrooms::BaseController < Admin::BaseController
     post_param = params[:post_id].presence || params[:id]
     raise ActiveRecord::RecordNotFound, "Post not found" unless post_param
 
-    @post = Post.find_by_slug_or_permaslug(post_param)
-    @post ||= Post.find_by(id: post_param) if post_param.match?(/\A\d+\z/)
+    # Scoped lookup: `posts_scope.find_by_slug_or_permaslug` returns nil for
+    # posts in another newsroom (or another author's post when the current
+    # member is in author role) — same access semantics as before, but
+    # enforced at the query layer instead of post-hoc.
+    @post = posts_scope.find_by_slug_or_permaslug(post_param)
     raise ActiveRecord::RecordNotFound, "Post not found" unless @post
-    raise ActiveRecord::RecordNotFound, "Post not found" unless posts_scope.exists?(id: @post.id)
   end
 end
