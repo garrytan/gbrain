@@ -43,11 +43,39 @@ defmodule GBrain.Brains.LogStreamer do
   spawning a duplicate. This matters because `Brains.provision/1` calls
   `start/1` on success, and a flapping container plus a manual
   Reprovision could otherwise stack streamers up.
+
+  Returns `{:ok, :no_op}` without spawning a Task when there's nothing
+  to stream — brain doesn't exist, has no machine, or runs on an
+  adapter without a streaming hook (test stub). This keeps the
+  Repo lookup in the caller's process (where the sandbox connection
+  lives in tests) instead of racing the test pid exit from inside a
+  detached Task.
   """
-  @spec start(Brain.t() | integer()) :: DynamicSupervisor.on_start_child()
-  def start(%Brain{id: id}), do: start(id)
+  @spec start(Brain.t() | integer()) ::
+          DynamicSupervisor.on_start_child() | {:ok, :no_op}
+  def start(%Brain{} = brain), do: start_with_machine(brain, Brains.current_machine(brain))
 
   def start(brain_id) when is_integer(brain_id) do
+    case Brains.get(brain_id) do
+      nil -> {:ok, :no_op}
+      %Brain{} = brain -> start(brain)
+    end
+  end
+
+  defp start_with_machine(_brain, nil), do: {:ok, :no_op}
+
+  defp start_with_machine(%Brain{} = brain, %Machine{adapter: :docker}) do
+    spawn_streamer(brain.id, {:docker, brain})
+  end
+
+  defp start_with_machine(%Brain{} = brain, %Machine{adapter: :fly} = machine) do
+    machine = GBrain.Repo.preload(machine, :fly_detail)
+    spawn_streamer(brain.id, {:fly, brain, machine})
+  end
+
+  defp start_with_machine(_brain, %Machine{}), do: {:ok, :no_op}
+
+  defp spawn_streamer(brain_id, payload) do
     # `Registry.lookup` raises ArgumentError if the named registry isn't
     # running (e.g. a stale dev server booted before this child was
     # added to the supervision tree). The streamer is best-effort live
@@ -68,14 +96,14 @@ defmodule GBrain.Brains.LogStreamer do
           GBrain.Brains.LogStreamerSupervisor,
           __MODULE__,
           :run,
-          [brain_id],
+          [brain_id, payload],
           restart: :transient
         )
     end
   end
 
   @doc false
-  def run(brain_id) do
+  def run(brain_id, payload) do
     # Always exit cleanly. Whatever the underlying source does — Docker
     # daemon dies mid-stream, Fly API 502s in a loop, schema drift —
     # this Task should never raise back to its supervisor, because
@@ -89,17 +117,9 @@ defmodule GBrain.Brains.LogStreamer do
         {:error, {:already_registered, _pid}} -> throw(:already_running)
       end
 
-      case Brains.get(brain_id) do
-        nil ->
-          :ok
-
-        %Brain{} = brain ->
-          case Brains.current_machine(brain) do
-            nil -> :ok
-            %Machine{adapter: :docker} -> stream_docker(brain)
-            %Machine{adapter: :fly} = machine -> poll_fly(brain, machine, nil, 0)
-            _ -> :ok
-          end
+      case payload do
+        {:docker, %Brain{} = brain} -> stream_docker(brain)
+        {:fly, %Brain{} = brain, %Machine{} = machine} -> poll_fly(brain, machine, nil, 0)
       end
     catch
       :throw, :already_running ->
@@ -186,12 +206,12 @@ defmodule GBrain.Brains.LogStreamer do
     end
   end
 
-  defp fly_machine_id(%Machine{} = machine) do
-    case GBrain.Repo.preload(machine, :fly_detail).fly_detail do
-      nil -> nil
-      detail -> detail.fly_machine_id
-    end
-  end
+  # Machine arrives pre-loaded with :fly_detail (`start_with_machine`
+  # does the preload in the caller's process so the Task does no Repo
+  # work). A nil association just means there's no Fly id to poll yet.
+  defp fly_machine_id(%Machine{fly_detail: nil}), do: nil
+  defp fly_machine_id(%Machine{fly_detail: %{fly_machine_id: id}}), do: id
+  defp fly_machine_id(%Machine{}), do: nil
 
   defp fetch_fly_status(%Brain{id: brain_id}, fly_machine_id) do
     adapter = GBrain.Infra.MachineAdapter.adapter()
