@@ -83,6 +83,12 @@ defmodule GBrain.Infra.Adapters.Fly do
   # call timed out and the chat surface looked permanently broken.
   @gateway_port 18_789
 
+  # Port the openclaw-to-gbrain-host plugin's notes HTTP server binds
+  # on inside the runtime image. Must match Adapters.Docker.@notes_port
+  # and the plugin's `startNotesServer` default. Listed as a separate
+  # Fly service so the flycast proxy forwards it to the container.
+  @notes_port 18_790
+
   # ── App lifecycle ─────────────────────────────────────────────────
 
   @impl true
@@ -254,6 +260,11 @@ defmodule GBrain.Infra.Adapters.Fly do
           "ports" => [%{"port" => @gateway_port}],
           "protocol" => "tcp",
           "internal_port" => @gateway_port
+        },
+        %{
+          "ports" => [%{"port" => @notes_port}],
+          "protocol" => "tcp",
+          "internal_port" => @notes_port
         }
       ],
       # The Machines API doesn't take Fly's `<kind>-cpu-<n>x` shorthand
@@ -367,12 +378,12 @@ defmodule GBrain.Infra.Adapters.Fly do
 
   @impl true
   def notes_endpoint_for(_name, opts \\ []) do
-    # Same flycast host, but port 18790 — the in-container port the
-    # openclaw-to-gbrain-host plugin's notes HTTP server binds on.
-    # No host port mapping in Fly: container ports are reachable
-    # directly over the 6PN.
+    # Same flycast host, different port. The notes service is declared
+    # alongside the gateway in `create_machine/2`, so flycast forwards
+    # both. No host port mapping in Fly — container ports are exposed
+    # directly via the declared services.
     app = require_app!(opts)
-    {:ok, %{host: "#{app}.flycast", port: 18_790}}
+    {:ok, %{host: "#{app}.flycast", port: @notes_port}}
   end
 
   @impl true
