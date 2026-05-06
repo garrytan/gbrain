@@ -9,11 +9,7 @@
   </div>
 
   <div class="p-4 pt-0 md:pt-4">
-    <% if @newsroom&.theme&.logo_dark.present? %>
-      <%= image_tag @newsroom.theme.logo_dark, alt: @newsroom.name, class: "w-full h-auto" %>
-    <% else %>
-      <div class="text-white font-semibold text-lg"><%= @newsroom&.name || "Newsroom" %></div>
-    <% end %>
+    <%= render "shared/outlet_brand_mark", newsroom: @newsroom, variant: :sidebar %>
   </div>
 
   <nav class="mt-2 flex-1 overflow-y-auto">

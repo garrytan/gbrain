@@ -1,11 +1,19 @@
+<%
+  # `outlet_themed` (set by themed-content controllers like
+  # Newsrooms::Posts::PreviewsController) flips on `body.<body_class>`
+  # so the rendered yield inherits the outlet's public-site CSS rules
+  # (body.ra .X). Admin chrome stays admin-styled either way.
+  newsroom_outlet = @newsroom&.outlet || Current.outlet
+  outlet_body_class = @outlet_themed ? newsroom_outlet&.body_class : nil
+%>
 <!DOCTYPE html>
 <html>
   <head>
-    <title>Newsroom - <%= @newsroom&.name || "Garry's List" %></title>
+    <title>Newsroom — <%= @newsroom&.name || newsroom_outlet&.site_name || "Garry's List" %></title>
     <%= render "layouts/newsroom_head" %>
   </head>
 
-  <body class="min-h-screen" style="background: var(--admin-content-bg, #f5f3f0);" data-controller="sidebar">
+  <body class="min-h-screen <%= outlet_body_class %>" data-controller="sidebar">
     <%= render "shared/flash" %>
 
     <div class="md:grid md:grid-cols-[220px_1fr]">

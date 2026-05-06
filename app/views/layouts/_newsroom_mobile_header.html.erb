@@ -1,11 +1,7 @@
 <%# Mobile header bar shown above content on < md. %>
 
 <div class="md:hidden flex items-center justify-between p-3" style="background: var(--admin-sidebar-bg, #2F2C27);">
-  <% if @newsroom&.theme&.logo_dark.present? %>
-    <%= image_tag @newsroom.theme.logo_dark, alt: @newsroom.name, class: "h-6 w-auto" %>
-  <% else %>
-    <span class="text-white font-semibold"><%= @newsroom&.name || "Newsroom" %></span>
-  <% end %>
+  <%= render "shared/outlet_brand_mark", newsroom: @newsroom, variant: :sidebar %>
   <button type="button" data-action="click->sidebar#toggle" class="p-1 text-fog-dark hover:text-white" aria-label="Open menu">
     <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
   </button>

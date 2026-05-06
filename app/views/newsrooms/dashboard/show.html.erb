@@ -1,10 +1,14 @@
 <div class="p-4 md:p-6">
-  <div class="flex items-center justify-between mb-6">
-    <div>
-      <h1 class="text-2xl font-semibold" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
-        <%= @newsroom.name %>
-      </h1>
-      <p class="text-sm mt-1" style="color: var(--hills);">Dashboard</p>
+  <div class="flex items-center justify-between mb-6 newsroom-toolbar">
+    <div class="flex items-center gap-5">
+      <%# h1 carries the newsroom name for accessibility and tests; the brand
+          mark renders the same identity visibly. sr-only on the h1 keeps the
+          composite mark as the visual anchor without duplicating the name. %>
+      <h1 class="sr-only"><%= @newsroom.name %></h1>
+      <%= render "shared/outlet_brand_mark", newsroom: @newsroom, variant: :light %>
+      <div>
+        <p class="text-sm" style="color: var(--hills);">Dashboard</p>
+      </div>
     </div>
     <%= link_to new_newsrooms_post_path(@newsroom), class: "px-4 py-2 text-sm font-medium rounded text-white transition-opacity hover:opacity-90", style: "background: var(--bridge);" do %>
       New Post

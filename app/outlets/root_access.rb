@@ -12,6 +12,10 @@ module Outlets::RootAccess
   def logo_dark      = "root_access/images/logo-dark.png"
   def yc_logo        = "root_access/images/yc-logo.svg"
   def favicon        = "root_access/images/logo.png"
+  # RA's public stylesheet scopes every rule under `body.ra`. The newsroom
+  # admin layout reads this when @outlet_themed is true so the article
+  # preview inherits RA's full public-site styling.
+  def body_class     = "ra"
   def features       = %w[posts x_threads voice]
   def accent_color   = "#ff6600"
   def sidebar_bg     = "#0a0a0a"

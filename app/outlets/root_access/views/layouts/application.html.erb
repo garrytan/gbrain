@@ -52,7 +52,9 @@
         </nav>
         <div class="ra-auth">
           <% if authenticated? && current_user&.admin? %>
-            <%= link_to "Admin", admin_root_path %>
+            <%# RA-specific: admin link goes to RA's newsroom dashboard, not
+                /admin. GL still routes admins to /admin for now. %>
+            <%= link_to "Admin", newsrooms_root_path(outlet.newsroom) %>
           <% end %>
           <%= link_to "Apply", "https://www.ycombinator.com/apply", class: "ra-cta" %>
         </div>

@@ -93,6 +93,27 @@ body.ra {
   /* Halftone dot screen — pre-rasterized SVG tile (skips per-scroll repaint). */
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8' viewBox='0 0 8 8'><circle cx='1' cy='1' r='0.7' fill='%23000' fill-opacity='0.05'/><circle cx='5' cy='4' r='0.5' fill='%23000' fill-opacity='0.04'/></svg>");
   background-size: 8px 8px;
+
+  /* Remap GL's Tailwind v4 color tokens to RA's semantic tokens. The
+     post body partial (`posts/_show_body.html.erb`) and other shared
+     templates use Tailwind utilities like `.bg-fog`, `.border-bridge`,
+     `.text-earth-dark`, which compile to `var(--color-fog)` etc. With
+     these aliases in place, every Tailwind utility on an RA page
+     (public site OR newsroom preview when `body.ra` is set by the
+     themed layout) automatically wears RA's palette — orange accent,
+     cream paper, ink text — and inherits dark-mode adaptations from
+     RA's `prefers-color-scheme: dark` block above. No per-utility
+     overrides needed. */
+  --color-bridge: var(--accent-strong);
+  --color-bridge-dark: var(--accent-strong);
+  --color-fog: var(--bg);
+  --color-fog-dark: color-mix(in srgb, var(--text) 25%, transparent);
+  --color-water: var(--text-muted);
+  --color-water-light: var(--text-muted);
+  --color-earth-dark: var(--text);
+  --color-earth: var(--text);
+  --color-earth-light: var(--text-muted);
+  --color-hills: var(--text-muted);
 }
 
 @media (prefers-color-scheme: dark) {

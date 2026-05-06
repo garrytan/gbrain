@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.4.0] - 2026-05-06
+
+### Added
+- **Outlet-themed post preview in the newsroom.** `/newsrooms/<outlet>/posts/<slug>/preview` now renders the article exactly as readers will see it on the public site — RA cream paper background, orange accents, Source Sans 3 prose, Fraunces headings — instead of the default GL admin palette. The newsroom sidebar, sticky topbar, and writer chat stay admin-styled so chrome stays readable; only the article column inherits the outlet's brand.
+- **Outlet brand mark in newsroom chrome.** Sidebar, mobile header, and dashboard hero now render each outlet's composite brand mark instead of a generic logo image. Root Access shows the orange Y tile + pixel "ROOT ACCESS" wordmark (matching its `.ra-brand` public component); other outlets fall back to `theme.logo_dark` or the newsroom name. New shared partial: `app/views/shared/_outlet_brand_mark.html.erb`.
+- **`Outlets::Hosted#body_class`.** Outlets declare the CSS body class their public stylesheet scopes to (RA returns `"ra"`, GL returns `nil` because GL has no public-side body scope). Used by themed admin layouts to opt into outlet styling.
+
+### Changed
+- **Newsroom admin "Admin" link on Root Access goes to the RA newsroom** (`/newsrooms/root-access`) instead of `/admin`. GL still routes admins to `/admin` for now — the switch will happen when GL gets its own newsroom-style admin.
+- **Newsroom layouts now load `tailwind` + `application` explicitly** (replacing a `:app` symbol that didn't resolve to a real asset). Outlet stylesheets are loaded alongside so themed pages inherit `body.ra` rules. Admin chrome typography is pinned to Source Sans 3 so RA's `body.ra { font-family: var(--mono) }` doesn't bleed into the sidebar/topbar.
+- **RA stylesheet remaps GL's Tailwind v4 color tokens (`--color-bridge`, `--color-fog`, `--color-earth-dark`, etc.) to RA's semantic tokens (`--accent-strong`, `--bg`, `--text`)** when `body.ra` is set. Every Tailwind utility on an RA page (public site OR newsroom preview) now wears RA's palette automatically — no per-utility `!important` overrides needed, and dark-mode adaptations come for free via RA's `prefers-color-scheme` block.
+
 ## [1.34.3.0] - 2026-05-05
 
 ### Added

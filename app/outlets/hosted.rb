@@ -53,6 +53,14 @@ module Outlets::Hosted
   def feature?(f) = features.include?(f.to_s)
   def view_path   = nil
 
+  # CSS body class the outlet's stylesheet targets. RA scopes its public
+  # rules to `body.ra` (`.ra-brand`, `.ra-site-header`, plus Tailwind class
+  # remaps under `body.ra`), so its outlet body class is "ra". GL has no
+  # public-side body scope (rules apply globally) so it returns nil.
+  # Used by the newsroom admin layout when @outlet_themed is true to
+  # apply the outlet's full public-site CSS to the article preview.
+  def body_class  = nil
+
   # Bridge from Outlet (config module) to its Newsroom (AR row). The
   # Newsroom row carries the FK that every Post/Story/Channel filters by.
   #

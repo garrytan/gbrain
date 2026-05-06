@@ -1,0 +1,34 @@
+<%# Outlet brand mark for newsroom admin chrome (sidebar, mobile %>
+<%# header, dashboard hero). Renders the composite mark each outlet  %>
+<%# uses on its public site so admins see the same identity in the   %>
+<%# newsroom that readers see on the live site. Defaults to the      %>
+<%# dark logo image when an outlet doesn't ship a custom composite.  %>
+<%# Locals: newsroom (required), variant: :sidebar (default) | :light %>
+<% variant = local_assigns.fetch(:variant, :sidebar) %>
+<%
+  case newsroom&.outlet_module
+  when "RootAccess"
+%>
+  <%# Composite Root Access brand: orange Y tile + pixel-font "ROOT ACCESS"
+      text. Mirrors `.ra-brand` from the public site (yc_logo.svg + display
+      font). The square Y tile is the recognizable mark; the wordmark uses
+      Press Start 2P for the 8-bit identity. %>
+  <div class="flex items-center gap-2.5 select-none">
+    <%= image_tag "root_access/images/yc-logo.svg", alt: "", class: "shrink-0", style: "width: 36px; height: 36px;" %>
+    <span style="font-family: 'Press Start 2P', 'VT323', monospace; font-size: 13px; letter-spacing: 0.05em; color: <%= variant == :light ? '#14110d' : '#f0e8d6' %>; line-height: 1.1;">
+      ROOT&nbsp;ACCESS
+    </span>
+  </div>
+<%
+  else
+%>
+  <% if newsroom&.theme&.logo_dark.present? %>
+    <%= image_tag newsroom.theme.logo_dark, alt: newsroom.name, class: "w-full h-auto" %>
+  <% else %>
+    <div class="font-semibold text-lg" style="color: <%= variant == :light ? 'var(--earth-dark)' : '#fff' %>;">
+      <%= newsroom&.name || "Newsroom" %>
+    </div>
+  <% end %>
+<%
+  end
+%>

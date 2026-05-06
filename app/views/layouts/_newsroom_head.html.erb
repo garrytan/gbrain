@@ -1,16 +1,28 @@
 <%# Shared <head> content for newsroom layouts. Callers set <title> before
     rendering this partial via content_for(:page_title). %>
 
+<%
+  # Outlet drives favicon, optional outlet stylesheet, and the
+  # body.<body_class> theming hook used by themed pages (post preview).
+  newsroom_outlet = @newsroom&.outlet || Current.outlet
+  outlet_favicon = newsroom_outlet&.favicon ? image_url(newsroom_outlet.favicon) : "/icon.png"
+%>
+
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
 <%= csrf_meta_tags %>
 <%= csp_meta_tag %>
 <%= action_cable_meta_tag %>
 
-<link rel="icon" href="/icon.png" type="image/png">
+<link rel="icon" href="<%= outlet_favicon %>" type="image/png">
+<link rel="apple-touch-icon" href="<%= outlet_favicon %>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;1,9..144,400&family=Source+Sans+3:ital,wght@0,400;0,700;1,400&display=swap" rel="stylesheet">
-<%= stylesheet_link_tag :app, "data-turbo-track": "reload" %>
+<%= stylesheet_link_tag "tailwind", "application", "data-turbo-track": "reload" %>
+<%# Outlet stylesheet — loaded so any rule scoped to body.<body_class>
+    can fire on themed pages (e.g. post preview). Harmless on un-themed
+    admin pages because every selector is scoped under `body.ra` etc. %>
+<%= stylesheet_link_tag newsroom_outlet.stylesheet, "data-turbo-track": "reload" if newsroom_outlet&.stylesheet %>
 <%= javascript_importmap_tags %>
 
 <style>
@@ -44,6 +56,37 @@
   .newsroom-sidebar .nav-item:hover svg, .newsroom-sidebar .nav-item.active svg { opacity: 1; }
   .newsroom-sidebar .nav-separator { height: 1px; background: var(--admin-border, #4A4840); margin: 12px 16px; opacity: 0.5; }
 
+  /* Default page backgrounds. Set in CSS (not inline) so themed pages
+     can override via `body.ra { background: var(--bg) }` etc. without
+     fighting an inline-style override. */
+  body { background: var(--admin-content-bg, #f5f3f0); }
   .newsroom-main { background: var(--admin-content-bg, #f5f3f0); min-height: 100vh; }
+  .post-editor-sticky { background: var(--admin-content-bg, #f5f3f0); }
+
+  /* Themed pages (post preview): use the outlet's body background
+     for the article column and sticky topbar so the preview matches
+     the public site's paper color (RA cream, etc.). The sticky bar
+     stays opaque so headings/tabs aren't overrun by article content
+     scrolling underneath. The sidebar stays admin-dark either way.
+     Generalize to other outlets by adding their body class. */
+  body.ra .newsroom-main,
+  body.ra .post-editor-sticky {
+    background: var(--bg);
+  }
+
+  /* Admin chrome font fallback — when @outlet_themed is true, body
+     picks up an outlet body class (e.g. body.ra) which on Root Access
+     sets `font-family: var(--mono)` for the entire body. Pin admin
+     chrome (sidebar, top action bar, dashboard cards) back to Source
+     Sans 3 so admin UI stays readable. The themed yield content (post
+     preview, etc.) opts into outlet typography on its own. */
+  .newsroom-sidebar,
+  .newsroom-main,
+  .newsroom-toolbar,
+  .newsroom-actions,
+  .post-editor-topbar,
+  .post-editor-sticky {
+    font-family: 'Source Sans 3', -apple-system, BlinkMacSystemFont, sans-serif;
+  }
 </style>
 <%= yield :head %>

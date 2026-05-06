@@ -12,14 +12,23 @@
     On < md the chat rail stacks below main content. %>
 
 <% turbo_refreshes_with method: :morph, scroll: :preserve %>
+<%
+  # `outlet_themed` (set by Newsrooms::Posts::PreviewsController and any
+  # other tab that wants outlet-styled content) flips on body.<body_class>
+  # so the yielded post body inherits the outlet's public-site CSS rules.
+  # Admin chrome (sidebar, top bar, tabs) stays admin-styled via
+  # explicit Source Sans 3 fallbacks in _newsroom_head.html.erb.
+  newsroom_outlet = @newsroom&.outlet || Current.outlet
+  outlet_body_class = @outlet_themed ? newsroom_outlet&.body_class : nil
+%>
 <!DOCTYPE html>
 <html>
   <head>
-    <title><%= @post&.title.presence || "Post" %> — <%= @newsroom&.name || "Newsroom" %></title>
+    <title><%= @post&.title.presence || "Post" %> — <%= @newsroom&.name || newsroom_outlet&.site_name || "Newsroom" %></title>
     <%= render "layouts/newsroom_head" %>
   </head>
 
-  <body class="min-h-screen" style="background: var(--admin-content-bg, #f5f3f0);" data-controller="sidebar">
+  <body class="min-h-screen <%= outlet_body_class %>" data-controller="sidebar">
     <%= render "shared/flash" %>
 
     <%= turbo_stream_from [@post, :editor] if @post %>
@@ -29,7 +38,7 @@
       <%= render "layouts/newsroom_sidebar" %>
 
       <main class="newsroom-main min-w-0">
-        <div class="post-editor-sticky sticky top-0 z-20" style="background: var(--admin-content-bg, #f5f3f0);">
+        <div class="post-editor-sticky sticky top-0 z-20">
           <div class="post-editor-topbar flex flex-wrap items-start gap-4 px-4 md:px-8 pt-6 pb-4">
             <div class="min-w-0 flex-1">
               <h1 class="text-xl md:text-2xl font-semibold truncate leading-tight" style="font-family: 'Fraunces', Georgia, serif; color: var(--earth-dark);">
