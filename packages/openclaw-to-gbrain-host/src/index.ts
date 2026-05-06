@@ -34,8 +34,14 @@
 
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { startLink } from "./link.js";
+import { startNotesServer } from "./notes.js";
 
 const TAG = "[openclaw-to-gbrain-host]";
+
+// Where Claw writes markdown notes. Override via env (NOTES_ROOT)
+// for unusual on-disk layouts; the runtime image's brain-ops
+// contract writes to /data/brain/ by default.
+const DEFAULT_NOTES_ROOT = "/data/brain";
 
 export default definePluginEntry({
   id: "openclaw-to-gbrain-host",
@@ -83,9 +89,25 @@ export default definePluginEntry({
       authToken,
     });
 
-    // We intentionally do not retain the Link handle. The plugin's
-    // lifetime is the gateway process's lifetime; gateway exit takes
-    // the link with it. If we ever need clean teardown for hot-reload
-    // we can wire it through `api.runtime`'s lifecycle hooks.
+    // In-container HTTP server that serves the brain's markdown
+    // notes to the Host. The Host mints a per-request HS256 JWT
+    // with the same `authToken` and we verify it here. See
+    // src/notes.ts for the full route + auth design, and
+    // gbrain/docs/plans/openclaw-workspace-surfaces.md for why
+    // HTTP+JWT (not WS-RPC, not NFS).
+    const notesRoot = process.env.NOTES_ROOT ?? DEFAULT_NOTES_ROOT;
+
+    startNotesServer({
+      authToken,
+      brainId,
+      notesRoot,
+      logger: log,
+    });
+
+    // We intentionally do not retain the Link or NotesServer handles.
+    // The plugin's lifetime is the gateway process's lifetime;
+    // gateway exit takes both with it. If we ever need clean teardown
+    // for hot-reload we can wire it through `api.runtime`'s lifecycle
+    // hooks.
   },
 });

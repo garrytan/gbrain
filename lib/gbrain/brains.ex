@@ -1130,6 +1130,25 @@ defmodule GBrain.Brains do
   end
 
   @doc """
+  Endpoint (`%{host:, port:}`) for the brain's in-container notes
+  HTTP server. Computed by the same MachineAdapter that provisioned
+  the machine, so each adapter encapsulates its own port-mapping
+  convention (Docker host-port-map, Fly direct 6PN port).
+
+  Returns `{:error, :no_machine}` if the brain isn't provisioned.
+  """
+  @spec notes_endpoint(Brain.t()) ::
+          {:ok, %{host: String.t(), port: integer()}} | {:error, term()}
+  def notes_endpoint(%Brain{} = brain) do
+    with {:ok, %Machine{}} <- endpoint(brain) do
+      adapter = MachineAdapter.adapter()
+      name = adapter_name(brain)
+      tenant_opts = adapter.per_call_opts(brain.id)
+      adapter.notes_endpoint_for(name, tenant_opts)
+    end
+  end
+
+  @doc """
   The auth token a brain uses to talk to its agent's gateway. Returns
   `{:error, :no_credentials}` if the brain has no agent credentials
   yet (provision in flight).

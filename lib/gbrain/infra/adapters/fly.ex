@@ -366,6 +366,16 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @impl true
+  def notes_endpoint_for(_name, opts \\ []) do
+    # Same flycast host, but port 18790 — the in-container port the
+    # openclaw-to-gbrain-host plugin's notes HTTP server binds on.
+    # No host port mapping in Fly: container ports are reachable
+    # directly over the 6PN.
+    app = require_app!(opts)
+    {:ok, %{host: "#{app}.flycast", port: 18_790}}
+  end
+
+  @impl true
   def inspect_machine(machine_id, opts \\ []) do
     app = require_app!(opts)
 

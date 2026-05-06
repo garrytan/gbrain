@@ -16,10 +16,12 @@
     }
   },
   "dependencies": {
+    "jsonwebtoken": "^9.0.2",
     "phoenix": "^1.7.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@types/jsonwebtoken": "^9.0.7",
     "@types/phoenix": "^1.6.6",
     "@types/ws": "^8.5.13",
     "@types/bun": "latest",

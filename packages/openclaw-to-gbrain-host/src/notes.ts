@@ -1,0 +1,346 @@
+/**
+ * In-container HTTP server that serves the brain's markdown notes
+ * to the GBrain Host.
+ *
+ * The Host's `GBrain.OpenClaw.Notes` is the only client. It mints
+ * a per-request JWT signed with the same shared secret OpenClaw
+ * already uses for the operator-role WS, attaches it as
+ * `Authorization: Bearer <jwt>`, and we verify it here.
+ *
+ * Design rationale (full doc: `docs/plans/openclaw-workspace-surfaces.md`
+ * in the gbrain repo): notes are file content; HTTP is the canonical
+ * transport for "fetch bytes by URL." Range, ETag, content-type,
+ * streaming for large files all become free. We bind on port
+ * `NOTES_PORT` (default 18790) on every interface — Fly's 6PN
+ * isolates traffic between brains via Firecracker microVM
+ * boundaries, and the JWT is the per-request auth.
+ *
+ * Two routes:
+ *   GET /notes              → JSON {notes: [{path, bytes, mtime}, …]}
+ *   GET /notes/<path>       → file bytes with Content-Type
+ *
+ * Path traversal guard: paths must end in `.md`, must not contain
+ * `..`, must not start with `/`, and must match the kebab-only
+ * character class. Symlinks escaping the notes root are rejected
+ * via realpath comparison.
+ */
+
+import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
+import { promises as fs, type Stats } from "node:fs";
+import path from "node:path";
+import jwt from "jsonwebtoken";
+
+const TAG = "[openclaw-to-gbrain-host:notes]";
+
+export interface NotesServerConfig {
+  /** Port to bind on. Defaults to 18790. */
+  port?: number;
+  /** Bind address. Defaults to all interfaces. */
+  host?: string;
+  /** The shared HMAC secret (same as `GATEWAY_AUTH_TOKEN`). */
+  authToken: string;
+  /** Brain id this runtime serves. Used for JWT audience check. */
+  brainId: number;
+  /** Filesystem root where the agent writes markdown notes. */
+  notesRoot: string;
+  /** Logger override (test hook). */
+  logger?: Pick<Console, "log" | "warn" | "error">;
+  /** Max files to return from the index. Defaults to 500. */
+  listLimit?: number;
+}
+
+export interface NotesServer {
+  /** Stop the HTTP server. Idempotent. */
+  stop(): Promise<void>;
+  /** Underlying server (test hook for asserting `.address()`). */
+  server: Server;
+}
+
+const DEFAULT_PORT = 18_790;
+const DEFAULT_LIST_LIMIT = 500;
+const SAFE_PATH = /^[A-Za-z0-9_./\-]+$/;
+const ISSUER = "gbrain-mothership";
+const ALLOWED_ALGORITHMS: jwt.Algorithm[] = ["HS256"];
+
+export function startNotesServer(cfg: NotesServerConfig): NotesServer {
+  const log = cfg.logger ?? console;
+  const port = cfg.port ?? DEFAULT_PORT;
+  const host = cfg.host ?? "::";
+  const expectedAud = `brain:${cfg.brainId}`;
+  const listLimit = cfg.listLimit ?? DEFAULT_LIST_LIMIT;
+
+  const server = createServer(async (req, res) => {
+    try {
+      await handleRequest(req, res, {
+        authToken: cfg.authToken,
+        expectedAud,
+        notesRoot: cfg.notesRoot,
+        listLimit,
+        log,
+      });
+    } catch (err) {
+      log.error(`${TAG} unhandled error`, err);
+      if (!res.headersSent) {
+        respondJson(res, 500, { error: "internal" });
+      }
+    }
+  });
+
+  server.listen(port, host, () => {
+    const addr = server.address();
+    log.log(`${TAG} listening on`, addr);
+  });
+
+  server.on("error", (err) => {
+    log.error(`${TAG} server error`, err);
+  });
+
+  return {
+    server,
+    async stop() {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    },
+  };
+}
+
+interface HandlerCtx {
+  authToken: string;
+  expectedAud: string;
+  notesRoot: string;
+  listLimit: number;
+  log: Pick<Console, "log" | "warn" | "error">;
+}
+
+async function handleRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: HandlerCtx,
+): Promise<void> {
+  if (req.method !== "GET") {
+    return respondJson(res, 405, { error: "method_not_allowed" });
+  }
+
+  const url = req.url ?? "/";
+  // Strip query string for path matching + JWT req-binding. The JWT's
+  // `req` claim is "GET /notes" or "GET /notes/<path>" — the query
+  // string is not part of the bound request.
+  const [pathOnly, queryString] = url.split("?", 2);
+
+  // Verify auth before doing anything else.
+  const authResult = verifyAuth(req, ctx, "GET", pathOnly);
+  if (!authResult.ok) {
+    return respondJson(res, authResult.status, { error: authResult.reason });
+  }
+
+  if (pathOnly === "/notes" || pathOnly === "/notes/") {
+    const params = new URLSearchParams(queryString ?? "");
+    const limitParam = params.get("limit");
+    const limit = clampLimit(limitParam, ctx.listLimit);
+    return await respondList(res, ctx, limit);
+  }
+
+  if (pathOnly.startsWith("/notes/")) {
+    const relative = pathOnly.slice("/notes/".length);
+    return await respondShow(res, ctx, relative);
+  }
+
+  respondJson(res, 404, { error: "not_found" });
+}
+
+interface AuthOk {
+  ok: true;
+}
+
+interface AuthFail {
+  ok: false;
+  status: 401 | 403;
+  reason: string;
+}
+
+function verifyAuth(
+  req: IncomingMessage,
+  ctx: HandlerCtx,
+  method: string,
+  pathOnly: string,
+): AuthOk | AuthFail {
+  const header = req.headers.authorization;
+  if (!header || !header.toLowerCase().startsWith("bearer ")) {
+    return { ok: false, status: 401, reason: "missing_bearer" };
+  }
+
+  const token = header.slice("Bearer ".length).trim();
+  if (!token) {
+    return { ok: false, status: 401, reason: "empty_bearer" };
+  }
+
+  let payload: jwt.JwtPayload;
+  try {
+    const verified = jwt.verify(token, ctx.authToken, {
+      algorithms: ALLOWED_ALGORITHMS,
+      issuer: ISSUER,
+      audience: ctx.expectedAud,
+    });
+    if (typeof verified === "string") {
+      return { ok: false, status: 401, reason: "malformed_payload" };
+    }
+    payload = verified;
+  } catch (err) {
+    const reason =
+      err instanceof jwt.TokenExpiredError
+        ? "expired"
+        : err instanceof jwt.JsonWebTokenError
+        ? "invalid_token"
+        : "verify_failed";
+    return { ok: false, status: 401, reason };
+  }
+
+  // Request-binding: the `req` claim is "<METHOD> <PATH>". Mismatch
+  // means a token was minted for a different request and is being
+  // replayed here. Reject.
+  const expectedReq = `${method} ${pathOnly}`;
+  if (payload.req !== expectedReq) {
+    return { ok: false, status: 403, reason: "request_mismatch" };
+  }
+
+  return { ok: true };
+}
+
+async function respondList(
+  res: ServerResponse,
+  ctx: HandlerCtx,
+  limit: number,
+): Promise<void> {
+  const root = ctx.notesRoot;
+
+  // If the notes root doesn't exist (brain hasn't written anything yet),
+  // return an empty list rather than 500. Distinguishes "no notes" from
+  // "actual error reading the filesystem."
+  let rootStat: Stats;
+  try {
+    rootStat = await fs.stat(root);
+  } catch (err) {
+    if (isErrnoException(err) && err.code === "ENOENT") {
+      return respondJson(res, 200, { notes: [] });
+    }
+    throw err;
+  }
+
+  if (!rootStat.isDirectory()) {
+    return respondJson(res, 200, { notes: [] });
+  }
+
+  const files = await collectMarkdownFiles(root, root, []);
+  files.sort((a, b) => b.mtime - a.mtime);
+  respondJson(res, 200, { notes: files.slice(0, limit) });
+}
+
+interface NoteEntry {
+  path: string;
+  bytes: number;
+  mtime: number;
+}
+
+async function collectMarkdownFiles(
+  root: string,
+  dir: string,
+  acc: NoteEntry[],
+): Promise<NoteEntry[]> {
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const abs = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      await collectMarkdownFiles(root, abs, acc);
+    } else if (entry.isFile() && entry.name.endsWith(".md")) {
+      try {
+        const stat = await fs.stat(abs);
+        const relative = path.relative(root, abs);
+        acc.push({
+          path: relative,
+          bytes: stat.size,
+          mtime: stat.mtimeMs,
+        });
+      } catch {
+        // file disappeared mid-walk; skip.
+      }
+    }
+  }
+  return acc;
+}
+
+async function respondShow(
+  res: ServerResponse,
+  ctx: HandlerCtx,
+  relative: string,
+): Promise<void> {
+  if (!isSafePath(relative)) {
+    return respondJson(res, 403, { error: "unsafe_path" });
+  }
+
+  const root = ctx.notesRoot;
+  const target = path.join(root, relative);
+
+  // Realpath check defends against symlinks pointing outside the
+  // notes root. If realpath fails (file doesn't exist), 404.
+  let realTarget: string;
+  let realRoot: string;
+  try {
+    realTarget = await fs.realpath(target);
+    realRoot = await fs.realpath(root);
+  } catch (err) {
+    if (isErrnoException(err) && err.code === "ENOENT") {
+      return respondJson(res, 404, { error: "not_found" });
+    }
+    throw err;
+  }
+
+  // Ensure the resolved file actually lives under the resolved root.
+  // Guards against a symlink in the tree pointing to /etc/passwd or wherever.
+  const rootWithSep = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
+  if (!realTarget.startsWith(rootWithSep)) {
+    return respondJson(res, 403, { error: "outside_root" });
+  }
+
+  let buf: Buffer;
+  try {
+    buf = await fs.readFile(realTarget);
+  } catch (err) {
+    if (isErrnoException(err) && err.code === "ENOENT") {
+      return respondJson(res, 404, { error: "not_found" });
+    }
+    throw err;
+  }
+
+  res.statusCode = 200;
+  res.setHeader("content-type", "text/markdown; charset=utf-8");
+  res.setHeader("content-length", String(buf.byteLength));
+  res.end(buf);
+}
+
+function isSafePath(p: string): boolean {
+  if (!p.endsWith(".md")) return false;
+  if (p.startsWith("/")) return false;
+  if (p.includes("..")) return false;
+  if (!SAFE_PATH.test(p)) return false;
+  return true;
+}
+
+function clampLimit(raw: string | null, defaultLimit: number): number {
+  if (!raw) return defaultLimit;
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isFinite(n) || n <= 0) return defaultLimit;
+  return Math.min(n, defaultLimit);
+}
+
+function respondJson(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.statusCode = status;
+  res.setHeader("content-type", "application/json; charset=utf-8");
+  res.setHeader("content-length", String(Buffer.byteLength(payload)));
+  res.end(payload);
+}
+
+function isErrnoException(err: unknown): err is NodeJS.ErrnoException {
+  return typeof err === "object" && err !== null && "code" in err;
+}

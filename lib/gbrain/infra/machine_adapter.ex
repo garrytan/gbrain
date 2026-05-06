@@ -119,6 +119,24 @@ defmodule GBrain.Infra.MachineAdapter do
               {:ok, endpoint()} | {:error, term()}
 
   @doc """
+  Endpoint for the brain's notes HTTP server (`packages/openclaw-to-gbrain-host/src/notes.ts`).
+  Same shape as `endpoint_for/2` but pointed at the notes port the
+  adapter publishes for this machine.
+
+  Each adapter encapsulates its own port-mapping convention:
+    * Fly: same host (`<app>.flycast`), port `18_790` (the in-container
+      port the plugin's HTTP server binds on).
+    * Docker dev: same loopback host, but the published host port
+      differs from the gateway port (host-port-mapping convention).
+
+  Surfaced as a separate callback so the protocol layer
+  (`GBrain.OpenClaw.Notes`) doesn't have to know about adapter
+  internals.
+  """
+  @callback notes_endpoint_for(name :: name(), opts :: keyword()) ::
+              {:ok, endpoint()} | {:error, term()}
+
+  @doc """
   Read-only deep-state probe of a machine. Returns a normalized
   snapshot the classifier in `GBrain.Brains.compute_health/1`
   consumes.

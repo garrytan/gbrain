@@ -32,6 +32,15 @@ defmodule GBrain.Infra.Adapters.Docker do
   # See docs/plans/brain-control-channel.md → transport table.
   @gateway_port 18_789
 
+  # Inside-container port the openclaw-to-gbrain-host plugin's notes
+  # HTTP server listens on. Mapped to a separate host port (gateway
+  # port + `@notes_port_offset`) so the mothership can reach both
+  # endpoints over loopback. The +10_000 offset puts notes in the
+  # 28000-28999 range, well clear of the 18000-18999 gateway range
+  # — no collision possible regardless of brain count.
+  @notes_port 18_790
+  @notes_port_offset 10_000
+
   @type name :: String.t()
 
   # ---------------------------------------------------------------------
@@ -99,21 +108,23 @@ defmodule GBrain.Infra.Adapters.Docker do
       end
 
     host_port = host_port_for(name)
+    notes_host_port = notes_host_port_for(name)
     volume = volume_name(name)
     env = Keyword.get(opts, :env, [])
     labels = Keyword.get(opts, :labels, []) ++ [{"gbrain.kind", "machine"}]
 
-    # Map host_port → container's gateway port, bound to host loopback.
-    # This is the dev equivalent of Fly 6PN private addressing in prod:
-    # only the host (where the mothership runs) can reach the gateway;
-    # other tenant containers on this same docker host can't.
-    port_mapping = "127.0.0.1:#{host_port}:#{@gateway_port}"
+    # Map host ports → container's openclaw gateway + notes HTTP
+    # server. Both bound to host loopback so other tenants on the
+    # same docker host can't reach them — this is the dev equivalent
+    # of Fly's 6PN private addressing.
+    gateway_port_mapping = "127.0.0.1:#{host_port}:#{@gateway_port}"
+    notes_port_mapping = "127.0.0.1:#{notes_host_port}:#{@notes_port}"
 
     args =
       ["run", "-d", "--name", container, "--restart", "unless-stopped"] ++
         Enum.flat_map(env, fn {k, v} -> ["-e", "#{k}=#{v}"] end) ++
         label_flags(labels) ++
-        ["-v", "#{volume}:/data", "-p", port_mapping, image]
+        ["-v", "#{volume}:/data", "-p", gateway_port_mapping, "-p", notes_port_mapping, image]
 
     case cmd(args) do
       {:ok, _container_id} ->
@@ -179,6 +190,11 @@ defmodule GBrain.Infra.Adapters.Docker do
   @impl true
   def endpoint_for(name, _opts \\ []) do
     {:ok, %{host: "127.0.0.1", port: host_port_for(name)}}
+  end
+
+  @impl true
+  def notes_endpoint_for(name, _opts \\ []) do
+    {:ok, %{host: "127.0.0.1", port: notes_host_port_for(name)}}
   end
 
   @impl true
@@ -290,6 +306,9 @@ defmodule GBrain.Infra.Adapters.Docker do
     <<hash::32, _::binary>> = :crypto.hash(:sha256, name)
     @port_base + rem(hash, @port_span)
   end
+
+  @spec notes_host_port_for(name()) :: pos_integer()
+  def notes_host_port_for(name), do: host_port_for(name) + @notes_port_offset
 
   # ---------------------------------------------------------------------
   # Internals

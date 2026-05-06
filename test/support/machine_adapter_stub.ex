@@ -124,6 +124,12 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
+  def notes_endpoint_for(name, opts \\ []) do
+    record({:notes_endpoint_for, name, opts})
+    {:ok, %{host: "localhost", port: 28_042}}
+  end
+
+  @impl true
   def inspect_machine(id, opts \\ []) do
     record({:inspect_machine, id, opts})
 

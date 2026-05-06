@@ -21,10 +21,8 @@ defmodule GBrain.OpenClaw.Notes do
 
   alias GBrain.Brains
   alias GBrain.Brains.Brain
-  alias GBrain.Brains.Machine
   alias GBrain.OpenClaw.JWT
 
-  @notes_port 18_790
   @list_path "/notes"
   @list_default_limit 500
 
@@ -43,8 +41,9 @@ defmodule GBrain.OpenClaw.Notes do
   """
   @spec list(Brain.t()) :: {:ok, [map()]} | {:error, term()}
   def list(%Brain{} = brain) do
-    with {:ok, url} <- list_url(brain),
+    with {:ok, _machine} <- Brains.endpoint(brain),
          {:ok, jwt} <- JWT.mint(brain, "GET", @list_path),
+         {:ok, url} <- list_url(brain),
          {:ok, %{status: 200, body: body}} <-
            @http_client_module.get(url, jwt: jwt) do
       {:ok, parse_list(body)}
@@ -77,9 +76,10 @@ defmodule GBrain.OpenClaw.Notes do
   defp do_read(brain, path) do
     request_path = "/notes/" <> path
 
-    with {:ok, base} <- base_url(brain),
-         url = base <> request_path,
+    with {:ok, _machine} <- Brains.endpoint(brain),
          {:ok, jwt} <- JWT.mint(brain, "GET", request_path),
+         {:ok, base} <- base_url(brain),
+         url = base <> request_path,
          {:ok, %{status: 200, body: body}} <-
            @http_client_module.get(url, jwt: jwt) do
       {:ok, body}
@@ -105,34 +105,21 @@ defmodule GBrain.OpenClaw.Notes do
     end
   end
 
-  # Derive the brain's notes-server base URL from its WS endpoint_url.
-  # The runtime image binds the notes HTTP server on a fixed port
-  # (`@notes_port`) on every interface; we just swap the openclaw
-  # gateway port for the notes port and the scheme from ws→http.
+  # The brain's notes-server base URL. The MachineAdapter computes
+  # the host:port (each adapter knows its own port-mapping
+  # convention — Docker host-port-map, Fly direct 6PN port). We just
+  # decide http vs https from the gateway endpoint's scheme.
   defp base_url(%Brain{} = brain) do
-    with {:ok, %Machine{endpoint_url: endpoint}} when is_binary(endpoint) <-
-           Brains.endpoint(brain) do
-      build_base_url(endpoint)
+    with {:ok, %{host: host, port: port}} <- Brains.notes_endpoint(brain) do
+      scheme = scheme_for(brain)
+      {:ok, "#{scheme}://#{host}:#{port}"}
     end
   end
 
-  defp build_base_url(endpoint) do
-    case URI.parse(endpoint) do
-      %URI{scheme: scheme, host: host} = uri when scheme in ["ws", "wss"] and is_binary(host) ->
-        new_scheme = if scheme == "wss", do: "https", else: "http"
-
-        new_uri = %URI{
-          uri
-          | scheme: new_scheme,
-            port: @notes_port,
-            path: nil,
-            query: nil
-        }
-
-        {:ok, URI.to_string(new_uri)}
-
-      _ ->
-        {:error, {:bad_endpoint_url, endpoint}}
+  defp scheme_for(%Brain{} = brain) do
+    case Brains.endpoint(brain) do
+      {:ok, %{endpoint_url: "wss://" <> _}} -> "https"
+      _ -> "http"
     end
   end
 
