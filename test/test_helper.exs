@@ -3,3 +3,8 @@
 # Run them explicitly with `mix test --include integration`.
 ExUnit.start(exclude: [:integration])
 Ecto.Adapters.SQL.Sandbox.mode(GBrain.Repo, :manual)
+
+# NimbleOwnership server backing GBrain.OpenClaw.Notes.StubClient.
+# Started here (not in a fixture) so concurrent tests share one
+# registry without racing on its boot.
+{:ok, _} = GBrain.OpenClaw.Notes.StubClient.start_link()

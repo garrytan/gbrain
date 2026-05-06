@@ -145,6 +145,12 @@ defmodule GBrain.MixProject do
       # mature Phoenix-ecosystem default; pinning HS256 keeps us
       # clear of the well-known JWT algorithm-confusion footguns.
       {:joken, "~> 2.6"},
+      # Owner-tracked test fakes (StubClient ↔ LiveView spawn). Mox
+      # uses the same primitive — designs the cross-process state
+      # race out of the suite by routing reads through $callers
+      # instead of a global ETS table. Already a transitive dep via
+      # Sentry; declared here so test/support can reach for it.
+      {:nimble_ownership, "~> 1.0"},
       # WebSocket client for the openclaw gateway operator-role
       # protocol (v3). Lives in packages/openclaw_gateway as a path
       # dependency — Hex-publishable, not gbrain-specific. See

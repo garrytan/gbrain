@@ -1,9 +1,5 @@
 defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
-  # Not async — shares the StubClient ETS table with the schedule/cron
-  # suites via the same test config. Concurrent runs occasionally see
-  # stale or missing reads from the table; root cause not yet pinned.
-  # Serializing keeps the suite reliable while we investigate.
-  use GBrainWeb.ConnCase, async: false
+  use GBrainWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers

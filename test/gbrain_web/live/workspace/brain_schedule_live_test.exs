@@ -1,6 +1,5 @@
 defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
-  # Not async — see brain_notes_live_test.exs for the same caveat.
-  use GBrainWeb.ConnCase, async: false
+  use GBrainWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
@@ -38,19 +37,8 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
   end
 
   defp put_cron_response(brain_id, body) do
-    table = GBrain.OpenClaw.Notes.StubClient
-
-    if :ets.whereis(table) == :undefined do
-      :ets.new(table, [:public, :named_table, :set, read_concurrency: true])
-    end
-
-    :ets.insert(table, {{:cron, brain_id}, body})
-    :ok
+    StubClient.put_cron(brain_id, body)
   end
-
-  # No StubClient.reset() in setup — concurrent tests across modules
-  # would race on the shared ETS table. Each test uses a unique
-  # brain.id (factory sequence) so keys never collide.
 
   describe "auth + access" do
     test "anonymous visit redirects home", %{conn: conn} do

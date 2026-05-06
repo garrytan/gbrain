@@ -1,6 +1,5 @@
 defmodule GBrain.OpenClaw.CronTest do
-  # Not async — shares the StubClient ETS table.
-  use GBrain.DataCase, async: false
+  use GBrain.DataCase, async: true
 
   import GBrain.TestHelpers
 
@@ -38,21 +37,8 @@ defmodule GBrain.OpenClaw.CronTest do
   end
 
   defp put_cron_response(brain_id, body) do
-    # Reach into the StubClient's ETS table so the per-route key
-    # shape stays an implementation detail of the stub.
-    table = GBrain.OpenClaw.Notes.StubClient
-
-    if :ets.whereis(table) == :undefined do
-      :ets.new(table, [:public, :named_table, :set, read_concurrency: true])
-    end
-
-    :ets.insert(table, {{:cron, brain_id}, body})
-    :ok
+    StubClient.put_cron(brain_id, body)
   end
-
-  # No StubClient.reset() — async tests across modules would race
-  # on the shared ETS table. Each test uses a unique brain.id, so
-  # keys never collide.
 
   describe "list/1 — preconditions" do
     test "errors when the brain has no machine" do

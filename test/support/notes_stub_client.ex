@@ -1,47 +1,47 @@
 defmodule GBrain.OpenClaw.Notes.StubClient do
   @moduledoc """
-  Cross-process stub for `GBrain.OpenClaw.Notes`'s HTTP client.
-  Tests stage canned responses keyed by brain id; the stub serves
-  them from any process (the LiveView mount runs in its own pid,
-  so we can't use the test's process dictionary).
+  Test fake for `GBrain.OpenClaw.Notes`'s HTTP client. Designed so the
+  cross-process state-sharing race CANNOT happen, regardless of how many
+  async tests run concurrently.
 
-  ETS-backed, async-safe — each test uses its own brain id (the
-  `brain_fixture` factory generates unique sequential ids), so two
-  tests can't step on each other.
+  The shape:
+
+  * Each test owns a state map keyed under `{__MODULE__, owner_pid}` in
+    `NimbleOwnership` (the same primitive Mox is built on).
+  * Tests stage canned responses with `put_list/2`, `put_read/3`,
+    `put_status/3`. Those calls find or claim ownership for the calling
+    process.
+  * The `get/2` HTTP-client function — called from the LiveView mount
+    (a different process) — walks the `$callers` chain plus the calling
+    pid through `NimbleOwnership.fetch_owner/3` until it finds the test
+    that owns the brain's state.
+  * Ownership is per-test, so two tests staging different responses for
+    the same brain id (impossible in practice, but we don't rely on
+    luck) read each their own value.
+
+  No global ETS table, no `ensure_table` race, no `reset/0` that
+  another test can wipe out from under you. The owner reference is
+  released when the test process exits.
+
+  Usage:
 
       StubClient.put_list(brain.id, ["welcome.md", "people/garry.md"])
-      StubClient.put_read(brain.id, "welcome.md", "# Hello\\n\\nbody")
-
-  The stub recovers `brain_id` from the URL port — the test
-  `MachineAdapter` stub encodes brain id as `28000 + brain_id` for
-  the notes endpoint exactly so this stub can decode it.
+      StubClient.put_read(brain.id, "welcome.md", "# Hello")
+      StubClient.put_status(brain.id, :cron, 503)
+      # No setup needed — first put_* call claims ownership.
   """
 
-  @table __MODULE__
+  @ownership __MODULE__.Ownership
   @port_offset 28_000
 
-  defp ensure_table do
-    case :ets.whereis(@table) do
-      :undefined ->
-        try do
-          :ets.new(@table, [:public, :named_table, :set, read_concurrency: true])
-        rescue
-          ArgumentError -> @table
-        end
-
-      _ref ->
-        @table
-    end
-  end
+  # ── Test API ──────────────────────────────────────────────────────
 
   @doc """
-  Stage the response for `GET /notes` against this brain. `entries`
-  is a list of paths or `{path, body, mtime_ms}` tuples.
+  Stage the response body for `GET /notes` against `brain_id`.
+  Entries are paths or `{path, body, mtime_ms}` tuples.
   """
   @spec put_list(integer(), [String.t() | {String.t(), String.t(), integer()}]) :: :ok
   def put_list(brain_id, entries) when is_integer(brain_id) and is_list(entries) do
-    ensure_table()
-
     notes =
       Enum.map(entries, fn
         {path, body, mtime_ms} ->
@@ -51,40 +51,33 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
           %{"path" => path, "bytes" => 100, "mtime" => 1_700_000_000_000}
       end)
 
-    :ets.insert(@table, {{:list, brain_id}, %{"notes" => notes}})
-    :ok
+    update_state(fn state ->
+      put_in(state, [:lists, brain_id], %{"notes" => notes})
+    end)
   end
 
-  @doc "Stage the body for `GET /notes/<path>` against this brain."
+  @doc "Stage the body for `GET /notes/<path>` against `brain_id`."
   @spec put_read(integer(), String.t(), String.t()) :: :ok
   def put_read(brain_id, path, body)
       when is_integer(brain_id) and is_binary(path) and is_binary(body) do
-    ensure_table()
-    :ets.insert(@table, {{:read, brain_id, path}, body})
-    :ok
-  end
-
-  @doc "Wipe all canned state — call from `setup` so tests don't bleed."
-  @spec reset() :: :ok
-  def reset do
-    case :ets.whereis(@table) do
-      :undefined -> :ok
-      _ -> :ets.delete_all_objects(@table)
-    end
-
-    :ok
+    update_state(fn state ->
+      reads = get_in(state, [:reads, brain_id]) || %{}
+      put_in(state, [:reads, brain_id], Map.put(reads, path, body))
+    end)
   end
 
   @doc """
-  Override the HTTP status returned for one of the supported paths
-  (currently `:cron`). Used to drive error-mapping tests through
-  the same code path the success cases use.
+  Override the HTTP status returned for a route (currently `:cron`)
+  against `brain_id`. Drives error-mapping tests through the same code
+  path the success cases use.
   """
   @spec put_status(integer(), atom(), integer()) :: :ok
-  def put_status(brain_id, route, status) when is_integer(status) do
-    ensure_table()
-    :ets.insert(@table, {{route, :status, brain_id}, status})
-    :ok
+  def put_status(brain_id, route, status)
+      when is_integer(brain_id) and is_atom(route) and is_integer(status) do
+    update_state(fn state ->
+      statuses = get_in(state, [:statuses, brain_id]) || %{}
+      put_in(state, [:statuses, brain_id], Map.put(statuses, route, status))
+    end)
   end
 
   # ── HTTP client API ───────────────────────────────────────────────
@@ -93,19 +86,29 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
   def get(url, _opts) do
     %URI{path: path, port: port} = URI.parse(url)
     brain_id = (port || 0) - @port_offset
+    state = read_state()
 
     cond do
       path == "/notes" or path == "/notes/" ->
-        lookup(brain_id, {:list, brain_id}, %{"notes" => []})
+        body = get_in(state, [:lists, brain_id]) || %{"notes" => []}
+        {:ok, %{status: 200, body: body}}
 
       String.starts_with?(path || "", "/notes/") ->
         relative = String.slice(path, byte_size("/notes/")..-1//1)
-        lookup(brain_id, {:read, brain_id, relative}, %{"error" => "not_found"}, 404)
+
+        case get_in(state, [:reads, brain_id, relative]) do
+          nil -> {:ok, %{status: 404, body: %{"error" => "not_found"}}}
+          body -> {:ok, %{status: 200, body: body}}
+        end
 
       path == "/cron" or path == "/cron/" ->
-        case status_override(brain_id, :cron) do
-          nil -> lookup(brain_id, {:cron, brain_id}, %{"jobs" => []})
-          status -> {:ok, %{status: status, body: %{"error" => "stubbed"}}}
+        case get_in(state, [:statuses, brain_id, :cron]) do
+          nil ->
+            body = get_in(state, [:crons, brain_id]) || %{"jobs" => []}
+            {:ok, %{status: 200, body: body}}
+
+          status ->
+            {:ok, %{status: status, body: %{"error" => "stubbed"}}}
         end
 
       true ->
@@ -113,29 +116,93 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
     end
   end
 
-  defp lookup(_brain_id, key, default, default_status \\ 200) do
-    case :ets.whereis(@table) do
-      :undefined ->
-        {:ok, %{status: default_status, body: default}}
+  @doc """
+  Stage the cron response body. Called from `cron_test.exs`. Identical
+  shape to `put_list/2` but for the `/cron` route.
+  """
+  @spec put_cron(integer(), map()) :: :ok
+  def put_cron(brain_id, body) when is_integer(brain_id) and is_map(body) do
+    update_state(fn state ->
+      put_in(state, [:crons, brain_id], body)
+    end)
+  end
 
-      _ ->
-        case :ets.lookup(@table, key) do
-          [{_, body}] -> {:ok, %{status: 200, body: body}}
-          [] -> {:ok, %{status: default_status, body: default}}
-        end
+  # ── NimbleOwnership glue ──────────────────────────────────────────
+
+  @doc false
+  # Started by `test_helper.exs` so the ownership server is available
+  # before any test runs.
+  def start_link(_opts \\ []) do
+    NimbleOwnership.start_link(name: @ownership)
+  end
+
+  @doc false
+  def child_spec(opts) do
+    %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}}
+  end
+
+  defp empty_state, do: %{lists: %{}, reads: %{}, crons: %{}, statuses: %{}}
+
+  # Find or claim ownership for the calling test, then mutate its state.
+  defp update_state(fun) when is_function(fun, 1) do
+    owner = ensure_owner()
+
+    NimbleOwnership.get_and_update(@ownership, owner, __MODULE__, fn current ->
+      next = fun.(current || empty_state())
+      {:ok, next}
+    end)
+    |> case do
+      {:ok, _} -> :ok
+      {:error, reason} -> raise "StubClient state update failed: #{inspect(reason)}"
     end
   end
 
-  defp status_override(brain_id, route) do
-    case :ets.whereis(@table) do
-      :undefined ->
-        nil
+  # Read current state from whichever owner this caller belongs to.
+  # Walking the `$callers` chain lets the LiveView's spawned mount
+  # process see the test's state without any global table.
+  # Walks the `$callers` chain (set up by Phoenix.LiveViewTest when it
+  # spawns the LiveView channel process) to find whichever pid owns
+  # the StubClient state. The mount process never owns it directly —
+  # the *test* process does — but ownership chains through callers.
+  defp read_state do
+    callers = [self() | Process.get(:"$callers", [])]
+
+    case NimbleOwnership.fetch_owner(@ownership, callers, __MODULE__) do
+      {:ok, owner} ->
+        case NimbleOwnership.get_and_update(@ownership, owner, __MODULE__, fn s ->
+               {s || empty_state(), s}
+             end) do
+          {:ok, state} -> state || empty_state()
+          _ -> empty_state()
+        end
+
+      :error ->
+        empty_state()
+    end
+  end
+
+  # Ensure the calling pid is registered as owner of its own state.
+  # Idempotent — re-claiming a key you already own is a no-op.
+  defp ensure_owner do
+    pid = self()
+
+    case NimbleOwnership.fetch_owner(@ownership, [pid], __MODULE__) do
+      {:ok, owner} when owner == pid ->
+        pid
 
       _ ->
-        case :ets.lookup(@table, {route, :status, brain_id}) do
-          [{_, status}] -> status
-          [] -> nil
-        end
+        # Initialize the state by getting+updating, which atomically
+        # claims ownership for `pid` if no one else owns the key yet.
+        :ok =
+          NimbleOwnership.get_and_update(@ownership, pid, __MODULE__, fn current ->
+            {:ok, current || empty_state()}
+          end)
+          |> case do
+            {:ok, _} -> :ok
+            {:error, reason} -> raise "StubClient ownership claim failed: #{inspect(reason)}"
+          end
+
+        pid
     end
   end
 end
