@@ -29,27 +29,28 @@ defmodule GBrain.OpenClaw.Notes.ReqClient do
     headers = [{"authorization", "Bearer #{jwt}"}]
 
     # Fly's `.flycast` and `.internal` hostnames only have AAAA
-    # records on the 6PN. Without an IPv6 hint, Mint's IPv4-first
-    # DNS lookup returns nxdomain and the request never connects.
-    # Docker dev (`127.0.0.1`) and public hostnames stay on the
-    # IPv4-first default.
-    transport_opts =
-      case URI.parse(url) do
-        %URI{host: host} when is_binary(host) ->
-          if fly_internal?(host), do: [:inet6], else: []
+    # records on the 6PN. Mint's default IPv4-first DNS lookup gets
+    # :nxdomain and gives up. Pre-resolve to an IPv6 literal so the
+    # HTTP client skips DNS entirely. For other hosts (Docker dev,
+    # public DNS) we leave the URL as-is.
+    case maybe_resolve_ipv6(url) do
+      {:ok, resolved_url} ->
+        req_opts = [
+          url: resolved_url,
+          method: :get,
+          headers: headers,
+          connect_options: [timeout: @http_timeout_ms],
+          receive_timeout: timeout
+        ]
 
-        _ ->
-          []
-      end
+        do_request(req_opts)
 
-    req_opts = [
-      url: url,
-      method: :get,
-      headers: headers,
-      connect_options: [timeout: @http_timeout_ms, transport_opts: transport_opts],
-      receive_timeout: timeout
-    ]
+      {:error, _} = err ->
+        err
+    end
+  end
 
+  defp do_request(req_opts) do
     case Req.request(req_opts) do
       {:ok, %Req.Response{status: status, body: body}} ->
         {:ok, %{status: status, body: body}}
@@ -61,5 +62,26 @@ defmodule GBrain.OpenClaw.Notes.ReqClient do
 
   defp fly_internal?(host) do
     String.ends_with?(host, ".flycast") or String.ends_with?(host, ".internal")
+  end
+
+  defp maybe_resolve_ipv6(url) do
+    case URI.parse(url) do
+      %URI{host: host} = uri when is_binary(host) ->
+        if fly_internal?(host) do
+          case :inet_res.getbyname(String.to_charlist(host), :aaaa) do
+            {:ok, {:hostent, _, _, _, _, [ip | _]}} ->
+              ip_str = ip |> :inet.ntoa() |> to_string()
+              {:ok, URI.to_string(%URI{uri | host: "[#{ip_str}]"})}
+
+            {:error, reason} ->
+              {:error, {:dns, reason}}
+          end
+        else
+          {:ok, url}
+        end
+
+      _ ->
+        {:ok, url}
+    end
   end
 end
