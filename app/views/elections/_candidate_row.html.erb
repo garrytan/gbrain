@@ -79,9 +79,9 @@
                   target: ("_blank" if link),
                   rel: ("noopener noreferrer" if link),
                   title: ("Read #{org.name}'s endorsement page" if link) do %>
-              <% if e["position"] == "endorsed" && org.logo_url.present? %>
-                <%= image_tag org.logo_url, alt: "", class: "w-6 h-6 object-contain", loading: "lazy" %>
-              <% elsif e["position"] == "endorsed" %>
+              <% if org.logo_url.present? %>
+                <%= image_tag org.logo_url, alt: "", class: "w-6 h-6 object-contain#{' grayscale opacity-70' if e['position'] == 'opposed'}", loading: "lazy" %>
+              <% else %>
                 <span class="w-2.5 h-2.5 rounded-full" style="background-color: <%= accent %>;"></span>
               <% end %>
               <%= chip_label %>

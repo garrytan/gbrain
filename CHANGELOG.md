@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.11.0] - 2026-05-07
+
+### Added
+- **34 voter-guide endorsements recovered** from the original BAJC + Hindu United Vote scrape's "out-of-scope" sections. The first scrape misclassified them because the JBallot race name format ("U.S. House California District 17") didn't match our DB's format ("U.S. House — California 17th Congressional District"); candidate names matched exactly. New chips include Ethan Agarwal endorsement + Ro Khanna opposition in CA-17, Bien Doan in SJ-D7, Sam Liccardo, Scott Wiener, Shane Lewis, Jimmy Panetta, Kevin Mullin, Rebecca Munson, Susan Ellenberg, Genny Altwer, Ray Mueller, Noelia Corzo, Nora Campos, Peter Ortiz, Brian Donnellan, plus BAJC-only opposition to Connie Chan + Saikat Chakrabarti in CA-11. Applied via dated rake `t20260507_150039_voter_guide_polish_logos_unmatched_bios:run`.
+
+### Changed
+- **BAJC + Hindu United Vote logos.** Both orgs had `logo_url` pointing at Google's favicon proxy, which returns a tiny placeholder for `*.unitedvote.net` subdomains. Switched to the real PNG logos hosted on the JBallot subdomains (verified live: 128KB BAJC, 15KB Hindu).
+- **Stripped "Limited public platform information available." boilerplate** from 10 candidacy bios in the June 2026 primary.
+
+### Fixed
+- **Sticky sidebar nav now actually works on `garrysguide.org`.** PR #996 fixed `app/views/layouts/application.html.erb` but missed the outlet copy at `app/outlets/garrys_guide/views/layouts/application.html.erb`. Both layouts now use `overflow-x-clip` (Tailwind v4) so `position: sticky` resolves against the viewport.
+
 ## [1.34.10.2] - 2026-05-07
 
 ### Changed
