@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.11.1] - 2026-05-07
+
+### Added
+- **Partner logos + outbound links in `/elections` "Why Garry's List supports..." dropdowns.** Each of the five partner rows (SF Realtors, SF DCCC, Abundance Network, California YIMBY, CalMatters) now renders the org's favicon and a clickable link to the partner's site, sourced from the existing `Organization` chip data. CalMatters added as a (non-endorsing) partner Organization via re-running the endorser seed importer.
+
+### Fixed
+- **SF Realtors partner link** now points to the homepage instead of the (blank) `/government-affairs/` page.
+
 ## [1.34.11.0] - 2026-05-07
 
 ### Added

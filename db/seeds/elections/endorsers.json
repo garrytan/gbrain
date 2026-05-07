@@ -46,7 +46,7 @@
       "slug": "sf-realtors",
       "name": "SF Realtors",
       "logo_url": "https://www.google.com/s2/favicons?domain=sfrealtors.com&sz=128",
-      "voter_guide_url": "https://www.sfrealtors.com/government-affairs/",
+      "voter_guide_url": "https://www.sfrealtors.com/",
       "color": "#9333EA"
     },
     {
@@ -69,6 +69,13 @@
       "logo_url": "https://www.google.com/s2/favicons?domain=cayimby.org&sz=128",
       "voter_guide_url": "https://cayimby.org/endorsements/",
       "color": "#16a34a"
+    },
+    {
+      "slug": "calmatters",
+      "name": "CalMatters",
+      "logo_url": "https://www.google.com/s2/favicons?domain=calmatters.org&sz=128",
+      "voter_guide_url": "https://calmatters.org/",
+      "color": "#0F4C81"
     }
   ]
 }
