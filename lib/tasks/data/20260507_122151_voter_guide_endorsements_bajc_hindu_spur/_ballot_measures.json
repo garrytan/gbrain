@@ -1,0 +1,79 @@
+[
+  {
+    "id": 498,
+    "identifier": "Prop A",
+    "slug": "san-francisco-proposition-a-earthquake-safety-and-emergency-response-bond-535m",
+    "title": "Earthquake Safety and Emergency Response Bond ($535M)",
+    "scope": "ocd-division/country:us/state:ca/place:san_francisco"
+  },
+  {
+    "id": 499,
+    "identifier": "Prop B",
+    "slug": "san-francisco-proposition-b-lifetime-term-limits-for-mayor-and-supervisors",
+    "title": "Lifetime Term Limits for Mayor and Supervisors",
+    "scope": "ocd-division/country:us/state:ca/place:san_francisco"
+  },
+  {
+    "id": 500,
+    "identifier": "Prop C",
+    "slug": "san-francisco-proposition-c-decreases-to-business-taxes",
+    "title": "Decreases to Business Taxes",
+    "scope": "ocd-division/country:us/state:ca/place:san_francisco"
+  },
+  {
+    "id": 501,
+    "identifier": "Prop D",
+    "slug": "san-francisco-proposition-d-business-tax-increase-based-on-ceo-to-worker-pay-ratio",
+    "title": "Business Tax Increase Based on CEO-to-Worker Pay Ratio",
+    "scope": "ocd-division/country:us/state:ca/place:san_francisco"
+  },
+  {
+    "id": 502,
+    "identifier": "Measure A",
+    "slug": "san-mateo-county-measure-a-ravenswood-city-school-district-bonds-70m",
+    "title": "Ravenswood City School District Bonds ($70M)",
+    "scope": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "id": 503,
+    "identifier": "Measure B",
+    "slug": "san-mateo-county-measure-b-brisbane-school-district-parcel-tax-renewal",
+    "title": "Brisbane School District Parcel Tax Renewal",
+    "scope": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "id": 504,
+    "identifier": "Measure C",
+    "slug": "san-mateo-county-measure-c-redwood-city-elementary-school-district-parcel-tax",
+    "title": "Redwood City Elementary School District Parcel Tax",
+    "scope": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "id": 505,
+    "identifier": "Measure A",
+    "slug": "san-jose-measure-a-hotel-tax-increase",
+    "title": "Hotel Tax Increase",
+    "scope": "ocd-division/country:us/state:ca/place:san_jose"
+  },
+  {
+    "id": 506,
+    "identifier": "Measure B",
+    "slug": "palo-alto-unified-school-district-measure-b",
+    "title": "Palo Alto Unified School District — Measure B",
+    "scope": "ocd-division/country:us/state:ca/county:santa_clara"
+  },
+  {
+    "id": 507,
+    "identifier": "Measure (TBD)",
+    "slug": "franklin-mckinley-school-district-bond-measure-letter-tbd-possibly-j",
+    "title": "Franklin-McKinley School District Bond",
+    "scope": "ocd-division/country:us/state:ca/county:santa_clara"
+  },
+  {
+    "id": 508,
+    "identifier": "Measure D",
+    "slug": "santa-clara-valley-open-space-authority-measure-d",
+    "title": "Santa Clara Valley Open Space Authority — Measure D",
+    "scope": "ocd-division/country:us/state:ca/county:santa_clara"
+  }
+]

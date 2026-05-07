@@ -1,0 +1,1073 @@
+[
+  {
+    "candidacy_id": 5186,
+    "name": "Rob Bonta",
+    "race": "Attorney General",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5187,
+    "name": "Michael E. Gates",
+    "race": "Attorney General",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5188,
+    "name": "Marjorie Mikels",
+    "race": "Attorney General",
+    "party": "green",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5249,
+    "name": "Matt Haney",
+    "race": "California State Assembly — District 17",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:17"
+  },
+  {
+    "candidacy_id": 5250,
+    "name": "Catherine Stefani",
+    "race": "California State Assembly — District 19",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:19"
+  },
+  {
+    "candidacy_id": 5251,
+    "name": "Philip Louis Wing",
+    "race": "California State Assembly — District 19",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:19"
+  },
+  {
+    "candidacy_id": 5252,
+    "name": "Diane Papan",
+    "race": "California State Assembly — District 21",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:21"
+  },
+  {
+    "candidacy_id": 5253,
+    "name": "Jabra J. Muhawieh",
+    "race": "California State Assembly — District 21",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:21"
+  },
+  {
+    "candidacy_id": 5254,
+    "name": "Marc Berman",
+    "race": "California State Assembly — District 23",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:23"
+  },
+  {
+    "candidacy_id": 5255,
+    "name": "Rick Giorgetti",
+    "race": "California State Assembly — District 23",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:23"
+  },
+  {
+    "candidacy_id": 5256,
+    "name": "David G. Johnson",
+    "race": "California State Assembly — District 23",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:23"
+  },
+  {
+    "candidacy_id": 5257,
+    "name": "Alex Lee",
+    "race": "California State Assembly — District 24",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:24"
+  },
+  {
+    "candidacy_id": 5258,
+    "name": "Max Hsia",
+    "race": "California State Assembly — District 24",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:24"
+  },
+  {
+    "candidacy_id": 5259,
+    "name": "Yang Shao",
+    "race": "California State Assembly — District 24",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:24"
+  },
+  {
+    "candidacy_id": 5260,
+    "name": "Ash Kalra",
+    "race": "California State Assembly — District 25",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:25"
+  },
+  {
+    "candidacy_id": 5261,
+    "name": "Himat Singh Bainiwal",
+    "race": "California State Assembly — District 25",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:25"
+  },
+  {
+    "candidacy_id": 5262,
+    "name": "Patrick Ahrens",
+    "race": "California State Assembly — District 26",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:26"
+  },
+  {
+    "candidacy_id": 5263,
+    "name": "Tim Gorsulowsky",
+    "race": "California State Assembly — District 26",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:26"
+  },
+  {
+    "candidacy_id": 5264,
+    "name": "Brian Pacheco",
+    "race": "California State Assembly — District 27",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:27"
+  },
+  {
+    "candidacy_id": 5265,
+    "name": "Japjeet Singh Uppal",
+    "race": "California State Assembly — District 27",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:27"
+  },
+  {
+    "candidacy_id": 5266,
+    "name": "Mike Murphy",
+    "race": "California State Assembly — District 27",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:27"
+  },
+  {
+    "candidacy_id": 5267,
+    "name": "Gail Pellerin",
+    "race": "California State Assembly — District 28",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:28"
+  },
+  {
+    "candidacy_id": 5268,
+    "name": "Carol Pefley",
+    "race": "California State Assembly — District 28",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/sldl:28"
+  },
+  {
+    "candidacy_id": 5243,
+    "name": "David Cohen",
+    "race": "California State Senate — District 10",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldu:10"
+  },
+  {
+    "candidacy_id": 5244,
+    "name": "Anne Kepner",
+    "race": "California State Senate — District 10",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldu:10"
+  },
+  {
+    "candidacy_id": 5245,
+    "name": "Raymond Liu",
+    "race": "California State Senate — District 10",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldu:10"
+  },
+  {
+    "candidacy_id": 5246,
+    "name": "Carmen Montano",
+    "race": "California State Senate — District 10",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldu:10"
+  },
+  {
+    "candidacy_id": 5247,
+    "name": "Scott Sakakihara",
+    "race": "California State Senate — District 10",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/sldu:10"
+  },
+  {
+    "candidacy_id": 5248,
+    "name": "Linda R. Price",
+    "race": "California State Senate — District 10",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/sldu:10"
+  },
+  {
+    "candidacy_id": 5179,
+    "name": "Malia M. Cohen",
+    "race": "Controller",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5180,
+    "name": "Herb W. Morgan",
+    "race": "Controller",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5181,
+    "name": "Meghann Adams",
+    "race": "Controller",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5163,
+    "name": "Matt Mahan",
+    "race": "Governor of California",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5164,
+    "name": "Xavier Becerra",
+    "race": "Governor of California",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5165,
+    "name": "Katie Porter",
+    "race": "Governor of California",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5166,
+    "name": "Antonio Villaraigosa",
+    "race": "Governor of California",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5167,
+    "name": "Tom Steyer",
+    "race": "Governor of California",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5168,
+    "name": "Tony Thurmond",
+    "race": "Governor of California",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5169,
+    "name": "Eric Swalwell",
+    "race": "Governor of California",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5170,
+    "name": "Chad Bianco",
+    "race": "Governor of California",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5171,
+    "name": "Steve Hilton",
+    "race": "Governor of California",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5189,
+    "name": "Patrick Wolff",
+    "race": "Insurance Commissioner",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5190,
+    "name": "Ben Allen",
+    "race": "Insurance Commissioner",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5191,
+    "name": "Jane Kim",
+    "race": "Insurance Commissioner",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5192,
+    "name": "Steven Bradford",
+    "race": "Insurance Commissioner",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5193,
+    "name": "Stacy A. Korsgaden",
+    "race": "Insurance Commissioner",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5194,
+    "name": "Robert P. Howell",
+    "race": "Insurance Commissioner",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5195,
+    "name": "Merritt Farren",
+    "race": "Insurance Commissioner",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5172,
+    "name": "Josh Fryday",
+    "race": "Lieutenant Governor of California",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5173,
+    "name": "Fiona Ma",
+    "race": "Lieutenant Governor of California",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5174,
+    "name": "Michael Tubbs",
+    "race": "Lieutenant Governor of California",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5175,
+    "name": "Janelle Kellman",
+    "race": "Lieutenant Governor of California",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5176,
+    "name": "Gloria Romero",
+    "race": "Lieutenant Governor of California",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5277,
+    "name": "Phil Kim",
+    "race": "San Francisco Board of Education — One-Seat Special Election",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco"
+  },
+  {
+    "candidacy_id": 5278,
+    "name": "Virginia Cheung",
+    "race": "San Francisco Board of Education — One-Seat Special Election",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco"
+  },
+  {
+    "candidacy_id": 5279,
+    "name": "Brandee Marckmann",
+    "race": "San Francisco Board of Education — One-Seat Special Election",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco"
+  },
+  {
+    "candidacy_id": 5269,
+    "name": "Stephen Sherrill",
+    "race": "San Francisco Board of Supervisors — District 2 (Special Election)",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco/council_district:2"
+  },
+  {
+    "candidacy_id": 5270,
+    "name": "Lori Brooke",
+    "race": "San Francisco Board of Supervisors — District 2 (Special Election)",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco/council_district:2"
+  },
+  {
+    "candidacy_id": 5271,
+    "name": "Jeremy Kirshner",
+    "race": "San Francisco Board of Supervisors — District 2 (Special Election)",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco/council_district:2"
+  },
+  {
+    "candidacy_id": 5272,
+    "name": "Alan Wong",
+    "race": "San Francisco Board of Supervisors — District 4 (Special Election)",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco/council_district:4"
+  },
+  {
+    "candidacy_id": 5273,
+    "name": "Albert Chow",
+    "race": "San Francisco Board of Supervisors — District 4 (Special Election)",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco/council_district:4"
+  },
+  {
+    "candidacy_id": 5274,
+    "name": "Natalie Gee",
+    "race": "San Francisco Board of Supervisors — District 4 (Special Election)",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco/council_district:4"
+  },
+  {
+    "candidacy_id": 5275,
+    "name": "David Lee",
+    "race": "San Francisco Board of Supervisors — District 4 (Special Election)",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco/council_district:4"
+  },
+  {
+    "candidacy_id": 5276,
+    "name": "Jeremy Greco",
+    "race": "San Francisco Board of Supervisors — District 4 (Special Election)",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco/council_district:4"
+  },
+  {
+    "candidacy_id": 5280,
+    "name": "Phoebe Maffei",
+    "race": "San Francisco Superior Court Judge — Seat 16",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco"
+  },
+  {
+    "candidacy_id": 5281,
+    "name": "Alexandra Pray",
+    "race": "San Francisco Superior Court Judge — Seat 16",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_francisco"
+  },
+  {
+    "candidacy_id": 5301,
+    "name": "Rosemary Kamei",
+    "race": "San Jose City Council — District 1",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:1"
+  },
+  {
+    "candidacy_id": 5302,
+    "name": "Anthony Tordillos",
+    "race": "San Jose City Council — District 3",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:3"
+  },
+  {
+    "candidacy_id": 5303,
+    "name": "Peter Ortiz",
+    "race": "San Jose City Council — District 5",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:5"
+  },
+  {
+    "candidacy_id": 5304,
+    "name": "Nora Campos",
+    "race": "San Jose City Council — District 5",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:5"
+  },
+  {
+    "candidacy_id": 5305,
+    "name": "Karen Martínez",
+    "race": "San Jose City Council — District 5",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:5"
+  },
+  {
+    "candidacy_id": 5306,
+    "name": "Vy Dang",
+    "race": "San Jose City Council — District 5",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:5"
+  },
+  {
+    "candidacy_id": 5307,
+    "name": "Bien Doan",
+    "race": "San Jose City Council — District 7",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:7"
+  },
+  {
+    "candidacy_id": 5308,
+    "name": "Van Le",
+    "race": "San Jose City Council — District 7",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:7"
+  },
+  {
+    "candidacy_id": 5309,
+    "name": "H.G. (Hanh-Giao) Nguyen",
+    "race": "San Jose City Council — District 7",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:7"
+  },
+  {
+    "candidacy_id": 5310,
+    "name": "Rafael García",
+    "race": "San Jose City Council — District 7",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:7"
+  },
+  {
+    "candidacy_id": 5311,
+    "name": "Genny Altwer",
+    "race": "San Jose City Council — District 9",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:9"
+  },
+  {
+    "candidacy_id": 5312,
+    "name": "Scott Hughes",
+    "race": "San Jose City Council — District 9",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:9"
+  },
+  {
+    "candidacy_id": 5313,
+    "name": "Mike Hennessy",
+    "race": "San Jose City Council — District 9",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:9"
+  },
+  {
+    "candidacy_id": 5314,
+    "name": "Gordon Chester",
+    "race": "San Jose City Council — District 9",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:9"
+  },
+  {
+    "candidacy_id": 5315,
+    "name": "Rick Ator",
+    "race": "San Jose City Council — District 9",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/place:san_jose/council_district:9"
+  },
+  {
+    "candidacy_id": 5287,
+    "name": "David Canepa",
+    "race": "San Mateo County Assessor-County Clerk-Recorder & Chief Elections Officer",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "candidacy_id": 5288,
+    "name": "Jim Irizarry",
+    "race": "San Mateo County Assessor-County Clerk-Recorder & Chief Elections Officer",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "candidacy_id": 5282,
+    "name": "Noelia Corzo",
+    "race": "San Mateo County Board of Supervisors — District 2",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "candidacy_id": 5283,
+    "name": "Ray Mueller",
+    "race": "San Mateo County Board of Supervisors — District 3",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "candidacy_id": 5284,
+    "name": "Joaquin Jimenez",
+    "race": "San Mateo County Board of Supervisors — District 3",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "candidacy_id": 5292,
+    "name": "Juan Raigoza",
+    "race": "San Mateo County Controller",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "candidacy_id": 5291,
+    "name": "Robert Foucrault",
+    "race": "San Mateo County Coroner",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "candidacy_id": 5285,
+    "name": "Chelsea Bonini",
+    "race": "San Mateo County Superintendent of Schools",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "candidacy_id": 5286,
+    "name": "Hector Camacho Jr.",
+    "race": "San Mateo County Superintendent of Schools",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "candidacy_id": 5289,
+    "name": "Jay Boyarsky",
+    "race": "San Mateo County Superior Court Judge — Office No. 5",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "candidacy_id": 5290,
+    "name": "Brian Donnellan",
+    "race": "San Mateo County Superior Court Judge — Office No. 5",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "candidacy_id": 5293,
+    "name": "Sandie Arnott",
+    "race": "San Mateo County Treasurer-Tax Collector",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:san_mateo"
+  },
+  {
+    "candidacy_id": 5300,
+    "name": "Neysa Fligor",
+    "race": "Santa Clara County Assessor",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara"
+  },
+  {
+    "candidacy_id": 5296,
+    "name": "Sylvia Arenas",
+    "race": "Santa Clara County Board of Supervisors — District 1",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara"
+  },
+  {
+    "candidacy_id": 5297,
+    "name": "Rebecca Munson",
+    "race": "Santa Clara County Board of Supervisors — District 1",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara"
+  },
+  {
+    "candidacy_id": 5298,
+    "name": "Susan Ellenberg",
+    "race": "Santa Clara County Board of Supervisors — District 4",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara"
+  },
+  {
+    "candidacy_id": 5294,
+    "name": "Jeff Rosen",
+    "race": "Santa Clara County District Attorney",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara"
+  },
+  {
+    "candidacy_id": 5295,
+    "name": "Daniel Chung",
+    "race": "Santa Clara County District Attorney",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara"
+  },
+  {
+    "candidacy_id": 5299,
+    "name": "Bob Jonsen",
+    "race": "Santa Clara County Sheriff",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/county:santa_clara"
+  },
+  {
+    "candidacy_id": 5177,
+    "name": "Shirley N. Weber",
+    "race": "Secretary of State",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5178,
+    "name": "Donald P. Wagner",
+    "race": "Secretary of State",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5204,
+    "name": "Sally J. Lieber",
+    "race": "State Board of Equalization, District 2",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5205,
+    "name": "John Pimentel",
+    "race": "State Board of Equalization, District 2",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5206,
+    "name": "J. Brett Marymee",
+    "race": "State Board of Equalization, District 2",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5207,
+    "name": "Mark McComas",
+    "race": "State Board of Equalization, District 2",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5208,
+    "name": "Bill Shireman",
+    "race": "State Board of Equalization, District 2",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5209,
+    "name": "John W. Zaruka",
+    "race": "State Board of Equalization, District 2",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5196,
+    "name": "Joshua B. Newman",
+    "race": "Superintendent of Public Instruction",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5197,
+    "name": "Anthony Rendon",
+    "race": "Superintendent of Public Instruction",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5198,
+    "name": "Al Muratsuchi",
+    "race": "Superintendent of Public Instruction",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5199,
+    "name": "Richard Barrera",
+    "race": "Superintendent of Public Instruction",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5200,
+    "name": "Frank Lara",
+    "race": "Superintendent of Public Instruction",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5201,
+    "name": "Sonja Shaw",
+    "race": "Superintendent of Public Instruction",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5202,
+    "name": "Gus Mattammal",
+    "race": "Superintendent of Public Instruction",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5203,
+    "name": "Nichelle M. Henderson",
+    "race": "Superintendent of Public Instruction",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5182,
+    "name": "Eleni Kounalakis",
+    "race": "Treasurer",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5183,
+    "name": "Anna M. Caballero",
+    "race": "Treasurer",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5184,
+    "name": "Tony Vazquez",
+    "race": "Treasurer",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5185,
+    "name": "Jennifer Hawks",
+    "race": "Treasurer",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca"
+  },
+  {
+    "candidacy_id": 5210,
+    "name": "Scott Wiener",
+    "race": "U.S. House — California 11th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:11"
+  },
+  {
+    "candidacy_id": 5211,
+    "name": "Marie Hurabiell",
+    "race": "U.S. House — California 11th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:11"
+  },
+  {
+    "candidacy_id": 5212,
+    "name": "Connie Chan",
+    "race": "U.S. House — California 11th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:11"
+  },
+  {
+    "candidacy_id": 5213,
+    "name": "Saikat Chakrabarti",
+    "race": "U.S. House — California 11th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:11"
+  },
+  {
+    "candidacy_id": 5214,
+    "name": "Keith Freedman",
+    "race": "U.S. House — California 11th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:11"
+  },
+  {
+    "candidacy_id": 5215,
+    "name": "Omed Hamid",
+    "race": "U.S. House — California 11th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:11"
+  },
+  {
+    "candidacy_id": 5216,
+    "name": "Gregory Haynes",
+    "race": "U.S. House — California 11th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:11"
+  },
+  {
+    "candidacy_id": 5217,
+    "name": "Nathan Deer",
+    "race": "U.S. House — California 11th Congressional District",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:11"
+  },
+  {
+    "candidacy_id": 5218,
+    "name": "David Ganezer",
+    "race": "U.S. House — California 11th Congressional District",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:11"
+  },
+  {
+    "candidacy_id": 5219,
+    "name": "Jingchao Xiong",
+    "race": "U.S. House — California 11th Congressional District",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:11"
+  },
+  {
+    "candidacy_id": 5220,
+    "name": "Kevin Mullin",
+    "race": "U.S. House — California 15th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:15"
+  },
+  {
+    "candidacy_id": 5221,
+    "name": "Mantosh Kumar",
+    "race": "U.S. House — California 15th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:15"
+  },
+  {
+    "candidacy_id": 5222,
+    "name": "Anthony Dang",
+    "race": "U.S. House — California 15th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:15"
+  },
+  {
+    "candidacy_id": 5223,
+    "name": "Jim Garrity",
+    "race": "U.S. House — California 15th Congressional District",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:15"
+  },
+  {
+    "candidacy_id": 5224,
+    "name": "Charles Hoelter",
+    "race": "U.S. House — California 15th Congressional District",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:15"
+  },
+  {
+    "candidacy_id": 5225,
+    "name": "Sam Liccardo",
+    "race": "U.S. House — California 16th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:16"
+  },
+  {
+    "candidacy_id": 5226,
+    "name": "Jotham Stein",
+    "race": "U.S. House — California 16th Congressional District",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:16"
+  },
+  {
+    "candidacy_id": 5227,
+    "name": "Kevin Johnson",
+    "race": "U.S. House — California 16th Congressional District",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:16"
+  },
+  {
+    "candidacy_id": 5228,
+    "name": "Peter Sundin Soulé",
+    "race": "U.S. House — California 16th Congressional District",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:16"
+  },
+  {
+    "candidacy_id": 5229,
+    "name": "Ro Khanna",
+    "race": "U.S. House — California 17th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:17"
+  },
+  {
+    "candidacy_id": 5230,
+    "name": "Ethan Agarwal",
+    "race": "U.S. House — California 17th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:17"
+  },
+  {
+    "candidacy_id": 5231,
+    "name": "Mike Katz",
+    "race": "U.S. House — California 17th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:17"
+  },
+  {
+    "candidacy_id": 5232,
+    "name": "Zoe Lofgren",
+    "race": "U.S. House — California 18th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:18"
+  },
+  {
+    "candidacy_id": 5233,
+    "name": "Luis Acevedo-Arreguin",
+    "race": "U.S. House — California 18th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:18"
+  },
+  {
+    "candidacy_id": 5234,
+    "name": "Chris Demers",
+    "race": "U.S. House — California 18th Congressional District",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:18"
+  },
+  {
+    "candidacy_id": 5235,
+    "name": "Shane Lewis",
+    "race": "U.S. House — California 18th Congressional District",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:18"
+  },
+  {
+    "candidacy_id": 5236,
+    "name": "Jimmy Panetta",
+    "race": "U.S. House — California 19th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:19"
+  },
+  {
+    "candidacy_id": 5237,
+    "name": "Sean Dougherty",
+    "race": "U.S. House — California 19th Congressional District",
+    "party": "democrat",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:19"
+  },
+  {
+    "candidacy_id": 5238,
+    "name": "Ana Luz Acevedo-Cabrera",
+    "race": "U.S. House — California 19th Congressional District",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:19"
+  },
+  {
+    "candidacy_id": 5239,
+    "name": "Thomas Coxe",
+    "race": "U.S. House — California 19th Congressional District",
+    "party": "no_party_preference",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:19"
+  },
+  {
+    "candidacy_id": 5240,
+    "name": "Tuka Gafari",
+    "race": "U.S. House — California 19th Congressional District",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:19"
+  },
+  {
+    "candidacy_id": 5241,
+    "name": "Peter Coe Verbica",
+    "race": "U.S. House — California 19th Congressional District",
+    "party": "republican",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:19"
+  },
+  {
+    "candidacy_id": 5242,
+    "name": "Lars Mapstead",
+    "race": "U.S. House — California 19th Congressional District",
+    "party": "libertarian",
+    "ocd_id": "ocd-division/country:us/state:ca/cd:19"
+  }
+]

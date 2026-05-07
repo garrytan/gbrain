@@ -1,15 +1,12 @@
 <%# Locals:
   candidacy:     Candidacy (required)
   endorser_orgs: { id => Organization } hash, preloaded by controller (default {})
-  top_pick:      Boolean, true if this candidacy has the most endorsements in the race (default false)
 %>
 <% endorser_orgs ||= {} %>
-<% top_pick = false unless local_assigns.key?(:top_pick) %>
 <% endorsement_entries = candidacy.endorsements.is_a?(Array) ? candidacy.endorsements : [] %>
-<% endorsed_count = endorsement_entries.count { |e| e["position"] == "endorsed" } %>
 <% bio_text = candidacy.bio.presence || candidacy.person.bio %>
 
-<div class="py-4 <%= 'bg-gradient-to-r from-bridge/5 via-bridge/5 to-transparent -mx-4 px-4 sm:-mx-5 sm:px-5 border-l-[3px] border-bridge' if top_pick %>">
+<div class="py-4">
   <div class="flex items-start gap-4">
 
     <%# Avatar — Person.photo_url when available, otherwise initials %>
@@ -18,8 +15,7 @@
             alt: candidacy.person.name,
             class: "w-12 h-12 rounded-full object-cover flex-shrink-0" %>
     <% else %>
-      <div class="w-12 h-12 rounded-full flex items-center justify-center font-display font-semibold text-base flex-shrink-0
-                  <%= top_pick ? 'bg-bridge text-white' : 'bg-fog text-earth' %>">
+      <div class="w-12 h-12 rounded-full flex items-center justify-center font-display font-semibold text-base flex-shrink-0 bg-fog text-earth">
         <%= candidacy.person.name.split.map(&:first).first(2).join %>
       </div>
     <% end %>
@@ -30,11 +26,6 @@
         <p class="font-display text-lg font-medium text-earth-dark leading-tight">
           <%= link_to candidacy.person.name, candidate_path(candidacy.person.slug), class: "hover:text-bridge hover:underline" %>
         </p>
-        <% if top_pick %>
-          <span class="text-[10px] font-bold text-white bg-bridge px-2 py-0.5 rounded uppercase tracking-wider whitespace-nowrap">
-            Top pick · <%= pluralize(endorsed_count, "endorsement") %>
-          </span>
-        <% end %>
         <% party = candidacy.party.presence || candidacy.person.party %>
         <% if party.present? %>
           <span class="text-sm text-hills">

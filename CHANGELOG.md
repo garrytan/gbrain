@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.10.0] - 2026-05-07
+
+### Added
+- **84 voter-guide endorsements imported for the June 2026 California primary.** One-shot rake `t20260507_122151_voter_guide_endorsements_bajc_hindu_spur:import` applies positions from per-org markdown files in `lib/tasks/data/`. Slates included:
+  - **BAJC** (Bay Area Jewish Coalition): 33 candidate positions (29 endorsed, 4 opposed) scraped via JBallot API
+  - **Hindu United Vote**: 31 candidate positions (28 endorsed, 3 opposed) scraped via JBallot API
+  - **SPUR**: 6 ballot-measure positions (4 SF Props + 2 SJ Measures)
+  - **Bay Area Council**: 3 SF Prop positions (manually supplied)
+  - **SF Realtors**: 1 candidate (Patrick Wolff, Insurance Commissioner) + 4 SF Prop positions (manually supplied)
+  - **Abundance Network**: 3 candidates (Wiener, Sherrill, Phil Kim) + 3 SF Prop positions. Org row didn't exist in prod; rake auto-creates it.
+- Per PR-990 convention: rake + data files are deletable in a follow-up after running on prod. Git history is the audit trail.
+
+### Changed
+- Markdown data files key endorsements by stable slugs (`person_slug`, `measure_slug`) rather than environment-specific DB ids — same files work in dev/staging/prod.
+
 ## [1.34.9.2] - 2026-05-07
 
 ### Added

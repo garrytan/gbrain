@@ -71,16 +71,11 @@
     </h2>
   </div>
 
-  <% top_endorsement_count = @sorted_candidacies.map { |c|
-       (c.endorsements.is_a?(Array) ? c.endorsements : []).count { |e| e["position"] == "endorsed" }
-     }.max || 0 %>
-
   <div class="divide-y divide-fog-dark/60">
-    <% @sorted_candidacies.each_with_index do |candidacy, idx| %>
+    <% @sorted_candidacies.each do |candidacy| %>
       <%= render "elections/candidate_row",
             candidacy: candidacy,
-            endorser_orgs: @endorser_orgs,
-            top_pick: idx == 0 && top_endorsement_count > 0 %>
+            endorser_orgs: @endorser_orgs %>
     <% end %>
   </div>
 
@@ -90,7 +85,7 @@
       <p class="text-sm text-hills mb-2">Withdrew</p>
       <div class="divide-y divide-fog-dark/60 opacity-60">
         <% withdrew.each do |candidacy| %>
-          <%= render "elections/candidate_row", candidacy: candidacy, endorser_orgs: @endorser_orgs, top_pick: false %>
+          <%= render "elections/candidate_row", candidacy: candidacy, endorser_orgs: @endorser_orgs %>
         <% end %>
       </div>
     </div>

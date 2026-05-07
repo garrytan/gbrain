@@ -92,3 +92,6 @@ OVERNIGHT_LOG.md
 .claude/skills/design-review
 .claude/skills/office-hours
 
+
+# Claude Code runtime state
+.claude/scheduled_tasks.lock

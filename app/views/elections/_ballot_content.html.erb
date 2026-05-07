@@ -144,7 +144,7 @@
              } %>
           <div class="divide-y divide-fog-dark/40">
             <% sorted_candidacies.each do |candidacy| %>
-              <%= render "elections/candidate_row", candidacy: candidacy, endorser_orgs: endorser_orgs, top_pick: false %>
+              <%= render "elections/candidate_row", candidacy: candidacy, endorser_orgs: endorser_orgs %>
             <% end %>
           </div>
         </section>
