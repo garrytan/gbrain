@@ -299,4 +299,117 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_match "Enter your address", response.body
   end
+
+  # ── California — Statewide bucket ordering ──
+  # Statewide constitutional offices render in a fixed canonical order so
+  # Governor stays at the top regardless of DB return order. Anything not
+  # on the canonical list falls to the end alphabetically.
+
+  test "statewide bucket renders Governor before Lieutenant Governor" do
+    election = elections(:november_2026)
+    governor = create_statewide_race(election, slug: "governor-of-california", name: "Governor of California")
+    create_candidacy_for(governor, slug: "alice-governor", name: "Alice Governor")
+    lt_governor = create_statewide_race(election, slug: "lieutenant-governor-of-california", name: "Lieutenant Governor of California")
+    create_candidacy_for(lt_governor, slug: "bob-ltgov", name: "Bob LtGov")
+
+    get elections_all_races_path
+    assert_response :success
+    body = response.body
+    gov_idx = body.index("Governor of California")
+    lt_idx = body.index("Lieutenant Governor of California")
+    assert gov_idx, "Governor race should appear in /elections HTML"
+    assert lt_idx, "Lieutenant Governor race should appear in /elections HTML"
+    assert gov_idx < lt_idx, "Governor must render before Lieutenant Governor (got gov_idx=#{gov_idx}, lt_idx=#{lt_idx})"
+  end
+
+  test "statewide races outside the canonical list fall to the end alphabetically" do
+    election = elections(:november_2026)
+    governor = create_statewide_race(election, slug: "governor-of-california", name: "Governor of California")
+    create_candidacy_for(governor, slug: "alice-governor-2", name: "Alice Governor")
+    novel = create_statewide_race(election, slug: "department-of-cannabis-control-commissioner",
+                                  name: "Department of Cannabis Control Commissioner")
+    create_candidacy_for(novel, slug: "novel-cand", name: "Novel Cand")
+
+    get elections_all_races_path
+    assert_response :success
+    body = response.body
+    gov_idx = body.index("Governor of California")
+    novel_idx = body.index("Department of Cannabis Control Commissioner")
+    assert gov_idx && novel_idx
+    assert gov_idx < novel_idx, "Canonical-list race must precede non-canonical race"
+  end
+
+  # ── CalMatters fallback for State Legislature races without endorsements ──
+
+  test "state legislature race with no endorsements shows CalMatters fallback link" do
+    election = elections(:november_2026)
+    race = create_legislature_race(election, ocd_id: "ocd-division/country:us/state:ca/sldl:42",
+                                   name: "California State Assembly District 42")
+    create_candidacy_for(race, slug: "no-endorse-cand", name: "No Endorse Cand")
+
+    get elections_all_races_path
+    assert_response :success
+    assert_match "calmatters.org/california-voter-guide-2026/state-assembly", response.body
+    assert_match "We don't have any endorsements for this race", response.body
+  end
+
+  test "state legislature race with an endorsement does not show CalMatters fallback" do
+    election = elections(:november_2026)
+    org = Organization.create!(slug: "test-endorser-#{SecureRandom.hex(4)}", name: "Test Endorser")
+    race = create_legislature_race(election, ocd_id: "ocd-division/country:us/state:ca/sldl:43",
+                                   name: "California State Assembly District 43")
+    candidacy = create_candidacy_for(race, slug: "endorsed-cand", name: "Endorsed Cand")
+    candidacy.update!(endorsements: [{ "org_id" => org.id, "org_name" => org.name, "position" => "endorsed" }])
+
+    get elections_all_races_path
+    assert_response :success
+    assert_match "California State Assembly District 43", response.body
+    # Scope: only assert no CalMatters mention adjacent to this race's section. A simpler
+    # check — no mention at all in this response — is fine because the test fixture set
+    # has no other endorsement-less legislature races.
+    assert_no_match "calmatters.org/california-voter-guide-2026/state-assembly", response.body
+  end
+
+  test "state senate race uses CalMatters senate sub-page" do
+    election = elections(:november_2026)
+    race = create_legislature_race(election, ocd_id: "ocd-division/country:us/state:ca/sldu:11",
+                                   name: "California State Senate District 11")
+    create_candidacy_for(race, slug: "senate-cand", name: "Senate Cand")
+
+    get elections_all_races_path
+    assert_response :success
+    assert_match "calmatters.org/california-voter-guide-2026/state-senate", response.body
+  end
+
+  private
+
+  def create_statewide_race(election, slug:, name:)
+    election.races.create!(
+      slug: slug,
+      name: name,
+      jurisdiction: "California",
+      ocd_id: "ocd-division/country:us/state:ca",
+      district_type: "citywide",
+      status: "upcoming",
+      verified: true
+    )
+  end
+
+  def create_legislature_race(election, ocd_id:, name:)
+    election.races.create!(
+      slug: name.parameterize,
+      name: name,
+      jurisdiction: "California",
+      ocd_id: ocd_id,
+      district_type: ocd_id.include?("sldu") ? "senate" : "assembly",
+      district_number: ocd_id.split(":").last.to_i,
+      status: "upcoming",
+      verified: true
+    )
+  end
+
+  def create_candidacy_for(race, slug:, name:)
+    person = Person.find_or_create_by!(slug: slug) { |p| p.name = name }
+    race.candidacies.create!(person: person, role_title: "Candidate", bio: "Test bio")
+  end
 end

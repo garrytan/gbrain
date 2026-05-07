@@ -31,7 +31,25 @@
     "Santa Clara County",
     "Other"
   ]
+  # Canonical order for statewide constitutional offices. Anything not in this
+  # list (new offices, special races) sorts to the end alphabetically.
+  statewide_order = %w[
+    governor-of-california
+    lieutenant-governor-of-california
+    attorney-general
+    secretary-of-state
+    treasurer
+    controller
+    insurance-commissioner
+    superintendent-of-public-instruction
+  ]
   races_by_bucket = races.group_by { |r| ocd_bucket.call(r.ocd_id) }
+  if races_by_bucket["California — Statewide"]
+    races_by_bucket["California — Statewide"] = races_by_bucket["California — Statewide"].sort_by { |r|
+      idx = statewide_order.index(r.slug)
+      [idx ? 0 : 1, idx || 0, r.name.to_s]
+    }
+  end
   measures_by_bucket = measures.group_by { |m| ocd_bucket.call(m.ocd_id) }
 
   # Pre-load every Organization referenced by candidacy or measure endorsements
@@ -103,6 +121,20 @@
           <%# AI race summary %>
           <% if race.summary.present? %>
             <p class="text-sm text-earth leading-relaxed mb-5"><%= race.summary %></p>
+          <% end %>
+
+          <%# For CA Legislature races with zero endorsements across all candidates,
+              point voters at CalMatters for additional context. %>
+          <% if bucket == "California State Legislature" %>
+            <% has_any_endorsement = active_candidacies.any? { |c|
+              (c.endorsements.is_a?(Array) ? c.endorsements : []).any? { |e| e["position"] == "endorsed" }
+            } %>
+            <% unless has_any_endorsement %>
+              <p class="text-sm text-hills mb-5">
+                We don't have any endorsements for this race, but you can make informed decisions by checking out the
+                <%= link_to "CalMatters Voter Guide", race.ocd_id&.include?("sldu") ? "https://calmatters.org/california-voter-guide-2026/state-senate" : "https://calmatters.org/california-voter-guide-2026/state-assembly", target: "_blank", rel: "noopener", class: "text-bridge underline hover:no-underline" %>.
+              </p>
+            <% end %>
           <% end %>
 
           <%# Candidates with full chip rendering — sort by endorsement count desc %>

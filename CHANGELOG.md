@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.9.1] - 2026-05-07
+
+### Changed
+- **Statewide races on `/elections` now render in canonical order:** Governor, Lieutenant Governor, Attorney General, Secretary of State, Treasurer, Controller, Insurance Commissioner, Superintendent of Public Instruction. Anything not on this list (new or special races) sorts to the end alphabetically so the order stays stable when new offices are added.
+- **State legislature races without endorsements show a CalMatters fallback link** so voters always have somewhere to read more. Senate races link to the CalMatters Senate guide; Assembly races link to the Assembly guide. Races with even one organizational endorsement render as before.
+
 ## [1.34.9.0] - 2026-05-07
 
 ### Added
