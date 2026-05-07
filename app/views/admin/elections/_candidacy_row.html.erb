@@ -124,6 +124,31 @@
   <%# Inline edit form — role_title + bio. Endorsements not editable here:
       they come from the import payload and would be overwritten on re-import. %>
   <div class="election-show-form" style="margin: 0 16px 14px 74px; padding: 12px; background: var(--fog); border-radius: 4px;">
+    <%# Photo upload — separate form (multipart). Auto-submits on file select. %>
+    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--fog-dark, #d4d1cc);">
+      <% if candidacy.person.photo_url.present? %>
+        <img src="<%= candidacy.person.photo_url %>" alt=""
+             style="width: 44px; height: 44px; border-radius: 50%; object-fit: cover; flex-shrink: 0;">
+      <% else %>
+        <div style="width: 44px; height: 44px; border-radius: 50%; flex-shrink: 0; background: var(--fog-dark, #d4d1cc);"></div>
+      <% end %>
+      <div style="flex: 1;">
+        <label class="form-label" style="margin-bottom: 4px;">Candidate Photo</label>
+        <%= form_with url: admin_election_candidacy_photo_path(election, candidacy), method: :patch, multipart: true, html: { id: "photo-form-#{candidacy.id}", style: "display: inline;" } do |pf| %>
+          <%= pf.file_field :photo, accept: "image/jpeg,image/png,image/webp,image/gif",
+                onchange: "this.form.requestSubmit()",
+                style: "font-size: 12px;" %>
+        <% end %>
+        <div style="font-size: 11px; color: var(--hills); margin-top: 2px;">JPG/PNG/WEBP/GIF, max 5MB. Uploads to CloudFront.</div>
+      </div>
+      <% if candidacy.person.photo_url.present? %>
+        <%= button_to "Remove Photo", admin_election_candidacy_photo_path(election, candidacy),
+              method: :delete,
+              style: "background: none; border: 1px solid #C62828; cursor: pointer; color: #C62828; font-size: 11px; padding: 4px 8px; border-radius: 3px;",
+              data: { turbo_confirm: "Remove photo for #{candidacy.person.name}?" } %>
+      <% end %>
+    </div>
+
     <%= form_with model: candidacy, url: admin_election_candidacy_path(election, candidacy), method: :patch do |f| %>
       <div style="display: grid; grid-template-columns: 1fr 2fr; gap: 12px; margin-bottom: 10px;">
         <div>

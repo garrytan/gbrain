@@ -789,6 +789,7 @@ Rails.application.routes.draw do
         member do
           post :generate_bio
         end
+        resource :photo, only: [:update, :destroy], controller: "candidacy_photos"
       end
       resources :ballot_measures, only: [:create, :update, :destroy] do
         member do

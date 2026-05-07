@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.11.2] - 2026-05-07
+
+### Added
+- **Inline candidate photo upload on `/admin/elections`.** New `Admin::CandidacyPhotosController` lets admins upload photos for any candidacy directly from the elections admin without leaving the page. Wired into the candidacy row partial and covered by controller + authorization-coverage tests.
+- **Nine new partner organizations on the `/elections` "Why Garry's List supports..." section:** GrowSF, BAJC (Bay Area Jewish Coalition), SPUR, Bay Area Council, 21st Century Alliance, ConnectedSF, Ed Lee Democratic Club, Bay Area Hindus United Vote, and United Democratic Club. Each renders the partner's logo + outbound link via the existing `Organization` lookup, same pattern as the original five rows.
+
+### Changed
+- **Refreshed partner descriptions** for SF Realtors, SF Dem CC, the Abundance Network, YIMBY California, and CalMatters with updated partner-supplied copy.
+
 ## [1.34.11.1] - 2026-05-07
 
 ### Added

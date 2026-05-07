@@ -23,6 +23,7 @@ class AdminAuthorizationCoverageTest < ActiveSupport::TestCase
     Admin::BookmarkFoldersController
     Admin::BundleMergeGroupsController
     Admin::CandidaciesController
+    Admin::CandidacyPhotosController
     Admin::CaptainController
     Admin::ChannelsController
     Admin::CivicAlertsController
