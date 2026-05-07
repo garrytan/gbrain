@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.10.2] - 2026-05-07
+
+### Changed
+- **Bigger jurisdiction subtitles on `/elections`.** Section headers (SAN FRANCISCO, SAN MATEO COUNTY, etc.) bumped from `text-xs`/`text-sm` muted-hills to `text-base` earth-dark so they read as actual section dividers.
+
+### Fixed
+- **Sticky sidebar nav on `/elections` actually sticks.** `<main>` had `overflow-x-hidden`, which makes main a scroll container in the y-axis too — that broke `position: sticky` on every descendant. Swapped to `overflow-x-clip` (clips horizontal overflow without creating a scroll container). The Races / Ballot Measures sidebar now stays in view as you scroll down the page.
+
 ## [1.34.10.1] - 2026-05-07
 
 ### Changed

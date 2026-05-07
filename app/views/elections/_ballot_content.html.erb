@@ -99,7 +99,7 @@
 
   <% bucket_anchor = "races-#{bucket.parameterize}" %>
   <div class="mt-8 scroll-mt-8" id="<%= bucket_anchor %>">
-    <h3 class="text-sm font-semibold text-hills uppercase tracking-wide mb-4"><%= bucket %></h3>
+    <h3 class="text-base font-semibold text-earth-dark uppercase tracking-wide mb-4"><%= bucket %></h3>
 
     <div class="space-y-8">
       <% bucket_races.each do |race| %>
@@ -155,7 +155,7 @@
       <% next unless bucket_measures.present? %>
       <% measure_anchor = "measures-#{bucket.parameterize}" %>
       <div class="mt-6 scroll-mt-8" id="<%= measure_anchor %>">
-        <h4 class="text-xs font-semibold text-hills uppercase tracking-wider mb-3"><%= bucket %></h4>
+        <h4 class="text-base font-semibold text-earth-dark uppercase tracking-wide mb-4"><%= bucket %></h4>
         <div class="divide-y divide-fog-dark/60">
           <% bucket_measures.each do |measure| %>
             <%= render "elections/measure_item", measure: measure, endorser_orgs: endorser_orgs %>
