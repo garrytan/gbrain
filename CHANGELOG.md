@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.9.0] - 2026-05-07
+
+### Added
+- **Candidate headshots for the June 2026 CA primary.** 153 photos harvested from Wikidata, Ballotpedia, Wikipedia, and candidate campaign sites (via Exa search → page `og:image` / `<img>` scrape); resized to 400px max edge. Source files committed at `public/people-photos/<slug>.<ext>` (~5MB) so the upload rake has them available inside the deployed container.
+- **`people_photos:upload_to_s3` rake task** (`lib/tasks/people_photos.rake`). Reads `public/people-photos/`, uploads each file to `s3://<bucket>/people-photos/<filename>`, rewrites `Person.photo_url` to the CloudFront URL. Idempotent — only writes DB rows whose `photo_url` actually changes; re-runs safely. Run inside the deployed container: `fly ssh console -a <app> -C 'bin/rails people_photos:upload_to_s3'`.
+- **`voter_guide:corrections_2026_05_07` rake task** (`lib/tasks/voter_guide_corrections.rake`). One-shot data corrections for the June 2026 CA primary: strips Mahan polling-line, marks Swalwell `withdrew=true`, removes GrowSF endorsement chips from every candidacy in the election. Idempotent (each step is a no-op if state already matches). Establishes the convention for ongoing content edits.
+- **Photo on `/candidates/<slug>` detail page.** Header now shows a circular avatar with initials fallback when `photo_url` is blank.
+
+### Architectural note
+- The voter-guide JSON payload (`db/seeds/elections/june-2026-ca-primary.json`) is **initial-seed-only**. `ElectionPayloadImporter` is unchanged — it does not touch `Person.photo_url` or any other DB-side correction. Ongoing edits (bio fixes, withdrawals, endorsement changes, photo swaps) live in targeted, idempotent rake tasks under `lib/tasks/` rather than a re-importable payload. Two precedents land in this release: `people_photos:upload_to_s3` (file-system → S3 sync) and `voter_guide:corrections_2026_05_07` (one-shot data edits).
+
 ## [1.34.8.0] - 2026-05-07
 
 ### Added

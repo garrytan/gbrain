@@ -10,26 +10,37 @@
   </div>
 
   <%# ── Header ── %>
-  <div class="mb-8">
-    <h1 class="font-display text-3xl text-earth-dark" style="line-height: 1.1;"><%= @person.name %></h1>
-    <div class="flex items-center gap-2 mt-3 text-sm text-hills flex-wrap">
-      <% if @person.party.present? %>
-        <span><%= @person.party.titleize %></span>
+  <div class="mb-8 flex items-start gap-5">
+    <% if @person.photo_url.present? %>
+      <%= image_tag @person.photo_url,
+            alt: @person.name,
+            class: "w-20 h-20 sm:w-24 sm:h-24 rounded-full object-cover flex-shrink-0" %>
+    <% else %>
+      <div class="w-20 h-20 sm:w-24 sm:h-24 rounded-full flex items-center justify-center font-display font-semibold text-2xl bg-fog text-earth flex-shrink-0">
+        <%= @person.name.split.map(&:first).first(2).join %>
+      </div>
+    <% end %>
+    <div class="flex-1 min-w-0">
+      <h1 class="font-display text-3xl text-earth-dark" style="line-height: 1.1;"><%= @person.name %></h1>
+      <div class="flex items-center gap-2 mt-3 text-sm text-hills flex-wrap">
+        <% if @person.party.present? %>
+          <span><%= @person.party.titleize %></span>
+        <% end %>
+        <% if @person.current_office %>
+          <span class="text-fog-dark" aria-hidden="true">&middot;</span>
+          <span>Current: <%= @person.current_office.office %></span>
+        <% end %>
+      </div>
+      <% candidate_bio = @candidacies&.find { |c| c.bio.present? }&.bio || @person.bio %>
+      <% if candidate_bio.present? %>
+        <p class="text-earth mt-4 leading-relaxed"><%= candidate_bio %></p>
       <% end %>
-      <% if @person.current_office %>
-        <span class="text-fog-dark" aria-hidden="true">&middot;</span>
-        <span>Current: <%= @person.current_office.office %></span>
+      <% if @person.website.present? %>
+        <p class="mt-3">
+          <%= link_to @person.website.gsub(%r{https?://}, ""), @person.website, target: "_blank", rel: "noopener", class: "text-sm text-bridge hover:underline" %>
+        </p>
       <% end %>
     </div>
-    <% candidate_bio = @candidacies&.find { |c| c.bio.present? }&.bio || @person.bio %>
-    <% if candidate_bio.present? %>
-      <p class="text-earth mt-4 leading-relaxed"><%= candidate_bio %></p>
-    <% end %>
-    <% if @person.website.present? %>
-      <p class="mt-3">
-        <%= link_to @person.website.gsub(%r{https?://}, ""), @person.website, target: "_blank", rel: "noopener", class: "text-sm text-bridge hover:underline" %>
-      </p>
-    <% end %>
   </div>
 
   <%# ── Race History ── %>
