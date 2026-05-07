@@ -1,0 +1,51 @@
+<%#
+  Endorsement fallback link for races where we have zero "endorsed" positions
+  across all active candidacies. Points voters at outside Bay Area / California
+  voter guides so the section is never a dead end.
+
+  Locals:
+    race    — Race
+    bucket  — String, the jurisdiction bucket from _ballot_content.html.erb
+
+  Sources by bucket:
+    California State Legislature → CalMatters senate/assembly + KQED
+    California — Statewide       → KQED
+    U.S. Congress                → KQED
+    San Francisco / San Mateo /
+      Santa Clara County         → KQED
+    Other                        → no fallback
+%>
+<%
+  active = race.candidacies.reject(&:withdrew)
+  has_any_endorsement = active.any? { |c|
+    (c.endorsements.is_a?(Array) ? c.endorsements : []).any? { |e| e["position"] == "endorsed" }
+  }
+%>
+<% unless has_any_endorsement %>
+  <%
+    kqed_url = "https://www.kqed.org/voterguide/bayarea"
+    kqed_link = link_to("KQED Bay Area Voter Guide", kqed_url, target: "_blank", rel: "noopener", class: "text-bridge underline hover:no-underline")
+
+    calmatters_url =
+      if race.ocd_id&.include?("sldu")
+        "https://calmatters.org/california-voter-guide-2026/state-senate"
+      else
+        "https://calmatters.org/california-voter-guide-2026/state-assembly"
+      end
+    calmatters_link = link_to("CalMatters Voter Guide", calmatters_url, target: "_blank", rel: "noopener", class: "text-bridge underline hover:no-underline")
+
+    sources =
+      case bucket
+      when "California State Legislature"
+        safe_join([calmatters_link, " or the ", kqed_link])
+      when "California — Statewide", "U.S. Congress",
+           "San Francisco", "San Mateo County", "Santa Clara County"
+        kqed_link
+      end
+  %>
+  <% if sources %>
+    <p class="text-sm text-hills mb-5">
+      We don't have any endorsements for this race, but you can make informed decisions by checking out the <%= sources %>.
+    </p>
+  <% end %>
+<% end %>

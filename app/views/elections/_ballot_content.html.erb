@@ -123,19 +123,10 @@
             <p class="text-sm text-earth leading-relaxed mb-5"><%= race.summary %></p>
           <% end %>
 
-          <%# For CA Legislature races with zero endorsements across all candidates,
-              point voters at CalMatters for additional context. %>
-          <% if bucket == "California State Legislature" %>
-            <% has_any_endorsement = active_candidacies.any? { |c|
-              (c.endorsements.is_a?(Array) ? c.endorsements : []).any? { |e| e["position"] == "endorsed" }
-            } %>
-            <% unless has_any_endorsement %>
-              <p class="text-sm text-hills mb-5">
-                We don't have any endorsements for this race, but you can make informed decisions by checking out the
-                <%= link_to "CalMatters Voter Guide", race.ocd_id&.include?("sldu") ? "https://calmatters.org/california-voter-guide-2026/state-senate" : "https://calmatters.org/california-voter-guide-2026/state-assembly", target: "_blank", rel: "noopener", class: "text-bridge underline hover:no-underline" %>.
-              </p>
-            <% end %>
-          <% end %>
+          <%# When a race has zero endorsements across active candidates, point
+              voters at outside guides (CalMatters for legislature, KQED for
+              everywhere else in the Bay Area). See _endorsement_fallback. %>
+          <%= render "elections/endorsement_fallback", race: race, bucket: bucket %>
 
           <%# Candidates with full chip rendering — sort by endorsement count desc %>
           <% sorted_candidacies = active_candidacies.sort_by { |c|

@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.10.1] - 2026-05-07
+
+### Changed
+- **Endorsement fallback link now appears on every Bay Area race that has zero endorsements,** not just California State Legislature. Statewide, U.S. Congress, San Francisco, San Mateo County, and Santa Clara County races link to the **KQED Bay Area Voter Guide**. Legislature races keep the existing CalMatters senate/assembly link and additionally surface KQED. Same warm copy, same styling — sections that previously rendered with no guidance below the AI summary now always point voters somewhere useful.
+
 ## [1.34.10.0] - 2026-05-07
 
 ### Added

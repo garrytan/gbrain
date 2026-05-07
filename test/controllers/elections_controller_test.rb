@@ -339,9 +339,9 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
     assert gov_idx < novel_idx, "Canonical-list race must precede non-canonical race"
   end
 
-  # ── CalMatters fallback for State Legislature races without endorsements ──
+  # ── Endorsement fallback (CalMatters / KQED) for races with no endorsements ──
 
-  test "state legislature race with no endorsements shows CalMatters fallback link" do
+  test "state legislature race with no endorsements shows CalMatters + KQED fallback links" do
     election = elections(:november_2026)
     race = create_legislature_race(election, ocd_id: "ocd-division/country:us/state:ca/sldl:42",
                                    name: "California State Assembly District 42")
@@ -350,10 +350,11 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
     get elections_all_races_path
     assert_response :success
     assert_match "calmatters.org/california-voter-guide-2026/state-assembly", response.body
+    assert_match "kqed.org/voterguide/bayarea", response.body
     assert_match "We don't have any endorsements for this race", response.body
   end
 
-  test "state legislature race with an endorsement does not show CalMatters fallback" do
+  test "state legislature race with an endorsement does not show fallback" do
     election = elections(:november_2026)
     org = Organization.create!(slug: "test-endorser-#{SecureRandom.hex(4)}", name: "Test Endorser")
     race = create_legislature_race(election, ocd_id: "ocd-division/country:us/state:ca/sldl:43",
@@ -379,7 +380,88 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
     get elections_all_races_path
     assert_response :success
     assert_match "calmatters.org/california-voter-guide-2026/state-senate", response.body
+    assert_match "kqed.org/voterguide/bayarea", response.body
   end
+
+  test "statewide race with no endorsements shows KQED fallback (no CalMatters)" do
+    election = elections(:november_2026)
+    race = election.races.create!(
+      slug: "novel-statewide-#{SecureRandom.hex(2)}", name: "Novel Statewide Office",
+      jurisdiction: "California", ocd_id: "ocd-division/country:us/state:ca",
+      district_type: "citywide", status: "upcoming", verified: true
+    )
+    create_candidacy_for(race, slug: "novel-cand", name: "Novel Cand")
+
+    get elections_all_races_path
+    assert_response :success
+    assert_match "Novel Statewide Office", response.body
+    assert_match "kqed.org/voterguide/bayarea", response.body
+  end
+
+  test "U.S. Congress race with no endorsements shows KQED fallback" do
+    election = elections(:november_2026)
+    race = election.races.create!(
+      slug: "us-house-ca-99", name: "U.S. House CA-99",
+      jurisdiction: "California", ocd_id: "ocd-division/country:us/state:ca/cd:99",
+      district_type: "congressional", district_number: 99,
+      status: "upcoming", verified: true
+    )
+    create_candidacy_for(race, slug: "house-cand", name: "House Cand")
+
+    get elections_all_races_path
+    assert_response :success
+    assert_match "U.S. House CA-99", response.body
+    assert_match "kqed.org/voterguide/bayarea", response.body
+  end
+
+  test "San Francisco local race with no endorsements shows KQED fallback" do
+    election = elections(:november_2026)
+    race = election.races.create!(
+      slug: "sf-novel-board-#{SecureRandom.hex(2)}", name: "SF Novel Board Seat",
+      jurisdiction: "San Francisco",
+      ocd_id: "ocd-division/country:us/state:ca/place:san_francisco",
+      district_type: "citywide", status: "upcoming", verified: true
+    )
+    create_candidacy_for(race, slug: "sf-cand", name: "SF Cand")
+
+    get elections_all_races_path
+    assert_response :success
+    assert_match "SF Novel Board Seat", response.body
+    assert_match "kqed.org/voterguide/bayarea", response.body
+  end
+
+  test "San Mateo County race with no endorsements shows KQED fallback" do
+    election = elections(:november_2026)
+    race = election.races.create!(
+      slug: "smc-novel-seat-#{SecureRandom.hex(2)}", name: "SMC Novel Seat",
+      jurisdiction: "San Mateo County",
+      ocd_id: "ocd-division/country:us/state:ca/county:san_mateo",
+      district_type: "countywide", status: "upcoming", verified: true
+    )
+    create_candidacy_for(race, slug: "smc-cand", name: "SMC Cand")
+
+    get elections_all_races_path
+    assert_response :success
+    assert_match "SMC Novel Seat", response.body
+    assert_match "kqed.org/voterguide/bayarea", response.body
+  end
+
+  test "Santa Clara County race with no endorsements shows KQED fallback" do
+    election = elections(:november_2026)
+    race = election.races.create!(
+      slug: "scc-novel-seat-#{SecureRandom.hex(2)}", name: "Santa Clara Novel Seat",
+      jurisdiction: "Santa Clara County",
+      ocd_id: "ocd-division/country:us/state:ca/county:santa_clara",
+      district_type: "countywide", status: "upcoming", verified: true
+    )
+    create_candidacy_for(race, slug: "scc-cand", name: "SCC Cand")
+
+    get elections_all_races_path
+    assert_response :success
+    assert_match "Santa Clara Novel Seat", response.body
+    assert_match "kqed.org/voterguide/bayarea", response.body
+  end
+
 
   private
 
