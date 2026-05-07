@@ -73,6 +73,60 @@ class ElectionsControllerTest < ActionDispatch::IntegrationTest
     assert_no_match "Enter your address", response.body
   end
 
+  test "index renders Your Personalized Ballot card for user with saved address" do
+    user = users(:verified_user)
+    user.update!(
+      address_1: "1 Market Street",
+      city: "San Francisco",
+      state: "California",
+      districts: { "sf_supervisor" => "6" },
+      primary_district_type: "sf_supervisor",
+      primary_district_code: "6"
+    )
+    sign_in_as(user)
+    get elections_path
+    assert_response :success
+    # The card has a unique bridge-accented left border — keys on markup, not
+    # the "Your personalized ballot" string (which collides with the guest
+    # prompt text "Enter your address to see your personalized ballot.").
+    assert_select "div.border-bridge"
+    # Card-only stat line.
+    assert_match(/on your ballot/i, response.body)
+    # Address text from the saved profile shows up in the card body.
+    assert_match "1 Market Street", response.body
+    # Primary district renders as a humanized label.
+    assert_match "Sf Supervisor 6", response.body
+    # The "Change address" affordance was deliberately removed — voters edit
+    # the address in the lookup form above and resubmit. Make sure no stray
+    # link to the old `#address-lookup` anchor leaked back in.
+    assert_no_match(/Change address/i, response.body)
+    assert_no_match 'href="#address-lookup"', response.body
+  end
+
+  test "index does not render Your Personalized Ballot card for guest" do
+    get elections_path
+    assert_response :success
+    # Guests see the lookup form (which mentions "your personalized ballot" in
+    # the prompt) but not the bridge-accented card. The card renders a
+    # `border-bridge` left rule that the form prompt does not, so target the
+    # markup directly.
+    assert_select "div.border-bridge", count: 0
+    # And the card's "N races · M ballot measure on your ballot" stat line is
+    # card-only — won't show up in the guest prompt.
+    assert_no_match(/on your ballot/i, response.body)
+  end
+
+  test "index renders sticky sidebar nav with anchored bucket links" do
+    get elections_path
+    assert_response :success
+    # Nav exists with the labelled aria attribute.
+    assert_select "nav[aria-label='Ballot sections']"
+    # Anchor hrefs must be `#races-…` or `#measures-…` parameterized fragments —
+    # which exact bucket appears depends on fixture OCD-IDs, so don't pin to
+    # a specific jurisdiction. Just verify the nav rendered safe anchor links.
+    assert_match(/href="#(races|measures)-[a-z0-9-]+"/, response.body)
+  end
+
   # ── Lookup Address ──
 
   test "lookup_address as guest returns turbo stream with filtered races" do

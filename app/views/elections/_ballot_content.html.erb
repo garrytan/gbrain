@@ -45,25 +45,42 @@
 %>
 
 <% if location.present? %>
-  <p class="text-sm text-hills mb-6">
-    <span class="inline-flex items-center gap-1 bg-fog px-2 py-1 rounded text-earth-dark">
-      <%= location[:city] %><%= ", #{location[:state]}" if location[:state].present? %>
+  <%# "Your Ballot" callout — makes it clear the visitor is looking at a
+      personalized list filtered to their address, not the all-races view.
+      To change addresses, voters edit the lookup form above and resubmit;
+      the same partial re-renders via turbo-stream replacement, so the
+      card stays in sync with the new address automatically. %>
+  <div class="mb-6 rounded-lg border-l-[3px] border-bridge bg-bridge/5 px-4 py-3 sm:px-5 sm:py-4">
+    <p class="text-[11px] font-bold uppercase tracking-[0.14em] text-bridge">Your personalized ballot</p>
+    <p class="text-sm text-earth-dark mt-1">
+      <%= [location[:address_1].presence, location[:city].presence, location[:state].presence].compact.join(", ") %>
       <% if location[:primary_district_type].present? && location[:primary_district_code].present? %>
-        &middot; <%= location[:primary_district_type].titleize %> <%= location[:primary_district_code] %>
+        <span class="text-hills">&middot; <%= location[:primary_district_type].titleize %> <%= location[:primary_district_code] %></span>
       <% end %>
-    </span>
-  </p>
+    </p>
+    <p class="text-xs text-hills mt-1">
+      <%= pluralize(races.size, "race") %> · <%= pluralize(measures.size, "ballot measure") %> on your ballot
+    </p>
+  </div>
 <% end %>
 
 <% if races.empty? && measures.empty? && location.present? %>
   <p class="text-sm text-hills">No races on election day applicable to your address.</p>
 <% end %>
 
+<%# Two-column layout on desktop: sidebar nav (left) + content (right). The
+    nav hides on mobile via `hidden lg:block` inside the partial. Both columns
+    stack into a single column under the lg breakpoint. %>
+<div class="lg:grid lg:grid-cols-[14rem_1fr] lg:gap-8">
+  <%= render "elections/ballot_nav", races: races, measures: measures %>
+  <div class="min-w-0">
+
 <% bucket_order.each do |bucket| %>
   <% bucket_races = races_by_bucket[bucket] %>
   <% next unless bucket_races.present? %>
 
-  <div class="mt-8">
+  <% bucket_anchor = "races-#{bucket.parameterize}" %>
+  <div class="mt-8 scroll-mt-8" id="<%= bucket_anchor %>">
     <h3 class="text-sm font-semibold text-hills uppercase tracking-wide mb-4"><%= bucket %></h3>
 
     <div class="space-y-8">
@@ -107,13 +124,14 @@
 <%# ── Ballot Measures, grouped by jurisdiction so voters can tell SF Prop A
      from San Mateo Measure A from Santa Clara Measure A at a glance. %>
 <% if measures.any? %>
-  <div class="mt-10">
+  <div class="mt-10 scroll-mt-8" id="ballot-measures">
     <h3 class="text-sm font-semibold text-hills uppercase tracking-wide mb-4">Ballot Measures</h3>
 
     <% bucket_order.each do |bucket| %>
       <% bucket_measures = measures_by_bucket[bucket] %>
       <% next unless bucket_measures.present? %>
-      <div class="mt-6">
+      <% measure_anchor = "measures-#{bucket.parameterize}" %>
+      <div class="mt-6 scroll-mt-8" id="<%= measure_anchor %>">
         <h4 class="text-xs font-semibold text-hills uppercase tracking-wider mb-3"><%= bucket %></h4>
         <div class="divide-y divide-fog-dark/60">
           <% bucket_measures.each do |measure| %>
@@ -124,3 +142,5 @@
     <% end %>
   </div>
 <% end %>
+  </div><%# end .min-w-0 (right content column) %>
+</div><%# end .lg:grid (sidebar layout wrapper) %>

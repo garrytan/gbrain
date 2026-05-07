@@ -1,0 +1,70 @@
+<%# Sidebar nav for the public voter guide. Only renders bucket links that
+    actually have content — a personalized ballot might only contain
+    California-Statewide + San Francisco entries, so empty buckets stay hidden.
+
+    Locals:
+      races:    Array<Race>           races visible in the current view
+      measures: Array<BallotMeasure>  measures visible in the current view
+%>
+<%
+  bucket_label = ->(ocd) {
+    return "Other" if ocd.blank?
+    case ocd
+    when "ocd-division/country:us/state:ca"
+      "California — Statewide"
+    when /\Aocd-division\/country:us\/state:ca\/cd:/
+      "U.S. Congress"
+    when /\Aocd-division\/country:us\/state:ca\/(sldu|sldl):/
+      "California State Legislature"
+    when /\Aocd-division\/country:us\/state:ca\/place:san_francisco/
+      "San Francisco"
+    when /\Aocd-division\/country:us\/state:ca\/county:san_mateo/
+      "San Mateo County"
+    when /\Aocd-division\/country:us\/state:ca\/(county:santa_clara|place:san_jose|place:sunnyvale|place:cupertino|place:mountain_view|place:palo_alto|place:santa_clara|place:milpitas|place:gilroy|place:morgan_hill)/
+      "Santa Clara County"
+    else
+      "Other"
+    end
+  }
+  ordered_buckets = [
+    "California — Statewide",
+    "U.S. Congress",
+    "California State Legislature",
+    "San Francisco",
+    "San Mateo County",
+    "Santa Clara County",
+    "Other"
+  ]
+  race_buckets    = races.map { |r| bucket_label.call(r.ocd_id) }.uniq
+  measure_buckets = measures.map { |m| bucket_label.call(m.ocd_id) }.uniq
+%>
+
+<nav aria-label="Ballot sections" class="hidden lg:block lg:sticky lg:top-8 lg:self-start text-sm">
+  <% if race_buckets.any? %>
+    <p class="text-[10px] font-bold uppercase tracking-[0.14em] text-hills mb-2">Races</p>
+    <ul class="space-y-1.5 mb-6">
+      <% ordered_buckets.each do |bucket| %>
+        <% next unless race_buckets.include?(bucket) %>
+        <li>
+          <a href="#races-<%= bucket.parameterize %>" class="text-earth-dark hover:text-bridge hover:underline">
+            <%= bucket %>
+          </a>
+        </li>
+      <% end %>
+    </ul>
+  <% end %>
+
+  <% if measure_buckets.any? %>
+    <p class="text-[10px] font-bold uppercase tracking-[0.14em] text-hills mb-2">Ballot Measures</p>
+    <ul class="space-y-1.5">
+      <% ordered_buckets.each do |bucket| %>
+        <% next unless measure_buckets.include?(bucket) %>
+        <li>
+          <a href="#measures-<%= bucket.parameterize %>" class="text-earth-dark hover:text-bridge hover:underline">
+            <%= bucket %>
+          </a>
+        </li>
+      <% end %>
+    </ul>
+  <% end %>
+</nav>

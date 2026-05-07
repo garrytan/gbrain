@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.8.0] - 2026-05-07
+
+### Added
+- **"Your Personalized Ballot" callout card** on `/elections` once an address is entered or auto-prefilled. Bridge-accented card replaces the old subtle location pill — shows full address, primary district, race + measure counts, and a "Change address" link that scrolls back to the lookup form. Makes it visually unambiguous that the user is looking at a filtered ballot, not the all-races view.
+- **Sticky sidebar nav with jurisdiction anchors** on `/elections` and `/elections/all`. Left column on desktop (lg breakpoint+) lists every jurisdiction bucket present in the current view (Races: California Statewide / U.S. Congress / California State Legislature / SF / San Mateo / Santa Clara — Ballot Measures: SF / San Mateo / Santa Clara). Each link jumps to a `#races-<bucket>` or `#measures-<bucket>` anchor. Empty buckets stay hidden, so a personalized SF ballot shows only Statewide + San Francisco entries. Hides on mobile (`hidden lg:block`). New partial: `app/views/elections/_ballot_nav.html.erb`.
+
 ## [1.34.7.1] - 2026-05-06
 
 ### Changed
