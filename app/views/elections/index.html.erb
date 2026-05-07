@@ -17,6 +17,56 @@
     </p>
   </section>
 
+  <section class="mt-8">
+    <% [
+      ["Why Garry's List supports SF Realtors (San Francisco Association of Realtors)", [
+        "The trade group that represents the people who actually transact housing in the city — a built-in pragmatic check on policies that block supply.",
+        "Endorsed Mayor Daniel Lurie in 2024 alongside the broader pro-housing coalition — chose competence over partisan habit.",
+        "Consistent advocate for streamlined permitting, density bonuses, and zoning reform — the supply-side levers that lower prices for actual San Franciscans.",
+        "Brings real-world transaction data to the housing debate that ideological factions on both sides routinely ignore."
+      ]],
+      ["Why Garry's List supports SF Dem CC (San Francisco Democratic County Central Committee)", [
+        "After the 2024 SF Democrats for Change slate win, the DCCC now has a pro-housing, pro-accountability moderate majority.",
+        "Endorsement and slate cards drive turnout in low-information races — concrete leverage on local elections that decide whether SF is governable.",
+        "The Change slate explicitly campaigned on common-sense outcomes, public safety, school accountability, and housing supply — the same axes Garry's List operates on.",
+        "Practical infrastructure for the broader pragmatic-Democrat coalition that has retaken city government since 2022."
+      ]],
+      ["Why Garry's List supports the Abundance Network", [
+        "Statewide network electing pro-housing, pro-transit, pro-abundance candidates across California.",
+        "Political Director Todd David is the operator who built much of SF's modern pro-housing political machinery (former Housing Action Coalition ED, Wiener 2016 alum).",
+        "Helped engineer the 2024 SF DCCC takeover that put the Change slate in the majority — direct, measurable political result.",
+        "Lobbied SB 4 (\"Yes in God's Backyard\"), SB 79, SB 423 — the legislative wave that ended exclusionary zoning carveouts and accelerated permitting.",
+        "Aligned with Governor Newsom's adopted \"abundance agenda\" — the rare case of idea → election → law working as designed."
+      ]],
+      ["Why Garry's List supports YIMBY California", [
+        "The single most effective pro-housing legislative shop in California. Co-author and lead advocate of SB 9 (ended single-family-only zoning statewide), SB 35 (streamlined approvals), SB 423 (extended and expanded SB 35).",
+        "Brian Hanlon and the team built the playbook for getting the next housing bill through Sacramento every year — innovation, persistence, evidence over slogans.",
+        "Between 2018-2021, SB 35 alone enabled ~18,000 new units, mostly affordable — the biggest concrete supply-side win in a generation.",
+        "Operates the Metropolitan Abundance Project (MAP) connecting state policy work to city-level execution — exactly the multi-level pragmatism Garry's List is built around.",
+        "Endorses pro-housing candidates — same standard Garry's List uses."
+      ]],
+      ["Why Garry's List supports CalMatters", [
+        "Nonprofit, nonpartisan California newsroom founded in 2015 to make state government transparent and hold it accountable. No corporate owner, no partisan editorial line.",
+        "Covers exactly the policy domains Garry's List cares about — housing, education, criminal justice, homelessness, the economy — with actual data and source documents, not vibes.",
+        "Acquired The Markup (2024), adding investigative capacity on privacy, algorithms, AI regulation, and tech policy originating from California — directly relevant to Garry's List's innovation mandate.",
+        "CalMatters reporting has been cited in legislative debates on housing bills (SB 9, SB 423), school accountability, and criminal justice reform — their journalism creates the evidentiary foundation that pragmatic policymakers need to act.",
+        "Publishes the WhatMatters newsletter — the same kind of civic-information infrastructure Garry's List is building, but at the statewide level.",
+        "Rated \"Least Biased\" by Media Bias/Fact Check with \"High\" factual reporting — the credibility standard Garry's List wants its own reporting to meet.",
+        "An informed electorate is the prerequisite for accountability, safety, education reform, and pragmatism over ideology. CalMatters builds that electorate at scale across California."
+      ]]
+    ].each do |title, bullets| %>
+      <details class="group border-b border-fog-dark/40">
+        <summary class="flex items-center justify-between gap-3 py-3 cursor-pointer list-none text-base text-earth-dark font-medium hover:text-bridge">
+          <span><%= title %></span>
+          <svg aria-hidden="true" class="w-4 h-4 flex-shrink-0 text-hills transition-transform group-open:rotate-180" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+        </summary>
+        <ul class="pb-4 pl-5 space-y-2 text-sm sm:text-base text-earth list-disc leading-relaxed">
+          <% bullets.each do |b| %><li><%= b %></li><% end %>
+        </ul>
+      </details>
+    <% end %>
+  </section>
+
   <%# ── Your Ballot ── %>
   <div class="mt-10">
     <div class="border-t-[3px] border-hills/30 pt-2">

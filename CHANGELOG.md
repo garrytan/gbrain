@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.9.2] - 2026-05-07
+
+### Added
+- **Partner endorsement dropdowns on `/elections`.** Five collapsible "Why Garry's List supports X" sections below the intro for SF Realtors, SF Dem CC, Abundance Network, YIMBY California, and CalMatters. Native `<details>`/`<summary>` accordion — no JS, keyboard accessible by default.
+
 ## [1.34.9.1] - 2026-05-07
 
 ### Changed
